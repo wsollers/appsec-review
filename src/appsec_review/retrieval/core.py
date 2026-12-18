@@ -11,9 +11,11 @@ import hashlib
 import hmac
 import json
 import math
+import os
 from pathlib import Path
 import re
 import sqlite3
+import stat as stat_mod
 import threading
 from threading import RLock
 from types import MappingProxyType
@@ -40,6 +42,19 @@ from appsec_review.retrieval.model import (
 )
 from appsec_review.retrieval.precomputed import FACT_SCHEMA, QUERY_SETS
 from appsec_review.retrieval.privacy import assignment_metadata
+from appsec_review.retrieval.router import (
+    BoundedQueryCache,
+    BuildSecurityShardIndex,
+    CachedBatchResolveEntry,
+    CachedQueryEntry,
+    ShardRouter,
+    bound_envelope_coverage_gaps,
+    deep_clone_json,
+    identity_kind,
+    make_cached_batch_entry,
+    make_cached_query_entry,
+    summarize_shard_coverage_gaps,
+)
 from appsec_review.storage import RunStore, file_sha256
 
 if TYPE_CHECKING:  # pragma: no cover - graph.contract imports retrieval.model, so it is loaded lazily
@@ -603,7 +618,7 @@ class _ShardSnapshot:
     projection_counts: tuple[tuple[str, int], ...] = ()
 
     def gaps(self, shard: Mapping[str, Any], *, incomplete_only: bool = False) -> list[str]:
-        return list(dict.fromkeys([
+        return list(summarize_shard_coverage_gaps([
             *(gap for _, status, gap in self.coverage
               if gap is not None and (not incomplete_only or status != "complete")),
             *shard.get("gaps", ()),
@@ -625,6 +640,9 @@ class _ShardCache:
     selected_record_key: tuple[str, str, str] | None = None
     selected_facts: SelectedShardFacts | None = None
     safe_producer_json: str | None = None
+    raw_path_str: str | None = None
+    real_path_str: str | None = None
+    snapshot_prevalidated: bool = False
 
 
 @dataclass(slots=True)
@@ -919,11 +937,16 @@ class RetrievalCore:
         self._routes = {name: _IndexRoutes() for name in self.indexes}
         from .index import _facts_key, _selection_identity
         sel_identity = _selection_identity(selection, self.manifest) if selection is not None else None
+        self._run_root_str = str(self.run_root)
+        self._shard_by_key: dict[tuple[str, str, str], Mapping[str, Any]] = {}
         shard_cache: dict[tuple[str, str, str], _ShardCache] = {}
         for group in self.indexes.values():
             for shard in group:
                 key = _shard_key(shard)
+                self._shard_by_key[key] = shard
                 shard_path = safe_path(self.run_root, shard["relative_path"])
+                raw_path_str = os.path.join(self._run_root_str, str(shard["relative_path"]))
+                real_path_str = os.path.realpath(shard_path)
                 verified_stamp = _file_stamp(shard_path)
                 fk: bytes | None = None
                 rec_key: tuple[str, str, str] | None = None
@@ -972,8 +995,13 @@ class RetrievalCore:
                     selected_record_key=rec_key,
                     selected_facts=sel_facts,
                     safe_producer_json=safe_prod_json,
+                    raw_path_str=raw_path_str,
+                    real_path_str=real_path_str,
+                    snapshot_prevalidated=(pre_snapshot is not None and selection is None),
                 )
         self._shard_cache = shard_cache
+        self._router = ShardRouter()
+        self._query_cache = BoundedQueryCache()
         self._thread_local = threading.local()
         self._pooled_connections_lock = RLock()
         self._pool_generation = 0
@@ -1055,7 +1083,24 @@ class RetrievalCore:
             pool,
         )
 
+    @property
+    def router(self) -> ShardRouter:
+        return self._router
+
+    @property
+    def query_cache(self) -> BoundedQueryCache:
+        return self._query_cache
+
+    @staticmethod
+    def _default_sqlite_connect() -> Any:
+        return _DEFAULT_SQLITE_CONNECT
+
+    def _can_use_router_cache(self) -> bool:
+        return sqlite3.connect is _DEFAULT_SQLITE_CONNECT and "_database" not in self.__dict__
+
     def _evict_pooled_shard(self, key: tuple[str, str, str]) -> None:
+        self._router.invalidate_shard(key)
+        self._query_cache.clear()
         pool = getattr(self._thread_local, "connections", None)
         if pool is not None:
             entry = pool.pop(key, None)
@@ -1111,6 +1156,12 @@ class RetrievalCore:
                     if _file_stamp(path) != cache.snapshot.stamp:
                         self._evict_pooled_shard(key)
                         raise RetrievalIntegrityError(f"index integrity mismatch: {shard['name']}")
+            if self._can_use_router_cache() and any(
+                s.get("shard_id") == "alternate-cpg" or (s.get("producer") or {}).get("kind") == "alternate_cpg"
+                for s in dict.get(self.indexes, "analysis", ())
+            ):
+                from appsec_review.retrieval.graph import _load_accepted_alternate_cpg
+                _load_accepted_alternate_cpg(self, self.clock() + 3600.0)
             return
 
         workers = max(1, min(int(max_workers), len(shards)))
@@ -1199,7 +1250,7 @@ class RetrievalCore:
             except ValueError as exc:
                 raise RetrievalIntegrityError(str(exc)) from exc
             try:
-                database.set_progress_handler(lambda: 1 if self.clock() > deadline else 0, 1000)
+                database.set_progress_handler(lambda: 1 if self.clock() > deadline else 0, 10000)
             except BaseException:
                 database.close()
                 raise
@@ -1256,7 +1307,7 @@ class RetrievalCore:
                 if not existing.in_use:
                     try:
                         existing.conn.set_progress_handler(
-                            lambda: 1 if self.clock() > deadline else 0, 1000
+                            lambda: 1 if self.clock() > deadline else 0, 10000
                         )
                     except BaseException:
                         self._evict_pooled_shard(key)
@@ -1282,7 +1333,7 @@ class RetrievalCore:
                     metadata.get("shard_id", "default")) != (
                     identity["schema"], name, identity["fingerprint"], identity.get("shard_id", "default")):
                 raise RetrievalIntegrityError(f"index metadata mismatch: {name}/{identity.get('shard_id', 'default')}")
-            database.set_progress_handler(lambda: 1 if self.clock() > deadline else 0, 1000)
+            database.set_progress_handler(lambda: 1 if self.clock() > deadline else 0, 10000)
         except BaseException:
             database.close()
             raise
@@ -1311,6 +1362,35 @@ class RetrievalCore:
         cache = self._shard_cache[key]
         fast_snapshot = cache.snapshot
         fast_build_counts = counts and (fast_snapshot is None or fast_snapshot.kind_counts is None)
+        if (
+            fast_snapshot is not None
+            and not fast_build_counts
+            and not read_rows
+            and self.selection is None
+            and cache.snapshot_prevalidated
+            and cache.raw_path_str is not None
+            and cache.real_path_str is not None
+        ):
+            self._check_deadline(deadline, shard=shard)
+            work = _QUERY.get()
+            if work is not None:
+                work.snapshot_cache_hits += 1
+            with phase("file_checks"), activity("file.metadata", path=shard["relative_path"], digest=shard["sha256"]):
+                try:
+                    st = os.stat(cache.raw_path_str)
+                except OSError as exc:
+                    self._evict_pooled_shard(key)
+                    raise RetrievalIntegrityError(f"index is unavailable: {key[0]}/{key[1]}") from exc
+                if not stat_mod.S_ISREG(st.st_mode):
+                    self._evict_pooled_shard(key)
+                    raise RetrievalIntegrityError(f"index integrity mismatch: {key[0]}/{key[1]}")
+                before_fast = (st.st_dev, st.st_ino, st.st_mode, st.st_size, st.st_mtime_ns, st.st_ctime_ns)
+                if before_fast != fast_snapshot.stamp:
+                    self._evict_pooled_shard(key)
+                    raise RetrievalIntegrityError(f"index integrity mismatch: {key[0]}/{key[1]}")
+            yield fast_snapshot, None
+            return
+
         if fast_snapshot is not None and not fast_build_counts:
             # Lock-free warm read: _ShardSnapshot is immutable; read-only SQLite handles are per-caller.
             self._check_deadline(deadline, shard=shard)
@@ -1459,6 +1539,67 @@ class RetrievalCore:
                 if before != _file_stamp(path):
                     raise RetrievalIntegrityError(f"index changed during read: {key[0]}/{key[1]}")
 
+    def _verified_shard_stamps(
+        self, names: Iterable[str],
+    ) -> tuple[tuple[tuple[str, str, str], tuple[int, ...]], ...]:
+        stamps: list[tuple[tuple[str, str, str], tuple[int, ...]]] = []
+        for name in names:
+            if name not in dict.keys(self.indexes):
+                continue
+            for shard in dict.__getitem__(self.indexes, name):
+                skey = _shard_key(shard)
+                sc = self._shard_cache.get(skey)
+                if sc is not None:
+                    st = sc.snapshot.stamp if sc.snapshot is not None else sc.verified_stamp
+                    if st is not None:
+                        stamps.append((skey, st))
+        return tuple(stamps)
+
+    def _all_shards_prevalidated(
+        self,
+        verified_shards: Sequence[tuple[tuple[str, str, str], tuple[int, ...]]],
+    ) -> bool:
+        return self.selection is None and all(
+            (sc := self._shard_cache.get(skey)) is not None and sc.snapshot_prevalidated
+            for skey, _st in verified_shards
+        )
+
+    def _preflight_cached_shards(
+        self,
+        verified_shards: Sequence[tuple[tuple[str, str, str], tuple[int, ...]]],
+        deadline: float,
+    ) -> None:
+        for skey, expected_stamp in verified_shards:
+            shard = self._shard_by_key.get(skey)
+            if shard is None:
+                raise RetrievalIntegrityError(f"index shard is unavailable: {skey[0]}/{skey[1]}")
+            with self._routed_read(shard, deadline, read_rows=False) as (facts, _):
+                if facts.stamp != expected_stamp:
+                    self._evict_pooled_shard(skey)
+                    raise RetrievalIntegrityError(f"index integrity mismatch: {skey[0]}/{skey[1]}")
+
+    @staticmethod
+    def _work_counts_for_rows(rows: Iterable[Mapping[str, Any]]) -> tuple[tuple[str, int], ...]:
+        prov_gaps = 0
+        obs_refs = 0
+        for row in rows:
+            if not isinstance(row, Mapping):
+                continue
+            if row.get("kind") == EntityKind.TOOL_OBSERVATION.value:
+                payload = row.get("payload")
+                if isinstance(payload, Mapping):
+                    if payload.get("provenance_gaps"):
+                        prov_gaps += 1
+                    common = payload.get("common")
+                    if isinstance(common, Mapping) and isinstance(common.get("evidence_refs"), Sequence):
+                        obs_refs += len(common["evidence_refs"])
+        counts: list[tuple[str, int]] = []
+        if prov_gaps:
+            counts.append(("provenance_gaps", prov_gaps))
+        if obs_refs:
+            counts.append(("observation_references", obs_refs))
+        return tuple(counts)
+
     def _check_deadline(self, deadline: float, *, shard: Mapping[str, Any] | None = None) -> None:
         if self.clock() > deadline:
             with activity("retrieval.deadline", path=shard["relative_path"] if shard else None,
@@ -1583,13 +1724,10 @@ class RetrievalCore:
                   started: float, request_hash: str, offset: int = 0, has_more: bool = False,
                   truncated: bool = False, page_cursors: list[str] | None = None,
                   status: str = "ok") -> dict[str, Any]:
-        unique_gaps = list(dict.fromkeys(str(item) for item in gaps))
-        if self._legacy_dfd_withheld:
-            unique_gaps.append("legacy DFD observation shard withheld; republish with isolated control lookup")
-        gaps_truncated = len(unique_gaps) > 200
-        if gaps_truncated:
-            unique_gaps = [*unique_gaps[:199],
-                           f"truncated: {len(unique_gaps) - 199} additional coverage gap(s) omitted"]
+        unique_gaps, gaps_truncated = bound_envelope_coverage_gaps(
+            gaps,
+            legacy_dfd_withheld=self._legacy_dfd_withheld,
+        )
         response = {
             "schema": RESPONSE_SCHEMA, "tool": tool, "run_id": self.run_id,
             "gaps_truncated": gaps_truncated, "status": status,
@@ -1719,7 +1857,7 @@ class RetrievalCore:
     def _declared_indexes(self, tool: str, parameters: Mapping[str, Any]) -> Iterable[str]:
         if tool == "trace":
             return self.indexes
-        if tool in {"read_excerpt", "resolve_evidence"}:
+        if tool in {"read_excerpt", "resolve_evidence", "expand"}:
             return ()
         if "indexes" in parameters:
             selected = parameters["indexes"]
@@ -1739,7 +1877,100 @@ class RetrievalCore:
     def _execute(self, tool: str, parameters: Mapping[str, Any], operation: Callable[[float], tuple]) -> dict[str, Any]:
         indexes = self._declared_indexes(tool, parameters)
         with self._query_scope(tool, parameters, indexes=indexes) as work:
-            response = self._execute_response(work, operation)
+            cacheable = tool in {"find", "trace"} and self._can_use_router_cache()
+            cache_key = (
+                (tool, work.request_hash, parameters.get("cursor"), self.limits)
+                if cacheable
+                else None
+            )
+            if cache_key is not None:
+                cached = self._query_cache.get(cache_key)
+                if isinstance(cached, CachedQueryEntry):
+                    from appsec_review.storage.validation import validation_scope
+                    started = work.started
+                    deadline = started + self.limits.timeout_ms / 1000
+                    try:
+                        if self._all_shards_prevalidated(cached.verified_shards):
+                            self._check_deadline(deadline)
+                            self._preflight_cached_shards(cached.verified_shards, deadline)
+                        else:
+                            with validation_scope(self.run_root, snapshot=self._validation_snapshot):
+                                self._check_deadline(deadline)
+                                self._preflight_cached_shards(cached.verified_shards, deadline)
+                        if cached.route_cache_hit is not None:
+                            work.route(cached.route_cache_hit)
+                        for wk, wn in cached.work_counts:
+                            count_work(wk, wn)
+                        response = self._envelope(
+                            tool=work.tool,
+                            results=deep_clone_json(list(cached.results)),
+                            gaps=list(cached.gaps),
+                            started=started,
+                            request_hash=work.request_hash,
+                            offset=cached.offset,
+                            has_more=cached.has_more,
+                            truncated=cached.operation_truncated,
+                            page_cursors=list(cached.page_cursors) if cached.page_cursors is not None else None,
+                            status="ok",
+                        )
+                    except sqlite3.OperationalError as exc:
+                        if "interrupted" not in str(exc).lower():
+                            raise
+                        response = self._envelope(
+                            tool=work.tool,
+                            results=[],
+                            gaps=["query execution-time budget exceeded"],
+                            started=started,
+                            request_hash=work.request_hash,
+                            offset=0,
+                            has_more=False,
+                            truncated=True,
+                            status="timeout",
+                        )
+                    work.complete(response, duration_ms=response["duration_ms"])
+                    return response
+
+            captured_outcome: list[tuple[Any, ...]] = []
+            if cache_key is not None:
+                orig_op = operation
+
+                def capturing_op(dl: float) -> tuple[Any, ...]:
+                    out = orig_op(dl)
+                    captured_outcome.append(out)
+                    return out
+
+                response = self._execute_response(work, capturing_op)
+            else:
+                response = self._execute_response(work, operation)
+
+            if cache_key is not None and response.get("status") == "ok" and captured_outcome:
+                out = captured_outcome[0]
+                if len(out) == 6:
+                    c_res, c_gaps, c_more, c_off, c_trunc, c_cursors = out
+                elif len(out) == 5:
+                    c_res, c_gaps, c_more, c_off, c_trunc = out
+                    c_cursors = None
+                else:
+                    c_res, c_gaps, c_more, c_off = out
+                    c_trunc, c_cursors = False, None
+                verified_names = (
+                    parameters["indexes"]
+                    if "indexes" in parameters and parameters["indexes"]
+                    else tuple(dict.keys(self.indexes))
+                )
+                entry = make_cached_query_entry(
+                    results=c_res,
+                    gaps=c_gaps,
+                    has_more=c_more,
+                    offset=c_off,
+                    operation_truncated=c_trunc,
+                    page_cursors=c_cursors,
+                    verified_shards=self._verified_shard_stamps(verified_names),
+                    snapshot_hits=work.snapshot_cache_hits,
+                    route_cache_hit=work.route_cache_hit,
+                    work_counts=self._work_counts_for_rows(c_res),
+                )
+                self._query_cache.put(cache_key, entry)
             work.complete(response, duration_ms=response["duration_ms"])
             return response
 
@@ -1795,7 +2026,22 @@ class RetrievalCore:
                 if name not in self.indexes:
                     gaps.append(f"{name} index is unavailable")
                     continue
+                use_router = self._can_use_router_cache()
                 for shard in self.indexes[name]:
+                    shard_id_val = str(shard.get("shard_id", "default"))
+                    if use_router:
+                        with self._routed_read(shard, deadline, read_rows=False) as (facts, _):
+                            prof = self._router.get_profile(
+                                shard, facts, open_db=lambda s=shard: self._database(s, deadline)
+                            )
+                            gaps.extend(
+                                f"{name}/{shard_id_val}: {g}"
+                                for g in self._router.shard_gaps(shard, facts, incomplete_only=True)
+                            )
+                            if not prof.entity_kinds or (
+                                kind_values and prof.entity_kinds.isdisjoint(kind_values)
+                            ):
+                                continue
                     with closing(self._database(shard, deadline)) as database:
                         sql = """SELECT e.*, l.*, bm25(search_fts) AS rank FROM search_fts
                                  JOIN entities e ON e.identity=search_fts.identity
@@ -1809,13 +2055,15 @@ class RetrievalCore:
                         values.append(offset + limit + 1)
                         for row in database.execute(sql, values):
                             value = self._entity(row, name)
-                            value["shard_id"] = shard.get("shard_id", "default")
-                            found.append((float(row["rank"]), row["identity"], str(shard.get("shard_id", "default")), value))
-                        gaps.extend(f"{name}/{shard.get('shard_id', 'default')}: {item['gap']}"
-                                    for item in database.execute(
-                            "SELECT gap FROM coverage WHERE gap IS NOT NULL AND status != 'complete'"))
-                    gaps.extend(f"{name}/{shard.get('shard_id', 'default')}: {gap}"
-                                for gap in shard.get("gaps", ()))
+                            value["shard_id"] = shard_id_val
+                            found.append((float(row["rank"]), row["identity"], shard_id_val, value))
+                        if not use_router:
+                            gaps.extend(f"{name}/{shard_id_val}: {item['gap']}"
+                                        for item in database.execute(
+                                "SELECT gap FROM coverage WHERE gap IS NOT NULL AND status != 'complete'"))
+                    if not use_router:
+                        gaps.extend(f"{name}/{shard_id_val}: {gap}"
+                                    for gap in shard.get("gaps", ()))
             found.sort(key=lambda item: (item[0], item[1], item[2]))
             page = [item[3] for item in found[offset:offset + limit]]
             return page, gaps, len(found) > offset + limit, offset
@@ -1867,6 +2115,37 @@ class RetrievalCore:
                 next_index, unresolved, deadline, matches, gaps_by_index[next_index], conditions, filters
             )
 
+        if self._can_use_router_cache():
+            while True:
+                unresolved = frozenset(eid for eid in identities if len(matches[eid]) <= offset)
+                if not unresolved:
+                    break
+                unresolved_kinds = {ik for eid in unresolved if (ik := identity_kind(eid)) is not None}
+                if not unresolved_kinds:
+                    break
+                routed_idx = next(
+                    (
+                        idx
+                        for idx in names
+                        if idx in available
+                        and idx not in probed
+                        and any(
+                            (sc := self._shard_cache.get(_shard_key(s))) is None
+                            or sc.snapshot is None
+                            or not self._router.get_profile(s, sc.snapshot).entity_kinds.isdisjoint(unresolved_kinds)
+                            for s in dict.__getitem__(self.indexes, idx)
+                        )
+                    ),
+                    None,
+                )
+                if routed_idx is None:
+                    break
+                probed.add(routed_idx)
+                self._check_deadline(deadline)
+                self._index_exact_rows(
+                    routed_idx, unresolved, deadline, matches, gaps_by_index[routed_idx], conditions, filters
+                )
+
         for index in names:
             if index in probed:
                 continue
@@ -1876,6 +2155,17 @@ class RetrievalCore:
                 continue
             unresolved = frozenset(eid for eid in identities if len(matches[eid]) <= offset)
             if unresolved:
+                if self._can_use_router_cache():
+                    unresolved_kinds = {ik for eid in unresolved if (ik := identity_kind(eid)) is not None}
+                    all_shards = self.indexes[index]
+                    if len(unresolved_kinds) == len(unresolved) and all(
+                        (sc := self._shard_cache.get(_shard_key(s))) is not None
+                        and sc.snapshot is not None
+                        and self._router.get_profile(s, sc.snapshot).entity_kinds.isdisjoint(unresolved_kinds)
+                        for s in all_shards
+                    ):
+                        self._collect_index_gaps(index, deadline, gaps_by_index[index])
+                        continue
                 self._index_exact_rows(
                     index, unresolved, deadline, matches, gaps_by_index[index], conditions, filters
                 )
@@ -1889,7 +2179,7 @@ class RetrievalCore:
         for shard in self.indexes[index]:
             key = _shard_key(shard)
             with self._routed_read(shard, deadline, read_rows=False) as (facts, _):
-                gaps.extend(f"{index}/{key[1]}: {gap}" for gap in facts.gaps(shard, incomplete_only=True))
+                gaps.extend(f"{index}/{key[1]}: {gap}" for gap in self._router.shard_gaps(shard, facts, incomplete_only=True))
 
     def _can_skip_route_build_unlocked(self, index: str, identity_count: int) -> bool:
         total = 0
@@ -1911,21 +2201,48 @@ class RetrievalCore:
             if work is not None:
                 work.route(False)
             sorted_ids = sorted(identities)
+            use_router = self._can_use_router_cache()
+            id_kinds = [(eid, identity_kind(eid)) for eid in sorted_ids]
             for shard in self.indexes[index]:
                 key = _shard_key(shard)
-                with self._routed_read(shard, deadline, read_rows=bool(sorted_ids)) as (facts, db):
-                    gaps.extend(f"{index}/{key[1]}: {gap}" for gap in facts.gaps(shard, incomplete_only=True))
-                    for start in range(0, len(sorted_ids), 500):
-                        self._check_deadline(deadline)
-                        batch = sorted_ids[start:start + 500]
-                        slots = ",".join("?" for _ in batch)
-                        sql = ("SELECT e.*, l.* FROM entities e LEFT JOIN locations l ON l.entity_id=e.identity "
-                               f"WHERE e.identity IN ({slots})" + "".join(conditions) + " ORDER BY e.identity")
-                        assert db is not None
-                        for row in db.execute(sql, [*batch, *filters]):
-                            item = self._entity(row, index)
-                            item["shard_id"] = key[1]
-                            matches[item["identity"]].append(item)
+                if use_router:
+                    with self._routed_read(shard, deadline, read_rows=False) as (facts, _):
+                        prof = self._router.get_profile(shard, facts)
+                        gaps.extend(
+                            f"{index}/{key[1]}: {gap}"
+                            for gap in self._router.shard_gaps(shard, facts, incomplete_only=True)
+                        )
+                        shard_ids = [
+                            eid for eid, ik in id_kinds
+                            if ik is None or ik in prof.entity_kinds
+                        ]
+                        if not shard_ids:
+                            continue
+                    with closing(self._database(shard, deadline)) as db:
+                        for start in range(0, len(shard_ids), 500):
+                            self._check_deadline(deadline)
+                            batch = shard_ids[start:start + 500]
+                            slots = ",".join("?" for _ in batch)
+                            sql = ("SELECT e.*, l.* FROM entities e LEFT JOIN locations l ON l.entity_id=e.identity "
+                                   f"WHERE e.identity IN ({slots})" + "".join(conditions) + " ORDER BY e.identity")
+                            for row in db.execute(sql, [*batch, *filters]):
+                                item = self._entity(row, index)
+                                item["shard_id"] = key[1]
+                                matches[item["identity"]].append(item)
+                else:
+                    with self._routed_read(shard, deadline, read_rows=bool(sorted_ids)) as (facts, db):
+                        gaps.extend(f"{index}/{key[1]}: {gap}" for gap in self._router.shard_gaps(shard, facts, incomplete_only=True))
+                        for start in range(0, len(sorted_ids), 500):
+                            self._check_deadline(deadline)
+                            batch = sorted_ids[start:start + 500]
+                            slots = ",".join("?" for _ in batch)
+                            sql = ("SELECT e.*, l.* FROM entities e LEFT JOIN locations l ON l.entity_id=e.identity "
+                                   f"WHERE e.identity IN ({slots})" + "".join(conditions) + " ORDER BY e.identity")
+                            assert db is not None
+                            for row in db.execute(sql, [*batch, *filters]):
+                                item = self._entity(row, index)
+                                item["shard_id"] = key[1]
+                                matches[item["identity"]].append(item)
             return
 
         with ExitStack() as stack:
@@ -1950,7 +2267,7 @@ class RetrievalCore:
                 # Gaps, integrity and grants depend even on nonmatching shards. Payload
                 # queries do not: in a warm index only direct reverse-route hits open SQLite.
                 with self._routed_read(shard, deadline, read_rows=routes is None or bool(candidates)) as (facts, db):
-                    gaps.extend(f"{index}/{key[1]}: {gap}" for gap in facts.gaps(shard, incomplete_only=True))
+                    gaps.extend(f"{index}/{key[1]}: {gap}" for gap in self._router.shard_gaps(shard, facts, incomplete_only=True))
                     if routes is None:
                         assert db is not None
                         if building is not None:
@@ -2013,25 +2330,102 @@ class RetrievalCore:
                          auto_scope: bool = False) -> dict[str, dict[str, Any]]:
         from appsec_review.storage.validation import validation_scope
 
-        try:
-            with validation_scope(self.run_root, snapshot=self._validation_snapshot):
-                matches, gaps = self._exact_rows(
-                    frozenset(ids), names, batch.started + self.limits.timeout_ms / 1000,
-                    auto_scope=auto_scope,
+        deadline = batch.started + self.limits.timeout_ms / 1000
+        use_cache = self._can_use_router_cache()
+        batch_key = ("resolve_identities", ids, names, auto_scope, self.limits) if use_cache else None
+        cached_hit = False
+        if batch_key is not None:
+            cached = self._query_cache.get(batch_key)
+            if isinstance(cached, CachedBatchResolveEntry):
+                try:
+                    if self._all_shards_prevalidated(cached.verified_shards):
+                        self._check_deadline(deadline)
+                        self._preflight_cached_shards(cached.verified_shards, deadline)
+                    else:
+                        with validation_scope(self.run_root, snapshot=self._validation_snapshot):
+                            self._check_deadline(deadline)
+                            self._preflight_cached_shards(cached.verified_shards, deadline)
+                    if cached.route_cache_hit is not None:
+                        batch.route(cached.route_cache_hit)
+                    for wk, wn in cached.work_counts:
+                        count_work(wk, wn)
+                    matches = {eid: deep_clone_json(list(rows)) for eid, rows in cached.matches.items()}
+                    gaps = list(cached.gaps)
+                    timed_out = False
+                    cached_hit = True
+                except sqlite3.OperationalError as exc:
+                    if "interrupted" not in str(exc).lower():
+                        raise
+                    matches, gaps, timed_out = {}, ["query execution-time budget exceeded"], True
+                    cached_hit = True
+
+        if not cached_hit:
+            try:
+                with validation_scope(self.run_root, snapshot=self._validation_snapshot):
+                    matches, gaps = self._exact_rows(
+                        frozenset(ids), names, deadline,
+                        auto_scope=auto_scope,
+                    )
+                timed_out = False
+            except sqlite3.OperationalError as exc:
+                if "interrupted" not in str(exc).lower():
+                    raise
+                matches, gaps, timed_out = {}, ["query execution-time budget exceeded"], True
+            if not timed_out and batch_key is not None:
+                all_first_rows = [r[0] for r in matches.values() if r]
+                entry = make_cached_batch_entry(
+                    matches=matches,
+                    gaps=gaps,
+                    verified_shards=self._verified_shard_stamps(names),
+                    snapshot_hits=batch.snapshot_cache_hits,
+                    route_cache_hit=batch.route_cache_hit,
+                    work_counts=self._work_counts_for_rows(all_first_rows),
                 )
-            timed_out = False
-        except sqlite3.OperationalError as exc:
-            if "interrupted" not in str(exc).lower():
-                raise
-            matches, gaps, timed_out = {}, ["query execution-time budget exceeded"], True
+                self._query_cache.put(batch_key, entry)
+
+        bounded_gaps_list, bounded_gaps_trunc = bound_envelope_coverage_gaps(
+            gaps,
+            legacy_dfd_withheld=self._legacy_dfd_withheld,
+        )
+        indexes_template = [
+            {key: value[key] for key in ("name", "schema", "sha256", "fingerprint", "shard_id")}
+            for value in self.manifest["indexes"]
+        ]
+        manifest_ref = {
+            "schema": self.manifest["schema"],
+            "sha256": self.manifest_sha256,
+            "content_sha256": self.manifest["content_sha256"],
+        }
         responses = {}
         for eid in ids:
             parameters = {"identity": eid, "kind": None, "name": None, "path": None, "indexes": names, "limit": 1}
             with self._query_scope("find", parameters) as synthetic:
                 rows = matches.get(eid, [])
-                response = self._envelope(tool="find", results=rows[:1], gaps=gaps, started=batch.started,
-                                          request_hash=synthetic.request_hash, has_more=len(rows) > 1,
-                                          truncated=timed_out, status="timeout" if timed_out else "ok")
+                row_slice = deep_clone_json(rows[:1])
+                if self.limits.max_response_bytes is not None:
+                    response = self._envelope(
+                        tool="find", results=row_slice, gaps=gaps, started=batch.started,
+                        request_hash=synthetic.request_hash, has_more=len(rows) > 1,
+                        truncated=timed_out, status="timeout" if timed_out else "ok",
+                    )
+                else:
+                    has_more = len(rows) > 1
+                    response = {
+                        "schema": RESPONSE_SCHEMA,
+                        "tool": "find",
+                        "run_id": self.run_id,
+                        "gaps_truncated": bounded_gaps_trunc,
+                        "status": "timeout" if timed_out else "ok",
+                        "index_manifest": dict(manifest_ref),
+                        "indexes": [dict(x) for x in indexes_template],
+                        "results": row_slice,
+                        "pagination": {
+                            "next_cursor": self._cursor(len(row_slice), synthetic.request_hash) if has_more else None
+                        },
+                        "coverage_gaps": list(bounded_gaps_list),
+                        "truncated": timed_out,
+                        "duration_ms": max(0, int((self.clock() - batch.started) * 1000)),
+                    }
                 synthetic.complete(response)
                 responses[eid] = response
         return responses
@@ -2166,17 +2560,40 @@ class RetrievalCore:
                 )
                 sql += f" ORDER BY {order_col} LIMIT ?"
                 values.append(offset + limit + 1)
+                use_router = self._can_use_router_cache()
                 for shard in self.indexes[index_name]:
+                    shard_id_val = str(shard.get("shard_id", "default"))
+                    if use_router:
+                        with self._routed_read(shard, deadline, read_rows=False) as (facts, _):
+                            prof = self._router.get_profile(
+                                shard, facts, open_db=lambda s=shard: self._database(s, deadline)
+                            )
+                            gaps.extend(
+                                f"{index_name}/{shard_id_val}: {g}"
+                                for g in self._router.shard_gaps(shard, facts, incomplete_only=True)
+                            )
+                            if not prof.entity_kinds:
+                                continue
+                            if kind is not None and kind not in prof.entity_kinds:
+                                continue
+                            if path is not None:
+                                prof = self._router.ensure_file_paths(
+                                    shard, facts, lambda s=shard: self._database(s, deadline)
+                                )
+                                if prof.file_paths is not None and path not in prof.file_paths:
+                                    continue
                     with closing(self._database(shard, deadline)) as database:
                         for row in database.execute(sql, values):
                             item = self._entity(row, index_name)
-                            item["shard_id"] = shard.get("shard_id", "default")
+                            item["shard_id"] = shard_id_val
                             found.append(item)
-                        gaps.extend(f"{index_name}/{shard.get('shard_id', 'default')}: {item['gap']}"
-                                    for item in database.execute(
-                            "SELECT gap FROM coverage WHERE gap IS NOT NULL AND status != 'complete'"))
-                    gaps.extend(f"{index_name}/{shard.get('shard_id', 'default')}: {gap}"
-                                for gap in shard.get("gaps", ()))
+                        if not use_router:
+                            gaps.extend(f"{index_name}/{shard_id_val}: {item['gap']}"
+                                        for item in database.execute(
+                                "SELECT gap FROM coverage WHERE gap IS NOT NULL AND status != 'complete'"))
+                    if not use_router:
+                        gaps.extend(f"{index_name}/{shard_id_val}: {gap}"
+                                    for gap in shard.get("gaps", ()))
             found.sort(key=lambda item: (item["identity"], item["index"], item["shard_id"]))
             return found[offset:offset + limit], gaps, len(found) > offset + limit, offset
         return self._execute("find", parameters, operation)
@@ -2281,12 +2698,41 @@ class RetrievalCore:
 
         def operation(deadline: float):
             frontier, seen, results, gaps = {identity}, {identity}, [], []
+            use_router = self._can_use_router_cache()
+            preflighted_facts: dict[tuple[str, str, str], _ShardSnapshot] = {}
             for level in range(1, depth + 1):
                 self._check_deadline(deadline)
                 next_frontier = set()
+                frontier_kinds = {identity_kind(eid) for eid in frontier}
+                has_unknown_kind = None in frontier_kinds
+                known_f_kinds = {k for k in frontier_kinds if k is not None}
                 for index_name in sorted(self.indexes):
                     self._check_deadline(deadline)
                     for shard in self.indexes[index_name]:
+                        if use_router:
+                            skey = _shard_key(shard)
+                            facts = preflighted_facts.get(skey)
+                            if facts is None:
+                                with self._routed_read(shard, deadline, read_rows=False) as (rfacts, _):
+                                    facts = rfacts
+                                preflighted_facts[skey] = facts
+                            prof = self._router.get_profile(
+                                shard, facts, open_db=lambda s=shard: self._database(s, deadline)
+                            )
+                            if not prof.edge_relations:
+                                continue
+                            if kinds and prof.edge_relations.isdisjoint(kinds):
+                                continue
+                            if not has_unknown_kind:
+                                prof = self._router.ensure_relation_endpoint_kinds(
+                                    shard, facts, lambda s=shard: self._database(s, deadline)
+                                )
+                                if (
+                                    prof.relation_endpoint_kinds is not None
+                                    and "*" not in prof.relation_endpoint_kinds
+                                    and prof.relation_endpoint_kinds.isdisjoint(known_f_kinds)
+                                ):
+                                    continue
                         with closing(self._database(shard, deadline)) as database:
                             for current in sorted(frontier):
                                 sql = "SELECT * FROM relations WHERE (source_id=? OR target_id=?)"
@@ -2316,6 +2762,137 @@ class RetrievalCore:
                     break
             return results, gaps, False, 0, False
         return self._execute("trace", parameters, operation)
+
+    def expand(self, *, ref: str, max_depth: int | None = None) -> dict[str, Any]:
+        """Bounded multi-tool neighborhood expansion for ``ref``, routed and LRU-memoized."""
+        parsed = LogicalIdentity.parse(ref)
+        kind_val = parsed.kind.value
+        raw_depth = 2 if max_depth is None else int(max_depth)
+        if isinstance(max_depth, bool) or raw_depth < 1:
+            raise ValueError("expand depth bound exceeded")
+        depth = max(1, min(raw_depth, self.limits.max_depth, self.graph_settings.max_call_depth))
+        parameters = {"ref": ref, "max_depth": depth}
+        request_hash = self._request_hash("expand", parameters)
+        use_cache = self._can_use_router_cache()
+        cache_key = ("expand", request_hash, self.limits, self.graph_settings) if use_cache else None
+
+        with self._query_scope("expand", parameters) as work:
+            started = work.started
+            deadline = started + self.limits.timeout_ms / 1000
+            if cache_key is not None:
+                cached = self._query_cache.get(cache_key)
+                if isinstance(cached, CachedQueryEntry):
+                    from appsec_review.storage.validation import validation_scope
+                    try:
+                        if self._all_shards_prevalidated(cached.verified_shards):
+                            self._check_deadline(deadline)
+                            self._preflight_cached_shards(cached.verified_shards, deadline)
+                        else:
+                            with validation_scope(self.run_root, snapshot=self._validation_snapshot):
+                                self._check_deadline(deadline)
+                                self._preflight_cached_shards(cached.verified_shards, deadline)
+                        response = self._envelope(
+                            tool="expand",
+                            results=deep_clone_json(list(cached.results)),
+                            gaps=list(cached.gaps),
+                            started=started,
+                            request_hash=request_hash,
+                            truncated=cached.operation_truncated,
+                            status="ok",
+                        )
+                    except sqlite3.OperationalError as exc:
+                        if "interrupted" not in str(exc).lower():
+                            raise
+                        response = self._envelope(
+                            tool="expand",
+                            results=[],
+                            gaps=["query execution-time budget exceeded"],
+                            started=started,
+                            request_hash=request_hash,
+                            truncated=True,
+                            status="timeout",
+                        )
+                    work.complete(response, duration_ms=response["duration_ms"])
+                    return response
+
+            def run_expand(_dl: float) -> tuple[list[dict[str, Any]], list[str], bool, int, bool]:
+                first = self.find(identity=ref, limit=20)
+                if first["status"] == "timeout":
+                    raise sqlite3.OperationalError("interrupted")
+                all_rows: list[dict[str, Any]] = list(first["results"])
+                all_gaps: list[str] = list(first["coverage_gaps"])
+                trunc = bool(first["truncated"])
+
+                steps: list[tuple[str, dict[str, Any]]] = []
+                if kind_val == "sink_site":
+                    steps.extend(("query_code_graph", {"mode": m, "subject": ref}) for m in ("guards", "ranges", "paths"))
+                elif kind_val == "entry_point":
+                    steps.append(("query_code_graph", {"mode": "paths", "subject": ref}))
+                elif kind_val == "symbol":
+                    steps.extend((
+                        ("query_code_graph", {"mode": "callers", "subject": ref, "depth": depth}),
+                        ("query_code_graph", {"mode": "callees", "subject": ref, "depth": depth}),
+                        ("query_code_graph", {"mode": "sinks", "subject": ref}),
+                    ))
+                elif kind_val in {"tool_observation", "source_file", "component", "build_unit"}:
+                    steps.append(("trace", {"identity": ref, "depth": 1}))
+
+                for step_tool, step_params in steps:
+                    sub = getattr(self, step_tool)(**step_params)
+                    if sub["status"] == "timeout":
+                        raise sqlite3.OperationalError("interrupted")
+                    all_rows.extend(sub["results"])
+                    all_gaps.extend(sub["coverage_gaps"])
+                    trunc = trunc or bool(sub["truncated"])
+
+                related: list[str] = []
+                for root_row in first["results"][:1]:
+                    res_payload = ((root_row.get("payload") or {}).get("result") or {})
+                    if isinstance(res_payload, Mapping):
+                        for holder_key in ("sink", "entry_point", "caller", "callee", "function", "enclosing_function"):
+                            holder = res_payload.get(holder_key)
+                            if isinstance(holder, Mapping):
+                                cand = holder.get("identity") or holder.get("symbol")
+                                if isinstance(cand, str) and _LOGICAL_IDENTITY_RE.fullmatch(cand) and cand != ref:
+                                    related.append(cand)
+                        sym_direct = res_payload.get("symbol")
+                        if isinstance(sym_direct, str) and _LOGICAL_IDENTITY_RE.fullmatch(sym_direct) and sym_direct != ref:
+                            related.append(sym_direct)
+                if related:
+                    resolved_rel = self.resolve_identities(dict.fromkeys(related))
+                    for rel_resp in resolved_rel.values():
+                        if rel_resp["status"] == "timeout":
+                            raise sqlite3.OperationalError("interrupted")
+                        all_rows.extend(rel_resp["results"])
+                        all_gaps.extend(rel_resp["coverage_gaps"])
+                        trunc = trunc or bool(rel_resp["truncated"])
+
+                deduped: dict[str, dict[str, Any]] = {}
+                anon_idx = 0
+                for r in all_rows:
+                    if isinstance(r, Mapping):
+                        rk = str(r.get("identity") or r.get("relation_id") or f"_row_{anon_idx}")
+                        anon_idx += 1
+                        deduped.setdefault(rk, dict(r))
+                bounded_g = list(dict.fromkeys(all_gaps))[:20]
+                return list(deduped.values()), bounded_g, False, 0, trunc
+
+            response = self._execute_response(work, run_expand)
+            if cache_key is not None and response.get("status") == "ok":
+                entry = make_cached_query_entry(
+                    results=response["results"],
+                    gaps=response["coverage_gaps"],
+                    has_more=False,
+                    offset=0,
+                    operation_truncated=bool(response["truncated"]),
+                    page_cursors=None,
+                    verified_shards=self._verified_shard_stamps(tuple(dict.keys(self.indexes))),
+                    snapshot_hits=work.snapshot_cache_hits,
+                    route_cache_hit=work.route_cache_hit,
+                )
+                self._query_cache.put(cache_key, entry)
+            work.complete(response, duration_ms=response["duration_ms"])
+            return response
 
     def resolve_evidence(self, *, identity: str, limit: int = 50) -> dict[str, Any]:
         parsed = LogicalIdentity.parse(identity)
@@ -2453,9 +3030,17 @@ class RetrievalCore:
             produced_ids: set[str] | None = None
             if producing_build_action is not None:
                 produced_ids = set()
+                use_router = self._can_use_router_cache()
                 for relation_index in sorted(self.indexes):
                     for relation_shard in self.indexes[relation_index]:
                         self._check_deadline(deadline)
+                        if use_router:
+                            with self._routed_read(relation_shard, deadline, read_rows=False) as (rfacts, _):
+                                rprof = self._router.get_profile(
+                                    relation_shard, rfacts, open_db=lambda s=relation_shard: self._database(s, deadline)
+                                )
+                                if RelationKind.GENERATED_FROM.value not in rprof.edge_relations:
+                                    continue
                         with closing(self._database(relation_shard, deadline)) as database:
                             produced_ids.update(str(row[0]) for row in database.execute(
                                 "SELECT source_id FROM relations WHERE kind=? AND target_id=? "
@@ -2634,14 +3219,37 @@ class RetrievalCore:
                        "WHERE " + " AND ".join(clauses) + " ORDER BY e.identity LIMIT ?")
                 values.append(offset + limit + 1)
                 shard_id = str(identity.get("shard_id", "default"))
-                with closing(self._database(identity, deadline)) as database:
-                    for row in database.execute(sql, values):
-                        item = self._entity(row, "observations")
-                        item["shard_id"] = shard_id
-                        found.append(item)
-                    gaps.extend(f"observations/{shard_id}: {row['gap']}" for row in database.execute(
-                        "SELECT gap FROM coverage WHERE gap IS NOT NULL AND status != 'complete'"))
-                gaps.extend(f"observations/{shard_id}: {gap}" for gap in identity.get("gaps", ()))
+                if self._can_use_router_cache():
+                    with self._routed_read(identity, deadline, read_rows=False) as (facts, _):
+                        prof = self._router.get_profile(
+                            identity, facts, open_db=lambda s=identity: self._database(s, deadline)
+                        )
+                        gaps.extend(
+                            f"observations/{shard_id}: {g}"
+                            for g in self._router.shard_gaps(identity, facts, incomplete_only=True)
+                        )
+                        if "tool_observation" not in prof.entity_kinds:
+                            continue
+                        if path is not None:
+                            prof = self._router.ensure_file_paths(
+                                identity, facts, lambda s=identity: self._database(s, deadline)
+                            )
+                            if prof.file_paths is not None and path not in prof.file_paths:
+                                continue
+                    with closing(self._database(identity, deadline)) as database:
+                        for row in database.execute(sql, values):
+                            item = self._entity(row, "observations")
+                            item["shard_id"] = shard_id
+                            found.append(item)
+                else:
+                    with closing(self._database(identity, deadline)) as database:
+                        for row in database.execute(sql, values):
+                            item = self._entity(row, "observations")
+                            item["shard_id"] = shard_id
+                            found.append(item)
+                        gaps.extend(f"observations/{shard_id}: {row['gap']}" for row in database.execute(
+                            "SELECT gap FROM coverage WHERE gap IS NOT NULL AND status != 'complete'"))
+                    gaps.extend(f"observations/{shard_id}: {gap}" for gap in identity.get("gaps", ()))
             found.sort(key=lambda item: (item["shard_id"], item["identity"]))
             return found[offset:offset + limit], gaps, len(found) > offset + limit, offset
         return self._execute("query_codeql", parameters, operation)
@@ -2861,8 +3469,17 @@ class RetrievalCore:
         if not shards:
             return {}, ["accepted scanner_correlation lead facts are unavailable: suppression and duplicate "
                         "state is unknown"]
-        states: dict[str, Mapping[str, Any]] = {}
         candidate_bound = max(1_000, self.limits.max_results * 100)
+        use_router = self._can_use_router_cache()
+        stamps_list: list[tuple[tuple[str, str, str], tuple[int, ...]]] = []
+        if use_router:
+            for shard in shards:
+                with self._routed_read(shard, deadline, read_rows=False) as (facts, _):
+                    stamps_list.append((_shard_key(shard), facts.stamp))
+            cached_ls = self._router.get_lead_states(tuple(stamps_list), candidate_bound)
+            if cached_ls is not None:
+                return cached_ls[0], list(cached_ls[1])
+        states: dict[str, Mapping[str, Any]] = {}
         for shard in shards:
             with closing(self._database(shard, deadline)) as database:
                 for row in database.execute(
@@ -2870,12 +3487,17 @@ class RetrievalCore:
                         "AND json_extract(payload_json, '$.fact_type') = 'lead'"):
                     self._check_deadline(deadline)
                     if len(states) >= candidate_bound:
-                        return {}, ["scanner lead-state candidate bound exceeded; narrow the observation query"]
+                        bound_gaps = ["scanner lead-state candidate bound exceeded; narrow the observation query"]
+                        if use_router:
+                            self._router.put_lead_states(tuple(stamps_list), candidate_bound, {}, bound_gaps)
+                        return {}, bound_gaps
                     result = json.loads(row["payload_json"]).get("result") or {}
                     if isinstance(result.get("observation_id"), str):
                         states[result["observation_id"]] = {key: result.get(key) for key in (
                             "suppressed", "suppression_status", "suppression_ids", "duplicate_of", "duplicate_method",
                             "component_id", "flow_ids")}
+        if use_router:
+            self._router.put_lead_states(tuple(stamps_list), candidate_bound, states, ())
         return states, []
 
     def query_dfd_controls(self, *, subject: str, view: str = "assessment", limit: int = 20,
@@ -3015,6 +3637,24 @@ class RetrievalCore:
                         values.extend((relation, target))
                 sql = ("SELECT e.*, l.* FROM entities e LEFT JOIN locations l ON l.entity_id=e.identity WHERE " +
                        " AND ".join(clauses) + " ORDER BY e.identity")
+                if self._can_use_router_cache():
+                    with self._routed_read(identity, deadline, read_rows=False) as (facts, _):
+                        prof = self._router.get_profile(
+                            identity, facts, open_db=lambda s=identity: self._database(s, deadline)
+                        )
+                        skip_obs_shard = "tool_observation" not in prof.entity_kinds
+                        if not skip_obs_shard and path is not None:
+                            prof = self._router.ensure_file_paths(
+                                identity, facts, lambda s=identity: self._database(s, deadline)
+                            )
+                            if prof.file_paths is not None and path not in prof.file_paths:
+                                skip_obs_shard = True
+                        if skip_obs_shard:
+                            for c_area, c_status, c_gap in sorted(facts.coverage, key=lambda r: r[0]):
+                                if c_status != "complete":
+                                    gaps.append(f"observations/{shard_id}: {c_area}: {c_status}: {c_gap}")
+                            gaps.extend(f"observations/{shard_id}: {gap}" for gap in summarize_shard_coverage_gaps(list(identity.get("gaps", ()))))
+                            continue
                 with closing(self._database(identity, deadline)) as database:
                     for row in database.execute(sql, values):
                         self._check_deadline(deadline)
@@ -3189,6 +3829,115 @@ class RetrievalCore:
             gaps: list[str] = []
             if "build_security" not in self.indexes:
                 return [], ["build_security index is unavailable"], False, offset
+            if self._can_use_router_cache():
+                matched_refs: list[tuple[str, Mapping[str, Any], str]] = []
+                for identity in self.indexes["build_security"]:
+                    self._check_deadline(deadline)
+                    shard_id = str(identity.get("shard_id", "default"))
+                    if shard is not None and shard_id != shard:
+                        continue
+                    skey = _shard_key(identity)
+                    with self._routed_read(identity, deadline, read_rows=False) as (facts, _):
+                        gaps.extend(
+                            f"build_security/{shard_id}: {g}"
+                            for g in self._router.shard_gaps(identity, facts, incomplete_only=True)
+                        )
+                        prof = self._router.get_profile(
+                            identity, facts, open_db=lambda s=identity: self._database(s, deadline)
+                        )
+                        if not prof.entity_kinds:
+                            continue
+                        bs_idx = self._router.get_build_security_index(skey, facts.stamp)
+                        if bs_idx is None:
+                            all_ids: list[str] = []
+                            facet_lists: dict[tuple[str, str], set[str]] = {}
+                            with closing(self._database(identity, deadline)) as database:
+                                for idx_r, r_meta in enumerate(
+                                    database.execute("SELECT identity, payload_json FROM entities ORDER BY identity")
+                                ):
+                                    if (idx_r & 127) == 0:
+                                        self._check_deadline(deadline)
+                                    eid_val = str(r_meta["identity"])
+                                    all_ids.append(eid_val)
+                                    pl = json.loads(r_meta["payload_json"])
+                                    raw_prod = pl.get("producer")
+                                    prod_val = (
+                                        (raw_prod.get("job") or raw_prod.get("tool"))
+                                        if isinstance(raw_prod, Mapping)
+                                        else raw_prod
+                                    )
+                                    facet_map = {
+                                        "project": pl.get("project"),
+                                        "build_root": pl.get("build_root"),
+                                        "build_action": pl.get("build_action_id"),
+                                        "configuration": pl.get("configuration"),
+                                        "compile_unit": pl.get("compile_unit_id") or pl.get("compile_unit"),
+                                        "linked_artifact": (
+                                            pl.get("linked_artifact")
+                                            or pl.get("artifact_id")
+                                            or pl.get("linked_artifact_ids")
+                                        ),
+                                        "producer": prod_val,
+                                        "shard": shard_id,
+                                    }
+                                    for fk_name, fk_actual in facet_map.items():
+                                        if isinstance(fk_actual, (list, tuple, set)):
+                                            for sub_v in fk_actual:
+                                                facet_lists.setdefault((fk_name, str(sub_v)), set()).add(eid_val)
+                                        else:
+                                            facet_lists.setdefault((fk_name, str(fk_actual)), set()).add(eid_val)
+                            bs_idx = self._router.put_build_security_index(
+                                skey,
+                                facts.stamp,
+                                BuildSecurityShardIndex(
+                                    all_identities=tuple(all_ids),
+                                    by_facet={k: frozenset(v) for k, v in facet_lists.items()},
+                                ),
+                            )
+                        if not filters:
+                            cand_ids = bs_idx.all_identities
+                        else:
+                            sets = [
+                                bs_idx.by_facet.get((fk_n, expected_v), frozenset())
+                                for fk_n, expected_v in filters.items()
+                            ]
+                            if not all(sets):
+                                continue
+                            intersected = set(min(sets, key=len))
+                            for other_s in sets:
+                                intersected &= other_s
+                                if not intersected:
+                                    break
+                            if not intersected:
+                                continue
+                            cand_ids = tuple(eid_v for eid_v in bs_idx.all_identities if eid_v in intersected)
+                        matched_refs.extend((shard_id, identity, eid_v) for eid_v in cand_ids)
+                matched_refs.sort(key=lambda r: (r[0], r[2]))
+                has_more = len(matched_refs) > offset + limit
+                page_refs = matched_refs[offset : offset + limit]
+                by_shard_page: dict[tuple[str, str, str], tuple[str, Mapping[str, Any], list[str]]] = {}
+                for sh_id, sh_desc, eid_v in page_refs:
+                    sk = _shard_key(sh_desc)
+                    if sk not in by_shard_page:
+                        by_shard_page[sk] = (sh_id, sh_desc, [])
+                    by_shard_page[sk][2].append(eid_v)
+                for sh_id, sh_desc, eids_for_sh in by_shard_page.values():
+                    with closing(self._database(sh_desc, deadline)) as database:
+                        for start in range(0, len(eids_for_sh), 500):
+                            self._check_deadline(deadline)
+                            batch_ids = eids_for_sh[start:start + 500]
+                            slots = ",".join("?" for _ in batch_ids)
+                            for row in database.execute(
+                                f"SELECT e.*, l.* FROM entities e LEFT JOIN locations l ON l.entity_id=e.identity "
+                                f"WHERE e.identity IN ({slots}) ORDER BY e.identity",
+                                batch_ids,
+                            ):
+                                item = self._entity(row, "build_security")
+                                item["shard_id"] = sh_id
+                                found.append(item)
+                found.sort(key=lambda item: (item["shard_id"], item["identity"]))
+                return found, gaps, has_more, offset
+
             for identity in self.indexes["build_security"]:
                 self._check_deadline(deadline)
                 shard_id = str(identity.get("shard_id", "default"))
@@ -3199,7 +3948,9 @@ class RetrievalCore:
                         "SELECT e.*, l.* FROM entities e LEFT JOIN locations l ON l.entity_id=e.identity "
                         "ORDER BY e.identity"
                     )
-                    for row in rows:
+                    for idx_r, row in enumerate(rows):
+                        if (idx_r & 127) == 0:
+                            self._check_deadline(deadline)
                         payload = json.loads(row["payload_json"])
                         if matches(payload, shard_id):
                             item = self._entity(row, "build_security")

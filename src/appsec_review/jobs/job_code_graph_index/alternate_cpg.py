@@ -118,6 +118,210 @@ CPG_EDGE_KINDS: tuple[str, ...] = (
     "FN_TO_SINK",
 )
 
+CALL_SITE_GAP_REASONS: frozenset[str] = frozenset({
+    "ambiguous_call_target",
+    "unresolved_call_context",
+    "disputed_call_target",
+    "ambiguous_syntactic_call",
+    "syntactic_call_candidates_omitted",
+    "clangd_noncallable_target",
+    "clangd_occurrences_unavailable",
+    "call_occurrence_unavailable",
+    "alternate_cpg_projection_limited",
+    "source_span_unavailable",
+    "source_identity_unavailable",
+    "ambiguous_guard_context",
+    "dataflow_unmapped_step",
+})
+
+OVERFLOW_BUCKET_GAP_REASONS: frozenset[str] = frozenset({
+    "tree_sitter_cfg_partial",
+    "ambiguous_enclosing_function",
+    "sarif_unmapped_step",
+    "sarif_unindexed_steps",
+    "cfg_unmodeled_construct",
+    "cfg_missing_condition",
+})
+
+_SEMICOLON_GAP_SPLIT_RE = re.compile(r"; (?=[a-z][a-z0-9_]*:)")
+_BUCKETED_GAP_RE = re.compile(
+    r"^([a-z][a-z0-9_]*): component=([^\s]+) count=([0-9]+) samples=\[(.*)\]$"
+)
+_REASON_GAP_RE = re.compile(r"^([a-z][a-z0-9_]*):\s*(.+)$")
+_UNIQUE_SITE_SUFFIX_RE = re.compile(
+    r"\s+\((?:asr:[a-z0-9_]+:[0-9a-f]{16,64}|rel:[0-9a-f]{16,64}|cpg:[^)]+)\)$"
+)
+_LONG_ASR_RE = re.compile(r"\b(asr:[a-z0-9_]+:[0-9a-f]{12})[0-9a-f]{20,52}\b")
+_LONG_REL_RE = re.compile(r"\b(rel:[0-9a-f]{12})[0-9a-f]{20,52}\b")
+_OPAQUE_SCHEMES: frozenset[str] = frozenset({
+    "asr", "rel", "cpg", "cfgfn", "graph", "truncated", "component",
+})
+_SOURCE_EXTS: frozenset[str] = frozenset({
+    ".c", ".cc", ".cpp", ".cxx", ".h", ".hh", ".hpp", ".hxx",
+    ".py", ".pyi", ".js", ".jsx", ".ts", ".tsx", ".mjs", ".cjs",
+    ".java", ".kt", ".kts", ".go", ".rs", ".cs", ".rb", ".php", ".swift", ".m", ".mm",
+})
+
+
+def _compact_sample_site(site: str, *, max_chars: int = 42) -> str:
+    cleaned = _UNIQUE_SITE_SUFFIX_RE.sub("", site.strip())
+    if cleaned.endswith("; full record retained in JSONL"):
+        cleaned = cleaned[: -len("; full record retained in JSONL")].strip()
+    cleaned = (
+        cleaned.replace("; ", " | ")
+        .replace(";", "|")
+        .replace(",", "|")
+        .replace("[", "(")
+        .replace("]", ")")
+    )
+    cleaned = _LONG_ASR_RE.sub(r"\1..", cleaned)
+    cleaned = _LONG_REL_RE.sub(r"\1..", cleaned)
+    if len(cleaned) > max_chars:
+        cleaned = cleaned[: max_chars - 3] + "..."
+    return cleaned
+
+
+def _extract_component_and_sample(detail: str) -> tuple[str, str]:
+    base = _UNIQUE_SITE_SUFFIX_RE.sub("", detail.strip())
+    if base.endswith("; full record retained in JSONL"):
+        base = base[: -len("; full record retained in JSONL")].strip()
+    head = base.split(":", 1)[0].split(" ", 1)[0].strip().lstrip("./")
+    scheme = head.split(":", 1)[0]
+    if head and scheme not in _OPAQUE_SCHEMES:
+        if "/" in head:
+            comp = head.split("/", 1)[0] or "."
+            return comp, _compact_sample_site(base)
+        dot_idx = head.rfind(".")
+        if dot_idx > 0 and head[dot_idx:].lower() in _SOURCE_EXTS:
+            return ".", _compact_sample_site(base)
+    return "unscoped", _compact_sample_site(base)
+
+
+def bucket_call_site_coverage_gaps(
+    gaps: Iterable[str],
+    *,
+    max_samples: int = 3,
+    overflow_threshold: int = 3,
+    max_total_bytes: int = 3_800,
+) -> list[str]:
+    """Deterministically bucket call-site coverage gaps by ``(component_or_dir, reason_code)``."""
+    bucket_counts: dict[tuple[str, str], int] = defaultdict(int)
+    bucket_samples: dict[tuple[str, str], set[str]] = defaultdict(set)
+    raw_expanded: list[str] = []
+
+    for raw_item in gaps:
+        if raw_item is None:
+            continue
+        text = str(raw_item).strip()
+        if not text:
+            continue
+        parts = _SEMICOLON_GAP_SPLIT_RE.split(text) if "; " in text else [text]
+        for part in parts:
+            part_str = part.strip()
+            if not part_str:
+                continue
+            m_bucket = _BUCKETED_GAP_RE.match(part_str)
+            if m_bucket is not None:
+                r_code, comp, cnt_s, samp_s = m_bucket.groups()
+                bkey = (comp, r_code)
+                bucket_counts[bkey] += int(cnt_s)
+                for s_tok in samp_s.split(","):
+                    st = s_tok.strip()
+                    if st:
+                        bucket_samples[bkey].add(st)
+            else:
+                raw_expanded.append(part_str)
+
+    unique_raw = list(dict.fromkeys(raw_expanded))
+    overflow_groups: dict[tuple[str, str], list[str]] = defaultdict(list)
+    passthrough: list[str] = []
+
+    for item in unique_raw:
+        m_reason = _REASON_GAP_RE.match(item)
+        if m_reason is None:
+            passthrough.append(item.replace("; ", ", "))
+            continue
+        reason_code, detail = m_reason.groups()
+        if reason_code in CALL_SITE_GAP_REASONS:
+            comp, sample = _extract_component_and_sample(detail)
+            bkey = (comp, reason_code)
+            bucket_counts[bkey] += 1
+            if sample:
+                bucket_samples[bkey].add(sample)
+        elif reason_code in OVERFLOW_BUCKET_GAP_REASONS:
+            comp, _ = _extract_component_and_sample(detail)
+            overflow_groups[(comp, reason_code)].append(item)
+        else:
+            passthrough.append(item.replace("; ", ", "))
+
+    eff_threshold = 0 if len(unique_raw) > 50 else overflow_threshold
+    verbatim_overflow: list[str] = []
+    for okey, oitems in overflow_groups.items():
+        if len(oitems) <= eff_threshold and okey not in bucket_counts:
+            verbatim_overflow.extend(oitems)
+        else:
+            bucket_counts[okey] += len(oitems)
+            for oitem in oitems:
+                m_r = _REASON_GAP_RE.match(oitem)
+                det = m_r.group(2) if m_r is not None else oitem
+                _, sample = _extract_component_and_sample(det)
+                if sample:
+                    bucket_samples[okey].add(sample)
+
+    ordered_entries: list[tuple[str, int, str]] = []
+    for item in passthrough:
+        ordered_entries.append((item, 1, "passthrough"))
+    for item in verbatim_overflow:
+        ordered_entries.append((item.replace("; ", ", "), 1, "overflow_verbatim"))
+    sample_cap = 22 if len(bucket_counts) > 18 else 42
+    for comp, reason_code in sorted(
+        bucket_counts,
+        key=lambda k: (k[1] == "alternate_cpg_gap_buckets_omitted", k[0], k[1]),
+    ):
+        total = bucket_counts[(comp, reason_code)]
+        samples_sorted = list(
+            dict.fromkeys(
+                _compact_sample_site(s, max_chars=sample_cap)
+                for s in sorted(bucket_samples.get((comp, reason_code), ()))
+            )
+        )[:max_samples]
+        formatted = (
+            f"{reason_code}: component={comp} count={total} "
+            f"samples=[{', '.join(samples_sorted)}]"
+        )
+        ordered_entries.append((formatted, total, f"{comp}/{reason_code}"))
+
+    if not ordered_entries:
+        return []
+
+    total_json_bytes = len(json.dumps([e[0] for e in ordered_entries]).encode("utf-8"))
+    if total_json_bytes <= max_total_bytes:
+        return [e[0] for e in ordered_entries]
+
+    budget = max(512, max_total_bytes - 180)
+    kept: list[str] = []
+    used_bytes = 2
+    omitted_count = 0
+    omitted_labels: list[str] = []
+    for idx, (entry_text, entry_count, label) in enumerate(ordered_entries):
+        encoded_len = len(json.dumps(entry_text).encode("utf-8")) + (2 if kept else 0)
+        if used_bytes + encoded_len <= budget:
+            kept.append(entry_text)
+            used_bytes += encoded_len
+        else:
+            for _rt, rem_count, rem_label in ordered_entries[idx:]:
+                omitted_count += rem_count
+                if len(omitted_labels) < max_samples:
+                    omitted_labels.append(_compact_sample_site(rem_label, max_chars=sample_cap))
+            break
+    if omitted_count > 0:
+        kept.append(
+            f"alternate_cpg_gap_buckets_omitted: component=* count={omitted_count} "
+            f"samples=[{', '.join(omitted_labels)}]"
+        )
+    return kept
+
+
 _LANG_ALIASES: dict[str, str] = {
     "c": "cpp",
     "c++": "cpp",
@@ -1991,8 +2195,16 @@ def synthesize_alternate_cpg(
         if src_fn and dst_fn:
             rpayload = crel.get("payload") if isinstance(crel.get("payload"), Mapping) else {}
             base_kind = str(crel["kind"])
+            src_fn_path = str(nodes_by_id[src_fn].get("path") or "")
+            src_fn_line = int(rpayload.get("line") or nodes_by_id[src_fn].get("start_line") or 1)
+            crel_id_str = str(crel.get("relation_id") or "")
+            clangd_site = (
+                f"{src_fn_path}:{src_fn_line}" + (f" ({crel_id_str})" if crel_id_str else "")
+                if src_fn_path and src_fn_path != "unknown"
+                else crel_id_str
+            )
             if base_kind == "CALLS" and any(nodes_by_id[n]["node_kind"] != "function" for n in (src_fn, dst_fn)):
-                gaps.append(f"clangd_noncallable_target: {crel.get('relation_id')}")
+                gaps.append(f"clangd_noncallable_target: {clangd_site}")
                 base_kind = "REFERENCES"
             if base_kind == "CALLS" and isinstance(rpayload.get("ref_kind"), int) and (int(rpayload["ref_kind"]) & 16) == 0:
                 base_kind = "REFERENCES"
@@ -2000,7 +2212,7 @@ def synthesize_alternate_cpg(
             if not locations and rpayload.get("line"):
                 locations = [{"path": nodes_by_id[src_fn]["path"], "line": rpayload["line"]}]
             if int(rpayload.get("occurrences") or len(locations)) > len(locations) or not locations:
-                gaps.append(f"clangd_occurrences_unavailable: {crel.get('relation_id')}")
+                gaps.append(f"clangd_occurrences_unavailable: {clangd_site}")
             emitted_call = False
             for index, occurrence_loc in enumerate(locations or [None]):
                 occ_kind = base_kind
@@ -2418,7 +2630,12 @@ def synthesize_alternate_cpg(
                     if len(cands) == 1 and not callee:
                         callee_fn = cands[0]
                     elif len(cands) > 1:
-                        gaps.append(f"ambiguous_call_target: {fid or f'{fpath}:{sline}'}")
+                        amb_site = (
+                            f"{fpath}:{sline}" + (f" ({fid})" if fid else "")
+                            if fpath and fpath != "unknown"
+                            else str(fid or f"{fpath}:{sline}")
+                        )
+                        gaps.append(f"ambiguous_call_target: {amb_site}")
             if caller_fn and callee_fn and all(
                 nodes_by_id[n]["node_kind"] == "function" for n in (caller_fn, callee_fn)
             ):
@@ -2454,7 +2671,12 @@ def synthesize_alternate_cpg(
                     "location": fact_loc_clean,
                     "guard_dominators": doms, "is_entrypoint": False,
                 }
-                gaps.append(f"unresolved_call_context: {fid or f'{fpath}:{sline}'}")
+                unres_site = (
+                    f"{fpath}:{sline}" + (f" ({fid})" if fid else "")
+                    if fpath and fpath != "unknown"
+                    else str(fid or f"{fpath}:{sline}")
+                )
+                gaps.append(f"unresolved_call_context: {unres_site}")
                 if caller_fn:
                     _add_edge(
                         edge_kind="REFERENCES", edge_subtype="unresolved_call_context",
@@ -2546,7 +2768,15 @@ def synthesize_alternate_cpg(
                     and nodes_by_id.get(s_fn, {}).get("node_kind") == "function"
                     and nodes_by_id.get(d_fn, {}).get("node_kind") == "function"
                 ):
-                    gaps.append(f"call_occurrence_unavailable: {rel.get('relation_id')}")
+                    s_fn_path = str(nodes_by_id[s_fn].get("path") or "")
+                    s_fn_line = int(nodes_by_id[s_fn].get("start_line") or 1)
+                    rel_id_val = str(rel.get("relation_id") or "")
+                    occ_site = (
+                        f"{s_fn_path}:{s_fn_line}" + (f" ({rel_id_val})" if rel_id_val else "")
+                        if s_fn_path and s_fn_path != "unknown"
+                        else rel_id_val
+                    )
+                    gaps.append(f"call_occurrence_unavailable: {occ_site}")
                     _add_edge(
                         edge_kind="CALLS",
                         source_id=s_fn,
@@ -2686,7 +2916,25 @@ def synthesize_alternate_cpg(
                     rp == epath and rl == eline for rp, rl, _ in ref_coords
                 ):
                     _mark_edge_disputed(eobj, reason=c_amb, contradiction=contradiction_rec)
-        gaps.append(f"disputed_call_target: {c_src or crel_item.get('relation_id')}")
+        disp_path, disp_line = "", 0
+        for peid in primary_edge_ids:
+            if peid in edges_by_id:
+                disp_path = str(edges_by_id[peid].get("path") or "")
+                disp_line = int(edges_by_id[peid].get("line") or 0)
+                if disp_path and disp_path != "unknown":
+                    break
+        if (not disp_path or disp_path == "unknown") and c_src in codeql_entity_by_id:
+            c_loc_obj = codeql_entity_by_id[c_src].get("location")
+            if isinstance(c_loc_obj, Mapping):
+                disp_path = str(c_loc_obj.get("path") or "")
+                disp_line = int(c_loc_obj.get("start_line") or 0)
+        disp_id = str(c_src or crel_item.get("relation_id") or "")
+        disp_site = (
+            f"{disp_path}:{disp_line or 1}" + (f" ({disp_id})" if disp_id else "")
+            if disp_path and disp_path != "unknown"
+            else disp_id
+        )
+        gaps.append(f"disputed_call_target: {disp_site}")
 
     # Detect cross-producer call-site target disagreements at identical located call occurrences.
     sem_calls_by_path_line: dict[tuple[str | None, int], list[dict[str, Any]]] = defaultdict(list)
@@ -3282,7 +3530,7 @@ def synthesize_alternate_cpg(
         dispositions=dispositions,
     )
     cpg_base["paths"] = precomputed_paths
-    cpg_base["gaps"] = list(dict.fromkeys([*gaps, *traversal.get("gaps", ())]))
+    cpg_base["gaps"] = bucket_call_site_coverage_gaps([*gaps, *traversal.get("gaps", ())])
     cpg_base["traversal"] = traversal
 
     resolution_breakdown: dict[str, int] = {tier: 0 for tier in RESOLUTION_TIERS}
@@ -3324,6 +3572,124 @@ def _match_node_query(node: Mapping[str, Any], query: str) -> bool:
     return False
 
 
+class CpgRuntimeIndex:
+    """Thread-safe lazy pre-indexed Alternate CPG lookup structures for fast repeated queries."""
+
+    __slots__ = (
+        "_edges", "_lock", "all_edge_kinds", "backward_adj_all", "cross_language_edge",
+        "forward_adj_all", "interproc_adj", "node_order", "node_rank", "nodes_by_id", "nodes_by_path",
+    )
+
+    def __init__(self, cpg: Mapping[str, Any]) -> None:
+        import threading
+        self._lock = threading.RLock()
+        self._edges: tuple[Mapping[str, Any], ...] = tuple(
+            e for e in cpg.get("edges", ()) if isinstance(e, Mapping)
+        )
+        nodes_by_id = {str(n["node_id"]): n for n in cpg.get("nodes", ()) if isinstance(n, Mapping)}
+        node_order = tuple(
+            sorted(
+                nodes_by_id,
+                key=lambda nid: (
+                    str(nodes_by_id[nid].get("path") or ""),
+                    int(nodes_by_id[nid].get("start_line") or 0),
+                    nid,
+                ),
+            )
+        )
+        by_path: dict[str, list[str]] = defaultdict(list)
+        for nid in node_order:
+            p = nodes_by_id[nid].get("path")
+            if isinstance(p, str) and p:
+                by_path[p].append(nid)
+        self.nodes_by_id: Mapping[str, Mapping[str, Any]] = nodes_by_id
+        self.node_order: tuple[str, ...] = node_order
+        self.node_rank: Mapping[str, int] = {nid: rank for rank, nid in enumerate(node_order)}
+        self.nodes_by_path: Mapping[str, tuple[str, ...]] = {k: tuple(v) for k, v in by_path.items()}
+        self.all_edge_kinds: frozenset[str] = frozenset(CPG_EDGE_KINDS)
+        self.forward_adj_all: Mapping[str, tuple[Mapping[str, Any], ...]] | None = None
+        self.backward_adj_all: Mapping[str, tuple[Mapping[str, Any], ...]] | None = None
+        self.interproc_adj: Mapping[str, tuple[Mapping[str, Any], ...]] | None = None
+        self.cross_language_edge: bool = False
+
+    def ensure_slice_adj(self, direction: str) -> Mapping[str, tuple[Mapping[str, Any], ...]]:
+        cur = self.forward_adj_all if direction == "forward" else self.backward_adj_all
+        if cur is not None:
+            return cur
+        with self._lock:
+            cur = self.forward_adj_all if direction == "forward" else self.backward_adj_all
+            if cur is not None:
+                return cur
+            adj_lists: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+            is_fwd = direction == "forward"
+            for nid in self.node_order:
+                n = self.nodes_by_id[nid]
+                fn_id = str(n.get("function_id") or "")
+                if (
+                    n.get("node_kind") == "cfg_block"
+                    and n.get("block_kind") == "entry"
+                    and fn_id
+                    and fn_id in self.nodes_by_id
+                    and fn_id != nid
+                ):
+                    bridge = {
+                        "edge_id": f"bridge:{fn_id}:{nid}",
+                        "edge_kind": "FLOWS_TO",
+                        "edge_subtype": "function_entry_bridge",
+                        "source_id": fn_id,
+                        "target_id": nid,
+                        "resolution_tier": str(self.nodes_by_id[fn_id].get("resolution_tier") or "syntactic_fallback"),
+                        "guard_dominators": [],
+                    }
+                    adj_lists[fn_id if is_fwd else nid].append(bridge)
+            for edge in self._edges:
+                if edge.get("edge_kind") not in self.all_edge_kinds:
+                    continue
+                src_id = str(edge.get("source_id") or "")
+                dst_id = str(edge.get("target_id") or "")
+                if src_id in self.nodes_by_id and dst_id in self.nodes_by_id:
+                    adj_lists[src_id if is_fwd else dst_id].append(edge)
+            sort_key = lambda e: (
+                str(e.get("edge_kind") or ""),
+                str(e.get("source_id") or ""),
+                str(e.get("target_id") or ""),
+            )
+            built = {k: tuple(sorted(v, key=sort_key)) for k, v in adj_lists.items()}
+            if is_fwd:
+                self.forward_adj_all = built
+            else:
+                self.backward_adj_all = built
+            return built
+
+    def ensure_interproc(self) -> tuple[Mapping[str, tuple[Mapping[str, Any], ...]], bool]:
+        if self.interproc_adj is not None:
+            return self.interproc_adj, self.cross_language_edge
+        with self._lock:
+            if self.interproc_adj is not None:
+                return self.interproc_adj, self.cross_language_edge
+            inter_kinds = {"CALLS", "TAINT_STEP", "FN_TO_SINK", "ENTRYPOINT_TO_FN"}
+            inter_adj: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+            cross_lang = False
+            for edge in self._edges:
+                if edge.get("edge_kind") not in inter_kinds:
+                    continue
+                src_id = str(edge.get("source_id") or "")
+                dst_id = str(edge.get("target_id") or "")
+                if src_id in self.nodes_by_id and dst_id in self.nodes_by_id:
+                    inter_adj[src_id].append(edge)
+                    if str(self.nodes_by_id[src_id].get("language") or "unknown") != str(
+                        self.nodes_by_id[dst_id].get("language") or "unknown"
+                    ):
+                        cross_lang = True
+            self.cross_language_edge = cross_lang
+            self.interproc_adj = {k: tuple(v) for k, v in inter_adj.items()}
+            return self.interproc_adj, cross_lang
+
+
+def build_cpg_runtime_index(cpg: Mapping[str, Any]) -> CpgRuntimeIndex:
+    return CpgRuntimeIndex(cpg)
+
+
 def find_interprocedural_paths(
     cpg: Mapping[str, Any],
     *,
@@ -3337,6 +3703,7 @@ def find_interprocedural_paths(
     diagnostics: dict[str, Any] | None = None,
     check_deadline: Callable[[], None] | None = None,
     dispositions: SourceDispositions | None = None,
+    runtime_index: CpgRuntimeIndex | None = None,
 ) -> list[dict[str, Any]]:
     """Deterministic, cycle-safe bounded inter-procedural call+dataflow path finder."""
     if isinstance(max_hops, bool) or not isinstance(max_hops, int) or not 1 <= max_hops <= 16:
@@ -3347,27 +3714,39 @@ def find_interprocedural_paths(
     stats = diagnostics if diagnostics is not None else {}
     stats.update(visited_states=0, inspected_edges=0, cuts={}, gaps=[], truncated=False)
 
-    nodes = {str(n["node_id"]): n for n in cpg.get("nodes", ()) if isinstance(n, Mapping)}
-    if not nodes:
-        return []
-    lang_filter = canonical_cpg_language(language) if language else None
-
-    inter_kinds = {"CALLS", "TAINT_STEP", "FN_TO_SINK", "ENTRYPOINT_TO_FN"}
-    adj: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
-    cross_language_edge = False
-    for edge in cpg.get("edges", ()):
+    if runtime_index is not None:
         if check_deadline:
             check_deadline()
-        if not isinstance(edge, Mapping) or edge.get("edge_kind") not in inter_kinds:
-            continue
-        src_id = str(edge.get("source_id") or "")
-        dst_id = str(edge.get("target_id") or "")
-        if src_id in nodes and dst_id in nodes:
-            adj[src_id].append(edge)
-            if str(nodes[src_id].get("language") or "unknown") != str(
-                nodes[dst_id].get("language") or "unknown"
-            ):
-                cross_language_edge = True
+        nodes = runtime_index.nodes_by_id
+        if not nodes:
+            return []
+        lang_filter = canonical_cpg_language(language) if language else None
+        ip_map, cross_language_edge = runtime_index.ensure_interproc()
+        adj: dict[str, list[Mapping[str, Any]]] = defaultdict(
+            list, {k: list(v) for k, v in ip_map.items()}
+        )
+    else:
+        nodes = {str(n["node_id"]): n for n in cpg.get("nodes", ()) if isinstance(n, Mapping)}
+        if not nodes:
+            return []
+        lang_filter = canonical_cpg_language(language) if language else None
+
+        inter_kinds = {"CALLS", "TAINT_STEP", "FN_TO_SINK", "ENTRYPOINT_TO_FN"}
+        adj = defaultdict(list)
+        cross_language_edge = False
+        for edge in cpg.get("edges", ()):
+            if check_deadline:
+                check_deadline()
+            if not isinstance(edge, Mapping) or edge.get("edge_kind") not in inter_kinds:
+                continue
+            src_id = str(edge.get("source_id") or "")
+            dst_id = str(edge.get("target_id") or "")
+            if src_id in nodes and dst_id in nodes:
+                adj[src_id].append(edge)
+                if str(nodes[src_id].get("language") or "unknown") != str(
+                    nodes[dst_id].get("language") or "unknown"
+                ):
+                    cross_language_edge = True
 
     start_ids: list[str] = []
     for nid in sorted(nodes):
@@ -3434,6 +3813,7 @@ def find_interprocedural_paths(
                     diagnostics=lang_diag,
                     check_deadline=check_deadline,
                     dispositions=dispositions,
+                    runtime_index=runtime_index,
                 )
                 merged_results.extend(sub_paths)
                 total_visited += int(lang_diag.get("visited_states", 0))
@@ -3632,6 +4012,7 @@ def compute_cpg_slice(
     edge_kinds: Sequence[str] | None = None,
     max_nodes: int = 100,
     check_deadline: Callable[[], None] | None = None,
+    runtime_index: CpgRuntimeIndex | None = None,
 ) -> dict[str, Any]:
     """Compute a deterministic backward or forward program slice over Alternate CPG."""
     if direction not in {"backward", "forward"}:
@@ -3647,14 +4028,27 @@ def compute_cpg_slice(
     if unknown_kinds:
         raise ValueError("unknown edge_kinds: " + ", ".join(unknown_kinds))
 
-    nodes = {str(n["node_id"]): n for n in cpg.get("nodes", ()) if isinstance(n, Mapping)}
     norm_p = _safe_rel_path(path) if path else None
-    node_order = sorted(nodes, key=lambda nid: (
-        str(nodes[nid].get("path") or ""), int(nodes[nid].get("start_line") or 0), nid))
-    node_rank = {nid: rank for rank, nid in enumerate(node_order)}
+    if runtime_index is not None:
+        if check_deadline:
+            check_deadline()
+        nodes = runtime_index.nodes_by_id
+        node_order: Sequence[str] = runtime_index.node_order
+        node_rank = runtime_index.node_rank
+        candidate_nids: Sequence[str] = (
+            runtime_index.nodes_by_path.get(norm_p, ())
+            if (criterion_node_id is None and norm_p and norm_p != "unknown")
+            else node_order
+        )
+    else:
+        nodes = {str(n["node_id"]): n for n in cpg.get("nodes", ()) if isinstance(n, Mapping)}
+        node_order = sorted(nodes, key=lambda nid: (
+            str(nodes[nid].get("path") or ""), int(nodes[nid].get("start_line") or 0), nid))
+        node_rank = {nid: rank for rank, nid in enumerate(node_order)}
+        candidate_nids = node_order
 
     seeds: list[str] = []
-    for nid in node_order:
+    for nid in candidate_nids:
         n = nodes[nid]
         if criterion_node_id is not None:
             if _match_node_query(n, criterion_node_id):
@@ -3692,38 +4086,42 @@ def compute_cpg_slice(
             "truncated": False,
         }
 
-    adj: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
-    for edge in cpg.get("edges", ()):
-        if check_deadline:
-            check_deadline()
-        if not isinstance(edge, Mapping) or edge.get("edge_kind") not in allowed_kinds:
-            continue
-        src, dst = str(edge.get("source_id") or ""), str(edge.get("target_id") or "")
-        if src in nodes and dst in nodes:
-            adj[src if direction == "forward" else dst].append(edge)
+    if runtime_index is not None and allowed_kinds == runtime_index.all_edge_kinds:
+        adj_map: Mapping[str, Sequence[Mapping[str, Any]]] = runtime_index.ensure_slice_adj(direction)
+    else:
+        adj: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+        for edge in cpg.get("edges", ()):
+            if check_deadline:
+                check_deadline()
+            if not isinstance(edge, Mapping) or edge.get("edge_kind") not in allowed_kinds:
+                continue
+            src, dst = str(edge.get("source_id") or ""), str(edge.get("target_id") or "")
+            if src in nodes and dst in nodes:
+                adj[src if direction == "forward" else dst].append(edge)
 
-    if "CALLS" in allowed_kinds:
-        for nid, n in nodes.items():
-            fn_id = str(n.get("function_id") or "")
-            if n["node_kind"] == "cfg_block" and fn_id and fn_id in nodes and fn_id != nid:
-                bridge = {
-                    "edge_id": f"bridge:{fn_id}:{nid}",
-                    "edge_kind": "FLOWS_TO",
-                    "edge_subtype": "function_entry_bridge",
-                    "source_id": fn_id,
-                    "target_id": nid,
-                    "resolution_tier": str(nodes[fn_id].get("resolution_tier") or "syntactic_fallback"),
-                    "guard_dominators": [],
-                }
-                if direction == "backward" and n.get("block_kind") == "entry":
-                    adj[nid].append(bridge)
-                elif direction == "forward" and n.get("block_kind") == "entry":
-                    adj[fn_id].append(bridge)
+        if "CALLS" in allowed_kinds:
+            for nid, n in nodes.items():
+                fn_id = str(n.get("function_id") or "")
+                if n["node_kind"] == "cfg_block" and fn_id and fn_id in nodes and fn_id != nid:
+                    bridge = {
+                        "edge_id": f"bridge:{fn_id}:{nid}",
+                        "edge_kind": "FLOWS_TO",
+                        "edge_subtype": "function_entry_bridge",
+                        "source_id": fn_id,
+                        "target_id": nid,
+                        "resolution_tier": str(nodes[fn_id].get("resolution_tier") or "syntactic_fallback"),
+                        "guard_dominators": [],
+                    }
+                    if direction == "backward" and n.get("block_kind") == "entry":
+                        adj[nid].append(bridge)
+                    elif direction == "forward" and n.get("block_kind") == "entry":
+                        adj[fn_id].append(bridge)
 
-    for key in adj:
-        adj[key].sort(
-            key=lambda e: (str(e.get("edge_kind") or ""), str(e.get("source_id") or ""), str(e.get("target_id") or ""))
-        )
+        for key in adj:
+            adj[key].sort(
+                key=lambda e: (str(e.get("edge_kind") or ""), str(e.get("source_id") or ""), str(e.get("target_id") or ""))
+            )
+        adj_map = adj
 
     distances: dict[str, int] = {}
     via_edge_kind: dict[str, str] = {}
@@ -3750,7 +4148,7 @@ def compute_cpg_slice(
         for curr in frontier:
             if check_deadline:
                 check_deadline()
-            for edge in adj.get(curr, ()):
+            for edge in adj_map.get(curr, ()):
                 if check_deadline:
                     check_deadline()
                 if inspected_edges >= MAX_TRAVERSAL_EDGES:
@@ -4382,7 +4780,7 @@ def build_run_alternate_cpg(
     )
     del ts_files, cql_facts, cql_rels, sarif_obs, clangd_syms, clangd_rels, symbol_decls, routes
     _reclaim_heap()
-    cpg["gaps"] = list(dict.fromkeys([*gaps, *cpg.get("gaps", ())]))
+    cpg["gaps"] = bucket_call_site_coverage_gaps([*gaps, *cpg.get("gaps", ())])
     return cpg, file_shas
 
 
@@ -4573,7 +4971,9 @@ def publish_alternate_cpg(
     seen_relation_ids: set[str] = set()
     can_consume = consume_cpg and isinstance(cpg, MutableMapping)
 
-    def record_payload(name: str, record: Any, label: str) -> tuple[dict[str, Any], bool]:
+    def record_payload(
+        name: str, record: Any, label: str, *, path_hint: str | None = None,
+    ) -> tuple[dict[str, Any], bool]:
         encoded = json.dumps(record, sort_keys=True, separators=(",", ":"))
         if sanitize_producer_data(encoded) == encoded:
             return {name + "_json": encoded}, False
@@ -4582,7 +4982,12 @@ def publish_alternate_cpg(
         bounded = sanitize_producer_data({name: record})[name]
         limited = bounded != record
         if limited:
-            gaps.append(f"alternate_cpg_projection_limited: {label}; full record retained in JSONL")
+            site_txt = (
+                f"{path_hint} ({label})"
+                if path_hint and path_hint != "unknown"
+                else label
+            )
+            gaps.append(f"alternate_cpg_projection_limited: {site_txt}")
             for item in bounded if isinstance(bounded, list) else [bounded]:
                 if isinstance(item, dict) and "exact" in item:
                     item["exact"] = False
@@ -4677,7 +5082,7 @@ def publish_alternate_cpg(
                     loc_obj = None
                     gaps.append(f"source_identity_unavailable: {npath}:{n.get('start_line')}: {exc}")
 
-            node_payload, _ = record_payload("cpg_node", n, str(n["node_id"]))
+            node_payload, _ = record_payload("cpg_node", n, str(n["node_id"]), path_hint=npath)
             payload = {
                 "schema": ALTERNATE_CPG_SCHEMA,
                 "cpg_record": "cpg_node",
@@ -4780,7 +5185,8 @@ def publish_alternate_cpg(
                     cval = ev_rec.get("confidence")
                     if isinstance(cval, (int, float)) and not isinstance(cval, bool):
                         min_ev_conf = min(min_ev_conf, max(0.0, float(cval)))
-        edge_payload, limited = record_payload("cpg_edges", elist, f"{src_val}->{dst_val}")
+        edge_ph = next((str(e.get("path")) for e in elist if e.get("path") and e.get("path") != "unknown"), None)
+        edge_payload, limited = record_payload("cpg_edges", elist, f"{src_val}->{dst_val}", path_hint=edge_ph)
         exact = (not limited) and (not disputed) and all(bool(edge.get("exact")) for edge in elist)
         del elist
         rel_payload: dict[str, Any] = {
@@ -4839,7 +5245,8 @@ def publish_alternate_cpg(
             plid = LogicalIdentity.derive(
                 EntityKind.DATAFLOW_PATH, snapshot, {"cpg_path_id": str(prec["path_id"])}
             )
-            path_payload, _ = record_payload("cpg_path", prec, str(prec["path_id"]))
+            path_ph = str(prec.get("source_path") or ((prec.get("hops") or [{}])[0].get("path") if prec.get("hops") else "") or "") or None
+            path_payload, _ = record_payload("cpg_path", prec, str(prec["path_id"]), path_hint=path_ph)
             if plid.value not in seen_entity_ids:
                 seen_entity_ids.add(plid.value)
                 full_path_payload: Mapping[str, Any] = {
@@ -4870,7 +5277,7 @@ def publish_alternate_cpg(
         cpg.clear()
         _reclaim_heap()
 
-    gaps_tuple = tuple(dict.fromkeys(gaps))
+    gaps_tuple = tuple(bucket_call_site_coverage_gaps(gaps))
     builder.add_coverage("alternate_cpg", "partial" if gaps_tuple else "complete", "; ".join(gaps_tuple) or None)
     shard_sha = builder.build()
     builder = None
@@ -4922,46 +5329,73 @@ def publish_alternate_cpg(
 def load_cpg_from_sqlite(database: sqlite3.Connection, *,
                          check_deadline: Callable[[], None] | None = None) -> dict[str, Any]:
     """Reconstruct the Alternate CPG graph from an opened ``alternate-cpg`` SQLite shard."""
+    loads = json.loads
     nodes: list[dict[str, Any]] = []
     paths: list[dict[str, Any]] = []
     settings: dict[str, int] = {}
-    for row in database.execute("SELECT identity, payload_json FROM entities ORDER BY identity"):
-        if check_deadline:
+    settings_row = database.execute(
+        "SELECT json_extract(payload_json, '$.cpg_settings') FROM entities "
+        "WHERE json_type(payload_json, '$.cpg_settings')='object' LIMIT 1"
+    ).fetchone()
+    if settings_row and settings_row[0]:
+        for key, value in loads(settings_row[0]).items():
+            settings[key] = int(value)
+
+    ent_sql = (
+        "SELECT identity, "
+        "json_extract(payload_json, '$.cpg_node_json'), "
+        "json_extract(payload_json, '$.cpg_path_json'), "
+        "CASE WHEN json_type(payload_json, '$.cpg_node')='object' "
+        "OR json_type(payload_json, '$.cpg_path')='object' "
+        "THEN payload_json ELSE NULL END "
+        "FROM entities"
+    )
+    for idx, row in enumerate(database.execute(ent_sql)):
+        if check_deadline and (idx & 511) == 0:
             check_deadline()
-        payload = json.loads(row["payload_json"])
-        rec_type = payload.get("cpg_record")
-        if rec_type == "cpg_node" and (isinstance(payload.get("cpg_node_json"), str)
-                                       or isinstance(payload.get("cpg_node"), Mapping)):
-            node = (dict(payload["cpg_node"]) if isinstance(payload.get("cpg_node"), Mapping)
-                    else json.loads(payload["cpg_node_json"]))
-            node.setdefault("logical_id", row["identity"])
-            limits = payload.get("cpg_settings", {})
-            for key, value in limits.items():
-                settings[key] = min(settings.get(key, int(value)), int(value))
+        ident, node_j, path_j, fallback_p = row[0], row[1], row[2], row[3]
+        if isinstance(node_j, str):
+            node = loads(node_j)
+            node.setdefault("logical_id", ident)
             nodes.append(node)
-        elif rec_type == "cpg_path" and (isinstance(payload.get("cpg_path_json"), str)
-                                         or isinstance(payload.get("cpg_path"), Mapping)):
-            paths.append(dict(payload["cpg_path"]) if isinstance(payload.get("cpg_path"), Mapping)
-                         else json.loads(payload["cpg_path_json"]))
+        elif isinstance(path_j, str):
+            paths.append(loads(path_j))
+        elif fallback_p is not None:
+            pl = loads(fallback_p)
+            rec_t = pl.get("cpg_record")
+            if rec_t == "cpg_node" and isinstance(pl.get("cpg_node"), Mapping):
+                node = dict(pl["cpg_node"])
+                node.setdefault("logical_id", ident)
+                for key, value in (pl.get("cpg_settings") or {}).items():
+                    settings[key] = min(settings.get(key, int(value)), int(value))
+                nodes.append(node)
+            elif rec_t == "cpg_path" and isinstance(pl.get("cpg_path"), Mapping):
+                paths.append(dict(pl["cpg_path"]))
 
     edges: list[dict[str, Any]] = []
-    for row in database.execute("SELECT payload_json FROM relations ORDER BY relation_id"):
-        if check_deadline:
+    rel_sql = (
+        "SELECT COALESCE("
+        "json_extract(payload_json, '$.cpg_edges_json'), "
+        "json_extract(payload_json, '$.cpg_edges')) "
+        "FROM relations"
+    )
+    for idx, row in enumerate(database.execute(rel_sql)):
+        if check_deadline and (idx & 511) == 0:
             check_deadline()
-        if not row["payload_json"]:
+        raw_edges = row[0]
+        if not raw_edges:
             continue
-        payload = json.loads(row["payload_json"])
-        if isinstance(payload.get("cpg_edges_json"), str) or isinstance(payload.get("cpg_edges"), list):
-            records = payload["cpg_edges"] if isinstance(payload.get("cpg_edges"), list) else json.loads(
-                payload["cpg_edges_json"])
-            for edge in records:
-                edge.setdefault("exact", False)
-                edge.setdefault("evidence", [])
-                edges.append(edge)
+        records = loads(raw_edges)
+        if not isinstance(records, list):
+            continue
+        for edge in records:
+            edge.setdefault("exact", False)
+            edge.setdefault("evidence", [])
+            edges.append(edge)
 
-    nodes.sort(key=lambda n: str(n["node_id"]))
-    edges.sort(key=lambda e: str(e["edge_id"]))
-    paths.sort(key=lambda p: str(p["path_id"]))
+    nodes.sort(key=lambda n: n["node_id"])
+    edges.sort(key=lambda e: e["edge_id"])
+    paths.sort(key=lambda p: p["path_id"])
     return {"schema": ALTERNATE_CPG_SCHEMA, "nodes": nodes, "edges": edges, "paths": paths, **settings}
 
 from .syntactic_models import (  # noqa: E402

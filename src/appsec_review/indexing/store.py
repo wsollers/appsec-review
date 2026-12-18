@@ -21,6 +21,7 @@ from typing import Any
 
 from appsec_review.observability.spans import count_work
 from appsec_review.retrieval.index import (
+    ENTITIES_IDENTITY_INDEX_SQL,
     MANIFEST_SCHEMA,
     IndexIdentity,
     IndexSelection,
@@ -749,6 +750,11 @@ def handoff_manifests(run_root: Path, handoff: Mapping[str, Any]) -> list[Mappin
         document, sha = load_verified_manifest(run_root, path, str(reference.get("sha256", "")))
         found[(reference["path"], sha)] = {"path": reference["path"], "sha256": sha, "document": document}
     return list(found.values())
+
+
+def ensure_entities_identity_index(database: sqlite3.Connection) -> None:
+    """Ensure writable shard connections carry the leading ``entities(identity)`` index."""
+    database.execute(ENTITIES_IDENTITY_INDEX_SQL)
 
 
 def shard_key(shard: Mapping[str, Any]) -> tuple[str, str]:

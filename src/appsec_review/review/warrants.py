@@ -25,9 +25,12 @@ Covered evidence methods in ``predicate-warrants/1``:
 """
 from __future__ import annotations
 
+from collections import OrderedDict
 from dataclasses import dataclass, replace
 from enum import StrEnum
+import json
 import re
+import threading
 from typing import Any, Iterable, Mapping
 
 from appsec_review.graph.bounds import (
@@ -37,6 +40,7 @@ from appsec_review.graph.contract import (
     ADMISSIBILITY_RULE as GRAPH_FACT_ADMISSIBILITY_RULE, GRAPH_FACT_SCHEMA, ineligibility_reasons,
 )
 from appsec_review.retrieval.core import RetrievalCore, RetrievalGap, RetrievalIntegrityError
+from appsec_review.retrieval.router import deep_clone_json
 from appsec_review.retrieval.model import EntityKind, LogicalIdentity, RelationKind as IndexRelation
 from appsec_review.review.identity import make_id, sha256_hex
 from appsec_review.review.models import (
@@ -429,24 +433,155 @@ def warrant_satisfies_contradiction(warrant: PredicateWarrant) -> bool:
 # Retrieval inspection helpers (fail-closed, deterministic, bounded)
 # ---------------------------------------------------------------------------
 
-def _safe_find_one(core: RetrievalCore, identity: str) -> Mapping[str, Any] | None:
+_MAX_WARRANT_MEMO_ENTRIES = 4_096
+_MAX_WARRANT_MEMO_BYTES = 16 * 1024 * 1024
+_WARRANT_MEMO_ATTR = "_warrant_query_memo"
+_WARRANT_MEMO_INIT_LOCK = threading.RLock()
+_WARRANT_MEMO_MISS = object()
+
+
+def _estimate_memo_bytes(value: Any) -> int:
+    if value is None:
+        return 16
     try:
-        found = core.find(identity=identity, limit=1)["results"]
-        return found[0] if found else None
+        return len(json.dumps(value, separators=(",", ":"), default=str).encode("utf-8")) + 64
+    except (TypeError, ValueError):
+        return 256
+
+
+class _WarrantQueryMemo:
+    """Thread-safe bounded LRU memo attached per ``RetrievalCore`` / ``ReviewContext``."""
+
+    __slots__ = ("_entries", "_lock", "_max_bytes", "_max_entries", "_total_bytes", "hits", "misses")
+
+    def __init__(
+        self,
+        *,
+        max_entries: int = _MAX_WARRANT_MEMO_ENTRIES,
+        max_bytes: int = _MAX_WARRANT_MEMO_BYTES,
+    ) -> None:
+        self._entries: OrderedDict[tuple[Any, ...], tuple[Any, int]] = OrderedDict()
+        self._lock = threading.RLock()
+        self._max_entries = max_entries
+        self._max_bytes = max_bytes
+        self._total_bytes = 0
+        self.hits = 0
+        self.misses = 0
+
+    def get(self, key: tuple[Any, ...]) -> Any:
+        with self._lock:
+            entry = self._entries.get(key)
+            if entry is None:
+                self.misses += 1
+                return _WARRANT_MEMO_MISS
+            self._entries.move_to_end(key)
+            self.hits += 1
+            return entry[0]
+
+    def put(self, key: tuple[Any, ...], value: Any) -> None:
+        size = _estimate_memo_bytes(value)
+        if size > self._max_bytes or self._max_entries <= 0:
+            return
+        with self._lock:
+            prior = self._entries.pop(key, None)
+            if prior is not None:
+                self._total_bytes -= prior[1]
+            while self._entries and (
+                len(self._entries) >= self._max_entries
+                or self._total_bytes + size > self._max_bytes
+            ):
+                _, (_, evicted_size) = self._entries.popitem(last=False)
+                self._total_bytes -= evicted_size
+            self._entries[key] = (value, size)
+            self._total_bytes += size
+
+
+_SLOTS_FALLBACK_MEMO = _WarrantQueryMemo(max_entries=1_024, max_bytes=4 * 1024 * 1024)
+
+
+def _warrant_memo_for(core: Any) -> tuple[_WarrantQueryMemo, tuple[Any, ...]]:
+    view_key = (
+        getattr(core, "manifest_sha256", None),
+        getattr(core, "read_view_sha256", None),
+        bool(getattr(core, "scanner_blind", False)),
+    )
+    inst_dict = getattr(core, "__dict__", None)
+    if isinstance(inst_dict, dict):
+        memo = inst_dict.get(_WARRANT_MEMO_ATTR)
+        if isinstance(memo, _WarrantQueryMemo):
+            return memo, view_key
+        with _WARRANT_MEMO_INIT_LOCK:
+            memo = inst_dict.get(_WARRANT_MEMO_ATTR)
+            if not isinstance(memo, _WarrantQueryMemo):
+                memo = _WarrantQueryMemo()
+                inst_dict[_WARRANT_MEMO_ATTR] = memo
+            return memo, view_key
+    return _SLOTS_FALLBACK_MEMO, (id(core), *view_key)
+
+
+def _safe_find_one(core: RetrievalCore, identity: str) -> Mapping[str, Any] | None:
+    memo, view_key = _warrant_memo_for(core)
+    cache_key = ("find_one", view_key, identity)
+    cached = memo.get(cache_key)
+    if cached is not _WARRANT_MEMO_MISS:
+        return None if cached is None else deep_clone_json(cached)
+    try:
+        resp = core.find(identity=identity, limit=1)
+        if isinstance(resp, Mapping) and resp.get("status", "ok") != "ok":
+            return None
+        found = resp["results"]
+        item = deep_clone_json(found[0]) if found else None
     except RetrievalIntegrityError:
         raise
     except (RetrievalGap, LookupError, ValueError):
         return None
+    memo.put(cache_key, item)
+    return None if item is None else deep_clone_json(item)
 
 
 def _safe_trace(core: RetrievalCore, identity: str, relations: Iterable[str], *, depth: int = 1) -> list[Mapping[str, Any]]:
+    rel_tuple = tuple(relations)
+    max_res = getattr(getattr(core, "limits", None), "max_results", 100)
+    limit = min(100, max_res)
+    memo, view_key = _warrant_memo_for(core)
+    cache_key = ("trace", view_key, identity, rel_tuple, depth, limit)
+    cached = memo.get(cache_key)
+    if cached is not _WARRANT_MEMO_MISS:
+        return [] if not cached else [deep_clone_json(r) for r in cached]
     try:
-        limit = min(100, core.limits.max_results)
-        return list(core.trace(identity=identity, relations=tuple(relations), depth=depth, limit=limit)["results"])
+        resp = core.trace(identity=identity, relations=rel_tuple, depth=depth, limit=limit)
+        if isinstance(resp, Mapping) and resp.get("status", "ok") != "ok":
+            return []
+        items = tuple(deep_clone_json(r) for r in resp["results"])
     except RetrievalIntegrityError:
         raise
     except (RetrievalGap, LookupError, ValueError):
         return []
+    memo.put(cache_key, items)
+    return [] if not items else [deep_clone_json(r) for r in items]
+
+
+def sinks_in_file(core: RetrievalCore, path: str) -> list[Mapping[str, Any]]:
+    """Return accepted ``sink_site`` entities located in ``path``, memoized per ``core``."""
+    path_str = str(path)
+    max_res = getattr(getattr(core, "limits", None), "max_results", 100)
+    limit = min(100, max_res)
+    memo, view_key = _warrant_memo_for(core)
+    cache_key = ("sinks_in_file", view_key, path_str, limit)
+    cached = memo.get(cache_key)
+    if cached is not _WARRANT_MEMO_MISS:
+        return [] if not cached else [deep_clone_json(r) for r in cached]
+    try:
+        resp = core.find(kind=EntityKind.SINK_SITE.value, path=path_str, limit=limit)
+        if isinstance(resp, Mapping) and resp.get("status", "ok") != "ok":
+            return []
+        items = tuple(deep_clone_json(r) for r in resp["results"])
+    except RetrievalIntegrityError:
+        raise
+    except (RetrievalGap, LookupError, ValueError):
+        return []
+    memo.put(cache_key, items)
+    return [] if not items else [deep_clone_json(r) for r in items]
 
 
 def _entity_build_scope_id(entity: Mapping[str, Any] | None) -> str | None:
@@ -558,14 +693,7 @@ def _candidate_sinks_for_claim(core: RetrievalCore, claim: Claim,
             continue
         loc = entity.get("location")
         if isinstance(loc, Mapping) and isinstance(loc.get("path"), str):
-            try:
-                limit = min(100, core.limits.max_results)
-                sinks_in_file = core.find(kind=EntityKind.SINK_SITE.value, path=str(loc["path"]), limit=limit)["results"]
-            except RetrievalIntegrityError:
-                raise
-            except (RetrievalGap, LookupError, ValueError):
-                sinks_in_file = []
-            for candidate in sinks_in_file:
+            for candidate in sinks_in_file(core, str(loc["path"])):
                 exact_ov, amb_ov = _locations_overlap_exact(loc, candidate.get("location"))
                 if exact_ov:
                     narrow_sinks.add(str(candidate["identity"]))
@@ -593,14 +721,7 @@ def _candidate_sinks_for_claim(core: RetrievalCore, claim: Claim,
                 ambiguous = True
         loc = entity.get("location")
         if isinstance(loc, Mapping) and isinstance(loc.get("path"), str):
-            try:
-                limit = min(100, core.limits.max_results)
-                sinks_in_file = core.find(kind=EntityKind.SINK_SITE.value, path=str(loc["path"]), limit=limit)["results"]
-            except RetrievalIntegrityError:
-                raise
-            except (RetrievalGap, LookupError, ValueError):
-                sinks_in_file = []
-            for candidate in sinks_in_file:
+            for candidate in sinks_in_file(core, str(loc["path"])):
                 res = (candidate.get("payload") or {}).get("result")
                 enclosing = (res.get("enclosing_function") or {}).get("symbol") if isinstance(res, Mapping) else None
                 if enclosing == entity_id:
