@@ -258,6 +258,22 @@ def parse_authored_page(path: Path) -> dict[str, Any]:
             subsystem = sub_m.group(1).strip()
 
     cleaned = re.sub(r"<!-- generated:begin.*?<!-- generated:end -->", "", raw, flags=re.S)
+    dst_dir = (path.parents[1] / "jobs" / "markdown").resolve()
+    src_dir = path.parent.resolve()
+
+    def _rebase_link(m: re.Match[str]) -> str:
+        label, target = m.group(1), m.group(2).strip()
+        if not target or target.startswith(("#", "http://", "https://", "mailto:", "app://")):
+            return m.group(0)
+        rel_part, sep, frag = target.partition("#")
+        if not rel_part:
+            return m.group(0)
+        import os as _os
+        resolved = (src_dir / rel_part).resolve()
+        rebased = Path(_os.path.relpath(resolved, dst_dir)).as_posix()
+        return f"[{label}]({rebased}{sep}{frag})"
+
+    cleaned = re.sub(r"\[([^\]]+)\]\(([^)\s]+)\)", _rebase_link, cleaned)
 
     def get_section(heading: str) -> str:
         m = re.search(rf"^## {re.escape(heading)}\n(.*?)(?=^## |\Z)", cleaned, flags=re.S | re.M)

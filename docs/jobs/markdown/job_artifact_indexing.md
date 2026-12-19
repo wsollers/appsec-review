@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: ["job_artifact_indexing"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 ---
 
 # job_artifact_indexing — Visual Architecture & Dataflow Dossier
@@ -170,13 +170,13 @@ flowchart LR
    `Job.consumes` (`jobs/job_language_build/*/current/out/<artifact>/`). Require this target
    snapshot; validate receipt schema and unique build-unit identities without truncation caps on
    upstream build artifact counts (`max_artifacts = 100000` by default, configurable up to
-   `1,000,000` for AAA-scale multi-project builds under [T-5275](../TODO.md)).
+   `1,000,000` for AAA-scale multi-project builds under [T-5275](../../TODO.md)).
 2. Distinguish build completion from receipt completeness. A typed `build_outcome=built`
    with `SUCCEEDED` or `COMPLETED_WITH_GAPS` may contribute verified products; older receipts
    without that field retain the legacy `SUCCEEDED` test. Failed/not-run receipts retain
    reasons but must publish no artifacts. Verify the workspace manifest, every admitted
    artifact's canonical workspace path, bytes, size and membership, including shared objects.
-   A [Windows MSVC receipt](windows-msvc-build.md) instead binds the exact verified x64 PE/PDB
+   A [Windows MSVC receipt](../../operations/windows-msvc-build.md) instead binds the exact verified x64 PE/PDB
    pair, private binlog, request and image; this is product evidence, not compiler-command evidence.
    A partial Linux native receipt additionally needs exactly one proven, dispatch-bound enforcement
    record: every admitted native product's path/hash/role must occur in its closure manifest
@@ -285,7 +285,7 @@ flowchart LR
 ### Epistemic Gaps & Fail Gates
 
 The job streams canonical `appsec-review/producer-gap/1` records to `gaps.jsonl` via
-`ctx.record_gap(...)` (`GapStreamWriter`); [interchange](../architecture/job-interchange.md)
+`ctx.record_gap(...)` (`GapStreamWriter`); [interchange](../../architecture/job-interchange.md)
 maps legacy reason strings to `producer_reported_gap` (`retryable: false`). That bit does not make
 them advisory.
 
@@ -333,10 +333,10 @@ All shard fingerprints bind the dependency fingerprint plus complete entity/rela
 duplicate coalescing, with the writer's bounded payload sanitization applied, coverage, published
 gap reasons and physical shard ID. Canonical row ordering preserves content-addressed shard
 identity for reordered equivalent inputs. See
-[python and retrieval](../architecture/python-and-retrieval.md),
-[input contracts](../architecture/job-input-contracts.md),
-[job-local operational tuning](job-tuning.md) and
-[artifact-indexing](artifact-indexing.md#tuning-and-whole-job-recovery-job_artifact_indexing).
+[python and retrieval](../../architecture/python-and-retrieval.md),
+[input contracts](../../architecture/job-input-contracts.md),
+[job-local operational tuning](../../operations/job-tuning.md) and
+[artifact-indexing](../../operations/artifact-indexing.md#tuning-and-whole-job-recovery-job_artifact_indexing).
 
 ### Verification Test Selectors
 

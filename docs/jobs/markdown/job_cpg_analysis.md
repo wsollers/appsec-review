@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_cpg_analysis"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 ---
 
 # job_cpg_analysis — Visual Architecture & Dataflow Dossier
@@ -163,7 +163,7 @@ flowchart LR
 ### Step 1: `load` (1 task)
 
 1. Read and verify accepted compiled-analysis scopes, compile databases, materialized sources and
-   manifest via [scope helpers](../../src/appsec_review/jobs/cpp_index_scopes.py).
+   manifest via [scope helpers](../../../src/appsec_review/jobs/cpp_index_scopes.py).
 2. Require the current target snapshot and retain unavailable cases. Do not repair or rebuild them.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
@@ -288,7 +288,7 @@ flowchart LR
 
 `JOERN_GAP`, `JOERN_DISABLED`, seeded export-scope/no-export/no-seed messages, selection omissions
 and tool reasons are **legacy text**, streamed to `gaps.jsonl` as `appsec-review/producer-gap/1`
-with code `producer_reported_gap` by [interchange](../architecture/job-interchange.md) and default
+with code `producer_reported_gap` by [interchange](../../architecture/job-interchange.md) and default
 non-retryable metadata, not an advisory waiver.
 
 - Coverage missing: disabled analysis, retained binary without general source-mapped CPG/PDG
@@ -324,15 +324,15 @@ match. Topological `--restart-from-job` unlinks `current` on `job_cpg_analysis` 
 descendants while keeping valid upstream `*/current` symlinks and historical `attempt_<NNNN>`
 directories intact; any rerun executes all selected scopes inside a fresh
 `jobs/job_cpg_analysis/default/attempt_<NNNN>/` directory without reading another attempt's scope
-checkpoint ([analyzer attempt scopes](analyzer-attempt-scopes.md)), seals `out/` read-only
+checkpoint ([analyzer attempt scopes](../../operations/analyzer-attempt-scopes.md)), seals `out/` read-only
 (`chmod a-w`), and atomically flips `current -> attempt_<NNNN>`. Disabled work never reuses enabled
-success as coverage. [Image pins](image-pin-verification.md) and [signing](signing.md) are shared
-gates; the [source](../../src/appsec_review/jobs/job_cpg_analysis/job.py) is authoritative for
-seeded per-function export. Generated bindings remain [T-147](../TODO.md).
+success as coverage. [Image pins](../../operations/image-pin-verification.md) and [signing](../../operations/signing.md) are shared
+gates; the [source](../../../src/appsec_review/jobs/job_cpg_analysis/job.py) is authoritative for
+seeded per-function export. Generated bindings remain [T-147](../../TODO.md).
 
 The CSV reader and job adapters are mounted application sources, not Joern image assets, so source
 edits deploy via signed-source reload at an explicit run boundary rather than a Joern image
-rebuild. See [job-local operational tuning](job-tuning.md) and [cpp-index-jobs](cpp-index-jobs.md#tuning-and-whole-job-recovery-job_cpg_analysis).
+rebuild. See [job-local operational tuning](../../operations/job-tuning.md) and [cpp-index-jobs](../../operations/cpp-index-jobs.md#tuning-and-whole-job-recovery-job_cpg_analysis).
 
 ### Verification Test Selectors
 

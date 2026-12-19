@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "runtime interchange"
 status: "current"
 jobs: []
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 ---
 
 # Job Visual Architecture & Dataflow Dossiers (Style 03)
@@ -24,7 +24,7 @@ scripts/build-developer-guide.sh
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
 | `job_model_connectivity` | 2 / 3 | 0 / 1 | 1 | Feed/Net | `true` | [MD](markdown/job_model_connectivity.md) | [PDF](pdf/job_model_connectivity.pdf) | [Contract](../operations/job_model_connectivity.md) |
 | `job_image_pin_verification` | 3 / 3 | 0 / 1 | 1 | Deterministic | `true` | [MD](markdown/job_image_pin_verification.md) | [PDF](pdf/job_image_pin_verification.pdf) | [Contract](../operations/job_image_pin_verification.md) |
-| `job_target_acquisition` | 3 / 3 | 0 / 4 | 1 | Deterministic | `true` | [MD](markdown/job_target_acquisition.md) | [PDF](pdf/job_target_acquisition.pdf) | [Contract](../operations/job_target_acquisition.md) |
+| `job_target_acquisition` | 3 / 3 | 0 / 4 | 2 | Deterministic | `true` | [MD](markdown/job_target_acquisition.md) | [PDF](pdf/job_target_acquisition.pdf) | [Contract](../operations/job_target_acquisition.md) |
 | `job_review_intake` | 5 / 10 | 0 / 3 | 13 | Feed/Net + Deterministic | `true` | [MD](markdown/job_review_intake.md) | [PDF](pdf/job_review_intake.pdf) | [Contract](../operations/job_review_intake.md) |
 | `job_target_catalog` | 5 / 14 | 3 / 7 | 38 | Container + Index + Deterministic | `true` | [MD](markdown/job_target_catalog.md) | [PDF](pdf/job_target_catalog.pdf) | [Contract](../operations/job_target_catalog.md) |
 | `job_source_history_analysis` | 4 / 17 | 10 / 4 | 12 | Index + Deterministic | `true` | [MD](markdown/job_source_history_analysis.md) | [PDF](pdf/job_source_history_analysis.pdf) | [Contract](../operations/job_source_history_analysis.md) |
@@ -69,10 +69,10 @@ scripts/build-developer-guide.sh
 
 | Job ID | Steps / Tasks | Inputs / Outputs | Consumers | Mode | Enabled | Markdown | PDF | Canonical Contract |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| `job_owasp_control_assessment` | 8 / 15 | 43 / 4 | 2 | LLM + Index + Deterministic | `true` | [MD](markdown/job_owasp_control_assessment.md) | [PDF](pdf/job_owasp_control_assessment.pdf) | [Contract](../operations/job_owasp_control_assessment.md) |
+| `job_owasp_control_assessment` | 8 / 19 | 43 / 4 | 3 | LLM + Index + Deterministic | `true` | [MD](markdown/job_owasp_control_assessment.md) | [PDF](pdf/job_owasp_control_assessment.pdf) | [Contract](../operations/job_owasp_control_assessment.md) |
 | `job_security_tagging` | 7 / 12 | 106 / 2 | 10 | LLM + Index + Deterministic | `true` | [MD](markdown/job_security_tagging.md) | [PDF](pdf/job_security_tagging.pdf) | [Contract](../operations/job_security_tagging.md) |
 | `job_review_prioritization` | 4 / 7 | 44 / 3 | 11 | Index + Deterministic | `true` | [MD](markdown/job_review_prioritization.md) | [PDF](pdf/job_review_prioritization.pdf) | [Contract](../operations/job_review_prioritization.md) |
-| `job_threat_model_generation` | 6 / 10 | 24 / 9 | 11 | Deterministic | `true` | [MD](markdown/job_threat_model_generation.md) | [PDF](pdf/job_threat_model_generation.pdf) | [Contract](../operations/job_threat_model_generation.md) |
+| `job_threat_model_generation` | 6 / 10 | 26 / 9 | 11 | Deterministic | `true` | [MD](markdown/job_threat_model_generation.md) | [PDF](pdf/job_threat_model_generation.pdf) | [Contract](../operations/job_threat_model_generation.md) |
 | `job_threat_model_report` | 3 / 5 | 5 / 1 | 0 | Deterministic | `true` | [MD](markdown/job_threat_model_report.md) | [PDF](pdf/job_threat_model_report.pdf) | [Contract](../operations/job_threat_model_report.md) |
 | `job_review_data_indexing` | 7 / 17 | 153 / 10 | 9 | Index | `true` | [MD](markdown/job_review_data_indexing.md) | [PDF](pdf/job_review_data_indexing.pdf) | [Contract](../operations/job_review_data_indexing.md) |
 | `job_review_package_assembly` | 1 / 1 | 90 / 1 | 2 | Deterministic | `true` | [MD](markdown/job_review_package_assembly.md) | [PDF](pdf/job_review_package_assembly.pdf) | [Contract](../operations/job_review_package_assembly.md) |
@@ -96,7 +96,7 @@ scripts/build-developer-guide.sh
 | `job_final_publication_gate` | 3 / 3 | 38 / 1 | 3 | Deterministic | `true` | [MD](markdown/job_final_publication_gate.md) | [PDF](pdf/job_final_publication_gate.pdf) | [Contract](../operations/job_final_publication_gate.md) |
 | `job_final_report_publication` | 3 / 5 | 1 / 3 | 0 | Deterministic | `true` | [MD](markdown/job_final_report_publication.md) | [PDF](pdf/job_final_report_publication.pdf) | [Contract](../operations/job_final_report_publication.md) |
 | `job_detailed_finding_report` | 3 / 5 | 4 / 1 | 0 | Deterministic | `true` | [MD](markdown/job_detailed_finding_report.md) | [PDF](pdf/job_detailed_finding_report.pdf) | [Contract](../operations/job_detailed_finding_report.md) |
-| `job_openvex_export` | 3 / 3 | 27 / 5 | 0 | Deterministic | `true` | [MD](markdown/job_openvex_export.md) | [PDF](pdf/job_openvex_export.pdf) | [Contract](../operations/job_openvex_export.md) |
+| `job_openvex_export` | 3 / 3 | 29 / 5 | 0 | Deterministic | `true` | [MD](markdown/job_openvex_export.md) | [PDF](pdf/job_openvex_export.pdf) | [Contract](../operations/job_openvex_export.md) |
 
 ## Maintenance — Offline Feed Sync (1 jobs)
 

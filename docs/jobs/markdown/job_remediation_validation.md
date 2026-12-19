@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_remediation_validation"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 ---
 
 # job_remediation_validation — Visual Architecture & Dataflow Dossier
@@ -154,7 +154,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W0 | `load.verify_inputs` | **LLM** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L236`](../../../src/appsec_review/jobs/job_remediation_validation/job.py#L236) |
+| W0 | `load.verify_inputs` | **LLM** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L237`](../../../src/appsec_review/jobs/job_remediation_validation/job.py#L237) |
 
 ### Step 2: `assess` (1 task)
 
@@ -206,7 +206,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W1 | `assess.validate` | **LLM** | `1` / `inference_teams` | `load.verify_inputs` | In-process / undeclared (`T-147`) · [`job.py#L613`](../../../src/appsec_review/jobs/job_remediation_validation/job.py#L613) |
+| W1 | `assess.validate` | **LLM** | `1` / `inference_teams` | `load.verify_inputs` | In-process / undeclared (`T-147`) · [`job.py#L649`](../../../src/appsec_review/jobs/job_remediation_validation/job.py#L649) |
 
 ### Step 3: `acceptance` (1 task)
 
@@ -223,7 +223,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W2 | `acceptance.publish_handoff` | **SEAL** | `1` / `lifecycle` | `load.verify_inputs`, `assess.validate` | In-process / undeclared (`T-147`) · [`job.py#L748`](../../../src/appsec_review/jobs/job_remediation_validation/job.py#L748) |
+| W2 | `acceptance.publish_handoff` | **SEAL** | `1` / `lifecycle` | `load.verify_inputs`, `assess.validate` | In-process / undeclared (`T-147`) · [`job.py#L794`](../../../src/appsec_review/jobs/job_remediation_validation/job.py#L794) |
 
 ---
 
@@ -274,18 +274,18 @@ flowchart LR
 
 ### Model Usage & Guidance
 
-The selected [remediation_reviewer](../generated/guidance.md#roles-remediation_reviewer) receives
+The selected [remediation_reviewer](../../generated/guidance.md#roles-remediation_reviewer) receives
 accepted evidence, the invariant and exact patch, independently of the planning conversation.
 No persona or stack is selected. Its closed answer cites accepted relation IDs and classifies
 semantic support, contradiction or uncertainty; it cannot change claim state or commission
-runtime tests. See [worker contracts](../architecture/worker-prompt-contracts.md#dispatch-inventory)
-and [pinned guidance](../architecture/guidance-procedures.md#selection-and-provenance).
+runtime tests. See [worker contracts](../../architecture/worker-prompt-contracts.md#dispatch-inventory)
+and [pinned guidance](../../architecture/guidance-procedures.md#selection-and-provenance).
 
 ### Epistemic Gaps & Fail Gates
 
 Row and check reasons stream to `jobs/job_remediation_validation/default/attempt_<NNNN>/gaps.jsonl`
 as `appsec-review/producer-gap/1` records; see
-[job interchange](../architecture/job-interchange.md).
+[job interchange](../../architecture/job-interchange.md).
 
 | Reason or outcome | Scope and walk meaning |
 | --- | --- |
@@ -301,7 +301,7 @@ as `appsec-review/producer-gap/1` records; see
 
 The runtime-regression policy notice and uncommissioned regression compilation are explicit check
 dimensions, not invented producer-gap codes. Integrity failures block flipping `current`.
-Cross-revision fixed-state verification is separately tracked by [T-061/T-074](../TODO.md);
+Cross-revision fixed-state verification is separately tracked by [T-061/T-074](../../TODO.md);
 this compile-only job does not implement that verdict.
 
 ### Acceptance Checks (Charter A–D)
@@ -335,13 +335,13 @@ descendants while preserving historical `attempt_<NNNN>` directories for forensi
 upstream `*/current` symlinks intact.
 
 The capture serializer `src/appsec_review/jobs/job_language_build/native.py` is mounted application
-source (`PYTHONPATH=/opt/app/src` in [`deploy/dagster/Dockerfile`](../../deploy/dagster/Dockerfile)
-and [`compose.yaml`](../../deploy/dagster/compose.yaml)), deployed via signed-source reload at an
+source (`PYTHONPATH=/opt/app/src` in [`deploy/dagster/Dockerfile`](../../../deploy/dagster/Dockerfile)
+and [`compose.yaml`](../../../deploy/dagster/compose.yaml)), deployed via signed-source reload at an
 explicit run boundary without rewriting immutable compile rows, whereas changes to
-`containers/tools/native-cpp/native.py` ([Dockerfile](../../containers/tools/native-cpp/Dockerfile))
-require a `tool-native-cpp` image rollout. See [jobs and runtime](../architecture/jobs-and-runtime.md),
-[recovery and repair](recovery-repair.md), [job-local operational tuning](job-tuning.md) and
-[remediation](remediation.md).
+`containers/tools/native-cpp/native.py` ([Dockerfile](../../../containers/tools/native-cpp/Dockerfile))
+require a `tool-native-cpp` image rollout. See [jobs and runtime](../../architecture/jobs-and-runtime.md),
+[recovery and repair](../../operations/recovery-repair.md), [job-local operational tuning](../../operations/job-tuning.md) and
+[remediation](../../operations/remediation.md).
 
 ### In-memory patch checks
 

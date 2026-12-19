@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: ["job_profile_data"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 ---
 
 # job_profile_data — Visual Architecture & Dataflow Dossier
@@ -160,7 +160,7 @@ flowchart LR
    `BUILD_WORKSPACES` `kind="dir"` clumps), and `job_artifact_indexing` (`ARTIFACT_CATALOG`,
    `ARTIFACT_INDEX_SUMMARY`) via `ctx.inputs(...)`, `ctx.read_json_inputs(...)`,
    `ctx.sqlite_inputs(...)`, and `ctx.dir_inputs(...)` under `jobs/<upstream>/*/current/out/<artifact>/`;
-   see [job input contracts](../architecture/job-input-contracts.md). Verify bound artifacts,
+   see [job input contracts](../../architecture/job-input-contracts.md). Verify bound artifacts,
    schema and snapshot agreement; an integrity error fails the attempt.
 2. Retain upstream `Artifact` digests and catalog fingerprint. Disabled or absent build/artifact
    producers leave `language_build_unavailable` or `artifact_indexing_unavailable` gaps. Without
@@ -281,7 +281,7 @@ flowchart LR
 
 Producer text reasons stream to `jobs/job_profile_data/default/attempt_<NNNN>/gaps.jsonl` as
 `appsec-review/producer-gap/1` records (`producer_reported_gap`, default non-retryable metadata
-under [job interchange](../architecture/job-interchange.md); that is **not** an advisory
+under [job interchange](../../architecture/job-interchange.md); that is **not** an advisory
 classification or permission to accept missing coverage).
 
 - Input absent: `missing_profile_data`; a receipt without profiles is not evidence that execution
@@ -327,11 +327,11 @@ atomically flipping `current -> attempt_<NNNN>`.
 Running `--restart-from-job` on `job_profile_data` or an upstream producer invokes
 `prepare_topological_restart`, unlinking `current` on `job_profile_data` and transitive descendants
 while preserving historical `attempt_<NNNN>` directories for forensics and keeping valid upstream
-`*/current` symlinks intact. See [jobs and runtime](../architecture/jobs-and-runtime.md),
-[recovery and repair](recovery-repair.md),
-[retrieval](../architecture/python-and-retrieval.md),
-[job-local operational tuning](job-tuning.md) and
-[profile-data](profile-data.md).
+`*/current` symlinks intact. See [jobs and runtime](../../architecture/jobs-and-runtime.md),
+[recovery and repair](../../operations/recovery-repair.md),
+[retrieval](../../architecture/python-and-retrieval.md),
+[job-local operational tuning](../../operations/job-tuning.md) and
+[profile-data](../../operations/profile-data.md).
 
 ### Verification Test Selectors
 

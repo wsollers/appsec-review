@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_review_prioritization"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 ---
 
 # job_review_prioritization — Visual Architecture & Dataflow Dossier
@@ -206,7 +206,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W0 | `load.accepted_inputs` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L640`](../../../src/appsec_review/jobs/job_review_prioritization/job.py#L640) |
+| W0 | `load.accepted_inputs` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L919`](../../../src/appsec_review/jobs/job_review_prioritization/job.py#L919) |
 
 ### Step 2: `extract` (3 tasks)
 
@@ -227,9 +227,9 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W1 | `extract.syntax_metrics` | **DET** | `1` / `application` | `load.accepted_inputs` | In-process / undeclared (`T-147`) · [`job.py#L665`](../../../src/appsec_review/jobs/job_review_prioritization/job.py#L665) |
-| W2 | `extract.dependency_graph` | **DET** | `1` / `application` | `extract.syntax_metrics` | In-process / undeclared (`T-147`) · [`job.py#L891`](../../../src/appsec_review/jobs/job_review_prioritization/job.py#L891) |
-| W2 | `extract.semantic_evidence` | **DET** | `1` / `application` | `extract.syntax_metrics` | In-process / undeclared (`T-147`) · [`job.py#L924`](../../../src/appsec_review/jobs/job_review_prioritization/job.py#L924) |
+| W1 | `extract.syntax_metrics` | **DET** | `1` / `application` | `load.accepted_inputs` | In-process / undeclared (`T-147`) · [`job.py#L944`](../../../src/appsec_review/jobs/job_review_prioritization/job.py#L944) |
+| W2 | `extract.dependency_graph` | **DET** | `1` / `application` | `extract.syntax_metrics` | In-process / undeclared (`T-147`) · [`job.py#L1170`](../../../src/appsec_review/jobs/job_review_prioritization/job.py#L1170) |
+| W2 | `extract.semantic_evidence` | **DET** | `1` / `application` | `extract.syntax_metrics` | In-process / undeclared (`T-147`) · [`job.py#L1203`](../../../src/appsec_review/jobs/job_review_prioritization/job.py#L1203) |
 
 ### Step 3: `prioritize` (1 task)
 
@@ -240,10 +240,10 @@ flowchart LR
    population, separately for file and function items. Compute the weighted mean over available
    features as `base_score` and record the share of configured weight actually covered.
 3. Add the engineering modifiers into `raw_score`, then divide by the fixed configured maximum
-   to publish `score` in `[0, 1]` without clipping ([T-5084](../TODO.md)).
+   to publish `score` in `[0, 1]` without clipping ([T-5084](../../TODO.md)).
    `score_normalization` records the versioned rule, enabled boost maxima, and exact settings hash;
    missing upstream data never changes the divisor. See the
-   [score contract](review-prioritization.md#composite-score-contract).
+   [score contract](../../operations/review-prioritization.md#composite-score-contract).
 4. Order by descending raw score, boundary count, and feature coverage, then stable source/name
    tie-breakers. Stream the full ranked signal population to `PRIORITIZATION_SIGNALS`
    (`out/prioritization_signals/prioritization-signals.jsonl`,
@@ -253,7 +253,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W3 | `prioritize.score` | **DET** | `1` / `application` | `extract.dependency_graph`, `extract.semantic_evidence` | In-process / undeclared (`T-147`) · [`job.py#L1101`](../../../src/appsec_review/jobs/job_review_prioritization/job.py#L1101) |
+| W3 | `prioritize.score` | **DET** | `1` / `application` | `extract.dependency_graph`, `extract.semantic_evidence` | In-process / undeclared (`T-147`) · [`job.py#L1391`](../../../src/appsec_review/jobs/job_review_prioritization/job.py#L1391) |
 
 ### Step 4: `publish` (2 tasks)
 
@@ -275,8 +275,8 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W4 | `publish.index_priority` | **INDEX** | `1` / `application` | `prioritize.score` | In-process / undeclared (`T-147`) · [`job.py#L1266`](../../../src/appsec_review/jobs/job_review_prioritization/job.py#L1266) |
-| W5 | `publish.publish_handoff` | **SEAL** | `1` / `application` | `publish.index_priority` | In-process / undeclared (`T-147`) · [`job.py#L1568`](../../../src/appsec_review/jobs/job_review_prioritization/job.py#L1568) |
+| W4 | `publish.index_priority` | **INDEX** | `1` / `application` | `prioritize.score` | In-process / undeclared (`T-147`) · [`job.py#L1638`](../../../src/appsec_review/jobs/job_review_prioritization/job.py#L1638) |
+| W5 | `publish.publish_handoff` | **SEAL** | `1` / `application` | `publish.index_priority` | In-process / undeclared (`T-147`) · [`job.py#L1940`](../../../src/appsec_review/jobs/job_review_prioritization/job.py#L1940) |
 
 ---
 
@@ -376,7 +376,7 @@ flowchart LR
 
 Handler/helper reasons are streamed as `appsec-review/producer-gap/1` lines to `gaps.jsonl` in the
 instance attempt directory (`producer_reported_gap`, `retryable=False` unless otherwise classified);
-see [job interchange](../architecture/job-interchange.md).
+see [job interchange](../../architecture/job-interchange.md).
 
 | Reason family | Scope and walk interpretation |
 | --- | --- |
@@ -391,7 +391,7 @@ see [job interchange](../architecture/job-interchange.md).
 
 Source/hash disagreement and incompatible input snapshots fail the attempt before `current` moves.
 Missing-feature lists and `feature_coverage` must be inspected alongside `gaps.jsonl`; a score
-alone conceals what was not measured. Named approximation work remains [T-031](../TODO.md):
+alone conceals what was not measured. Named approximation work remains [T-031](../../TODO.md):
 resolved call targets, fuller import resolution, API diffs, conditional/macro flow, and additional
 language mappings.
 
@@ -424,9 +424,9 @@ flip `current -> attempt_<NNNN>` once sealed read-only (`chmod a-w`). Reruns reu
 without deleting historical `attempt_<NNNN>` directories or upstream `*/current` outputs.
 Content-addressed priority-shard fingerprints bind the computation artifacts, target snapshot,
 settings, score/rule identities, Tree-sitter parser, language/delivery mapping, and import-graph
-mapping. See [jobs and runtime](../architecture/jobs-and-runtime.md),
-[recovery and repair](recovery-repair.md), [job-local operational tuning](job-tuning.md), and
-[review-prioritization](review-prioritization.md#tuning-and-whole-job-recovery-job_review_prioritization).
+mapping. See [jobs and runtime](../../architecture/jobs-and-runtime.md),
+[recovery and repair](../../operations/recovery-repair.md), [job-local operational tuning](../../operations/job-tuning.md), and
+[review-prioritization](../../operations/review-prioritization.md#tuning-and-whole-job-recovery-job_review_prioritization).
 
 ### Verification Test Selectors
 

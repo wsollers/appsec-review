@@ -4,7 +4,7 @@ kind: "generated"
 subsystem: "testing and operations"
 status: "current"
 jobs: []
-last reconciled: "da75d8cdfb627e5176a58d0de006c8a0fb90e0b9"
+last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 ---
 
 <!-- generated from: document frontmatter by scripts/generate-docs.py; do not edit -->
@@ -190,5 +190,11 @@ last reconciled: "da75d8cdfb627e5176a58d0de006c8a0fb90e0b9"
 | [Wave 1 review operations](wave1-review.md) | testing and operations | current |
 | [Build a native Windows x64 project with MSVC](windows-msvc-build.md) | target acquisition and build | current |
 | [Native WSL Docker: migration lessons](wsl-native-docker.md) | images and deployment | current |
+| [Job Documentation Samples](../samples/job-documentation/README.md) | overview | current |
+| [dependency_intelligence — Technical Reference Specification](../samples/job-documentation/markdown/01-reference-spec.md) | scanners and evidence collection | current |
+| [dependency_intelligence — Operational Runbook & Triage Playbook](../samples/job-documentation/markdown/02-operator-runbook.md) | scanners and evidence collection | current |
+| [dependency_intelligence — Visual Architecture & Dataflow Dossier](../samples/job-documentation/markdown/03-visual-architecture.md) | scanners and evidence collection | current |
+| [dependency_intelligence — Compact Engineering Cheat Sheet](../samples/job-documentation/markdown/04-compact-cheatsheet.md) | scanners and evidence collection | current |
+| [dependency_intelligence — Narrative Walkthrough & Audit Evidence Guide](../samples/job-documentation/markdown/05-narrative-audit-guide.md) | scanners and evidence collection | current |
 | [User guide](../user-guide.md) | overview | current |
 | [Scripts](../../scripts/README.md) | testing and operations | current |

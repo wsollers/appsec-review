@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_independent_review_club"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 ---
 
 # job_independent_review_club — Visual Architecture & Dataflow Dossier
@@ -33,7 +33,7 @@ last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
 Run a strictly SAST-blind, multi-team dissection review over first-party components and publish
 sealed independent observations, peer reconciliations, advisory Embedded Blue challenges, depth-1
 follow-up ledgers, and neutral predicate propositions (`verifier_handoffs`) for downstream blind
-confirmation in `job_inference_security_review` ([T-5275](../TODO.md)).
+confirmation in `job_inference_security_review` ([T-5275](../../TODO.md)).
 
 `settings.sast_blind = true` is a hard architectural invariant (`ClubSastLeakageError`): the job
 refuses inputs from `SAST_PRODUCER_JOBS` (`job_evidence_collection`, `job_codeql_analysis`,
@@ -210,7 +210,7 @@ flowchart LR
 3. Partition first-party components into deterministic `DissectionBoardScope` areas
    (`dissection_scope.py`) using structural topology, entrypoints, sinks, and change/environment
    signals without scanner findings, bounded by `board.max_areas_per_run` (`64` default,
-   configurable up to `1,024` for AAA-scale multi-module repositories under [T-5275](../TODO.md))
+   configurable up to `1,024` for AAA-scale multi-module repositories under [T-5275](../../TODO.md))
    and `board.max_files_per_area` (`64`). Record explicit gap records whenever area or per-area
    file bounds clip remaining eligible scopes.
 4. Write `dissection-board.json` (`appsec-review/independent-club-board/1`) under
@@ -228,10 +228,10 @@ flowchart LR
    schedule `teams` (`2`) independent teams (`team_alpha`, `team_beta`) under an
    `asyncio.Semaphore` enforcing `max_concurrent_inflight_calls` (`4`) and global call/token
    budgets.
-2. Have each [`club_team_lead`](../generated/guidance.md#roles-club_team_lead) frame the assigned
-   `DissectionBoardScope`, then execute [`club_outside_in_reviewer`](../generated/guidance.md#roles-club_outside_in_reviewer)
+2. Have each [`club_team_lead`](../../generated/guidance.md#roles-club_team_lead) frame the assigned
+   `DissectionBoardScope`, then execute [`club_outside_in_reviewer`](../../generated/guidance.md#roles-club_outside_in_reviewer)
    (external entrypoints, trust boundaries, parsers, and request/protocol handlers) and
-   [`club_inside_out_reviewer`](../generated/guidance.md#roles-club_inside_out_reviewer)
+   [`club_inside_out_reviewer`](../../generated/guidance.md#roles-club_inside_out_reviewer)
    (sensitive sinks, state transitions, authorization checks, and memory/resource lifetimes) in
    strict isolation over `open_club_retrieval_core` tools (`search_entities`, `get_entity`,
    `neighbors`, `find_paths`, `read_source_slice`). Persist sealed observation envelopes
@@ -239,13 +239,13 @@ flowchart LR
    under `out/sealed_observations/` before unlocking peer exchange; reading peer observations
    early raises `PeerVisibilityViolationError`.
 3. Record `peer_exchange_opened` in `ClubCoordinationStore` once required lens observations are
-   sealed, run [`club_team_lead`](../generated/guidance.md#roles-club_team_lead) reconciliation,
+   sealed, run [`club_team_lead`](../../generated/guidance.md#roles-club_team_lead) reconciliation,
    and execute bounded autonomous follow-ups and cross-team questions
    (`followups.max_autonomous_depth = 1`, `max_followups_per_area = 4`,
    `max_cross_team_questions_per_area = 2`, `appsec-review/independent-club-followup-ledger/1`
    under `out/autonomous_followup_ledger/`), raising `FollowupDepthExceededError` on any depth > 1
    attempt.
-4. Run [`club_blue_challenger`](../generated/guidance.md#roles-club_blue_challenger)
+4. Run [`club_blue_challenger`](../../generated/guidance.md#roles-club_blue_challenger)
    (`challenges.blue_enabled = true`, `blue_advisory_only = true`,
    `max_challenge_rounds_per_candidate = 1`) via `submit_blue_challenge`
    (`appsec-review/independent-club-challenge/1` under `out/embedded_blue_challenges/`) to test
@@ -408,13 +408,13 @@ flowchart LR
 ### Model Usage & Guidance
 
 Four specialized worker roles execute through `ModelGateway` under the
-[`independent-club-workflow`](../generated/guidance.md#runtime_skills-independent-club-workflow)
+[`independent-club-workflow`](../../generated/guidance.md#runtime_skills-independent-club-workflow)
 runtime skill:
 
-- [`club_team_lead`](../generated/guidance.md#roles-club_team_lead) (`reasoning` role): frames per-area hypotheses, reconciles sealed reviewer observations after peer-exchange unlock, dispatches depth-1 follow-ups, and formulates neutral `ClubProposition` handoffs.
-- [`club_outside_in_reviewer`](../generated/guidance.md#roles-club_outside_in_reviewer) (`reasoning` role): traces attacker-controlled inputs from external entrypoints and trust boundaries inward, submitting sealed observations before peer exchange.
-- [`club_inside_out_reviewer`](../generated/guidance.md#roles-club_inside_out_reviewer) (`reasoning` role): audits security-sensitive sinks, invariants, and state/memory primitives outward toward callers, submitting sealed observations before peer exchange.
-- [`club_blue_challenger`](../generated/guidance.md#roles-club_blue_challenger) (`reasoning` role): attempts concrete code-cited falsification of reconciled candidates (`advisory_support`, `advisory_dispute`, `advisory_narrowed`, `inconclusive`) without vetoing handoff publication.
+- [`club_team_lead`](../../generated/guidance.md#roles-club_team_lead) (`reasoning` role): frames per-area hypotheses, reconciles sealed reviewer observations after peer-exchange unlock, dispatches depth-1 follow-ups, and formulates neutral `ClubProposition` handoffs.
+- [`club_outside_in_reviewer`](../../generated/guidance.md#roles-club_outside_in_reviewer) (`reasoning` role): traces attacker-controlled inputs from external entrypoints and trust boundaries inward, submitting sealed observations before peer exchange.
+- [`club_inside_out_reviewer`](../../generated/guidance.md#roles-club_inside_out_reviewer) (`reasoning` role): audits security-sensitive sinks, invariants, and state/memory primitives outward toward callers, submitting sealed observations before peer exchange.
+- [`club_blue_challenger`](../../generated/guidance.md#roles-club_blue_challenger) (`reasoning` role): attempts concrete code-cited falsification of reconciled candidates (`advisory_support`, `advisory_dispute`, `advisory_narrowed`, `inconclusive`) without vetoing handoff publication.
 
 Python `ClubManager` owns scheduling, phase gates, tool-schema validation (`tools.py`), concurrency
 (`max_concurrent_inflight_calls = 4`), call budgets (`max_total_model_calls = 128`,
@@ -471,8 +471,8 @@ unlinks `current` on `job_independent_review_club` and all transitive descendant
 while preserving historical `attempt_<NNNN>` directories (including `coordination.sqlite3` and
 `timeline.jsonl`) for forensic inspection and keeping valid upstream `*/current` symlinks intact.
 A rerun executes in a fresh `attempt_<NNNN>/` directory, seals `out/` read-only (`chmod a-w`), and
-atomically flips `current -> attempt_<NNNN>`. See [jobs and runtime](../architecture/jobs-and-runtime.md)
-and [job-local operational tuning](job-tuning.md).
+atomically flips `current -> attempt_<NNNN>`. See [jobs and runtime](../../architecture/jobs-and-runtime.md)
+and [job-local operational tuning](../../operations/job-tuning.md).
 
 ### Verification Test Selectors
 

@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "reporting and metrics"
 status: "current"
 jobs: ["job_openvex_export"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 ---
 
 # job_openvex_export — Visual Architecture & Dataflow Dossier
@@ -19,7 +19,7 @@ last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
 | **Stage / Subsystem** | Stage 6 (Validate & Report) / `reporting and metrics` |
 | **Execution Mode** | Deterministic |
 | **Steps / Tasks** | 3 steps / 3 tasks (max workers: `1`) |
-| **Accepted Inputs** | 27 artifacts (15 required, 12 optional) from 13 upstream producer(s) |
+| **Accepted Inputs** | 29 artifacts (17 required, 12 optional) from 14 upstream producer(s) |
 | **Published Datasets** | 5 datasets (0 indexed, 5 artifact-only) |
 | **Downstream Consumers** | 0 job(s) consume sealed `current/out/` artifacts |
 | **Retrieval Indexes / MCP** | None / `coverage`, `query_dataset_inventory` |
@@ -50,7 +50,7 @@ flowchart LR
 
   subgraph UP["Upstream Producers (sealed current/out/)"]
     UP0["job_inference_security_review<br/>13 artifacts (4 req / 9 opt)<br/>accepted_scope, lead_triage +11"]:::up
-    UP1["job_dependency_intelligence<br/>2 artifacts (1 req / 1 opt)<br/>sca_reachability, native_advisory_observations"]:::up
+    UP1["job_dependency_intelligence<br/>3 artifacts (2 req / 1 opt)<br/>dependency_intelligence_handoff, sca_reachability +1"]:::up
     UP2["job_review_data_indexing<br/>2 artifacts (1 req / 1 opt)<br/>precomputed_products, validation_snapshot"]:::up
     UP3["job_artifact_security_analysis<br/>1 artifacts (1 req / 0 opt)<br/>artifact_security_observations"]:::up
     UP4["job_ci_configuration_analysis<br/>1 artifacts (1 req / 0 opt)<br/>ci_observations"]:::up
@@ -60,8 +60,8 @@ flowchart LR
     UP8["job_final_publication_gate<br/>1 artifacts (1 req / 0 opt)<br/>publication_gate_decisions"]:::up
     UP9["job_post_build_security_assessment<br/>1 artifacts (1 req / 0 opt)<br/>build_security"]:::up
     UP10["job_review_intake<br/>1 artifacts (1 req / 0 opt)<br/>review_intake"]:::up
-    UP11["job_threat_model_generation<br/>1 artifacts (1 req / 0 opt)<br/>threat_model_observations"]:::up
-    UP_MORE["+1 more upstream jobs<br/>(1 additional artifacts)"]:::up
+    UP11["job_target_acquisition<br/>1 artifacts (1 req / 0 opt)<br/>target_acquisition"]:::up
+    UP_MORE["+2 more upstream jobs<br/>(2 additional artifacts)"]:::up
   end
 
   subgraph JOB["job_openvex_export (3 steps · 3 tasks)"]
@@ -196,7 +196,7 @@ remain separate from the primary document's statement count.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W0 | `load.verify_inputs` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L367`](../../../src/appsec_review/jobs/job_openvex_export/job.py#L367) |
+| W0 | `load.verify_inputs` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L371`](../../../src/appsec_review/jobs/job_openvex_export/job.py#L371) |
 
 ### Step 2: `export` (1 task)
 
@@ -213,7 +213,7 @@ remain separate from the primary document's statement count.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W1 | `export.assemble` | **DET** | `1` / `application` | `load.verify_inputs` | In-process / undeclared (`T-147`) · [`job.py#L367`](../../../src/appsec_review/jobs/job_openvex_export/job.py#L367) |
+| W1 | `export.assemble` | **DET** | `1` / `application` | `load.verify_inputs` | In-process / undeclared (`T-147`) · [`job.py#L371`](../../../src/appsec_review/jobs/job_openvex_export/job.py#L371) |
 
 ### Step 3: `acceptance` (1 task)
 
@@ -228,7 +228,7 @@ remain separate from the primary document's statement count.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W2 | `acceptance.publish_handoff` | **SEAL** | `1` / `application` | `load.verify_inputs`, `export.assemble` | In-process / undeclared (`T-147`) · [`job.py#L367`](../../../src/appsec_review/jobs/job_openvex_export/job.py#L367) |
+| W2 | `acceptance.publish_handoff` | **SEAL** | `1` / `application` | `load.verify_inputs`, `export.assemble` | In-process / undeclared (`T-147`) · [`job.py#L371`](../../../src/appsec_review/jobs/job_openvex_export/job.py#L371) |
 
 ---
 
@@ -238,7 +238,9 @@ remain separate from the primary document's statement count.
 
 | Producer | Dataset | Schema | Availability | Missing Policy |
 | --- | --- | --- | --- | --- |
+| `job_target_acquisition` | `target_acquisition` | `appsec-review/target-acquisition-job/2` | `required` | `reject` |
 | `job_review_intake` | `review_intake` | `appsec-review/review-intake/1` | `required` | `reject` |
+| `job_dependency_intelligence` | `dependency_intelligence_handoff` | `appsec-review/dependency-intelligence-handoff/1` | `required` | `reject` |
 | `job_dependency_intelligence` | `sca_reachability` | `appsec-review/sca-reachability/1` | `optional` | `gap` |
 | `job_final_publication_gate` | `publication_gate_decisions` | `appsec-review/final-publication-gate/2` | `required` | `reject` |
 | `job_inference_security_review` | `accepted_scope` | `appsec-review/inference-review-accepted-scope/1` | `required` | `reject` |
@@ -311,7 +313,7 @@ limitations and the compile-only notice stay in companion context, not the expor
 `internal_error` are failure-event reason values from `ExportFailureReason`, **not**
 source-emitted producer-gap codes. They fail the attempt before `current` is updated; there is no
 success-shaped partial export for corrupted inputs. Interpret canonical
-[interchange outcomes](../architecture/job-interchange.md) separately.
+[interchange outcomes](../../architecture/job-interchange.md) separately.
 
 ### Acceptance Checks (Charter A–D)
 
@@ -344,9 +346,9 @@ Running `--restart-from-job` on `job_openvex_export` or any upstream dependency 
 `prepare_topological_restart`, unlinking `current` on `job_openvex_export` and transitive
 descendants while preserving historical `attempt_<NNNN>` directories for forensics and keeping
 valid upstream `*/current` symlinks intact. See
-[jobs and runtime](../architecture/jobs-and-runtime.md), [recovery and repair](recovery-repair.md),
-[job-local operational tuning](job-tuning.md) and
-[openvex-export](../architecture/openvex-export.md).
+[jobs and runtime](../../architecture/jobs-and-runtime.md), [recovery and repair](../../operations/recovery-repair.md),
+[job-local operational tuning](../../operations/job-tuning.md) and
+[openvex-export](../../architecture/openvex-export.md).
 
 ### Verification Test Selectors
 

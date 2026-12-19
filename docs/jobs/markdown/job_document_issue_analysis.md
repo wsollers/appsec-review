@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_document_issue_analysis"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 ---
 
 # job_document_issue_analysis — Visual Architecture & Dataflow Dossier
@@ -305,7 +305,7 @@ flowchart LR
 ### Epistemic Gaps & Fail Gates
 
 The job streams canonical `appsec-review/producer-gap/1` records to `gaps.jsonl` via
-[interchange](../architecture/job-interchange.md) from legacy strings and candidate gap IDs, with
+[interchange](../../architecture/job-interchange.md) from legacy strings and candidate gap IDs, with
 no custom retryability classification.
 
 | Source-emitted reason | Scope and walk meaning |
@@ -341,14 +341,14 @@ mapping gaps. Compare every canonical outcome with the walk's expected causes be
 `ResumePlanner` reuses `jobs/job_document_issue_analysis/default/current` when its `<16 KB`
 `status.json` (`appsec-review/instance-status/1`) is reusable and `source_fingerprint`,
 `job_config_sha256` (up to compatible `[operational.*]` tuning), `input_identity`, and upstream
-`current` attempt bindings match ([jobs and runtime](../architecture/jobs-and-runtime.md)); missing
+`current` attempt bindings match ([jobs and runtime](../../architecture/jobs-and-runtime.md)); missing
 release identities disable reuse, and topological `--restart-from-job` unlinks `current` on
 `job_document_issue_analysis` and transitive descendants while keeping valid upstream `*/current`
 symlinks and historical `attempt_<NNNN>` directories intact. Any rerun executes in full inside a
 fresh `jobs/job_document_issue_analysis/default/attempt_<NNNN>/` directory without cross-attempt
 salvage, seals `out/` read-only (`chmod a-w`), and atomically flips `current -> attempt_<NNNN>`.
-This job dispatches no model; see [job-local operational tuning](job-tuning.md) and
-[document-issue-analysis](document-issue-analysis.md#tuning-and-whole-job-recovery-job_document_issue_analysis).
+This job dispatches no model; see [job-local operational tuning](../../operations/job-tuning.md) and
+[document-issue-analysis](../../operations/document-issue-analysis.md#tuning-and-whole-job-recovery-job_document_issue_analysis).
 
 ### Verification Test Selectors
 

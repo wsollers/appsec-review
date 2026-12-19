@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_codeql_analysis"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 ---
 
 # job_codeql_analysis — Visual Architecture & Dataflow Dossier
@@ -35,7 +35,7 @@ configured query profiles, retain native SARIF observations and optionally expor
 facts. Scanner results are review inputs, not confirmed vulnerabilities. Zero observations,
 unavailable extractors and disabled or seed-limited exports do not establish clean or complete
 target coverage.
-An accepted [Windows MSVC build](windows-msvc-build.md) is not a commissioned Windows
+An accepted [Windows MSVC build](../../operations/windows-msvc-build.md) is not a commissioned Windows
 CodeQL extractor. The planner records the gap instead of attempting Linux replay.
 
 ---
@@ -204,11 +204,11 @@ flowchart LR
 4. Verify configured query/export assets against the lock. Plan per-scope exports separately from
    queries, recording consumed upstream `current` attempt bindings.
 5. Write `plan.json` and extractor inventory under `out/codeql_plan_and_summary/`; generated
-   language/task metadata remains incomplete under [T-147](../TODO.md) and [T-157](../TODO.md).
+   language/task metadata remains incomplete under [T-147](../../TODO.md) and [T-157](../../TODO.md).
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W0 | `plan.inventory` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L1781`](../../../src/appsec_review/jobs/job_codeql_analysis/job.py#L1781) |
+| W0 | `plan.inventory` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L2165`](../../../src/appsec_review/jobs/job_codeql_analysis/job.py#L2165) |
 
 ### Step 2: `execution` (1 task)
 
@@ -220,7 +220,7 @@ flowchart LR
    runtime and materialize the finalized database directly as the zero-copy `CODEQL_DATABASE`
    directory clump (`codeql_database`, `kind="dir"`) under
    `jobs/job_codeql_analysis/<scope_instance>/attempt_<NNNN>/out/codeql_database/database/`
-   ([T-5275](../TODO.md)). Arbitrary `database_file_limit` and `database_bytes_limit` caps and full
+   ([T-5275](../../TODO.md)). Arbitrary `database_file_limit` and `database_bytes_limit` caps and full
    per-file SHA-256 walks over internal database files are retired so multi-gigabyte AAA C++, C#,
    and Java databases are never rejected for size or hashed file-by-file. Timeout/nonzero exit
    yields failed database evidence.
@@ -233,7 +233,7 @@ flowchart LR
 4. Normalize successful SARIF into observations, exact native-result selectors, source entities and
    located supporting flow spans. The database builds the whole unit so calls into vendored code
    resolve, while query results located in non-`first_party` files under the frozen disposition
-   table (`config/first_party.py`, [T-5016](../TODO.md)) are counted per query (`excluded_results`)
+   table (`config/first_party.py`, [T-5016](../../TODO.md)) are counted per query (`excluded_results`)
    instead of published. Preserve unresolved locations and normalization gaps. Retain
    execution/native provenance; zero normalized observations gets an explicit not-clean reason.
    Publish a scope/profile observations SQLite shard under `out/codeql_observations/`, including
@@ -251,7 +251,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W1 | `execution.scopes` | **DET** | `1` / `application` | `plan.inventory` | In-process / undeclared (`T-147`) · [`job.py#L1871`](../../../src/appsec_review/jobs/job_codeql_analysis/job.py#L1871) |
+| W1 | `execution.scopes` | **DET** | `1` / `application` | `plan.inventory` | In-process / undeclared (`T-147`) · [`job.py#L2255`](../../../src/appsec_review/jobs/job_codeql_analysis/job.py#L2255) |
 
 ### Step 3: `acceptance` (1 task)
 
@@ -268,7 +268,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W2 | `acceptance.publish_handoff` | **SEAL** | `1` / `application` | `execution.scopes` | In-process / undeclared (`T-147`) · [`job.py#L2044`](../../../src/appsec_review/jobs/job_codeql_analysis/job.py#L2044) |
+| W2 | `acceptance.publish_handoff` | **SEAL** | `1` / `application` | `execution.scopes` | In-process / undeclared (`T-147`) · [`job.py#L2428`](../../../src/appsec_review/jobs/job_codeql_analysis/job.py#L2428) |
 
 ---
 
@@ -375,7 +375,7 @@ flowchart LR
 ### Epistemic Gaps & Fail Gates
 
 The job streams canonical `appsec-review/producer-gap/1` records to `gaps.jsonl`;
-[interchange](../architecture/job-interchange.md) wraps legacy text as `producer_reported_gap`,
+[interchange](../../architecture/job-interchange.md) wraps legacy text as `producer_reported_gap`,
 normally non-retryable, not advisory classification.
 
 - Input absent/unsupported: failed or non-applicable build, no materialized environment, absent
@@ -385,7 +385,7 @@ normally non-retryable, not advisory classification.
 - Tooling failure: runtime/image preparation, admission timeout, database/query/export operational
   exception or timeout/nonzero exit, custom-pack compilation failure and invalid bounded
   SARIF/export output. Query/export skips retain the failed database cause. Arbitrary
-  `database_file_limit` and `database_bytes_limit` caps are retired under [T-5275](../TODO.md).
+  `database_file_limit` and `database_bytes_limit` caps are retired under [T-5275](../../TODO.md).
 - Coverage missing: zero observations, missing verified query execution receipt, unresolved source
   locations/flow spans, SARIF normalization bounds, export row/byte truncation and unresolved or
   bounded seeds. Disabled/no-pack export has a reason but no source gap array; downstream graph
@@ -432,10 +432,10 @@ release declarations disable reuse rather than guessing compatibility.
 
 Explicit predecessor reuse remains an operator-admitted boundary, never automatic cross-attempt
 salvage. Runtime selection, host pins and launch verification live in
-[image-pin verification](image-pin-verification.md) and [signing](signing.md); observation
-retention lives in [job interchange](../architecture/job-interchange.md); tuning lives in
-[job-local operational tuning](job-tuning.md) and
-[codeql-analysis](codeql-analysis.md#tuning-and-whole-job-recovery-job_codeql_analysis).
+[image-pin verification](../../operations/image-pin-verification.md) and [signing](../../operations/signing.md); observation
+retention lives in [job interchange](../../architecture/job-interchange.md); tuning lives in
+[job-local operational tuning](../../operations/job-tuning.md) and
+[codeql-analysis](../../operations/codeql-analysis.md#tuning-and-whole-job-recovery-job_codeql_analysis).
 
 ### Verification Test Selectors
 

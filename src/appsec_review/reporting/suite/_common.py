@@ -182,8 +182,9 @@ def esc_json_script(obj: Any) -> str:
     """Serialize JSON safely for embedding inside ``<script>`` tags without script-breakout risk."""
     raw = json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
     return (
-        raw.replace("</", r"<\/")
-        .replace("<!--", r"<\!--")
+        raw.replace("&", r"\u0026")
+        .replace("<", r"\u003c")
+        .replace(">", r"\u003e")
         .replace("\u2028", r"\u2028")
         .replace("\u2029", r"\u2029")
     )

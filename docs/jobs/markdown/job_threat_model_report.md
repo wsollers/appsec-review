@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "reporting and metrics"
 status: "current"
 jobs: ["job_threat_model_report"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 ---
 
 # job_threat_model_report — Visual Architecture & Dataflow Dossier
@@ -347,8 +347,8 @@ Running `--restart-from-job` on `job_threat_model_report` (or an upstream produc
 `job_threat_model_generation`) invokes topological invalidation (`prepare_topological_restart`),
 unlinking `current` on `job_threat_model_report` and its transitive DAG descendants while
 preserving historical `attempt_<NNNN>` directories for forensics and keeping valid upstream
-`*/current` symlinks intact. See [jobs and runtime](../architecture/jobs-and-runtime.md) and
-[recovery and repair](recovery-repair.md).
+`*/current` symlinks intact. See [jobs and runtime](../../architecture/jobs-and-runtime.md) and
+[recovery and repair](../../operations/recovery-repair.md).
 
 ### Verification Test Selectors
 

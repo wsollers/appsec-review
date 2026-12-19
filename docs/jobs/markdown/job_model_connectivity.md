@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_model_connectivity"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 ---
 
 # job_model_connectivity — Visual Architecture & Dataflow Dossier
@@ -181,7 +181,7 @@ _No upstream job artifact inputs declared (root / boundary entry job)._
 This job does call providers: the injected availability checker issues tool-disabled
 connectivity requests. It does not choose a review role, persona or security-review task.
 Model pairs come from the frozen configuration, not from the absence of a job-level model
-declaration in the generated block. The [inference entry point](../architecture/jobs-and-runtime.md#inference-entry-point-and-model-preflight)
+declaration in the generated block. The [inference entry point](../../architecture/jobs-and-runtime.md#inference-entry-point-and-model-preflight)
 describes the provider boundary; availability is not authorization for downstream tools.
 
 ### Epistemic Gaps & Fail Gates
@@ -193,7 +193,7 @@ automatically authorized expected gap. Required-model failure raises `ModelConne
 its retained report is a rejected attempt diagnostic, not an accepted `current` publication. An
 unwired callback, configuration hash mismatch, callback exception or write failure also prevents
 acceptance. Framework failure accounting is separate from the provider's report; see
-[job interchange](../architecture/job-interchange.md).
+[job interchange](../../architecture/job-interchange.md).
 
 ### Acceptance Checks (Charter A–D)
 
@@ -218,9 +218,9 @@ prior provider availability, sealing `out/` read-only (`chmod a-w`), and atomica
 depend on it via `Job.after` rather than `Job.consumes` so a fresh gate execution alone never
 invalidates target-analysis `current` symlinks. Frozen configuration (up to compatible
 `[operational.*]` timeout tuning) and normal implementation/validator checks apply under
-[jobs and runtime](../architecture/jobs-and-runtime.md); see
-[job-local operational tuning](job-tuning.md) and
-[jobs-and-runtime](../architecture/jobs-and-runtime.md#tuning-and-whole-job-recovery-job_model_connectivity).
+[jobs and runtime](../../architecture/jobs-and-runtime.md); see
+[job-local operational tuning](../../operations/job-tuning.md) and
+[jobs-and-runtime](../../architecture/jobs-and-runtime.md#tuning-and-whole-job-recovery-job_model_connectivity).
 
 ### Verification Test Selectors
 

@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "reporting and metrics"
 status: "current"
 jobs: ["job_final_publication_gate"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 ---
 
 # job_final_publication_gate — Visual Architecture & Dataflow Dossier
@@ -187,7 +187,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W1 | `gate.classify` | **SEAL** | `1` / `application` | `load.verify_review` | In-process / undeclared (`T-147`) · [`job.py#L216`](../../../src/appsec_review/jobs/job_final_publication_gate/job.py#L216) |
+| W1 | `gate.classify` | **SEAL** | `1` / `application` | `load.verify_review` | In-process / undeclared (`T-147`) · [`job.py#L241`](../../../src/appsec_review/jobs/job_final_publication_gate/job.py#L241) |
 
 ### Step 3: `acceptance` (1 task)
 
@@ -205,7 +205,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W2 | `acceptance.publish_handoff` | **SEAL** | `1` / `application` | `load.verify_review`, `gate.classify` | In-process / undeclared (`T-147`) · [`job.py#L223`](../../../src/appsec_review/jobs/job_final_publication_gate/job.py#L223) |
+| W2 | `acceptance.publish_handoff` | **SEAL** | `1` / `application` | `load.verify_review`, `gate.classify` | In-process / undeclared (`T-147`) · [`job.py#L248`](../../../src/appsec_review/jobs/job_final_publication_gate/job.py#L248) |
 
 ---
 
@@ -274,7 +274,7 @@ flowchart LR
 ### Epistemic Gaps & Fail Gates
 
 The classifier emits limitation IDs, and `gap` limitations stream to `gaps.jsonl` as
-`appsec-review/producer-gap/1` via [interchange](../architecture/job-interchange.md) with no
+`appsec-review/producer-gap/1` via [interchange](../../architecture/job-interchange.md) with no
 source-supplied retryability override.
 
 | Limitation IDs or reason | Scope and walk meaning |
@@ -317,7 +317,7 @@ There is no model, gate-specific semantic cache, or sub-job unit salvage. `Resum
 `jobs/job_final_publication_gate/default/current` when its `<16 KB` `status.json`
 (`appsec-review/instance-status/1`) is reusable and `source_fingerprint`, `job_config_sha256` (up to
 compatible `[operational.*]` tuning), `input_identity`, and upstream `current` attempt bindings
-match ([jobs and runtime](../architecture/jobs-and-runtime.md)). Topological `--restart-from-job`
+match ([jobs and runtime](../../architecture/jobs-and-runtime.md)). Topological `--restart-from-job`
 unlinks `current` on `job_final_publication_gate` and transitive descendants while keeping valid
 upstream `*/current` symlinks and historical `attempt_<NNNN>` directories intact; any rerun
 executes in full inside a fresh `jobs/job_final_publication_gate/default/attempt_<NNNN>/` directory
@@ -325,10 +325,10 @@ and rechecks the snapshot at publication, seals `out/` read-only (`chmod a-w`), 
 flips `current -> attempt_<NNNN>`. Snapshot consumers rehash retained unit contexts and certified
 bindings so missing or altered bytes fail closed without consulting live pointers;
 development-tainted upstream artifacts are refused certification here even in `-dev` profiles. The
-public gate remains `/2`; the [current report `/4`](final-report.md#domain-coverage-and-unknown-measurements-t-5088)
+public gate remains `/2`; the [current report `/4`](../../operations/final-report.md#domain-coverage-and-unknown-measurements-t-5088)
 changes metric representation, not gate certification. See
-[job-local operational tuning](job-tuning.md) and
-[final-report](final-report.md#tuning-and-whole-job-recovery-job_final_publication_gate).
+[job-local operational tuning](../../operations/job-tuning.md) and
+[final-report](../../operations/final-report.md#tuning-and-whole-job-recovery-job_final_publication_gate).
 
 ### Verification Test Selectors
 

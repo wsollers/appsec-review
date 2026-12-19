@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_owasp_control_assessment"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 ---
 
 # job_owasp_control_assessment — Visual Architecture & Dataflow Dossier
@@ -18,10 +18,10 @@ last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
 | **Job ID** | `job_owasp_control_assessment` (`owasp_control_assessment`) |
 | **Stage / Subsystem** | Stage 4 (Index & Posture) / `review inference and guidance` |
 | **Execution Mode** | LLM + Index + Deterministic |
-| **Steps / Tasks** | 8 steps / 15 tasks (max workers: `8`) |
+| **Steps / Tasks** | 8 steps / 19 tasks (max workers: `8`) |
 | **Accepted Inputs** | 43 artifacts (27 required, 16 optional) from 22 upstream producer(s) |
 | **Published Datasets** | 4 datasets (1 indexed, 3 artifact-only) |
-| **Downstream Consumers** | 2 job(s) consume sealed `current/out/` artifacts |
+| **Downstream Consumers** | 3 job(s) consume sealed `current/out/` artifacts |
 | **Retrieval Indexes / MCP** | `applicability`, `component-classification`, `control-result`, `finding-package`, `standards`, `validation-work` / `coverage`, `query_dataset_inventory`, `query_owasp_workbench`, `query_precomputed` |
 | **Bound Tools** | Container: None · Internal: None |
 | **Model / Guidance** | Providers: `claude-cli` · Models: `claude-haiku-5-5` · Specialized workers: 0 |
@@ -45,16 +45,16 @@ remains a named gap.
 
 ### Blue-team reference lookup
 
-The assessment job does **not** produce or consume the [control/failure-mode crosswalk](../architecture/owasp-control-workbench.md#control-to-failure-mode-reference).
+The assessment job does **not** produce or consume the [control/failure-mode crosswalk](../../architecture/owasp-control-workbench.md#control-to-failure-mode-reference).
 An operator can look up a requirement or an issue's CWE without a scanner observation using
-[`lookup_control_crosswalk`](retrieval-mcp.md). Read all relevant modes: for V16.3.2, omitting
+[`lookup_control_crosswalk`](../../operations/retrieval-mcp.md). Read all relevant modes: for V16.3.2, omitting
 an audit event (CWE-778) differs from logging sensitive data in that event (CWE-532).
 Follow only the cited CWE–CAPEC and CAPEC–ATT&CK edges. They identify scenarios to investigate;
 whether one applies depends on the issue's prerequisite conditions and accepted target evidence.
 A reference path is neither a job result nor a mitigation verdict. Review cells gain no tool
 permission, and a missing mapping does not change the job's coverage or assessment status.
 
-![ASVS audit logging: two project judgments lead to different CWEs; only supported upstream links continue to CAPEC and ATT&CK.](../assets/control-crosswalk.svg)
+![ASVS audit logging: two project judgments lead to different CWEs; only supported upstream links continue to CAPEC and ATT&CK.](../../assets/control-crosswalk.svg)
 
 Match the observed issue to the specific failure mode before following its CWE. An absent event
 (CWE-778) does not inherit the CAPEC or ATT&CK references of a malformed event (CWE-117).
@@ -88,7 +88,7 @@ flowchart LR
     UP_MORE["+10 more upstream jobs<br/>(10 additional artifacts)"]:::up
   end
 
-  subgraph JOB["job_owasp_control_assessment (8 steps · 15 tasks)"]
+  subgraph JOB["job_owasp_control_assessment (8 steps · 19 tasks)"]
     ENGINE["job_owasp_control_assessment<br/>Mode: LLM + Index + Deterministic<br/>Isolation: attempt_&lt;NNNN&gt; → current"]:::core
     LLM_BOX["Bounded Model / Guidance<br/>claude-haiku-5-5<br/>0 specialized worker(s)"]:::llm
     ENGINE <--> LLM_BOX
@@ -99,6 +99,7 @@ flowchart LR
   subgraph DOWN["Downstream Consumers"]
     DN0["job_inference_security_review<br/>3 artifact(s)"]:::down
     DN1["job_review_data_indexing<br/>4 artifact(s)"]:::down
+    DN2["job_threat_model_generation<br/>2 artifact(s)"]:::down
   end
   UP0 --> ENGINE
   UP1 --> ENGINE
@@ -115,6 +116,7 @@ flowchart LR
   UP_MORE --> ENGINE
   SEAL --> DN0
   SEAL --> DN1
+  SEAL --> DN2
 ```
 
 ---
@@ -154,14 +156,18 @@ flowchart LR
     T10["cell_04<br/>[DET] W5 · 1w · owasp_validator"]:::DET
   end
   subgraph S_verification["Step: verification"]
-    T11["independent_review<br/>[LLM] W6 · 1w · owasp_verification"]:::LLM
+    T11["cell_01<br/>[LLM] W6 · 1w · owasp_verification"]:::LLM
+    T12["cell_02<br/>[LLM] W6 · 1w · owasp_verification"]:::LLM
+    T13["cell_03<br/>[LLM] W6 · 1w · owasp_verification"]:::LLM
+    T14["cell_04<br/>[LLM] W6 · 1w · owasp_verification"]:::LLM
+    T15["independent_review<br/>[LLM] W7 · 1w · owasp_verification"]:::LLM
   end
   subgraph S_join["Step: join"]
-    T12["deterministic_join<br/>[DET] W7 · 1w · owasp_verification"]:::DET
+    T16["deterministic_join<br/>[DET] W8 · 1w · owasp_verification"]:::DET
   end
   subgraph S_publication["Step: publication"]
-    T13["publish_indexes<br/>[INDEX] W8 · 1w · application"]:::INDEX
-    T14["publish_handoff<br/>[SEAL] W9 · 1w · application"]:::SEAL
+    T17["publish_indexes<br/>[INDEX] W9 · 1w · application"]:::INDEX
+    T18["publish_handoff<br/>[SEAL] W10 · 1w · application"]:::SEAL
   end
   T3 --> T4
   T1 --> T4
@@ -172,28 +178,28 @@ flowchart LR
   T4 --> T6
   T4 --> T5
   T0 --> T1
-  T4 --> T12
-  T11 --> T12
-  T3 --> T14
-  T2 --> T14
-  T4 --> T14
-  T12 --> T14
-  T13 --> T14
-  T6 --> T14
-  T11 --> T14
-  T7 --> T14
-  T8 --> T14
-  T9 --> T14
-  T10 --> T14
-  T2 --> T13
-  T3 --> T13
-  T0 --> T13
-  T1 --> T13
-  T4 --> T13
-  T5 --> T13
-  T6 --> T13
-  T12 --> T13
-  T11 --> T13
+  T4 --> T16
+  T15 --> T16
+  T3 --> T18
+  T2 --> T18
+  T4 --> T18
+  T16 --> T18
+  T17 --> T18
+  T6 --> T18
+  T15 --> T18
+  T7 --> T18
+  T8 --> T18
+  T9 --> T18
+  T10 --> T18
+  T2 --> T17
+  T3 --> T17
+  T0 --> T17
+  T1 --> T17
+  T4 --> T17
+  T5 --> T17
+  T6 --> T17
+  T16 --> T17
+  T15 --> T17
   T2 --> T3
   T5 --> T7
   T6 --> T7
@@ -203,10 +209,22 @@ flowchart LR
   T6 --> T9
   T5 --> T10
   T6 --> T10
+  T5 --> T11
+  T6 --> T11
   T7 --> T11
-  T8 --> T11
-  T9 --> T11
-  T10 --> T11
+  T5 --> T12
+  T6 --> T12
+  T8 --> T12
+  T5 --> T13
+  T6 --> T13
+  T9 --> T13
+  T5 --> T14
+  T6 --> T14
+  T10 --> T14
+  T11 --> T15
+  T12 --> T15
+  T13 --> T15
+  T14 --> T15
 ```
 
 ---
@@ -267,8 +285,8 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W0 | `characterization.load_inputs` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L1044`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1044) |
-| W1 | `characterization.classify_components` | **DET** | `1` / `application` | `characterization.load_inputs` | In-process / undeclared (`T-147`) · [`job.py#L1051`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1051) |
+| W0 | `characterization.load_inputs` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L1140`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1140) |
+| W1 | `characterization.classify_components` | **DET** | `1` / `application` | `characterization.load_inputs` | In-process / undeclared (`T-147`) · [`job.py#L1147`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1147) |
 
 ### Step 2: `standards_selection` (2 tasks)
 
@@ -279,8 +297,8 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W0 | `standards_selection.ingest_catalogs` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L1032`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1032) |
-| W1 | `standards_selection.select_profiles` | **DET** | `1` / `application` | `standards_selection.ingest_catalogs` | In-process / undeclared (`T-147`) · [`job.py#L1038`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1038) |
+| W0 | `standards_selection.ingest_catalogs` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L1128`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1128) |
+| W1 | `standards_selection.select_profiles` | **DET** | `1` / `application` | `standards_selection.ingest_catalogs` | In-process / undeclared (`T-147`) · [`job.py#L1134`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1134) |
 
 ### Step 3: `applicability` (1 task)
 
@@ -293,7 +311,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W2 | `applicability.build_matrix` | **DET** | `1` / `application` | `standards_selection.select_profiles`, `characterization.classify_components` | In-process / undeclared (`T-147`) · [`job.py#L1064`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1064) |
+| W2 | `applicability.build_matrix` | **DET** | `1` / `application` | `standards_selection.select_profiles`, `characterization.classify_components` | In-process / undeclared (`T-147`) · [`job.py#L1160`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1160) |
 
 ### Step 4: `batching` (2 tasks)
 
@@ -315,8 +333,8 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W3 | `batching.partition_work` | **DET** | `1` / `application` | `applicability.build_matrix` | In-process / undeclared (`T-147`) · [`job.py#L1079`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1079) |
-| W4 | `batching.build_packages` | **DET** | `1` / `application` | `batching.partition_work`, `standards_selection.select_profiles`, `characterization.load_inputs`, `characterization.classify_components`, `applicability.build_matrix` | In-process / undeclared (`T-147`) · [`job.py#L1087`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1087) |
+| W3 | `batching.partition_work` | **DET** | `1` / `application` | `applicability.build_matrix` | In-process / undeclared (`T-147`) · [`job.py#L1175`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1175) |
+| W4 | `batching.build_packages` | **DET** | `1` / `application` | `batching.partition_work`, `standards_selection.select_profiles`, `characterization.load_inputs`, `characterization.classify_components`, `applicability.build_matrix` | In-process / undeclared (`T-147`) · [`job.py#L1183`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1183) |
 
 ### Step 5: `validation` (4 tasks)
 
@@ -333,7 +351,7 @@ flowchart LR
 4. In qualification mode use the synthetic path, retaining qualification-only status; it is not
    an alternate way to obtain assessed target evidence.
 
-The [assessment flow](owasp-control-assessment.md#assessment-flow) is `staged` by default:
+The [assessment flow](../../operations/owasp-control-assessment.md#assessment-flow) is `staged` by default:
 consider, elaborate, gather evidence, assess, conclude. Set `review_flow = "direct"` for
 the previous retrieve/final protocol. The verifier uses the same configured flow from scratch.
 Both staged roles use `settings.max_text_chars` for questions, criteria and assessment bases.
@@ -344,12 +362,12 @@ attempts, whereas producer gaps are not a one-to-one record of failed turns.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W5 | `validation.cell_01` | **DET** | `1` / `owasp_validator` | `batching.partition_work`, `batching.build_packages` | In-process / undeclared (`T-147`) · [`job.py#L1132`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1132) |
-| W5 | `validation.cell_02` | **DET** | `1` / `owasp_validator` | `batching.partition_work`, `batching.build_packages` | In-process / undeclared (`T-147`) · [`job.py#L1132`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1132) |
-| W5 | `validation.cell_03` | **DET** | `1` / `owasp_validator` | `batching.partition_work`, `batching.build_packages` | In-process / undeclared (`T-147`) · [`job.py#L1132`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1132) |
-| W5 | `validation.cell_04` | **DET** | `1` / `owasp_validator` | `batching.partition_work`, `batching.build_packages` | In-process / undeclared (`T-147`) · [`job.py#L1132`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1132) |
+| W5 | `validation.cell_01` | **DET** | `1` / `owasp_validator` | `batching.partition_work`, `batching.build_packages` | In-process / undeclared (`T-147`) · [`job.py#L1228`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1228) |
+| W5 | `validation.cell_02` | **DET** | `1` / `owasp_validator` | `batching.partition_work`, `batching.build_packages` | In-process / undeclared (`T-147`) · [`job.py#L1228`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1228) |
+| W5 | `validation.cell_03` | **DET** | `1` / `owasp_validator` | `batching.partition_work`, `batching.build_packages` | In-process / undeclared (`T-147`) · [`job.py#L1228`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1228) |
+| W5 | `validation.cell_04` | **DET** | `1` / `owasp_validator` | `batching.partition_work`, `batching.build_packages` | In-process / undeclared (`T-147`) · [`job.py#L1228`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1228) |
 
-### Step 6: `verification` (1 task)
+### Step 6: `verification` (5 tasks)
 
 1. In `verification.independent_review`, start a fresh reviewer context with original evidence
    and obligations, not the worker's answer or transcript.
@@ -361,7 +379,11 @@ attempts, whereas producer gaps are not a one-to-one record of failed turns.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W6 | `verification.independent_review` | **LLM** | `1` / `owasp_verification` | `validation.cell_01`, `validation.cell_02`, `validation.cell_03`, `validation.cell_04` | In-process / undeclared (`T-147`) · [`job.py#L1473`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1473) |
+| W6 | `verification.cell_01` | **LLM** | `1` / `owasp_verification` | `batching.partition_work`, `batching.build_packages`, `validation.cell_01` | In-process / undeclared (`T-147`) · [`job.py#L1913`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1913) |
+| W6 | `verification.cell_02` | **LLM** | `1` / `owasp_verification` | `batching.partition_work`, `batching.build_packages`, `validation.cell_02` | In-process / undeclared (`T-147`) · [`job.py#L1913`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1913) |
+| W6 | `verification.cell_03` | **LLM** | `1` / `owasp_verification` | `batching.partition_work`, `batching.build_packages`, `validation.cell_03` | In-process / undeclared (`T-147`) · [`job.py#L1913`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1913) |
+| W6 | `verification.cell_04` | **LLM** | `1` / `owasp_verification` | `batching.partition_work`, `batching.build_packages`, `validation.cell_04` | In-process / undeclared (`T-147`) · [`job.py#L1913`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1913) |
+| W7 | `verification.independent_review` | **LLM** | `1` / `owasp_verification` | `verification.cell_01`, `verification.cell_02`, `verification.cell_03`, `verification.cell_04` | In-process / undeclared (`T-147`) · [`job.py#L1977`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1977) |
 
 ### Step 7: `join` (1 task)
 
@@ -372,7 +394,7 @@ attempts, whereas producer gaps are not a one-to-one record of failed turns.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W7 | `join.deterministic_join` | **DET** | `1` / `owasp_verification` | `applicability.build_matrix`, `verification.independent_review` | In-process / undeclared (`T-147`) · [`job.py#L1559`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1559) |
+| W8 | `join.deterministic_join` | **DET** | `1` / `owasp_verification` | `applicability.build_matrix`, `verification.independent_review` | In-process / undeclared (`T-147`) · [`job.py#L2038`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L2038) |
 
 ### Step 8: `publication` (2 tasks)
 
@@ -395,8 +417,8 @@ attempts, whereas producer gaps are not a one-to-one record of failed turns.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W8 | `publication.publish_indexes` | **INDEX** | `1` / `application` | `standards_selection.ingest_catalogs`, `standards_selection.select_profiles`, `characterization.load_inputs`, `characterization.classify_components`, `applicability.build_matrix`, `batching.partition_work`, `batching.build_packages`, `join.deterministic_join`, `verification.independent_review` | In-process / undeclared (`T-147`) · [`job.py#L1571`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1571) |
-| W9 | `publication.publish_handoff` | **SEAL** | `1` / `application` | `standards_selection.select_profiles`, `standards_selection.ingest_catalogs`, `applicability.build_matrix`, `join.deterministic_join`, `publication.publish_indexes`, `batching.build_packages`, `verification.independent_review`, `validation.cell_01`, `validation.cell_02`, `validation.cell_03`, `validation.cell_04` | In-process / undeclared (`T-147`) · [`job.py#L1644`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1644) |
+| W9 | `publication.publish_indexes` | **INDEX** | `1` / `application` | `standards_selection.ingest_catalogs`, `standards_selection.select_profiles`, `characterization.load_inputs`, `characterization.classify_components`, `applicability.build_matrix`, `batching.partition_work`, `batching.build_packages`, `join.deterministic_join`, `verification.independent_review` | In-process / undeclared (`T-147`) · [`job.py#L2050`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L2050) |
+| W10 | `publication.publish_handoff` | **SEAL** | `1` / `application` | `standards_selection.select_profiles`, `standards_selection.ingest_catalogs`, `applicability.build_matrix`, `join.deterministic_join`, `publication.publish_indexes`, `batching.build_packages`, `verification.independent_review`, `validation.cell_01`, `validation.cell_02`, `validation.cell_03`, `validation.cell_04` | In-process / undeclared (`T-147`) · [`job.py#L2123`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L2123) |
 
 ---
 
@@ -494,19 +516,19 @@ attempts, whereas producer gaps are not a one-to-one record of failed turns.
 
 ### Model Usage & Guidance
 
-Only [control_assessor](../generated/guidance.md#roles-control_assessor) and
-[independent_reviewer](../generated/guidance.md#roles-independent_reviewer) are model-dispatched
+Only [control_assessor](../../generated/guidance.md#roles-control_assessor) and
+[independent_reviewer](../../generated/guidance.md#roles-independent_reviewer) are model-dispatched
 here. The deterministic domain mapping selects from
-[authentication_session](../generated/guidance.md#personas-authentication_session),
-[authorization_access_control](../generated/guidance.md#personas-authorization_access_control),
-[cryptography_data_protection](../generated/guidance.md#personas-cryptography_data_protection),
-[api_web](../generated/guidance.md#personas-api_web), [mobile_platform](../generated/guidance.md#personas-mobile_platform),
-[build_supply_chain](../generated/guidance.md#personas-build_supply_chain) and
-[deployment_operations](../generated/guidance.md#personas-deployment_operations), or no mapped
+[authentication_session](../../generated/guidance.md#personas-authentication_session),
+[authorization_access_control](../../generated/guidance.md#personas-authorization_access_control),
+[cryptography_data_protection](../../generated/guidance.md#personas-cryptography_data_protection),
+[api_web](../../generated/guidance.md#personas-api_web), [mobile_platform](../../generated/guidance.md#personas-mobile_platform),
+[build_supply_chain](../../generated/guidance.md#personas-build_supply_chain) and
+[deployment_operations](../../generated/guidance.md#personas-deployment_operations), or no mapped
 persona. These viewpoints focus the supplied obligation, not the evidence grant. Classification,
 applicability, evidence validation and final joining remain deterministic. See
-[worker contracts](../architecture/worker-prompt-contracts.md#dispatch-inventory) and
-[guidance provenance](../architecture/guidance-procedures.md#selection-and-provenance).
+[worker contracts](../../architecture/worker-prompt-contracts.md#dispatch-inventory) and
+[guidance provenance](../../architecture/guidance-procedures.md#selection-and-provenance).
 
 ### Epistemic Gaps & Fail Gates
 
@@ -514,7 +536,7 @@ This workbench retains domain strings in row results, evidence, limitations and 
 At the job boundary `_control_gaps` streams scoped `appsec-review/producer-gap/1` records into
 `jobs/job_owasp_control_assessment/default/attempt_<NNNN>/gaps.jsonl` with `producer_reported_gap`
 and default nonretryable metadata; nonretryable is not advisory. Inspect both `gaps.jsonl` /
-`status.json` (`appsec-review/instance-status/1`) under [job interchange](../architecture/job-interchange.md)
+`status.json` (`appsec-review/instance-status/1`) under [job interchange](../../architecture/job-interchange.md)
 and the bound workbench result in `out/owasp_documents/` and `out/owasp_control_gaps/`.
 
 | Actual reason family | Scope and cost |
@@ -534,7 +556,7 @@ and the bound workbench result in `out/owasp_documents/` and `out/owasp_control_
 
 Duplicate/missing join rows, bad accepted hashes, incompatible modes and schema violations fail
 the job; they are not successful coverage. Check the real target and the walk's expected cause
-list before accepting any coverage cost. [T-001](../TODO.md) names the remaining language/control,
+list before accepting any coverage cost. [T-001](../../TODO.md) names the remaining language/control,
 environment-bound runtime/manual and live-model efficacy acceptance work; catalog completeness
 does not close it.
 
@@ -569,8 +591,8 @@ Running `--restart-from-job` on `job_owasp_control_assessment` or any upstream p
 `prepare_topological_restart`, unlinking `current` on `job_owasp_control_assessment` and its
 transitive descendants while preserving historical `attempt_<NNNN>` directories for forensics and
 retaining valid upstream `*/current` outputs. See
-[jobs and runtime](../architecture/jobs-and-runtime.md), [recovery and repair](recovery-repair.md),
-[job-local operational tuning](job-tuning.md) and [owasp-control-assessment](owasp-control-assessment.md).
+[jobs and runtime](../../architecture/jobs-and-runtime.md), [recovery and repair](../../operations/recovery-repair.md),
+[job-local operational tuning](../../operations/job-tuning.md) and [owasp-control-assessment](../../operations/owasp-control-assessment.md).
 
 ### Verification Test Selectors
 

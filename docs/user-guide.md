@@ -18,6 +18,10 @@ Every published finding, negative disposition, proof-of-concept test fixture, re
 and coverage gap is bound to immutable run-owned artifacts under `runs/<run-id>/`. Missing,
 skipped, or failed coverage is recorded as a named gap—never reported as a clean result.
 
+- **Prefer a printable PDF?** Read the **[User Guide PDF (`docs/user-guide.pdf`)](user-guide.pdf)**
+  (source: [`docs/user-guide.tex`](user-guide.tex); rebuild via
+  [`scripts/build-user-guide.sh`](../scripts/build-user-guide.sh)) alongside the
+  **[Developer Guide PDF (`docs/developer-guide.pdf`)](developer-guide.pdf)**.
 - **New to the pipeline?** Start with [Section 1](#1-what-appsec-review-is-and-what-problem-it-solves)
   and the one-page [executive overview](overview.md).
 - **Setting up a host for the first time?** Jump to [Section 5: Operator Day-1 Setup](#5-operator-day-1-setup-guide).
@@ -429,12 +433,12 @@ query the accepted run index through **31 bounded, injection-safe retrieval tool
 
 ## 4. Runtime Model Profiles and Selection Guide
 
-`appsec-review` ships **15 closed-allowlist model profiles** (`src/appsec_review/config/`). Select a
-profile via `--profile <name>` (`-Profile <name>` in PowerShell) or `APPSEC_REVIEW_PROFILE=<name>`.
-Profile bytes and hashes are frozen into `runs/<run-id>/data/configuration/resolved.json` at run
-start.
+`appsec-review` ships **17 closed-allowlist model profiles** (base `dev` in `appsec-review.toml`
+plus 16 overlays under `profiles/*.toml`). Select a profile via `--profile <name>` (`-Profile <name>`
+in PowerShell) or `APPSEC_REVIEW_PROFILE=<name>`. Profile bytes and hashes are frozen into
+`runs/<run-id>/data/configuration/resolved.json` at run start.
 
-### All 15 Shipped Model Profiles
+### All 17 Shipped Model Profiles
 
 | Profile | Transport | Primary / Discovery Models | Verification & Adversarial Roles | Teams (`ISR` / `Club`) | Best Used For |
 | --- | --- | --- | --- | --- | --- |
@@ -446,7 +450,8 @@ start.
 | **`copilot-prod-neon-hydrogen`** | `copilot-sdk` | **`gemini-4-neon`** (`high` analytical/discovery/adversarial/verifier/judge/reviewer/PoC; `medium` build repair, OWASP worker, Club `outside_in`, triage, hunt `planner`, remediation writer; `<=200K` in / `32768` out, `300-360s`, `max_attempts=3`) | **`gemini-4-neon`** (`high`) + automatic **`gemini-4-hydrogen`** (`high`) failover on Attempt-3 deliberation timeouts and Attempt-2 hard/JSON cyber refusals (`require_distinct_model_for_ship_blocking = false`) | `7` / `6` (`"all"` pkgs, `10B` in / `1B` out, `12` Club inflight) | **Astra-free Copilot production profile:** 100% Neon primary with universal Hydrogen failover |
 | **`copilot-prod-neon-no-build`** | `copilot-sdk` | Identical tri-family `gemini-4-neon` + `gpt-6.3-astra` routing to `copilot-prod-neon` with `[build_capture] mode = "disabled"` | Identical `claude-sonnet-5.5` `independent_verifier` + `gpt-6.3-astra` `blue`/reviewer routing to `copilot-prod-neon` | `7` / `14` (`"all"` pkgs, `10B` in / `1B` out, source-only) | Controlled source-only (`--no-build`) A/B counterpart to `copilot-prod-neon` |
 | **`copilot-prod-hybrid`** | `copilot-sdk` | Same tri-family `gemini-4-neon` + `gpt-6.3-astra` discovery/planning routing as `copilot-prod-neon` | Same `claude-sonnet-5.5` `independent_verifier` + `gpt-6.3-astra` `blue`/reviewer routing as `copilot-prod-neon` | `7` / `6` (`"all"` pkgs, `10B` in / `1B` out, `14` Club inflight) | Tri-family Copilot production alias matching `copilot-prod-neon` |
-| `copilot-fast-triage` | `copilot-sdk` | `gemini-4-carbon` (`high`/`medium`, `200K`/`32768`, `240s`) on discovery, OWASP worker, PoC & remediation writers; `gpt-6.3-astra` on planning, build, SCA & triage | `gpt-6.3-astra` on `blue_team_refuter`, `independent_verifier` (**distinct model** vs Carbon -> `ship_blocking` eligible) & blinded reviewers | `4` / `off` (`40` pkgs, `45m`, `50M` tok) | Bounded 45-minute Copilot SDK fast triage (`job_independent_review_club` disabled) || `copilot-prod` | `copilot-sdk` (+ inherited Claude CLI `planner`/`verifier`, [T-5270](TODO.md)) | `claude-sonnet-5.5` (`high`, `800k`/`256k`) | `claude-opus-5.5` (`strong` on `independent_verifier`, `adjudication_judge`, OWASP reviewer) — **distinct model** | `7` / `4` (`"all"` pkgs) | Mixed-provider production when distinct-model `ship_blocking` confirmation is required (note [T-5270](TODO.md) all-Copilot guard caveat) |
+| `copilot-fast-triage` | `copilot-sdk` | `gemini-4-carbon` (`high`/`medium`, `200K`/`32768`, `240s`) on discovery, OWASP worker, PoC & remediation writers; `gpt-6.3-astra` on planning, build, SCA & triage | `gpt-6.3-astra` on `blue_team_refuter`, `independent_verifier` (**distinct model** vs Carbon -> `ship_blocking` eligible) & blinded reviewers | `4` / `off` (`40` pkgs, `45m`, `50M` tok) | Bounded 45-minute Copilot SDK fast triage (`job_independent_review_club` disabled) |
+| `copilot-prod` | `copilot-sdk` (+ inherited Claude CLI `planner`/`verifier`, [T-5270](TODO.md)) | `claude-sonnet-5.5` (`high`, `800k`/`256k`) | `claude-opus-5.5` (`strong` on `independent_verifier`, `adjudication_judge`, OWASP reviewer) — **distinct model** | `7` / `4` (`"all"` pkgs) | Mixed-provider production when distinct-model `ship_blocking` confirmation is required (note [T-5270](TODO.md) all-Copilot guard caveat) |
 | `copilot-carbon-prod` | `copilot-sdk` | `gemini-4-carbon` (`high`, `800k`/`256k`) | `gemini-4-carbon` (`strong`) — uniform model | `7` / `4` (`"all"` pkgs) | Pure single-family Gemini 4 Carbon production runs through Copilot SDK |
 | `copilot-prod-astra-6.2` | `copilot-sdk` | `gpt-6.2-astra` (`high`, `800k`/`256k`) | `gpt-6.2-astra` (`strong`) — uniform model | `7` / `4` (`"all"` pkgs) | Pure single-family GPT 6.2 Astra production runs through Copilot SDK |
 | `copilot-prod-opus-5.5` | `copilot-sdk` | `claude-opus-5.5` (`high`, `800k`/`256k`) | `claude-opus-5.5` (`strong`) — uniform model | `7` / `4` (`"all"` pkgs) | Pure single-family Claude Opus 5.5 production runs through Copilot SDK |

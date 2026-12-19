@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "reporting and metrics"
 status: "current"
 jobs: ["job_final_report_publication"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 ---
 
 # job_final_report_publication — Visual Architecture & Dataflow Dossier
@@ -166,7 +166,7 @@ flowchart LR
    configured, invoke the pinned PDF tool. Unknown metrics remain N/A in the source; the receipt
    distinguishes rendered, disabled and failed outcomes.
 
-Executive HTML/PDF use the [technical report presentation](final-report.md#the-executive-pdf):
+Executive HTML/PDF use the [technical report presentation](../../operations/final-report.md#the-executive-pdf):
 compact summary, technical finding narratives, per-finding attack-path evidence/unknowns, separate
 backlog/withheld packages, and coverage/provenance. The PDF's executive-only mounted skeleton uses
 pageable prose/tables rather than the shared diagnostic renderer's cover and radar. Missing
@@ -203,7 +203,7 @@ coverage or an inferred zero. The known package bucket counts remain separate.
 Unconfirmed backlog and withheld packages remain gaps even when an explicit population is
 fully inspected. Active chains use certified `component_claim_ids` and count each publishable
 member once without changing standalone severity. See
-[domain coverage and legacy reads](final-report.md#domain-coverage-and-unknown-measurements-t-5088).
+[domain coverage and legacy reads](../../operations/final-report.md#domain-coverage-and-unknown-measurements-t-5088).
 
 All formats retain the report's certified `attack_chain_cards`, including composed severity and
 gap counts. They never substitute member severity. Historical absence of cards uses an unrated
@@ -221,14 +221,14 @@ ordinary R5 adjudication requires independence to confirm and otherwise retains 
 in the backlog. This renderer qualification does not establish a reachable contradictory accepted
 ledger, change that policy or introduce another verifier (FR-U01 / T-5238).
 
-The [shared executive document](../../src/appsec_review/reporting/executive_report.py) separates
+The [shared executive document](../../../src/appsec_review/reporting/executive_report.py) separates
 claim outcomes from publication counts. In the backlog, compare `missing_predicates` with the
 review link and independence flag. Only a null link and explicit false flag together say no
 independent decision was recorded. The renderer never guesses why a review is missing or uses
 unresolved predicates as reasons for withholding. Stages not run are marked **not assessed**,
-separate from explicit negative claim decisions. See [how to read these limits](final-report.md#the-executive-pdf).
+separate from explicit negative claim decisions. See [how to read these limits](../../operations/final-report.md#the-executive-pdf).
 These labels add no inputs or tunables; Markdown display limits and PDF byte limits are unchanged.
-The operator's [paired decision comparison](smoke-scorecard.md#paired-decision-comparison)
+The operator's [paired decision comparison](../../operations/smoke-scorecard.md#paired-decision-comparison)
 runs **after** publication. Neither independent labels nor first-break judgments are accepted
 gate inputs. They never alter a package bucket or appear in the customer report.
 
@@ -236,13 +236,13 @@ Private rendering receipt `/2` adds exact Markdown/HTML references without expan
 four-key dossier map. Both the receipt and every additional reference must belong to the
 accepted gate binding set. Legacy `/1` is read without certifying absent formats or guessing
 sidecar paths. JSON keeps the receipt link; Markdown/HTML/LaTeX list only verified references.
-See [private format custody](dossier-publication.md#private-format-custody).
+See [private format custody](../../operations/dossier-publication.md#private-format-custody).
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
 | W1 | `report.assemble` | **DET** | `1` / `application` | `load.accepted_gate` | In-process / undeclared (`T-147`) · [`job.py#L442`](../../../src/appsec_review/jobs/job_final_report_publication/job.py#L442) |
 | W2 | `report.render` | **DET** | `1` / `application` | `load.accepted_gate`, `report.assemble` | In-process / undeclared (`T-147`) · [`job.py#L502`](../../../src/appsec_review/jobs/job_final_report_publication/job.py#L502) |
-| W2 | `report.render_pdf` | **DET** | `1` / `application` | `load.accepted_gate`, `report.assemble` | In-process / undeclared (`T-147`) · [`job.py#L554`](../../../src/appsec_review/jobs/job_final_report_publication/job.py#L554) |
+| W2 | `report.render_pdf` | **DET** | `1` / `application` | `load.accepted_gate`, `report.assemble` | In-process / undeclared (`T-147`) · [`job.py#L595`](../../../src/appsec_review/jobs/job_final_report_publication/job.py#L595) |
 
 ### Step 3: `acceptance` (1 task)
 
@@ -258,7 +258,7 @@ See [private format custody](dossier-publication.md#private-format-custody).
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W3 | `acceptance.publish_handoff` | **SEAL** | `1` / `application` | `load.accepted_gate`, `report.assemble`, `report.render`, `report.render_pdf` | In-process / undeclared (`T-147`) · [`job.py#L641`](../../../src/appsec_review/jobs/job_final_report_publication/job.py#L641) |
+| W3 | `acceptance.publish_handoff` | **SEAL** | `1` / `application` | `load.accepted_gate`, `report.assemble`, `report.render`, `report.render_pdf` | In-process / undeclared (`T-147`) · [`job.py#L682`](../../../src/appsec_review/jobs/job_final_report_publication/job.py#L682) |
 
 ---
 
@@ -301,7 +301,7 @@ SARIF accounting carries each `gap` limitation as a `producer-gap/1` record, sco
 limitation ID; it supplies no new retryability classification. Publication streams those records to
 `gaps.jsonl` rather than emitting an additional string copy of each gate limitation. PDF-unit gaps
 likewise retain their canonical records when forwarded to publication, so runtime outcome
-aggregation counts each once. The [gate gap table](job_final_publication_gate.md#gaps) names those
+aggregation counts each once. The [gate gap table](../../operations/job_final_publication_gate.md#gaps) names those
 causes. `not_run` and `notice` remain separate report limitations. In particular,
 `compile_only_nonexecution` is not a claim that runtime checks passed.
 
@@ -322,7 +322,7 @@ original schemas and are labelled legacy estimates; no accepted artifact is rewr
 
 Gate/reference corruption, schema mismatch and Markdown unequal to a fresh rendering raise
 integrity errors and prevent publication. Use streamed `gaps.jsonl` (`appsec-review/producer-gap/1`)
-outcomes ([job interchange](../architecture/job-interchange.md)) for walk counts, not repeated
+outcomes ([job interchange](../../architecture/job-interchange.md)) for walk counts, not repeated
 Markdown gap labels. The published summary's `pdf` field carries the renderer receipt's actual
 outcome, not the pre-render declaration in `final-report.json`.
 
@@ -348,13 +348,13 @@ The job has no model, independent result cache, or sub-job unit salvage. `Resume
 `jobs/job_final_report_publication/default/current` when its `<16 KB` `status.json`
 (`appsec-review/instance-status/1`) is reusable and `source_fingerprint`, `job_config_sha256` (up to
 compatible `[operational.*]` tuning), `input_identity`, and upstream `current` attempt bindings
-match ([jobs and runtime](../architecture/jobs-and-runtime.md)). Topological `--restart-from-job`
+match ([jobs and runtime](../../architecture/jobs-and-runtime.md)). Topological `--restart-from-job`
 unlinks `current` on `job_final_report_publication` while keeping valid upstream `*/current`
 symlinks and historical `attempt_<NNNN>` directories intact; any rerun executes as a whole inside a
 fresh `jobs/job_final_report_publication/default/attempt_<NNNN>/` directory, revalidating bindings,
 rerendering Markdown/HTML/PDF, sealing `out/` read-only (`chmod a-w`), and atomically flipping
-`current -> attempt_<NNNN>`. See [job-local operational tuning](job-tuning.md) and
-[final-report](final-report.md#tuning-and-whole-job-recovery-job_final_report_publication).
+`current -> attempt_<NNNN>`. See [job-local operational tuning](../../operations/job-tuning.md) and
+[final-report](../../operations/final-report.md#tuning-and-whole-job-recovery-job_final_report_publication).
 
 ### Verification Test Selectors
 

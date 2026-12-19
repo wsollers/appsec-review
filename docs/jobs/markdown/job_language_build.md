@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "target acquisition and build"
 status: "current"
 jobs: ["job_language_build"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 ---
 
 # job_language_build — Visual Architecture & Dataflow Dossier
@@ -234,7 +234,7 @@ flowchart LR
    by time, streams (`output_bytes = 33554432`), `build_capture.event_count_limit = 2000000`, and
    family policy, with arbitrary `artifact_count_limit` and `workspace_file_limit` truncation caps
    removed so AAA multi-target workspaces never drop produced binaries or libraries
-   ([T-5275](../TODO.md)); no model supplies new commands here.
+   ([T-5275](../../TODO.md)); no model supplies new commands here.
 5. Capture applicable native/Rust/.NET/Go/Node/Python/PHP process execution. Reconcile only
    successful `process_exec` events as compiler authority; preserve incomplete capture, redaction
    and missing tool execution. Use family parsers for package, generated-source and output facts.
@@ -420,7 +420,7 @@ Absent supported work may be `NOT_APPLICABLE`; a Windows-only or otherwise unsup
 unit can still carry named coverage loss. Accepted input bytes are not new compiler outputs.
 Source drift, corrupt retained captures/manifests, recipe identity mismatches and invalid shared
 authority fail closed; they are not successful publication with a warning.
-See [job interchange](../architecture/job-interchange.md). A walk must separately approve every
+See [job interchange](../../architecture/job-interchange.md). A walk must separately approve every
 actual cause and its cost, including deterministic capability limitations.
 
 ### Acceptance Checks (Charter A–D)
@@ -445,7 +445,7 @@ actual cause and its cost, including deterministic capability limitations.
 `ResumePlanner` reuses `jobs/job_language_build/default/current` when its `<16 KB` `status.json`
 (`appsec-review/instance-status/1`) is reusable and `source_fingerprint`, `job_config_sha256` (up to
 compatible `[operational.*]` tuning), `input_identity`, and upstream `current` attempt bindings
-match ([jobs and runtime](../architecture/jobs-and-runtime.md)). Topological `--restart-from-job`
+match ([jobs and runtime](../../architecture/jobs-and-runtime.md)). Topological `--restart-from-job`
 unlinks `current` on `job_language_build` and all transitive descendants while keeping valid
 upstream `*/current` symlinks and historical `attempt_<NNNN>` directories intact; any rerun
 executes inside a fresh `jobs/job_language_build/default/attempt_<NNNN>/` directory without
@@ -458,8 +458,8 @@ complete capture and artifacts (project-owned native execution disables the exec
 cache).
 
 The ELF parser identity labels freshly interpreted facts and does not rewrite immutable stored
-receipts. See [job-local operational tuning](job-tuning.md) and
-[language-build](language-build.md#tuning-and-whole-job-recovery-job_language_build).
+receipts. See [job-local operational tuning](../../operations/job-tuning.md) and
+[language-build](../../operations/language-build.md#tuning-and-whole-job-recovery-job_language_build).
 
 ### Verification Test Selectors
 

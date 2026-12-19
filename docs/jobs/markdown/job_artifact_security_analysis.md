@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: ["job_artifact_security_analysis"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 ---
 
 # job_artifact_security_analysis — Visual Architecture & Dataflow Dossier
@@ -58,7 +58,7 @@ Imported Wasm resources participate in feature summaries without losing import p
 Universal Mach-O files are recognized by bounded architecture/slice validation rather than being
 treated as JVM bytecode because of their shared magic. Builtin native/package tasks now emit
 bounded, unrated header/text-pattern candidates, not vulnerability verdicts or invented severity.
-See [builtin artifact risks and immutable scan reuse](artifact-security-analysis.md#builtin-artifact-risk-candidates)
+See [builtin artifact risks and immutable scan reuse](../../operations/artifact-security-analysis.md#builtin-artifact-risk-candidates)
 for inspection scope and explicit coverage limits. Results and diagnostic streams are immutable
 per execution; checkpoints and indexes bind actual result content and coverage, so same-count
 changed findings cannot reuse stale observations.
@@ -71,7 +71,7 @@ Local scanner stream capture now drains both pipes incrementally and retains onl
 prefix plus one overflow byte, including under execution safety. Published bytes, hashes and
 truncation flags preserve the exact retention contract. Native broker capture and file sinks retain
 their separate bounds; native/live validation is not implied. See
-[T-5251](../TODO.md#t-5251-bound-shared-subprocess-stream-capture-before-materialization).
+[T-5251](../../TODO.md#t-5251-bound-shared-subprocess-stream-capture-before-materialization).
 
 ---
 
@@ -244,7 +244,7 @@ flowchart LR
    scope/delivery policy and immutable artifact backing, reading bound upstream JSON artifacts
    with size and SHA-256 checks and normalizing structured `appsec-review/producer-gap/1` records
    alongside legacy strings (`gap_text`). Preserve producer and delivery reasons; no artifacts is a
-   named gap. This is a declared [input-contract read](../architecture/job-input-contracts.md),
+   named gap. This is a declared [input-contract read](../../architecture/job-input-contracts.md),
    not a scan of arbitrary workspace files.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
@@ -307,7 +307,7 @@ flowchart LR
    redacted evidence and explicit assessment gaps. They are investigation candidates, not
    adjudicated vulnerabilities; inventory alone is not a finding. Record truncation and
    incomplete scan outcomes.
-2. Validate exact [native-result provenance](../architecture/job-interchange.md).
+2. Validate exact [native-result provenance](../../architecture/job-interchange.md).
    Index artifact and observation entities with `OBSERVED_AT` edges to artifacts, not invented
    source locations. Installer-record findings also reference verified matching package anchors.
 3. Fingerprint and write the SQLite observations shard under `out/artifact_security_observations/`
@@ -387,7 +387,7 @@ flowchart LR
 ### Epistemic Gaps & Fail Gates
 
 The handler streams canonical `appsec-review/producer-gap/1` records to `gaps.jsonl` via
-`ctx.record_gap(...)`; [interchange](../architecture/job-interchange.md) maps legacy reason strings
+`ctx.record_gap(...)`; [interchange](../../architecture/job-interchange.md) maps legacy reason strings
 to `producer_reported_gap` (`retryable: false`). Non-retryable does not mean advisory.
 
 - Input absent/failed: no target/produced artifacts, inherited build/index gaps, missing scanner
@@ -409,7 +409,7 @@ to `producer_reported_gap` (`retryable: false`). Non-retryable does not mean adv
 
 For a walk, verify each actual cause and its lost capability against the user-approved expected
 list. Broader produced-artifact Grype optimization and acceptance obligations are tracked in
-[T-010](../TODO.md), not a blanket approval for package omissions.
+[T-010](../../TODO.md), not a blanket approval for package omissions.
 
 ### Acceptance Checks (Charter A–D)
 
@@ -439,10 +439,10 @@ directories intact; a rerun executes every artifact and capability scan in a fre
 `jobs/job_artifact_security_analysis/default/attempt_<NNNN>/` directory, seals it read-only
 (`chmod a-w`), and atomically flips `current -> attempt_<NNNN>`.
 
-Shared whole-job admission, [image pins](image-pin-verification.md), [signing](signing.md),
-[retrieval composition](../architecture/python-and-retrieval.md),
-[job-local operational tuning](job-tuning.md) and [artifact-security-analysis](artifact-security-analysis.md#tuning-and-whole-job-recovery-job_artifact_security_analysis) remain separate boundaries.
-Language/applicability metadata incompleteness remains [T-157](../TODO.md).
+Shared whole-job admission, [image pins](../../operations/image-pin-verification.md), [signing](../../operations/signing.md),
+[retrieval composition](../../architecture/python-and-retrieval.md),
+[job-local operational tuning](../../operations/job-tuning.md) and [artifact-security-analysis](../../operations/artifact-security-analysis.md#tuning-and-whole-job-recovery-job_artifact_security_analysis) remain separate boundaries.
+Language/applicability metadata incompleteness remains [T-157](../../TODO.md).
 
 ### Verification Test Selectors
 

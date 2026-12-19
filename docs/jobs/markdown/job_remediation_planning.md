@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_remediation_planning"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 ---
 
 # job_remediation_planning — Visual Architecture & Dataflow Dossier
@@ -223,7 +223,7 @@ of `0.0` for accepted projections, **not** a measured zero-risk score. Unknown s
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W1 | `assess.propose` | **LLM** | `1` / `inference_teams` | `load.verify_inputs` | In-process / undeclared (`T-147`) · [`job.py#L310`](../../../src/appsec_review/jobs/job_remediation_planning/job.py#L310) |
+| W1 | `assess.propose` | **LLM** | `1` / `inference_teams` | `load.verify_inputs` | In-process / undeclared (`T-147`) · [`job.py#L337`](../../../src/appsec_review/jobs/job_remediation_planning/job.py#L337) |
 
 ### Step 3: `acceptance` (1 task)
 
@@ -240,7 +240,7 @@ of `0.0` for accepted projections, **not** a measured zero-risk score. Unknown s
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W2 | `acceptance.publish_handoff` | **SEAL** | `1` / `lifecycle` | `load.verify_inputs`, `assess.propose` | In-process / undeclared (`T-147`) · [`job.py#L314`](../../../src/appsec_review/jobs/job_remediation_planning/job.py#L314) |
+| W2 | `acceptance.publish_handoff` | **SEAL** | `1` / `lifecycle` | `load.verify_inputs`, `assess.propose` | In-process / undeclared (`T-147`) · [`job.py#L341`](../../../src/appsec_review/jobs/job_remediation_planning/job.py#L341) |
 
 ---
 
@@ -369,18 +369,18 @@ of `0.0` for accepted projections, **not** a measured zero-risk score. Unknown s
 
 ### Model Usage & Guidance
 
-The selected [remediation_writer](../generated/guidance.md#roles-remediation_writer) produces
+The selected [remediation_writer](../../generated/guidance.md#roles-remediation_writer) produces
 the proposal, not a verdict that the finding is fixed. The specialized-worker selector assigns
 no persona or stack; it uses the job-bound role and registered invariant-analysis procedure.
 Its in-process protocol permits bounded source retrieval and a closed final answer, not shell
-tools or patch execution. See [worker contracts](../architecture/worker-prompt-contracts.md#dispatch-inventory)
-and [guidance selection](../architecture/guidance-procedures.md#selection-and-provenance).
+tools or patch execution. See [worker contracts](../../architecture/worker-prompt-contracts.md#dispatch-inventory)
+and [guidance selection](../../architecture/guidance-procedures.md#selection-and-provenance).
 
 ### Epistemic Gaps & Fail Gates
 
 Candidate and source reasons stream to `jobs/job_remediation_planning/default/attempt_<NNNN>/gaps.jsonl`
 as `appsec-review/producer-gap/1` records; see
-[job interchange](../architecture/job-interchange.md).
+[job interchange](../../architecture/job-interchange.md).
 
 | Emitted cause or outcome | Scope and cost |
 | --- | --- |
@@ -422,9 +422,9 @@ Running `--restart-from-job` on `job_remediation_planning` or an upstream produc
 `prepare_topological_restart`, unlinking `current` on `job_remediation_planning` and transitive
 descendants (`job_remediation_validation`, `job_final_publication_gate`, etc.) while preserving
 historical `attempt_<NNNN>` directories for forensics and keeping valid upstream `*/current`
-symlinks intact. See [jobs and runtime](../architecture/jobs-and-runtime.md),
-[recovery and repair](recovery-repair.md), [job-local operational tuning](job-tuning.md) and
-[remediation](remediation.md).
+symlinks intact. See [jobs and runtime](../../architecture/jobs-and-runtime.md),
+[recovery and repair](../../operations/recovery-repair.md), [job-local operational tuning](../../operations/job-tuning.md) and
+[remediation](../../operations/remediation.md).
 
 ### Verification Test Selectors
 

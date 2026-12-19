@@ -745,6 +745,14 @@
       "subsystem": "runtime interchange"
     },
     {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "architecture",
+      "path": "docs/architecture/llm-response-remediation.md",
+      "reason": "Global LLM structured-response contracts, enum meanings, input verification, and tunable 3-retry response remediation.",
+      "subsystem": "review"
+    },
+    {
       "decision_record": true,
       "disposition": "keep",
       "kind": "architecture",
@@ -1079,6 +1087,14 @@
       "path": "docs/assets/independent-review-club-flow.svg",
       "reason": "Preserve deterministic script-rendered architecture flow SVG asset.",
       "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "architecture",
+      "path": "docs/assets/llm-response-remediation-flow.svg",
+      "reason": "Compound Sugiyama layout_dfd flow diagram for global LLM response remediation.",
+      "subsystem": "review"
     },
     {
       "decision_record": false,
@@ -3586,6 +3602,102 @@
     },
     {
       "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
+      "path": "docs/samples/job-documentation/README.md",
+      "reason": "Job documentation design sample (README.md).",
+      "subsystem": "overview"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
+      "path": "docs/samples/job-documentation/TEMPLATE.md",
+      "reason": "Job documentation design sample (TEMPLATE.md).",
+      "subsystem": "overview"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
+      "path": "docs/samples/job-documentation/markdown/01-reference-spec.md",
+      "reason": "Job documentation design sample (01-reference-spec.md).",
+      "subsystem": "overview"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
+      "path": "docs/samples/job-documentation/markdown/02-operator-runbook.md",
+      "reason": "Job documentation design sample (02-operator-runbook.md).",
+      "subsystem": "overview"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
+      "path": "docs/samples/job-documentation/markdown/03-visual-architecture.md",
+      "reason": "Job documentation design sample (03-visual-architecture.md).",
+      "subsystem": "overview"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
+      "path": "docs/samples/job-documentation/markdown/04-compact-cheatsheet.md",
+      "reason": "Job documentation design sample (04-compact-cheatsheet.md).",
+      "subsystem": "overview"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
+      "path": "docs/samples/job-documentation/markdown/05-narrative-audit-guide.md",
+      "reason": "Job documentation design sample (05-narrative-audit-guide.md).",
+      "subsystem": "overview"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
+      "path": "docs/samples/job-documentation/pdf/01-reference-spec.pdf",
+      "reason": "Job documentation design sample (01-reference-spec.pdf).",
+      "subsystem": "overview"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
+      "path": "docs/samples/job-documentation/pdf/02-operator-runbook.pdf",
+      "reason": "Job documentation design sample (02-operator-runbook.pdf).",
+      "subsystem": "overview"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
+      "path": "docs/samples/job-documentation/pdf/03-visual-architecture.pdf",
+      "reason": "Job documentation design sample (03-visual-architecture.pdf).",
+      "subsystem": "overview"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
+      "path": "docs/samples/job-documentation/pdf/04-compact-cheatsheet.pdf",
+      "reason": "Job documentation design sample (04-compact-cheatsheet.pdf).",
+      "subsystem": "overview"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
+      "path": "docs/samples/job-documentation/pdf/05-narrative-audit-guide.pdf",
+      "reason": "Job documentation design sample (05-narrative-audit-guide.pdf).",
+      "subsystem": "overview"
+    },
+    {
+      "decision_record": false,
       "disposition": "generated",
       "kind": "generated",
       "path": "docs/samples/report-synthetic-fixture.html",
@@ -4998,6 +5110,22 @@
       "kind": "operations",
       "path": "docs/user-guide.md",
       "reason": "Comprehensive operator and engineering user guide covering architecture, pipeline stages, tooling, model profiles, operations, and deliverables.",
+      "subsystem": "overview"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
+      "path": "docs/user-guide.pdf",
+      "reason": "Compiled XeLaTeX PDF edition of the operator and engineering user guide.",
+      "subsystem": "overview"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
+      "path": "docs/user-guide.tex",
+      "reason": "XeLaTeX source for docs/user-guide.pdf.",
       "subsystem": "overview"
     },
     {

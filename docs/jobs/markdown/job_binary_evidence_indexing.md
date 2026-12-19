@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_binary_evidence_indexing"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 ---
 
 # job_binary_evidence_indexing — Visual Architecture & Dataflow Dossier
@@ -202,7 +202,7 @@ flowchart LR
 
 ### Step 3: `acceptance` (1 task)
 
-1. Use [scope publication](../../src/appsec_review/jobs/cpp_index_scopes.py) to publish SQLite
+1. Use [scope publication](../../../src/appsec_review/jobs/cpp_index_scopes.py) to publish SQLite
    shards under `out/binary_functions/` alongside unavailable-scope coverage.
 2. Write `binary-evidence-index-summary.json` under `out/binary_evidence_summary/` with counts for
    functions, located functions, call sites, located call sites, imports, strings and relations
@@ -259,7 +259,7 @@ flowchart LR
 ### Epistemic Gaps & Fail Gates
 
 Legacy reasons are streamed to `gaps.jsonl` as `appsec-review/producer-gap/1` records with code
-`producer_reported_gap` by [interchange](../architecture/job-interchange.md); their default
+`producer_reported_gap` by [interchange](../../architecture/job-interchange.md); their default
 non-retryable bit is not advisory classification.
 
 - Input absent: `binary_decompilation_unavailable`; unlike no configured binary, this is lost coverage.
@@ -304,8 +304,8 @@ atomically flips `current -> attempt_<NNNN>`.
 A binary shard fingerprint binds target snapshot, binary and publication identities, manifest hash,
 Ghidra tool/image/export metadata, parser/normalizer and mapping limits; the binary-ID shard suffix
 separates identical bytes reviewed under different IDs. See
-[python and retrieval](../architecture/python-and-retrieval.md) ([T-147](../TODO.md)),
-[job-local operational tuning](job-tuning.md) and [binary-decompilation](binary-decompilation.md#tuning-and-whole-job-recovery-job_binary_evidence_indexing).
+[python and retrieval](../../architecture/python-and-retrieval.md) ([T-147](../../TODO.md)),
+[job-local operational tuning](../../operations/job-tuning.md) and [binary-decompilation](../../operations/binary-decompilation.md#tuning-and-whole-job-recovery-job_binary_evidence_indexing).
 
 ### Verification Test Selectors
 

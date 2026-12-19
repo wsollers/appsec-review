@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: ["job_third_party_data_sync"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 ---
 
 # job_third_party_data_sync — Visual Architecture & Dataflow Dossier
@@ -37,10 +37,10 @@ interpret a CVE match, KEV listing, EPSS score or MITRE classification as eviden
 particular target is affected, reachable or exploitable.
 
 **OWASP crosswalk release input.** The MITRE sync snapshot supplies the pinned CWE, CAPEC
-and Enterprise ATT&CK source files used by the [crosswalk preparation command](../architecture/owasp-control-workbench.md#control-to-failure-mode-reference).
+and Enterprise ATT&CK source files used by the [crosswalk preparation command](../../architecture/owasp-control-workbench.md#control-to-failure-mode-reference).
 Refreshing the feed does not change the published crosswalk. The release maintainer selects
 a matching snapshot and verifies the projection; neither this job nor MITRE authors the
-ASVS-to-failure-mode judgments. The [diagram](../assets/control-crosswalk.svg) separates those
+ASVS-to-failure-mode judgments. The [diagram](../../assets/control-crosswalk.svg) separates those
 judgments from the upstream references.
 
 ---
@@ -306,12 +306,12 @@ earlier feed snapshots are not rolled back when another branch fails.
    updating that script requires an operator tooling-image rebuild, not just source reload.
    The user-approved cumulative increase changes the frozen limits, not the baked script;
    previous runs retain their original budgets. It does not demonstrate a real full-feed replay
-   or close the earlier reader rollout gap [T-5263](../TODO.md).
+   or close the earlier reader rollout gap [T-5263](../../TODO.md).
    Use the configured builder/tool
    image and record its observed identity; this database build does not download NVD again.
 3. The Docker path can build an unpinned missing builder image, but an explicit missing or
    mismatched image pin refuses that fallback. Run database construction without network and
-   enforce configured build/run timeouts. [Signing](signing.md) remains the launch-policy authority.
+   enforce configured build/run timeouts. [Signing](../../operations/signing.md) remains the launch-policy authority.
 4. Require the configured tool version, NVD-only nonempty CVE rows, matching build counts and
    successful SQLite checks for both databases.
 5. Publish `cve.db`, `version_map.db` and `build.json`, verify their snapshot against this
@@ -368,7 +368,7 @@ MITRE consequence truncation is retained as `consequence_truncated_weaknesses`, 
 as a canonical gap record. Feed limitations and configured ecosystem/source subsets are
 coverage facts, not claims that unselected references do not exist. During a walk, inspect
 those counts as well as `status.json` and `gaps.jsonl`; no understood limitation is automatically
-on the expected-gaps list. See [job interchange](../architecture/job-interchange.md).
+on the expected-gaps list. See [job interchange](../../architecture/job-interchange.md).
 
 ### Acceptance Checks (Charter A–D)
 
@@ -407,10 +407,10 @@ Shared producer provenance binds configuration, publisher release, manifest inpu
 producing attempt; consuming jobs pin exact feed snapshots rather than following later pointer
 movement, with cve-bin-tool binding NVD snapshot/manifest and tool identity and Grype binding
 validated tool/version/schema/build identity and freshness. See
-[immutable publication provenance](third-party-data-sync.md#immutable-publication-provenance),
-[jobs and runtime](../architecture/jobs-and-runtime.md), [recovery and repair](recovery-repair.md),
-[job-local operational tuning](job-tuning.md), and
-[third-party-data-sync](third-party-data-sync.md#tuning-and-whole-job-recovery-job_third_party_data_sync).
+[immutable publication provenance](../../operations/third-party-data-sync.md#immutable-publication-provenance),
+[jobs and runtime](../../architecture/jobs-and-runtime.md), [recovery and repair](../../operations/recovery-repair.md),
+[job-local operational tuning](../../operations/job-tuning.md), and
+[third-party-data-sync](../../operations/third-party-data-sync.md#tuning-and-whole-job-recovery-job_third_party_data_sync).
 
 ### Verification Test Selectors
 

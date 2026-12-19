@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_code_graph_index"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 ---
 
 # job_code_graph_index — Visual Architecture & Dataflow Dossier
@@ -226,13 +226,13 @@ flowchart LR
 1. For unreused scopes with successful exports, validate bounded export documents and map rows
    against accepted source bytes and catalog classifications (`appsec-review/graph-catalog/1`
    revision 2, classifying `send`/`sendto`/`sendmsg`/`write`/`writev` as `network_output` and
-   `fwrite` as `file_write` under [T-5017](../TODO.md)).
+   `fwrite` as `file_write` under [T-5017](../../TODO.md)).
 2. Build call sites, sinks, entry points, flow summaries, dataflow paths, guards and ranges,
    retaining ambiguity, unresolved operands, language-specific unavailability and truncation.
    A `dataflow_path` copies its sink site's classification so eligibility cannot diverge from
    `sink_site`. Drop facts located in non-`first_party` files with per-family
    `excluded_<disposition>` counts while preserving paths with a first-party source or sink (plus
-   that sink site) and every function symbol as a callee boundary ([T-5016](../TODO.md)).
+   that sink site) and every function symbol as a callee boundary ([T-5016](../../TODO.md)).
    Enforce path/step/text bounds; do not promote post-dominating-only checks to guarding predicates.
 3. Write a normalized stage with facts, symbols, relations and per-family coverage. Failed or
    absent exports skip this stage, not the later unavailable-family publication.
@@ -283,7 +283,7 @@ flowchart LR
 2. Write `code-graph-summary.json` under `out/code_graph_summary/` (with family coverage counts and
    scope/database/fact/reuse counts) and `graph-quality-scorecard.json` (`code_graph_scorecard`,
    `appsec-review/graph-quality-scorecard/1`,
-   [closed schema](../schemas/graph-quality-scorecard.schema.json)) plus
+   [closed schema](../../schemas/graph-quality-scorecard.schema.json)) plus
    `graph-quality-scorecard.txt` under `out/code_graph_scorecard/`.
 3. Build the bounded Alternate CPG over consumed inputs and the newly produced graph shards.
    Publish node/edge/path JSONL and `alternate-cpg-summary.json` under `out/alternate_cpg/`, and
@@ -388,7 +388,7 @@ slice nor a syntactic fallback supplies an independent semantic security verdict
 ### Epistemic Gaps & Fail Gates
 
 The producer streams canonical `appsec-review/producer-gap/1` records to `gaps.jsonl`;
-[interchange](../architecture/job-interchange.md) maps legacy reason strings to
+[interchange](../../architecture/job-interchange.md) maps legacy reason strings to
 `producer_reported_gap` (`retryable: false`), not advisory status.
 
 - Input absent/failed: `export_unavailable`, missing secondary producer/neighborhood output and
@@ -434,10 +434,10 @@ directory, seals `out/` read-only (`chmod a-w`), and atomically flips `current -
 Scope shard fingerprints bind snapshot, language/root/build unit, database/export identity/status/reasons,
 seeds, file identities, catalog/column/normalizer releases, rules/settings/tool version and all
 secondary/analyzer/observation/priority shard references. No CodeQL queries or models execute in
-this job. Shared composition is in [python and retrieval](../architecture/python-and-retrieval.md);
-see [job-local operational tuning](job-tuning.md) and
-[code-graph-index](code-graph-index.md#tuning-and-whole-job-recovery-job_code_graph_index).
-Generated task/language bindings remain [T-147](../TODO.md) and [T-157](../TODO.md).
+this job. Shared composition is in [python and retrieval](../../architecture/python-and-retrieval.md);
+see [job-local operational tuning](../../operations/job-tuning.md) and
+[code-graph-index](../../operations/code-graph-index.md#tuning-and-whole-job-recovery-job_code_graph_index).
+Generated task/language bindings remain [T-147](../../TODO.md) and [T-157](../../TODO.md).
 
 ### Verification Test Selectors
 

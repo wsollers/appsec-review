@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "target acquisition and build"
 status: "current"
 jobs: ["job_target_catalog"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 ---
 
 # job_target_catalog — Visual Architecture & Dataflow Dossier
@@ -383,7 +383,7 @@ projects). SQLite coverage rows reference the observing unit's gap IDs.
 `source_metric_gaps` retain SLOC-specific per-file byte/decode omissions in the partition; read
 that payload when comparing metrics. Changed descriptors, target artifacts, SQLite shard hashes, or
 document locations raise `CatalogIntegrityError` before `current` moves, never publishing partial
-coverage as valid. See [job interchange](../architecture/job-interchange.md).
+coverage as valid. See [job interchange](../../architecture/job-interchange.md).
 
 ### Acceptance Checks (Charter A–D)
 
@@ -413,9 +413,9 @@ Instances write to `jobs/job_target_catalog/default/attempt_<NNNN>/out/` and ato
 directories and upstream `*/current` outputs. Content-addressed SQLite shard fingerprints bind
 producer artifact hashes, `catalog-parser` version `3` (`MAX_CPP_SYMBOLS = 5_000_000` and
 disposition tagging), retrieval normalizer, delivery policy, and `target-documents/5` JSON-aware
-interface parsing. See [jobs and runtime](../architecture/jobs-and-runtime.md),
-[recovery and repair](recovery-repair.md), [job-local operational tuning](job-tuning.md), and
-[target-analysis-planning](target-analysis-planning.md#tuning-and-whole-job-recovery-job_target_catalog).
+interface parsing. See [jobs and runtime](../../architecture/jobs-and-runtime.md),
+[recovery and repair](../../operations/recovery-repair.md), [job-local operational tuning](../../operations/job-tuning.md), and
+[target-analysis-planning](../../operations/target-analysis-planning.md#tuning-and-whole-job-recovery-job_target_catalog).
 
 ### Verification Test Selectors
 

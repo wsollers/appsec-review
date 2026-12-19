@@ -4,7 +4,7 @@ kind: "generated"
 subsystem: "testing and operations"
 status: "current"
 jobs: []
-last reconciled: "da75d8cdfb627e5176a58d0de006c8a0fb90e0b9"
+last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 ---
 
 <!-- generated from: document frontmatter by scripts/generate-docs.py; do not edit -->
@@ -48,6 +48,7 @@ last reconciled: "da75d8cdfb627e5176a58d0de006c8a0fb90e0b9"
 | [Job input and dispatch contracts](job-input-contracts.md) | runtime interchange | current |
 | [Job interchange and native-result provenance](job-interchange.md) | runtime interchange | current |
 | [Jobs and runtime](jobs-and-runtime.md) | runtime interchange | current |
+| [LLM response contracts, input verification, and 3-attempt remediation](llm-response-remediation.md) | review inference and guidance | current |
 | [Native build-output discovery and named build-output exclusions](native-build-output-discovery.md) | target acquisition and build | current |
 | [Native vendored dependency discovery and SPDX enrichment](native-sbom.md) | scanners and evidence collection | historical |
 | [OpenVEX findings export](openvex-export.md) | reporting and metrics | current |

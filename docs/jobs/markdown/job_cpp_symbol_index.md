@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_cpp_symbol_index"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 ---
 
 # job_cpp_symbol_index — Visual Architecture & Dataflow Dossier
@@ -165,7 +165,7 @@ flowchart LR
 ### Step 1: `load` (1 task)
 
 1. Read the accepted compiled-analysis result and manifest through the
-   [input contract](../architecture/job-input-contracts.md). Require this snapshot.
+   [input contract](../../architecture/job-input-contracts.md). Require this snapshot.
 2. Require a `SUCCEEDED` catalog with commands; verify the compile database bytes, equality to
    the catalog's command array, and materialized source/build mapping. The compiled producer,
    not this job, applies `_USABLE_BUILD_STATUSES` to builds and can turn a usable
@@ -182,8 +182,8 @@ flowchart LR
    declared Clang support; scopes with no supported commands become `SKIPPED_NA` without launch.
 2. In bounded parallel scope workers, check the per-scope checkpoint. Otherwise invoke
    `tool-clangd-indexer` over rewritten accepted compile commands using `--executor=all-TUs`
-   and YAML output. [Image pinning](image-pin-verification.md) and
-   [signing](signing.md) remain shared launch gates.
+   and YAML output. [Image pinning](../../operations/image-pin-verification.md) and
+   [signing](../../operations/signing.md) remain shared launch gates.
 3. Compare stderr's processed translation units with the supported database, then parse only the
    supported YAML document subset. Preserve timeout, OOM, exit, output truncation, missing units,
    malformed document and document-cap reasons. Diagnostic paths include spaces and must match
@@ -223,7 +223,7 @@ flowchart LR
    failed exit with no symbols, partial with reasons, complete otherwise.
 
 Configuration loading and the job boundary validate `workers`, `max_documents_per_scope`
-(`2,000,000` AAA-scale default under [T-5275](../TODO.md)), `max_symbols_per_scope` (`500,000`
+(`2,000,000` AAA-scale default under [T-5275](../../TODO.md)), `max_symbols_per_scope` (`500,000`
 default), `max_relations_per_scope` (`2,000,000` default) and `locations_per_relation` as positive
 integers. Booleans, strings, floats, missing values and nonpositive values are rejected, not
 coerced or clamped. There is no additional upper cap. The separate centrally resolved
@@ -306,7 +306,7 @@ Disposition resolution preserves the typed symbol-index bounds.
 ### Epistemic Gaps & Fail Gates
 
 The source streams canonical `appsec-review/producer-gap/1` records to `gaps.jsonl`;
-[interchange](../architecture/job-interchange.md) wraps legacy text reasons as
+[interchange](../../architecture/job-interchange.md) wraps legacy text reasons as
 `producer_reported_gap` (`retryable: false`), which does not make them advisory.
 
 - Input absent or upstream failed: unavailable compiled catalog and no compile commands.
@@ -340,7 +340,7 @@ Check each cause and its affected scope against the walk's user-approved expecte
    baseline with symbol/edge counts and translation-unit sets. This documentation is not live
    clangd acceptance.
 
-The native triggers in [T-5233](../TODO.md) remain unverified by offline units. An authorized
+The native triggers in [T-5233](../../TODO.md) remain unverified by offline units. An authorized
 acceptance must capture the pinned 23.1.0 YAML/diagnostics for declarations and definitions of the
 same symbol and for one filename under distinct arguments and working directories. Does that
 release emit duplicate symbol fragments or a different Refs shape, and can it attest each exact
@@ -358,12 +358,12 @@ match. Topological `--restart-from-job` unlinks `current` on `job_cpp_symbol_ind
 transitive descendants while keeping valid upstream `*/current` symlinks and historical
 `attempt_<NNNN>` directories intact; any rerun executes all scopes inside a fresh
 `jobs/job_cpp_symbol_index/default/attempt_<NNNN>/` directory without consulting another attempt's
-scope checkpoint ([analyzer attempt scopes](analyzer-attempt-scopes.md)), seals `out/` read-only
+scope checkpoint ([analyzer attempt scopes](../../operations/analyzer-attempt-scopes.md)), seals `out/` read-only
 (`chmod a-w`), and atomically flips `current -> attempt_<NNNN>`. Clangd's native YAML is the pinned
 stdout stream in `out/clangd_tool_io/`, not a detached `NativeResultReference` product. Composition
-follows [python and retrieval](../architecture/python-and-retrieval.md); see
-[job-local operational tuning](job-tuning.md) and
-[cpp-index-jobs](cpp-index-jobs.md#tuning-and-whole-job-recovery-job_cpp_symbol_index).
+follows [python and retrieval](../../architecture/python-and-retrieval.md); see
+[job-local operational tuning](../../operations/job-tuning.md) and
+[cpp-index-jobs](../../operations/cpp-index-jobs.md#tuning-and-whole-job-recovery-job_cpp_symbol_index).
 
 ### Verification Test Selectors
 

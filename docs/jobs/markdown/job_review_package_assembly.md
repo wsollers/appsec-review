@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_review_package_assembly"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 ---
 
 # job_review_package_assembly — Visual Architecture & Dataflow Dossier
@@ -303,7 +303,7 @@ flowchart LR
 Each manifest coverage gap object (`producer`, `scope`, `state`, `reason`, `gap_id`) is converted
 directly into a typed `appsec-review/producer-gap/1` record (`producer_reported_gap`) streamed to
 `jobs/job_review_package_assembly/default/attempt_<NNNN>/gaps.jsonl` (`strict_gaps=True`); see
-[job interchange](../architecture/job-interchange.md).
+[job interchange](../../architecture/job-interchange.md).
 
 | Producer / reason family | Scope and cost |
 | --- | --- |
@@ -351,9 +351,9 @@ Running `--restart-from-job` on `job_review_package_assembly` or an upstream pro
 `prepare_topological_restart`, unlinking `current` on `job_review_package_assembly` and transitive
 descendants (`job_inference_security_review`, etc.) while preserving historical `attempt_<NNNN>`
 directories for forensics and keeping valid upstream `*/current` symlinks intact. No model is
-dispatched; see [jobs and runtime](../architecture/jobs-and-runtime.md),
-[recovery and repair](recovery-repair.md), [job-local operational tuning](job-tuning.md) and
-[review-package-contract](../architecture/review-package-contract.md).
+dispatched; see [jobs and runtime](../../architecture/jobs-and-runtime.md),
+[recovery and repair](../../operations/recovery-repair.md), [job-local operational tuning](../../operations/job-tuning.md) and
+[review-package-contract](../../architecture/review-package-contract.md).
 
 ### Verification Test Selectors
 

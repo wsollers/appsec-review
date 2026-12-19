@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "reporting and metrics"
 status: "current"
 jobs: ["job_dossier_publication"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 ---
 
 # job_dossier_publication — Visual Architecture & Dataflow Dossier
@@ -201,7 +201,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W1 | `dossiers.create` | **DET** | `1` / `application` | `load.verify_inputs` | In-process / undeclared (`T-147`) · [`job.py#L386`](../../../src/appsec_review/jobs/job_dossier_publication/job.py#L386) |
+| W1 | `dossiers.create` | **DET** | `1` / `application` | `load.verify_inputs` | In-process / undeclared (`T-147`) · [`job.py#L508`](../../../src/appsec_review/jobs/job_dossier_publication/job.py#L508) |
 
 ### Step 3: `acceptance` (1 task)
 
@@ -218,11 +218,11 @@ flowchart LR
 The gate includes the private format references in its existing accepted binding list.
 Report listings verify this membership and expose references only. Legacy receipt `/1`
 keeps its existing read path and explicitly lacks Markdown/HTML certification; no sidecar
-is discovered from a guessed path. See [private format custody](dossier-publication.md#private-format-custody).
+is discovered from a guessed path. See [private format custody](../../operations/dossier-publication.md#private-format-custody).
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W2 | `acceptance.publish_handoff` | **SEAL** | `1` / `lifecycle` | `load.verify_inputs`, `dossiers.create` | In-process / undeclared (`T-147`) · [`job.py#L393`](../../../src/appsec_review/jobs/job_dossier_publication/job.py#L393) |
+| W2 | `acceptance.publish_handoff` | **SEAL** | `1` / `lifecycle` | `load.verify_inputs`, `dossiers.create` | In-process / undeclared (`T-147`) · [`job.py#L515`](../../../src/appsec_review/jobs/job_dossier_publication/job.py#L515) |
 
 ---
 
@@ -373,7 +373,7 @@ is discovered from a guessed path. See [private format custody](dossier-publicat
 ### Epistemic Gaps & Fail Gates
 
 These source-emitted legacy strings stream to `gaps.jsonl` as `appsec-review/producer-gap/1` via
-[interchange](../architecture/job-interchange.md) rather than a repeated count of summary strings.
+[interchange](../../architecture/job-interchange.md) rather than a repeated count of summary strings.
 
 | Reason family | Scope and interpretation |
 | --- | --- |
@@ -415,13 +415,13 @@ There is no dossier-specific semantic cache or sub-job unit salvage. `ResumePlan
 `jobs/job_dossier_publication/default/current` when its `<16 KB` `status.json`
 (`appsec-review/instance-status/1`) is reusable and `source_fingerprint`, `job_config_sha256` (up to
 compatible `[operational.*]` tuning), `input_identity`, and upstream `current` attempt bindings
-match ([jobs and runtime](../architecture/jobs-and-runtime.md)). Topological `--restart-from-job`
+match ([jobs and runtime](../../architecture/jobs-and-runtime.md)). Topological `--restart-from-job`
 unlinks `current` on `job_dossier_publication` and transitive descendants while keeping valid
 upstream `*/current` symlinks and historical `attempt_<NNNN>` directories intact; any rerun
 executes all dossiers inside a fresh `jobs/job_dossier_publication/default/attempt_<NNNN>/`
 directory, seals `out/` read-only (`chmod a-w`), and atomically flips `current -> attempt_<NNNN>`.
-The handler is deterministic and dispatches no model. See [job-local operational tuning](job-tuning.md)
-and [dossier-publication](dossier-publication.md#tuning-and-whole-job-recovery-job_dossier_publication).
+The handler is deterministic and dispatches no model. See [job-local operational tuning](../../operations/job-tuning.md)
+and [dossier-publication](../../operations/dossier-publication.md#tuning-and-whole-job-recovery-job_dossier_publication).
 
 ### Verification Test Selectors
 

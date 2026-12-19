@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_tree_sitter_ast"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 ---
 
 # job_tree_sitter_ast — Visual Architecture & Dataflow Dossier
@@ -40,7 +40,7 @@ from admitted CST nodes and unchanged source bytes. `tree_sitter_cfg`
 (`appsec-review/tree-sitter-cfg/1`) retains node/edge artifacts and a manifest; the analysis shard
 exposes function summaries, CFG nodes and guards. Unsupported lowering, truncation and unknown
 control flow remain explicit, independently of successful parsing. See
-[CFG semantics and limits](../architecture/tree-sitter-ast.md).
+[CFG semantics and limits](../../architecture/tree-sitter-ast.md).
 
 ---
 
@@ -201,14 +201,14 @@ flowchart LR
    then verify partition, component, and build-target schemas and snapshot agreement.
 2. Load generated-source artifacts from `job_language_build` (`LANGUAGE_BUILD_RECEIPTS`,
    `BUILD_ACTIONS`, optional zero-copy `BUILD_WORKSPACES` `kind="dir"` clumps) through the
-   [generated-source reader](../../src/appsec_review/jobs/job_tree_sitter_ast/generated_sources.py)
+   [generated-source reader](../../../src/appsec_review/jobs/job_tree_sitter_ast/generated_sources.py)
    under file/byte bounds (`max_generated_files = 4096`, `max_generated_total_bytes = 134217728`),
    writing immutable backing copies into `GENERATED_SOURCE_BACKING`
    (`out/generated_source_backing/`, `appsec-review/generated-source-backing/1`); reject
    logical-path collisions with target sources.
 3. Load the repository's grammar lock and resolve the pinned Tree-sitter image. Invalid lock,
    untrusted input identity, or snapshot mismatch stops; image/signature policy remains in
-   [image verification](image-pin-verification.md) and [signing](signing.md).
+   [image verification](../../operations/image-pin-verification.md) and [signing](../../operations/signing.md).
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
@@ -220,7 +220,7 @@ flowchart LR
    without corpus-dropping `max_files` truncation. Assign the deepest component/build root,
    separate generated translation scopes, route TSX explicitly, order each scope's files
    `first_party` first under the frozen review disposition table (`config/first_party.py`,
-   [T-5016](../TODO.md)), and chunk sorted files into bounded parser scopes
+   [T-5016](../../TODO.md)), and chunk sorted files into bounded parser scopes
    (`max_files_per_scope = 256`, `max_source_bytes_per_scope = 33554432`,
    `max_file_bytes = 2097152`). Include relevant catalog exclusions and the disposition table in
    scope identity.
@@ -337,7 +337,7 @@ flowchart LR
 
 Scope dispositions and parser reasons are streamed as `appsec-review/producer-gap/1` records to
 `gaps.jsonl` (`producer_reported_gap`, `retryable=False`); see
-[job interchange](../architecture/job-interchange.md). Non-retryable metadata is not an advisory
+[job interchange](../../architecture/job-interchange.md). Non-retryable metadata is not an advisory
 classification.
 
 - Input absent/failed: generated-source producer unavailable or unsuccessful build, inherited
@@ -387,10 +387,10 @@ on `job_tree_sitter_ast` and its transitive descendants (`job_code_graph_index`,
 upstream `*/current` intact. Content-addressed scope shard fingerprints bind snapshot,
 component/translation membership, file hashes, disposition table, delivery/source backing,
 exclusions, grammar lock, image, normalizer, syntax-projection schema, and parser limits. Generated
-task and language/applicability metadata limitations remain [T-147](../TODO.md) and
-[T-157](../TODO.md); see [jobs and runtime](../architecture/jobs-and-runtime.md),
-[recovery and repair](recovery-repair.md), [job-local operational tuning](job-tuning.md), and
-[tree-sitter-ast](tree-sitter-ast.md#tuning-and-whole-job-recovery-job_tree_sitter_ast).
+task and language/applicability metadata limitations remain [T-147](../../TODO.md) and
+[T-157](../../TODO.md); see [jobs and runtime](../../architecture/jobs-and-runtime.md),
+[recovery and repair](../../operations/recovery-repair.md), [job-local operational tuning](../../operations/job-tuning.md), and
+[tree-sitter-ast](../../operations/tree-sitter-ast.md#tuning-and-whole-job-recovery-job_tree_sitter_ast).
 
 ### Verification Test Selectors
 

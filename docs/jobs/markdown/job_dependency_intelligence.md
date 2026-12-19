@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: ["job_dependency_intelligence"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 ---
 
 # job_dependency_intelligence — Visual Architecture & Dataflow Dossier
@@ -70,7 +70,7 @@ flowchart LR
     DN1["job_dossier_publication<br/>3 artifact(s)"]:::down
     DN2["job_final_publication_gate<br/>1 artifact(s)"]:::down
     DN3["job_inference_security_review<br/>3 artifact(s)"]:::down
-    DN4["job_openvex_export<br/>2 artifact(s)"]:::down
+    DN4["job_openvex_export<br/>3 artifact(s)"]:::down
     DN5["job_owasp_control_assessment<br/>2 artifact(s)"]:::down
     DN6["job_poc_generation<br/>3 artifact(s)"]:::down
     DN7["job_remediation_planning<br/>3 artifact(s)"]:::down
@@ -263,10 +263,10 @@ flowchart LR
    `job_evidence_collection` outputs via `Job.consumes` (`ctx.inputs(...)`,
    `ctx.read_json_inputs(...)`, `ctx.sqlite_inputs(...)`) from `jobs/<upstream>/*/current/out/`,
    verifying artifact hashes and snapshot agreement through
-   [input contracts](../architecture/job-input-contracts.md).
+   [input contracts](../../architecture/job-input-contracts.md).
 2. Construct authenticated native-file, invocation and artifact inputs (`max_source_files = 200000`,
    `metadata_file_limit = 100000`, `native_root_limit = 50000` AAA-scale defaults under
-   [T-5275](../TODO.md)), preserving target versus workspace domains, backing references,
+   [T-5275](../../TODO.md)), preserving target versus workspace domains, backing references,
    exclusions and upstream partial coverage, and write native source inventory records under the
    consolidated `dependency_auxiliary_io` (`out/dependency_auxiliary_io/`) artifact.
 3. Retain the source Syft inventory if available and collect bounded Unity package inventory from
@@ -288,11 +288,11 @@ flowchart LR
    examples and continued macro bodies are not release evidence; spliced version definitions and
    incomplete lexical constructs remain unsupported. Retain original source hashes and physical
    line/byte spans, never masked text, in evidence. Only corroborated releases reach normalized
-   inventory versions and SPDX `versionInfo`; see [native inventory](native-sbom.md).
+   inventory versions and SPDX `versionInfo`; see [native inventory](../../operations/native-sbom.md).
 2. Write bounded `native-discovery.json` (`out/native_discovery/`); normalize declared, package and
    native candidates under AAA-scale `dependency_limit = 100000` and supported-repository-host
    limits so multi-language monorepos never drop dependencies at small-repo package caps
-   ([T-5275](../TODO.md)). Unusable identities are reasons. Conservative maximal exposure retains
+   ([T-5275](../../TODO.md)). Unusable identities are reasons. Conservative maximal exposure retains
    conflicting evidence and defaults to production when no recognized scope exists; that default is
    not observed deployment.
 3. In `resolution.curate_components`, run bounded native curation over candidate/catalog paths.
@@ -345,7 +345,7 @@ flowchart LR
    (`out/native_advisory_lookup/`). A disabled tool, an unverifiable snapshot, a version-less
    component, an uncomparable bound and an exceeded bound are named gaps. A match is a lead, not
    a confirmed vulnerability; see
-   [native advisory lookup](dependency-intelligence.md#native-advisory-lookup-nvd-cpe-ranges).
+   [native advisory lookup](../../operations/dependency-intelligence.md#native-advisory-lookup-nvd-cpe-ranges).
 4. In `publication.publish_context`, deduplicate reasons and index dependency packages, native
    evidence and Scorecard review signals (`out/dependency_context/`). Link Scorecard context with
    explicit context-only semantics; retain per-dependency coverage and SBOM identities.
@@ -502,27 +502,27 @@ flowchart LR
 
 ### Model Usage & Guidance
 
-The [native SBOM investigator role](../generated/guidance.md#roles-native_sbom_investigator) with
-the [native dependency analyst persona](../generated/guidance.md#personas-native_dependency_analyst)
+The [native SBOM investigator role](../../generated/guidance.md#roles-native_sbom_investigator) with
+the [native dependency analyst persona](../../generated/guidance.md#personas-native_dependency_analyst)
 is used for curation, bounded metadata planning and metadata proposals: candidate grouping and
 metadata interpretation need judgment, but accepted paths and resolving source references remain
 the authority. The model cannot invent an uncataloged file or promote its own recollection into
 corroborated metadata.
 
-The [native dependency resolver](../generated/guidance.md#roles-native_dependency_resolver) with
-the [repository investigator persona](../generated/guidance.md#personas-dependency_repository_investigator)
+The [native dependency resolver](../../generated/guidance.md#roles-native_dependency_resolver) with
+the [repository investigator persona](../../generated/guidance.md#personas-dependency_repository_investigator)
 addresses only unresolved native repository context. Its output remains model-inferred and
 inexact even after structural/evidence validation. These are separate calls, not a model-driven
 Scorecard fetch or arbitrary repository browse. Selection and hash-pinned guidance follow
-[worker contracts](../architecture/worker-prompt-contracts.md#publication-and-compatibility) and
-[guidance procedures](../architecture/guidance-procedures.md#selection-and-provenance);
+[worker contracts](../../architecture/worker-prompt-contracts.md#publication-and-compatibility) and
+[guidance procedures](../../architecture/guidance-procedures.md#selection-and-provenance);
 central configuration controls budgets and retries.
 
 ### Epistemic Gaps & Fail Gates
 
 Dependency-scoped `kind`/`detail` records and native `kind`/`scope`/evidence records stream to
 `gaps.jsonl` as `appsec-review/producer-gap/1` (`producer_reported_gap`) via
-[interchange](../architecture/job-interchange.md), normally non-retryable; this does not make them
+[interchange](../../architecture/job-interchange.md), normally non-retryable; this does not make them
 advisory.
 
 - Input absent/partial: `input_missing`, `upstream_partial`, `artifact_inventory_not_merged`,
@@ -531,7 +531,7 @@ advisory.
   unrecognized literal metadata and unsupported path/repository forms.
 - Coverage missing: `bounds`, `repository_bound`, `unmapped_path`, `ambiguous_root`, unread metadata,
   `identity_conflict`, `version_conflict` and `repository_conflict` (with AAA-scale defaults raised
-  to `100,000` dependencies/repositories and `200,000` source files under [T-5275](../TODO.md)).
+  to `100,000` dependencies/repositories and `200,000` source files under [T-5275](../../TODO.md)).
   Preserve unknown or conflicting claims rather than manufacturing a unique package.
 - Advisory/source-use coverage: `sca_reachability_gap` retains missing feed, undecidable version,
   unsupported source-use and bounded/ambiguous binding reasons. Absence of retained call sites
@@ -579,10 +579,10 @@ cross-attempt unit salvage or persistent `Scorecard` response caching, seals `ou
 (`chmod a-w`), and atomically flips `current -> attempt_<NNNN>`.
 
 Changing upstream `current` attempts, model/guidance, normalizers, conversion or feed identities
-invalidates reuse under [jobs and runtime](../architecture/jobs-and-runtime.md). Shared tool launch
-uses [image pins](image-pin-verification.md) and [signing](signing.md); see
-[job-local operational tuning](job-tuning.md) and
-[dependency-intelligence](dependency-intelligence.md#tuning-and-whole-job-recovery-job_dependency_intelligence).
+invalidates reuse under [jobs and runtime](../../architecture/jobs-and-runtime.md). Shared tool launch
+uses [image pins](../../operations/image-pin-verification.md) and [signing](../../operations/signing.md); see
+[job-local operational tuning](../../operations/job-tuning.md) and
+[dependency-intelligence](../../operations/dependency-intelligence.md#tuning-and-whole-job-recovery-job_dependency_intelligence).
 
 ### Verification Test Selectors
 

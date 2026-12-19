@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: ["job_clang_static_analysis"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 ---
 
 # job_clang_static_analysis — Visual Architecture & Dataflow Dossier
@@ -170,7 +170,7 @@ flowchart LR
    databases, source mappings and target snapshot; preserve failed or commandless projects as
    unavailable cases.
 2. Freeze planned scope identities; no build is repeated by this job. Seeded translation-unit
-   selection uses the AAA-scale `seeded_bounds.unit_limit = 50000` default ([T-5275](../TODO.md))
+   selection uses the AAA-scale `seeded_bounds.unit_limit = 50000` default ([T-5275](../../TODO.md))
    so multi-project C/C++ builds are not silently truncated at small-repo unit caps.
 
 Every normalized compile command already requires exactly one source entry in the compiled
@@ -233,7 +233,7 @@ against admitted source hashes and bytes. `trace_length`, `trace_retained_count`
 `trace_omissions` distinguish the shared 256-piece cut from the per-retained-piece 16-range/edge
 and 4096-character cuts. Malformed arrays, nested call objects and inconsistent counts are not
 complete output. The fixtures and hard pre-live image/acceptance gap are described in
-[Operating Clang static analysis](clang-static-analysis.md).
+[Operating Clang static analysis](../../operations/clang-static-analysis.md).
 Inclusive plist range endpoints are resolved using the boundary after the reported byte, not
 diagnostic-point validation. Starts/diagnostic points remain strict, so continuation-byte starts
 and split-character or out-of-source ends stay unresolved. Graph projection retains the exact
@@ -267,7 +267,7 @@ previous wrapper, stream and ledger bytes even when incomplete outcomes are retr
 
 1. Verify per-scope SQLite shards under `out/clang_static_observations/` and unavailable-scope
    coverage under `out/clang_static_scope_coverage/` alongside raw tool outputs in
-   `out/clang_static_raw/` ([python and retrieval](../architecture/python-and-retrieval.md)).
+   `out/clang_static_raw/` ([python and retrieval](../../architecture/python-and-retrieval.md)).
 2. Write `clang-static-analysis-summary.json` under `out/clang_static_summary/` with upstream
    attempt bindings, per-scope results, observation counts and reasons, stream canonical
    `appsec-review/producer-gap/1` records to `gaps.jsonl`, write `<16 KB` `status.json`
@@ -337,7 +337,7 @@ previous wrapper, stream and ledger bytes even when incomplete outcomes are retr
 ### Epistemic Gaps & Fail Gates
 
 This producer's text reasons stream to `gaps.jsonl` as `appsec-review/producer-gap/1`
-(`producer_reported_gap`) through [interchange](../architecture/job-interchange.md). Their default
+(`producer_reported_gap`) through [interchange](../../architecture/job-interchange.md). Their default
 non-retryable metadata is not advisory classification.
 
 - Input absent/failed: unavailable compiled catalog, missing commands or upstream failure.
@@ -351,7 +351,7 @@ non-retryable metadata is not advisory classification.
 - Changed accepted mappings/database or matching checkpoint artifacts raises an integrity error.
   The execution-safety policy may stop at a tool failure before the fallback gap is published.
 
-Read [jobs and runtime](../architecture/jobs-and-runtime.md) separately from coverage. None of
+Read [jobs and runtime](../../architecture/jobs-and-runtime.md) separately from coverage. None of
 these reasons is automatically expected in a walk.
 
 ### Acceptance Checks (Charter A–D)
@@ -379,12 +379,12 @@ these reasons is automatically expected in a walk.
 `job_clang_static_analysis` and all transitive descendants while keeping valid upstream `*/current`
 symlinks and historical `attempt_<NNNN>` directories intact; any rerun executes all selected scopes
 inside a fresh `jobs/job_clang_static_analysis/default/attempt_<NNNN>/` directory without reading
-another attempt's scope checkpoint ([analyzer attempt scopes](analyzer-attempt-scopes.md)), seals
+another attempt's scope checkpoint ([analyzer attempt scopes](../../operations/analyzer-attempt-scopes.md)), seals
 `out/` read-only (`chmod a-w`), and atomically flips `current -> attempt_<NNNN>`. Generated
-task/tool bindings remain [T-147](../TODO.md); this is deterministic tool execution, not model
-inference. See [jobs and runtime](../architecture/jobs-and-runtime.md),
-[job-local operational tuning](job-tuning.md) and
-[clang-static-analysis](clang-static-analysis.md#tuning-and-whole-job-recovery-job_clang_static_analysis).
+task/tool bindings remain [T-147](../../TODO.md); this is deterministic tool execution, not model
+inference. See [jobs and runtime](../../architecture/jobs-and-runtime.md),
+[job-local operational tuning](../../operations/job-tuning.md) and
+[clang-static-analysis](../../operations/clang-static-analysis.md#tuning-and-whole-job-recovery-job_clang_static_analysis).
 
 ### Verification Test Selectors
 

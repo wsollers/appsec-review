@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_threat_model_generation"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 ---
 
 # job_threat_model_generation — Visual Architecture & Dataflow Dossier
@@ -19,13 +19,13 @@ last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
 | **Stage / Subsystem** | Stage 4 (Index & Posture) / `review inference and guidance` |
 | **Execution Mode** | Deterministic |
 | **Steps / Tasks** | 6 steps / 10 tasks (max workers: `2`) |
-| **Accepted Inputs** | 24 artifacts (21 required, 3 optional) from 16 upstream producer(s) |
+| **Accepted Inputs** | 26 artifacts (22 required, 4 optional) from 17 upstream producer(s) |
 | **Published Datasets** | 9 datasets (1 indexed, 8 artifact-only) |
 | **Downstream Consumers** | 11 job(s) consume sealed `current/out/` artifacts |
 | **Retrieval Indexes / MCP** | `observations` / `coverage`, `find`, `query_dataset_inventory`, `query_observations`, `query_precomputed`, `search` |
 | **Bound Tools** | Container: None · Internal: None |
 | **Model / Guidance** | None (deterministic / non-LLM) |
-| **Dagster Predecessors** | `job_security_tagging` |
+| **Dagster Predecessors** | `job_owasp_control_assessment` |
 | **Strict Gaps** | `true` |
 
 ### Purpose & Epistemic Boundary
@@ -62,14 +62,14 @@ flowchart LR
     UP2["job_artifact_indexing<br/>2 artifacts (1 req / 1 opt)<br/>artifact_catalog, artifact_relationships"]:::up
     UP3["job_cpp_compiled_analysis<br/>2 artifacts (1 req / 1 opt)<br/>cpp_build_graph, infer_observations"]:::up
     UP4["job_dependency_intelligence<br/>2 artifacts (1 req / 1 opt)<br/>dependency_context, native_spdx"]:::up
-    UP5["job_binary_evidence_indexing<br/>1 artifacts (1 req / 0 opt)<br/>binary_functions"]:::up
-    UP6["job_clang_static_analysis<br/>1 artifacts (1 req / 0 opt)<br/>clang_static_observations"]:::up
-    UP7["job_code_graph_index<br/>1 artifacts (1 req / 0 opt)<br/>code_graph_facts"]:::up
-    UP8["job_codeql_analysis<br/>1 artifacts (1 req / 0 opt)<br/>codeql_observations"]:::up
-    UP9["job_cpp_symbol_index<br/>1 artifacts (1 req / 0 opt)<br/>clangd_symbols"]:::up
-    UP10["job_evidence_collection<br/>1 artifacts (1 req / 0 opt)<br/>static_tool_observations"]:::up
-    UP11["job_language_build<br/>1 artifacts (1 req / 0 opt)<br/>build_actions"]:::up
-    UP_MORE["+4 more upstream jobs<br/>(4 additional artifacts)"]:::up
+    UP5["job_owasp_control_assessment<br/>2 artifacts (1 req / 1 opt)<br/>owasp_workbench, owasp_control_gaps"]:::up
+    UP6["job_binary_evidence_indexing<br/>1 artifacts (1 req / 0 opt)<br/>binary_functions"]:::up
+    UP7["job_clang_static_analysis<br/>1 artifacts (1 req / 0 opt)<br/>clang_static_observations"]:::up
+    UP8["job_code_graph_index<br/>1 artifacts (1 req / 0 opt)<br/>code_graph_facts"]:::up
+    UP9["job_codeql_analysis<br/>1 artifacts (1 req / 0 opt)<br/>codeql_observations"]:::up
+    UP10["job_cpp_symbol_index<br/>1 artifacts (1 req / 0 opt)<br/>clangd_symbols"]:::up
+    UP11["job_evidence_collection<br/>1 artifacts (1 req / 0 opt)<br/>static_tool_observations"]:::up
+    UP_MORE["+5 more upstream jobs<br/>(5 additional artifacts)"]:::up
   end
 
   subgraph JOB["job_threat_model_generation (6 steps · 10 tasks)"]
@@ -249,7 +249,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W0 | `load.accepted_inputs` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L459`](../../../src/appsec_review/jobs/job_threat_model_generation/job.py#L459) |
+| W0 | `load.accepted_inputs` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L557`](../../../src/appsec_review/jobs/job_threat_model_generation/job.py#L557) |
 
 ### Step 2: `facts` (3 tasks)
 
@@ -268,9 +268,9 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W1 | `facts.declarations` | **DET** | `1` / `application` | `load.accepted_inputs` | In-process / undeclared (`T-147`) · [`job.py#L509`](../../../src/appsec_review/jobs/job_threat_model_generation/job.py#L509) |
-| W1 | `facts.interactions` | **DET** | `1` / `application` | `load.accepted_inputs` | In-process / undeclared (`T-147`) · [`job.py#L503`](../../../src/appsec_review/jobs/job_threat_model_generation/job.py#L503) |
-| W1 | `facts.structure` | **DET** | `1` / `application` | `load.accepted_inputs` | In-process / undeclared (`T-147`) · [`job.py#L498`](../../../src/appsec_review/jobs/job_threat_model_generation/job.py#L498) |
+| W1 | `facts.declarations` | **DET** | `1` / `application` | `load.accepted_inputs` | In-process / undeclared (`T-147`) · [`job.py#L607`](../../../src/appsec_review/jobs/job_threat_model_generation/job.py#L607) |
+| W1 | `facts.interactions` | **DET** | `1` / `application` | `load.accepted_inputs` | In-process / undeclared (`T-147`) · [`job.py#L601`](../../../src/appsec_review/jobs/job_threat_model_generation/job.py#L601) |
+| W1 | `facts.structure` | **DET** | `1` / `application` | `load.accepted_inputs` | In-process / undeclared (`T-147`) · [`job.py#L596`](../../../src/appsec_review/jobs/job_threat_model_generation/job.py#L596) |
 
 ### Step 3: `assembly` (2 tasks)
 
@@ -288,8 +288,8 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W2 | `assembly.dfd` | **DET** | `1` / `application` | `facts.structure`, `facts.interactions`, `facts.declarations` | In-process / undeclared (`T-147`) · [`job.py#L514`](../../../src/appsec_review/jobs/job_threat_model_generation/job.py#L514) |
-| W3 | `assembly.pieces` | **DET** | `1` / `application` | `assembly.dfd` | In-process / undeclared (`T-147`) · [`job.py#L531`](../../../src/appsec_review/jobs/job_threat_model_generation/job.py#L531) |
+| W2 | `assembly.dfd` | **DET** | `1` / `application` | `facts.structure`, `facts.interactions`, `facts.declarations` | In-process / undeclared (`T-147`) · [`job.py#L625`](../../../src/appsec_review/jobs/job_threat_model_generation/job.py#L625) |
+| W3 | `assembly.pieces` | **DET** | `1` / `application` | `assembly.dfd` | In-process / undeclared (`T-147`) · [`job.py#L642`](../../../src/appsec_review/jobs/job_threat_model_generation/job.py#L642) |
 
 ### Step 4: `threats` (1 task)
 
@@ -302,13 +302,13 @@ flowchart LR
    the established fact and its citations. A directory match, component verdict, or dependency
    advisory belongs only to boundary context. Do not infer a missing authorization check from
    missing evidence, or promote a partial answer into a finding.
-3. For an indexed run, use the [operator and Python lookup](retrieval-mcp.md)
+3. For an indexed run, use the [operator and Python lookup](../../operations/retrieval-mcp.md)
    `query_dfd_controls` with an exact flow or threat ID. Request `view=boundary_context`
    separately for a flow; a missing or historical projection is not evidence of absence.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W4 | `threats.enumerate` | **DET** | `1` / `application` | `assembly.pieces` | In-process / undeclared (`T-147`) · [`job.py#L549`](../../../src/appsec_review/jobs/job_threat_model_generation/job.py#L549) |
+| W4 | `threats.enumerate` | **DET** | `1` / `application` | `assembly.pieces` | In-process / undeclared (`T-147`) · [`job.py#L660`](../../../src/appsec_review/jobs/job_threat_model_generation/job.py#L660) |
 
 ### Step 5: `validation` (1 task)
 
@@ -321,7 +321,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W5 | `validation.resolve_citations` | **DET** | `1` / `application` | `threats.enumerate` | In-process / undeclared (`T-147`) · [`job.py#L584`](../../../src/appsec_review/jobs/job_threat_model_generation/job.py#L584) |
+| W5 | `validation.resolve_citations` | **DET** | `1` / `application` | `threats.enumerate` | In-process / undeclared (`T-147`) · [`job.py#L695`](../../../src/appsec_review/jobs/job_threat_model_generation/job.py#L695) |
 
 ### Step 6: `publication` (2 tasks)
 
@@ -349,8 +349,8 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W6 | `publication.render` | **DET** | `1` / `lifecycle` | `validation.resolve_citations` | In-process / undeclared (`T-147`) · [`job.py#L619`](../../../src/appsec_review/jobs/job_threat_model_generation/job.py#L619) |
-| W7 | `publication.publish_handoff` | **SEAL** | `1` / `lifecycle` | `publication.render` | In-process / undeclared (`T-147`) · [`job.py#L635`](../../../src/appsec_review/jobs/job_threat_model_generation/job.py#L635) |
+| W6 | `publication.render` | **DET** | `1` / `lifecycle` | `validation.resolve_citations` | In-process / undeclared (`T-147`) · [`job.py#L730`](../../../src/appsec_review/jobs/job_threat_model_generation/job.py#L730) |
+| W7 | `publication.publish_handoff` | **SEAL** | `1` / `lifecycle` | `publication.render` | In-process / undeclared (`T-147`) · [`job.py#L746`](../../../src/appsec_review/jobs/job_threat_model_generation/job.py#L746) |
 
 ---
 
@@ -384,6 +384,8 @@ flowchart LR
 | `job_evidence_collection` | `static_tool_observations` | `appsec-review/retrieval-index/2` | `required` | `reject` |
 | `job_codeql_analysis` | `codeql_observations` | `appsec-review/codeql-sarif-normalizer/3` | `required` | `reject` |
 | `job_clang_static_analysis` | `clang_static_observations` | `appsec-review/retrieval-index/2` | `required` | `reject` |
+| `job_owasp_control_assessment` | `owasp_workbench` | `appsec-review/owasp-index-shard/1` | `required` | `reject` |
+| `job_owasp_control_assessment` | `owasp_control_gaps` | `appsec-review/owasp-control-gap/1` | `optional` | `gap` |
 
 ### Published Datasets & Retrieval Routes
 
@@ -434,15 +436,15 @@ flowchart LR
 
 ### Epistemic Gaps & Fail Gates
 
-This job sets strict gaps. The [constructors](../../src/appsec_review/threat_model/view.py)
+This job sets strict gaps. The [constructors](../../../src/appsec_review/threat_model/view.py)
 emit typed `appsec-review/producer-gap/1` records streamed to `gaps.jsonl`, all with
 `retryable = false` here. Re-running this consumer over the same upstream `*/current` inputs cannot
 repair upstream coverage. **Nonretryable does not mean advisory.** See
-[job interchange](../architecture/job-interchange.md).
+[job interchange](../../architecture/job-interchange.md).
 
 | Code | Scope and walk meaning |
 | --- | --- |
-| `input_unavailable` | Absent or disabled optional producer, or unregistered deployment inventory ([T-108](../TODO.md)) when `require_deployment_inventory = true`. |
+| `input_unavailable` | Absent or disabled optional producer, or unregistered deployment inventory ([T-108](../../TODO.md)) when `require_deployment_inventory = true`. |
 | `output_missing` | Declared producer `Artifact` published no material. |
 | `producer_reported_gap` | Upstream `Artifact` completed with partial coverage; readable, not complete. |
 | `truncated` | Named query, element/role/assumption/piece/threat/bundle bound, SVG/render node-edge limit, or `.tm7` export cap. |
@@ -452,7 +454,7 @@ repair upstream coverage. **Nonretryable does not mean advisory.** See
 
 Reference-data corruption, upstream shard tampering, malformed working records, core-bundle budget
 violations that fail validation, and non-reproducible renders abort the attempt before `current`
-moves. Deployment exposure remains explicit in `unknowns` until [T-108](../TODO.md) exists, even
+moves. Deployment exposure remains explicit in `unknowns` until [T-108](../../TODO.md) exists, even
 when `require_deployment_inventory = false` allows complete upstream inputs to finish without an
 unregistered-producer gap.
 
@@ -487,9 +489,9 @@ flip `current -> attempt_<NNNN>` after sealing the attempt read-only (`chmod a-w
 (`job_threat_model_report`, `job_review_data_indexing`, `job_review_package_assembly`, etc.) while
 keeping historical `attempt_<NNNN>` directories and upstream `*/current` intact. Reference hashes
 are checked repeatedly within the attempt, and reference, schema, or render changes require a fresh
-`attempt_<NNNN>`. See [jobs and runtime](../architecture/jobs-and-runtime.md),
-[recovery and repair](recovery-repair.md), [job-local operational tuning](job-tuning.md), and
-[threat-model-generation](threat-model-generation.md#tuning-and-whole-job-recovery-job_threat_model_generation).
+`attempt_<NNNN>`. See [jobs and runtime](../../architecture/jobs-and-runtime.md),
+[recovery and repair](../../operations/recovery-repair.md), [job-local operational tuning](../../operations/job-tuning.md), and
+[threat-model-generation](../../operations/threat-model-generation.md#tuning-and-whole-job-recovery-job_threat_model_generation).
 
 ### Verification Test Selectors
 

@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "target acquisition and build"
 status: "current"
 jobs: ["job_build_iteration"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 ---
 
 # job_build_iteration — Visual Architecture & Dataflow Dossier
@@ -36,7 +36,7 @@ retains immutable request, receipt and completion evidence. It refuses arbitrary
 commands, an unclaimed request, or a mutable ledger entry as proof of successful compilation;
 the language-build parent owns review-facing publication.
 
-The [Windows build lane](windows-msvc-build.md) is a native build dispatch, not a second
+The [Windows build lane](../../operations/windows-msvc-build.md) is a native build dispatch, not a second
 Dagster graph or a general remote-shell operation.
 
 ---
@@ -141,7 +141,7 @@ flowchart LR
    the request's generation. A different pending claim or prerequisite cannot be silently used.
 5. Execute only the selected generic/JVM/Wasm production adapter, using language-build settings,
    the shared target/install paths and bounded executor leases without arbitrary corpus-dropping
-   `artifact_count_limit` or `workspace_file_limit` caps ([T-5275](../TODO.md)). Retain a receipt
+   `artifact_count_limit` or `workspace_file_limit` caps ([T-5275](../../TODO.md)). Retain a receipt
    and immutable prepared record under `out/iteration_records/` before deciding whether products
    can commit.
 6. Require `cleanup_complete=True`, a built outcome, receipt status `SUCCEEDED`, no rejected
@@ -217,7 +217,7 @@ unavailable images/releases/dispatches, failed dependencies or unsupported topol
 legacy reasons and any preserved typed build gaps belong to the controller/parent publication,
 not invented causes emitted by this internal job. A failed worker with a prepared receipt
 allows rollback only after cleanup is confirmed; without that evidence the workspace stays
-held. [Job interchange](../architecture/job-interchange.md) defines framework outcomes.
+held. [Job interchange](../../architecture/job-interchange.md) defines framework outcomes.
 Walk acceptance cannot waive an integrity or cleanup failure as an expected missing input.
 
 ### Acceptance Checks (Charter A–D)
@@ -248,8 +248,8 @@ unlinks `current` on `job_build_iteration` and transitive descendants while keep
 `NodeBinding` binds source, topology, configuration, recipe, image/toolchain, upstream product
 hashes, execution identity and output/selection policy. Crash recovery can finish indexing an
 already committed verified product; it cannot turn an uncommitted prepared receipt into success.
-See [jobs and runtime](../architecture/jobs-and-runtime.md),
-[job-local operational tuning](job-tuning.md) and [language-build](language-build.md#tuning-and-whole-job-recovery-job_build_iteration).
+See [jobs and runtime](../../architecture/jobs-and-runtime.md),
+[job-local operational tuning](../../operations/job-tuning.md) and [language-build](../../operations/language-build.md#tuning-and-whole-job-recovery-job_build_iteration).
 
 ### Verification Test Selectors
 

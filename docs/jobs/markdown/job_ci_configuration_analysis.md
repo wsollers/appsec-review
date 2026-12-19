@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: ["job_ci_configuration_analysis"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 ---
 
 # job_ci_configuration_analysis — Visual Architecture & Dataflow Dossier
@@ -174,7 +174,7 @@ flowchart LR
 ### Step 1: `ci_discovery` (2 tasks)
 
 1. Verify the accepted target catalog and snapshot through
-   [job input contracts](../architecture/job-input-contracts.md); use its enumerated files,
+   [job input contracts](../../architecture/job-input-contracts.md); use its enumerated files,
    not repository-wide discovery outside that inventory.
 2. Identify and bound CI definitions, then sort by provider/path. The discovery bound emits
    `truncated` records. Publish definition catalog and provider classification.
@@ -373,8 +373,8 @@ flowchart LR
 ### Epistemic Gaps & Fail Gates
 
 These are structured `appsec-review/producer-gap/1` records streamed to `gaps.jsonl` by the
-[handler helpers](../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py), not inferred
-codes. Their semantics follow [interchange](../architecture/job-interchange.md).
+[handler helpers](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py), not inferred
+codes. Their semantics follow [interchange](../../architecture/job-interchange.md).
 
 - `producer_blocked`, retryable **true**: unavailable pinned offline image; tooling failure
   requiring operator action.
@@ -395,10 +395,10 @@ Known causes still need the particular walk's user-approved expected classificat
 ### Acceptance Checks (Charter A–D)
 
 Focused offline units include
-[`test_job_graph.py`](../../tests/unit/job_ci_configuration_analysis/test_job_graph.py) for real
+[`test_job_graph.py`](../../../tests/unit/job_ci_configuration_analysis/test_job_graph.py) for real
 native/static decoding through normalization, immutable indexes, canonical byte locations and
 job/step queries, plus
-[`test_lead_promotion.py`](../../tests/unit/job_ci_configuration_analysis/test_lead_promotion.py)
+[`test_lead_promotion.py`](../../../tests/unit/job_ci_configuration_analysis/test_lead_promotion.py)
 for promoted versus non-lead patterns. Unit fixtures replace only the external executor; they do
 not establish live linter or pipeline execution.
 
@@ -429,10 +429,10 @@ unit in a fresh `attempt_<NNNN>/` directory without cross-attempt unit-receipt o
 salvage, seals `out/` read-only (`chmod a-w`), and atomically flips `current -> attempt_<NNNN>`.
 Observation fingerprints bind snapshot, normalized artifact, hierarchy, provider/tool/framework,
 ruleset, settings and parser/normalizer/mapping identities; canonical evidence fingerprints bind
-the exact correlation document. Shared [image pins](image-pin-verification.md),
-[signing](signing.md), [python and retrieval](../architecture/python-and-retrieval.md),
-[job-local operational tuning](job-tuning.md) and
-[ci-configuration-analysis](ci-configuration-analysis.md#tuning-and-whole-job-recovery-job_ci_configuration_analysis)
+the exact correlation document. Shared [image pins](../../operations/image-pin-verification.md),
+[signing](../../operations/signing.md), [python and retrieval](../../architecture/python-and-retrieval.md),
+[job-local operational tuning](../../operations/job-tuning.md) and
+[ci-configuration-analysis](../../operations/ci-configuration-analysis.md#tuning-and-whole-job-recovery-job_ci_configuration_analysis)
 remain independent boundaries.
 
 ### Verification Test Selectors

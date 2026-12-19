@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_cpp_compiled_analysis"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 ---
 
 # job_cpp_compiled_analysis — Visual Architecture & Dataflow Dossier
@@ -34,7 +34,7 @@ Turn accepted native build receipts, including captured native components of oth
 into compile/link provenance, Clang AST, LLVM IR, Infer diagnostics and binary-symbol indices.
 This job replays analysis over accepted materialized build inputs; it is not the original language
 build, a proof of complete compilation, or an adjudicator of scanner findings.
-A [Windows MSVC build](windows-msvc-build.md) can supply PE/PDB artifacts without supplying
+A [Windows MSVC build](../../operations/windows-msvc-build.md) can supply PE/PDB artifacts without supplying
 a Linux replay environment. This job keeps the affected project blocked with a coverage gap.
 
 ---
@@ -228,7 +228,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W0 | `plan.accepted_cpp_plan` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L3606`](../../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L3606) |
+| W0 | `plan.accepted_cpp_plan` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L3749`](../../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L3749) |
 
 ### Step 2: `prepare` (1 task)
 
@@ -245,7 +245,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W1 | `prepare.projects` | **DET** | `1` / `cpp_build` | `plan.accepted_cpp_plan` | In-process / undeclared (`T-147`) · [`job.py#L3783`](../../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L3783) |
+| W1 | `prepare.projects` | **DET** | `1` / `cpp_build` | `plan.accepted_cpp_plan` | In-process / undeclared (`T-147`) · [`job.py#L3926`](../../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L3926) |
 
 ### Step 3: `catalog` (1 task)
 
@@ -270,7 +270,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W2 | `catalog.projects` | **DET** | `1` / `cpp_build` | `prepare.projects` | In-process / undeclared (`T-147`) · [`job.py#L3884`](../../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L3884) |
+| W2 | `catalog.projects` | **DET** | `1` / `cpp_build` | `prepare.projects` | In-process / undeclared (`T-147`) · [`job.py#L4027`](../../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4027) |
 
 ### Step 4: `binary` (1 task)
 
@@ -287,7 +287,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W3 | `binary.projects` | **DET** | `1` / `cpp_analysis` | `catalog.projects` | In-process / undeclared (`T-147`) · [`job.py#L4024`](../../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4024) |
+| W3 | `binary.projects` | **DET** | `1` / `cpp_analysis` | `catalog.projects` | In-process / undeclared (`T-147`) · [`job.py#L4167`](../../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4167) |
 
 ### Step 5: `compiled` (1 task)
 
@@ -299,7 +299,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W3 | `compiled.projects` | **CONTAINER** | `1` / `cpp_analysis` | `catalog.projects` | In-process / undeclared (`T-147`) · [`job.py#L4024`](../../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4024) |
+| W3 | `compiled.projects` | **CONTAINER** | `1` / `cpp_analysis` | `catalog.projects` | In-process / undeclared (`T-147`) · [`job.py#L4167`](../../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4167) |
 
 ### Step 6: `infer` (1 task)
 
@@ -319,7 +319,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W3 | `infer.projects` | **DET** | `1` / `application` | `catalog.projects` | In-process / undeclared (`T-147`) · [`job.py#L4024`](../../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4024) |
+| W3 | `infer.projects` | **DET** | `1` / `application` | `catalog.projects` | In-process / undeclared (`T-147`) · [`job.py#L4167`](../../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4167) |
 
 ### Step 7: `ir` (1 task)
 
@@ -338,7 +338,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W3 | `ir.projects` | **DET** | `1` / `cpp_analysis` | `catalog.projects` | In-process / undeclared (`T-147`) · [`job.py#L4024`](../../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4024) |
+| W3 | `ir.projects` | **DET** | `1` / `cpp_analysis` | `catalog.projects` | In-process / undeclared (`T-147`) · [`job.py#L4167`](../../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4167) |
 
 ### Step 8: `ast` (1 task)
 
@@ -389,7 +389,7 @@ or skip filename-state advancement: accepted descendants can still use the detai
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W4 | `ast.projects` | **DET** | `1` / `cpp_analysis` | `catalog.projects`, `ir.projects` | In-process / undeclared (`T-147`) · [`job.py#L4024`](../../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4024) |
+| W4 | `ast.projects` | **DET** | `1` / `cpp_analysis` | `catalog.projects`, `ir.projects` | In-process / undeclared (`T-147`) · [`job.py#L4167`](../../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4167) |
 
 ### Step 9: `acceptance` (1 task)
 
@@ -397,7 +397,7 @@ or skip filename-state advancement: accepted descendants can still use the detai
    `out/infer_observations/`, `out/binary_symbols/`, `out/cpp_blocked_branches/`) and the zero-copy
    `cpp_case_material` directory clump (`kind="dir"`, `out/cpp_case_material/`), including AAA-scale
    seeded bounds (`seeded_bounds.unit_limit = 50000`, `function_limit = 200000`,
-   `block_limit = 1000000` under [T-5275](../TODO.md)) that prevent silent translation-unit
+   `block_limit = 1000000` under [T-5275](../../TODO.md)) that prevent silent translation-unit
    truncation on multi-project native builds.
 2. Write `cpp-compiled-summary.json` under `out/cpp_plan_and_summary/` with project/branch counts
    and deduplicated reasons, stream canonical `appsec-review/producer-gap/1` records to
@@ -407,7 +407,7 @@ or skip filename-state advancement: accepted descendants can still use the detai
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W5 | `acceptance.publish_handoff` | **SEAL** | `1` / `application` | `compiled.projects`, `ast.projects`, `ir.projects`, `infer.projects`, `binary.projects` | In-process / undeclared (`T-147`) · [`job.py#L4094`](../../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4094) |
+| W5 | `acceptance.publish_handoff` | **SEAL** | `1` / `application` | `compiled.projects`, `ast.projects`, `ir.projects`, `infer.projects`, `binary.projects` | In-process / undeclared (`T-147`) · [`job.py#L4237`](../../../src/appsec_review/jobs/job_cpp_compiled_analysis/job.py#L4237) |
 
 ---
 
@@ -466,7 +466,7 @@ or skip filename-state advancement: accepted descendants can still use the detai
 ### Epistemic Gaps & Fail Gates
 
 Legacy reasons stream to `gaps.jsonl` as `appsec-review/producer-gap/1` (`producer_reported_gap`)
-under [interchange](../architecture/job-interchange.md), with default non-retryable metadata, not
+under [interchange](../../architecture/job-interchange.md), with default non-retryable metadata, not
 advisory status.
 
 - Input absent/failed: unbuilt planned projects, failed builds, empty captured native database and
@@ -516,9 +516,9 @@ checkpoints across attempts, seals `out/` read-only (`chmod a-w`), and atomicall
 `current -> attempt_<NNNN>`.
 
 Historical catalogs cannot retroactively recover lost cwd/link context; regenerate them from
-published build receipts. See [jobs and runtime](../architecture/jobs-and-runtime.md),
-[job-local operational tuning](job-tuning.md) and
-[cpp-compiled-analysis](cpp-compiled-analysis.md#tuning-and-whole-job-recovery-job_cpp_compiled_analysis).
+published build receipts. See [jobs and runtime](../../architecture/jobs-and-runtime.md),
+[job-local operational tuning](../../operations/job-tuning.md) and
+[cpp-compiled-analysis](../../operations/cpp-compiled-analysis.md#tuning-and-whole-job-recovery-job_cpp_compiled_analysis).
 
 ### Verification Test Selectors
 

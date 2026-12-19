@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_cbmc_analysis"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 ---
 
 # job_cbmc_analysis — Visual Architecture & Dataflow Dossier
@@ -34,7 +34,7 @@ last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
 leads before review indexing. It is **disabled by default** (`settings.enabled = false`:
 CBMC `goto-cc` supports C and C++98 only and checks unconstrained function-entry harnesses),
 uses no model, and never executes a target binary. See the
-[design and artifact contract](../architecture/cbmc-bounded-analysis.md).
+[design and artifact contract](../../architecture/cbmc-bounded-analysis.md).
 
 ---
 
@@ -295,8 +295,8 @@ upstream `*/current` symlinks and historical `attempt_<NNNN>` directories intact
 all selected harnesses in a fresh `attempt_<NNNN>/` directory, seals `out/` read-only (`chmod a-w`),
 and atomically flips `current -> attempt_<NNNN>`. Missing or changed source copies, GOTO,
 discovery/solver output or receipts invalidate reuse even when summary bytes remain unchanged.
-[T-5263](../TODO.md) tracks native rollout/acceptance. See
-[job-local operational tuning](job-tuning.md) and [job_cbmc_analysis](#tuning-and-whole-job-recovery-job_cbmc_analysis).
+[T-5263](../../TODO.md) tracks native rollout/acceptance. See
+[job-local operational tuning](../../operations/job-tuning.md) and [job_cbmc_analysis](#tuning-and-whole-job-recovery-job_cbmc_analysis).
 
 ### Verification Test Selectors
 

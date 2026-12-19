@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "target acquisition and build"
 status: "current"
 jobs: ["job_target_analysis_plan"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 ---
 
 # job_target_analysis_plan — Visual Architecture & Dataflow Dossier
@@ -35,7 +35,7 @@ relationships can deterministic evidence establish? The planner publishes valida
 recipe and topology decisions for later admission. It refuses to let model suggestions suppress
 mandatory baseline coverage, invent source ownership/dependencies, authorize execution or
 turn advisory environment/history context into native target proof.
-The [Windows native lane](windows-msvc-build.md) treats a standalone Visual C++ build point as
+The [Windows native lane](../../operations/windows-msvc-build.md) treats a standalone Visual C++ build point as
 a deterministic admission decision. No generated command or solution filename can select a
 Windows daemon, authorize a custom MSBuild task, or replace the frozen operator profile.
 
@@ -258,9 +258,9 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W4 | `plan_acceptance.validate_plan` | **DET** | `1` / `application` | `analysis_decisions.resolve_ambiguity`, `catalog_summary.load_accepted_catalog` | In-process / undeclared (`T-147`) · [`job.py#L587`](../../../src/appsec_review/jobs/job_target_analysis_plan/job.py#L587) |
-| W5 | `plan_acceptance.index_plan` | **INDEX** | `1` / `application` | `plan_acceptance.validate_plan` | In-process / undeclared (`T-147`) · [`job.py#L601`](../../../src/appsec_review/jobs/job_target_analysis_plan/job.py#L601) |
-| W6 | `plan_acceptance.publish_handoff` | **SEAL** | `1` / `application` | `plan_acceptance.validate_plan`, `plan_acceptance.index_plan`, `analysis_decisions.resolve_ambiguity` | In-process / undeclared (`T-147`) · [`job.py#L705`](../../../src/appsec_review/jobs/job_target_analysis_plan/job.py#L705) |
+| W4 | `plan_acceptance.validate_plan` | **DET** | `1` / `application` | `analysis_decisions.resolve_ambiguity`, `catalog_summary.load_accepted_catalog` | In-process / undeclared (`T-147`) · [`job.py#L606`](../../../src/appsec_review/jobs/job_target_analysis_plan/job.py#L606) |
+| W5 | `plan_acceptance.index_plan` | **INDEX** | `1` / `application` | `plan_acceptance.validate_plan` | In-process / undeclared (`T-147`) · [`job.py#L620`](../../../src/appsec_review/jobs/job_target_analysis_plan/job.py#L620) |
+| W6 | `plan_acceptance.publish_handoff` | **SEAL** | `1` / `application` | `plan_acceptance.validate_plan`, `plan_acceptance.index_plan`, `analysis_decisions.resolve_ambiguity` | In-process / undeclared (`T-147`) · [`job.py#L724`](../../../src/appsec_review/jobs/job_target_analysis_plan/job.py#L724) |
 
 ---
 
@@ -308,22 +308,22 @@ flowchart LR
 
 ### Model Usage & Guidance
 
-`build_planning` selects the [DevOps persona](../generated/guidance.md#personas-devops_engineer)
+`build_planning` selects the [DevOps persona](../../generated/guidance.md#personas-devops_engineer)
 with the family-specific Build Engineer role because the bounded question is how to prepare
 that family's accepted build unit, not whether the application is vulnerable. Roles cover
-[native](../generated/guidance.md#roles-build_engineer_native),
-[Rust](../generated/guidance.md#roles-build_engineer_rust),
-[Go](../generated/guidance.md#roles-build_engineer_go),
-[Java](../generated/guidance.md#roles-build_engineer_java),
-[Node](../generated/guidance.md#roles-build_engineer_node),
-[.NET](../generated/guidance.md#roles-build_engineer_dotnet),
-[Python](../generated/guidance.md#roles-build_engineer_python),
-[PHP](../generated/guidance.md#roles-build_engineer_php) and
-[Wasm](../generated/guidance.md#roles-build_engineer_wasm).
-The [registered planning procedure](../generated/guidance.md#runtime_skills-target-analysis-planning)
+[native](../../generated/guidance.md#roles-build_engineer_native),
+[Rust](../../generated/guidance.md#roles-build_engineer_rust),
+[Go](../../generated/guidance.md#roles-build_engineer_go),
+[Java](../../generated/guidance.md#roles-build_engineer_java),
+[Node](../../generated/guidance.md#roles-build_engineer_node),
+[.NET](../../generated/guidance.md#roles-build_engineer_dotnet),
+[Python](../../generated/guidance.md#roles-build_engineer_python),
+[PHP](../../generated/guidance.md#roles-build_engineer_php) and
+[Wasm](../../generated/guidance.md#roles-build_engineer_wasm).
+The [registered planning procedure](../../generated/guidance.md#runtime_skills-target-analysis-planning)
 is selected through the governed worker boundary; Unity is excluded from generic inference.
 Request allowlists grant no scanner/component choices in this path. See
-[worker prompt contracts](../architecture/worker-prompt-contracts.md) for assembly and authority;
+[worker prompt contracts](../../architecture/worker-prompt-contracts.md) for assembly and authority;
 generated declarations above identify model settings without proving a call occurred.
 
 ### Epistemic Gaps & Fail Gates
@@ -343,7 +343,7 @@ graph that fails reproduction raises before `current` moves instead of becoming 
 Unexpected provider/application errors and external cancellation are not a successful bounded
 exhaustion. A walk must establish every cause against source and its approved expected-gaps list;
 deterministic unknowns still have a review cost. See
-[job interchange](../architecture/job-interchange.md).
+[job interchange](../../architecture/job-interchange.md).
 
 ### Acceptance Checks (Charter A–D)
 
@@ -372,9 +372,9 @@ invalidated reruns execute in a fresh `attempt_<NNNN>` directory without salvagi
 `job_language_build`, `job_codeql_analysis`, `job_security_tagging`, etc.) while keeping historical
 `attempt_<NNNN>` directories and upstream `*/current` intact. Within an attempt, `ANALYSIS_PLAN`
 SQLite shard fingerprints bind `accepted-analysis-plan.json` plus parser/normalizer/mapping
-identities. See [jobs and runtime](../architecture/jobs-and-runtime.md),
-[recovery and repair](recovery-repair.md), [job-local operational tuning](job-tuning.md), and
-[target-analysis-planning](target-analysis-planning.md#tuning-and-whole-job-recovery-job_target_analysis_plan).
+identities. See [jobs and runtime](../../architecture/jobs-and-runtime.md),
+[recovery and repair](../../operations/recovery-repair.md), [job-local operational tuning](../../operations/job-tuning.md), and
+[target-analysis-planning](../../operations/target-analysis-planning.md#tuning-and-whole-job-recovery-job_target_analysis_plan).
 
 ### Verification Test Selectors
 

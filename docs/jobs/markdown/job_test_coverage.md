@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: ["job_test_coverage"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 ---
 
 # job_test_coverage — Visual Architecture & Dataflow Dossier
@@ -163,7 +163,7 @@ flowchart LR
 2. Retain the catalog path/hash map, supplied build receipts, and upstream hashes. Absent
    producers leave `language_build_unavailable` or `artifact_indexing_unavailable` gaps; load gaps
    survive indexing and publication even with zero coverage rows. Input resolution follows
-   [job input contracts](../architecture/job-input-contracts.md).
+   [job input contracts](../../architecture/job-input-contracts.md).
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
@@ -268,7 +268,7 @@ flowchart LR
 ### Epistemic Gaps & Fail Gates
 
 The handler streams reason records to `gaps.jsonl` (`appsec-review/producer-gap/1`,
-`producer_reported_gap`, `retryable=False`); see [job interchange](../architecture/job-interchange.md).
+`producer_reported_gap`, `retryable=False`); see [job interchange](../../architecture/job-interchange.md).
 Non-retryable is not advisory.
 
 - Input absent: `missing_applicable_coverage` for an applicable successful build without candidates,
@@ -315,10 +315,10 @@ unlinks `current` on `job_test_coverage` and its transitive descendants (`job_re
 `job_security_tagging`, `job_review_data_indexing`, etc.) while keeping historical `attempt_<NNNN>`
 directories and upstream `*/current` intact. Content-addressed `TEST_COVERAGE` SQLite shards bind
 report identities, source snapshot, parser/normalizer/mapping versions, and upstream artifact
-digests. Generated task binding omissions remain [T-147](../TODO.md) and never authorize running
-target tests here; see [jobs and runtime](../architecture/jobs-and-runtime.md),
-[recovery and repair](recovery-repair.md), [job-local operational tuning](job-tuning.md), and
-[test-coverage-ingestion](test-coverage-ingestion.md#tuning-and-whole-job-recovery-job_test_coverage).
+digests. Generated task binding omissions remain [T-147](../../TODO.md) and never authorize running
+target tests here; see [jobs and runtime](../../architecture/jobs-and-runtime.md),
+[recovery and repair](../../operations/recovery-repair.md), [job-local operational tuning](../../operations/job-tuning.md), and
+[test-coverage-ingestion](../../operations/test-coverage-ingestion.md#tuning-and-whole-job-recovery-job_test_coverage).
 
 ### Verification Test Selectors
 

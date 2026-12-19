@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "target acquisition and build"
 status: "current"
 jobs: ["job_build_environment_analysis"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 ---
 
 # job_build_environment_analysis — Visual Architecture & Dataflow Dossier
@@ -34,14 +34,14 @@ What environment declarations can be read statically from the accepted setup scr
 executing them? This job publishes redacted, source-resolving literal/unknown declarations and
 bounded coverage for planning. It refuses to identify those declarations as the effective build
 environment, native compiler target proof, or evidence that arbitrary shell syntax was evaluated.
-For [Windows MSVC](windows-msvc-build.md), the environment contract carries the enabled operator
+For [Windows MSVC](../../operations/windows-msvc-build.md), the environment contract carries the enabled operator
 profile separately from those source declarations. It does not measure Windows tool availability.
 
 Current environment consumers resolve both `build_environment` and `catalog_documents` through
 declared `Job.consumes` `Artifact` contracts (`jobs/<upstream>/*/current/out/<artifact>/`). Each
 published `attempt_<NNNN>/` directory is sealed read-only (`chmod a-w`) before the atomic
 `current -> attempt_<NNNN>` flip, isolating consumers from unsealed in-flight attempts without
-mutable pointer JSON files or read-receipt ledgers ([T-5275](../TODO.md)). Explicit optional-prior
+mutable pointer JSON files or read-receipt ledgers ([T-5275](../../TODO.md)). Explicit optional-prior
 evidence resolves its separately admitted exact digest; hash, path-containment and source checks
 still apply before stale prior evidence is reported unavailable.
 
@@ -139,7 +139,7 @@ flowchart LR
    require its source fingerprint to match the claim. Require target containment; select sorted
    accepted `.sh`, `.bash`, `.bat` and `.cmd` paths with environment/setup/setvars/bootstrap stems.
    Environment analysis and planning share the public catalog-owned
-   [`load_accepted_catalog`](../../src/appsec_review/jobs/job_target_catalog/reader.py) reader.
+   [`load_accepted_catalog`](../../../src/appsec_review/jobs/job_target_catalog/reader.py) reader.
    It resolves declared `catalog_documents` `Artifact` paths from
    `jobs/job_target_catalog/*/current/out/catalog_documents/` (`ctx.inputs(...)` /
    `ctx.read_json_inputs(...)`) and validates catalog/child hashes, path containment, schemas and
@@ -235,7 +235,7 @@ Sensitive declarations have `status=redacted` and no value; redaction is not its
 parser gap. No selected scripts and no gaps is `not_applicable` within the accepted inventory,
 not a whole-target absence claim. Unexpected errors, framework deadlines or killed tasks are
 failed attempts rather than the parser's named internal deadline. Canonical failure handling is
-defined in [job interchange](../architecture/job-interchange.md).
+defined in [job interchange](../../architecture/job-interchange.md).
 
 ### Acceptance Checks (Charter A–D)
 
@@ -258,7 +258,7 @@ defined in [job interchange](../architecture/job-interchange.md).
 `status.json` (`appsec-review/instance-status/1`) is reusable and `source_fingerprint`,
 `job_config_sha256` (including the static `RULES` identity and effective parser bounds up to
 compatible `[operational.*]` tuning), `input_identity`, and the upstream `job_target_catalog`
-`current` attempt match ([jobs and runtime](../architecture/jobs-and-runtime.md)). Topological
+`current` attempt match ([jobs and runtime](../../architecture/jobs-and-runtime.md)). Topological
 `--restart-from-job` unlinks `current` on `job_build_environment_analysis` and all transitive
 descendants while preserving historical `attempt_<NNNN>` directories and valid upstream `*/current`
 symlinks; any rerun executes in full inside a fresh `attempt_<NNNN>/` directory with no per-script
@@ -266,8 +266,8 @@ persistent cache, seals `out/` read-only (`chmod a-w`), and atomically flips
 `current -> attempt_<NNNN>`. Planner reuse additionally rechecks the signed environment availability
 contract and exact reference: stale deliberately optional prior evidence becomes unavailable;
 missing or changed expected-current evidence blocks planning. See
-[job-local operational tuning](job-tuning.md) and
-[build-environment-analysis](build-environment-analysis.md#tuning-and-whole-job-recovery-job_build_environment_analysis).
+[job-local operational tuning](../../operations/job-tuning.md) and
+[build-environment-analysis](../../operations/build-environment-analysis.md#tuning-and-whole-job-recovery-job_build_environment_analysis).
 
 ### Verification Test Selectors
 

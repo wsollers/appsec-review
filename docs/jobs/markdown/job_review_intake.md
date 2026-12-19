@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "target acquisition and build"
 status: "current"
 jobs: ["job_review_intake"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 ---
 
 # job_review_intake — Visual Architecture & Dataflow Dossier
@@ -278,7 +278,7 @@ _No upstream job artifact inputs declared (root / boundary entry job)._
 ### Model Usage & Guidance
 
 The wired preflight calls provider availability checks, with no review role or persona.
-It uses the same enabled-pair policy as [model connectivity](job_model_connectivity.md), but
+It uses the same enabled-pair policy as [model connectivity](../../operations/job_model_connectivity.md), but
 intake itself is reusable and is not the always-fresh gate. A passing response does not imply
 any review prompt, inference budget or downstream task has been exercised.
 
@@ -297,7 +297,7 @@ That reason, `component_not_acquired` and `target_changed_since_acquisition` hav
 Optional binary failures emit `input_unavailable` with true; disabled-only model failures emit
 `producer_blocked` with true. Required binary/model failures, changed target/configuration,
 invalid manifests and publication errors fail the attempt before `current` is updated instead of
-publishing a successful gap result. See [job interchange](../architecture/job-interchange.md) for
+publishing a successful gap result. See [job interchange](../../architecture/job-interchange.md) for
 canonical accounting. No known omission is automatically on a walk's expected-gaps list.
 
 ### Acceptance Checks (Charter A–D)
@@ -328,8 +328,8 @@ binary/manifest identity (or explicit unavailable/not-applicable selection), whi
 Running `--restart-from-job` on `job_review_intake` invokes `prepare_topological_restart`,
 unlinking `current` on `job_review_intake` and every transitive downstream job in the review graph
 while preserving historical `attempt_<NNNN>` directories for forensics. See
-[jobs and runtime](../architecture/jobs-and-runtime.md), [recovery and repair](recovery-repair.md)
-and [job-local operational tuning](job-tuning.md).
+[jobs and runtime](../../architecture/jobs-and-runtime.md), [recovery and repair](../../operations/recovery-repair.md)
+and [job-local operational tuning](../../operations/job-tuning.md).
 
 ### Verification Test Selectors
 

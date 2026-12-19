@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: ["job_source_history_analysis"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 ---
 
 # job_source_history_analysis — Visual Architecture & Dataflow Dossier
@@ -203,7 +203,7 @@ flowchart LR
    `job_target_catalog` `Artifact`s (`SOURCE_FILES`, `COMPONENTS`, `BUILD_UNITS`,
    `DECLARATION_SYMBOLS`, `TARGET_DOCUMENTS`, `CATALOG_DOCUMENTS`, `TARGET_ARTIFACT_INPUTS`) from
    `jobs/<upstream>/*/current/out/<artifact>/` through the
-   [input contract](../architecture/job-input-contracts.md); require equal source identities. Load
+   [input contract](../../architecture/job-input-contracts.md); require equal source identities. Load
    acquisition identity and catalog component roots. Apply configured exclusions and the Swift
    execution policy without inventing target scope.
 2. Discover bounded local/acquired source lanes, retaining source IDs, root mappings, and pinned
@@ -391,7 +391,7 @@ before `current` moves.
 
 Deleted-file mentions, unsupported prose formats, and shallow histories may be understandable, but
 a walk must explicitly approve their cost; no known limitation is automatically expected.
-See [job interchange](../architecture/job-interchange.md).
+See [job interchange](../../architecture/job-interchange.md).
 
 ### Acceptance Checks (Charter A–D)
 
@@ -423,9 +423,9 @@ upstream producer) topologically unlinks `current` on `job_source_history_analys
 transitive descendants (`job_target_analysis_plan`, `job_review_prioritization`,
 `job_security_tagging`, `job_review_data_indexing`, etc.) while keeping historical `attempt_<NNNN>`
 directories and upstream `*/current` intact. See
-[jobs and runtime](../architecture/jobs-and-runtime.md), [recovery and repair](recovery-repair.md),
-[job-local operational tuning](job-tuning.md), and
-[source-history-analysis](source-history-analysis.md#tuning-and-whole-job-recovery-job_source_history_analysis).
+[jobs and runtime](../../architecture/jobs-and-runtime.md), [recovery and repair](../../operations/recovery-repair.md),
+[job-local operational tuning](../../operations/job-tuning.md), and
+[source-history-analysis](../../operations/source-history-analysis.md#tuning-and-whole-job-recovery-job_source_history_analysis).
 
 ### Verification Test Selectors
 

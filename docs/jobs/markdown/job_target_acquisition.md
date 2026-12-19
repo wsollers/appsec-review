@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "target acquisition and build"
 status: "current"
 jobs: ["job_target_acquisition"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 ---
 
 # job_target_acquisition — Visual Architecture & Dataflow Dossier
@@ -21,7 +21,7 @@ last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
 | **Steps / Tasks** | 3 steps / 3 tasks (max workers: `1`) |
 | **Accepted Inputs** | 0 artifacts (0 required, 0 optional) from 0 upstream producer(s) |
 | **Published Datasets** | 4 datasets (0 indexed, 4 artifact-only) |
-| **Downstream Consumers** | 1 job(s) consume sealed `current/out/` artifacts |
+| **Downstream Consumers** | 2 job(s) consume sealed `current/out/` artifacts |
 | **Retrieval Indexes / MCP** | None / `coverage`, `query_dataset_inventory` |
 | **Bound Tools** | Container: None · Internal: None |
 | **Model / Guidance** | None (deterministic / non-LLM) |
@@ -62,10 +62,12 @@ flowchart LR
   end
 
   subgraph DOWN["Downstream Consumers"]
-    DN0["job_review_data_indexing<br/>4 artifact(s)"]:::down
+    DN0["job_openvex_export<br/>1 artifact(s)"]:::down
+    DN1["job_review_data_indexing<br/>4 artifact(s)"]:::down
   end
   UP0 --> ENGINE
   SEAL --> DN0
+  SEAL --> DN1
 ```
 
 ---
@@ -220,7 +222,7 @@ _No upstream job artifact inputs declared (root / boundary entry job)._
 ### Epistemic Gaps & Fail Gates
 
 These are source reason labels streamed to `gaps.jsonl` (`appsec-review/producer-gap/1`).
-[`path_gap_records`](../../src/appsec_review/interchange.py) preserves the component/path scope.
+[`path_gap_records`](../../../src/appsec_review/interchange.py) preserves the component/path scope.
 Only `component_acquisition_failed` and `component_not_acquired` are marked retryable by this
 job. All other reported reasons have `retryable: false`; that is not an advisory or expected-gap
 classification. An execution failure is separately represented in `status.json` and `gaps.jsonl`
@@ -245,7 +247,7 @@ Any cause absent from the walk's confirmed expected-gap list requires the user's
 
 ### Acceptance Checks (Charter A–D)
 
-Apply the [four walk checks](../processes/walk-charter.md#5-accepting-a-job-the-four-checks):
+Apply the [four walk checks](../../processes/walk-charter.md#5-accepting-a-job-the-four-checks):
 
 - **A. Inputs:** bind the frozen configuration digest, selector, component specs, and composed
   target root. `Job.consumes` is empty (`()`); the scheduling predecessor is not a semantic input
@@ -271,10 +273,10 @@ while invocation timestamps/actions go into the verification record. `job_review
 composed tree and acquisition record, so unchanged re-verification does not manufacture a new
 source identity, while `--restart-from-job job_target_acquisition` topologically unlinks `current`
 on `job_target_acquisition` and downstream consumers without deleting historical `attempt_<NNNN>`
-directories. See [jobs and runtime](../architecture/jobs-and-runtime.md),
-[input contracts](../architecture/job-input-contracts.md), [recovery and repair](recovery-repair.md),
-[job-local operational tuning](job-tuning.md), and
-[target-acquisition](target-acquisition.md#tuning-and-whole-job-recovery-job_target_acquisition).
+directories. See [jobs and runtime](../../architecture/jobs-and-runtime.md),
+[input contracts](../../architecture/job-input-contracts.md), [recovery and repair](../../operations/recovery-repair.md),
+[job-local operational tuning](../../operations/job-tuning.md), and
+[target-acquisition](../../operations/target-acquisition.md#tuning-and-whole-job-recovery-job_target_acquisition).
 
 ### Verification Test Selectors
 

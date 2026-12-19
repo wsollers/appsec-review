@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "target acquisition and build"
 status: "current"
 jobs: ["job_project_build"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 ---
 
 # job_project_build — Visual Architecture & Dataflow Dossier
@@ -172,7 +172,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W0 | `plan.load_recipes` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L2369`](../../../src/appsec_review/jobs/job_project_build/job.py#L2369) |
+| W0 | `plan.load_recipes` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L2520`](../../../src/appsec_review/jobs/job_project_build/job.py#L2520) |
 
 ### Step 2: `image` (9 tasks)
 
@@ -190,15 +190,15 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W1 | `image.dotnet` | **DET** | `1` / `cpp_build` | `plan.load_recipes` | In-process / undeclared (`T-147`) · [`job.py#L2369`](../../../src/appsec_review/jobs/job_project_build/job.py#L2369) |
-| W1 | `image.go` | **DET** | `1` / `cpp_build` | `plan.load_recipes` | In-process / undeclared (`T-147`) · [`job.py#L2369`](../../../src/appsec_review/jobs/job_project_build/job.py#L2369) |
-| W1 | `image.java` | **DET** | `1` / `cpp_build` | `plan.load_recipes` | In-process / undeclared (`T-147`) · [`job.py#L2369`](../../../src/appsec_review/jobs/job_project_build/job.py#L2369) |
-| W1 | `image.native` | **DET** | `1` / `cpp_build` | `plan.load_recipes` | In-process / undeclared (`T-147`) · [`job.py#L2369`](../../../src/appsec_review/jobs/job_project_build/job.py#L2369) |
-| W1 | `image.node` | **DET** | `1` / `cpp_build` | `plan.load_recipes` | In-process / undeclared (`T-147`) · [`job.py#L2369`](../../../src/appsec_review/jobs/job_project_build/job.py#L2369) |
-| W1 | `image.php` | **DET** | `1` / `cpp_build` | `plan.load_recipes` | In-process / undeclared (`T-147`) · [`job.py#L2369`](../../../src/appsec_review/jobs/job_project_build/job.py#L2369) |
-| W1 | `image.python` | **DET** | `1` / `cpp_build` | `plan.load_recipes` | In-process / undeclared (`T-147`) · [`job.py#L2369`](../../../src/appsec_review/jobs/job_project_build/job.py#L2369) |
-| W1 | `image.rust` | **DET** | `1` / `cpp_build` | `plan.load_recipes` | In-process / undeclared (`T-147`) · [`job.py#L2369`](../../../src/appsec_review/jobs/job_project_build/job.py#L2369) |
-| W1 | `image.wasm` | **DET** | `1` / `cpp_build` | `plan.load_recipes` | In-process / undeclared (`T-147`) · [`job.py#L2369`](../../../src/appsec_review/jobs/job_project_build/job.py#L2369) |
+| W1 | `image.dotnet` | **DET** | `1` / `cpp_build` | `plan.load_recipes` | In-process / undeclared (`T-147`) · [`job.py#L2520`](../../../src/appsec_review/jobs/job_project_build/job.py#L2520) |
+| W1 | `image.go` | **DET** | `1` / `cpp_build` | `plan.load_recipes` | In-process / undeclared (`T-147`) · [`job.py#L2520`](../../../src/appsec_review/jobs/job_project_build/job.py#L2520) |
+| W1 | `image.java` | **DET** | `1` / `cpp_build` | `plan.load_recipes` | In-process / undeclared (`T-147`) · [`job.py#L2520`](../../../src/appsec_review/jobs/job_project_build/job.py#L2520) |
+| W1 | `image.native` | **DET** | `1` / `cpp_build` | `plan.load_recipes` | In-process / undeclared (`T-147`) · [`job.py#L2520`](../../../src/appsec_review/jobs/job_project_build/job.py#L2520) |
+| W1 | `image.node` | **DET** | `1` / `cpp_build` | `plan.load_recipes` | In-process / undeclared (`T-147`) · [`job.py#L2520`](../../../src/appsec_review/jobs/job_project_build/job.py#L2520) |
+| W1 | `image.php` | **DET** | `1` / `cpp_build` | `plan.load_recipes` | In-process / undeclared (`T-147`) · [`job.py#L2520`](../../../src/appsec_review/jobs/job_project_build/job.py#L2520) |
+| W1 | `image.python` | **DET** | `1` / `cpp_build` | `plan.load_recipes` | In-process / undeclared (`T-147`) · [`job.py#L2520`](../../../src/appsec_review/jobs/job_project_build/job.py#L2520) |
+| W1 | `image.rust` | **DET** | `1` / `cpp_build` | `plan.load_recipes` | In-process / undeclared (`T-147`) · [`job.py#L2520`](../../../src/appsec_review/jobs/job_project_build/job.py#L2520) |
+| W1 | `image.wasm` | **DET** | `1` / `cpp_build` | `plan.load_recipes` | In-process / undeclared (`T-147`) · [`job.py#L2520`](../../../src/appsec_review/jobs/job_project_build/job.py#L2520) |
 
 ### Step 3: `static_dispatch` (10 tasks)
 
@@ -209,16 +209,16 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W1 | `static_dispatch.dotnet` | **DET** | `1` / `application` | `plan.load_recipes` | In-process / undeclared (`T-147`) · [`job.py#L2369`](../../../src/appsec_review/jobs/job_project_build/job.py#L2369) |
-| W1 | `static_dispatch.global` | **DET** | `1` / `application` | `plan.load_recipes` | In-process / undeclared (`T-147`) · [`job.py#L2369`](../../../src/appsec_review/jobs/job_project_build/job.py#L2369) |
-| W1 | `static_dispatch.go` | **DET** | `1` / `application` | `plan.load_recipes` | In-process / undeclared (`T-147`) · [`job.py#L2369`](../../../src/appsec_review/jobs/job_project_build/job.py#L2369) |
-| W1 | `static_dispatch.java` | **DET** | `1` / `application` | `plan.load_recipes` | In-process / undeclared (`T-147`) · [`job.py#L2369`](../../../src/appsec_review/jobs/job_project_build/job.py#L2369) |
-| W1 | `static_dispatch.native` | **DET** | `1` / `application` | `plan.load_recipes` | In-process / undeclared (`T-147`) · [`job.py#L2369`](../../../src/appsec_review/jobs/job_project_build/job.py#L2369) |
-| W1 | `static_dispatch.node` | **DET** | `1` / `application` | `plan.load_recipes` | In-process / undeclared (`T-147`) · [`job.py#L2369`](../../../src/appsec_review/jobs/job_project_build/job.py#L2369) |
-| W1 | `static_dispatch.php` | **DET** | `1` / `application` | `plan.load_recipes` | In-process / undeclared (`T-147`) · [`job.py#L2369`](../../../src/appsec_review/jobs/job_project_build/job.py#L2369) |
-| W1 | `static_dispatch.python` | **DET** | `1` / `application` | `plan.load_recipes` | In-process / undeclared (`T-147`) · [`job.py#L2369`](../../../src/appsec_review/jobs/job_project_build/job.py#L2369) |
-| W1 | `static_dispatch.rust` | **DET** | `1` / `application` | `plan.load_recipes` | In-process / undeclared (`T-147`) · [`job.py#L2369`](../../../src/appsec_review/jobs/job_project_build/job.py#L2369) |
-| W1 | `static_dispatch.wasm` | **DET** | `1` / `application` | `plan.load_recipes` | In-process / undeclared (`T-147`) · [`job.py#L2369`](../../../src/appsec_review/jobs/job_project_build/job.py#L2369) |
+| W1 | `static_dispatch.dotnet` | **DET** | `1` / `application` | `plan.load_recipes` | In-process / undeclared (`T-147`) · [`job.py#L2520`](../../../src/appsec_review/jobs/job_project_build/job.py#L2520) |
+| W1 | `static_dispatch.global` | **DET** | `1` / `application` | `plan.load_recipes` | In-process / undeclared (`T-147`) · [`job.py#L2520`](../../../src/appsec_review/jobs/job_project_build/job.py#L2520) |
+| W1 | `static_dispatch.go` | **DET** | `1` / `application` | `plan.load_recipes` | In-process / undeclared (`T-147`) · [`job.py#L2520`](../../../src/appsec_review/jobs/job_project_build/job.py#L2520) |
+| W1 | `static_dispatch.java` | **DET** | `1` / `application` | `plan.load_recipes` | In-process / undeclared (`T-147`) · [`job.py#L2520`](../../../src/appsec_review/jobs/job_project_build/job.py#L2520) |
+| W1 | `static_dispatch.native` | **DET** | `1` / `application` | `plan.load_recipes` | In-process / undeclared (`T-147`) · [`job.py#L2520`](../../../src/appsec_review/jobs/job_project_build/job.py#L2520) |
+| W1 | `static_dispatch.node` | **DET** | `1` / `application` | `plan.load_recipes` | In-process / undeclared (`T-147`) · [`job.py#L2520`](../../../src/appsec_review/jobs/job_project_build/job.py#L2520) |
+| W1 | `static_dispatch.php` | **DET** | `1` / `application` | `plan.load_recipes` | In-process / undeclared (`T-147`) · [`job.py#L2520`](../../../src/appsec_review/jobs/job_project_build/job.py#L2520) |
+| W1 | `static_dispatch.python` | **DET** | `1` / `application` | `plan.load_recipes` | In-process / undeclared (`T-147`) · [`job.py#L2520`](../../../src/appsec_review/jobs/job_project_build/job.py#L2520) |
+| W1 | `static_dispatch.rust` | **DET** | `1` / `application` | `plan.load_recipes` | In-process / undeclared (`T-147`) · [`job.py#L2520`](../../../src/appsec_review/jobs/job_project_build/job.py#L2520) |
+| W1 | `static_dispatch.wasm` | **DET** | `1` / `application` | `plan.load_recipes` | In-process / undeclared (`T-147`) · [`job.py#L2520`](../../../src/appsec_review/jobs/job_project_build/job.py#L2520) |
 
 ### Step 4: `probe` (9 tasks)
 
@@ -240,15 +240,15 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W2 | `probe.dotnet` | **DET** | `1` / `cpp_build` | `image.dotnet` | In-process / undeclared (`T-147`) · [`job.py#L2369`](../../../src/appsec_review/jobs/job_project_build/job.py#L2369) |
-| W2 | `probe.go` | **DET** | `1` / `cpp_build` | `image.go` | In-process / undeclared (`T-147`) · [`job.py#L2369`](../../../src/appsec_review/jobs/job_project_build/job.py#L2369) |
-| W2 | `probe.java` | **DET** | `1` / `cpp_build` | `image.java` | In-process / undeclared (`T-147`) · [`job.py#L2369`](../../../src/appsec_review/jobs/job_project_build/job.py#L2369) |
-| W2 | `probe.native` | **DET** | `1` / `cpp_build` | `image.native` | In-process / undeclared (`T-147`) · [`job.py#L2369`](../../../src/appsec_review/jobs/job_project_build/job.py#L2369) |
-| W2 | `probe.node` | **DET** | `1` / `cpp_build` | `image.node` | In-process / undeclared (`T-147`) · [`job.py#L2369`](../../../src/appsec_review/jobs/job_project_build/job.py#L2369) |
-| W2 | `probe.php` | **DET** | `1` / `cpp_build` | `image.php` | In-process / undeclared (`T-147`) · [`job.py#L2369`](../../../src/appsec_review/jobs/job_project_build/job.py#L2369) |
-| W2 | `probe.python` | **DET** | `1` / `cpp_build` | `image.python` | In-process / undeclared (`T-147`) · [`job.py#L2369`](../../../src/appsec_review/jobs/job_project_build/job.py#L2369) |
-| W2 | `probe.rust` | **DET** | `1` / `cpp_build` | `image.rust` | In-process / undeclared (`T-147`) · [`job.py#L2369`](../../../src/appsec_review/jobs/job_project_build/job.py#L2369) |
-| W2 | `probe.wasm` | **DET** | `1` / `cpp_build` | `image.wasm` | In-process / undeclared (`T-147`) · [`job.py#L2369`](../../../src/appsec_review/jobs/job_project_build/job.py#L2369) |
+| W2 | `probe.dotnet` | **DET** | `1` / `cpp_build` | `image.dotnet` | In-process / undeclared (`T-147`) · [`job.py#L2520`](../../../src/appsec_review/jobs/job_project_build/job.py#L2520) |
+| W2 | `probe.go` | **DET** | `1` / `cpp_build` | `image.go` | In-process / undeclared (`T-147`) · [`job.py#L2520`](../../../src/appsec_review/jobs/job_project_build/job.py#L2520) |
+| W2 | `probe.java` | **DET** | `1` / `cpp_build` | `image.java` | In-process / undeclared (`T-147`) · [`job.py#L2520`](../../../src/appsec_review/jobs/job_project_build/job.py#L2520) |
+| W2 | `probe.native` | **DET** | `1` / `cpp_build` | `image.native` | In-process / undeclared (`T-147`) · [`job.py#L2520`](../../../src/appsec_review/jobs/job_project_build/job.py#L2520) |
+| W2 | `probe.node` | **DET** | `1` / `cpp_build` | `image.node` | In-process / undeclared (`T-147`) · [`job.py#L2520`](../../../src/appsec_review/jobs/job_project_build/job.py#L2520) |
+| W2 | `probe.php` | **DET** | `1` / `cpp_build` | `image.php` | In-process / undeclared (`T-147`) · [`job.py#L2520`](../../../src/appsec_review/jobs/job_project_build/job.py#L2520) |
+| W2 | `probe.python` | **DET** | `1` / `cpp_build` | `image.python` | In-process / undeclared (`T-147`) · [`job.py#L2520`](../../../src/appsec_review/jobs/job_project_build/job.py#L2520) |
+| W2 | `probe.rust` | **DET** | `1` / `cpp_build` | `image.rust` | In-process / undeclared (`T-147`) · [`job.py#L2520`](../../../src/appsec_review/jobs/job_project_build/job.py#L2520) |
+| W2 | `probe.wasm` | **DET** | `1` / `cpp_build` | `image.wasm` | In-process / undeclared (`T-147`) · [`job.py#L2520`](../../../src/appsec_review/jobs/job_project_build/job.py#L2520) |
 
 ### Step 5: `build_dispatch` (9 tasks)
 
@@ -262,15 +262,15 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W3 | `build_dispatch.dotnet` | **DET** | `1` / `application` | `image.dotnet`, `probe.dotnet` | In-process / undeclared (`T-147`) · [`job.py#L2369`](../../../src/appsec_review/jobs/job_project_build/job.py#L2369) |
-| W3 | `build_dispatch.go` | **DET** | `1` / `application` | `image.go`, `probe.go` | In-process / undeclared (`T-147`) · [`job.py#L2369`](../../../src/appsec_review/jobs/job_project_build/job.py#L2369) |
-| W3 | `build_dispatch.java` | **DET** | `1` / `application` | `image.java`, `probe.java` | In-process / undeclared (`T-147`) · [`job.py#L2369`](../../../src/appsec_review/jobs/job_project_build/job.py#L2369) |
-| W3 | `build_dispatch.native` | **DET** | `1` / `application` | `image.native`, `probe.native` | In-process / undeclared (`T-147`) · [`job.py#L2369`](../../../src/appsec_review/jobs/job_project_build/job.py#L2369) |
-| W3 | `build_dispatch.node` | **DET** | `1` / `application` | `image.node`, `probe.node` | In-process / undeclared (`T-147`) · [`job.py#L2369`](../../../src/appsec_review/jobs/job_project_build/job.py#L2369) |
-| W3 | `build_dispatch.php` | **DET** | `1` / `application` | `image.php`, `probe.php` | In-process / undeclared (`T-147`) · [`job.py#L2369`](../../../src/appsec_review/jobs/job_project_build/job.py#L2369) |
-| W3 | `build_dispatch.python` | **DET** | `1` / `application` | `image.python`, `probe.python` | In-process / undeclared (`T-147`) · [`job.py#L2369`](../../../src/appsec_review/jobs/job_project_build/job.py#L2369) |
-| W3 | `build_dispatch.rust` | **DET** | `1` / `application` | `image.rust`, `probe.rust` | In-process / undeclared (`T-147`) · [`job.py#L2369`](../../../src/appsec_review/jobs/job_project_build/job.py#L2369) |
-| W3 | `build_dispatch.wasm` | **DET** | `1` / `application` | `image.wasm`, `probe.wasm` | In-process / undeclared (`T-147`) · [`job.py#L2369`](../../../src/appsec_review/jobs/job_project_build/job.py#L2369) |
+| W3 | `build_dispatch.dotnet` | **DET** | `1` / `application` | `image.dotnet`, `probe.dotnet` | In-process / undeclared (`T-147`) · [`job.py#L2520`](../../../src/appsec_review/jobs/job_project_build/job.py#L2520) |
+| W3 | `build_dispatch.go` | **DET** | `1` / `application` | `image.go`, `probe.go` | In-process / undeclared (`T-147`) · [`job.py#L2520`](../../../src/appsec_review/jobs/job_project_build/job.py#L2520) |
+| W3 | `build_dispatch.java` | **DET** | `1` / `application` | `image.java`, `probe.java` | In-process / undeclared (`T-147`) · [`job.py#L2520`](../../../src/appsec_review/jobs/job_project_build/job.py#L2520) |
+| W3 | `build_dispatch.native` | **DET** | `1` / `application` | `image.native`, `probe.native` | In-process / undeclared (`T-147`) · [`job.py#L2520`](../../../src/appsec_review/jobs/job_project_build/job.py#L2520) |
+| W3 | `build_dispatch.node` | **DET** | `1` / `application` | `image.node`, `probe.node` | In-process / undeclared (`T-147`) · [`job.py#L2520`](../../../src/appsec_review/jobs/job_project_build/job.py#L2520) |
+| W3 | `build_dispatch.php` | **DET** | `1` / `application` | `image.php`, `probe.php` | In-process / undeclared (`T-147`) · [`job.py#L2520`](../../../src/appsec_review/jobs/job_project_build/job.py#L2520) |
+| W3 | `build_dispatch.python` | **DET** | `1` / `application` | `image.python`, `probe.python` | In-process / undeclared (`T-147`) · [`job.py#L2520`](../../../src/appsec_review/jobs/job_project_build/job.py#L2520) |
+| W3 | `build_dispatch.rust` | **DET** | `1` / `application` | `image.rust`, `probe.rust` | In-process / undeclared (`T-147`) · [`job.py#L2520`](../../../src/appsec_review/jobs/job_project_build/job.py#L2520) |
+| W3 | `build_dispatch.wasm` | **DET** | `1` / `application` | `image.wasm`, `probe.wasm` | In-process / undeclared (`T-147`) · [`job.py#L2520`](../../../src/appsec_review/jobs/job_project_build/job.py#L2520) |
 
 ### Step 6: `acceptance` (1 task)
 
@@ -285,7 +285,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W4 | `acceptance.publish_handoff` | **SEAL** | `1` / `application` | `static_dispatch.global`, `static_dispatch.native`, `static_dispatch.rust`, `static_dispatch.go`, `static_dispatch.java`, `static_dispatch.node`, `static_dispatch.dotnet`, `static_dispatch.python`, `static_dispatch.php`, `static_dispatch.wasm`, `build_dispatch.native`, `build_dispatch.rust`, `build_dispatch.go`, `build_dispatch.java`, `build_dispatch.node`, `build_dispatch.dotnet`, `build_dispatch.python`, `build_dispatch.php`, `build_dispatch.wasm` | In-process / undeclared (`T-147`) · [`job.py#L2369`](../../../src/appsec_review/jobs/job_project_build/job.py#L2369) |
+| W4 | `acceptance.publish_handoff` | **SEAL** | `1` / `application` | `static_dispatch.global`, `static_dispatch.native`, `static_dispatch.rust`, `static_dispatch.go`, `static_dispatch.java`, `static_dispatch.node`, `static_dispatch.dotnet`, `static_dispatch.python`, `static_dispatch.php`, `static_dispatch.wasm`, `build_dispatch.native`, `build_dispatch.rust`, `build_dispatch.go`, `build_dispatch.java`, `build_dispatch.node`, `build_dispatch.dotnet`, `build_dispatch.python`, `build_dispatch.php`, `build_dispatch.wasm` | In-process / undeclared (`T-147`) · [`job.py#L2520`](../../../src/appsec_review/jobs/job_project_build/job.py#L2520) |
 
 ---
 
@@ -347,12 +347,12 @@ flowchart LR
 The current `build_job` handlers do **not** call `infer`. `_infer_repair` is reached only from
 retained, uncalled probe-repair helpers; accepted repair-cache reuse is not a new inference call.
 The declared `build_repair` worker combines the
-[DevOps persona](../generated/guidance.md#personas-devops_engineer) with a family Build Engineer
-(for example [native](../generated/guidance.md#roles-build_engineer_native)) to propose a bounded
+[DevOps persona](../../generated/guidance.md#personas-devops_engineer) with a family Build Engineer
+(for example [native](../../generated/guidance.md#roles-build_engineer_native)) to propose a bounded
 image/recipe repair, not to authorize target execution. Its
-[registered procedure](../generated/guidance.md#runtime_skills-build-image-repair) and model
+[registered procedure](../../generated/guidance.md#runtime_skills-build-image-repair) and model
 configuration are declarations, not evidence that the present production path uses that worker.
-See [worker prompt contracts](../architecture/worker-prompt-contracts.md).
+See [worker prompt contracts](../../architecture/worker-prompt-contracts.md).
 
 ### Epistemic Gaps & Fail Gates
 
@@ -372,7 +372,7 @@ not automatically advisory.
 Failed or blocked native statuses/dispositions may also produce runtime retry accounting; read
 `gaps.jsonl` and `status.json` (`appsec-review/instance-status/1`) rather than guessing
 retryability from a message. Missing source/plan identities and publication failures prevent
-flipping `current`. [Job interchange](../architecture/job-interchange.md) defines these boundaries.
+flipping `current`. [Job interchange](../../architecture/job-interchange.md) defines these boundaries.
 No image build, repair or native limitation is automatically a walk's expected gap.
 
 ### Acceptance Checks (Charter A–D)
@@ -382,7 +382,7 @@ No image build, repair or native limitation is automatically a walk's expected g
    dependency hashes and image preparations against their upstream inputs.
 2. **B. Independent comparison:** Compare planned unit IDs across all projects with
    prepared/blocked/dispatch IDs. Compare image IDs with daemon evidence under
-   [host pin procedures](image-pin-verification.md). For executed native/Unity units compare
+   [host pin procedures](../../operations/image-pin-verification.md). For executed native/Unity units compare
    command exits, capture counts and sealed `PROBE_WORKSPACES` outputs with raw receipts; for
    preparation-only families record explicitly that no compiler ran.
 3. **C. Gaps:** Group `gaps.jsonl` (`appsec-review/producer-gap/1`) records by unit and stage;
@@ -407,9 +407,9 @@ Running `--restart-from-job` on `job_project_build` or an upstream planning job 
 `prepare_topological_restart`, unlinking `current` on `job_project_build` and transitive
 descendants (such as `job_language_build` and downstream analyzers) while preserving historical
 `attempt_<NNNN>` directories for forensics and keeping valid upstream `*/current` symlinks intact.
-See [jobs and runtime](../architecture/jobs-and-runtime.md),
-[recovery and repair](recovery-repair.md), [signing](signing.md),
-[job-local operational tuning](job-tuning.md) and [project-build](project-build.md).
+See [jobs and runtime](../../architecture/jobs-and-runtime.md),
+[recovery and repair](../../operations/recovery-repair.md), [signing](../../operations/signing.md),
+[job-local operational tuning](../../operations/job-tuning.md) and [project-build](../../operations/project-build.md).
 
 ### Verification Test Selectors
 

@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_debug_symbol_indexing"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 ---
 
 # job_debug_symbol_indexing — Visual Architecture & Dataflow Dossier
@@ -174,7 +174,7 @@ flowchart LR
    `rejected_artifacts`.
 2. Enumerate bounded native candidates, counting debug companions against the AAA-scale
    `max_artifacts` budget (`50,000` default, configurable up to `100,000`, with
-   `reader.max_records = 750000` under [T-5275](../TODO.md)). Record `max_artifacts` or
+   `reader.max_records = 750000` under [T-5275](../../TODO.md)). Record `max_artifacts` or
    `accepted_artifacts_unavailable` as needed; a corrupt identity fails execution.
 3. Freeze `compiler_target`, the single selected lane, settings, reader identity, input hashes
    and production execution plan in `decision.json` under `out/target_decision/`. Both the
@@ -183,11 +183,11 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W0 | `decide.target` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L2168`](../../../src/appsec_review/jobs/job_debug_symbol_indexing/job.py#L2168) |
+| W0 | `decide.target` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L2221`](../../../src/appsec_review/jobs/job_debug_symbol_indexing/job.py#L2221) |
 
 ### Step 2: `extract` (2 tasks)
 
-[Windows build receipts](windows-msvc-build.md) supply candidate bytes; the symbol lane
+[Windows build receipts](../../operations/windows-msvc-build.md) supply candidate bytes; the symbol lane
 still verifies the PE/PDB association. Neither a successful compile nor a shared basename
 establishes the match.
 
@@ -214,8 +214,8 @@ establishes the match.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W1 | `extract.clang_dwarf` | **CONTAINER** | `1` / `application` | `decide.target` | In-process / undeclared (`T-147`) · [`job.py#L2169`](../../../src/appsec_review/jobs/job_debug_symbol_indexing/job.py#L2169) |
-| W1 | `extract.msvc_pdb` | **DET** | `1` / `application` | `decide.target` | In-process / undeclared (`T-147`) · [`job.py#L2172`](../../../src/appsec_review/jobs/job_debug_symbol_indexing/job.py#L2172) |
+| W1 | `extract.clang_dwarf` | **CONTAINER** | `1` / `application` | `decide.target` | In-process / undeclared (`T-147`) · [`job.py#L2222`](../../../src/appsec_review/jobs/job_debug_symbol_indexing/job.py#L2222) |
+| W1 | `extract.msvc_pdb` | **DET** | `1` / `application` | `decide.target` | In-process / undeclared (`T-147`) · [`job.py#L2225`](../../../src/appsec_review/jobs/job_debug_symbol_indexing/job.py#L2225) |
 
 ### Step 3: `acceptance` (1 task)
 
@@ -238,7 +238,7 @@ when line-table rows have checksums.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W2 | `acceptance.publish_handoff` | **SEAL** | `1` / `application` | `extract.clang_dwarf`, `extract.msvc_pdb` | In-process / undeclared (`T-147`) · [`job.py#L2175`](../../../src/appsec_review/jobs/job_debug_symbol_indexing/job.py#L2175) |
+| W2 | `acceptance.publish_handoff` | **SEAL** | `1` / `application` | `extract.clang_dwarf`, `extract.msvc_pdb` | In-process / undeclared (`T-147`) · [`job.py#L2228`](../../../src/appsec_review/jobs/job_debug_symbol_indexing/job.py#L2228) |
 
 ---
 
@@ -285,7 +285,7 @@ when line-table rows have checksums.
 ### Epistemic Gaps & Fail Gates
 
 The job streams canonical `appsec-review/producer-gap/1` records to `gaps.jsonl` via
-[`artifacts.py`](../../src/appsec_review/runtime/artifacts.py) (`GapStreamWriter`), turning each
+[`artifacts.py`](../../../src/appsec_review/runtime/artifacts.py) (`GapStreamWriter`), turning each
 legacy reason string into canonical `producer_reported_gap` with `retryable: false`; it does not
 infer a retry policy from words such as `tool_timeout`. Execution failure instead produces
 `producer_failed` with the runtime's retry flag. Neither flag makes a cause advisory or
@@ -310,18 +310,18 @@ and unit scopes, not just a total count.
 | Decision, accepted input, image, isolation, launcher, output receipt or publication mismatch | Fail execution/publication and preserve the integrity evidence. A generic runtime retry flag does not authorize accepting changed evidence. |
 
 The reader reason families come from
-[binary checks](../../src/appsec_review/debug_symbols/_reader_binary.py),
-[DWARF](../../src/appsec_review/debug_symbols/_reader_dwarf.py),
-[PDB](../../src/appsec_review/debug_symbols/_reader_pdb.py),
-[native CodeView](../../src/appsec_review/debug_symbols/_reader_codeview.py),
-[reader orchestration](../../src/appsec_review/debug_symbols/readers.py) and
-[container execution](../../src/appsec_review/debug_symbols/execution.py).
+[binary checks](../../../src/appsec_review/debug_symbols/_reader_binary.py),
+[DWARF](../../../src/appsec_review/debug_symbols/_reader_dwarf.py),
+[PDB](../../../src/appsec_review/debug_symbols/_reader_pdb.py),
+[native CodeView](../../../src/appsec_review/debug_symbols/_reader_codeview.py),
+[reader orchestration](../../../src/appsec_review/debug_symbols/readers.py) and
+[container execution](../../../src/appsec_review/debug_symbols/execution.py).
 The unselected lane is deliberate non-applicability, not a missing-reader gap. A walk must stop
 on any other cause not on its confirmed expected-gap list.
 
 ### Acceptance Checks (Charter A–D)
 
-Apply the [four walk checks](../processes/walk-charter.md#5-accepting-a-job-the-four-checks):
+Apply the [four walk checks](../../processes/walk-charter.md#5-accepting-a-job-the-four-checks):
 
 - **A. Inputs:** verify consumed `job_artifact_indexing`, `job_target_catalog/source_files`, and
   optional `job_language_build` `current` attempt bindings, snapshot, binary/debug hashes, compiler
@@ -351,11 +351,11 @@ unit checkpoints across attempts, seals `out/` read-only (`chmod a-w`), and atom
 `current -> attempt_<NNNN>`. Changes to compiler target, accepted artifact bytes, source snapshot,
 upstream `current` attempts, reader identity, declared release, image or material policy invalidate
 whole-job reuse, and missing declared release identity disables reuse. See
-[resume](../architecture/jobs-and-runtime.md),
-[input contracts](../architecture/job-input-contracts.md),
-[retrieval identity](../architecture/python-and-retrieval.md),
-[job-local operational tuning](job-tuning.md) and
-[debug-symbol-indexing](../architecture/debug-symbol-indexing.md#tuning-and-whole-job-recovery-job_debug_symbol_indexing).
+[resume](../../architecture/jobs-and-runtime.md),
+[input contracts](../../architecture/job-input-contracts.md),
+[retrieval identity](../../architecture/python-and-retrieval.md),
+[job-local operational tuning](../../operations/job-tuning.md) and
+[debug-symbol-indexing](../../architecture/debug-symbol-indexing.md#tuning-and-whole-job-recovery-job_debug_symbol_indexing).
 
 ### Verification Test Selectors
 

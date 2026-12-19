@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_security_tagging"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 ---
 
 # job_security_tagging — Visual Architecture & Dataflow Dossier
@@ -237,7 +237,7 @@ flowchart LR
 
 #### Edit the PII and upload catalog
 
-1. Open [`data/reference/taxonomy/capability-rules.json`](../../data/reference/taxonomy/capability-rules.json)
+1. Open [`data/reference/taxonomy/capability-rules.json`](../../../data/reference/taxonomy/capability-rules.json)
    and find `identifiable_data.categories`. For another spelling of a known field, **extend the
    existing category**. For example, in the `email` record change only the `field` array to
    `["email", "email_address", "emailAddress", "contactEmail"]`. Leave `format` and
@@ -245,7 +245,7 @@ flowchart LR
 2. For a genuinely different category, **append a record** instead. For example,
    `{"id":"loyalty-account","kind":"personal_field","selectors":{"field":["customerLoyaltyId"]}}`
    adds `data:personal-field:loyalty-account`. Use the
-   [selector guide](../architecture/security-tag-taxonomy.md#choosing-a-catalog-selector) for
+   [selector guide](../../architecture/security-tag-taxonomy.md#choosing-a-catalog-selector) for
    object fields, environment keys, file uploads and media types. Enter only names or types,
    never a sample value. No change to `vocabulary.json` or Python is needed for these edits.
 3. From the repository root in Linux/WSL, validate the saved catalog with the job's parser,
@@ -258,7 +258,7 @@ flowchart LR
    ```
 
 4. Copy the 64-character digest into **`capability_rules_sha256`** under
-   `[jobs.job_security_tagging.settings.taxonomy]` in [`appsec-review.toml`](../../appsec-review.toml).
+   `[jobs.job_security_tagging.settings.taxonomy]` in [`appsec-review.toml`](../../../appsec-review.toml).
    Leave `vocabulary_sha256` and `crosswalk_sha256` alone. Review and commit the JSON and TOML
    together. A later edit, even whitespace, requires recomputing the digest. Do not edit a
    run's frozen configuration, its tag cloud, or a downstream index to apply the change.
@@ -287,7 +287,7 @@ flowchart LR
    facts in bounded shard chunks (`max_entities_per_shard = 50000`) across the AAA-scale corpus.
    For invoked tags, verify graph schema, admissibility, mapped class, exact source span, and
    component ownership; reject or qualify nonresolving facts with named reasons. The
-   [behavior leaves](../architecture/security-tag-taxonomy.md#behavior-leaves-what-the-code-does)
+   [behavior leaves](../../architecture/security-tag-taxonomy.md#behavior-leaves-what-the-code-does)
    keep written call candidates separate from resolved operations and classify PII movement
    only on a connected output path.
 2. In `collection.observation_facts`, map only configured producer/rule combinations and
@@ -528,7 +528,7 @@ files, or runtime transfers.
 
 Deterministic capability collection, `collation.collate_facets`, and crosswalk derivation dispatch
 no model. Optional model usage lives solely in `collation.model_pass`
-([T-5008](../architecture/collation-pass.md#6-optional-model-pass-stage-4-default-off)), which is
+([T-5008](../../architecture/collation-pass.md#6-optional-model-pass-stage-4-default-off)), which is
 disabled by default (`[jobs.job_security_tagging.settings.collation.model_pass] enabled = false`
 in every shipped profile). When enabled, `collation.model_pass` invokes the specialized worker
 `unit_purpose` (role `unit_purpose_collator`, task `unit_purpose_collation`, runtime skill
@@ -542,12 +542,12 @@ purpose in `unit-purposes.json`. Local proposal rejection and standalone failure
 deterministic facets with named gaps. Under active execution admission, provider failure,
 cancellation, and integrity/contract failure instead preserve the global stop; optional enrichment
 does not authorize continued execution or `current` symlink publication. See the
-[failure policy](../architecture/collation-pass.md).
+[failure policy](../../architecture/collation-pass.md).
 
 ### Epistemic Gaps & Fail Gates
 
 Source constructors stream `appsec-review/producer-gap/1` records to `gaps.jsonl` alongside gap
-tags; interpret canonical projection through [job interchange](../architecture/job-interchange.md).
+tags; interpret canonical projection through [job interchange](../../architecture/job-interchange.md).
 
 | Source reason family | Scope and cost |
 | --- | --- |
@@ -592,9 +592,9 @@ Instances write to `jobs/job_security_tagging/default/attempt_<NNNN>/out/` and a
 capability rules, crosswalk, component topology, and upstream shard digests. When
 `settings.collation.model_pass.enabled` is `false` (default), no model is dispatched; when enabled,
 `collation.model_pass` runs through the recorded inference transport after deterministic collation.
-See [jobs and runtime](../architecture/jobs-and-runtime.md),
-[recovery and repair](recovery-repair.md), [job-local operational tuning](job-tuning.md), and
-[security-tagging](security-tagging.md#tuning-and-whole-job-recovery-job_security_tagging).
+See [jobs and runtime](../../architecture/jobs-and-runtime.md),
+[recovery and repair](../../operations/recovery-repair.md), [job-local operational tuning](../../operations/job-tuning.md), and
+[security-tagging](../../operations/security-tagging.md#tuning-and-whole-job-recovery-job_security_tagging).
 
 ### Verification Test Selectors
 

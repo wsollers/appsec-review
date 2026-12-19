@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "target acquisition and build"
 status: "current"
 jobs: ["job_sanitizer_build"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 ---
 
 # job_sanitizer_build — Visual Architecture & Dataflow Dossier
@@ -276,7 +276,7 @@ A failed individual rebuild retains `terminal_status=FAILED`, while the aggregat
 `COMPLETED_WITH_GAPS`. No native units is `NOT_APPLICABLE`. Target drift, command hash/identity
 mismatch, wrong upstream snapshot, changed upstream receipt digest, or duplicate IDs raise
 `FrameworkIntegrityError` before `current` moves instead of publishing a gap summary.
-See [job interchange](../architecture/job-interchange.md). A walk must establish and approve
+See [job interchange](../../architecture/job-interchange.md). A walk must establish and approve
 the cost of each actual cause; unsupported or ignored flags are never clean coverage.
 
 ### Acceptance Checks (Charter A–D)
@@ -305,9 +305,9 @@ on `job_sanitizer_build` and its transitive descendants while preserving histori
 `attempt_<NNNN>` clumps for forensic inspection and keeping upstream `*/current` intact. Changing
 flags, required evidence, upstream recipes/images, or source executes a fresh `attempt_<NNNN>`
 without overwriting earlier instrumented workspaces or resuming a half-instrumented tree. See
-[jobs and runtime](../architecture/jobs-and-runtime.md), [recovery and repair](recovery-repair.md),
-[job-local operational tuning](job-tuning.md), and
-[sanitizer-build](sanitizer-build.md#tuning-and-whole-job-recovery-job_sanitizer_build).
+[jobs and runtime](../../architecture/jobs-and-runtime.md), [recovery and repair](../../operations/recovery-repair.md),
+[job-local operational tuning](../../operations/job-tuning.md), and
+[sanitizer-build](../../operations/sanitizer-build.md#tuning-and-whole-job-recovery-job_sanitizer_build).
 
 ### Verification Test Selectors
 

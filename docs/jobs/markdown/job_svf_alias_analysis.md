@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_svf_alias_analysis"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 ---
 
 # job_svf_alias_analysis — Visual Architecture & Dataflow Dossier
@@ -35,7 +35,7 @@ accepted native compile/link inputs for independent graph cross-checking. These 
 the analyzed bitcode, not findings. Open-world modules, incomplete sites and truncated target sets
 cannot justify negative claims about aliases or callees outside the modeled program.
 
-SVF is retired from default reviews under [T-168/T-169](../TODO.md), replaced by Alternate CPG.
+SVF is retired from default reviews under [T-168/T-169](../../TODO.md), replaced by Alternate CPG.
 The retained manual/replay path is default-disabled. Disabled selection omits the job without a
 skip summary; retirement metadata appears only when an admitted execution reaches publication.
 The tool is manual-only in the image catalog. This page does not authorize activation.
@@ -291,7 +291,7 @@ flowchart LR
 
 Module-level failures and partial reasons are streamed to `gaps.jsonl`
 (`appsec-review/producer-gap/1`, `producer_reported_gap`, `retryable=False`); see
-[job interchange](../architecture/job-interchange.md). Acceptance compares module coverage with
+[job interchange](../../architecture/job-interchange.md). Acceptance compares module coverage with
 `svf-alias-analysis-summary.json` rather than treating execution success as native-analysis
 fidelity.
 
@@ -336,10 +336,10 @@ reruns execute in a fresh `attempt_<NNNN>` directory without salvaging partial s
 earlier attempts. Running `--restart-from-job job_svf_alias_analysis` (or any upstream producer)
 topologically unlinks `current` on `job_svf_alias_analysis` and its transitive descendants while
 preserving historical `attempt_<NNNN>` directories and upstream `*/current`. Task binding omissions
-remain [T-147](../TODO.md), and no model makes points-to decisions. See
-[jobs and runtime](../architecture/jobs-and-runtime.md), [recovery and repair](recovery-repair.md),
-[job-local operational tuning](job-tuning.md), and
-[svf-alias-analysis](svf-alias-analysis.md#tuning-and-whole-job-recovery-job_svf_alias_analysis).
+remain [T-147](../../TODO.md), and no model makes points-to decisions. See
+[jobs and runtime](../../architecture/jobs-and-runtime.md), [recovery and repair](../../operations/recovery-repair.md),
+[job-local operational tuning](../../operations/job-tuning.md), and
+[svf-alias-analysis](../../operations/svf-alias-analysis.md#tuning-and-whole-job-recovery-job_svf_alias_analysis).
 
 ### Verification Test Selectors
 

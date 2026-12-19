@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "images and deployment"
 status: "current"
 jobs: ["job_image_pin_verification"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 ---
 
 # job_image_pin_verification — Visual Architecture & Dataflow Dossier
@@ -34,7 +34,7 @@ Do the images selected by the frozen review configuration resolve on their selec
 expected identities? This pre-intake gate publishes expected/observed image bindings and stops
 on missing, moved or uninspectable images. It does not build, pull or re-pin images, prove tool
 behavior, or substitute an image-ID comparison for signature verification.
-With the [optional Windows build profile](windows-msvc-build.md), the MSVC tag is inspected
+With the [optional Windows build profile](../../operations/windows-msvc-build.md), the MSVC tag is inspected
 on its named Docker context, never by looking up a same-named image on the Linux daemon.
 
 ---
@@ -230,10 +230,10 @@ downstream target-analysis `current` symlinks; each dispatch runs inside a fresh
 `jobs/job_image_pin_verification/default/attempt_<NNNN>/` directory without persistent image
 caching or unit salvage, seals `out/` read-only (`chmod a-w`), and atomically flips
 `current -> attempt_<NNNN>`. A resumed dispatch re-inspects the daemon; changed host bindings do
-not rewrite a frozen run configuration. Follow [host bindings](image-pin-verification.md#frozen-configuration)
-for configuration changes, [jobs and runtime](../architecture/jobs-and-runtime.md) for
-`ResumePlanner` identity, [job-local operational tuning](job-tuning.md) and
-[image-pin-verification](image-pin-verification.md#tuning-and-whole-job-recovery-job_image_pin_verification).
+not rewrite a frozen run configuration. Follow [host bindings](../../operations/image-pin-verification.md#frozen-configuration)
+for configuration changes, [jobs and runtime](../../architecture/jobs-and-runtime.md) for
+`ResumePlanner` identity, [job-local operational tuning](../../operations/job-tuning.md) and
+[image-pin-verification](../../operations/image-pin-verification.md#tuning-and-whole-job-recovery-job_image_pin_verification).
 Signing and launch enforcement are unchanged, and bulk-signing `skipped_absent` policy never makes
 a missing image pass this readiness gate.
 

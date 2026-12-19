@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: ["job_change_context_analysis"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 ---
 
 # job_change_context_analysis — Visual Architecture & Dataflow Dossier
@@ -326,7 +326,7 @@ flowchart LR
 The job streams canonical `appsec-review/producer-gap/1` records to `gaps.jsonl`, converting legacy
 strings to `producer_reported_gap`, `retryable=False`. Publication additionally creates `GAP`
 dispositions for reasons ending `_execution_failed`; those are distinct retry accounting, not a
-blanket retry flag for all missing inputs. See [interchange](../architecture/job-interchange.md).
+blanket retry flag for all missing inputs. See [interchange](../../architecture/job-interchange.md).
 
 | Where | Reasons and coverage cost |
 | --- | --- |
@@ -366,15 +366,15 @@ limitations, not automatically authorized expected gaps in a walk.
 `status.json` (`appsec-review/instance-status/1`) is reusable and `source_fingerprint`,
 `job_config_sha256` (including export pins, up to compatible `[operational.*]` tuning),
 `input_identity`, and upstream `current` attempt bindings match
-([jobs and runtime](../architecture/jobs-and-runtime.md)). Topological `--restart-from-job` unlinks
+([jobs and runtime](../../architecture/jobs-and-runtime.md)). Topological `--restart-from-job` unlinks
 `current` on `job_change_context_analysis` and all transitive descendants while preserving
 historical `attempt_<NNNN>` directories and valid upstream `*/current` symlinks; a rerun executes
 all steps in a fresh `attempt_<NNNN>/` directory, seals `out/` read-only (`chmod a-w`), and
 atomically flips `current -> attempt_<NNNN>`. Unlike source history, this job installs no
 additional `input_identity` probe for live Git metadata or export-file freshness; an executing
 loader still checks the pin. Configured export-pin changes require a newly frozen configuration,
-not rewriting a sealed run. See [job-local operational tuning](job-tuning.md) and
-[change-context-analysis](change-context-analysis.md#tuning-and-whole-job-recovery-job_change_context_analysis).
+not rewriting a sealed run. See [job-local operational tuning](../../operations/job-tuning.md) and
+[change-context-analysis](../../operations/change-context-analysis.md#tuning-and-whole-job-recovery-job_change_context_analysis).
 
 ### Verification Test Selectors
 

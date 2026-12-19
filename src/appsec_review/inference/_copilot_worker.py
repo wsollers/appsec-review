@@ -361,7 +361,19 @@ def _cgroup_memory_pressure_ratio(*, cgroup_dir: Path | None = None) -> float | 
         return None
     if current_bytes < 0 or max_bytes <= 0:
         return None
-    return current_bytes / max_bytes
+    reclaimable_file = 0
+    try:
+        stat_txt = (root / "memory.stat").read_text(encoding="utf-8")
+        stats: dict[str, int] = {}
+        for line in stat_txt.splitlines():
+            parts = line.split()
+            if len(parts) == 2 and parts[1].isdigit():
+                stats[parts[0]] = int(parts[1])
+        reclaimable_file = stats.get("inactive_file") or stats.get("file", 0)
+    except OSError:
+        reclaimable_file = 0
+    effective_bytes = max(0, current_bytes - reclaimable_file)
+    return effective_bytes / max_bytes
 
 
 def _can_borrow_in_reduced_mode() -> bool:

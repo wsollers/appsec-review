@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_poc_generation"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 ---
 
 # job_poc_generation — Visual Architecture & Dataflow Dossier
@@ -214,7 +214,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W0 | `load.verify_inputs` | **LLM** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L211`](../../../src/appsec_review/jobs/job_poc_generation/job.py#L211) |
+| W0 | `load.verify_inputs` | **LLM** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L289`](../../../src/appsec_review/jobs/job_poc_generation/job.py#L289) |
 
 ### Step 2: `plan` (1 task)
 
@@ -227,7 +227,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W1 | `plan.briefs` | **DET** | `1` / `application` | `load.verify_inputs` | In-process / undeclared (`T-147`) · [`job.py#L266`](../../../src/appsec_review/jobs/job_poc_generation/job.py#L266) |
+| W1 | `plan.briefs` | **DET** | `1` / `application` | `load.verify_inputs` | In-process / undeclared (`T-147`) · [`job.py#L363`](../../../src/appsec_review/jobs/job_poc_generation/job.py#L363) |
 
 ### Step 3: `write` (1 task)
 
@@ -239,7 +239,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W2 | `write.poc_writer` | **LLM** | `1` / `application` | `plan.briefs` | In-process / undeclared (`T-147`) · [`job.py#L301`](../../../src/appsec_review/jobs/job_poc_generation/job.py#L301) |
+| W2 | `write.poc_writer` | **LLM** | `1` / `application` | `plan.briefs` | In-process / undeclared (`T-147`) · [`job.py#L398`](../../../src/appsec_review/jobs/job_poc_generation/job.py#L398) |
 
 ### Step 4: `validate` (1 task)
 
@@ -253,7 +253,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W3 | `validate.policy` | **DET** | `1` / `application` | `load.verify_inputs`, `plan.briefs`, `write.poc_writer` | In-process / undeclared (`T-147`) · [`job.py#L349`](../../../src/appsec_review/jobs/job_poc_generation/job.py#L349) |
+| W3 | `validate.policy` | **DET** | `1` / `application` | `load.verify_inputs`, `plan.briefs`, `write.poc_writer` | In-process / undeclared (`T-147`) · [`job.py#L455`](../../../src/appsec_review/jobs/job_poc_generation/job.py#L455) |
 
 ### Step 5: `compile` (1 task)
 
@@ -268,7 +268,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W4 | `compile.build_check` | **CONTAINER** | `1` / `cpp_build` | `plan.briefs`, `validate.policy` | In-process / undeclared (`T-147`) · [`job.py#L380`](../../../src/appsec_review/jobs/job_poc_generation/job.py#L380) |
+| W4 | `compile.build_check` | **CONTAINER** | `1` / `cpp_build` | `plan.briefs`, `validate.policy` | In-process / undeclared (`T-147`) · [`job.py#L486`](../../../src/appsec_review/jobs/job_poc_generation/job.py#L486) |
 
 ### Step 6: `package` (1 task)
 
@@ -281,7 +281,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W5 | `package.files` | **DET** | `1` / `application` | `load.verify_inputs`, `plan.briefs`, `write.poc_writer`, `validate.policy`, `compile.build_check` | In-process / undeclared (`T-147`) · [`job.py#L412`](../../../src/appsec_review/jobs/job_poc_generation/job.py#L412) |
+| W5 | `package.files` | **DET** | `1` / `application` | `load.verify_inputs`, `plan.briefs`, `write.poc_writer`, `validate.policy`, `compile.build_check` | In-process / undeclared (`T-147`) · [`job.py#L518`](../../../src/appsec_review/jobs/job_poc_generation/job.py#L518) |
 
 ### Step 7: `publish` (1 task)
 
@@ -297,7 +297,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W6 | `publish.publish_handoff` | **SEAL** | `1` / `application` | `load.verify_inputs`, `package.files` | In-process / undeclared (`T-147`) · [`job.py#L431`](../../../src/appsec_review/jobs/job_poc_generation/job.py#L431) |
+| W6 | `publish.publish_handoff` | **SEAL** | `1` / `application` | `load.verify_inputs`, `package.files` | In-process / undeclared (`T-147`) · [`job.py#L537`](../../../src/appsec_review/jobs/job_poc_generation/job.py#L537) |
 
 ---
 
@@ -426,7 +426,7 @@ flowchart LR
 | `brief` | `{6 keys}` |
 | `build` | `{12 keys}` |
 | `enabled` | `true` |
-| `max_candidates` | `64` |
+| `max_candidates` | `96` |
 | `models` | `{1 keys}` |
 | `policy` | `{6 keys}` |
 | `retry.max_attempts` | `2` |
@@ -438,11 +438,11 @@ flowchart LR
 
 ### Model Usage & Guidance
 
-Only [poc_writer](../generated/guidance.md#roles-poc_writer) is selected here, with no persona
+Only [poc_writer](../../generated/guidance.md#roles-poc_writer) is selected here, with no persona
 or stack. It proposes functions within the supplied evidence/build brief and can decline;
 deterministic policy/compiler code owns acceptance. `poc_designer` and `poc_verifier` are not
-dispatched by this job. See [worker contracts](../architecture/worker-prompt-contracts.md#dispatch-inventory)
-and [guidance selection](../architecture/guidance-procedures.md#selection-and-provenance).
+dispatched by this job. See [worker contracts](../../architecture/worker-prompt-contracts.md#dispatch-inventory)
+and [guidance selection](../../architecture/guidance-procedures.md#selection-and-provenance).
 
 ### Epistemic Gaps & Fail Gates
 
@@ -450,7 +450,7 @@ Summary gap reasons stream to `jobs/job_poc_generation/default/attempt_<NNNN>/ga
 `appsec-review/producer-gap/1` records alongside `status.json`
 (`appsec-review/instance-status/1`). Candidate statuses below are payload values, not additions to
 the closed producer terminal-status enum; see
-[job interchange](../architecture/job-interchange.md).
+[job interchange](../../architecture/job-interchange.md).
 
 | Emitted reason/status | Scope and walk cost |
 | --- | --- |
@@ -466,7 +466,7 @@ the closed producer terminal-status enum; see
 `GAP_NO_CANDIDATES` exists as a constant but this handler does not emit it: an explicitly empty
 candidate list publishes zero candidates without inventing that gap. Hash/integrity failures
 block flipping `current`. No candidate status means runtime verification.
-Separately authorized dynamic-evidence production remains [T-026](../TODO.md), not a permission
+Separately authorized dynamic-evidence production remains [T-026](../../TODO.md), not a permission
 to run these generated functions; this job's compile-only policy is unchanged.
 
 ### Acceptance Checks (Charter A–D)
@@ -499,9 +499,9 @@ before sealing `attempt_<NNNN>` read-only (`chmod a-w`) and atomically flipping
 Running `--restart-from-job` on `job_poc_generation` or an upstream dependency invokes
 `prepare_topological_restart`, unlinking `current` on `job_poc_generation` and transitive
 descendants while preserving historical `attempt_<NNNN>` directories for forensics and keeping
-upstream `*/current` outputs intact. See [jobs and runtime](../architecture/jobs-and-runtime.md),
-[recovery and repair](recovery-repair.md), [job-local operational tuning](job-tuning.md) and
-[poc-generation](poc-generation.md).
+upstream `*/current` outputs intact. See [jobs and runtime](../../architecture/jobs-and-runtime.md),
+[recovery and repair](../../operations/recovery-repair.md), [job-local operational tuning](../../operations/job-tuning.md) and
+[poc-generation](../../operations/poc-generation.md).
 
 ### Verification Test Selectors
 

@@ -1,0 +1,1100 @@
+\RequirePackage{fix-cm}
+\documentclass[10pt,a4paper]{article}
+
+\usepackage[
+  a4paper,
+  left=18mm,
+  right=18mm,
+  top=21mm,
+  bottom=19.5mm,
+  headheight=20pt,
+  headsep=7mm,
+  footskip=10mm
+]{geometry}
+
+\usepackage{fontspec}
+\usepackage{xcolor}
+\usepackage{graphicx}
+\usepackage{booktabs}
+\usepackage{colortbl}
+\usepackage{array}
+\usepackage{tabularx}
+\usepackage{longtable}
+\usepackage{needspace}
+\usepackage{fancyhdr}
+\usepackage{lastpage}
+\usepackage{titlesec}
+\usepackage{microtype}
+\usepackage{enumitem}
+\usepackage{multicol}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,shapes.geometric,fit,backgrounds,calc}
+\usepackage[most]{tcolorbox}
+\usepackage[
+  colorlinks=true,
+  linkcolor=brand,
+  urlcolor=result-accent,
+  citecolor=brand,
+  pdfauthor={appsec-review contributors},
+  pdftitle={appsec-review User Guide},
+  pdfsubject={Operator and Engineering Reference: Architecture, Tooling, Model Profiles, Operations, and Deliverables},
+  pdfcreator={XeLaTeX (appsec-review/tool-report-latex:1.0.0)}
+]{hyperref}
+
+% Shared repository visual palette (containers/report/latex/template/appsec-palette.tex)
+\input{appsec-palette.tex}
+
+% System fonts installed in appsec-review/tool-report-latex:1.0.0
+\setmainfont{Inter}[
+  Path           = /usr/share/fonts/opentype/inter/,
+  Extension      = .otf,
+  UprightFont    = *-Regular,
+  BoldFont       = *-SemiBold,
+  ItalicFont     = *-Italic,
+  BoldItalicFont = *-SemiBoldItalic,
+  Ligatures      = TeX,
+  RawFeature     = {-calt},
+]
+\setsansfont{Inter}[
+  Path           = /usr/share/fonts/opentype/inter/,
+  Extension      = .otf,
+  UprightFont    = *-Regular,
+  BoldFont       = *-SemiBold,
+  ItalicFont     = *-Italic,
+  BoldItalicFont = *-SemiBoldItalic,
+  Ligatures      = TeX,
+  RawFeature     = {-calt},
+]
+\setmonofont{JetBrainsMono}[
+  Path           = /usr/share/fonts/truetype/jetbrains-mono/,
+  Extension      = .ttf,
+  UprightFont    = *-Regular,
+  BoldFont       = *-Bold,
+  ItalicFont     = *-Italic,
+  BoldItalicFont = *-BoldItalic,
+  Scale          = 0.83,
+  RawFeature     = {-calt;-liga;-dlig},
+]
+
+% Base typography and layout
+\color{ink}
+\setlength{\parindent}{0pt}
+\setlength{\parskip}{4.2pt plus 0.8pt minus 0.4pt}
+\setlength{\emergencystretch}{1.8em}
+\renewcommand{\arraystretch}{1.18}
+\setcounter{secnumdepth}{2}
+\setcounter{tocdepth}{2}
+
+% Inline code and badge helpers
+\ExplSyntaxOn
+\NewDocumentCommand{\code}{m}
+  {
+    \group_begin:
+    \ttfamily\fontsize{7.7}{9.6}\selectfont
+    \tl_set:Nn \l_tmpa_tl {#1}
+    \tl_replace_all:Nnn \l_tmpa_tl { / } { /\allowbreak }
+    \tl_replace_all:Nnn \l_tmpa_tl { - } { -\allowbreak }
+    \tl_replace_all:Nnn \l_tmpa_tl { . } { .\allowbreak }
+    \tl_replace_all:Nnn \l_tmpa_tl { \_ } { \textunderscore\allowbreak }
+    \tl_use:N \l_tmpa_tl
+    \group_end:
+  }
+\ExplSyntaxOff
+\pdfstringdefDisableCommands{\def\code#1{#1}}
+\newcommand{\pill}[3]{%
+  \tcbox[on line, arc=2pt, boxrule=0.4pt, colback=#1, colframe=#2,
+    left=3.5pt, right=3.5pt, top=1pt, bottom=1pt, boxsep=0pt]{%
+    \fontsize{7.4}{9}\selectfont\bfseries\color{#2}#3}%
+}
+\newcommand{\statuspill}[2]{%
+  \tcbox[on line, arc=2pt, boxrule=0.45pt, colback=white, colframe=#1,
+    left=3.2pt, right=3.2pt, top=1pt, bottom=1pt, boxsep=0pt]{%
+    \ttfamily\fontsize{7.2}{9}\selectfont\bfseries\color{#1}#2}%
+}
+
+% Table helpers
+\newcolumntype{L}[1]{>{\raggedright\arraybackslash}p{#1}}
+\newcolumntype{Y}{>{\raggedright\arraybackslash}X}
+
+% Section and subsection formatting
+\titleformat{\section}
+  {\needspace{8\baselineskip}\fontsize{13.5}{16.5}\selectfont\bfseries\color{brand}}
+  {\thesection}
+  {0.6em}
+  {}
+  [\vspace{2pt}{\color{rule}\titlerule[0.7pt]}]
+\titlespacing*{\section}{0pt}{12pt plus 2.5pt minus 1.5pt}{5pt plus 1pt}
+
+\titleformat{\subsection}
+  {\needspace{3.5\baselineskip}\fontsize{10.6}{13.2}\selectfont\bfseries\color{request-accent}}
+  {\thesubsection}
+  {0.5em}
+  {}
+\titlespacing*{\subsection}{0pt}{9pt plus 2pt minus 1pt}{3.5pt plus 1pt}
+
+\setlist[itemize]{leftmargin=1.35em, itemsep=1.6pt, topsep=2.5pt, parsep=0pt}
+\setlist[enumerate]{leftmargin=1.55em, itemsep=1.6pt, topsep=2.5pt, parsep=0pt}
+
+\lstset{
+  basicstyle=\ttfamily\fontsize{7.2}{9.4}\selectfont\color{ink},
+  columns=fullflexible,
+  keepspaces=true,
+  showstringspaces=false,
+  breaklines=true,
+  breakatwhitespace=false,
+  postbreak=\mbox{\textcolor{muted}{$\hookrightarrow$}\space},
+  aboveskip=0pt,
+  belowskip=0pt,
+  xleftmargin=0pt,
+  framexleftmargin=0pt,
+}
+
+\newtcolorbox{notebox}[2][request-accent]{
+  enhanced,
+  breakable,
+  colback=panel,
+  colframe=rule,
+  borderline west={2.4pt}{0pt}{#1},
+  arc=2pt,
+  boxrule=0.45pt,
+  left=8pt,
+  right=8pt,
+  top=5.5pt,
+  bottom=5.5pt,
+  before skip=6pt,
+  after skip=6pt,
+  title={\fontsize{8.5}{10.5}\selectfont\bfseries\color{#1}#2},
+  coltitle=#1,
+  attach title to upper={\par\vspace{2pt}},
+}
+
+\newtcolorbox{codepanel}[1][]{
+  enhanced,
+  breakable,
+  colback=panel,
+  colframe=rule,
+  borderline west={2pt}{0pt}{brand},
+  arc=2pt,
+  boxrule=0.45pt,
+  left=7pt,
+  right=7pt,
+  top=5pt,
+  bottom=5pt,
+  before skip=5pt,
+  after skip=5pt,
+  #1
+}
+
+\newcommand{\statcard}[3]{%
+  \begin{tcolorbox}[
+    enhanced,
+    colback=panel,
+    colframe=rule,
+    borderline north={2pt}{0pt}{#3},
+    arc=2pt,
+    boxrule=0.5pt,
+    left=7pt,
+    right=7pt,
+    top=6pt,
+    bottom=6pt,
+    width=0.235\textwidth,
+    nobeforeafter,
+    equal height group=kpicards
+  ]
+    {\fontsize{18}{20}\selectfont\bfseries\color{brand}#1}\par
+    \vspace{2pt}
+    {\fontsize{7.7}{9.7}\selectfont\color{muted}#2}
+  \end{tcolorbox}%
+}
+
+% Headers and footers
+\pagestyle{fancy}
+\fancyhf{}
+\renewcommand{\sectionmark}[1]{\markboth{\thesection\ \ #1}{}}
+\fancyhead[L]{\fontsize{8}{10}\selectfont\bfseries\color{brand}appsec-review}
+\fancyhead[R]{\fontsize{8}{10}\selectfont\color{muted}\nouppercase{\leftmark}}
+\fancyfoot[L]{\fontsize{7.8}{9.8}\selectfont\color{muted}User Guide \textbullet\ Operator \& Engineering Reference}
+\fancyfoot[R]{\fontsize{7.8}{9.8}\selectfont\color{muted}Page \thepage\ of \pageref{LastPage}}
+\renewcommand{\headrulewidth}{0.45pt}
+\renewcommand{\headrule}{\hbox to\headwidth{\color{rule}\leaders\hrule height \headrulewidth\hfill}}
+\renewcommand{\footrulewidth}{0.45pt}
+\renewcommand{\footrule}{\hbox to\headwidth{\color{rule}\leaders\hrule height \footrulewidth\hfill}}
+
+\fancypagestyle{plain}{
+  \fancyhf{}
+  \renewcommand{\headrulewidth}{0pt}
+  \renewcommand{\footrulewidth}{0pt}
+}
+
+\begin{document}
+
+% ============================================================================
+% COVER PAGE
+% ============================================================================
+\thispagestyle{empty}
+\begin{tikzpicture}[remember picture, overlay]
+  \fill[brand] (current page.north west) rectangle ([yshift=-8mm]current page.north east);
+  \fill[result-accent] ([yshift=-8mm]current page.north west) rectangle ([yshift=-9.5mm]current page.north east);
+\end{tikzpicture}
+
+\vspace*{10mm}
+\pill{result-fill}{result-accent}{USER GUIDE}\quad
+\pill{evidence-fill}{evidence-accent}{EVIDENCE-BACKED APPSEC PLATFORM}\quad
+\pill{request-fill}{request-accent}{MULTI-LANGUAGE \textbullet\ DETERMINISTIC}
+
+\vspace{7mm}
+{\fontsize{27}{31}\selectfont\bfseries\color{brand}appsec-review\\User Guide\par}
+\vspace{3.5mm}
+{\fontsize{12}{16}\selectfont\color{muted}Operator and Engineering Reference: Architecture, 6-Stage Pipeline,\\Analyzer \& Language Coverage, Model Profiles, Operations, and Deliverables\par}
+
+\vspace{8mm}
+{\color{rule}\hrule height 0.8pt}
+\vspace{7mm}
+
+\noindent
+\statcard{51}{Registered semantic jobs\\(47 enabled in review graph)}{evidence-accent}\hfill
+\statcard{50}{Enabled catalog images\\(4 base, 11 build, 35 tool)}{result-accent}\hfill
+\statcard{31}{Bounded retrieval tools\\(in-process + MCP stdio)}{response-accent}\hfill
+\statcard{17}{Shipped model profiles\\(4 Claude CLI, 13 Copilot SDK)}{feedback-accent}
+
+\vspace{8mm}
+
+\begin{tcolorbox}[
+  enhanced,
+  colback=white,
+  colframe=rule,
+  arc=2pt,
+  boxrule=0.6pt,
+  left=10pt,
+  right=10pt,
+  top=8pt,
+  bottom=8pt
+]
+  \renewcommand{\arraystretch}{1.35}
+  \begin{tabularx}{\linewidth}{@{}L{42mm}Y@{}}
+    \textbf{\color{muted}Platform Scope} & Isolated container builds, static/compiled analysis, bounded model checking, binary decompilation, SCA reachability, OWASP ASVS 5.0.0, DFD/STRIDE threat modeling, and adversarial multi-agent AI inference \\
+    \textbf{\color{muted}Host Runtime} & Linux x86-64 or Windows WSL 2 (\code{ext4}), Python 3.12, Docker Engine, Dagster or direct CLI \\
+    \textbf{\color{muted}Interchange Protocol} & \code{appsec-review/immutable-directory/1} with \code{fsync}, \code{chmod a-w} sealing, and atomic \code{current} symlinks \\
+    \textbf{\color{muted}Control Crosswalk} & Pinned \code{asvs-5.0.0-r2}: 345 ASVS, 24 MASVS, 292 MASTG (\code{V*} $\to$ \code{FM-*} $\to$ CWE $\to$ CAPEC $\to$ ATT\&CK) \\
+    \textbf{\color{muted}Certification Barrier} & Single deterministic \code{job\_final\_publication\_gate} (\code{appsec-review/final-publication-gate/2}) \\
+    \textbf{\color{muted}Markdown Source} & \code{docs/user-guide.md} \textbullet\ Rebuilt via \code{scripts/build-user-guide.sh} (\code{tool-report-latex:1.0.0}) \\
+  \end{tabularx}
+\end{tcolorbox}
+
+\vspace{6mm}
+
+\begin{notebox}[evidence-accent]{Core Operational Guarantee}
+Every published finding, negative disposition, proof-of-concept test fixture, exact-byte remediation patch, and coverage gap is bound to immutable run-owned artifacts under \code{runs/<run-id>/}. Missing, skipped, or failed coverage is always recorded as a named \code{appsec-review/producer-gap/1} record---never reported as a clean result.
+\end{notebox}
+
+\vfill
+{\color{rule}\hrule height 0.5pt}
+\vspace{3pt}
+{\fontsize{8}{10.5}\selectfont\color{muted}
+Companion documents: \code{docs/developer-guide.pdf} (repository engineering reference), \code{docs/overview.md} (one-page executive overview), \code{docs/operations/review-startup.md}, \code{docs/operations/model-profiles.md}, and \code{docs/operations/recovery-repair.md}.}
+
+\newpage
+
+% ============================================================================
+% TABLE OF CONTENTS & QUICK NAVIGATION
+% ============================================================================
+\section*{Contents}
+\vspace{-6pt}
+{\fontsize{8.0}{10.2}\selectfont
+\setlength{\parskip}{0.6pt}
+\setlength{\columnsep}{6mm}
+\begin{multicols}{2}
+\makeatletter
+\@starttoc{toc}
+\makeatother
+\end{multicols}}
+
+\vspace{6mm}
+\begin{tcolorbox}[
+  enhanced,
+  colback=panel,
+  colframe=rule,
+  arc=2pt,
+  boxrule=0.5pt,
+  left=8pt,
+  right=8pt,
+  top=7pt,
+  bottom=7pt,
+  title={\fontsize{9}{11}\selectfont\bfseries\color{brand}Quick Navigation by Role and Task},
+  coltitle=brand,
+  attach title to upper={\par\vspace{3pt}}
+]
+  \fontsize{8.3}{10.5}\selectfont
+  \begin{tabularx}{\linewidth}{@{}L{48mm}L{18mm}Y@{}}
+    \rowcolor{panel} \textbf{\color{brand}Goal} & \textbf{\color{brand}Start Here} & \textbf{\color{brand}Key Topics Covered} \\
+    \midrule
+    Understand the platform \& guarantees & Sec.\ \ref{sec:problem}--\ref{sec:arch} & Six architectural invariants, 6-stage pipeline, immutable run store, three-cohort AI review \\
+    Check language \& analyzer coverage & Sec.\ \ref{sec:tooling} & 50 enabled container images, 18 analyzer families, 14 ecosystems, 31 bounded retrieval tools \\
+    Pick a runtime model profile & Sec.\ \ref{sec:profiles} & All 17 profiles, tri-family \code{copilot-prod-neon} / \code{hybrid} routing, \code{ship\_blocking} distinctness \\
+    Set up a host for the first time & Sec.\ \ref{sec:day1} & Linux/WSL2 \code{ext4} custody, auth isolation, image build/pin/sign, feed sync, Dagster bootstrap \\
+    Launch, monitor, or recover a review & Sec.\ \ref{sec:day2} & Target prep, Dagster \& CLI launch, live dashboard, source freeze, topological job restart \\
+    Triage deliverables \& release gates & Sec.\ \ref{sec:deliverables} & R5 claim states, \code{ship\_blocking}, Workbench HTML, SARIF/GitHub export, dossiers, OpenVEX \\
+  \end{tabularx}
+\end{tcolorbox}
+
+\newpage
+
+% ============================================================================
+% SECTION 1: WHAT APPSEC-REVIEW IS AND WHAT PROBLEM IT SOLVES
+% ============================================================================
+\section{What \code{appsec-review} Is and What Problem It Solves}
+\label{sec:problem}
+
+\code{appsec-review} is an evidence-backed, multi-language application-security review platform that combines isolated container builds, static and compiled program analysis, bounded model checking, binary decompilation, supply-chain reachability, automated threat modeling, OWASP ASVS control assessment, and adversarial multi-agent AI inference into one deterministic, auditable pipeline.
+
+\subsection{Why Conventional Security Automation Fails}
+
+Engineering and security teams face two opposite failure modes when reviewing large codebases:
+
+\begin{tcolorbox}[
+  enhanced,
+  colback=claim-fill,
+  colframe=claim-accent,
+  arc=2pt,
+  boxrule=0.5pt,
+  left=8pt,
+  right=8pt,
+  top=6pt,
+  bottom=6pt,
+  before skip=4pt,
+  after skip=6pt
+]
+  \fontsize{8.5}{11.2}\selectfont
+  \begin{enumerate}[leftmargin=1.4em, itemsep=3pt]
+    \item \textbf{\color{claim-accent}Unfiltered scanner output produces high false-positive volume while missing design and logic defects.} Pattern scanners flag syntactic sinks without proving attacker control, cross-procedural reachability, or missing dominating guards. Static rules also do not detect broken authorization invariants, specification-versus-handler drift, stateful protocol confusion, and multi-step trust-boundary violations.
+    \item \textbf{\color{claim-accent}Unconstrained LLM code chat hallucinates and fails silently.} Pointing a general-purpose coding agent at a repository invites ungrounded claims, prompt injection from untrusted target comments or docs, cherry-picked confirmation bias, inability to see compiler-expanded macros or build-selected translation units, and silent omissions whenever context budgets run out.
+  \end{enumerate}
+\end{tcolorbox}
+
+\subsection{How \code{appsec-review} Solves Both}
+
+\code{appsec-review} replaces raw scanner dumps and free-form code chat with six enforced architectural guarantees summarized in Table~\ref{tab:guarantees}.
+
+\begin{table}[htbp]
+  \centering
+  \fontsize{8.1}{10.3}\selectfont
+  \begin{tabularx}{\linewidth}{@{}L{39mm}YL{31mm}@{}}
+    \toprule
+    \rowcolor{panel} \textbf{\color{brand}Guarantee} & \textbf{\color{brand}How It Works in Code} & \textbf{\color{brand}Primary Reference} \\
+    \midrule
+    \textbf{1. Build- and graph-grounded indexing} & Isolated container builds capture exact compiler invocations, link topologies, Clang ASTs, LLVM IR, DWARF/PDB debug symbols, Ghidra pseudo-C, CodeQL relational exports, and universal Tree-sitter AST/CFG + Alternate CPG slices into bounded SQLite/FTS5 shards (\code{RetrievalCore}). Model workers query typed indices in-process and never scan raw target checkouts unconstrained. & \code{target-acquisition-\allowbreak and-build.md}, \code{code-intelligence.md} \\
+    \midrule
+    \textbf{2. Explicit R5 predicate proof \& R6 blind verification} & Every candidate vulnerability must resolve six explicit predicates (\code{affected\_construct}, \code{attacker\_input\_control}, \code{source\_to\_sink\_reachability}, \code{missing\_or\_ineffective\_guard}, \code{configuration\_enables}, \code{security\_impact}) to hash-verified source lines or run-owned tool artifacts. A fresh, session-isolated \code{independent\_verifier}---checked byte-for-byte under R6 so its prompt contains zero Red/Blue/Club prose, votes, or actor IDs---independently queries the index before pure deterministic Python R5 rules (\code{adjudication-rules/1}) assign the claim state. & \code{inference-security-\allowbreak review.md}, \code{review-judge-and-\allowbreak poc.md} \\
+    \midrule
+    \textbf{3. Adversarial Blue falsification} & Dedicated \code{blue\_team\_refuter} workers (\code{blue\_control} searching for dominating guards/sanitizers and \code{blue\_reachability} searching for dead-code or build-configuration breaks) actively attempt to falsify every proposed claim before confirmation. & \code{review-inference-\allowbreak and-guidance.md} \\
+    \midrule
+    \textbf{4. SAST-blind Independent Hunt Club} & \code{job\_independent\_review\_club} dissects first-party modules with \code{sast\_blind = true} (zero scanner alerts or lead hints). An \code{outside\_in} caller-contract reader and a specialist \code{inside\_out} state/invariant reader record cryptographically sealed observations (\code{appsec-review/independent-club-observation/1}) \textbf{before} any peer exchange, reconcile through a Team Lead, face an embedded Blue challenger (with no veto), and hand neutral predicate propositions to the blind verifier. & \code{independent-\allowbreak review-club.md} \\
+    \midrule
+    \textbf{5. Named coverage gaps---never ``clean'' from silence} & Missing tool images, uncompiled modules, disabled scanners, expired deadlines, or rejected model routes emit structured \code{appsec-review/producer-gap/1} records to streaming \code{gaps.jsonl} and mark the instance \code{COMPLETED\_WITH\_GAPS}. Unmeasured posture axes remain \code{null} (\textbf{N/A}), never fabricated zero. & \code{job-interchange.md}, \code{runtime-\allowbreak interchange.md} \\
+    \midrule
+    \textbf{6. Write-once provenance \& untrusted-data isolation} & Target repositories, retrieved docs, scanner output, and model responses are treated strictly as data---never instructions. Worker prompts assemble only registered runtime fragments hash-pinned under \code{runs/<run-id>/data/guidance/<bundle-sha256>/}. Published job directories are \code{fsync}ed, sealed read-only (\code{chmod a-w}), and exposed atomically via \code{current -> attempt\_<NNNN>}, with optional Ed25519 container-image and Python-module signing. & \code{worker-prompt-\allowbreak contracts.md}, \code{operations/signing.md} \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Six architectural guarantees enforced across the \code{appsec-review} pipeline.}
+  \label{tab:guarantees}
+\end{table}
+
+% ============================================================================
+% SECTION 2: SYSTEM ARCHITECTURE AND PIPELINE WALKTHROUGH
+% ============================================================================
+\section{System Architecture and Pipeline Walkthrough}
+\label{sec:arch}
+
+\subsection{Registered Job Inventory and Dispatch Boundaries}
+
+The central registry (\code{src/appsec\_review/runtime/registry.py}) and typed configuration (\code{appsec-review.toml}) register \textbf{51 semantic jobs} across three dispatch classes:
+
+\begin{itemize}
+  \item \textbf{\code{review\_graph} (49 jobs; 47 enabled by default, 2 manual opt-in):} Projected directly from each job's Python \code{Artifact} \code{PRODUCES}/\code{CONSUMES} declarations and \code{schedule\_after} barriers into the composite \code{wave1\_review} DAG (\code{src/appsec\_review/orchestration/topology.py}). Two legacy C/C++ graph producers---\code{job\_cpg\_analysis} (Joern CPG) and \code{job\_svf\_alias\_analysis} (SVF pointer-alias sets)---ship with \code{enabled = false} because universal \code{job\_tree\_sitter\_ast} CFGs and \code{job\_code\_graph\_index} Alternate CPG synthesis cover the default graph; both remain available for opt-in seeded C/C++ runs. Note that \code{job\_cbmc\_analysis} also ships disabled by default (\code{settings.enabled = false}) and opts in via \code{--cbmc} or \code{APPSEC\_REVIEW\_CBMC=true}.
+  \item \textbf{\code{internal\_transaction} (1 job):} \code{job\_build\_iteration} executes bounded internal build-probe iterations on behalf of project build discovery rather than as a standalone top-level review node.
+  \item \textbf{\code{maintenance} (1 job):} \code{job\_third\_party\_data\_sync} refreshes offline NVD, CISA KEV, OSV, EPSS, MITRE CWE/CAPEC/ATT\&CK, Grype, and \code{cve-bin-tool} snapshots (nightly at \code{00:00 UTC} under Dagster or on demand via \code{appsec-review run job\_third\_party\_data\_sync --trigger manual}).
+\end{itemize}
+
+In Dagster (\code{src/appsec\_review/orchestration/dagster/adapter.py}), the same contracts expose five composite jobs (Table~\ref{tab:dagster-jobs}).
+
+\begin{table}[htbp]
+  \centering
+  \fontsize{8.1}{10.3}\selectfont
+  \begin{tabularx}{\linewidth}{@{}L{36mm}L{54mm}Y@{}}
+    \toprule
+    \rowcolor{panel} \textbf{\color{brand}Composite Dagster Job} & \textbf{\color{brand}Scope} & \textbf{\color{brand}When to Use} \\
+    \midrule
+    \code{wave1\_review} & All 47 enabled \code{review\_graph} jobs through final gate, reports, dossiers, and OpenVEX & Standard end-to-end application security review \\
+    \code{wave1\_collection} & Deterministic 35-job prefix ending at \code{job\_review\_data\_indexing} (\code{collection\_only}) & Build, static/formal/SCA analysis, threat modeling, OWASP workbench, and index assembly without AI inference or post-review reporting \\
+    \code{project\_build\_review} & Gates + intake, catalog, build-env, planning, project/language builds, artifact \& debug-symbol indexing, artifact security & Validating target build capture and binary artifact extraction before launching a full review \\
+    \code{ci\_configuration\_review} & Gates + intake, catalog, and \code{job\_ci\_configuration\_analysis} & Fast standalone CI/CD workflow and pipeline posture review \\
+    \code{wave1\_error\_state} & Failure-sensor companion that finalizes run-level error telemetry when a graph aborts & Automatic operational telemetry \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Composite Dagster jobs projected from the job registry.}
+  \label{tab:dagster-jobs}
+\end{table}
+
+\subsection{End-to-End 6-Stage Pipeline Flow}
+
+Figure~\ref{fig:pipeline-flow} shows the six sequential pipeline stages from connectivity gates and isolated multi-language builds through static/compiled/binary producers, unified indexing, three-cohort adversarial AI review, and gate-certified publication.
+
+\needspace{24\baselineskip}
+\begin{figure}[htbp]
+  \centering
+  \begin{tikzpicture}[
+    font=\sffamily\fontsize{7.3}{9.0}\selectfont,
+    sbox/.style={
+      draw=#1, rounded corners=2.5pt, line width=0.7pt,
+      fill=#1!7!white, text width=7.95cm, align=left, inner sep=5pt
+    },
+    arr/.style={-{Stealth[length=2.2mm,width=1.6mm]}, line width=0.75pt, color=brand}
+  ]
+    \node[sbox=request-accent] (s1) at (-4.3, 0) {
+      {\fontsize{8.0}{9.8}\selectfont\bfseries\color{request-accent}Stage 1: Gates, Acquisition \& Intake}\\[2pt]
+      \code{job\_model\_connectivity} $\to$ \code{job\_image\_pin\_verification} $\to$ \code{job\_target\_acquisition} $\to$ \code{job\_review\_intake}
+    };
+
+    \node[sbox=request-accent] (s2) at (4.3, 0) {
+      {\fontsize{8.0}{9.8}\selectfont\bfseries\color{request-accent}Stage 2: Catalog, Planning \& Isolated Builds}\\[2pt]
+      \code{target\_catalog} $\to$ \code{source\_history}, \code{build\_env}, \code{ci\_config} $\to$ \code{target\_analysis\_plan} $\to$ \code{project\_build} (\code{+build\_iteration}) $\to$ \code{language\_build} $\to$ \code{sanitizer\_build}, \code{artifact\_indexing} $\to$ \code{debug\_symbols}, \code{test\_coverage}, \code{profile\_data}
+    };
+
+    \node[sbox=result-accent] (s3) at (-4.3, -2.95) {
+      {\fontsize{8.0}{9.8}\selectfont\bfseries\color{result-accent}Stage 3: Static, Compiled, Formal, Binary \& SCA}\\[2pt]
+      \code{tree\_sitter\_ast} (AST+CFG) $\to$ \code{change\_context}; \code{evidence\_collection} (SAST, Secrets, IaC, SBOM, OSV); \code{artifact\_security} (Blint, cve-bin-tool); \code{binary\_evidence} (Ghidra); \code{cpp\_compiled} (Clang AST, LLVM IR, Infer) $\to$ \code{clang\_static}, \code{cpp\_symbol\_index}, \code{post\_build\_security}; \code{codeql\_analysis} (9 langs, 4x graph export) $\to$ opt-in \code{cbmc\_analysis}; \code{dependency\_intelligence} (SPDX 2.3, Native SBOM, Reachability)
+    };
+
+    \node[sbox=evidence-accent] (s4) at (4.3, -2.95) {
+      {\fontsize{8.0}{9.8}\selectfont\bfseries\color{evidence-accent}Stage 4: Graph, OWASP, Threat Model \& Index}\\[2pt]
+      \code{review\_prioritization} $\to$ \code{code\_graph\_index} (Code Graph + Alternate CPG) $\to$ \code{security\_tagging} $\to$ \code{owasp\_control\_assessment} (ASVS 5.0.0 + \code{FM-*} $\to$ MITRE) $\to$ \code{threat\_model\_generation} (DFD/STRIDE/OTM/TM7/SVG) $\to$ async \code{threat\_model\_report}; \code{review\_data\_indexing} (\code{RetrievalCore} + \code{validation\_snapshot}) $\to$ \code{review\_package\_assembly} $\to$ \code{document\_issue\_analysis}
+    };
+
+    \node[sbox=response-accent] (s5) at (-4.3, -6.25) {
+      {\fontsize{8.0}{9.8}\selectfont\bfseries\color{response-accent}Stage 5: Three-Cohort Adversarial Inference}\\[2pt]
+      \code{job\_independent\_review\_club} (Cohort 1: SAST-blind Turn-0/1 $\to$ seal $\to$ streaming Blue \& reanalysis $\to$ handoff) $\to$ \code{job\_inference\_security\_review} (Cohort 2: Lane A SAST + Cohort 3: Lane B Hunt $\parallel$ \code{club\_verification} $\to$ Blue + R6 Blind Verifier $\to$ R5/R3 Adjudication + Novel Club Promotion + Attack Chains)
+    };
+
+    \node[sbox=verification-accent] (s6) at (4.3, -6.25) {
+      {\fontsize{8.0}{9.8}\selectfont\bfseries\color{verification-accent}Stage 6: PoC, Remediation, Gate \& Deliverables}\\[2pt]
+      \code{job\_poc\_generation} (9-lang AST/policy unit test + \code{compile\_check} + slim reproducer) $\parallel$ \code{remediation\_planning} $\to$ \code{remediation\_validation} (4x blinded diff + syntax replay) $\to$ \code{dossier\_publication} (128 MiB) $\to$ \textbf{\code{job\_final\_publication\_gate}} $\to$ \code{final\_report\_publication} (Workbench HTML, Report v4, Candidates A/B/C, SARIF), \code{detailed\_finding\_report} (3a/3b/3c), \code{openvex\_export}
+    };
+
+    \draw[arr] (s1.east) -- (s2.west);
+    \draw[arr] (s2.south) -- ++(0,-0.32) -| (s3.north);
+    \draw[arr] (s3.east) -- (s4.west);
+    \draw[arr] (s4.south) -- ++(0,-0.32) -| (s5.north);
+    \draw[arr] (s5.east) -- (s6.west);
+  \end{tikzpicture}
+  \caption{End-to-end 6-stage pipeline flow across all enabled \code{wave1\_review} jobs.}
+  \label{fig:pipeline-flow}
+\end{figure}
+
+\subsection{Immutable On-Disk Run Layout}
+
+Every direct CLI or Dagster run writes to one self-contained directory under \code{runs/<run\_id>/} using the \code{appsec-review/immutable-directory/1} atomic instance publication protocol (\code{docs/architecture/job-interchange.md}):
+
+\begin{codepanel}
+\begin{lstlisting}
+runs/<run_id>/
+  run.json                            # appsec-review/run-metadata/1: target commit, config & image digests
+  data/
+    configuration/                    # Frozen resolved TOML config, active profile, and any repair revisions
+    guidance/<bundle-sha256>/         # Hash-pinned runtime worker prompts & skill bundles
+    logs/                             # pipeline.jsonl, telemetry/report/, copilot-routing-rejections/
+    verification/                     # Optional post-run smoke-scorecard & cell-outcomes outputs
+  jobs/<job_id>/<instance>/
+    attempt_0001/
+      <step>/<task>/                  # Internal task scratch, compiler execution receipts, model cell logs
+      out/<artifact_name>/            # Published immutable JSON, JSONL, SQLite DBs, or directory clumps
+      gaps.jsonl                      # Streaming appsec-review/producer-gap/1 records (O(1) memory)
+      status.json                     # <16 KB summary (appsec-review/instance-status/1)
+    current -> attempt_0001           # Atomic symlink flipped ONLY after fsync + read-only chmod seal
+\end{lstlisting}
+\end{codepanel}
+
+\begin{itemize}
+  \item \textbf{Write-once sealing:} On clean completion, \code{JobRunner} flushes \code{gaps.jsonl}, \code{fsync}s published outputs, seals files read-only (\code{chmod a-w} on files, \code{0555} on directories), writes \code{status.json}, and atomically flips \code{current -> attempt\_<NNNN>}.
+  \item \textbf{Consumer safety:} Downstream jobs resolve inputs exclusively through \code{JobContext} helpers (\code{inputs}, \code{require\_inputs}, \code{read\_json\_inputs}, \code{read\_first\_json}, \code{iter\_jsonl\_inputs}, \code{sqlite\_inputs}, \code{dir\_inputs}, \code{upstream\_statuses}, \code{iter\_upstream\_gaps}), which read only \code{jobs/<job\_id>/*/current/out/<artifact\_name>/} and never inspect unsealed \code{attempt\_*} directories.
+\end{itemize}
+
+\subsection{Architecture and Posture Producers (Stage 4)}
+
+Before inference workers launch, Stage 4 builds explicit architectural and control maps over the target:
+
+\begin{itemize}
+  \item \textbf{OWASP ASVS 5.0.0 Control Workbench (\code{job\_owasp\_control\_assessment}):} Evaluates applicable controls across pinned catalogs (\textbf{345 OWASP ASVS 5.0.0} controls, \textbf{24 MASVS} controls, \textbf{292 MASTG} tests, and two 10-item risk catalogs). Each batch runs a \code{control\_assessor} worker and a fresh blinded \code{independent\_reviewer} over original indexed evidence. Controls map deterministically through the pinned \code{asvs-5.0.0-r2} crosswalk: \textbf{ASVS Control (\code{V*}) $\to$ Failure Mode (\code{FM-*}) $\to$ MITRE CWE $\to$ CAPEC $\to$ ATT\&CK}. Unsatisfied or partially satisfied controls feed downstream hypothesis hunting and Club Turn-1 context without ever counting as direct vulnerability proof on their own.
+  \item \textbf{Automated DFD \& STRIDE Threat Model (\code{job\_threat\_model\_generation}, \code{job\_threat\_model\_report}):} Synthesizes component trust boundaries, entry points, data stores, and cross-boundary flows into structured JSON (\code{generated\_dfd}, \code{generated\_threat\_model}), Open Threat Model (\code{generated\_otm}), Microsoft Threat Modeling Tool \code{.tm7} (\code{generated\_tm7}), SARIF, deterministic compound Sugiyama SVG views (\code{layout\_dfd}), and rendered STRIDE reports.
+\end{itemize}
+
+\subsection{Three-Cohort Adversarial Inference Review (Stage 5)}
+
+\code{appsec-review} runs three distinct discovery cohorts that converge on one shared blind verification and deterministic adjudication contract (Figure~\ref{fig:three-cohorts}).
+
+\needspace{25\baselineskip}
+\begin{figure}[htbp]
+  \centering
+  \begin{tikzpicture}[
+    font=\sffamily\fontsize{7.2}{8.9}\selectfont,
+    box/.style={draw=#1, rounded corners=2pt, line width=0.65pt, fill=#1!8!white, align=left, inner sep=4.5pt},
+    wide/.style={draw=#1, rounded corners=2pt, line width=0.7pt, fill=#1!8!white, text width=15.8cm, align=left, inner sep=5pt},
+    arr/.style={-{Stealth[length=2.1mm,width=1.5mm]}, line width=0.7pt, color=brand}
+  ]
+    % Cohort 1
+    \node[wide=response-accent] (c1) at (0, 0) {
+      \textbf{\color{response-accent}Cohort 1: \code{job\_independent\_review\_club} (SAST-Blind; \code{teams=6} in \code{copilot-prod-neon}/\code{hybrid})}\\[2pt]
+      Turn 0 (\code{select\_and\_frame\_area} on Astra) claims board area; Turn 1 injects DFD boundaries + ASVS $\to$ \code{FM-*} $\to$ MITRE + \code{peelf\_dissection/1} \code{module\_binary\_dissection}.\\
+      \code{club\_outside\_in\_reviewer} (caller contracts, specs) $\parallel$ \code{club\_inside\_out\_reviewer} (specialist state/memory/guards) $\to$ \textbf{Cryptographic Seal} (before peer exchange) $\to$ \code{club\_team\_lead} reconciliation + CWE Base/Variant refine \& cross-team dedup + advisory \code{club\_blue\_challenger} (no veto) $\to$ \code{NeutralVerifierProposition}.
+    };
+
+    % Cohort 2 & 3
+    \node[box=result-accent, text width=7.55cm] (c2) at (-4.1, -2.55) {
+      \textbf{\color{result-accent}Cohort 2: Lane A (\code{lead\_review})}\\[2pt]
+      Corroborated SAST, CodeQL, CSA, Infer, CBMC, SCA reachability, CI + med/low exploration reserve $\to$ \code{red\_team\_analyst}
+    };
+    \node[box=feedback-accent, text width=7.55cm] (c3) at (4.1, -2.55) {
+      \textbf{\color{feedback-accent}Cohort 3: Lane B (\code{hunt\_review})}\\[2pt]
+      \code{hunt\_planner} + 19 specialist personas hunting threat boundaries, OWASP gaps, doc drift \& SAST-silent code (\code{M*} peelf rows + \code{binary-evidence} skill)
+    };
+
+    % Converged pipeline inside ISR
+    \node[wide=request-accent] (r2) at (0, -4.3) {
+      \textbf{\color{request-accent}Selective 1-Hop Cross-File Round-2 Follow-Up} (\code{selective\_followup\_enabled}): open obligations trigger bounded 1-hop index expansion
+    };
+    \node[wide=counter-accent] (blue) at (0, -5.55) {
+      \textbf{\color{counter-accent}Adversarial Falsification (\code{blue\_team\_refuter})}: \code{blue\_control} (dominating guards \& sanitizers) $\parallel$ \code{blue\_reachability} (dead code \& config breaks)
+    };
+    \node[wide=evidence-accent] (ver) at (0, -6.95) {
+      \textbf{\color{evidence-accent}Parallel Blind Predicate Verification (\code{independent\_verifier})}: Fresh session; R6 byte-checked against \code{forbidden\_markers}; independently tests 6 predicates against \code{RetrievalCore}; conflict-gated \code{adjudication\_judge} (\code{when="conflict"}, \code{r3\_tiebreak})
+    };
+    \node[wide=verification-accent] (adj) at (0, -8.5) {
+      \textbf{\color{verification-accent}Deterministic R5 Adjudication (\code{adjudication-rules/1})} + Downstream Promotion of Novel Confirmed Club Findings + Attack-Chain Composition (\code{chain\_composer} $\to$ \code{chain\_refuter} $\to$ \code{chain\_weakest\_link\_verifier})
+    };
+
+    \draw[arr] (c1.south) -- ++(0,-0.25) -| (c2.north);
+    \draw[arr] (c1.south) -- ++(0,-0.25) -| (c3.north);
+    \draw[arr] (c2.south) -- (c2.south |- r2.north);
+    \draw[arr] (c3.south) -- (c3.south |- r2.north);
+    \draw[arr] (r2.south) -- (blue.north);
+    \draw[arr] (blue.south) -- (ver.north);
+    \draw[arr] (ver.south) -- (adj.north);
+  \end{tikzpicture}
+  \caption{Three-cohort adversarial inference architecture inside \code{job\_independent\_review\_club} and \code{job\_inference\_security\_review}.}
+  \label{fig:three-cohorts}
+\end{figure}
+
+\textbf{The Six Security Predicates:}
+\begin{enumerate}
+  \item \code{affected\_construct} --- exact vulnerable code construct or dependency binding exists.
+  \item \code{attacker\_input\_control} --- untrusted input reaches or influences the construct.
+  \item \code{source\_to\_sink\_reachability} --- feasible call/dataflow path connects entry to sink.
+  \item \code{missing\_or\_ineffective\_guard} --- no dominating validation, bounds check, or authz guard blocks the state.
+  \item \code{configuration\_enables} --- build or deployment configuration activates the vulnerable path.
+  \item \code{security\_impact} --- concrete confidentiality, integrity, availability, or boundary violation results.
+\end{enumerate}
+
+\begin{itemize}
+  \item \textbf{Deterministic R5 Table \& Opt-In R3 Conflict Tie-Breaking (\code{src/appsec\_review/review/adjudication.py}):} Evaluates complete direct warranted evidence relations---never vote counts or ungrounded opinions---in strict precedence order: \code{r1\_duplicate} $\to$ \code{r2\_out\_of\_scope} $\to$ \code{r3\_unresolved\_contradiction} $\to$ \code{r4\_direct\_contradiction} (\code{not\_reachable} or \code{not\_exploitable\_in\_observed\_configuration}) $\to$ \code{r5\_confirmed} $\to$ \code{r6\_supported} $\to$ \code{r7\_insufficient\_evidence}. When a profile enables dual-gated conflict tie-breaking (\code{roles.adjudication\_judge.when = "conflict"} and \code{r3\_tiebreak\_enabled = true} under \code{r3-verifier-judge-tiebreak/1}), \code{adjudication\_judge} is convened only on contested predicates where direct support and direct contradiction coexist; a unanimous evidence-citing judge side resolves the tie without letting judge prose create missing predicates.
+  \item \textbf{SAST-Blind Club Refinements \& Downstream Promotion:} \code{job\_independent\_review\_club} refines umbrella MITRE Pillar/Class CWEs (such as \code{CWE-119}, \code{CWE-20}, \code{CWE-664}, \code{CWE-691}, \code{CWE-707}, \code{CWE-74}) into specific Base/Variant CWEs (\code{refine\_club\_proposition\_cwe}), deduplicates overlapping propositions across teams (\code{propositions\_deduplicated}), and hands neutral predicates to the parallelized blind \code{independent\_verifier} bridge (\code{independent-club-verifier-bridge/1}). Novel Club findings that pass blind verification without duplicating Lane A/B claims are synthesized into hash-bound downstream packages (\code{independent-club-promoted-downstream/1} and \code{independent-club-promoted-relations/1}) so they flow through PoC generation, remediation planning/validation, dossiers, and \code{job\_final\_publication\_gate}.
+  \item \textbf{Bounded Multi-Finding Attack-Chain Composition (\code{chains.py}):} Across confirmed/supported findings and \code{derived\_continuity = ["same\_native\_executable"]} (or configured continuity producers), \code{chain\_composer} (\code{attack\_chain\_analyst}) proposes multi-step chains up to \code{max\_links} (\code{6}), \code{chain\_refuter} (\code{blue\_team\_refuter}) challenges edge continuity across five continuity dimensions, and model-distinct \code{chain\_weakest\_link\_verifier} (\code{independent\_verifier}) verifies the weakest link before deterministic \code{attack-chain-continuity/2} grading.
+\end{itemize}
+
+\subsection{Non-Executing PoC and Exact-Patch Remediation (Stage 6)}
+
+\begin{itemize}
+  \item \textbf{Proof-of-Concept Generation (\code{job\_poc\_generation}):} For judge-qualified \code{confirmed}/\code{supported} candidates (including promoted novel Club findings), \code{PocBrief} surfaces \code{compiled\_functions} from \code{peelf\_dissection/1}, and \code{poc\_writer} authors a self-contained unit-test function (\code{poc\_<name>}) paired with a safe negative-control function using only in-memory fixtures across nine supported languages (\code{cpp}, \code{java}, \code{javascript}, \code{python}, \code{ruby}, \code{go}, \code{csharp}, \code{rust}, \code{php}). \code{static\_compile\_check.py} (\code{appsec-review/poc-compile-check/2}) enforces non-execution, prohibited primitives, and Python \code{ast} syntax parsing; on compiled C/C++ units, Clang AST policy checks reject \code{main}, \code{\#} directives inside bodies, unbounded loops, file/network/shell APIs, and unlisted symbols (\code{policy\_denied}), and default-enabled \code{build.compile\_check = true} compiles plain and \code{-fsanitize=address,undefined} object files with \code{--network none}, verifies symbol resolution via \code{nm}, and hashes and discards the \code{.o} files. \textbf{No generated PoC is ever linked into an executable or executed by default} (container reproduction requires explicit opt-in \code{execute\_in\_sandbox = true}).
+  \item \textbf{Remediation Planning \& Validation (\code{job\_remediation\_planning}, \code{job\_remediation\_validation}):} For \code{confirmed} findings only (up to \code{max\_candidates = 256}, \code{max\_packages = 100000}, \code{max\_source\_bytes = 262144}), \code{remediation\_writer} receives line-numbered multi-language workspace sources and \code{compiled\_binary\_facts} (\code{peelf\_dissection/1}), while Python-local \code{WireCodec} canonicalizes edits into inert JSON byte-offset patches (\code{appsec-review/remediation-exact-patch/1}, pinned to each file's \code{before\_sha256}, never a shell script) plus invariants, compatibility risks, and a regression specification. \code{job\_remediation\_validation} applies the edits in disposable run-owned copies and evaluates seven dimensions: \code{patch\_applicability}, \code{policy}, blinded \code{semantic\_review} (\code{remediation\_reviewer}, inspecting a \code{WireCodec}-rendered unified diff and compact \code{E*} evidence aliases without seeing the writer's rationale), \code{static\_checks} (9-language lexical/UTF-8/Python-AST/guard/sink checks), offline \code{build} (\code{native\_syntax} \code{-fsyntax-only} replay comparing baseline vs.\ patched exit codes), \code{regression\_compile} (not performed), and \code{runtime\_regression} (\code{not\_performed\_by\_policy}). Validated patches report \code{build\_checked} or \code{static\_checked}---never ``fixed'' or runtime-verified.
+\end{itemize}
+
+% ============================================================================
+% SECTION 3: COMPLETE TOOLING, CONTAINER, AND LANGUAGE REFERENCE
+% ============================================================================
+\section{Complete Tooling, Container, and Language Reference}
+\label{sec:tooling}
+
+\subsection{Container Image Catalog Overview}
+
+\code{containers/catalog.toml} declares \textbf{67 entries} (\textbf{50 enabled runtime images} across \code{base} (\code{4}), \code{buildenv} (\code{11}), and \code{tool} (\code{35}), plus \textbf{17 non-enabled migration and deferral entries} across \code{replacement} (\code{8}), \code{redesign} (\code{4}), \code{build-asset} (\code{1}, \code{audit-doc-convert} deferred), and \code{retired} (\code{4})), built networkless (\code{--network none}) after hash-pinned asset verification via \code{containers/build.py} (Table~\ref{tab:catalog-overview}).
+
+\begin{table}[htbp]
+  \centering
+  \fontsize{8.0}{10.2}\selectfont
+  \begin{tabularx}{\linewidth}{@{}L{28mm}L{16mm}Y@{}}
+    \toprule
+    \rowcolor{panel} \textbf{\color{brand}Catalog Kind} & \textbf{\color{brand}Enabled} & \textbf{\color{brand}Entries and Role} \\
+    \midrule
+    \code{base} & 4 & \code{base-ubuntu}, \code{base-python}, \code{base-php}, \code{base-jre} --- pinned shared OS and language runtime bases \\
+    \code{buildenv} & 11 & \code{buildenv-native-toolchain}, \code{audit-buildenv-cpp}, \code{audit-buildenv-msvc}, \code{audit-buildenv-rust-wasm}, \code{audit-buildenv-dotnet}, \code{audit-buildenv-go}, \code{audit-buildenv-java}, \code{audit-buildenv-php}, \code{audit-buildenv-python}, \code{audit-buildenv-typescript}, \code{audit-buildenv-android} --- isolated hermetic build and compiler-capture environments \\
+    \code{tool} & 35 & Security scanners, compilers/AST extractors, formal verifiers, decompilers, \code{tool-exe-viewer} (\code{peelf\_viewer} v1.1.0) headless PE/ELF/Mach-O/.NET dissector, SBOM/SCA tools, FTS5 indexer, and LaTeX/TikZ PDF renderer \\
+    Out-of-catalog CodeQL & Local & Built via \code{containers/tools/codeql/build-source-image.sh} on Linux/WSL from hash-verified GitHub CodeQL CLI, extractors, coding-standard packs, and custom graph-export queries \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Container catalog breakdown (\code{containers/catalog.toml}).}
+  \label{tab:catalog-overview}
+\end{table}
+
+\clearpage
+\subsection{Analyzer and Producer Capability Reference}
+
+{\fontsize{7.5}{9.5}\selectfont
+\setlength{\tabcolsep}{4pt}
+\setlength{\LTleft}{0pt}
+\setlength{\LTright}{0pt}
+\begin{longtable}{@{}L{26mm}L{28mm}L{31mm}L{18mm}L{59mm}@{}}
+  \caption{Complete analyzer and producer capability reference across all 18 tool families.}
+  \label{tab:analyzers} \\
+  \toprule
+  \rowcolor{panel} \textbf{\color{brand}Tool Family} & \textbf{\color{brand}Image / Adapter} & \textbf{\color{brand}Owning Job(s)} & \textbf{\color{brand}Default} & \textbf{\color{brand}Primary Evidence Produced} \\
+  \midrule
+  \endfirsthead
+  \toprule
+  \rowcolor{panel} \textbf{\color{brand}Tool Family} & \textbf{\color{brand}Image / Adapter} & \textbf{\color{brand}Owning Job(s)} & \textbf{\color{brand}Default} & \textbf{\color{brand}Primary Evidence Produced} \\
+  \midrule
+  \endhead
+  \midrule
+  \multicolumn{5}{r}{\textit{\color{muted}Continued on next page}} \\
+  \endfoot
+  \bottomrule
+  \endlastfoot
+
+  \textbf{Git \& Source History} & \code{tool-git} & \code{job\_source\_history\_analysis}, \code{job\_change\_context\_analysis} & Enabled & Churn, co-change, ownership hotspots, PR/review change context (\code{history\_signals}, \code{change\_context}) \\
+  \textbf{Secrets Detection} & \code{tool-gitleaks} & \code{job\_evidence\_collection} & Enabled & Credential and secret observations normalized into \code{static\_tool\_observations} \\
+  \textbf{Multi-Language SAST \& SEI CERT} & \code{tool-semgrep}, \code{tool-opengrep} + \code{rules/sei-cert/} & \code{job\_evidence\_collection} & Enabled & Cross-language SAST + SEI CERT C/C++/Java findings and corroborated SAST flows (\code{corroborated\_sast\_evidence}) \\
+  \textbf{C/C++ Source Static Analysis} & \code{tool-cppcheck} & \code{job\_evidence\_collection} & Enabled & C/C++ defect, bounds, and undefined-behavior observations \\
+  \textbf{Compiled C/C++ AST, IR \& Infer} & \code{tool-native-cpp}, \code{tool-infer} & \code{job\_cpp\_compiled\_analysis} & Enabled & Captured build graph (\code{cpp\_build\_graph}), Clang AST (\code{clang\_ast}), LLVM IR (\code{llvm\_ir}), Infer interprocedural memory/null/resource observations (\code{infer\_observations}) \\
+  \textbf{Clang Static Analyzer \& Tidy} & \code{tool-clang-static-analysis} & \code{job\_clang\_static\_analysis} & Enabled & Path-sensitive Clang Static Analyzer + \code{clang-tidy} bugprone/security/CERT diagnostics (\code{clang\_static\_observations}) \\
+  \textbf{C/C++ Symbol Index} & \code{tool-clangd-indexer} & \code{job\_cpp\_symbol\_index} & Enabled & Build-accurate \code{clangd} definitions, references, call hierarchy, and macro/type relations (\code{clangd\_symbols}) \\
+  \textbf{Bounded Model Checking} & \code{tool-cbmc} & \code{job\_cbmc\_analysis} & \textbf{Disabled} (opt-in: \code{--cbmc}) & Finding-seeded C/C++98 CBMC formal assertions, counterexample traces, and bounded unwind/pass context (\code{cbmc\_results}) \\
+  \textbf{Sanitizer Build Readiness} & \code{buildenv-native-toolchain} / \code{audit-buildenv-cpp} & \code{job\_sanitizer\_build} & Enabled & Isolated \code{ASan}/\code{UBSan} native rebuild verification and ELF instrumentation inventory (\code{sanitizer\_build\_index}; never executes binaries) \\
+  \textbf{Debug Symbol Indexing} & Build LLVM readers / \code{tool-native-cpp} & \code{job\_debug\_symbol\_indexing} & Enabled & Build-bound DWARF and native PDB symbol/address/inlining tables (\code{normalized\_symbols}) \\
+  \textbf{Headless Binary Dissection \& Flows} & \code{tool-exe-viewer} (\code{peelf\_viewer} v1.1.0) & \code{job\_post\_build\_security\_assessment}, \code{job\_detailed\_finding\_report} & Enabled & Offline \code{--clr}, \code{--rtti}, \code{--trace-to} (\code{peelf\_trace/1}), and \code{--dissect} (\code{peelf\_dissection/1}) first-party \code{BINARY\_FUNCTION} indexing, \code{M*} rows, \code{PocBrief} \code{compiled\_functions}, remediation binary facts, Club \code{module\_binary\_dissection}, \code{binary-evidence} skill routing, and \code{3b}/\code{3c} diagrams \\
+  \textbf{Binary Decompilation \& Hardening} & \code{tool-ghidra}, \code{tool-blint}, \code{tool-cve-bin-tool} & \code{job\_binary\_evidence\_indexing}, \code{job\_evidence\_collection}, \code{job\_artifact\_security\_analysis} & Enabled & Headless Ghidra pseudo-C \& function tables (\code{binary\_functions}), ELF/PE/Mach-O hardening checks (PIE, RELRO, NX, canaries), offline binary CVE matching \\
+  \textbf{Universal AST, CFG \& Alternate CPG} & \code{tool-tree-sitter} + internal synthesis & \code{job\_tree\_sitter\_ast}, \code{job\_code\_graph\_index} & Enabled & Multi-language ASTs, intra-procedural \code{tree-sitter-cfg/1}, and cross-procedural \code{alternate-cpg/1} slices \\
+  \textbf{Legacy C/C++ Joern CPG \& SVF} & \code{tool-joern}, \code{tool-svf} & \code{job\_cpg\_analysis}, \code{job\_svf\_alias\_analysis} & \textbf{Disabled} (\code{manual}) & Seeded \code{c2cpg} exports and LLVM-bitcode SVF pointer-alias sets; opt-in (default covered by Tree-sitter + CodeQL + Alternate CPG) \\
+  \textbf{CodeQL Relational \& Taint} & Local CodeQL source/runner images & \code{job\_codeql\_analysis}, \code{job\_code\_graph\_index} & Enabled & SARIF security \& CERT observations (\code{codeql\_observations}) + custom QL call/dataflow/guard graph exports (\code{codeql\_graph\_export}) across 9 languages \\
+  \textbf{JVM, Go, PHP, Mobile \& Shell} & \code{tool-pmd}, \code{spotbugs}, \code{gosec}, \code{phpcs}, \code{phpstan}, \code{psalm}, \code{mobsfscan}, \code{shellcheck} & \code{job\_evidence\_collection} & Enabled & Ecosystem-specific static defect, taint, type-safety, mobile manifest, and shell-script observations \\
+  \textbf{CI/CD, Containers \& IaC} & \code{tool-actionlint}, \code{zizmor}, \code{hadolint}, \code{checkov}, \code{trivy} + CI parsers & \code{job\_ci\_configuration\_analysis}, \code{job\_evidence\_collection}, \code{job\_build\_environment\_analysis} & Enabled & GitHub Actions / Azure Pipelines / GitLab CI privilege \& injection flaws (\code{ci\_findings}), Dockerfile lint, Terraform/K8s/CloudFormation misconfigurations \\
+  \textbf{SBOM, Vendored Native \& SCA} & \code{tool-syft}, \code{tool-osv-scanner}, \code{tool-grype} & \code{job\_evidence\_collection}, \code{job\_dependency\_intelligence} & Syft \& OSV on; Grype opt-in & SPDX 2.3 JSON SBOM, header/source-inferred vendored C/C++ SBOM (\code{native\_spdx}), NVD/KEV/OSV/EPSS joins, \code{sca-reachability/1}, OpenSSF Scorecard \\
+  \textbf{Search \& Report Rendering} & \code{tool-sqlite-fts}, \code{tool-report-latex} & \code{job\_review\_data\_indexing}, report \& dossier jobs & Enabled & Offline FTS5 shard validation and deterministic networkless LaTeX/TikZ PDF compilation \\
+\end{longtable}}
+
+\subsection{Language and Ecosystem Support Matrix}
+
+{\fontsize{7.3}{9.3}\selectfont
+\setlength{\tabcolsep}{3.5pt}
+\setlength{\LTleft}{0pt}
+\setlength{\LTright}{0pt}
+\begin{longtable}{@{}L{20mm}L{27mm}L{21mm}L{16mm}L{23mm}L{28mm}L{24mm}@{}}
+  \caption{Language and ecosystem support matrix across build capture, analysis, and validation.}
+  \label{tab:languages} \\
+  \toprule
+  \rowcolor{panel} \textbf{\color{brand}Target Family} & \textbf{\color{brand}Isolated Build \& Capture} & \textbf{\color{brand}Source SAST} & \textbf{\color{brand}CodeQL} & \textbf{\color{brand}AST / Graph} & \textbf{\color{brand}Compiled / Binary} & \textbf{\color{brand}PoC \& Patch} \\
+  \midrule
+  \endfirsthead
+  \toprule
+  \rowcolor{panel} \textbf{\color{brand}Target Family} & \textbf{\color{brand}Isolated Build \& Capture} & \textbf{\color{brand}Source SAST} & \textbf{\color{brand}CodeQL} & \textbf{\color{brand}AST / Graph} & \textbf{\color{brand}Compiled / Binary} & \textbf{\color{brand}PoC \& Patch} \\
+  \midrule
+  \endhead
+  \midrule
+  \multicolumn{7}{r}{\textit{\color{muted}Continued on next page}} \\
+  \endfoot
+  \bottomrule
+  \endlastfoot
+
+  \textbf{C / C++ (Linux)} & \code{project\_build} + \code{language\_build} + \code{sanitizer\_build} (\code{compile\_commands}) & Semgrep, OpenGrep, SEI CERT, Cppcheck & \code{cpp} + CERT + graph & Tree-sitter, \code{clangd}, Clang AST, LLVM IR, Alt.\ CPG (+ opt-in SVF/Joern) & CSA, \code{clang-tidy}, Infer, opt-in CBMC (\code{--cbmc}), DWARF, Blint, \code{cve-bin-tool}, Native SBOM & Clang AST policy + object/\code{-fsyntax-only} replay \\
+  \textbf{C / C++ (Windows MSVC)} & Opt-in commissioned Windows MSVC worker & Semgrep, OpenGrep, SEI CERT, Cppcheck & \code{cpp} (when captured) & Tree-sitter AST/CFG, Alt.\ CPG & Native PDB symbols (\code{--compiler-target msvc}), PE Blint & Static/lexical checks (or Linux Clang unit) \\
+  \textbf{Java / Kotlin (JVM)} & Gradle \& Maven (\code{jvm\_build\_actions} + bytecode) & Semgrep, OpenGrep, CERT, PMD, SpotBugs, MobSFScan & \code{java} + graph & Tree-sitter AST/CFG, Alt.\ CPG & Archive/JAR indexing, SCA call reachability & Lexical policy + blinded semantic review \\
+  \textbf{Python} & Isolated \code{python} buildenv + wheel/venv & Semgrep, OpenGrep & \code{python} + graph & Tree-sitter AST/CFG, Alt.\ CPG & Python \code{ast} syntax check + SCA reachability & Python AST check + blinded semantic review \\
+  \textbf{Go} & Isolated \code{go} buildenv + binary capture & Semgrep, OpenGrep, Gosec & \code{go} + graph & Tree-sitter AST/CFG, Alt.\ CPG & DWARF symbols, Blint, \code{cve-bin-tool}, SCA reachability & Lexical policy + blinded semantic review \\
+  \textbf{Rust} & Isolated \code{rust} buildenv + Cargo capture & Semgrep, OpenGrep & \code{rust} + graph & Tree-sitter AST/CFG, Alt.\ CPG & DWARF symbols, Blint, \code{cve-bin-tool}, SCA reachability & Lexical policy + blinded semantic review \\
+  \textbf{JS / TypeScript} & Isolated \code{node}/\code{typescript} buildenv & Semgrep, OpenGrep & \code{javascript} + graph & Tree-sitter AST/CFG, Alt.\ CPG & Lockfile SBOM \& SCA reachability & Lexical policy + blinded semantic review \\
+  \textbf{C\# / .NET} & Isolated \code{dotnet} buildenv + assembly capture & Semgrep, OpenGrep & \code{csharp} + graph & Tree-sitter AST/CFG, Alt.\ CPG & Portable PDB / assembly indexing, SCA reachability & Lexical policy + blinded semantic review \\
+  \textbf{PHP} & Isolated \code{php} buildenv & Semgrep, OpenGrep, PHPCS, PHPStan, Psalm & --- (named gap) & Tree-sitter AST/CFG, Alt.\ CPG & Composer SBOM \& SCA reachability & Lexical policy + blinded semantic review \\
+  \textbf{Ruby} & Catalog \& source analysis & Semgrep, OpenGrep & \code{ruby} + graph & Tree-sitter AST/CFG, Alt.\ CPG & Bundler SBOM \& OSV matching & Lexical policy + blinded semantic review \\
+  \textbf{WebAssembly} & \code{audit-buildenv-rust-wasm} & Semgrep, OpenGrep (host) & Host (\code{rust}/\code{cpp}) & Tree-sitter AST/CFG, Alt.\ CPG & WASM artifact indexing \& import/export inspection & Host-language policy checks \\
+  \textbf{Unity Projects} & C\#/native catalog + SPDX 2.3 + opt-in Unity executor & Semgrep, OpenGrep & \code{csharp} / \code{cpp} & Tree-sitter AST/CFG, Alt.\ CPG & Native plugin binary/symbol analysis & Lexical/native checks per component \\
+  \textbf{CI/CD, Docker, IaC, Shell} & Static environment \& workflow parsers & Actionlint, Zizmor, Hadolint, Checkov, Trivy, ShellCheck & \code{actions} (GH Actions) & Workflow \& privilege hierarchy graph & Pipeline secret/permission blast-radius findings & Manual/static review \\
+  \textbf{Prebuilt Binaries} & Pre-run \code{appsec-review binary-decompile} & --- & --- & Ghidra function \& call tables & \code{tool-ghidra} pseudo-C, Blint, \code{cve-bin-tool}, DWARF/PDB & Binary-evidence anchors (\code{binary-evidence} skill) \\
+\end{longtable}}
+
+\clearpage
+\subsection{Bounded Worker and MCP Retrieval Surface (31 Tools)}
+
+Model cells (in-process via \code{CellCapability}) and external MCP clients (via \code{appsec-review-mcp}) query the accepted run index through \textbf{31 bounded, injection-safe retrieval tools} (\code{src/appsec\_review/mcp/schema.py}):
+
+\begin{table}[!ht]
+  \centering
+  \fontsize{8.0}{10.2}\selectfont
+  \begin{tabularx}{\linewidth}{@{}L{43mm}Y@{}}
+    \toprule
+    \rowcolor{panel} \textbf{\color{brand}Retrieval Category} & \textbf{\color{brand}Tool Identifiers} \\
+    \midrule
+    \textbf{Core Evidence \& Source (7)} & \code{search}, \code{find}, \code{read\_excerpt} (SHA-256 verified windows), \code{trace}, \code{resolve\_evidence}, \code{coverage}, \code{query\_dataset\_inventory} \\
+    \textbf{Syntax, CFG, CPG \& CodeQL (10)} & \code{query\_syntax}, \code{query\_cfg\_function}, \code{query\_guard\_dominators}, \code{query\_cpg\_slice}, \code{query\_call\_paths}, \code{query\_code\_graph}, \code{list\_codeql\_databases}, \code{query\_codeql\_neighborhood}, \code{query\_codeql}, \code{query\_precomputed} \\
+    \textbf{Scanners, Symbols, Binaries \& SCA (7)} & \code{query\_observations}, \code{query\_debug\_symbols}, \code{query\_artifacts}, \code{query\_build\_security}, \code{query\_ci\_configuration}, \code{query\_sca\_reachability}, \code{query\_sanitizer\_readiness} \\
+    \textbf{Posture, Boundaries \& Context (7)} & \code{query\_threat\_boundaries}, \code{query\_owasp\_workbench}, \code{query\_owasp\_gaps}, \code{query\_doc\_drift}, \code{query\_change\_context}, \code{query\_hotspots}, \code{query\_engineering\_signals} \\
+    \bottomrule
+  \end{tabularx}
+  \caption{All 31 read-only retrieval tools exposed to workers and \code{appsec-review-mcp}.}
+  \label{tab:retrieval-tools}
+\end{table}
+
+% ============================================================================
+% SECTION 4: RUNTIME MODEL PROFILES AND SELECTION GUIDE
+% ============================================================================
+\section{Runtime Model Profiles and Selection Guide}
+\label{sec:profiles}
+
+\code{appsec-review} ships \textbf{17 closed-allowlist model profiles} (base \code{dev} in \code{appsec-review.toml} plus 16 overlays under \code{profiles/*.toml}). Select a profile via \code{--profile <name>} (\code{-Profile <name>} in PowerShell) or \code{APPSEC\_REVIEW\_PROFILE=<name>}. Profile bytes and hashes are frozen into \code{runs/<run-id>/data/configuration/resolved.json} at run start.
+
+\subsection{All 17 Shipped Model Profiles}
+
+{\fontsize{7.2}{9.2}\selectfont
+\setlength{\tabcolsep}{3.5pt}
+\setlength{\LTleft}{0pt}
+\setlength{\LTright}{0pt}
+\begin{longtable}{@{}L{30mm}L{15mm}L{37mm}L{35mm}L{17mm}L{27mm}@{}}
+  \caption{Complete inventory of all 17 shipped runtime model profiles.}
+  \label{tab:all-profiles} \\
+  \toprule
+  \rowcolor{panel} \textbf{\color{brand}Profile} & \textbf{\color{brand}Transport} & \textbf{\color{brand}Primary / Discovery} & \textbf{\color{brand}Verifier \& Adversarial} & \textbf{\color{brand}Teams (ISR/Club)} & \textbf{\color{brand}Best Used For} \\
+  \midrule
+  \endfirsthead
+  \toprule
+  \rowcolor{panel} \textbf{\color{brand}Profile} & \textbf{\color{brand}Transport} & \textbf{\color{brand}Primary / Discovery} & \textbf{\color{brand}Verifier \& Adversarial} & \textbf{\color{brand}Teams (ISR/Club)} & \textbf{\color{brand}Best Used For} \\
+  \midrule
+  \endhead
+  \midrule
+  \multicolumn{6}{r}{\textit{\color{muted}Continued on next page}} \\
+  \endfoot
+  \bottomrule
+  \endlastfoot
+
+  \code{dev} \textit{(default)} & \code{claude-cli} & \code{claude-haiku-5-5} & \code{claude-sonnet-5-5} (\code{planner}, \code{verifier}) --- \textbf{distinct} & 3 / 2 (200 cap) & Fast local development, smoke checks, low-cost validation \\
+  \code{wsollers1-dev} & \code{claude-cli} & Inherits \code{dev} (\code{claude-haiku-5-5}) & Inherits \code{dev} + 64k/8k 8-turn OWASP budget & 3 / 2 (200 cap) & Host-tuned dev runs on \code{WSOLLERS1} (\code{-dev} override eligible) \\
+  \code{prod} & \code{claude-cli} & \code{claude-fable-5-2} (\code{high}) & \code{claude-sonnet-5-5} (\code{blue}) + \code{claude-opus-5-5} (\code{verifier}) --- \textbf{3-way distinct} & 7 / 2 (\code{"all"}) & Production audits on Claude CLI (\code{ship\_blocking} eligible) \\
+  \code{fast-triage} & \code{claude-cli} & \code{claude-fable-5-2} (\code{high}/\code{med}, 128k/32k) & \code{claude-sonnet-5-5} (\code{blue}/rev) + \code{claude-opus-5-5} (\code{verifier}) --- \textbf{3-way} & 4 / off (40 pkgs, 45m, 50M) & Bounded 45-min Claude CLI fast triage (Club disabled) \\
+  \rowcolor{evidence-fill} \textbf{\code{copilot-prod-neon}} & \code{copilot-sdk} & \textbf{\code{gemini-4-neon}} (\code{high} discovery, \code{inside\_out}, reconcile, judge, PoC; \code{med} planner/OWASP/rem; Hydrogen failover); \textbf{\code{gpt-6.3-astra}} (plan, post-build, SCA, triage, Club Turn-0/\code{outside\_in}) & \textbf{\code{claude-sonnet-5.5}} (\code{high}) on \code{independent\_verifier} (\textbf{3rd-family distinct} $\to$ \code{ship\_blocking}); \textbf{\code{gpt-6.3-astra}} on \code{blue}, Club blue, OWASP \& rem reviewer & 7 / 6 (\code{"all"}, 10B/1B, 14 inflight) & \textbf{Recommended tri-family Copilot production profile} \\
+  \textbf{\code{copilot-prod-neon-hydrogen}} & \code{copilot-sdk} & \textbf{\code{gemini-4-neon}} (\code{high} analytical/discovery/adversarial/verifier/judge/PoC; \code{med} repair/OWASP/triage/rem) & \textbf{\code{gemini-4-neon}} + automatic \textbf{\code{gemini-4-hydrogen}} failover on Attempt-3 timeouts \& cyber refusals & 7 / 6 (\code{"all"}, 10B/1B, 12 inflight) & \textbf{Astra-free} Copilot production (100\% Neon + Hydrogen failover) \\
+  \textbf{\code{copilot-prod-neon-no-build}} & \code{copilot-sdk} & Identical tri-family \code{gemini-4-neon} + \code{gpt-6.3-astra} routing with \code{[build\_capture] mode="disabled"} & Identical \code{claude-sonnet-5.5} verifier + \code{gpt-6.3-astra} blue/reviewer routing & 7 / 14 (\code{"all"}, source-only) & Controlled source-only (\code{--no-build}) A/B counterpart to \code{copilot-prod-neon} \\
+  \rowcolor{evidence-fill} \textbf{\code{copilot-prod-hybrid}} & \code{copilot-sdk} & Same tri-family \code{gemini-4-neon} + \code{gpt-6.3-astra} discovery/planning routing as \code{copilot-prod-neon} & Same \code{claude-sonnet-5.5} verifier + \code{gpt-6.3-astra} blue/reviewer routing as \code{copilot-prod-neon} & 7 / 6 (\code{"all"}, 10B/1B, 14 inflight) & Tri-family Copilot production alias matching \code{copilot-prod-neon} \\
+  \code{copilot-fast-triage} & \code{copilot-sdk} & \code{gemini-4-carbon} (\code{high}/\code{med}, 200K/32k, 240s) + \code{gpt-6.3-astra} (plan, build, SCA, triage) & \code{gpt-6.3-astra} on \code{blue}, \code{independent\_verifier} (\textbf{distinct} vs Carbon $\to$ \code{ship\_blocking}) \& reviewers & 4 / off (40 pkgs, 45m, 50M) & Bounded 45-min Copilot SDK fast triage (Club disabled) \\
+  \code{copilot-prod} & \code{copilot-sdk} (+ Claude CLI, T-5270) & \code{claude-sonnet-5.5} (\code{high}, 800k/256k) & \code{claude-opus-5.5} (\code{strong} on verifier, judge, OWASP rev) --- \textbf{distinct} & 7 / 4 (\code{"all"}) & Mixed-provider production (note T-5270 all-Copilot guard caveat) \\
+  \code{copilot-carbon-prod} & \code{copilot-sdk} & \code{gemini-4-carbon} (\code{high}, 800k/256k) & \code{gemini-4-carbon} (\code{strong}) --- uniform model & 7 / 4 (\code{"all"}) & Single-family Gemini 4 Carbon production via Copilot SDK \\
+  \code{copilot-prod-astra-6.2} & \code{copilot-sdk} & \code{gpt-6.2-astra} (\code{high}, 800k/256k) & \code{gpt-6.2-astra} (\code{strong}) --- uniform model & 7 / 4 (\code{"all"}) & Single-family GPT 6.2 Astra production via Copilot SDK \\
+  \code{copilot-prod-opus-5.5} & \code{copilot-sdk} & \code{claude-opus-5.5} (\code{high}, 800k/256k) & \code{claude-opus-5.5} (\code{strong}) --- uniform model & 7 / 4 (\code{"all"}) & Single-family Claude Opus 5.5 production via Copilot SDK \\
+  \code{copilot-dev} & \code{copilot-sdk} (+ Claude CLI, T-5270) & \code{claude-haiku-5.5} (800k/256k; 200k/64k Club) & Inherited Claude CLI \code{planner}/\code{verifier} (T-5270) & 7 / 4 (\code{"all"}) & Legacy Copilot Haiku development overlay \\
+  \code{copilot-dev-astra-6.2} & \code{copilot-sdk} & \code{gpt-6.2-astra} (\code{high}, 800k/256k; 400k Club) & \code{gpt-6.2-astra} --- uniform comparison & 7 / 4 (\code{"all"}) & Equal-capacity model benchmark (Astra 6.2) \\
+  \code{copilot-dev-gemini} & \code{copilot-sdk} & \code{gemini-4-carbon} (\code{high}, 800k/256k; 400k Club) & \code{gemini-4-carbon} --- uniform comparison & 7 / 4 (\code{"all"}) & Equal-capacity model benchmark (Gemini 4 Carbon) \\
+  \code{copilot-dev-opus-5.5} & \code{copilot-sdk} & \code{claude-opus-5.5} (\code{high}, 800k/256k) & \code{claude-opus-5.5} --- uniform comparison & 7 / 4 (\code{"all"}) & Equal-capacity model benchmark (Claude Opus 5.5) \\
+\end{longtable}}
+
+\subsection{Tri-Family Role Specialization in Neon and Hybrid Profiles}
+
+In \code{copilot-prod-neon} and \code{copilot-prod-hybrid}, empirical evaluation across live runs showed that frontier models differ in cyber-safety refusal behavior, context-tier prompt caps, and affirmative versus skeptical reasoning:
+
+\begin{enumerate}
+  \item \textbf{Affirmative discovery \& code synthesis (\code{gemini-4-neon}, standard $\le$200K in / 32,768 out, 300--360s, \code{max\_turns = 4}):} Assigned at \code{high} to \code{models.default} (Red analysts \& hunters with consolidated \code{red\_output} caps: 196,608 bytes, 16 proposals, 128 obligations), Club \code{club\_inside\_out\_reviewer} and tool-free \code{club\_team\_lead} reconciliation (with \code{gemini-4-hydrogen} / \code{astra} rescue, 1200s assignment ceiling across \code{teams = 6} and \code{max\_concurrent\_inflight\_calls = 14} split 8 Neon / 6 Astra), conflict-gated \code{models.strong} (\code{adjudication\_judge} with \code{when = "conflict"} and \code{r3\_tiebreak\_enabled = true}), and \code{poc\_writer}; and at \code{medium} to \code{models.planner}, OWASP \code{direct}-flow \code{control\_assessor} (\code{max\_source\_lines = 800}, \code{max\_queries = 24}, \code{max\_evidence\_per\_component = 400}, \code{max\_subjects\_per\_control = 32}, parallel request parts, and \code{gpt-6.3-astra} batch timeout rescue), and \code{remediation\_writer}. On timeout or cyber-safety refusal, \code{execution.py} applies a 3-tier ladder (Attempt-2 \code{medium} step-down $\to$ Attempt-3 / refusal failover to \code{gemini-4-hydrogen} at \code{high}), while \code{usage.py} tracks per-subcall \code{peak\_input\_tokens} and \code{peak\_output\_tokens} and \code{cells.py} enforces an empirical JSON \code{transcript\_byte\_ceiling}.
+  \item \textbf{True 3rd-family blind independent verification (\code{claude-sonnet-5.5}, \code{high}, $\le$200K in / 32,768 out, 300s, \code{max\_turns = 4}):} Assigned to \code{models.verifier} (\code{independent\_verifier} and attack-chain \code{weakest\_link\_verifier}), ensuring \code{model\_distinct == True} and \code{ship\_blocking} eligibility across both Google \code{gemini-4-neon} (Lane A/B \& Club \code{inside\_out}) and OpenAI \code{gpt-6.3-astra} (Club \code{outside\_in}) origin claims, with fail-closed R6 blindness receipts (\code{verifier-request-check/1}, \code{verifier-structure-capture/1}).
+  \item \textbf{Skeptical falsification, specification reading \& fast triage (\code{gpt-6.3-astra}, standard $\le$256K in / 128K out, $\le$300s):} Assigned to \code{job\_target\_analysis\_plan}, \code{job\_project\_build}, \code{job\_post\_build\_security\_assessment}, \code{job\_dependency\_intelligence}, 4-worker parallel \code{models.triage} (with \code{binary-hardening-rules/1} and YAML/HCL/Dockerfile/JSON manifest excerpts), Club Turn-0 \code{select\_and\_frame\_area} (\code{A1..Am} pinned labels) and \code{club\_outside\_in\_reviewer}, \code{models.blue} (\code{blue\_team\_refuter}), batched \code{club\_blue\_challenger}, 6-worker parallel OWASP blinded \code{reviewer}, and 4-worker \code{remediation\_validation} \code{reviewer}. Per-thread \code{worker\_scope()} reuses warm \code{CopilotClient} processes alongside microsecond \code{JobBudget} locks and \code{<untrusted\_target\_data\_...>} prompt-boundary sanitization (\code{untrusted-target-boundary/1}).
+  \item \textbf{Python-local \code{WireCodec} prompt compaction (\code{src/appsec\_review/inference/wire\_codec.py}):} Holds 64-hex SHA-256 digests, full typed citation envelopes, and routing metadata in Python memory for one LLM call, sending compact aliases over the wire (\code{R*}/\code{O*}/\code{E*}/\code{X*} in OWASP, \code{L*} in triage, \code{A*}/\code{CU*}/\code{B*}/\code{S*} in post-build assessment, and \code{E*} + line-numbered sources/diffs in remediation) and reconstituting exact canonical structures before schema and integrity validation.
+\end{enumerate}
+
+\begin{notebox}[feedback-accent]{Distinct-Model \code{ship\_blocking} Policy}
+Under \code{verification.require\_distinct\_model\_for\_ship\_blocking = true}, \code{ship-block-policy/1} compares the Red discovery model against \code{independent\_verifier}. \code{dev}, \code{prod}, \code{fast-triage}, \code{copilot-prod}, \code{copilot-fast-triage}, and \textbf{\code{copilot-prod-neon} / \code{copilot-prod-hybrid}} satisfy cross-model distinctness (\code{model\_distinct == True}) for \textbf{\code{ship\_blocking}} on eligible confirmed findings. Uniform profiles (\code{copilot-carbon-prod}, \code{copilot-prod-astra-6.2}, \code{copilot-prod-opus-5.5}, \code{copilot-dev-*}) assign \code{ship\_blocking\_pending\_distinct\_verification} instead.
+\end{notebox}
+
+% ============================================================================
+% SECTION 5: OPERATOR DAY-1 SETUP GUIDE
+% ============================================================================
+\section{Operator Day-1 Setup Guide}
+\label{sec:day1}
+
+\subsection{Step 1: Host Prerequisites and Filesystem Custody}
+
+\begin{itemize}
+  \item \textbf{OS \& Filesystem:} Run on \textbf{Linux x86-64} or \textbf{Windows with WSL 2 (Ubuntu)}. Keep the repository, \code{.venv}, \code{targets/}, \code{runs/}, and \code{data/} on native Linux \code{ext4} (e.g.\ \code{\textasciitilde/projects/appsec-review}), \textbf{never} on \code{/mnt/c} or \code{/mnt/f} NTFS mounts (which break POSIX path-custody checks and severely degrade build and CodeQL I/O).
+  \item \textbf{WSL 2 Memory Sizing (\code{\%UserProfile\%\textbackslash.wslconfig}):} CodeQL, C++ builds, and FTS indexing are memory-intensive. Configure at least \code{16GB}--\code{32GB} RAM (\code{memory=16GB}, \code{swap=8GB}) before running \code{wsl --shutdown}.
+  \item \textbf{Core Packages:} \code{git}, \code{python3.12}, \code{python3.12-venv}, Docker Engine with \code{docker buildx}, and Docker Compose v2 (\code{docker compose version}).
+\end{itemize}
+
+\begin{codepanel}
+\begin{lstlisting}
+git clone https://github.com/wsollers/appsec-review.git ~/projects/appsec-review
+cd ~/projects/appsec-review
+python3.12 -m venv .venv
+. .venv/bin/activate
+python -m pip install --upgrade pip
+python -m pip install -e '.[test,dagster,copilot]'
+python -c "import appsec_review; print(appsec_review.__file__)"   # verify checkout-local .venv
+\end{lstlisting}
+\end{codepanel}
+
+\subsection{Step 2: Configure Model Provider Authentication}
+
+Choose one (or both) provider transports:
+
+\begin{itemize}
+  \item \textbf{Option A --- GitHub Copilot SDK (\code{copilot-prod-neon}, \code{copilot-prod-hybrid}, \code{copilot-*}):} Uses a dedicated login directory (\code{\textasciitilde/.config/appsec-review/copilot} or \code{APPSEC\_COPILOT\_HOME}), completely isolated from Git/\code{gh} credentials (\code{GH\_TOKEN}, \code{GITHUB\_TOKEN}, and \code{COPILOT\_GITHUB\_TOKEN} are stripped from worker environments):
+\end{itemize}
+
+\begin{codepanel}
+\begin{lstlisting}
+python -m copilot download-runtime
+env -u GH_TOKEN -u GITHUB_TOKEN -u COPILOT_GITHUB_TOKEN \
+  COPILOT_HOME="$HOME/.config/appsec-review/copilot" copilot login --device-code
+APPSEC_REVIEW_PROFILE=copilot-prod-hybrid python -c \
+  "from appsec_review.inference.copilot_sdk import verify; print(verify())"
+\end{lstlisting}
+\end{codepanel}
+
+\begin{itemize}
+  \item \textbf{Option B --- Claude Code CLI (\code{dev}, \code{wsollers1-dev}, \code{prod}, \code{fast-triage}):} Install \code{claude} inside Linux/WSL, sign in, and verify \code{claude --version}.
+\end{itemize}
+
+\subsection{Step 3: Build, Smoke, Pin, and Sign Container Images}
+
+Run the automated host-preparation workflow (\code{scripts/run-readiness.sh --dry-run} first to inspect every step) or execute the steps explicitly:
+
+\begin{codepanel}
+\begin{lstlisting}
+# 1. Validate catalog locks, build all enabled base/buildenv/tool images offline, and smoke-test them
+containers/build-all.sh --validate-only
+containers/build-all.sh build --all --jobs 4 --continue-on-error
+containers/build-all.sh smoke --all
+
+# 2. Build local CodeQL source/runner images (Linux/WSL only) and warm custom graph-export QL packs
+containers/tools/codeql/build-source-image.sh
+scripts/compile-codeql-queries.sh
+
+# 3. Record local daemon image-ID pins in ignored host bindings
+appsec-review update-image-pins --write
+
+# 4. Generate/install operator Ed25519 signing key and sign pinned images (docs/operations/signing.md)
+appsec-review signing keygen
+appsec-review signing install-trust-anchors
+appsec-review signing sign-image --all-pinned
+\end{lstlisting}
+\end{codepanel}
+
+\textbf{\code{exe-viewer} (\code{peelf\_viewer} v1.1.0) source:} The \code{tool-exe-viewer} image installs the release archive published by \url{https://github.com/wsollers/exe_viewer} and pinned in \code{containers/tools/exe-viewer/assets.lock.json}. Running \code{containers/build-all.sh build --all} (or \code{build tool-exe-viewer}) downloads and hash-verifies it automatically before the offline image build.
+
+\subsection{Step 4: Sync Offline Vulnerability and Threat Feeds}
+
+Populate \code{data/feeds/} (NVD, CISA KEV, OSV, EPSS, MITRE CWE/CAPEC/ATT\&CK, Grype DB, and \code{cve-bin-tool} DB) before your first offline scan:
+
+\begin{codepanel}
+\begin{lstlisting}
+export NVD_API_KEY="<optional-nvd-api-key>"
+appsec-review run job_third_party_data_sync --trigger manual
+\end{lstlisting}
+\end{codepanel}
+
+\subsection{Step 5: Bootstrap and Start the Local Dagster Stack}
+
+The Dagster deployment image is \textbf{tooling only}; your checkout is bind-mounted read-only at \code{/opt/app}, and \code{lifecycle.py} signs the mounted Python modules at launch (\code{docs/\allowbreak architecture/\allowbreak deployment-\allowbreak image-\allowbreak and-\allowbreak source-\allowbreak mount.md}):
+
+\begin{codepanel}
+\begin{lstlisting}
+python deploy/dagster/bin/bootstrap.py
+scripts/stack-start.sh --profile copilot-prod-hybrid
+scripts/stack-status.sh
+\end{lstlisting}
+\end{codepanel}
+
+The Dagster UI is served locally at \code{http://127.0.0.1:3000}.
+
+% ============================================================================
+% SECTION 6: OPERATOR DAY-2 OPERATIONS
+% ============================================================================
+\section{Operator Day-2 Operations: Running, Monitoring, and Recovering Reviews}
+\label{sec:day2}
+
+\subsection{Preparing a Target Checkout or Multi-Repository System}
+
+\begin{itemize}
+  \item \textbf{Single local checkout:} Clone the target repository under \code{targets/<name>} (ignored by Git) and check out the exact commit SHA you intend to audit. Never pull, edit, or switch branches inside \code{targets/<name>} while a run is active. For blind benchmarks, never place answer keys or evaluator guides (\code{PLANTED.md}, \code{appsec-multi-vuln-guide}) inside \code{targets/} or the repository.
+  \item \textbf{Multi-repository composed system:} Declare components (Git commits with submodules, Perforce changelists, or GitLab/Gerrit/Azure DevOps review revisions) under \code{[[target\_acquisition.systems]]} in \code{appsec-review.toml}; \code{job\_target\_acquisition} acquires and hash-verifies them into \code{targets/<system>/<component>/} automatically.
+\end{itemize}
+
+\subsection{Launching a Review}
+
+\textbf{Via the guarded Dagster operator wrapper} (recommended for full concurrent execution; switching between Claude and Copilot provider families requires \code{scripts/stack-restart.sh --profile <new-profile>}):
+
+\begin{codepanel}
+\begin{lstlisting}
+# Standard full review using the role-specialized Copilot hybrid/neon profile
+scripts/review-start.sh --profile copilot-prod-hybrid --target appsec-multi-vuln
+
+# Switch between profiles within the same provider family per run without restarting:
+scripts/review-start.sh --profile copilot-carbon-prod --target appsec-multi-vuln
+
+# Optional: enable CBMC bounded model checking (--cbmc) or skip it per run (--no-cbmc):
+scripts/stack-restart.sh --profile copilot-prod-hybrid --cbmc
+scripts/review-start.sh --profile copilot-prod-hybrid --target appsec-multi-vuln --cbmc
+\end{lstlisting}
+\end{codepanel}
+
+\textbf{Via the direct CLI} (parallel \code{GraphRunner} execution without Dagster or Postgres):
+
+\begin{codepanel}
+\begin{lstlisting}
+# Zero-ceremony local review (parallel ready-DAG, optional Ghidra binary pre-staging):
+appsec-review quick-review targets/appsec-multi-vuln --profile copilot-fast-triage --max-workers 4
+appsec-review quick-review targets/my-cpp-app --profile copilot-prod-neon --decompile-binaries
+
+# Full explicit CLI graph start (add --cbmc to opt into CBMC, or --no-build for source-only):
+appsec-review --profile copilot-prod-neon start --target targets/appsec-multi-vuln
+# Optional native PDB symbol lane (defaults to clang/DWARF):
+appsec-review --profile copilot-prod-neon start --target targets/my-cpp-app --compiler-target msvc
+# Multi-component system:
+appsec-review --profile copilot-prod-neon start --system storefront
+# Export GitHub PR comments, Issues, and Code Scanning SARIF after a completed run:
+appsec-review export-github --run-id <RUN_ID> --repo owner/repo --pr 42 --diff-file pr.diff
+\end{lstlisting}
+\end{codepanel}
+
+\subsection{Monitoring an Active Run and Interactive Inspection}
+
+\begin{table}[htbp]
+  \centering
+  \fontsize{7.8}{9.9}\selectfont
+  \begin{tabularx}{\linewidth}{@{}L{34mm}L{66mm}Y@{}}
+    \toprule
+    \rowcolor{panel} \textbf{\color{brand}Task} & \textbf{\color{brand}Command} & \textbf{\color{brand}Notes} \\
+    \midrule
+    Dagster run \& step status & \code{scripts/review-status.sh} & Active/recent runs, elapsed time, executing steps \\
+    Stream job transitions & \code{scripts/review-watch.sh --run <DAGSTER\_UUID>} & Prints one line per started job; exits \code{0}/\code{1} \\
+    Tail structured logs & \code{appsec-review logs --run-id <RUN\_ID> --follow} & Supports \code{--job}, \code{--step}, \code{--task}, \code{--level ERROR} \\
+    Live/completed HTML UI & \code{python scripts/live-run-report.py --run-id <RUN\_ID>} & Read-only UI on \code{127.0.0.1:8765} (auto-refresh 300s); \code{--export-html <path>} saves a snapshot \\
+    Operational \& model metrics & \code{appsec-review metrics --run-id <RUN\_ID>} & Token, turn, latency, and completion counters \\
+    Cell spend \& failures & \code{python scripts/cell-outcomes.py --run runs/<RUN\_ID>} & Per-role/per-package attempts, tool errors, wall time \\
+    Finding \& Club inspector & \code{python -m appsec\_review.observability.findings independent-club --run runs/<RUN\_ID>} & Subcommands: \code{snapshot}, \code{scorecard}, \code{crash-ingest}, \code{audit-sample}, \code{decision-audit}, \code{bounded-club}, \code{independent-club} \\
+    External MCP server & \code{appsec-review-mcp} & Exposes 31 read-only tools over stdio \\
+    Stop an active review & \code{scripts/review-stop-id.sh <DAGSTER\_OR\_APP\_RUN\_ID>} & Requests \code{SAFE\_TERMINATE} (\code{--now} for immediate cancel) \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Operator monitoring, inspection, and termination commands.}
+  \label{tab:monitoring}
+\end{table}
+
+\subsection{Deploying Code Changes and the Active-Run Source Freeze}
+
+While any Dagster run is \code{STARTED}, \textbf{keep the mounted checkout (\code{\textasciitilde/projects/appsec-review}) frozen}: \code{sitecustomize} verifies signed module hashes (\code{python-modules.json}) on every new step subprocess and fails closed if mounted \code{.py} files change mid-run. Develop fixes in a separate git worktree (\code{git worktree add ../appsec-review-<fix> main}), then merge to \code{main} and reload at a clean boundary when no run is active:
+
+\begin{codepanel}
+\begin{lstlisting}
+python deploy/dagster/bin/lifecycle.py reload
+# or: scripts/stack-restart.sh --code-location-only
+\end{lstlisting}
+\end{codepanel}
+
+\subsection{Topological Recovery and Targeted Job Restart}
+
+\textbf{Job is the atomic recovery boundary} (\code{docs/operations/recovery-repair.md}). Completed upstream jobs whose \code{current/status.json} (\code{appsec-review/instance-status/1}) is \code{SUCCEEDED}, \code{COMPLETED\_WITH\_GAPS}, or \code{NOT\_APPLICABLE} and whose \code{job\_config\_sha256} + \code{source\_fingerprint} match are preserved (\code{REUSE}). Failed or targeted jobs and their transitive \code{Job.consumes} / \code{schedule\_after} descendants unlink \code{current} and re-execute cleanly in a new \code{attempt\_<NNNN>/} directory (\code{RUN}) while retaining prior \code{attempt\_*} directories for forensics.
+
+\begin{codepanel}
+\begin{lstlisting}
+# 1. Always inspect the topological plan first (read-only):
+appsec-review plan-repair --run-id <RUN_ID> --target targets/<name> \
+  --restart-from-job job_security_tagging
+
+# 2. Preview exact Dagster step selection without launching:
+scripts/review-start.sh --run-id <RUN_ID> --parent-run-id <FAILED_DAGSTER_UUID> \
+  --restart-from-job job_security_tagging --dry-run
+
+# 3. Execute targeted parent-linked restart (preserves valid upstream jobs):
+scripts/review-start.sh --run-id <RUN_ID> --parent-run-id <FAILED_DAGSTER_UUID> \
+  --restart-from-job job_security_tagging
+
+# 4. Guided recovery after a code repair:
+scripts/review-recover.sh --run-id <RUN_ID> --dry-run
+scripts/review-recover.sh --run-id <RUN_ID>
+\end{lstlisting}
+\end{codepanel}
+
+\begin{notebox}[claim-accent]{Targeted Restart Warning}
+Never substitute plain \code{scripts/review-start.sh --run-id <RUN\_ID>} without \code{--parent-run-id} and \code{--restart-from-job} when you intend a targeted restart from a specific job---plain \code{review-start --run-id} schedules the entire graph.
+\end{notebox}
+
+% ============================================================================
+% SECTION 7: READING DELIVERABLES AS AN ENGINEERING AND SECURITY TEAM
+% ============================================================================
+\section{Reading Deliverables as an Engineering and Security Team}
+\label{sec:deliverables}
+
+All public reports and exports derive strictly from the single deterministic certification barrier, \code{job\_final\_publication\_gate} (\code{appsec-review/final-publication-gate/2}), never from uncertified intermediate attempts.
+
+\subsection{How to Interpret Claim States and Ship-Block Statuses}
+
+\begin{table}[htbp]
+  \centering
+  \fontsize{8.0}{10.2}\selectfont
+  \begin{tabularx}{\linewidth}{@{}L{43mm}L{58mm}Y@{}}
+    \toprule
+    \rowcolor{panel} \textbf{\color{brand}R5 Claim State} & \textbf{\color{brand}Meaning for Engineers} & \textbf{\color{brand}Recommended Action} \\
+    \midrule
+    \statuspill{verdict-confirmed}{confirmed} & All required security predicates are satisfied by complete direct evidence relations and verified by the R6-independent blind verifier without unresolved direct contradiction. & \textbf{Fix \& triage first.} Inspect the finding's protected dossier, detailed flow slices (\code{3a}/\code{3b}/\code{3c}), PoC unit test, and exact-patch proposal. \\
+    \statuspill{verdict-supported}{supported} & Strong direct evidence supports the vulnerability predicates, but independent predicate verification is incomplete or partially resolved. & \textbf{High-priority engineering review.} Treat as a substantiated lead requiring human verification of the remaining predicate. \\
+    \statuspill{verdict-not-reachable}{not\_reachable} / \statuspill{verdict-not-exploitable-in-observed-configuration}{not\_exploitable\_...} & Direct evidence contradicted \code{source\_to\_sink\_reachability} or \code{configuration\_enables} in the audited build/configuration. & \textbf{Recorded negative decision.} Keep on file if build flags, feature gates, or exposed entry points change later. \\
+    \statuspill{verdict-contradicted}{contradicted} & Direct dominating guard or invariant evidence refuted the proposed vulnerability. & \textbf{Falsified candidate.} Preserved in the claim ledger so future runs and auditors can inspect why it was dismissed. \\
+    \statuspill{verdict-insufficient-evidence}{insufficient\_evidence} / \statuspill{verdict-coverage-gap}{coverage\_gap} & Evidence in the index was insufficient to prove or refute the claim, or a required tool/cell hit a bounded gap. & \textbf{Named coverage debt---not a clean bill of health.} Check \code{gaps.jsonl} and the report's Coverage \& Limitations section. \\
+    \bottomrule
+  \end{tabularx}
+  \caption{Deterministic R5 claim states and engineering triage guidance.}
+  \label{tab:claim-states}
+\end{table}
+
+\textbf{\code{ship\_blocking} vs.\ \code{ship\_blocking\_pending\_distinct\_verification}:} Assigned by \code{ship-block-policy/1} on \code{confirmed} high/critical reachable claims. Runs with a distinct verifier model (\code{dev}, \code{prod}, \code{fast-triage}, \code{copilot-prod}, \code{copilot-fast-triage}, or \code{copilot-prod-neon}/\code{hybrid} where \code{claude-sonnet-5.5} verifies \code{gemini-4-neon} and \code{gpt-6.3-astra} discovery) assign \code{ship\_blocking}; uniform model profiles assign \code{ship\_blocking\_pending\_distinct\_verification} so release managers know R5/R6 passed on a single verifier model family.
+
+\subsection{Deliverable Map}
+
+{\fontsize{7.6}{9.6}\selectfont
+\setlength{\tabcolsep}{4pt}
+\setlength{\LTleft}{0pt}
+\setlength{\LTright}{0pt}
+\begin{longtable}{@{}L{30mm}L{30mm}L{47mm}L{58mm}@{}}
+  \caption{Complete map of gate-certified deliverables, formats, locations, and audiences.}
+  \label{tab:deliverables} \\
+  \toprule
+  \rowcolor{panel} \textbf{\color{brand}Deliverable} & \textbf{\color{brand}Producer Job / Tool} & \textbf{\color{brand}Formats \& Location} & \textbf{\color{brand}Audience \& Contents} \\
+  \midrule
+  \endfirsthead
+  \toprule
+  \rowcolor{panel} \textbf{\color{brand}Deliverable} & \textbf{\color{brand}Producer Job / Tool} & \textbf{\color{brand}Formats \& Location} & \textbf{\color{brand}Audience \& Contents} \\
+  \midrule
+  \endhead
+  \midrule
+  \multicolumn{4}{r}{\textit{\color{muted}Continued on next page}} \\
+  \endfoot
+  \bottomrule
+  \endlastfoot
+
+  \textbf{Interactive Workbench HTML, Executive Report \& Candidates A/B/C} & \code{job\_final\_report\_publication} & \code{jobs/job\_final\_report\_publication/default/current/out/final\_report\_publications/} (\code{final-report.\{json,md,html,pdf\}}, \code{executive-report-candidate-\{a,b,c\}.\{md,html,tex,pdf\}}; re-render via \code{scripts/render-report.sh}) & \textbf{Developers, security leadership \& release owners:} Technical \code{final-report/4} + CSP-locked interactive developer workbench (\code{final-report.html}) with 10-stage \code{effectiveness-funnel/1} header, rate-card cost estimates, SAST-blind Club statistics, OWASP/domain posture radar (\code{security-radar-tracker/2}, unknown axes render as \textbf{N/A}, never \code{0}), attack chains, and explicit coverage gaps \\
+  \textbf{SARIF 2.1.0 \& GitHub PR/Issue Export} & \code{job\_final\_report\_publication} + \code{appsec-review export-github} & \code{.../out/final\_report\_sarif/findings.sarif} + \code{runs/<run-id>/exports/github/} (\code{github-export-bundle/1}) & \textbf{Code-scanning / PR / Issue workflows:} Gate-certified SARIF 2.1.0 plus diff-filtered inline PR review comments (\code{pr-review-comments.json}), GitHub Security Issues, and slim reproducers (\code{poc-slim-reproducer/1}) \\
+  \textbf{Detailed Finding Report (\code{3a}/\code{3b}/\code{3c} Flows)} & \code{job\_detailed\_finding\_report} & \code{jobs/job\_detailed\_finding\_report/default/current/out/detailed\_finding\_reports/} (JSON, MD, HTML, LaTeX, PDF) & \textbf{Tech leads \& AppSec engineers:} Pairs every publishable confirmed defect with deterministic \textbf{\code{3a}} (source taint/invariant flow), \textbf{\code{3b}} (call-fanout slice from \code{alternate\_cpg} or headless \code{tool-exe-viewer}), and \textbf{\code{3c}} (intra-procedural function CFG) diagrams \\
+  \textbf{Protected Developer Dossiers} & \code{job\_dossier\_publication} & \code{jobs/job\_dossier\_publication/default/current/out/dossier\_publications/} (\code{dossier/1}, up to 128 MiB, JSON/MD/HTML/LaTeX/PDF) & \textbf{Developers fixing bugs:} Per-confirmed-finding and per-PoC-outcome package containing hash-verified source excerpts, R5/R6 predicate audit basis, \code{FlowDiagram} visuals, non-executing PoC unit test + negative control, and inert byte-offset remediation patch + 7-dimension validation receipt \\
+  \textbf{Standalone OpenVEX Export} & \code{job\_openvex\_export} & \code{jobs/job\_openvex\_export/default/current/out/openvex\_documents/} & \textbf{Supply-chain \& VEX consumers:} Deterministic model-free OpenVEX \code{affected} statements for gate-certified confirmed findings (\code{urn:appsec-review:source:<sha256>}) + protected limitations companion \\
+  \textbf{Threat Model \& STRIDE Views} & \code{job\_threat\_model\_generation}, \code{job\_threat\_model\_report} & \code{jobs/job\_threat\_model\_*/default/current/out/} & \textbf{Architects:} Compound Sugiyama DFD/STRIDE SVG views, OTM JSON, \code{.tm7}, and rendered STRIDE reports \\
+  \textbf{End-of-Run Telemetry \& Efficacy Reports} & \code{render-report.sh --kind telemetry} + \code{scripts/smoke-score.py} & \code{runs/<run-id>/data/telemetry/report/}, \code{runs/<run-id>/data/verification/} & \textbf{Platform operators \& benchmark owners:} Job/model wall-time \& token receipts, target-grouped Run-over-Run comparisons, keyed Smoke Scorecards, and offline human decision-quality grading (\code{--decision-quality}) \\
+\end{longtable}}
+
+\subsection{Further Reading}
+
+\begin{itemize}
+  \item \textbf{Developer Guide (PDF):} \code{docs/developer-guide.pdf} (source: \code{docs/developer-guide.tex})
+  \item \textbf{Executive 1-page overview:} \code{docs/overview.md}
+  \item \textbf{Full startup flags \& operator scripts:} \code{docs/operations/review-startup.md}, \code{docs/operations/operator-scripts.md}, \code{scripts/README.md}
+  \item \textbf{Topological recovery \& model profiles:} \code{docs/operations/recovery-repair.md}, \code{docs/operations/model-profiles.md}
+  \item \textbf{Inference, Club, PoC \& Remediation:} \code{docs/architecture/independent-review-club.md}, \code{docs/operations/independent-review-club.md}, \code{docs/operations/poc-generation.md}, \code{docs/operations/remediation.md}
+  \item \textbf{Indexes:} \code{docs/architecture/README.md} and \code{docs/operations/README.md}
+\end{itemize}
+
+\begin{notebox}[evidence-accent]{Rebuilding This User Guide}
+Regenerate \code{docs/user-guide.pdf} deterministically after editing \code{docs/user-guide.tex}:\\
+\code{scripts/build-user-guide.sh}\\
+The script mounts \code{docs/user-guide.tex} and \code{containers/report/latex/template/appsec-palette.tex} read-only into \code{appsec-review/tool-report-latex:1.0.0} with \code{--network none --read-only --cap-drop ALL --security-opt no-new-privileges} and \code{xelatex -no-shell-escape}, runs up to three passes until cross-references settle, and prints \code{pdfinfo} metadata plus the \code{Overfull} box count.
+\end{notebox}
+
+\end{document}
