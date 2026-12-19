@@ -175,7 +175,7 @@ def test_reported_issue_attempts_reuse_grant_counts_but_resolve_their_own_seeds(
             assert index["row_count"] == 3 and index["find_kinds"] == ["symbol"]
             calls.append(request)
             if len(calls) == 1:
-                raise ProviderError("transient provider outage", retryable=True)
+                return ModelResult({"action": "invalid"}, 20, 5)
             position = {"stance": "qualifies", "cites": ["K1"], "why": "The package identifies this symbol."}
             result = ({"predicate": "affected_construct", **position} if role == Role.BLUE_TEAM_REFUTER
                       else {"disposition": "insufficient_evidence", "per_predicate": {"affected_construct": position}})

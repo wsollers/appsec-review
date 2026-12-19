@@ -1098,8 +1098,10 @@ def test_club_verifier_last_resort_fallback_to_primary_records_v_model_distinct_
         projection=fx["projection"],
     )
     assert res is not None
-    # Primary promoted to gemini-4-hydrogen for 2 attempts, then 1 last-resort fallback to gemini-4-neon!
-    assert observed_models == ["gemini-4-hydrogen", "gemini-4-hydrogen", "gemini-4-neon"]
+    # Primary promoted to gemini-4-hydrogen (2 attempts for provider_error; 1 initial + 3 response-remediation
+    # attempts for model_output_error), then 1 last-resort fallback to gemini-4-neon!
+    expected_hydrogen = 2 if failure_kind == "provider_error" else 4
+    assert observed_models == ["gemini-4-hydrogen"] * expected_hydrogen + ["gemini-4-neon"]
     assert res.counts["confirmed"] == 1
 
     report_doc = json.loads((fx["isr_out_dir"] / "report.json").read_text(encoding="utf-8"))

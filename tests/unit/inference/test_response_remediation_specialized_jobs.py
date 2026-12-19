@@ -675,8 +675,8 @@ def test_dependency_resolution_recovers_on_attempt_3_and_exhausts_cleanly(tmp_pa
     assert len(calls_ok) == 4
 
     _assert_repair_envelope(calls_ok[1], expected_attempt=1, expect_enums=("repository.host",))
-    _assert_repair_envelope(calls_ok[2], expected_attempt=2, expect_enums=("confidence", "repository.host"))
-    _assert_repair_envelope(calls_ok[3], expected_attempt=3, expect_enums=("confidence", "repository.host"))
+    _assert_repair_envelope(calls_ok[2], expected_attempt=2, expect_enums=("repository.host",))
+    _assert_repair_envelope(calls_ok[3], expected_attempt=3, expect_enums=("repository.host",))
     assert [e["event_type"] for e in _remediation_events(run_ok)] == [
         REMEDIATION_STARTED_EVENT,
         REMEDIATION_STARTED_EVENT,
