@@ -201,8 +201,10 @@ def _classify_fault_cause(exc: BaseException | None, reasons: Sequence[str]) -> 
             return "json_parse_error"
         if fc in {"schema_mismatch", "several_objects"}:
             return "schema_validation_error"
-    if "jsondecodeerror" in joined or "not valid json" in joined:
+    if any(tok in joined for tok in ("jsondecodeerror", "json_decode_error", "failure_class=no_json_object", "not valid json")):
         return "json_parse_error"
+    if any(tok in joined for tok in ("failure_class=empty_reply", "failure_class=truncated_output", "stop_reason=max_tokens")):
+        return "empty_or_truncated_output"
     if any(tok in joined for tok in ("closed set", "must be one of", "enum", "outside the vocabulary", "invalid action", "unsupported action")):
         return "enum_violation"
     if any(tok in joined for tok in ("cite", "citation", "unseen", "label", "bijection", "obligation", "relation", "anchor", "lead_id", "candidate_id")):

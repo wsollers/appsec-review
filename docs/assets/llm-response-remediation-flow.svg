@@ -1,0 +1,134 @@
+<svg xmlns="http://www.w3.org/2000/svg" role="img" fill="#162b3a" aria-labelledby="title desc" font-family="sans-serif" viewBox="0 0 1793 1381">
+  <title id="title">Global LLM structured response contracts, input verification, and 3-attempt response remediation</title>
+  <desc id="desc">Three panels illustrate pre-dispatch input shape verification and up-front structured response contracts with enum meanings and relational invariants, the tunable N-attempt (default 3) response remediation loop across all model-calling jobs, and deterministic handoff/dossier input remediation with producer-gap/1 isolation.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#334155" />
+    </marker>
+  </defs>
+  <rect width="100%" height="100%" fill="white" />
+  <text x="28" y="39" font-size="24" font-weight="bold">Global LLM Response Contracts, Input Verification &amp; 3-Retry Remediation</text>
+  <text x="28" y="66" font-size="14">Universal structured-output contract across all 11 model-calling jobs  /  layout computed via layout_dfd</text>
+  <g transform="translate(0 96)">
+    <text x="28" y="22" font-size="20" fill="#186456" font-weight="bold">01   Input shape verification &amp; up-front structured response contract</text>
+    <text x="28" y="45" font-size="13.5">Inputs are normalized before dispatch; every prompt embeds closed JSON shape, enum meanings, and relational invariants.</text>
+    <g transform="translate(0 -42.3333)">
+      <rect x="470" y="110.333" width="1132" height="293.333" rx="10" fill="#f8fafc" stroke="#186456" stroke-width="1.5" stroke-dasharray="6 4" fill-opacity="0.55" />
+      <text x="482.0" y="125.33" font-size="12" fill="#186456" font-weight="bold">Pre-dispatch verification &amp; contract compilation (appsec_review.inference)</text>
+      <rect x="18" y="151.67" width="1584" height="376" rx="10" fill="#f8fafc" stroke="#186456" stroke-width="1.5" stroke-dasharray="6 4" fill-opacity="0.55" />
+      <text x="30.0" y="166.67" font-size="12" fill="#186456" font-weight="bold">Caller &amp; transport boundary</text>
+      <polyline points="922,227.222 862,227.222 862,216.667 712,216.667" fill="none" stroke="#186456" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="1360,195.333 1330,195.333 1330,252.222 1150,252.222" fill="none" stroke="#186456" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="712,319.667 902,319.667 902,277.222 922,277.222" fill="none" stroke="#186456" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="712,369.667 817,369.667 817,84.3333 1255,84.3333 1255,474.667 1360,474.667" fill="none" stroke="#186456" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="260,344.667 484,344.667" fill="none" stroke="#186456" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="484,216.667 260,216.667" fill="none" stroke="#186456" stroke-width="2" marker-end="url(#arrow)" />
+      <rect x="32" y="173.667" width="228" height="86" rx="8" fill="#ffffff" stroke="#186456" stroke-width="2" />
+      <text x="146.0" y="201.67" font-size="14" text-anchor="middle" font-weight="bold">Model transport</text>
+      <text x="146.0" y="220.67" font-size="11.5" text-anchor="middle">copilot-sdk / claude-cli</text>
+      <text x="146.0" y="237.67" font-size="11" fill="#334155" text-anchor="middle">/ anthropic-api (tool-free)</text>
+      <rect x="32" y="301.667" width="228" height="86" rx="8" fill="#ffffff" stroke="#186456" stroke-width="2" />
+      <text x="146.0" y="329.67" font-size="14" text-anchor="middle" font-weight="bold">Job &amp; cell inputs</text>
+      <text x="146.0" y="348.67" font-size="11.5" text-anchor="middle">ModelRequest / ReviewModelRequest</text>
+      <text x="146.0" y="365.67" font-size="11" fill="#334155" text-anchor="middle">summary, task_input, transcript</text>
+      <rect x="484" y="173.667" width="228" height="86" rx="8" fill="#f7fafc" stroke="#186456" stroke-width="2" />
+      <text x="598.0" y="201.67" font-size="14" text-anchor="middle" font-weight="bold">WireCodec &amp; boundary</text>
+      <text x="598.0" y="220.67" font-size="11.5" text-anchor="middle">wire_codec.py + untrusted_boundary</text>
+      <text x="598.0" y="237.67" font-size="11" fill="#334155" text-anchor="middle">R*/O*/E*/L* aliases &amp; HMAC tags</text>
+      <rect x="484" y="297.667" width="228" height="94" rx="8" fill="#f7fafc" stroke="#186456" stroke-width="2" />
+      <text x="598.0" y="329.67" font-size="14" text-anchor="middle" font-weight="bold">Input shape verifier</text>
+      <text x="598.0" y="348.67" font-size="11.5" text-anchor="middle">input_verification.py</text>
+      <text x="598.0" y="365.67" font-size="11" fill="#334155" text-anchor="middle">UTF-8/JSON, allowlists, enums</text>
+      <rect x="922" y="205.222" width="228" height="94" rx="8" fill="#f7fafc" stroke="#186456" stroke-width="2" />
+      <text x="1036.0" y="237.22" font-size="14" text-anchor="middle" font-weight="bold">ResponseContract compiler</text>
+      <text x="1036.0" y="256.22" font-size="11.5" text-anchor="middle">response_contract.py</text>
+      <text x="1036.0" y="273.22" font-size="11" fill="#334155" text-anchor="middle">Skeletons + closed keys + relations</text>
+      <rect x="1360" y="152.333" width="228" height="86" rx="4" fill="#f7fafc" stroke="#186456" stroke-width="2" />
+      <text x="1474.0" y="180.33" font-size="14" text-anchor="middle" font-weight="bold">Enum meanings &amp; schemas</text>
+      <text x="1474.0" y="199.33" font-size="11.5" text-anchor="middle">enum_meanings.py + docs/schemas</text>
+      <text x="1474.0" y="216.33" font-size="11" fill="#334155" text-anchor="middle">Allowed sets + per-token meanings</text>
+      <rect x="1360" y="431.667" width="228" height="86" rx="4" fill="#f7fafc" stroke="#186456" stroke-width="2" />
+      <text x="1474.0" y="459.67" font-size="14" text-anchor="middle" font-weight="bold">Input remediation log</text>
+      <text x="1474.0" y="478.67" font-size="11.5" text-anchor="middle">pipeline.jsonl</text>
+      <text x="1474.0" y="495.67" font-size="11" fill="#334155" text-anchor="middle">LLM_INPUT_SHAPE_REMEDIATED</text>
+    </g>
+  </g>
+  <g transform="translate(0 619.337)">
+    <text x="28" y="22" font-size="20" fill="#285888" font-weight="bold">02   Tunable N-attempt Response Remediation state machine (default 3 retries)</text>
+    <text x="28" y="45" font-size="13.5">Any JSON parse, closed-schema, enum, or citation/bijection fault enters bounded remediation preserving retrieved transcripts.</text>
+    <g transform="translate(0 -42)">
+      <rect x="603" y="110" width="700.4" height="272" rx="10" fill="#f8fafc" stroke="#285888" stroke-width="1.5" stroke-dasharray="6 4" fill-opacity="0.55" />
+      <text x="615.0" y="125.0" font-size="12" fill="#285888" font-weight="bold">Response Remediation loop ([turn_limits].response_remediation_attempts = 3)</text>
+      <rect x="18.2" y="130" width="1743.6" height="258" rx="10" fill="#f8fafc" stroke="#285888" stroke-width="1.5" stroke-dasharray="6 4" fill-opacity="0.55" />
+      <text x="30.2" y="145.0" font-size="12" fill="#285888" font-weight="bold">Turn transport &amp; terminal outcomes</text>
+      <polyline points="1289.4,283 1483.4,283 1483.4,323 1516.6,323" fill="none" stroke="#285888" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="1055,308 1035,308 1035,327 845,327" fill="none" stroke="#285888" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="260.2,174 413,174 413,199 617,199" fill="none" stroke="#285888" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="617,327 453,327 453,356 260.2,356" fill="none" stroke="#285888" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="260.2,306 288.2,306 288.2,224 260.2,224" fill="none" stroke="#285888" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="845,174 950,174 950,84 1408.4,84 1408.4,199 1513.4,199" fill="none" stroke="#285888" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="845,224 995,224 995,258 1055,258" fill="none" stroke="#285888" stroke-width="2" marker-end="url(#arrow)" />
+      <rect x="32.2" y="152" width="228" height="94" rx="8" fill="#ffffff" stroke="#285888" stroke-width="2" />
+      <text x="146.2" y="184.0" font-size="14" text-anchor="middle" font-weight="bold">Raw model reply</text>
+      <text x="146.2" y="203.0" font-size="11.5" text-anchor="middle">parse_model_payload + WireCodec</text>
+      <text x="146.2" y="220.0" font-size="11" fill="#334155" text-anchor="middle">Reconstituted candidate object</text>
+      <rect x="32.2" y="284" width="228" height="94" rx="8" fill="#ffffff" stroke="#285888" stroke-width="2" />
+      <text x="146.2" y="316.0" font-size="14" text-anchor="middle" font-weight="bold">In-place turn retry</text>
+      <text x="146.2" y="335.0" font-size="11.5" text-anchor="middle">Preserves prior retrieved turns</text>
+      <text x="146.2" y="352.0" font-size="11" fill="#334155" text-anchor="middle">LLM_RESPONSE_REMEDIATION_STARTED</text>
+      <rect x="617" y="152" width="228" height="94" rx="8" fill="#f7fafc" stroke="#285888" stroke-width="2" />
+      <text x="731.0" y="184.0" font-size="14" text-anchor="middle" font-weight="bold">Multi-layer validators</text>
+      <text x="731.0" y="203.0" font-size="11.5" text-anchor="middle">JSON syntax, closed schema,</text>
+      <text x="731.0" y="220.0" font-size="11" fill="#334155" text-anchor="middle">enum sets, citations &amp; bijections</text>
+      <rect x="617" y="284" width="228" height="86" rx="8" fill="#f7fafc" stroke="#285888" stroke-width="2" />
+      <text x="731.0" y="312.0" font-size="14" text-anchor="middle" font-weight="bold">Remediation envelope</text>
+      <text x="731.0" y="331.0" font-size="11.5" text-anchor="middle">attempt 1..N (default N = 3)</text>
+      <text x="731.0" y="348.0" font-size="11" fill="#334155" text-anchor="middle">Prev output + contract + enum docs</text>
+      <rect x="1055" y="236" width="234.4" height="94" rx="8" fill="#f7fafc" stroke="#285888" stroke-width="2" />
+      <text x="1172.2" y="268.0" font-size="14" text-anchor="middle" font-weight="bold">Fault diagnostic extractor</text>
+      <text x="1172.2" y="287.0" font-size="11.5" text-anchor="middle">extract_output_fault_diagnostics</text>
+      <text x="1172.2" y="304.0" font-size="11" fill="#334155" text-anchor="middle">Cause, JSONPath/line &amp; snippet</text>
+      <rect x="1513.4" y="156" width="234.4" height="86" rx="4" fill="#f7fafc" stroke="#285888" stroke-width="2" />
+      <text x="1630.6" y="184.0" font-size="14" text-anchor="middle" font-weight="bold">Accepted structured output</text>
+      <text x="1630.6" y="203.0" font-size="11.5" text-anchor="middle">Receipt + validated result</text>
+      <text x="1630.6" y="220.0" font-size="11" fill="#334155" text-anchor="middle">LLM_RESPONSE_REMEDIATION_SUCCEEDED</text>
+      <rect x="1516.6" y="280" width="228" height="86" rx="4" fill="#f7fafc" stroke="#285888" stroke-width="2" />
+      <text x="1630.6" y="308.0" font-size="14" text-anchor="middle" font-weight="bold">Terminal fault / gap</text>
+      <text x="1630.6" y="327.0" font-size="11.5" text-anchor="middle">After N exhausted attempts</text>
+      <text x="1630.6" y="344.0" font-size="11" fill="#334155" text-anchor="middle">LLM_RESPONSE_REMEDIATION_EXHAUSTED</text>
+    </g>
+  </g>
+  <g transform="translate(0 1003.34)">
+    <text x="28" y="22" font-size="20" fill="#5b3e82" font-weight="bold">03   Publication &amp; handoff boundary input verification and isolation</text>
+    <text x="28" y="45" font-size="13.5">Downstream handoffs normalize remediable shape drift and isolate single invalid items as producer-gap/1 instead of crashing.</text>
+    <g transform="translate(0 -42)">
+      <rect x="470" y="110" width="1132" height="272" rx="10" fill="#f8fafc" stroke="#5b3e82" stroke-width="1.5" stroke-dasharray="6 4" fill-opacity="0.55" />
+      <text x="482.0" y="125.0" font-size="12" fill="#5b3e82" font-weight="bold">Fail-safe publication boundary (stages.py &amp; reporting/dossiers.py)</text>
+      <polyline points="1150,215 1330,215 1330,174 1360,174" fill="none" stroke="#5b3e82" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="712,191 817,191 817,84 1255,84 1255,224 1360,224" fill="none" stroke="#5b3e82" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="712,231 742,231 742,215 922,215" fill="none" stroke="#5b3e82" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="712,271 817,271 817,408 1255,408 1255,327 1360,327" fill="none" stroke="#5b3e82" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="260,231 484,231" fill="none" stroke="#5b3e82" stroke-width="2" marker-end="url(#arrow)" />
+      <rect x="32" y="188" width="228" height="86" rx="8" fill="#ffffff" stroke="#5b3e82" stroke-width="2" />
+      <text x="146.0" y="216.0" font-size="14" text-anchor="middle" font-weight="bold">Candidate collections</text>
+      <text x="146.0" y="235.0" font-size="11.5" text-anchor="middle">poc_candidates, finding_packages,</text>
+      <text x="146.0" y="252.0" font-size="11" fill="#334155" text-anchor="middle">handoff lists &amp; dossier citations</text>
+      <rect x="484" y="169" width="228" height="124" rx="8" fill="#f7fafc" stroke="#5b3e82" stroke-width="2" />
+      <text x="598.0" y="216.0" font-size="14" text-anchor="middle" font-weight="bold">Boundary shape remediator</text>
+      <text x="598.0" y="235.0" font-size="11.5" text-anchor="middle">verify_and_remediate_poc_candidates</text>
+      <text x="598.0" y="252.0" font-size="11" fill="#334155" text-anchor="middle">Dedupe, bound &lt;=240c &amp; re-hash</text>
+      <rect x="922" y="172" width="228" height="86" rx="8" fill="#f7fafc" stroke="#5b3e82" stroke-width="2" />
+      <text x="1036.0" y="200.0" font-size="14" text-anchor="middle" font-weight="bold">Single-item isolator</text>
+      <text x="1036.0" y="219.0" font-size="11.5" text-anchor="middle">Out-of-contract verdict/relation</text>
+      <text x="1036.0" y="236.0" font-size="11" fill="#334155" text-anchor="middle">Isolates item; preserves peers</text>
+      <rect x="1360" y="152" width="228" height="94" rx="4" fill="#f7fafc" stroke="#5b3e82" stroke-width="2" />
+      <text x="1474.0" y="184.0" font-size="14" text-anchor="middle" font-weight="bold">Explicit gap accounting</text>
+      <text x="1474.0" y="203.0" font-size="11.5" text-anchor="middle">gaps.jsonl (producer-gap/1)</text>
+      <text x="1474.0" y="220.0" font-size="11" fill="#334155" text-anchor="middle">&amp; LLM_INPUT_SHAPE_REMEDIATED</text>
+      <rect x="1360" y="284" width="228" height="86" rx="4" fill="#f7fafc" stroke="#5b3e82" stroke-width="2" />
+      <text x="1474.0" y="312.0" font-size="14" text-anchor="middle" font-weight="bold">Schema-verified handoff</text>
+      <text x="1474.0" y="331.0" font-size="11.5" text-anchor="middle">inference-review-handoff/3</text>
+      <text x="1474.0" y="348.0" font-size="11" fill="#334155" text-anchor="middle">&amp; finding-dossier artifacts</text>
+    </g>
+  </g>
+</svg>

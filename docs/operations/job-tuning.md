@@ -85,9 +85,12 @@ not override the settings or prove that worker grants, models and budgets were t
 Exact global declarations cover runtime observation intervals; existing named Dagster
 pools and maximum concurrency; the four review resource capacities; reviewed target
 acquisition waits/parallelism/coverage ceilings; inventory file bytes; pre-review binary
-resource and analysis limits; universal retrieval-turn request and window defaults
-(`turn_limits.*`) inherited by multi-turn worker jobs when omitted locally; and
-telemetry-render waits/output ceilings. Each still passes its typed parser and resource
+resource and analysis limits; universal retrieval-turn request, window, and structured
+response-remediation defaults (`turn_limits.min_requests_per_turn`,
+`turn_limits.max_requests_per_turn`, `turn_limits.max_window_lines`, and execution-category
+`turn_limits.response_remediation_attempts = 3` in `0..16`, see
+[LLM response remediation](../architecture/llm-response-remediation.md)) inherited by worker jobs;
+and telemetry-render waits/output ceilings. Each still passes its typed parser and resource
 admission. Resource tuning cannot resize or bypass incompatible active, persistent or
 quarantined leases.
 

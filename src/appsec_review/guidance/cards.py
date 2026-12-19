@@ -602,7 +602,7 @@ def request_card(request: Any) -> dict[str, Any]:
         from .workers import REVIEW_DISPATCHED, WORKBENCH_DISPATCHED
         if request.role == "bounded_comparator":
             if (request.schema != "appsec-review/bounded-comparison-answer/1" or request.transcript
-                    or request.repair_errors or set(task) != {"task", "question", "evidence", "capability_limits"}
+                    or set(task) != {"task", "question", "evidence", "capability_limits"}
                     or task["task"] != "compare_approved_question"
                     or task["capability_limits"] != {"max_queries": 0, "max_turns": 1}):
                 raise GuidanceError("bounded comparator requires one final-only source comparison")

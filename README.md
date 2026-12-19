@@ -44,6 +44,15 @@ Missing, skipped, or failed coverage is recorded as a named gap in `gaps.jsonl`,
 
 ### Key Capabilities at a Glance
 
+- **Global LLM structured-response contracts, input verification & 3-retry remediation:** Every
+  structured LLM request across all 11 model-calling jobs embeds an up-front
+  `appsec-review/llm-response-contract/1` specification (closed JSON shape, allowed enum values
+  with per-token semantic meanings, and cross-field/citation relational invariants), verifies and
+  deterministically normalizes input/handoff shapes (`LLM_INPUT_SHAPE_REMEDIATED`), and transitions
+  into an in-place `[turn_limits].response_remediation_attempts = 3` loop
+  ([`docs/architecture/llm-response-remediation.md`](docs/architecture/llm-response-remediation.md))
+  providing the model its offending output, exact JSONPath/line fault diagnostics, and full
+  contract before faulting or degrading.
 - **Non-executing PoC, opt-in sandbox & validated exact-patch remediation:** [`job_poc_generation`](docs/operations/poc-generation.md)
   authors in-memory unit-test fixtures paired with safe negative controls and slim reproducers
   (`appsec-review/poc-slim-reproducer/1`) across nine languages (`cpp`, `java`, `javascript`,
