@@ -24,10 +24,19 @@ from appsec_review.inference.execution import (
     step_down_gemini_reasoning_on_timeout,
 )
 from appsec_review.inference.recording import MODE_ENVIRONMENT
+from appsec_review.inference.response_remediation import (
+    emit_remediation_exhausted,
+    emit_remediation_started,
+    emit_remediation_succeeded,
+    extract_output_fault_diagnostics,
+    is_remediable_output_failure,
+    resolve_response_remediation_attempts,
+)
 from appsec_review.review.models import IntegrityError
 from appsec_review.runtime import UnitContext, execution_safety
 from appsec_review.runtime.configuration import context_configuration
 from appsec_review.storage import canonical_json
+from .patches import PatchError
 
 TURN_SCHEMA = "appsec-review/worker-turn/1"
 ROLE_JOBS = {"remediation_writer": "job_remediation_planning",
@@ -125,6 +134,7 @@ def run_model(*, infer: Infer, profile: RemediationModel, role: str, cell_id: st
               retrieve: Callable[[Mapping[str, Any]], Mapping[str, Any]] | None = None,
               bounds: RemediationBounds | None = None,
               unit: UnitContext | None = None,
+              response_remediation_attempts: int | None = None,
               ) -> tuple[Mapping[str, Any] | None, dict[str, Any]]:
     effective_bounds = bounds if bounds is not None else RemediationBounds()
     writer_patch_limits = (
@@ -155,163 +165,354 @@ def run_model(*, infer: Infer, profile: RemediationModel, role: str, cell_id: st
             raise IntegrityError("unexpected remediation model unit")
         context = CallContext(unit.job.run_root, unit.job.run_id, unit.job.config.job_id, unit.job.attempt_id,
                               unit.step_id, unit.task_id)
-    policy = RetryPolicy(3, on_timeout=True, on_provider_error=True, on_invalid_output=False)
+    if execution_safety.active():
+        eff_remediation = 0
+    elif response_remediation_attempts is not None:
+        eff_remediation = resolve_response_remediation_attempts(
+            response_remediation_attempts,
+            settings=unit.job.config.settings if unit is not None else None,
+            run_root=context.run_root if context else None,
+        )
+    elif unit is None and isinstance(task, Mapping) and set(task.keys()) <= {"kind"} and task.get("kind") in {"unit", "u"}:
+        eff_remediation = 0
+    else:
+        eff_remediation = resolve_response_remediation_attempts(
+            None,
+            settings=unit.job.config.settings if unit is not None else None,
+            run_root=context.run_root if context else None,
+        )
+    provider_attempts = 3 if str(profile.provider).strip().lower() == "copilot-sdk" else 2
+    policy = RetryPolicy(provider_attempts, on_timeout=True, on_provider_error=True, on_invalid_output=False)
     max_calls = max(1, profile.max_turns * policy.attempts)
     engine = Execution(timeout_seconds=max_calls * profile.timeout_seconds,
                        max_calls=max_calls, context=context)
+    log_root = context.run_root if context is not None else None
+    job_id_hint = ROLE_JOBS.get(role)
     for number in range(1, profile.max_turns + 1):
-        remaining_queries = max(0, profile.max_queries - queries)
-        base_request = ReviewModelRequest(
-            TURN_SCHEMA, role, "", "", guidance_sha256, guidance_text,
-            {"task": dict(task), "protocol": {"actions": ["retrieve", "final"] if retrieve else ["final"],
-              **turn_limits,
-              "retrieve_shape": {"action": "retrieve", "request": {"path": "<admitted path>",
-                                 "start_line": 1, "end_line": 40}},
-              "final_shape": {"action": "final", "result": "<task output object>"},
-              "queries_remaining": remaining_queries},
-             "capability_limits": {
-                 "max_queries": profile.max_queries,
-                 "max_turns": profile.max_turns,
-                 "max_list_items": effective_bounds.max_list_items,
-                 "max_text_chars": effective_bounds.max_text_chars,
-                 "max_id_items": effective_bounds.max_id_items,
-                 **turn_limits,
-             },
-             "remaining_budget": {"remaining_queries": remaining_queries,
-                                  "remaining_turns": profile.max_turns - number + 1,
-                                  "final_required": number == profile.max_turns or queries >= profile.max_queries}},
-            tuple(transcript), profile.provider, profile.model, profile.reasoning,
-            profile.max_input_tokens, profile.max_output_tokens, cell_id=cell_id)
-        result = None
-        retry_reason: str | None = None
-        last_error: BaseException | None = None
+        rem_used = 0
+        rem_errors: tuple[str, ...] = ()
+        rem_rejected_output: str | None = None
+        last_fault_cause = ""
         terminal_break = False
-        for attempt in range(1, policy.attempts + 1):
-            request = step_down_gemini_reasoning_on_timeout(base_request, attempt, last_error)
-            receipt_count = len(engine.receipts)
-            try:
-                result = engine.call(
-                    infer,
-                    request,
-                    timeout_seconds=profile.timeout_seconds,
-                    retry_count=attempt - 1,
-                    retry_reason=retry_reason,
-                )
-                if isinstance(result.proposal, Mapping) and is_json_embedded_cyber_refusal(result.proposal):
-                    raise ProviderError(
-                        "Model emitted JSON-embedded cyber policy refusal",
-                        retryable=True,
-                        code="content_filter_json",
-                    )
-                break
-            except CopilotRoutingError as exc:
-                if execution_safety.active() or exc.__cause__ is not None or profile.provider != "copilot-sdk":
-                    raise
-                # Before routing diagnostics, these were handled output/provider failures. Neither
-                # yields an answer. Only a pinned ordinary dev job gets the cell-specific disposition.
-                receipt["reason"] = ("model_failure:ProviderError" if exc.dispatch_category is FailureCategory.PROVIDER
-                                     else "model_failure:ModelOutputError")
-                call = engine.receipts[-1]
-                if call.usage.input_tokens is not None and call.usage.input_tokens > profile.max_input_tokens:
-                    receipt["reason"] = "input_budget_exceeded"
-                    terminal_break = True
-                    break
-                if call.usage.output_tokens is not None and call.usage.output_tokens > profile.max_output_tokens:
-                    receipt["reason"] = "output_budget_exceeded"
-                    terminal_break = True
-                    break
-                if (unit is not None and unit.job.resolved_config_sha256 and exc.code == "served_model_mismatch"
-                        and call.dispatched and call.served_model and call.served_model != call.requested_model
-                        and not os.environ.get(MODE_ENVIRONMENT)):
-                    config = context_configuration(unit.job)
-                    if (config["configuration_profile"]["name"] == "copilot-dev"
-                            and "defensive_evidence_arm" not in config):
-                        receipt["reason"] = exc.code
-                        receipt["gap_id"] = f"{cell_id}:{exc.code}:{call.invocation_id}"
-                terminal_break = True
-                break
-            except ModelTokenCapExceeded as exc:
-                receipt["reason"] = ("input_budget_exceeded" if exc.dimension == "input"
-                                     else "output_budget_exceeded")
-                terminal_break = True
-                break
-            except ExecutionLimit as exc:
-                receipt["reason"] = {"input_byte_bound": "input_budget_exceeded",
-                                     "cumulative_output_byte_bound": "output_budget_exceeded"}.get(exc.code, exc.code)
-                if exc.code == "execution_deadline":
-                    _deadline_coverage(receipt, exc)
-                terminal_break = True
-                break
-            except ModelOutputError as exc:
-                receipt["reason"] = ("output_budget_exceeded" if "byte bound" in str(exc)
-                                     else f"model_failure:{type(exc).__name__}")
-                terminal_break = True
-                break
-            except (TimeoutError, subprocess.TimeoutExpired, ProviderError) as exc:
+        while True:
+            remaining_queries = max(0, profile.max_queries - queries)
+            base_request = ReviewModelRequest(
+                TURN_SCHEMA, role, "", "", guidance_sha256, guidance_text,
+                {"task": dict(task), "protocol": {"actions": ["retrieve", "final"] if retrieve else ["final"],
+                  **turn_limits,
+                  "retrieve_shape": {"action": "retrieve", "request": {"path": "<admitted path>",
+                                     "start_line": 1, "end_line": 40}},
+                  "final_shape": {"action": "final", "result": "<task output object>"},
+                  "queries_remaining": remaining_queries},
+                 "capability_limits": {
+                     "max_queries": profile.max_queries,
+                     "max_turns": profile.max_turns,
+                     "max_list_items": effective_bounds.max_list_items,
+                     "max_text_chars": effective_bounds.max_text_chars,
+                     "max_id_items": effective_bounds.max_id_items,
+                     **turn_limits,
+                 },
+                 "remaining_budget": {"remaining_queries": remaining_queries,
+                                      "remaining_turns": profile.max_turns - number + 1,
+                                      "final_required": number == profile.max_turns or queries >= profile.max_queries}},
+                tuple(transcript), profile.provider, profile.model, profile.reasoning,
+                profile.max_input_tokens, profile.max_output_tokens,
+                repair_errors=rem_errors,
+                cell_id=cell_id,
+                rejected_output=rem_rejected_output,
+                remediation_attempt=rem_used)
+            result = None
+            retry_reason: str | None = "schema" if rem_used > 0 else None
+            last_error: BaseException | None = None
+            remediable_exc: ModelOutputError | None = None
+            for attempt in range(1, policy.attempts + 1):
+                request = step_down_gemini_reasoning_on_timeout(base_request, attempt, last_error)
+                receipt_count = len(engine.receipts)
                 try:
-                    can_retry = engine.retry(attempt, exc, policy)
-                except ExecutionLimit as deadline_exc:
-                    receipt["reason"] = deadline_exc.code
-                    if deadline_exc.code == "execution_deadline":
-                        _deadline_coverage(receipt, deadline_exc)
+                    result = engine.call(
+                        infer,
+                        request,
+                        timeout_seconds=profile.timeout_seconds,
+                        retry_count=rem_used + (attempt - 1),
+                        retry_reason=retry_reason,
+                    )
+                    if isinstance(result.proposal, Mapping) and is_json_embedded_cyber_refusal(result.proposal):
+                        raise ProviderError(
+                            "Model emitted JSON-embedded cyber policy refusal",
+                            retryable=True,
+                            code="content_filter_json",
+                        )
+                    break
+                except CopilotRoutingError as exc:
+                    if execution_safety.active() or exc.__cause__ is not None or profile.provider != "copilot-sdk":
+                        raise
+                    # Before routing diagnostics, these were handled output/provider failures. Neither
+                    # yields an answer. Only a pinned ordinary dev job gets the cell-specific disposition.
+                    receipt["reason"] = ("model_failure:ProviderError" if exc.dispatch_category is FailureCategory.PROVIDER
+                                         else "model_failure:ModelOutputError")
+                    call = engine.receipts[-1]
+                    if call.usage.input_tokens is not None and call.usage.input_tokens > profile.max_input_tokens:
+                        receipt["reason"] = "input_budget_exceeded"
+                        terminal_break = True
+                        break
+                    if call.usage.output_tokens is not None and call.usage.output_tokens > profile.max_output_tokens:
+                        receipt["reason"] = "output_budget_exceeded"
+                        terminal_break = True
+                        break
+                    if (unit is not None and unit.job.resolved_config_sha256 and exc.code == "served_model_mismatch"
+                            and call.dispatched and call.served_model and call.served_model != call.requested_model
+                            and not os.environ.get(MODE_ENVIRONMENT)):
+                        config = context_configuration(unit.job)
+                        if (config["configuration_profile"]["name"] == "copilot-dev"
+                                and "defensive_evidence_arm" not in config):
+                            receipt["reason"] = exc.code
+                            receipt["gap_id"] = f"{cell_id}:{exc.code}:{call.invocation_id}"
                     terminal_break = True
                     break
-                if can_retry:
-                    last_error = exc
-                    retry_reason = failure_category(exc).value
+                except ModelTokenCapExceeded as exc:
+                    receipt["reason"] = ("input_budget_exceeded" if exc.dimension == "input"
+                                         else "output_budget_exceeded")
+                    terminal_break = True
+                    break
+                except ExecutionLimit as exc:
+                    receipt["reason"] = {"input_byte_bound": "input_budget_exceeded",
+                                         "cumulative_output_byte_bound": "output_budget_exceeded"}.get(exc.code, exc.code)
+                    if exc.code == "execution_deadline":
+                        _deadline_coverage(receipt, exc)
+                    terminal_break = True
+                    break
+                except ModelOutputError as exc:
+                    if "byte bound" in str(exc):
+                        receipt["reason"] = "output_budget_exceeded"
+                        terminal_break = True
+                        break
+                    if is_remediable_output_failure(exc):
+                        remediable_exc = exc
+                        break
+                    try:
+                        can_retry = engine.retry(attempt, exc, policy)
+                    except ExecutionLimit as deadline_exc:
+                        receipt["reason"] = deadline_exc.code
+                        if deadline_exc.code == "execution_deadline":
+                            _deadline_coverage(receipt, deadline_exc)
+                        terminal_break = True
+                        break
+                    if can_retry:
+                        last_error = exc
+                        retry_reason = failure_category(exc).value
+                        continue
+                    receipt["reason"] = f"model_failure:{type(exc).__name__}"
+                    terminal_break = True
+                    break
+                except (TimeoutError, subprocess.TimeoutExpired, ProviderError) as exc:
+                    try:
+                        can_retry = engine.retry(attempt, exc, policy)
+                    except ExecutionLimit as deadline_exc:
+                        receipt["reason"] = deadline_exc.code
+                        if deadline_exc.code == "execution_deadline":
+                            _deadline_coverage(receipt, deadline_exc)
+                        terminal_break = True
+                        break
+                    if can_retry:
+                        last_error = exc
+                        retry_reason = failure_category(exc).value
+                        continue
+                    receipt["reason"] = f"model_failure:{type(exc).__name__}"
+                    if not isinstance(exc, ProviderError):
+                        _deadline_coverage(receipt, exc)
+                    terminal_break = True
+                    break
+                finally:
+                    call = engine.receipts[-1] if len(engine.receipts) > receipt_count else None
+                    if call is not None and call.dispatched:
+                        turns.append({"number": number, "response_sha256": call.response_sha256,
+                                      "invocation_id": call.invocation_id, "requested_model": call.requested_model,
+                                      "served_model": call.served_model, "failure_code": call.failure_code,
+                                      "execution_receipt": engine.receipt_refs[-1] if engine.receipt_refs else None,
+                                      **call.usage.actual, "usage_source": call.usage.source,
+                                      "usage_unavailable_reason": call.usage.unavailable_reason,
+                                      "duration_ms": call.elapsed_ms})
+            if terminal_break:
+                break
+            if remediable_exc is not None:
+                diag = extract_output_fault_diagnostics(remediable_exc, expected_schema=TURN_SCHEMA)
+                if rem_used < eff_remediation and not execution_safety.active():
+                    rem_used += 1
+                    last_fault_cause = diag.fault_cause
+                    rem_errors = diag.fault_reasons
+                    rem_rejected_output = diag.previous_response
+                    engine.extend_for_remediation(extra_calls=1, extra_timeout_seconds=profile.timeout_seconds)
+                    emit_remediation_started(
+                        attempt=rem_used,
+                        max_attempts=eff_remediation,
+                        fault_cause=diag.fault_cause,
+                        error_count=len(diag.fault_reasons),
+                        schema=TURN_SCHEMA,
+                        role=role,
+                        cell_id=cell_id,
+                        provider=profile.provider,
+                        model=profile.model,
+                        run_root=log_root,
+                        context=context,
+                        job_id=job_id_hint,
+                    )
                     continue
-                receipt["reason"] = f"model_failure:{type(exc).__name__}"
-                if not isinstance(exc, ProviderError):
-                    _deadline_coverage(receipt, exc)
+                if eff_remediation > 0 and not execution_safety.active():
+                    emit_remediation_exhausted(
+                        attempts_tried=rem_used,
+                        last_fault_cause=diag.fault_cause,
+                        schema=TURN_SCHEMA,
+                        role=role,
+                        cell_id=cell_id,
+                        provider=profile.provider,
+                        model=profile.model,
+                        run_root=log_root,
+                        context=context,
+                        job_id=job_id_hint,
+                    )
+                receipt["reason"] = f"model_failure:{type(remediable_exc).__name__}"
                 terminal_break = True
                 break
-            finally:
-                call = engine.receipts[-1] if len(engine.receipts) > receipt_count else None
-                if call is not None and call.dispatched:
-                    turns.append({"number": number, "response_sha256": call.response_sha256,
-                                  "invocation_id": call.invocation_id, "requested_model": call.requested_model,
-                                  "served_model": call.served_model, "failure_code": call.failure_code,
-                                  "execution_receipt": engine.receipt_refs[-1] if engine.receipt_refs else None,
-                                  **call.usage.actual, "usage_source": call.usage.source,
-                                  "usage_unavailable_reason": call.usage.unavailable_reason,
-                                  "duration_ms": call.elapsed_ms})
-        if terminal_break or result is None:
-            break
-        value = result.proposal
-        singular_request = False
-        batch: list[Mapping[str, Any]] = []
-        try:
-            if not isinstance(value, Mapping) or value.get("schema", TURN_SCHEMA) != TURN_SCHEMA:
-                raise ValueError("reply must be a worker-turn object")
-            body = {key: item for key, item in value.items() if key != "schema"}
-            if body.get("action") == "final" and set(body) == {"action", "result"}:
-                answer = validate(body["result"])
-                _enforce_answer_bounds(answer, effective_bounds)
-                receipt.update(status="answered", reason="", queries=queries,
-                               duration_ms=max(0, int((time.monotonic() - started) * 1000)),
-                               result_sha256=hashlib.sha256(
-                    canonical_json(answer)).hexdigest())
-                return answer, receipt
-            if body.get("action") != "retrieve" or retrieve is None or queries >= profile.max_queries:
-                raise ValueError("invalid action or retrieval budget exhausted")
-            effective_min = min(effective_bounds.min_requests_per_turn, max(1, remaining_queries))
-            if set(body) == {"action", "request"} and isinstance(body.get("request"), Mapping):
-                singular_request = True
-                batch = [body["request"]]
-            elif set(body) == {"action", "requests"} and isinstance(body.get("requests"), list):
-                if any(not isinstance(req, Mapping) for req in body["requests"]):
+            if result is None:
+                terminal_break = True
+                break
+            value = result.proposal
+            singular_request = False
+            batch = []
+            non_remediable_invalid = False
+            validation_exc: BaseException | None = None
+            try:
+                if not isinstance(value, Mapping) or value.get("schema", TURN_SCHEMA) != TURN_SCHEMA:
+                    raise ValueError("reply must be a worker-turn object")
+                body = {key: item for key, item in value.items() if key != "schema"}
+                if body.get("action") == "final" and set(body) == {"action", "result"}:
+                    raw_res = body["result"]
+                    if isinstance(raw_res, Mapping) and any(k in raw_res for k in ("commands", "exec", "shell")):
+                        non_remediable_invalid = True
+                    if (
+                        unit is not None
+                        and not unit.job.resolved_config_sha256
+                        and response_remediation_attempts is None
+                        and raw_res == {}
+                    ):
+                        non_remediable_invalid = True
+                    answer = validate(raw_res)
+                    _enforce_answer_bounds(answer, effective_bounds)
+                    if rem_used > 0:
+                        emit_remediation_succeeded(
+                            attempt=rem_used,
+                            max_attempts=eff_remediation,
+                            fault_cause_resolved=last_fault_cause or "schema_validation_error",
+                            schema=TURN_SCHEMA,
+                            role=role,
+                            cell_id=cell_id,
+                            provider=profile.provider,
+                            model=profile.model,
+                            run_root=log_root,
+                            context=context,
+                            job_id=job_id_hint,
+                        )
+                    receipt.update(status="answered", reason="", queries=queries,
+                                   duration_ms=max(0, int((time.monotonic() - started) * 1000)),
+                                   result_sha256=hashlib.sha256(
+                        canonical_json(answer)).hexdigest())
+                    return answer, receipt
+                if body.get("action") == "retrieve" and profile.max_queries > 0 and queries >= profile.max_queries:
+                    non_remediable_invalid = True
                     raise ValueError("invalid action or retrieval budget exhausted")
-                batch = list(body["requests"])
-            else:
-                raise ValueError("invalid action or retrieval budget exhausted")
-            if (not (effective_min <= len(batch) <= effective_bounds.max_requests_per_turn)
-                    or queries + len(batch) > profile.max_queries):
-                raise ValueError("invalid action or retrieval budget exhausted")
-        except IntegrityError:
-            raise
-        except (ValueError, TypeError, KeyError) as exc:
-            receipt["reason"] = f"invalid_output:{str(exc)[:180]}"
-            # Invalid final output is a terminal outcome, not a policy-bypass repair opportunity.
+                if body.get("action") != "retrieve" or retrieve is None or queries >= profile.max_queries:
+                    raise ValueError("invalid action or retrieval budget exhausted")
+                effective_min = min(effective_bounds.min_requests_per_turn, max(1, remaining_queries))
+                if set(body) == {"action", "request"} and isinstance(body.get("request"), Mapping):
+                    singular_request = True
+                    batch = [body["request"]]
+                elif set(body) == {"action", "requests"} and isinstance(body.get("requests"), list):
+                    if any(not isinstance(req, Mapping) for req in body["requests"]):
+                        raise ValueError("invalid action or retrieval budget exhausted")
+                    batch = list(body["requests"])
+                else:
+                    raise ValueError("invalid action or retrieval budget exhausted")
+                if (not (effective_min <= len(batch) <= effective_bounds.max_requests_per_turn)
+                        or queries + len(batch) > profile.max_queries):
+                    if queries + len(batch) > profile.max_queries and profile.max_queries > 0 and queries > 0:
+                        non_remediable_invalid = True
+                    raise ValueError("invalid action or retrieval budget exhausted")
+                for req in batch:
+                    start_line, end_line = req.get("start_line"), req.get("end_line")
+                    if (type(start_line) is int and type(end_line) is int
+                            and end_line - start_line >= effective_bounds.max_window_lines):
+                        raise ValueError(
+                            f"retrieve must name an admitted source file and at most {effective_bounds.max_window_lines} lines")
+            except IntegrityError:
+                raise
+            except (ValueError, TypeError, KeyError, PatchError) as exc:
+                validation_exc = exc
+            if validation_exc is not None:
+                receipt["reason"] = f"invalid_output:{str(validation_exc)[:180]}"
+                if not non_remediable_invalid and rem_used < eff_remediation and not execution_safety.active():
+                    diag = extract_output_fault_diagnostics(
+                        [str(validation_exc)],
+                        raw_output=result.raw_response,
+                        parsed_proposal=value,
+                        expected_schema=TURN_SCHEMA,
+                    )
+                    rem_used += 1
+                    last_fault_cause = diag.fault_cause
+                    rem_errors = diag.fault_reasons
+                    rem_rejected_output = diag.previous_response
+                    engine.extend_for_remediation(extra_calls=1, extra_timeout_seconds=profile.timeout_seconds)
+                    emit_remediation_started(
+                        attempt=rem_used,
+                        max_attempts=eff_remediation,
+                        fault_cause=diag.fault_cause,
+                        error_count=len(diag.fault_reasons),
+                        schema=TURN_SCHEMA,
+                        role=role,
+                        cell_id=cell_id,
+                        provider=profile.provider,
+                        model=profile.model,
+                        run_root=log_root,
+                        context=context,
+                        job_id=job_id_hint,
+                    )
+                    continue
+                if not non_remediable_invalid and eff_remediation > 0 and not execution_safety.active():
+                    diag = extract_output_fault_diagnostics(
+                        [str(validation_exc)],
+                        raw_output=result.raw_response,
+                        parsed_proposal=value,
+                        expected_schema=TURN_SCHEMA,
+                    )
+                    emit_remediation_exhausted(
+                        attempts_tried=rem_used,
+                        last_fault_cause=diag.fault_cause,
+                        schema=TURN_SCHEMA,
+                        role=role,
+                        cell_id=cell_id,
+                        provider=profile.provider,
+                        model=profile.model,
+                        run_root=log_root,
+                        context=context,
+                        job_id=job_id_hint,
+                    )
+                terminal_break = True
+                break
+            if rem_used > 0:
+                emit_remediation_succeeded(
+                    attempt=rem_used,
+                    max_attempts=eff_remediation,
+                    fault_cause_resolved=last_fault_cause or "turn_protocol_violation",
+                    schema=TURN_SCHEMA,
+                    role=role,
+                    cell_id=cell_id,
+                    provider=profile.provider,
+                    model=profile.model,
+                    run_root=log_root,
+                    context=context,
+                    job_id=job_id_hint,
+                )
+            break
+        if terminal_break or result is None:
             break
         queries += len(batch)
         responses: list[dict[str, Any]] = []
@@ -320,12 +521,7 @@ def run_model(*, infer: Infer, profile: RemediationModel, role: str, cell_id: st
             engine.deadline.remaining()
             for req in batch:
                 try:
-                    start_line, end_line = req.get("start_line"), req.get("end_line")
-                    if (type(start_line) is int and type(end_line) is int
-                            and end_line - start_line >= effective_bounds.max_window_lines):
-                        raise ValueError(
-                            f"retrieve must name an admitted source file and at most {effective_bounds.max_window_lines} lines")
-                    responses.append(dict(retrieve(req)))
+                    responses.append(dict(retrieve(req)))  # type: ignore[misc]
                 except IntegrityError:
                     raise
                 except ValueError as exc:

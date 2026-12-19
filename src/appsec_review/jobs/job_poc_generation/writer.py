@@ -34,6 +34,14 @@ from appsec_review.inference.execution import (
     RetryPolicy,
     step_down_gemini_reasoning_on_timeout,
 )
+from appsec_review.inference.response_remediation import (
+    emit_remediation_exhausted,
+    emit_remediation_started,
+    emit_remediation_succeeded,
+    extract_output_fault_diagnostics,
+    is_remediable_output_failure,
+    resolve_response_remediation_attempts,
+)
 from appsec_review.inference.usage import total_reported
 from appsec_review.storage import atomic_bytes, canonical_json
 
@@ -374,21 +382,34 @@ def _task_bounds(settings: PocGenerationSettings) -> dict[str, Any]:
     }
 
 
-def _attempt(number: int, brief: Brief, guidance: Guidance, profile: ModelProfile, infer: Callable[..., Any],
-             reader: Reader, schemas: Any, repair: tuple[str, ...], claim_id: str,
-             engine: Execution, retry_reason: str | None, *,
-             settings: PocGenerationSettings | None = None,
-             bounds: Bounds | None = None,
-             package_id: str = "",
-             min_requests_per_turn: int | None = None,
-             max_requests_per_turn: int | None = None,
-             max_window_lines: int | None = None,
-             max_declaration_rows: int | None = None,
-             max_declaration_name_chars: int | None = None,
-             max_harness_bytes: int | None = None,
-             can_repair_decline: bool = False,
-             call_denylist: Any = frozenset(),
-             last_error: BaseException | None = None) -> Attempt:
+def _run_attempt(
+    number: int,
+    brief: Brief,
+    guidance: Guidance,
+    profile: ModelProfile,
+    infer: Callable[..., Any],
+    reader: Reader,
+    schemas: Any,
+    repair: tuple[str, ...],
+    claim_id: str,
+    engine: Execution,
+    retry_reason: str | None,
+    *,
+    settings: PocGenerationSettings | None = None,
+    bounds: Bounds | None = None,
+    package_id: str = "",
+    min_requests_per_turn: int | None = None,
+    max_requests_per_turn: int | None = None,
+    max_window_lines: int | None = None,
+    max_declaration_rows: int | None = None,
+    max_declaration_name_chars: int | None = None,
+    max_harness_bytes: int | None = None,
+    can_repair_decline: bool = False,
+    call_denylist: Any = frozenset(),
+    last_error: BaseException | None = None,
+    response_remediation_attempts: int | None = None,
+    run_root: Path | None = None,
+) -> tuple[list[Attempt], bool]:
     active_settings = settings if settings is not None else default_writer_settings()
     active_bounds = bounds if bounds is not None else active_settings.bounds
     eff_min_requests = (min_requests_per_turn if min_requests_per_turn is not None
@@ -415,8 +436,15 @@ def _attempt(number: int, brief: Brief, guidance: Guidance, profile: ModelProfil
     task_bounds = _task_bounds(active_settings)
     catalog = list(tool_catalog(max_window_lines=eff_window_lines,
                                 max_declaration_name_chars=eff_declaration_name_chars))
+    completed_attempts: list[Attempt] = []
     attempt = Attempt(number)
     transcript: list[dict[str, Any]] = []
+    cur_repair: tuple[str, ...] = repair
+    cur_rejected_output: str | None = None
+    cur_retry_reason: str | None = retry_reason
+    cur_last_error: BaseException | None = last_error
+    cur_call_number: int = number
+    cell_id = f"poc-writer:{claim_id}"
     task_input = {
         "protocol": PROTOCOL, "task": "write_poc_function", "input": brief.document, "output_schema": ANSWER_SCHEMA,
         "bounds": task_bounds,
@@ -456,128 +484,384 @@ def _attempt(number: int, brief: Brief, guidance: Guidance, profile: ModelProfil
                               {"tool": "find_declaration", "parameters": {"name": "<name>"}}]},
                           "tool_catalog": catalog, "max_queries": profile.max_queries,
                           "max_turns": profile.max_turns}}
+
+    def _resolve_turn_remediation_budget() -> int:
+        if safety.active():
+            return 0
+        if response_remediation_attempts is not None:
+            return resolve_response_remediation_attempts(response_remediation_attempts, run_root=run_root)
+        if not (active_settings.retry_on_invalid_output and active_settings.max_attempts > 1):
+            return 0
+        if transcript or run_root is not None:
+            return resolve_response_remediation_attempts(None, run_root=run_root)
+        return max(0, active_settings.max_attempts - 1)
+
     for turn_number in range(1, profile.max_turns + 1):
-        final_required = (
-            turn_number == profile.max_turns
-            or attempt.queries >= profile.max_queries
-            or bool(transcript and transcript[-1].get("final_required"))
-        )
-        request = ReviewModelRequest(
-            schema=TURN_SCHEMA, role=ROLE, persona="", stack_profile="", guidance_bundle_sha256=guidance.sha256,
-            guidance_text=guidance.text, task_input=task_input, transcript=tuple(transcript),
-            provider=profile.provider, model=profile.model, reasoning=profile.reasoning,
-            max_input_tokens=profile.max_input_tokens, max_output_tokens=profile.max_output_tokens,
-            repair_errors=repair if turn_number == 1 else (), cell_id=f"poc-writer:{claim_id}")
-        request = step_down_gemini_reasoning_on_timeout(request, number, last_error)
-        attempt.effective_model = request.model
-        entry: dict[str, Any] = {"turn": turn_number, "request_sha256": _sha(asdict(request)),
-                                 "final_required": final_required, "action": None, "response_sha256": None,
-                                 "retrievals": []}
-        attempt.turns.append(entry)
-        receipt_count = len(engine.receipts)
-        over_cap: ModelTokenCapExceeded | None = None
-        try:
-            response = engine.call(infer, request, timeout_seconds=profile.timeout_seconds,
-                                   retry_count=number - 1, retry_reason=retry_reason)
-        except ModelOutputError as exc:
-            attempt.status, attempt.reason = "invalid", "model_output_unparseable"
-            attempt.repair_errors = _model_output_repair_errors(exc)
-            attempt.failure = exc
-            return attempt
-        except (TimeoutError, subprocess.TimeoutExpired) as exc:
-            attempt.status, attempt.reason = "timed_out", "provider_timeout"
-            attempt.failure = exc
-            return attempt
-        except CopilotRoutingError as exc:
-            if safety.active() or exc.__cause__ is not None:
-                raise
-            attempt.status, attempt.reason = "failed", exc.code
-            attempt.failure = exc
-            return attempt
-        except ProviderError as exc:
-            attempt.status, attempt.reason = "failed", f"provider_error:{type(exc).__name__}"
-            attempt.failure = exc
-            return attempt
-        except ModelTokenCapExceeded as exc:
-            over_cap, response = exc, exc.result
-        except ExecutionLimit as exc:
-            attempt.status, attempt.reason, attempt.failure = "cap_reached", exc.code, exc
-            return attempt
-        finally:
-            if len(engine.receipts) > receipt_count:
-                receipt = engine.receipts[-1]
-                entry.update(receipt.usage.actual, usage_source=receipt.usage.source,
-                             usage_unavailable_reason=receipt.usage.unavailable_reason)
-                attempt.input_tokens = total_reported([item["input_tokens"] for item in attempt.turns])
-                attempt.output_tokens = total_reported([item["output_tokens"] for item in attempt.turns])
-        entry["response_sha256"] = _sha(response.raw_response if response.raw_response is not None
-                                        else response.proposal)
-        remaining_queries = max(0, profile.max_queries - attempt.queries)
-        turn, error = _parse_turn(response.proposal,
-                                  min_requests_per_turn=eff_min_requests,
-                                  max_requests_per_turn=eff_max_requests,
-                                  remaining_queries=remaining_queries)
-        if over_cap is not None:
-            entry["over_cap"] = {
-                "dimension": over_cap.dimension,
-                "tokens": over_cap.tokens,
-                "cap": over_cap.cap,
-            }
-            attempt.failure = over_cap
-            if error or turn.get("action") != "final":
-                attempt.status, attempt.reason = "cap_reached", over_cap.code
-                return attempt
-        if error:
-            attempt.status, attempt.reason, attempt.repair_errors = "invalid", "malformed_turn", (error,)
-            return attempt
-        entry["action"] = turn["action"]
-        if turn["action"] == "final":
-            result = turn["result"]
-            if is_json_embedded_cyber_refusal(result):
-                attempt.status, attempt.reason = "failed", "cyber_policy_refusal"
-                attempt.failure = ProviderError(
-                    "Model emitted JSON-embedded cyber policy refusal",
-                    retryable=True,
-                    code="content_filter_json",
+        eff_turn_remediation = _resolve_turn_remediation_budget()
+        remediation_used = 0
+        last_fault_cause = ""
+        while True:
+            final_required = (
+                turn_number == profile.max_turns
+                or attempt.queries >= profile.max_queries
+                or bool(transcript and transcript[-1].get("final_required"))
+            )
+            request = ReviewModelRequest(
+                schema=TURN_SCHEMA, role=ROLE, persona="", stack_profile="", guidance_bundle_sha256=guidance.sha256,
+                guidance_text=guidance.text, task_input=task_input, transcript=tuple(transcript),
+                provider=profile.provider, model=profile.model, reasoning=profile.reasoning,
+                max_input_tokens=profile.max_input_tokens, max_output_tokens=profile.max_output_tokens,
+                repair_errors=cur_repair if (turn_number == 1 or remediation_used > 0) else (),
+                cell_id=cell_id,
+                rejected_output=cur_rejected_output if remediation_used > 0 else None,
+                remediation_attempt=remediation_used,
+            )
+            request = step_down_gemini_reasoning_on_timeout(request, cur_call_number, cur_last_error)
+            attempt.effective_model = request.model
+            entry: dict[str, Any] = {"turn": turn_number, "request_sha256": _sha(asdict(request)),
+                                     "final_required": final_required, "action": None, "response_sha256": None,
+                                     "retrievals": []}
+            attempt.turns.append(entry)
+            receipt_count = len(engine.receipts)
+            over_cap: ModelTokenCapExceeded | None = None
+            try:
+                response = engine.call(infer, request, timeout_seconds=profile.timeout_seconds,
+                                       retry_count=cur_call_number - 1, retry_reason=cur_retry_reason)
+            except ModelOutputError as exc:
+                attempt.status, attempt.reason = "invalid", "model_output_unparseable"
+                attempt.repair_errors = _model_output_repair_errors(exc)
+                attempt.failure = exc
+                if is_remediable_output_failure(exc):
+                    diag = extract_output_fault_diagnostics(
+                        attempt.repair_errors,
+                        raw_output=exc.rejected_output or exc.raw_response,
+                        expected_schema=TURN_SCHEMA,
+                    )
+                    if remediation_used < eff_turn_remediation and not safety.active():
+                        completed_attempts.append(attempt)
+                        attempt = Attempt(
+                            attempt.number + 1,
+                            queries=attempt.queries,
+                            denials=attempt.denials,
+                            denied=dict(attempt.denied),
+                        )
+                        remediation_used += 1
+                        cur_call_number += 1
+                        cur_repair = diag.fault_reasons
+                        cur_rejected_output = diag.previous_response
+                        cur_retry_reason = "schema"
+                        cur_last_error = exc
+                        last_fault_cause = diag.fault_cause
+                        engine.extend_for_remediation(extra_calls=1, extra_timeout_seconds=profile.timeout_seconds)
+                        emit_remediation_started(
+                            attempt=remediation_used,
+                            max_attempts=eff_turn_remediation,
+                            fault_cause=diag.fault_cause,
+                            error_count=len(diag.fault_reasons),
+                            schema=TURN_SCHEMA,
+                            role=ROLE,
+                            cell_id=cell_id,
+                            provider=request.provider,
+                            model=request.model,
+                            run_root=run_root,
+                            context=engine.context,
+                            job_id="job_poc_generation",
+                        )
+                        continue
+                    if eff_turn_remediation > 0 and not safety.active():
+                        emit_remediation_exhausted(
+                            attempts_tried=remediation_used,
+                            last_fault_cause=diag.fault_cause,
+                            schema=TURN_SCHEMA,
+                            role=ROLE,
+                            cell_id=cell_id,
+                            provider=request.provider,
+                            model=request.model,
+                            run_root=run_root,
+                            context=engine.context,
+                            job_id="job_poc_generation",
+                        )
+                    completed_attempts.append(attempt)
+                    return completed_attempts, True
+                completed_attempts.append(attempt)
+                return completed_attempts, False
+            except (TimeoutError, subprocess.TimeoutExpired) as exc:
+                attempt.status, attempt.reason = "timed_out", "provider_timeout"
+                attempt.failure = exc
+                completed_attempts.append(attempt)
+                return completed_attempts, False
+            except CopilotRoutingError as exc:
+                if safety.active() or exc.__cause__ is not None:
+                    raise
+                attempt.status, attempt.reason = "failed", exc.code
+                attempt.failure = exc
+                completed_attempts.append(attempt)
+                return completed_attempts, False
+            except ProviderError as exc:
+                attempt.status, attempt.reason = "failed", f"provider_error:{type(exc).__name__}"
+                attempt.failure = exc
+                completed_attempts.append(attempt)
+                return completed_attempts, False
+            except ModelTokenCapExceeded as exc:
+                over_cap, response = exc, exc.result
+            except ExecutionLimit as exc:
+                attempt.status, attempt.reason, attempt.failure = "cap_reached", exc.code, exc
+                completed_attempts.append(attempt)
+                return completed_attempts, False
+            finally:
+                if len(engine.receipts) > receipt_count:
+                    receipt = engine.receipts[-1]
+                    entry.update(receipt.usage.actual, usage_source=receipt.usage.source,
+                                 usage_unavailable_reason=receipt.usage.unavailable_reason)
+                    attempt.input_tokens = total_reported([item["input_tokens"] for item in attempt.turns])
+                    attempt.output_tokens = total_reported([item["output_tokens"] for item in attempt.turns])
+            entry["response_sha256"] = _sha(response.raw_response if response.raw_response is not None
+                                            else response.proposal)
+            remaining_queries = max(0, profile.max_queries - attempt.queries)
+            turn, error = _parse_turn(response.proposal,
+                                      min_requests_per_turn=eff_min_requests,
+                                      max_requests_per_turn=eff_max_requests,
+                                      remaining_queries=remaining_queries)
+            if over_cap is not None:
+                entry["over_cap"] = {
+                    "dimension": over_cap.dimension,
+                    "tokens": over_cap.tokens,
+                    "cap": over_cap.cap,
+                }
+                attempt.failure = over_cap
+                if error or turn.get("action") != "final":
+                    attempt.status, attempt.reason = "cap_reached", over_cap.code
+                    completed_attempts.append(attempt)
+                    return completed_attempts, False
+            if error:
+                attempt.status, attempt.reason, attempt.repair_errors = "invalid", "malformed_turn", (error,)
+                diag = extract_output_fault_diagnostics(
+                    (error,),
+                    raw_output=response.raw_response,
+                    parsed_proposal=response.proposal,
+                    expected_schema=TURN_SCHEMA,
                 )
-                return attempt
-            errors = [*schemas.errors(ANSWER_NAME, result), *answer_errors(result)]
-            if not isinstance(result.get("decline"), Mapping) and len(canonical_json(result)) > eff_harness_bytes:
-                errors.append(f"harness answer exceeds {eff_harness_bytes} bytes")
-            if not errors:
-                brief_lang = ((brief.document.get("build_facts") or {}).get("language")
-                              if isinstance(brief.document.get("build_facts"), Mapping) else None)
-                sink_obj = brief.document.get("sink") if isinstance(brief.document.get("sink"), Mapping) else {}
-                t_syms = (str(sink_obj["name"]),) if sink_obj.get("name") else ()
-                errors = prebuild_answer_errors(
-                    result,
-                    active_settings,
-                    claim_id=claim_id,
-                    package_id=package_id,
-                    language=str(brief_lang) if brief_lang else None,
-                    target_symbols=t_syms,
+                if remediation_used < eff_turn_remediation and not safety.active():
+                    completed_attempts.append(attempt)
+                    attempt = Attempt(
+                        attempt.number + 1,
+                        queries=attempt.queries,
+                        denials=attempt.denials,
+                        denied=dict(attempt.denied),
+                    )
+                    remediation_used += 1
+                    cur_call_number += 1
+                    cur_repair = diag.fault_reasons
+                    cur_rejected_output = diag.previous_response
+                    cur_retry_reason = "schema"
+                    cur_last_error = None
+                    last_fault_cause = diag.fault_cause
+                    engine.extend_for_remediation(extra_calls=1, extra_timeout_seconds=profile.timeout_seconds)
+                    emit_remediation_started(
+                        attempt=remediation_used,
+                        max_attempts=eff_turn_remediation,
+                        fault_cause=diag.fault_cause,
+                        error_count=len(diag.fault_reasons),
+                        schema=TURN_SCHEMA,
+                        role=ROLE,
+                        cell_id=cell_id,
+                        provider=request.provider,
+                        model=request.model,
+                        run_root=run_root,
+                        context=engine.context,
+                        job_id="job_poc_generation",
+                    )
+                    continue
+                if eff_turn_remediation > 0 and not safety.active():
+                    emit_remediation_exhausted(
+                        attempts_tried=remediation_used,
+                        last_fault_cause=diag.fault_cause,
+                        schema=TURN_SCHEMA,
+                        role=ROLE,
+                        cell_id=cell_id,
+                        provider=request.provider,
+                        model=request.model,
+                        run_root=run_root,
+                        context=engine.context,
+                        job_id="job_poc_generation",
+                    )
+                completed_attempts.append(attempt)
+                return completed_attempts, True
+            entry["action"] = turn["action"]
+            if turn["action"] == "final":
+                result = turn["result"]
+                if is_json_embedded_cyber_refusal(result):
+                    attempt.status, attempt.reason = "failed", "cyber_policy_refusal"
+                    attempt.failure = ProviderError(
+                        "Model emitted JSON-embedded cyber policy refusal",
+                        retryable=True,
+                        code="content_filter_json",
+                    )
+                    completed_attempts.append(attempt)
+                    return completed_attempts, False
+                errors = [*schemas.errors(ANSWER_NAME, result), *answer_errors(result)]
+                if not isinstance(result.get("decline"), Mapping) and len(canonical_json(result)) > eff_harness_bytes:
+                    errors.append(f"harness answer exceeds {eff_harness_bytes} bytes")
+                if not errors:
+                    brief_lang = ((brief.document.get("build_facts") or {}).get("language")
+                                  if isinstance(brief.document.get("build_facts"), Mapping) else None)
+                    sink_obj = brief.document.get("sink") if isinstance(brief.document.get("sink"), Mapping) else {}
+                    t_syms = (str(sink_obj["name"]),) if sink_obj.get("name") else ()
+                    errors = prebuild_answer_errors(
+                        result,
+                        active_settings,
+                        claim_id=claim_id,
+                        package_id=package_id,
+                        language=str(brief_lang) if brief_lang else None,
+                        target_symbols=t_syms,
+                    )
+                if errors:
+                    attempt.status, attempt.reason = "invalid", "final_result_rejected"
+                    attempt.repair_errors = tuple(str(item)[:240] for item in errors[:20])
+                    diag = extract_output_fault_diagnostics(
+                        attempt.repair_errors,
+                        raw_output=response.raw_response,
+                        parsed_proposal=response.proposal,
+                        expected_schema=ANSWER_SCHEMA,
+                    )
+                    if remediation_used < eff_turn_remediation and not safety.active():
+                        completed_attempts.append(attempt)
+                        attempt = Attempt(
+                            attempt.number + 1,
+                            queries=attempt.queries,
+                            denials=attempt.denials,
+                            denied=dict(attempt.denied),
+                        )
+                        remediation_used += 1
+                        cur_call_number += 1
+                        cur_repair = diag.fault_reasons
+                        cur_rejected_output = diag.previous_response
+                        cur_retry_reason = "schema"
+                        cur_last_error = None
+                        last_fault_cause = diag.fault_cause
+                        engine.extend_for_remediation(extra_calls=1, extra_timeout_seconds=profile.timeout_seconds)
+                        emit_remediation_started(
+                            attempt=remediation_used,
+                            max_attempts=eff_turn_remediation,
+                            fault_cause=diag.fault_cause,
+                            error_count=len(diag.fault_reasons),
+                            schema=ANSWER_SCHEMA,
+                            role=ROLE,
+                            cell_id=cell_id,
+                            provider=request.provider,
+                            model=request.model,
+                            run_root=run_root,
+                            context=engine.context,
+                            job_id="job_poc_generation",
+                        )
+                        continue
+                    if eff_turn_remediation > 0 and not safety.active():
+                        emit_remediation_exhausted(
+                            attempts_tried=remediation_used,
+                            last_fault_cause=diag.fault_cause,
+                            schema=ANSWER_SCHEMA,
+                            role=ROLE,
+                            cell_id=cell_id,
+                            provider=request.provider,
+                            model=request.model,
+                            run_root=run_root,
+                            context=engine.context,
+                            job_id="job_poc_generation",
+                        )
+                    completed_attempts.append(attempt)
+                    return completed_attempts, True
+                decline_budget = (
+                    eff_turn_remediation
+                    if response_remediation_attempts is not None
+                    else min(eff_turn_remediation, max(0, active_settings.max_attempts - 1))
                 )
-            if errors:
-                attempt.status, attempt.reason = "invalid", "final_result_rejected"
-                attempt.repair_errors = tuple(str(item)[:240] for item in errors[:20])
-                return attempt
-            if can_repair_decline:
-                decline_error = ungrounded_unsafe_decline_error(
-                    result,
-                    declarations=brief.document.get("declarations"),
-                    call_denylist=call_denylist,
+                if can_repair_decline and remediation_used < decline_budget and not safety.active():
+                    decline_error = ungrounded_unsafe_decline_error(
+                        result,
+                        declarations=brief.document.get("declarations"),
+                        call_denylist=call_denylist,
+                    )
+                    if decline_error is not None:
+                        attempt.status, attempt.reason = "invalid", "ungrounded_unsafe_decline"
+                        attempt.repair_errors = (decline_error,)
+                        diag = extract_output_fault_diagnostics(
+                            (decline_error,),
+                            raw_output=response.raw_response,
+                            parsed_proposal=response.proposal,
+                            expected_schema=ANSWER_SCHEMA,
+                        )
+                        completed_attempts.append(attempt)
+                        attempt = Attempt(
+                            attempt.number + 1,
+                            queries=attempt.queries,
+                            denials=attempt.denials,
+                            denied=dict(attempt.denied),
+                        )
+                        remediation_used += 1
+                        cur_call_number += 1
+                        cur_repair = diag.fault_reasons
+                        cur_rejected_output = diag.previous_response
+                        cur_retry_reason = "schema"
+                        cur_last_error = None
+                        last_fault_cause = diag.fault_cause
+                        engine.extend_for_remediation(extra_calls=1, extra_timeout_seconds=profile.timeout_seconds)
+                        emit_remediation_started(
+                            attempt=remediation_used,
+                            max_attempts=decline_budget,
+                            fault_cause=diag.fault_cause,
+                            error_count=len(diag.fault_reasons),
+                            schema=ANSWER_SCHEMA,
+                            role=ROLE,
+                            cell_id=cell_id,
+                            provider=request.provider,
+                            model=request.model,
+                            run_root=run_root,
+                            context=engine.context,
+                            job_id="job_poc_generation",
+                        )
+                        continue
+                if remediation_used > 0:
+                    emit_remediation_succeeded(
+                        attempt=remediation_used,
+                        max_attempts=eff_turn_remediation,
+                        fault_cause_resolved=last_fault_cause or "schema_validation_error",
+                        schema=ANSWER_SCHEMA,
+                        role=ROLE,
+                        cell_id=cell_id,
+                        provider=request.provider,
+                        model=request.model,
+                        run_root=run_root,
+                        context=engine.context,
+                        job_id="job_poc_generation",
+                    )
+                attempt.result = result
+                attempt.status = "declined" if isinstance(result.get("decline"), Mapping) else "answered"
+                completed_attempts.append(attempt)
+                return completed_attempts, False
+            if final_required:
+                attempt.status, attempt.reason = "cap_reached", "cap_reached_without_final"
+                attempt.repair_errors = ("the turn or query cap was reached; the next turn must be final",)
+                completed_attempts.append(attempt)
+                return completed_attempts, False
+            if remediation_used > 0:
+                emit_remediation_succeeded(
+                    attempt=remediation_used,
+                    max_attempts=eff_turn_remediation,
+                    fault_cause_resolved=last_fault_cause or "turn_protocol_violation",
+                    schema=TURN_SCHEMA,
+                    role=ROLE,
+                    cell_id=cell_id,
+                    provider=request.provider,
+                    model=request.model,
+                    run_root=run_root,
+                    context=engine.context,
+                    job_id="job_poc_generation",
                 )
-                if decline_error is not None:
-                    attempt.status, attempt.reason = "invalid", "ungrounded_unsafe_decline"
-                    attempt.repair_errors = (decline_error,)
-                    return attempt
-            attempt.result = result
-            attempt.status = "declined" if isinstance(result.get("decline"), Mapping) else "answered"
-            return attempt
-        if final_required:
-            attempt.status, attempt.reason = "cap_reached", "cap_reached_without_final"
-            attempt.repair_errors = ("the turn or query cap was reached; the next turn must be final",)
-            return attempt
+            cur_repair = ()
+            cur_rejected_output = None
+            cur_retry_reason = None
+            cur_last_error = None
+            break
         responses = []
         for index, item in enumerate(turn["requests"]):
             if attempt.queries >= profile.max_queries:
@@ -591,7 +875,8 @@ def _attempt(number: int, brief: Brief, guidance: Guidance, profile: ModelProfil
                 engine.deadline.remaining()
             except ExecutionLimit as exc:
                 attempt.status, attempt.reason, attempt.failure = "cap_reached", exc.code, exc
-                return attempt
+                completed_attempts.append(attempt)
+                return completed_attempts, False
             call = {"index": index, "tool": item.get("tool") if isinstance(item, Mapping) else None,
                     "status": outcome["status"], "code": outcome.get("code")}
             entry["retrievals"].append(call)
@@ -602,7 +887,8 @@ def _attempt(number: int, brief: Brief, guidance: Guidance, profile: ModelProfil
                 if attempt.denied[key] >= 2:
                     attempt.status, attempt.reason = "invalid", f"repeated_denial:{denial}"
                     attempt.repair_errors = ("the same request was denied twice",)
-                    return attempt
+                    completed_attempts.append(attempt)
+                    return completed_attempts, True
             responses.append({"index": index, **outcome})
         transcript.append({"turn": turn_number, "from": "worker", "content": turn})
         added_bytes = len(json.dumps({"turn": turn, "responses": responses}, default=str).encode("utf-8"))
@@ -625,6 +911,44 @@ def _attempt(number: int, brief: Brief, guidance: Guidance, profile: ModelProfil
     raise AssertionError("unreachable: the last permitted turn always ends the attempt")
 
 
+def _attempt(number: int, brief: Brief, guidance: Guidance, profile: ModelProfile, infer: Callable[..., Any],
+             reader: Reader, schemas: Any, repair: tuple[str, ...], claim_id: str,
+             engine: Execution, retry_reason: str | None, *,
+             settings: PocGenerationSettings | None = None,
+             bounds: Bounds | None = None,
+             package_id: str = "",
+             min_requests_per_turn: int | None = None,
+             max_requests_per_turn: int | None = None,
+             max_window_lines: int | None = None,
+             max_declaration_rows: int | None = None,
+             max_declaration_name_chars: int | None = None,
+             max_harness_bytes: int | None = None,
+             can_repair_decline: bool = False,
+             call_denylist: Any = frozenset(),
+             last_error: BaseException | None = None,
+             response_remediation_attempts: int | None = None,
+             run_root: Path | None = None) -> Attempt:
+    batch, _ = _run_attempt(
+        number, brief, guidance, profile, infer, reader, schemas, repair, claim_id,
+        engine, retry_reason,
+        settings=settings,
+        bounds=bounds,
+        package_id=package_id,
+        min_requests_per_turn=min_requests_per_turn,
+        max_requests_per_turn=max_requests_per_turn,
+        max_window_lines=max_window_lines,
+        max_declaration_rows=max_declaration_rows,
+        max_declaration_name_chars=max_declaration_name_chars,
+        max_harness_bytes=max_harness_bytes,
+        can_repair_decline=can_repair_decline,
+        call_denylist=call_denylist,
+        last_error=last_error,
+        response_remediation_attempts=response_remediation_attempts,
+        run_root=run_root,
+    )
+    return batch[-1]
+
+
 def run_writer(brief: Brief, *, guidance: Guidance, settings: PocGenerationSettings | None = None,
                infer: Callable[..., Any], reader: Reader, schemas: Any, claim_id: str,
                package_id: str = "",
@@ -634,7 +958,9 @@ def run_writer(brief: Brief, *, guidance: Guidance, settings: PocGenerationSetti
                max_window_lines: int | None = None,
                max_declaration_rows: int | None = None,
                max_declaration_name_chars: int | None = None,
-               max_harness_bytes: int | None = None) -> WriterOutcome:
+               max_harness_bytes: int | None = None,
+               response_remediation_attempts: int | None = None,
+               run_root: Path | None = None) -> WriterOutcome:
     """Run the writer to one terminal outcome, repairing per the retry policy without widening it."""
     active_settings = settings if settings is not None else default_writer_settings()
     if getattr(reader, "capabilities", None) != READER_CAPABILITIES:
@@ -656,28 +982,39 @@ def run_writer(brief: Brief, *, guidance: Guidance, settings: PocGenerationSetti
     total_timeout = primary_calls * profile.timeout_seconds + (
         fallback_calls * fallback_profile.timeout_seconds if fallback_profile is not None else 0
     )
+    ctx = None
+    if run_root is not None:
+        from appsec_review.inference.execution import CallContext
+        ctx = CallContext.current()
     engine = Execution(timeout_seconds=total_timeout,
-                       max_calls=policy.attempts * profile.max_turns + fallback_calls)
+                       max_calls=policy.attempts * profile.max_turns + fallback_calls,
+                       context=ctx)
     attempts: list[Attempt] = []
     repair: tuple[str, ...] = ()
     retry_reason = None
     last_error: BaseException | None = None
-    for number in range(1, policy.attempts + 1):
-        attempt = _attempt(number, brief, guidance, profile, infer, reader, schemas, repair, claim_id,
-                           engine, retry_reason,
-                           settings=active_settings,
-                           bounds=active_settings.bounds,
-                           package_id=package_id,
-                           min_requests_per_turn=min_requests_per_turn,
-                           max_requests_per_turn=max_requests_per_turn,
-                           max_window_lines=max_window_lines,
-                           max_declaration_rows=max_declaration_rows,
-                           max_declaration_name_chars=max_declaration_name_chars,
-                           max_harness_bytes=max_harness_bytes,
-                           can_repair_decline=(number < policy.attempts and active_settings.retry_on_invalid_output),
-                           call_denylist=active_settings.policy.call_denylist,
-                           last_error=last_error)
-        attempts.append(attempt)
+    for outer_step in range(1, policy.attempts + 1):
+        next_num = len(attempts) + 1
+        batch_attempts, rem_exhausted = _run_attempt(
+            next_num, brief, guidance, profile, infer, reader, schemas, repair, claim_id,
+            engine, retry_reason,
+            settings=active_settings,
+            bounds=active_settings.bounds,
+            package_id=package_id,
+            min_requests_per_turn=min_requests_per_turn,
+            max_requests_per_turn=max_requests_per_turn,
+            max_window_lines=max_window_lines,
+            max_declaration_rows=max_declaration_rows,
+            max_declaration_name_chars=max_declaration_name_chars,
+            max_harness_bytes=max_harness_bytes,
+            can_repair_decline=(outer_step < policy.attempts and active_settings.retry_on_invalid_output),
+            call_denylist=active_settings.policy.call_denylist,
+            last_error=last_error,
+            response_remediation_attempts=response_remediation_attempts,
+            run_root=run_root,
+        )
+        attempts.extend(batch_attempts)
+        attempt = attempts[-1]
         if attempt.status in {"answered", "declined"}:
             served = (
                 fallback_profile
@@ -687,8 +1024,10 @@ def run_writer(brief: Brief, *, guidance: Guidance, settings: PocGenerationSetti
             )
             return WriterOutcome("answered" if attempt.status == "answered" else "declined", attempt.result, "",
                                  tuple(attempts), served_profile=served)
+        if rem_exhausted:
+            break
         try:
-            retry = engine.retry(number, attempt.failure, policy)
+            retry = engine.retry(outer_step, attempt.failure, policy)
         except ExecutionLimit:
             retry = False
         if not retry:
@@ -707,6 +1046,12 @@ def run_writer(brief: Brief, *, guidance: Guidance, settings: PocGenerationSetti
             for item in attempts
         )
     ):
+        needed_calls = max(0, (engine.calls + fallback_profile.max_turns) - engine.max_calls)
+        if needed_calls > 0:
+            engine.extend_for_remediation(
+                extra_calls=needed_calls,
+                extra_timeout_seconds=fallback_profile.timeout_seconds,
+            )
         fb_attempt = _attempt(
             len(attempts) + 1, brief, guidance, fallback_profile, infer, reader, schemas,
             attempts[-1].repair_errors, claim_id, engine, "schema",
@@ -722,6 +1067,8 @@ def run_writer(brief: Brief, *, guidance: Guidance, settings: PocGenerationSetti
             can_repair_decline=False,
             call_denylist=active_settings.policy.call_denylist,
             last_error=attempts[-1].failure,
+            response_remediation_attempts=0,
+            run_root=run_root,
         )
         attempts.append(fb_attempt)
         if fb_attempt.status in {"answered", "declined"}:
