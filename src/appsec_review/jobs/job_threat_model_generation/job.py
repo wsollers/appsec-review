@@ -17,6 +17,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 import hashlib
 import json
+from pathlib import Path
 from typing import Any, Iterator, Mapping, Sequence
 
 from appsec_review.config.loader import ThreatModelSettings, parse_threat_model_settings
@@ -46,6 +47,8 @@ from appsec_review.jobs.artifacts import (
     GENERATED_TM7,
     INFER_OBSERVATIONS,
     NATIVE_SPDX,
+    OWASP_CONTROL_GAPS,
+    OWASP_WORKBENCH,
     PRIORITY_ITEMS,
     SOURCE_FILES,
     STATIC_TOOL_OBSERVATIONS,
@@ -67,12 +70,26 @@ from appsec_review.storage.validation import validation_scope
 from appsec_review.threat_model import codec
 from appsec_review.threat_model.assemble import Assembly, assemble
 from appsec_review.threat_model.contract import (
-    JOB_ID, RESULT_SCHEMA, FactKind, InputLedgerRow, InputState, Origin, Threat, canonical,
+    JOB_ID,
+    RESULT_SCHEMA,
+    AssumptionCategory,
+    AssumptionState,
+    Basis,
+    Fact,
+    FactKind,
+    InputLedgerRow,
+    InputState,
+    LaneResult,
+    Limits,
+    Origin,
+    Threat,
+    canonical,
+    canonical_sha256,
 )
 from appsec_review.threat_model.documents import Documents, build_documents, plain
 from appsec_review.threat_model.index_view import DECLARED_INPUTS, DECLARATION_INPUTS, IndexEvidenceView
 from appsec_review.reporting.sarif import canonical_sarif_bytes
-from appsec_review.threat_model.lanes.declarations import extract_declarations
+from appsec_review.threat_model.lanes.declarations import DECLARATION_BOUND, extract_declarations
 from appsec_review.threat_model.lanes.interactions import (
     INTERACTION_INPUTS, interactions as run_interactions,
 )
@@ -128,6 +145,8 @@ CONSUMES = (
     STATIC_TOOL_OBSERVATIONS,
     CODEQL_OBSERVATIONS,
     CLANG_STATIC_OBSERVATIONS,
+    OWASP_WORKBENCH,
+    OWASP_CONTROL_GAPS,
 )
 SCHEDULE_AFTER = (
     "job_dependency_intelligence",
@@ -235,10 +254,89 @@ def _reference(unit: UnitContext, expected: Mapping[str, str] | None = None) -> 
     return reference
 
 
+def _owasp_gap_assumption_category(text: str) -> str:
+    lowered = text.lower()
+    if any(tok in lowered for tok in ("crypto", "tls", "cipher", "key", "secret", "hash", "cert")):
+        return AssumptionCategory.CRYPTOGRAPHY_KEY_MANAGEMENT.value
+    if any(tok in lowered for tok in ("auth", "jwt", "token", "session", "oauth", "oidc", "permission", "rbac", "acl")):
+        return AssumptionCategory.IDENTITY_AUTHENTICATION.value
+    if any(tok in lowered for tok in ("log", "audit", "telemetry", "monitor")):
+        return AssumptionCategory.OBSERVABILITY_AUDIT.value
+    if any(tok in lowered for tok in ("sql", "pii", "encrypt", "storage", "database", "data")):
+        return AssumptionCategory.DATA_PROTECTION.value
+    return AssumptionCategory.TRUST_BOUNDARY.value
+
+
+def _augment_owasp_gap_assumptions(result: LaneResult, limits: Limits, *, unit_id: str) -> LaneResult:
+    """Ensure verified ``owasp_control_gaps`` facts also materialize as contradicted assumptions."""
+    gap_hints = [
+        fact for fact in result.facts
+        if fact.kind is FactKind.MITIGATION_HINT
+        and fact.attributes.get("mitigation_kind") == "owasp_control_gap"
+    ]
+    if not gap_hints:
+        return result
+    existing_identities = {
+        (fact.kind.value, canonical_sha256(fact.native_identity))
+        for fact in result.facts
+    }
+    extra: list[Fact] = []
+    for fact in gap_hints:
+        attrs = fact.attributes
+        control_id = str(attrs.get("control_id") or fact.name)
+        component_id = attrs.get("component_id")
+        comp_label = str(component_id) if isinstance(component_id, str) and component_id.strip() else None
+        raw_ident = fact.native_identity
+        gap_id = str(raw_ident[-1]) if isinstance(raw_ident, (list, tuple)) and raw_ident else control_id
+        native_id = ["owasp_control_gap_assumption", control_id, comp_label or "global", gap_id]
+        key = (FactKind.ASSUMPTION_HINT.value, canonical_sha256(native_id))
+        if key in existing_identities:
+            continue
+        existing_identities.add(key)
+        summary = str(attrs.get("summary") or f"OWASP control gap {control_id}").strip()
+        extra.append(
+            Fact(
+                kind=FactKind.ASSUMPTION_HINT,
+                native_identity=native_id,
+                name=f"OWASP {control_id} violated",
+                basis=Basis.VERIFIED_SEMANTIC,
+                evidence=fact.evidence,
+                attributes={
+                    "category": _owasp_gap_assumption_category(f"{control_id} {summary}"),
+                    "state": AssumptionState.CONTRADICTED_BY_EVIDENCE.value,
+                    "declared_state": "violated",
+                    "source": "owasp_control_gaps",
+                    "control_id": control_id,
+                    "component_id": comp_label,
+                    "path": attrs.get("path"),
+                    "statement": f"Control {control_id} is expected to hold on {comp_label or 'target'}.",
+                    "rationale": summary[:240],
+                    "impact_if_false": f"Verified OWASP control gap in {control_id}: {summary}"[:240],
+                    "validation_guidance": f"Remediate and re-verify {control_id} on {comp_label or 'target'}.",
+                },
+            )
+        )
+    if not extra:
+        return result
+    combined = list(result.facts) + extra
+    gaps = list(result.gaps)
+    if len(combined) > limits.max_declaration_records:
+        combined = combined[:limits.max_declaration_records]
+        if not any(g.get("scope_id") == DECLARATION_BOUND for g in gaps):
+            gaps.append(truncated_gap(DECLARATION_BOUND, limits.max_declaration_records, unit_id=unit_id))
+    combined.sort(key=lambda item: (item.kind.value, canonical_sha256(item.native_identity)))
+    return LaneResult(tuple(combined), tuple(gaps), result.ledger)
+
+
 def _view(unit: UnitContext) -> IndexEvidenceView:
+    pins = getattr(unit.job, "upstream_handoffs", None)
+    if pins is not None and not pins:
+        attempt_root = getattr(unit.job, "attempt_root", None)
+        if attempt_root is None or not (Path(attempt_root) / "claim.json").is_file():
+            pins = None
     return IndexEvidenceView(
         unit.job.run_root,
-        getattr(unit.job, "upstream_handoffs", None),
+        pins,
         inputs=DECLARED_INPUTS,
     )
 
@@ -508,8 +606,21 @@ def build_job() -> Job:
 
     def declarations(unit: UnitContext) -> Mapping[str, Any]:
         reference = _reference(unit, unit.output(LOAD)["reference_data"])
-        return facts(unit, "declarations", lambda view, settings: extract_declarations(
-            view, reference, settings.limits, unit_id=unit.unit_id, require_deployment_inventory=False))
+        return facts(
+            unit,
+            "declarations",
+            lambda view, settings: _augment_owasp_gap_assumptions(
+                extract_declarations(
+                    view,
+                    reference,
+                    settings.limits,
+                    unit_id=unit.unit_id,
+                    require_deployment_inventory=False,
+                ),
+                settings.limits,
+                unit_id=unit.unit_id,
+            ),
+        )
 
     def assembly_dfd(unit: UnitContext) -> Mapping[str, Any]:
         reference = _reference(unit, unit.output(LOAD)["reference_data"])

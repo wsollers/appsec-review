@@ -11,13 +11,19 @@ from types import MappingProxyType
 from typing import Any
 
 from dagster import (
+    DagsterInvariantViolationError,
+    DagsterRunStatus,
     DefaultScheduleStatus,
     Definitions,
     In,
     MetadataValue,
     Nothing,
     Out,
+    RunRequest,
+    RunsFilter,
     ScheduleDefinition,
+    ScheduleEvaluationContext,
+    SkipReason,
     graph,
     op,
 )
@@ -955,6 +961,41 @@ def _build_dagster_graph(
     )
 
 
+_SCHEDULE_BLOCKING_STATUSES: tuple[DagsterRunStatus, ...] = (
+    DagsterRunStatus.QUEUED,
+    DagsterRunStatus.NOT_STARTED,
+    DagsterRunStatus.STARTING,
+    DagsterRunStatus.STARTED,
+)
+_NON_BLOCKING_SCHEDULE_JOBS: frozenset[str] = frozenset({"wave1_error_state"})
+
+
+def _make_schedule_execution_fn(
+    scheduled_job_name: str,
+) -> Callable[[ScheduleEvaluationContext], RunRequest | SkipReason]:
+    """Defer scheduled maintenance runs while any review, collection, or peer run is active."""
+
+    def _evaluate_schedule(context: ScheduleEvaluationContext) -> RunRequest | SkipReason:
+        try:
+            instance = getattr(context, "instance", None)
+        except DagsterInvariantViolationError:
+            instance = None
+        if instance is not None:
+            active_runs = instance.get_runs(
+                filters=RunsFilter(statuses=list(_SCHEDULE_BLOCKING_STATUSES)),
+            )
+            for active in active_runs:
+                if active.job_name in _NON_BLOCKING_SCHEDULE_JOBS:
+                    continue
+                return SkipReason(
+                    f"Deferring {scheduled_job_name} schedule while active run "
+                    f"{active.run_id} ({active.job_name}) is in progress"
+                )
+        return RunRequest()
+
+    return _evaluate_schedule
+
+
 def build_definitions(
     config_path: str | Path | None = None,
     *,
@@ -999,6 +1040,7 @@ def build_definitions(
                     job=dagster_job,
                     cron_schedule=schedule.cron,
                     execution_timezone=schedule.timezone,
+                    execution_fn=_make_schedule_execution_fn(job_config.name),
                     default_status=(
                         DefaultScheduleStatus.RUNNING if schedule.enabled else DefaultScheduleStatus.STOPPED
                     ),
