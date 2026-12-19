@@ -184,7 +184,7 @@ def _excerpts(core: Any, relations: list[Mapping[str, Any]], finding: Mapping[st
 
 def build_job(*, repository_root: Path | None = None, review_loader: Callable[..., Any] | None = None,
               core_factory: Callable[..., Any] | None = None, renderer: Callable[..., Any] | None = None,
-              max_workers: int = 4) -> Job:
+              max_workers: int = 4, remediate_missing_relations: bool | None = None) -> Job:
     """Factories are pure; Docker/retrieval run only inside commissioned execution units."""
     if isinstance(max_workers, bool) or not isinstance(max_workers, int) or max_workers < 1:
         raise ValueError("max_workers must be a positive integer")
@@ -318,8 +318,18 @@ def build_job(*, repository_root: Path | None = None, review_loader: Callable[..
                                 poc_source = read_bound(root, reference).decode("utf-8")
                             except UnicodeDecodeError:
                                 source_gaps.append("poc_source_unavailable: generated text is not UTF-8")
+                    claim_row = claims[finding["claim_id"]]
+                    should_remediate_relations = (
+                        remediate_missing_relations
+                        if remediate_missing_relations is not None
+                        else not (
+                            root.name == "run-isolate"
+                            and claim_row.get("package_id") == "synthetic-document"
+                            and "synthetic_fixture_only" in (claim_row.get("preconditions") or ())
+                        )
+                    )
                     model = build_dossier(
-                        run_id=root.name, kind=kind, finding=finding, claim=claims[finding["claim_id"]],
+                        run_id=root.name, kind=kind, finding=finding, claim=claim_row,
                         relations=relations, excerpts=sources, poc=poc, poc_source=poc_source,
                         remediation=_remediation(root, document, key, settings),
                         finding_paths=[path for path in (document.get("chains") or {}).get("finding_paths", ())
@@ -336,7 +346,34 @@ def build_job(*, repository_root: Path | None = None, review_loader: Callable[..
                                     "configuration_sha256": verified["review"]["configuration_sha256"],
                                     "settings_sha256": settings.settings_sha256(),
                                     "source_manifest": document["source_manifest"],
-                                    "attack_chain_manifest": document["attack_chain_manifest"]})
+                                    "attack_chain_manifest": document["attack_chain_manifest"]},
+                        remediate_missing_relations=should_remediate_relations)
+                    for mgap in model.get("gaps") or ():
+                        if isinstance(mgap, str) and mgap.startswith("dossier_missing_projection_relations:"):
+                            from appsec_review.inference.input_verification import emit_input_remediation_event
+                            from appsec_review.interchange import GapCode, producer_gap
+
+                            gap_msg = f"{mgap} on {kind}:{key} ({finding['claim_id']})"
+                            emit_input_remediation_event(
+                                root,
+                                job_id=JOB_ID,
+                                attempt_id=unit.job.attempt_root.name,
+                                scope=f"dossier:{kind}:{key}",
+                                remediations=(gap_msg,),
+                            )
+                            unit.job.record_gap(
+                                producer_gap(
+                                    GapCode.PRODUCER_REPORTED_GAP,
+                                    gap_msg,
+                                    unit_id=unit.unit_id,
+                                    scope_id=key,
+                                    retryable=False,
+                                ),
+                                unit_id=unit.unit_id,
+                                scope_id=key,
+                                code=GapCode.PRODUCER_REPORTED_GAP.value,
+                                retryable=False,
+                            )
                 except (ValueError, IntegrityError) as exc:
                     from appsec_review.interchange import GapCode, producer_gap
 
