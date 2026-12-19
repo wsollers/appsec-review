@@ -21,15 +21,21 @@ from appsec_review.review.identity import make_id, sha256_hex
 from appsec_review.review.ledger import (
     EVENT_SCHEMA, LedgerWriter, MergedLedger, Projection, gap_from_json, merge_shards, project,
 )
+from dataclasses import replace as _dc_replace
+
 from appsec_review.review.models import (
     Admissibility, CellRecord, CellStatus, Claim, ClaimState, Gap, GapClass, IntegrityError, JudgeVerdict,
-    JudgeVerdictValue, Lane, RelationKind, Role, make_gap,
+    JudgeVerdictValue, Lane, Predicate, RelationKind, Role, make_gap,
 )
 from appsec_review.review.scoring import (
     DERIVATION_RULE, UNAVAILABLE_CATALOG, ImpactCatalog, consumed_factors, default_factor_registry, default_registry,
     registry_from_settings,
 )
-from appsec_review.review.scoring.factors import EvidenceSource, FactorSet, factor_input
+from appsec_review.review.scoring.cwe_impact import ImpactOverride
+from appsec_review.review.scoring.factors import (
+    EvidenceSource, FactorSet, ImpactClassExtractor, MissingFactor, factor_input,
+    predicate_fallback_cwe, predicate_fallback_impact,
+)
 from appsec_review.review.scoring.interface import ScoreProviderResult, ScoreRequest, SeverityAssessment
 from appsec_review.review import ship_block
 from appsec_review.review.ship_block import ShipBlockInputs, ShipBlockSettings
@@ -287,6 +293,91 @@ _SCA_CODE_CALL_KINDS: frozenset[str] = frozenset({
     "entry_point",
     "binary_call_site",
 })
+_SCA_TIER2_PACKAGE_KINDS: frozenset[str] = frozenset({
+    "dependency_package",
+    "object_file",
+    "build_action",
+    "binary_library",
+    "evidence_artifact",
+    "precomputed_fact",
+    "tool_observation",
+})
+_SCA_VENDORED_OR_SYNTH_PREFIXES: tuple[str, ...] = (
+    "third_party/",
+    "vendor/",
+    "vendored/",
+    "external/",
+    "deps/",
+    "compiled/",
+    "inventory/",
+    "precomputed/",
+    "observations/",
+    "build/",
+)
+
+
+def _filter_tier2_sca_partial_read_contradictions(
+    claim_rels: Sequence[Any],
+) -> tuple[Any, ...]:
+    """Keep tier-2 ``library_linked_unpatched_version`` ``r6_supported`` intact against a single-callsite read.
+
+    When build/package evidence establishes that an unpatched library is linked into the build and no
+    package, version, or build/configuration relation contradicts the claim, a source/symbol/signal
+    reachability contradiction covering at most one first-party source file reflects an unverified
+    call path (tier-2 ``r6_supported``), not global unreachability across the linked binary.
+    """
+    counted_admissibility = (Admissibility.DIRECT, Admissibility.DIRECT_FOR_MAPPED_PREDICATE)
+    has_tier2_pkg_support = any(
+        rel.kind is RelationKind.SUPPORTS
+        and rel.complete
+        and rel.admissibility in counted_admissibility
+        and rel.predicate in (Predicate.AFFECTED_CONSTRUCT, Predicate.CONFIGURATION_ENABLES)
+        and rel.entity_kind in _SCA_TIER2_PACKAGE_KINDS
+        for rel in claim_rels
+    )
+    if not has_tier2_pkg_support:
+        return tuple(claim_rels)
+    has_pkg_or_config_contra = any(
+        rel.kind is RelationKind.CONTRADICTS
+        and rel.complete
+        and rel.admissibility in counted_admissibility
+        and (
+            rel.predicate in (Predicate.AFFECTED_CONSTRUCT, Predicate.CONFIGURATION_ENABLES)
+            or rel.entity_kind in _SCA_TIER2_PACKAGE_KINDS
+        )
+        for rel in claim_rels
+    )
+    if has_pkg_or_config_contra:
+        return tuple(claim_rels)
+    contradicted_1p_files: set[str] = set()
+    for rel in claim_rels:
+        if (
+            rel.kind is not RelationKind.CONTRADICTS
+            or not rel.complete
+            or rel.admissibility not in counted_admissibility
+            or rel.entity_kind == "review_signal"
+        ):
+            continue
+        raw_path = str(rel.locator or "").split("#", 1)[0].split(":", 1)[0].strip().lstrip("./")
+        if not raw_path or any(raw_path.startswith(pfx) for pfx in _SCA_VENDORED_OR_SYNTH_PREFIXES):
+            continue
+        contradicted_1p_files.add(raw_path)
+    if len(contradicted_1p_files) > 1:
+        return tuple(claim_rels)
+    reachability_preds = {
+        Predicate.SOURCE_TO_SINK_REACHABILITY,
+        Predicate.ATTACKER_INPUT_CONTROL,
+        Predicate.MISSING_OR_INEFFECTIVE_GUARD,
+    }
+    return tuple(
+        rel
+        for rel in claim_rels
+        if not (
+            rel.kind is RelationKind.CONTRADICTS
+            and rel.predicate in reachability_preds
+            and rel.entity_kind not in _SCA_TIER2_PACKAGE_KINDS
+        )
+    )
 
 
 def claim_sca_tiers(
@@ -413,19 +504,29 @@ def apply_policy(merged: Mapping[str, Any], projection: Projection, ledger_path:
         claim_sca_tier = resolved_sca_tiers.get(claim_id)
         claim_rels = projection.relations.get(claim_id, ())
         effective_ind = independent
+        effective_rels: Sequence[Any] = claim_rels
         if claim_sca_tier == "library_linked_unpatched_version":
             has_1p_call_path = any(
                 rel.kind is RelationKind.SUPPORTS
                 and rel.complete
+                and rel.admissibility in (Admissibility.DIRECT, Admissibility.DIRECT_FOR_MAPPED_PREDICATE)
                 and rel.predicate.value == "source_to_sink_reachability"
                 and rel.entity_kind in _SCA_CODE_CALL_KINDS
+                and (
+                    rel.entity_kind == "dataflow_path"
+                    or not any(
+                        str(rel.locator or "").split("#", 1)[0].split(":", 1)[0].strip().lstrip("./").startswith(pfx)
+                        for pfx in _SCA_VENDORED_OR_SYNTH_PREFIXES
+                    )
+                )
                 for rel in claim_rels
             )
             if not has_1p_call_path:
                 effective_ind = False
+                effective_rels = _filter_tier2_sca_partial_read_contradictions(claim_rels)
         claim_warrants = warrants_by_claim.get(claim_id, ()) if warrant_policy_enabled else None
         resolution = (merged.get("scope_resolution") or {}).get(claim_id) or {}
-        decision = adjudicate(view.claim, claim_rels, effective_ind,
+        decision = adjudicate(view.claim, effective_rels, effective_ind,
                               merged["scope_entities"].get(claim_id, ()), adjudicated, view.claim.state,
                               verifier_gap=verifier_gap, round=round_index,
                               warrants=claim_warrants, warrant_policy_enabled=warrant_policy_enabled,
@@ -624,10 +725,46 @@ def score_claims(adjudications: Sequence[Mapping[str, Any]], projection: Project
     missing with a reason. FIRST EPSS from ``references`` is dropped here: it is never a scoring
     input.
     """
-    overrides = scoring.cwe_impact_overrides if scoring is not None else cwe_impact_overrides
-    registry = (registry_from_settings(scoring, cwe_catalog) if scoring is not None
-                else default_registry(overrides, catalog=cwe_catalog))
-    factor_registry = default_factor_registry(overrides, cwe_catalog)
+    base_overrides = dict(scoring.cwe_impact_overrides if scoring is not None else cwe_impact_overrides)
+    active_catalog = cwe_catalog if cwe_catalog is not None else UNAVAILABLE_CATALOG
+    probe_impact = ImpactClassExtractor(base_overrides, active_catalog)
+    effective_overrides = dict(base_overrides)
+    for record in adjudications:
+        if ClaimState(record["state"]) not in (ClaimState.CONFIRMED, ClaimState.SUPPORTED):
+            continue
+        claim_probe = projection.claims[record["claim_id"]].claim
+        pred_name = str(claim_probe.security_predicate)
+        fb_imp = predicate_fallback_impact(pred_name)
+        if fb_imp is None:
+            continue
+        if claim_probe.weakness_cwe is None:
+            fb_cwe = predicate_fallback_cwe(pred_name)
+            if (
+                fb_cwe is not None
+                and fb_cwe not in effective_overrides
+                and isinstance(probe_impact.extract_cwe(fb_cwe), MissingFactor)
+            ):
+                effective_overrides[fb_cwe] = ImpactOverride(
+                    fb_imp[0],
+                    f"derived from security_predicate {pred_name} when weakness_cwe is absent",
+                )
+        elif (
+            active_catalog.status != "unavailable"
+            and claim_probe.weakness_cwe not in effective_overrides
+            and isinstance(probe_impact.extract_cwe(claim_probe.weakness_cwe), MissingFactor)
+        ):
+            effective_overrides[claim_probe.weakness_cwe] = ImpactOverride(
+                fb_imp[0],
+                f"derived from security_predicate {pred_name} when {claim_probe.weakness_cwe} has no mapped catalog consequence",
+            )
+    effective_scoring = (
+        _dc_replace(scoring, cwe_impact_overrides=effective_overrides)
+        if scoring is not None and effective_overrides != base_overrides
+        else scoring
+    )
+    registry = (registry_from_settings(effective_scoring, cwe_catalog) if effective_scoring is not None
+                else default_registry(effective_overrides, catalog=cwe_catalog))
+    factor_registry = default_factor_registry(effective_overrides, cwe_catalog)
     writer = LedgerWriter(ledger_path, stream)
     scores: list[dict[str, Any]] = []
     warrants_by_claim: dict[str, list[PredicateWarrant]] | None = None
@@ -645,10 +782,12 @@ def score_claims(adjudications: Sequence[Mapping[str, Any]], projection: Project
             continue
         view = projection.claims[record["claim_id"]]
         claim = view.claim
+        pred_str = str(claim.security_predicate)
+        effective_cwe = claim.weakness_cwe or predicate_fallback_cwe(pred_str)
         supporting = sorted({relation for item in record["predicates"] for relation in item["supporting"]})
         reference = (references or {}).get(claim.claim_id) or {}
         data = factor_input(claim_id=claim.claim_id, adjudication_id=record["adjudication_id"], claim_state=state,
-                            weakness_cwe=claim.weakness_cwe, affected_entities=claim.affected_entities,
+                            weakness_cwe=effective_cwe, affected_entities=claim.affected_entities,
                             predicates=record["predicates"], relations=projection.relations.get(claim.claim_id, ()),
                             source=evidence, kev_listed=reference.get("kev_listed"),
                             warrants=warrants_by_claim.get(claim.claim_id, ()) if warrants_by_claim is not None else None)
@@ -657,7 +796,7 @@ def score_claims(adjudications: Sequence[Mapping[str, Any]], projection: Project
             wanted = consumed_factors(provider)
             request = ScoreRequest(
                 claim_id=claim.claim_id, adjudication_id=record["adjudication_id"], claim_state=state,
-                weakness_cwe=claim.weakness_cwe, evidence_relation_ids=tuple(supporting), environment_sha256=None,
+                weakness_cwe=effective_cwe, evidence_relation_ids=tuple(supporting), environment_sha256=None,
                 policy_sha256=record["policy_sha256"], scorer_actor_id=scorer_actor(provider.implementation_version),
                 reference_cvss=tuple(dict(item) for item in reference.get("reference_cvss", ())),
                 kev_listed=reference.get("kev_listed"),
@@ -938,10 +1077,11 @@ def finding_packages(projection: Projection, adjudications: Sequence[Mapping[str
                                                               {item.cell_id for item in judged}),
                       "technical_severity": inputs.technical_severity, "direct_evidence": list(supporting[:256]),
                       "anchor": list(claim.affected_entities),
-                      "weakness_cwe": claim.weakness_cwe,
+                      "weakness_cwe": claim.weakness_cwe or predicate_fallback_cwe(str(claim.security_predicate)),
                       "security_predicate": str(claim.security_predicate),
                       "statement": claim.statement,
-                      "lead_families": list((lead_families or {}).get(claim.claim_id, ()))}
+                      "lead_families": list((lead_families or {}).get(claim.claim_id, ())),
+                      "lead_severities": list(body["lead_severities"])}
         if active_chains and chain_sev is not None and chain_sev.composed_severity is not None:
             entry_meta["composed_severity"] = chain_sev.composed_severity
             entry_meta["chain_boundary_crossings"] = [dict(item) for item in chain_sev.chain_boundary_crossings]
@@ -1305,6 +1445,37 @@ def _synthesize_poc_brief_from_projection(
     }
 
 
+_POC_RISK_BAND_RANK: Mapping[str, int] = {
+    "critical": 4,
+    "high": 3,
+    "medium": 2,
+    "low": 1,
+}
+
+
+def _max_lead_risk_rating(lead_severities: Any) -> str | None:
+    if not isinstance(lead_severities, Sequence) or isinstance(lead_severities, (str, bytes)):
+        return None
+    best: str | None = None
+    best_rank = 0
+    for entry in lead_severities:
+        if not isinstance(entry, Mapping):
+            continue
+        rec = entry.get("severity_record") if isinstance(entry.get("severity_record"), Mapping) else entry
+        eff_raw = rec.get("effective")
+        cand = eff_raw.get("value") if isinstance(eff_raw, Mapping) else eff_raw
+        if not isinstance(cand, str) or cand.strip().lower() not in _POC_RISK_BAND_RANK:
+            orig_raw = rec.get("original")
+            cand = orig_raw.get("reported_severity") if isinstance(orig_raw, Mapping) else rec.get("reported_severity")
+        if isinstance(cand, str):
+            norm = cand.strip().lower()
+            rk = _POC_RISK_BAND_RANK.get(norm, 0)
+            if rk > best_rank:
+                best_rank = rk
+                best = norm
+    return best
+
+
 def poc_candidates(findings: Sequence[Mapping[str, Any]], briefs: Iterable[Mapping[str, Any]],
                    settings: PocCandidateSettings, *, projection: Any = None, core: Any = None) -> list[dict[str, Any]]:
     """Claims a later job may build a proof-of-concept function for (review-judge-and-poc.md section 4)."""
@@ -1349,8 +1520,16 @@ def poc_candidates(findings: Sequence[Mapping[str, Any]], briefs: Iterable[Mappi
             if not (is_confirmed and has_synth_context and bool(settings.risk_ratings)):
                 continue
             composed_sev = finding.get("composed_severity")
-            if composed_sev is not None and composed_sev not in settings.risk_ratings:
-                continue
+            if composed_sev is not None:
+                if composed_sev not in settings.risk_ratings:
+                    continue
+            else:
+                lead_sev = _max_lead_risk_rating(finding.get("lead_severities"))
+                if lead_sev is not None:
+                    if lead_sev not in settings.risk_ratings:
+                        continue
+                elif not ({"high", "medium"} & set(settings.risk_ratings)):
+                    continue
 
         chosen_brief: Mapping[str, Any] | None = None
         if claim_id in by_claim:

@@ -51,23 +51,51 @@ def merge_promoted_club_review(
         max_packages=max_packages,
     )
     promoted = load_promoted_club_findings(run_root)
-    if promoted.findings and augmented.get("packages"):
+    if augmented.get("packages"):
         updated_pkgs: list[Mapping[str, Any]] = []
         mutated = False
+        resolved_run = Path(run_root).resolve()
         for pkg in augmented["packages"]:
             fid = str(pkg.get("finding_package_id") or "")
-            raw_club = promoted.findings.get(fid)
+            extra_fields: dict[str, Any] = {}
+            raw_club = promoted.findings.get(fid) if promoted.findings else None
             if isinstance(raw_club, Mapping):
-                extra_sev = {
-                    k: raw_club[k]
-                    for k in ("severity", "technical_severity", "standalone_severity")
-                    if k not in pkg and isinstance(raw_club.get(k), str) and raw_club[k].strip()
-                }
-                if extra_sev:
-                    updated_pkgs.append({**pkg, **extra_sev})
-                    mutated = True
-                    continue
-            updated_pkgs.append(pkg)
+                for k in ("severity", "technical_severity", "standalone_severity", "severity_floor", "composed_severity"):
+                    if k not in pkg and isinstance(raw_club.get(k), str) and raw_club[k].strip():
+                        extra_fields[k] = raw_club[k]
+                if "lead_severities" not in pkg and isinstance(raw_club.get("lead_severities"), list):
+                    extra_fields["lead_severities"] = list(raw_club["lead_severities"])
+            if (
+                pkg.get("state") == "supported"
+                and ("lead_severities" not in pkg or "composed_severity" not in pkg)
+                and isinstance(pkg.get("path"), str)
+                and isinstance(pkg.get("sha256"), str)
+            ):
+                pkg_disk = resolved_run / str(pkg["path"])
+                if pkg_disk.is_file():
+                    try:
+                        raw_pkg_doc = read_bound_json(
+                            resolved_run,
+                            {"path": str(pkg["path"]), "sha256": str(pkg["sha256"])},
+                        )
+                    except ValueError:
+                        raw_pkg_doc = None
+                    if isinstance(raw_pkg_doc, Mapping):
+                        if "lead_severities" not in pkg and "lead_severities" not in extra_fields and isinstance(
+                            raw_pkg_doc.get("lead_severities"), list
+                        ):
+                            extra_fields["lead_severities"] = list(raw_pkg_doc["lead_severities"])
+                        if (
+                            "composed_severity" not in pkg
+                            and "composed_severity" not in extra_fields
+                            and isinstance(raw_pkg_doc.get("composed_severity"), str)
+                        ):
+                            extra_fields["composed_severity"] = raw_pkg_doc["composed_severity"]
+            if extra_fields:
+                updated_pkgs.append({**pkg, **extra_fields})
+                mutated = True
+            else:
+                updated_pkgs.append(pkg)
         if mutated:
             augmented["packages"] = updated_pkgs
     rel_map = dict(augmented.get("_promoted_club_relations") or {})
@@ -159,6 +187,42 @@ def load_review(run_root: Path, repository_root: Path, bounds: RemediationBounds
     return merge_promoted_club_review(run_root, verified, max_packages=bounds.max_packages)
 
 
+_LEAD_SEVERITY_RANK: Mapping[str, int] = {
+    "critical": 5,
+    "high": 4,
+    "medium": 3,
+    "low": 2,
+    "informational": 1,
+}
+
+
+def _lead_severities_max(finding: Mapping[str, Any]) -> str | None:
+    lead_sevs = finding.get("lead_severities")
+    if not isinstance(lead_sevs, Sequence) or isinstance(lead_sevs, (str, bytes)):
+        return None
+    best: str | None = None
+    best_rank = 0
+    for entry in lead_sevs:
+        if not isinstance(entry, Mapping):
+            continue
+        rec = entry.get("severity_record") if isinstance(entry.get("severity_record"), Mapping) else entry
+        eff_raw = rec.get("effective")
+        cand = _clean_severity(eff_raw.get("value") if isinstance(eff_raw, Mapping) else eff_raw)
+        if cand is None:
+            orig_raw = rec.get("original")
+            cand = _clean_severity(
+                orig_raw.get("reported_severity")
+                if isinstance(orig_raw, Mapping)
+                else rec.get("reported_severity")
+            )
+        if cand is not None:
+            rk = _LEAD_SEVERITY_RANK.get(cand, 0)
+            if rk > best_rank:
+                best_rank = rk
+                best = cand
+    return best
+
+
 def _admitted_supported_severity(finding: Mapping[str, Any]) -> str | None:
     sev = _normalized_severity(finding)
     if sev in {"critical", "high"}:
@@ -168,6 +232,11 @@ def _admitted_supported_severity(finding: Mapping[str, Any]) -> str | None:
     block = finding.get("ship_block")
     if isinstance(block, Mapping):
         floor_sev = _clean_severity(block.get("technical_severity_floor"))
+        if floor_sev is None:
+            sb_inputs = block.get("inputs")
+            sb_tech = sb_inputs.get("technical_severity") if isinstance(sb_inputs, Mapping) else None
+            if isinstance(sb_tech, Mapping):
+                floor_sev = _clean_severity(sb_tech.get("severity_floor"))
         if floor_sev in {"critical", "high"}:
             return floor_sev
         missing_factors = block.get("missing_factors")
@@ -177,7 +246,7 @@ def _admitted_supported_severity(finding: Mapping[str, Any]) -> str | None:
             and not isinstance(missing_factors, (str, bytes))
             and "unscored_independent_club_finding" in missing_factors
         ):
-            for key in ("technical_severity", "severity", "standalone_severity"):
+            for key in ("technical_severity", "severity", "standalone_severity", "severity_floor"):
                 direct = _clean_severity(finding.get(key))
                 if direct in {"critical", "high"}:
                     return direct
@@ -202,6 +271,16 @@ def _admitted_supported_severity(finding: Mapping[str, Any]) -> str | None:
                     auth_floors.append(flr)
         if auth_floors and len(set(auth_floors)) == 1 and auth_floors[0] in {"critical", "high"}:
             return auth_floors[0]
+    composed = _clean_severity(finding.get("composed_severity"))
+    if composed in {"critical", "high"}:
+        return composed
+    lead_max = _lead_severities_max(finding)
+    if lead_max in {"critical", "high"}:
+        return lead_max
+    for key in ("severity_floor", "technical_severity", "severity", "standalone_severity"):
+        direct_fb = _clean_severity(finding.get(key))
+        if direct_fb in {"critical", "high"}:
+            return direct_fb
     return None
 
 
