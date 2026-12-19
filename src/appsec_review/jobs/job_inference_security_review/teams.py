@@ -5230,10 +5230,31 @@ class _StreamingPackageState:
 
 
 _ELASTIC_WORKER_TLS = threading.local()
+DEFAULT_STREAMING_MIN_INFLIGHT = 12
+STREAMING_DAEMON_OVERPROVISION = 4
 
 
 def _is_borrowed_analysis_slot() -> bool:
     return bool(getattr(_ELASTIC_WORKER_TLS, "is_borrowed_analysis", False))
+
+
+def resolve_streaming_max_inflight(
+    total_configured_workers: int,
+    *,
+    max_daemons: int | None = None,
+) -> int:
+    total = max(1, int(total_configured_workers))
+    if max_daemons is None:
+        try:
+            from appsec_review.inference._copilot_worker import max_copilot_daemons
+
+            resolved_daemons = max_copilot_daemons()
+        except Exception:
+            resolved_daemons = 10
+    else:
+        resolved_daemons = max(1, int(max_daemons))
+    bound = max(DEFAULT_STREAMING_MIN_INFLIGHT, resolved_daemons + STREAMING_DAEMON_OVERPROVISION)
+    return min(total, bound)
 
 
 class StreamingAdjudication(CooperatingStagePipeline):
@@ -5264,6 +5285,7 @@ class StreamingAdjudication(CooperatingStagePipeline):
         min_reserved: int = 2,
         allow_analysis_borrowing: bool = True,
         poll_seconds: float = 0.02,
+        max_inflight_workers: int | None = None,
     ) -> None:
         super().__init__(
             analysis_workers=analysis_workers,
@@ -5277,7 +5299,17 @@ class StreamingAdjudication(CooperatingStagePipeline):
         )
         if type(min_reserved) is not int or min_reserved < 1:
             raise ValueError("min_reserved must be an integer >= 1")
-        self.total_budget = self.analysis_workers + self.judging_workers
+        if max_inflight_workers is not None and (
+            type(max_inflight_workers) is not int or max_inflight_workers < 1
+        ):
+            raise ValueError("max_inflight_workers must be an integer >= 1")
+        self.max_inflight_workers = max_inflight_workers
+        configured_total = self.analysis_workers + self.judging_workers
+        self.total_budget = (
+            min(configured_total, max_inflight_workers)
+            if max_inflight_workers is not None
+            else configured_total
+        )
         self.base_analysis_workers = (
             max(1, min(self.analysis_workers, int(base_analysis_workers)))
             if base_analysis_workers is not None
@@ -5313,8 +5345,23 @@ class StreamingAdjudication(CooperatingStagePipeline):
     def _current_budgets_unlocked(self) -> tuple[int, int, int]:
         if not self._latched_boost and self._is_boosted is not None and self._is_boosted():
             self._latched_boost = True
-        nom_a = self.analysis_workers if self._latched_boost else self.base_analysis_workers
-        nom_j = self.judging_workers if self._latched_boost else self.base_judging_workers
+        raw_a = self.analysis_workers if self._latched_boost else self.base_analysis_workers
+        raw_j = self.judging_workers if self._latched_boost else self.base_judging_workers
+        raw_total = raw_a + raw_j
+        eff_budget = (
+            min(raw_total, self.max_inflight_workers)
+            if self.max_inflight_workers is not None
+            else raw_total
+        )
+        if raw_total <= eff_budget:
+            return raw_a, raw_j, eff_budget
+        if eff_budget <= 1:
+            return 1, 0, 1
+        res_a_cap = min(self.min_reserved, raw_a, max(1, eff_budget // 2))
+        res_j_cap = min(self.min_reserved, raw_j, max(1, eff_budget - res_a_cap))
+        nom_a = max(res_a_cap, min(eff_budget - res_j_cap, round(eff_budget * raw_a / raw_total)))
+        nom_j = max(1, eff_budget - nom_a)
+        nom_a = max(1, eff_budget - nom_j)
         return nom_a, nom_j, nom_a + nom_j
 
     def _elastic_caps_unlocked(self) -> tuple[int, int, int, int, int]:
@@ -8977,16 +9024,29 @@ def _run_packages_streaming(
             isinstance(ctx.semaphore, CrossLaneTeamSemaphore)
             and getattr(ctx.semaphore, "_explicit_boosted_slots", False)
         )
+        total_base_workers = base_teams + base_judging
+        total_boosted_workers = boosted_teams + boosted_judging
+        base_inflight_cap = resolve_streaming_max_inflight(total_base_workers)
+        boosted_inflight_cap = max(
+            base_inflight_cap,
+            resolve_streaming_max_inflight(total_boosted_workers),
+        )
         base_max_analysis = (
-            max(base_teams, base_teams + base_judging - min(2, base_judging))
-            if allow_analysis_borrowing else base_teams
+            min(
+                max(1, base_inflight_cap - min(2, base_judging)),
+                max(base_teams, total_base_workers - min(2, base_judging)),
+            )
+            if allow_analysis_borrowing else min(base_teams, base_inflight_cap)
         )
         boosted_max_analysis = (
-            max(boosted_teams, boosted_teams + boosted_judging - min(2, boosted_judging))
-            if allow_analysis_borrowing else boosted_teams
+            min(
+                max(1, boosted_inflight_cap - min(2, boosted_judging)),
+                max(boosted_teams, total_boosted_workers - min(2, boosted_judging)),
+            )
+            if allow_analysis_borrowing else min(boosted_teams, boosted_inflight_cap)
         )
-        base_max_judging = base_teams + base_judging
-        boosted_max_judging = boosted_teams + boosted_judging
+        base_max_judging = min(total_base_workers, base_inflight_cap)
+        boosted_max_judging = min(total_boosted_workers, boosted_inflight_cap)
         analysis_limiter = _DynamicStageLimiter(
             base_limit=base_max_analysis, boosted_limit=boosted_max_analysis,
             is_boosted=is_boosted_fn, poll_seconds=poll_sec,
@@ -9005,14 +9065,14 @@ def _run_packages_streaming(
         analysis_workers = boosted_teams
         judging_workers = boosted_judging
         with _lane_worker_pools(
-            ctx, lane=lane, boosted_teams=boosted_teams,
+            ctx, lane=lane, boosted_teams=min(boosted_teams, boosted_inflight_cap),
             max_analysis_workers=boosted_max_analysis, max_judging_workers=boosted_max_judging,
         ):
             pipeline = StreamingAdjudication(
                 analysis_workers=analysis_workers, judging_workers=judging_workers,
                 base_analysis_workers=base_teams, base_judging_workers=base_judging,
                 is_boosted=is_boosted_fn, allow_analysis_borrowing=allow_analysis_borrowing,
-                poll_seconds=poll_sec,
+                poll_seconds=poll_sec, max_inflight_workers=boosted_inflight_cap,
                 on_discovery=lambda item, handle: _on_streaming_discovery(coord, item, handle),
                 on_reanalysis=lambda item, handle: _on_streaming_reanalysis(coord, item, handle),
                 on_verify_refute=lambda item, handle: _on_streaming_verify_refute(coord, item, handle),
@@ -9070,14 +9130,21 @@ def _run_team_streaming(
     coord = _StreamingCoordinator(ctx, work.lane, spool)
     teams_cfg = ctx.settings.teams
     judging_workers = max(2, max(1, int(teams_cfg.blue_per_team) + int(teams_cfg.verifier_per_team)))
+    team_inflight_cap = resolve_streaming_max_inflight(1 + judging_workers)
+    max_team_analysis = min(
+        max(1, team_inflight_cap - min(2, judging_workers)),
+        max(1, 1 + judging_workers - min(2, judging_workers)),
+    )
+    max_team_judging = min(1 + judging_workers, team_inflight_cap)
     with _lane_worker_pools(
         ctx, lane=work.lane, boosted_teams=1,
-        max_analysis_workers=max(1, 1 + judging_workers - min(2, judging_workers)),
-        max_judging_workers=1 + judging_workers,
+        max_analysis_workers=max_team_analysis,
+        max_judging_workers=max_team_judging,
     ):
         pipeline = StreamingAdjudication(
             analysis_workers=1,
             judging_workers=judging_workers,
+            max_inflight_workers=team_inflight_cap,
             on_discovery=lambda item, handle: _on_streaming_discovery(coord, item, handle),
             on_reanalysis=lambda item, handle: _on_streaming_reanalysis(coord, item, handle),
             on_verify_refute=lambda item, handle: _on_streaming_verify_refute(coord, item, handle),

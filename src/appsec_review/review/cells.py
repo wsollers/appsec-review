@@ -481,6 +481,10 @@ def _is_turn_deliberation_failure(err: BaseException | FailureCategory) -> bool:
     return False
 
 
+def _is_turn_output_token_cap(err: BaseException | FailureCategory) -> bool:
+    return isinstance(err, ModelTokenCapExceeded) and err.dimension == "output"
+
+
 def _effective_turn_model_and_reasoning(
     spec: CellSpec,
     turn_retry_index: int,
@@ -489,14 +493,18 @@ def _effective_turn_model_and_reasoning(
     base_model: str,
     base_reasoning: str,
     fallback_model: str | None = None,
+    sticky_from_cyber: bool = False,
 ) -> tuple[str, str, bool]:
     if turn_retry_index < 1 or not turn_failures:
         return (base_model, base_reasoning, False)
     provider = str(spec.provider).strip().lower()
     current_model = str(base_model).strip()
     current_model_lower = current_model.lower()
+    spec_model = str(spec.model).strip()
+    spec_model_lower = spec_model.lower()
     target_fallback = str(fallback_model or _GEMINI_FAILOVER_MODEL).strip()
     target_fallback_lower = target_fallback.lower()
+    saw_cyber = sticky_from_cyber or any(_is_turn_cyber_refusal(err) for err, _ in turn_failures)
 
     if current_model_lower == target_fallback_lower:
         fb_delib = sum(
@@ -504,8 +512,43 @@ def _effective_turn_model_and_reasoning(
             for err, m in turn_failures
             if m == target_fallback_lower and _is_turn_deliberation_failure(err)
         )
-        if target_fallback_lower.startswith("gemini-"):
-            return (current_model, _step_down_reasoning(base_reasoning, fb_delib), False)
+        fb_out_cap = sum(
+            1
+            for err, m in turn_failures
+            if m == target_fallback_lower and _is_turn_output_token_cap(err)
+        )
+        failed_at_low = (
+            fb_delib >= 1
+            and _step_down_reasoning(base_reasoning, fb_delib - 1).strip().lower() == "low"
+        )
+        if (
+            not saw_cyber
+            and provider == "copilot-sdk"
+            and bool(spec_model)
+            and spec_model_lower != target_fallback_lower
+            and (failed_at_low or fb_delib >= 2)
+        ):
+            spec_steps = sum(
+                1
+                for err, m in turn_failures
+                if m == spec_model_lower
+                and (_is_turn_deliberation_failure(err) or _is_turn_output_token_cap(err))
+            )
+            cross_base = (
+                "medium"
+                if spec_model_lower.startswith("gemini-")
+                and str(spec.reasoning).strip().lower() in _GEMINI_HIGH_REASONING
+                else spec.reasoning
+            )
+            cross_reasoning = (
+                _step_down_reasoning(cross_base, spec_steps)
+                if spec_model_lower.startswith("gemini-") or spec_steps > 0
+                else spec.reasoning
+            )
+            return (spec_model, cross_reasoning, False)
+        fb_steps = fb_delib + fb_out_cap
+        if target_fallback_lower.startswith("gemini-") or fb_out_cap > 0:
+            return (current_model, _step_down_reasoning(base_reasoning, fb_steps), False)
         return (current_model, base_reasoning, False)
 
     can_failover = (
@@ -514,35 +557,42 @@ def _effective_turn_model_and_reasoning(
         and current_model_lower != target_fallback_lower
         and (fallback_model is not None or current_model_lower in _GEMINI_FAILOVER_SOURCES)
     )
-    saw_cyber = any(_is_turn_cyber_refusal(err) for err, _ in turn_failures)
     if (
         saw_cyber
         and provider == "copilot-sdk"
         and bool(target_fallback)
         and current_model_lower != target_fallback_lower
     ):
-        fb_delib = sum(
+        fb_steps = sum(
             1
             for err, m in turn_failures
-            if m == target_fallback_lower and _is_turn_deliberation_failure(err)
+            if m == target_fallback_lower
+            and (_is_turn_deliberation_failure(err) or _is_turn_output_token_cap(err))
         )
         fb_reasoning = (
-            _step_down_reasoning("high", fb_delib)
+            _step_down_reasoning("high", fb_steps)
             if target_fallback_lower.startswith("gemini-")
             else base_reasoning
         )
         return (target_fallback, fb_reasoning, True)
 
-    if turn_retry_index >= 2 and len(turn_failures) >= 2 and can_failover:
-        fb_delib = sum(
+    non_cap_failures = sum(1 for err, _ in turn_failures if not _is_turn_output_token_cap(err))
+    if turn_retry_index >= 2 and non_cap_failures >= 2 and can_failover:
+        fb_steps = sum(
             1
             for err, m in turn_failures
-            if m == target_fallback_lower and _is_turn_deliberation_failure(err)
+            if m == target_fallback_lower
+            and (_is_turn_deliberation_failure(err) or _is_turn_output_token_cap(err))
+        )
+        fb_start_reasoning = (
+            "medium"
+            if str(base_reasoning).strip().lower() in _GEMINI_HIGH_REASONING
+            else base_reasoning
         )
         fb_reasoning = (
-            _step_down_reasoning("high", fb_delib)
+            _step_down_reasoning(fb_start_reasoning, fb_steps)
             if target_fallback_lower.startswith("gemini-")
-            else base_reasoning
+            else fb_start_reasoning
         )
         return (target_fallback, fb_reasoning, True)
 
@@ -551,8 +601,18 @@ def _effective_turn_model_and_reasoning(
         for err, m in turn_failures
         if m == current_model_lower and _is_turn_deliberation_failure(err)
     )
-    if delib_steps >= 1 and current_model_lower.startswith("gemini-"):
-        return (current_model, _step_down_reasoning(base_reasoning, delib_steps), False)
+    out_cap_steps = sum(
+        1
+        for err, m in turn_failures
+        if m == current_model_lower and _is_turn_output_token_cap(err)
+    )
+    if out_cap_steps >= 1 or (delib_steps >= 1 and current_model_lower.startswith("gemini-")):
+        total_steps = (
+            delib_steps + out_cap_steps
+            if current_model_lower.startswith("gemini-")
+            else out_cap_steps
+        )
+        return (current_model, _step_down_reasoning(base_reasoning, total_steps), False)
     return (current_model, base_reasoning, False)
 
 
@@ -764,6 +824,7 @@ def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapabil
         effective_model, effective_reasoning = _effective_attempt_model_and_reasoning(
             spec, retry_index, attempts, fallback_model=fallback_model
         )
+        prior_cyber = any(_is_cyber_refusal_attempt(prior) for prior in attempts)
         attempt.effective_model = effective_model
         attempt.reasoning = effective_reasoning
         try:
@@ -777,6 +838,7 @@ def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapabil
                                    model_override=effective_model,
                                    reasoning_override=effective_reasoning,
                                    fallback_model=fallback_model,
+                                   sticky_from_cyber=prior_cyber,
                                    min_requests_per_turn=min_requests_per_turn,
                                    max_requests_per_turn=max_requests_per_turn,
                                    max_window_lines=max_window_lines,
@@ -1000,6 +1062,7 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                  retry_reason: str | None = None, model_override: str | None = None,
                  reasoning_override: str | None = None,
                  fallback_model: str | None = None,
+                 sticky_from_cyber: bool = False,
                  attempt: _Attempt | None = None,
                  grant_population: GrantPopulationLookup | None = None,
                  min_requests_per_turn: int = MIN_REQUESTS_PER_TURN,
@@ -1058,7 +1121,14 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
     deferred_zero_query_final = False
     sticky_model = effective_model
     sticky_reasoning = effective_reasoning
-    checkpoint: _TurnCheckpoint | None = None
+    sticky_cyber = bool(sticky_from_cyber)
+    checkpoint: _TurnCheckpoint | None = _capture_turn_checkpoint(
+        attempt,
+        transcript=transcript,
+        previous_catalog_sha256=previous_catalog_sha256,
+        previous_given=previous_given,
+        deferred_zero_query_final=deferred_zero_query_final,
+    )
     for turn_number in range(1, capability.max_turns + 1):
         turn_retry_count = 0
         turn_retry_reason: str | None = None
@@ -1069,8 +1139,9 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
             retry_err: BaseException | FailureCategory,
             *,
             allow_invalid_output: bool = False,
+            allow_turn1: bool = False,
         ) -> bool:
-            if turn_number < 2 or checkpoint is None or policy is None:
+            if (turn_number < 2 and not allow_turn1) or checkpoint is None or policy is None:
                 return False
             if launch_allowed is not None and not launch_allowed():
                 return False
@@ -1101,7 +1172,7 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                     deferred_zero_query_final,
                 ) = _restore_turn_checkpoint(checkpoint, attempt)
 
-            if turn_number == 1:
+            if turn_number == 1 and turn_retry_count == 0:
                 turn_model = effective_model
                 turn_reasoning = effective_reasoning
                 call_retry_count = retry_index
@@ -1115,11 +1186,14 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                     base_model=sticky_model,
                     base_reasoning=sticky_reasoning,
                     fallback_model=fallback_model,
+                    sticky_from_cyber=sticky_cyber,
                 )
                 if promote_sticky:
                     sticky_model = turn_model
+                    if any(_is_turn_cyber_refusal(err) for err, _ in turn_failures):
+                        sticky_cyber = True
                     sticky_reasoning = (
-                        "high"
+                        turn_reasoning
                         if turn_model.strip().lower().startswith("gemini-")
                         else sticky_reasoning
                     )
@@ -1332,6 +1406,29 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
             )
             if over_cap is not None:
                 kept = not error and turn["action"] == "final"
+                effective_in = (
+                    turn_usage.peak_input_tokens
+                    if turn_usage.peak_input_tokens is not None
+                    else turn_usage.input_tokens
+                )
+                input_within_cap = effective_in is None or effective_in <= spec.max_input_tokens
+                can_step_down_output_cap = (
+                    not kept
+                    and over_cap.dimension == "output"
+                    and input_within_cap
+                    and str(turn_reasoning).strip().lower() in {"high", "xhigh", "max", "medium"}
+                    and _step_down_reasoning(turn_reasoning, 1) != turn_reasoning
+                )
+                if can_step_down_output_cap and _can_retry_turn_in_place(
+                    FailureCategory.SCHEMA,
+                    allow_invalid_output=True,
+                    allow_turn1=True,
+                ):
+                    turn_failures.append((over_cap, turn_model.strip().lower()))
+                    turn_retry_count += 1
+                    turn_retry_reason = FailureCategory.BUDGET.value
+                    turn_repair_errors = ()
+                    continue
                 attempt.gaps.append(_gap(cell_id, spec, attempt.number, f"turn-{turn_number}", GapClass.BUDGET_GAP,
                                          f"model_token_cap: {'final' if kept else 'retrieve'} turn used {over_cap.tokens} "
                                          f"of {over_cap.cap} {over_cap.dimension} tokens"))
@@ -1340,8 +1437,9 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                     if not error and spec.role == Role.HYPOTHESIS_HUNTER:
                         entry["hunter_not_executed"] = hunter_activity.not_executed(
                             turn["requests"], capability, attempt.labels, attempt.seen)
-                    attempt.end(CellStatus.TIMED_OUT, GapClass.BUDGET_GAP, "cell_budget_exceeded:cell_token_cap")
-                    attempt.retry_error = over_cap
+                    if attempt.reason != "cell_budget_exceeded:cell_deadline":
+                        attempt.end(CellStatus.TIMED_OUT, GapClass.BUDGET_GAP, "cell_budget_exceeded:cell_token_cap")
+                        attempt.retry_error = over_cap
                     return attempt
             if error:
                 attempt.end(CellStatus.INVALID, GapClass.SCHEMA_ERROR, "malformed_turn")
