@@ -6,14 +6,17 @@ from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 from typing import Any
 
+DEFAULT_RESPONSE_REMEDIATION_ATTEMPTS = 3
+
 
 @dataclass(frozen=True, slots=True)
 class TurnLimitSettings:
-    """Repository-wide defaults for worker retrieval request bounds and source excerpt windows."""
+    """Repository-wide defaults for worker retrieval request bounds, source windows, and response remediation."""
 
     min_requests_per_turn: int = 1
     max_requests_per_turn: int = 24
     max_window_lines: int = 240
+    response_remediation_attempts: int = DEFAULT_RESPONSE_REMEDIATION_ATTEMPTS
 
     def view(self) -> dict[str, Any]:
         return asdict(self)
@@ -23,6 +26,7 @@ _FIELDS: dict[str, tuple[int, int]] = {
     "min_requests_per_turn": (1, 1024),
     "max_requests_per_turn": (1, 1024),
     "max_window_lines": (1, 2000),
+    "response_remediation_attempts": (0, 16),
 }
 
 

@@ -28,8 +28,9 @@ from appsec_review.storage.shared import immutable_bytes, safe_path
 
 from .native_inference_contracts import (
     CURATION_SCHEMA, METADATA_SCHEMA, PLAN_SCHEMA, NativeInferenceBounds, NativeInferenceError,
-    NativeInferenceOverCap,
+    NativeInferenceOverCap, ProposalValidator,
 )
+from .native_sbom_contracts import NativeInputIntegrityError
 
 
 PERSONA_ID = "native_dependency_analyst"
@@ -127,6 +128,10 @@ class NativeProposer:
             value = self.model.get(key)
             if type(value) is not int or value < (0 if key == "retries" else 1):
                 raise NativeInferenceError("unavailable", f"central model setting {key} is invalid")
+        if "response_remediation_attempts" in self.model and self.model["response_remediation_attempts"] is not None:
+            rem_val = self.model["response_remediation_attempts"]
+            if type(rem_val) is not int or not 0 <= rem_val <= 16:
+                raise NativeInferenceError("unavailable", "central model setting response_remediation_attempts is invalid")
 
     def _guidance(self, task: str, *, stage: str | None = None) -> tuple[str, str]:
         from appsec_review.guidance.compose import pin_bundle, render_prompt
@@ -268,11 +273,51 @@ class NativeProposer:
                           raw_response_omitted=len(encoded) > excerpt_limit)
         return record
 
+    def _fit_request_budget(self, request: ModelRequest) -> ModelRequest:
+        from appsec_review.inference.response_remediation import _bound_previous_response
+
+        byte_cap = int(request.max_input_tokens) * 4
+        if len(canonical_json(asdict(request))) <= byte_cap:
+            return request
+        without_prev = replace(request, prior_response=None)
+        if len(canonical_json(asdict(without_prev))) > byte_cap:
+            if len(request.repair_errors) > 1:
+                slim = replace(without_prev, repair_errors=(request.repair_errors[0][:240],))
+                if len(canonical_json(asdict(slim))) <= byte_cap:
+                    return slim
+            return without_prev
+        if request.prior_response is None:
+            return without_prev
+        raw_prev = request.prior_response
+        low, high = 64, len(raw_prev)
+        best = without_prev
+        while low <= high:
+            mid = (low + high) // 2
+            cand = replace(request, prior_response=_bound_previous_response(raw_prev, max_chars=mid))
+            if len(canonical_json(asdict(cand))) <= byte_cap:
+                best = cand
+                low = mid + 1
+            else:
+                high = mid - 1
+        return best
+
     def __call__(self, stage: Literal["curate", "plan", "metadata"],
-                 payload: Mapping[str, Any]) -> Mapping[str, Any]:
+                 payload: Mapping[str, Any], *,
+                 validate: ProposalValidator | None = None,
+                 response_remediation_attempts: int | None = None) -> Mapping[str, Any]:
+        from appsec_review.inference.response_remediation import (
+            MAX_REASON_CHARS,
+            emit_remediation_exhausted,
+            emit_remediation_started,
+            emit_remediation_succeeded,
+            extract_output_fault_diagnostics,
+            is_remediable_output_failure,
+            resolve_response_remediation_attempts,
+        )
+
         request_id = None
         try:
-            request, request_id, guidance_hash = self._request(stage, payload)
+            base_request, request_id, guidance_hash = self._request(stage, payload)
         except (GuidanceError, OSError, UnicodeError) as exc:
             error = NativeInferenceError("unavailable", f"native SBOM guidance unavailable: {exc}")
             self._failure(error, stage=stage)
@@ -280,9 +325,22 @@ class NativeProposer:
         except NativeInferenceError as exc:
             self._failure(exc, stage=stage)
             raise
+        request = base_request
         can_failover_timeout = (
             str(self.model.get("provider") or "").strip().lower() == "copilot-sdk"
             and str(self.model.get("model") or "").strip().lower() in {"gemini-4-neon", "gemini-4-carbon"}
+        )
+        explicit_rem = (
+            response_remediation_attempts
+            if response_remediation_attempts is not None
+            else self.model.get("response_remediation_attempts")
+            if "response_remediation_attempts" in self.model
+            else None
+        )
+        eff_remediation = (
+            resolve_response_remediation_attempts(explicit_rem, settings=self.model, run_root=self.run_root)
+            if explicit_rem is not None or int(self.model["retries"]) > 0
+            else 0
         )
         policy = RetryPolicy(self.model["retries"] + 1, on_timeout=can_failover_timeout,
                              on_provider_error=True, on_invalid_output=True)
@@ -292,7 +350,10 @@ class NativeProposer:
             guidance_sha256=guidance_hash,
         )
         retry_reason = None
-        for attempt in range(1, policy.attempts + 1):
+        attempt = 1
+        rem_used = 0
+        last_fault_cause: str | None = None
+        while True:
             try:
                 safety.check_running()
                 if self.metrics["model_calls"] >= self.bounds.max_calls:
@@ -300,6 +361,19 @@ class NativeProposer:
                 if len(canonical_json(asdict(request))) > request.max_input_tokens * 4:
                     raise NativeInferenceError("bounds", "native request exceeds its token-derived byte bound")
             except NativeInferenceError as exc:
+                if rem_used > 0:
+                    emit_remediation_exhausted(
+                        attempts_tried=rem_used,
+                        last_fault_cause=last_fault_cause or "schema_validation_error",
+                        schema=base_request.schema,
+                        role=ROLE_ID,
+                        cell_id=str(self.unit_id or stage),
+                        provider=base_request.provider,
+                        model=base_request.model,
+                        context=engine.context,
+                        run_root=self.run_root,
+                        job_id="job_dependency_intelligence",
+                    )
                 self._failure(exc, stage=stage, request_id=request_id)
                 raise
             directory = self._attempt_directory(request_id)
@@ -312,6 +386,7 @@ class NativeProposer:
             error = None
             over_cap: ModelTokenCapExceeded | None = None
             retry_error: BaseException | FailureCategory = FailureCategory.SCHEMA
+            parsed_for_diag: Any = None
             receipt_count = len(engine.receipts)
             def dispatch(request, *, timeout_seconds):
                 nonlocal result
@@ -346,6 +421,7 @@ class NativeProposer:
             if error is None:
                 try:
                     response, proposal = self._response(result)
+                    parsed_for_diag = proposal
                     response_ref = self._persist(directory, "response", {
                         "schema": "appsec-review/native-inference-response/1", **response, "usage": usage,
                         "over_cap": cap_record,
@@ -358,8 +434,25 @@ class NativeProposer:
                         )
                         retry_error = refusal_err
                         raise NativeInferenceError("model_failure", f"ProviderError: {refusal_err}") from refusal_err
-                    if proposal.get("schema") != request.schema:
-                        raise NativeInferenceError("invalid_output", "native model output schema does not match stage")
+                    if proposal.get("schema") != base_request.schema:
+                        mismatch_err = ModelOutputError(
+                            "native model output schema does not match stage",
+                            raw_response=result.raw_response,
+                            failure_class="schema_mismatch",
+                        )
+                        retry_error = mismatch_err
+                        raise NativeInferenceError(
+                            "invalid_output", "native model output schema does not match stage"
+                        ) from mismatch_err
+                    if validate is not None:
+                        try:
+                            validate(proposal)
+                        except NativeInputIntegrityError:
+                            raise
+                        except ValueError as val_exc:
+                            val_cause = ModelOutputError(str(val_exc), raw_response=result.raw_response)
+                            retry_error = val_cause
+                            raise NativeInferenceError("invalid_output", str(val_exc)) from val_cause
                 except UnicodeError as exc:
                     error = NativeInferenceError("invalid_output", "model response is not valid UTF-8")
                     error.__cause__ = exc
@@ -392,6 +485,20 @@ class NativeProposer:
                 }
             self._persist(directory, "attempt", receipt)
             if error is None:
+                if rem_used > 0:
+                    emit_remediation_succeeded(
+                        attempt=rem_used,
+                        max_attempts=eff_remediation,
+                        fault_cause_resolved=last_fault_cause or "schema_validation_error",
+                        schema=base_request.schema,
+                        role=ROLE_ID,
+                        cell_id=str(self.unit_id or stage),
+                        provider=base_request.provider,
+                        model=base_request.model,
+                        context=engine.context,
+                        run_root=self.run_root,
+                        job_id="job_dependency_intelligence",
+                    )
                 if self.events is not None:
                     self.events.write("NATIVE_INFERENCE_COMPLETED", unit_id=self.unit_id, stage=stage,
                                       request_id=request_id, guidance_bundle_sha256=guidance_hash,
@@ -404,18 +511,136 @@ class NativeProposer:
                     )
                 return proposal
             self.metrics["model_failures"] += 1
-            self._failure(error, stage=stage, request_id=request_id)
+            remediable_invalid = (
+                error.kind == "invalid_output"
+                and "byte bound" not in str(error)
+                and (
+                    not isinstance(retry_error, BaseException)
+                    or is_remediable_output_failure(retry_error)
+                    or isinstance(retry_error, UnicodeError)
+                )
+            )
+            if remediable_invalid:
+                raw_for_diag = (
+                    getattr(result, "raw_response", None)
+                    if result is not None
+                    else getattr(error.__cause__, "rejected_output", None)
+                    or getattr(error.__cause__, "raw_response", None)
+                )
+                diag = extract_output_fault_diagnostics(
+                    error.__cause__ if isinstance(error.__cause__, BaseException) else [str(error)],
+                    raw_output=raw_for_diag if isinstance(raw_for_diag, str) else None,
+                    parsed_proposal=parsed_for_diag if parsed_for_diag is not None else (
+                        result.proposal if isinstance(result, ModelResult) else None
+                    ),
+                    expected_schema=base_request.schema,
+                )
+                lead = _clip(str(error), min(self.bounds.field_bytes, MAX_REASON_CHARS))
+                cause_str = str(error.__cause__) if error.__cause__ is not None else ""
+                extra_reasons = [
+                    _clip(r, min(self.bounds.field_bytes, MAX_REASON_CHARS))
+                    for r in diag.fault_reasons
+                    if r not in {lead, str(error), cause_str}
+                ]
+                repair_reasons = (lead, *extra_reasons)[:20]
+                if not safety.active() and rem_used < eff_remediation:
+                    try:
+                        engine.deadline.wait(policy.delay(attempt), sleep=engine.sleep)
+                    except ExecutionLimit:
+                        if rem_used > 0:
+                            emit_remediation_exhausted(
+                                attempts_tried=rem_used,
+                                last_fault_cause=last_fault_cause or diag.fault_cause,
+                                schema=base_request.schema,
+                                role=ROLE_ID,
+                                cell_id=str(self.unit_id or stage),
+                                provider=base_request.provider,
+                                model=base_request.model,
+                                context=engine.context,
+                                run_root=self.run_root,
+                                job_id="job_dependency_intelligence",
+                            )
+                        self._failure(error, stage=stage, request_id=request_id)
+                        raise error from None
+                    if engine.calls >= engine.max_calls:
+                        engine.extend_for_remediation(
+                            extra_calls=1,
+                            extra_timeout_seconds=self.model["timeout_seconds"],
+                        )
+                    rem_used += 1
+                    last_fault_cause = diag.fault_cause
+                    emit_remediation_started(
+                        attempt=rem_used,
+                        max_attempts=eff_remediation,
+                        fault_cause=diag.fault_cause,
+                        error_count=len(repair_reasons),
+                        schema=base_request.schema,
+                        role=ROLE_ID,
+                        cell_id=str(self.unit_id or stage),
+                        provider=base_request.provider,
+                        model=base_request.model,
+                        context=engine.context,
+                        run_root=self.run_root,
+                        job_id="job_dependency_intelligence",
+                    )
+                    retry_reason = FailureCategory.SCHEMA.value
+                    request = self._fit_request_budget(
+                        replace(
+                            base_request,
+                            repair_errors=repair_reasons,
+                            prior_response=diag.previous_response,
+                            remediation_attempt=rem_used,
+                        )
+                    )
+                    attempt += 1
+                    continue
+                if rem_used > 0:
+                    emit_remediation_exhausted(
+                        attempts_tried=rem_used,
+                        last_fault_cause=last_fault_cause or diag.fault_cause,
+                        schema=base_request.schema,
+                        role=ROLE_ID,
+                        cell_id=str(self.unit_id or stage),
+                        provider=base_request.provider,
+                        model=base_request.model,
+                        context=engine.context,
+                        run_root=self.run_root,
+                        job_id="job_dependency_intelligence",
+                    )
+                self._failure(error, stage=stage, request_id=request_id)
+                raise error
+
             try:
                 retry = engine.retry(attempt, retry_error, policy)
             except ExecutionLimit:
                 retry = False
             if not retry:
+                if rem_used > 0:
+                    emit_remediation_exhausted(
+                        attempts_tried=rem_used,
+                        last_fault_cause=last_fault_cause or "schema_validation_error",
+                        schema=base_request.schema,
+                        role=ROLE_ID,
+                        cell_id=str(self.unit_id or stage),
+                        provider=base_request.provider,
+                        model=base_request.model,
+                        context=engine.context,
+                        run_root=self.run_root,
+                        job_id="job_dependency_intelligence",
+                    )
+                self._failure(error, stage=stage, request_id=request_id)
                 raise error
             retry_reason = (retry_error.value if isinstance(retry_error, FailureCategory)
                             else failure_category(retry_error).value)
-            request = replace(request, repair_errors=(_clip(str(error), self.bounds.field_bytes),),
-                              prior_response=None)
-        raise AssertionError("unreachable native inference retry state")
+            request = self._fit_request_budget(
+                replace(
+                    base_request,
+                    repair_errors=(_clip(str(error), self.bounds.field_bytes),),
+                    prior_response=None,
+                    remediation_attempt=0,
+                )
+            )
+            attempt += 1
 
 
 def make_proposer(*, repository_root: Path, run_root: Path, model: Mapping[str, Any],

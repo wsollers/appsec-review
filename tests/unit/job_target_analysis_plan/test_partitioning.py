@@ -203,7 +203,7 @@ def test_nested_node_rejection_preserves_descriptor_backed_command_normalization
         calls.append(request)
         unit = request.summary["build_units"][0]
         if len(calls) == 2:
-            assert request.repair_errors and request.prior_response is None
+            assert request.repair_errors and request.prior_response is not None
         return ModelResult({"schema": PROPOSAL_SCHEMA, "action": "final", "component_proposals": [],
             "hints": [], "abstentions": [], "build_recipes": [{
                 "schema": "appsec-review/build-recipe/1", "build_unit_id": unit["build_unit_id"],

@@ -347,7 +347,7 @@ def test_handler_retries_error_shaped_response_and_records_exhaustion(tmp_path, 
 
     _through_index(ctx, state, infer=infer)
     result = state["inference.native_units"]["projects"]["case"]
-    assert result["model_calls"] == 2
+    assert result["model_calls"] == (2 if recover else 4)
     assert result["terminal_status"] == ("SUCCEEDED" if recover else "COMPLETED_WITH_GAPS")
     assert bool(result["gaps"]) is (not recover)
     if not recover:

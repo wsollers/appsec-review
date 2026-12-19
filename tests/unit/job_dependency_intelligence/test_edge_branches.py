@@ -133,7 +133,7 @@ def test_inference_budget_reuse_bounds_and_retry_exhaustion(tmp_path: Path) -> N
         model=model, supported_hosts=("github.com",),
         infer=bad_infer, max_candidate_bytes=4096, budget=budget,
     )
-    assert g_fail and g_fail["kind"] == "model_failure" and calls["n"] == 2
+    assert g_fail and g_fail["kind"] == "model_failure" and calls["n"] == 4
     assert budget.exhausted
 
     # Identical candidate set reuses cached gap without calling infer again
@@ -142,7 +142,7 @@ def test_inference_budget_reuse_bounds_and_retry_exhaustion(tmp_path: Path) -> N
         model=model, supported_hosts=("github.com",),
         infer=bad_infer, max_candidate_bytes=4096, budget=budget,
     )
-    assert g_reused and "already asked" in g_reused["detail"] and calls["n"] == 2
+    assert g_reused and "already asked" in g_reused["detail"] and calls["n"] == 4
 
     # Different candidate set after budget exhausted hits model_failure_bound
     dep2 = {

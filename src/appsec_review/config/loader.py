@@ -968,12 +968,29 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
                                  f"{'non-empty string' if kind is str else 'Boolean' if kind is bool else 'non-negative integer'}")
         return [f"{field}.{key}" for key in values]
 
-    root = table(document, "", {"jobs", "build_capture"})
+    root = table(document, "", {"jobs", "build_capture", "turn_limits"})
     keys: list[str] = []
     if "build_capture" in root:
         bc_table = table(root["build_capture"], "build_capture", {"mode"})
         _processing_mode(bc_table["mode"], "configuration profile build_capture.mode")
         keys.append("build_capture.mode")
+    if "turn_limits" in root:
+        tl_tbl = table(
+            root["turn_limits"],
+            "turn_limits",
+            {"min_requests_per_turn", "max_requests_per_turn", "max_window_lines", "response_remediation_attempts"},
+        )
+        keys += typed(
+            tl_tbl,
+            "turn_limits",
+            {
+                "min_requests_per_turn": int,
+                "max_requests_per_turn": int,
+                "max_window_lines": int,
+                "response_remediation_attempts": int,
+            },
+        )
+        parse_turn_limits({**TurnLimitSettings().view(), **tl_tbl})
     jobs = (
         table(root["jobs"], "jobs", {
             *PROFILE_MODEL_JOBS, *PROFILE_NAMED_MODEL_JOBS, *PROFILE_COMPLETION_MODEL_JOBS,
@@ -1194,6 +1211,8 @@ def _apply_profile(document: dict[str, Any], profile: Mapping[str, Any]) -> None
     if "build_capture" in profile:
         bc_mode = _processing_mode(profile["build_capture"]["mode"], "configuration profile build_capture.mode")
         base_table(("build_capture",))["mode"] = bc_mode.value
+    if "turn_limits" in profile:
+        base_table(("turn_limits",)).update(profile["turn_limits"])
     for job_id, job in profile.get("jobs", {}).items():
         settings = job["settings"]
         if job_id in PROFILE_MODEL_JOBS:

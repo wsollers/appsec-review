@@ -162,7 +162,11 @@ To upgrade for a real review:
 **What a model change invalidates.** Provider, model and reasoning are inputs to every cell
 fingerprint, so a run after a model change executes every review cell fresh and does not reuse
 cells from earlier runs. Package assembly and the other upstream jobs are not affected. The run's
-resolved-configuration hash also changes.
+resolved-configuration hash also changes. By contrast, `[turn_limits].response_remediation_attempts`
+(default `3`, range `0..16`; see [LLM response contracts and remediation](../architecture/llm-response-remediation.md))
+is an `execution` operational setting excluded from `cell_fingerprint`: tuning it adjusts how many
+in-place structured-response remediation turns a cell, triage batch, hunt planner, or bounded
+comparator may take without invalidating accepted cell receipts.
 
 **Independence.** The blind verifier must be a different actor from the red and blue cells. It does
 not need to be a different provider. For ship-blocking findings it should run on a different model

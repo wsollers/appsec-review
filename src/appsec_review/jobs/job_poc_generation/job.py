@@ -410,6 +410,13 @@ def build_job(*, infer: Callable[..., Any] | None = None, executor_factory: Exec
         builds = services.builds_factory(run_root)
         writer_dir = unit.job.output_dir(POC_WRITER_CELLS)
 
+        from appsec_review.inference.response_remediation import resolve_response_remediation_attempts
+        rem_attempts = (
+            resolve_response_remediation_attempts(None, settings=unit.job.config.settings, run_root=run_root)
+            if settings.retry_on_invalid_output and settings.max_attempts > 1
+            else 0
+        )
+
         def one(claim: str) -> tuple[str, dict[str, Any]]:
             entry = planned[claim]
             brief_document = read_bound_json(run_root, entry["brief"])
@@ -428,7 +435,8 @@ def build_job(*, infer: Callable[..., Any] | None = None, executor_factory: Exec
                 reader = NonNativeWorkspaceReader(ws_file.workspace, ws_file.workspace_manifest)
             brief = Brief(brief_document, {}, (), ())
             outcome = run_writer(brief, guidance=guidance, settings=settings, infer=infer_callable, reader=reader,
-                                 schemas=schemas, claim_id=claim, package_id=str(entry.get("package_id") or ""))
+                                 schemas=schemas, claim_id=claim, package_id=str(entry.get("package_id") or ""),
+                                 response_remediation_attempts=rem_attempts, run_root=run_root)
             receipt = outcome.receipt(claim, entry["brief"]["sha256"], guidance.sha256, settings.writer)
             reference = _write_json(unit, f"receipts/{claim}.json", receipt, root=writer_dir)
             unit.job.events.write("POC_WRITER_COMPLETED", claim_id=claim, outcome=outcome.status,

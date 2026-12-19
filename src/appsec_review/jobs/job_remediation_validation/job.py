@@ -453,12 +453,18 @@ def build_job(*, infer: Infer | None = None, executor_factory: ExecutorFactory |
         if len(relations) > len(task["accepted_evidence"]) and "evidence_relation_bound_reached" not in result["gaps"]:
             result["gaps"].append("evidence_relation_bound_reached")
         evidence_ids = {row["relation_id"] for row in task["accepted_evidence"]}
+        rem_attempts = (
+            unit.job.config.settings.get("response_remediation_attempts")
+            if isinstance(unit.job.config.settings, Mapping)
+            else None
+        )
         answer, receipt = run_model(
             infer=infer or default_infer, profile=configured.reviewer, role="remediation_reviewer",
             cell_id=f"remediation-reviewer:{finding['claim_id']}", guidance_text=role_text,
             guidance_sha256=guidance_sha, task=task,
             retrieve=_retrieve_source if configured.reviewer.max_queries > 0 else None,
             bounds=validation_bounds, unit=unit,
+            response_remediation_attempts=rem_attempts,
             validate=lambda value, ids=evidence_ids: semantic_answer(value, configured, ids))
         deadline_gap = deadline_gap_id("remediation_validation", finding["claim_id"], receipt)
         semantic_ref = write_json(unit, f"{index}/semantic-review.json",

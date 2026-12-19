@@ -37,7 +37,15 @@ from appsec_review.storage import atomic_json, canonical_json, file_sha256
 from appsec_review.storage.shared import PublicationThreadPoolExecutor
 
 from . import finding_paths
-from .teams import ReviewContext, _Cell, _actor, _await_ordered, _not_launched, _run
+from .teams import (
+    ReviewContext,
+    _Cell,
+    _actor,
+    _await_ordered,
+    _not_launched,
+    _resolve_ctx_remediation_attempts,
+    _run,
+)
 
 TASKS = {
     "composer": ("chain_composer", Role.ATTACK_CHAIN_ANALYST, "chain-composer-result"),
@@ -361,16 +369,26 @@ def _run_cell(
     validate: Any,
     *,
     acquire_semaphore: bool = True,
+    response_remediation_attempts: int | None = None,
 ) -> None:
     profile = ctx.settings.profile_for(cell.spec.role)
     if not profile.enabled:
         cell.record, gap = _not_launched(cell, "model_profile_disabled", GapClass.CHAIN_GAP)
         cell.outcome = CellOutcome(cell.record, None, (gap,), (), (), False, {})
         return
+    eff_remediation = _resolve_ctx_remediation_attempts(
+        ctx, explicit=response_remediation_attempts
+    )
     semaphore = getattr(ctx, "semaphore", None) if acquire_semaphore else None
     gate = semaphore.acquire(Lane.HUNT) if semaphore is not None else nullcontext()
     with gate:
-        _run(ctx, cell, validate, capture=True)
+        _run(
+            ctx,
+            cell,
+            validate,
+            capture=True,
+            response_remediation_attempts=eff_remediation,
+        )
 
 
 @dataclass(frozen=True, slots=True)

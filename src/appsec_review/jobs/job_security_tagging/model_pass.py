@@ -17,7 +17,7 @@ never swallowed. Nothing here is evidence of a weakness; tags remain routing dat
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import hashlib
 from pathlib import Path
 from typing import Any, Callable
@@ -177,7 +177,8 @@ def _validate(proposal: Any, *, component_id: str, vocabulary: Vocabulary, excer
 def run_model_pass(*, repository_root: Path, run_root: Path, indexes: AcceptedIndexes, scope: Scope,
                    vocabulary: Vocabulary, rules_sha256: str, settings: CollationSettings,
                    collation: Mapping[str, Any], facet_records: Iterable[Mapping[str, Any]],
-                   infer: Callable[..., Any] | None, limit: int, unit_id: str
+                   infer: Callable[..., Any] | None, limit: int, unit_id: str,
+                   response_remediation_attempts: int | None = None
                    ) -> tuple[list[dict[str, Any]], list[str], dict[str, Any]]:
     """``(records, gaps, document)`` over collated components; global stops always propagate."""
     model_pass = settings.model_pass
@@ -194,8 +195,22 @@ def run_model_pass(*, repository_root: Path, run_root: Path, indexes: AcceptedIn
     from appsec_review.guidance.fragments import GuidanceError
     from appsec_review.guidance.workers import worker_bundle
     from appsec_review.inference import ModelRequest
+    from appsec_review.inference.errors import ModelOutputError
+    from appsec_review.inference.response_remediation import (
+        _bound_previous_response,
+        emit_remediation_exhausted,
+        emit_remediation_started,
+        emit_remediation_succeeded,
+        extract_output_fault_diagnostics,
+        is_remediable_output_failure,
+        resolve_response_remediation_attempts,
+    )
+    from appsec_review.runtime import execution_safety as safety
     failures = _failures()
     model = dict(model_pass.model or {})
+    eff_remediation = resolve_response_remediation_attempts(
+        response_remediation_attempts, settings=model, run_root=run_root
+    )
     document["model"] = {key: model.get(key) for key in ("provider", "model", "reasoning")}
     try:
         bundle = worker_bundle(repository_root, WORKER_ID, model=model)
@@ -256,26 +271,122 @@ def run_model_pass(*, repository_root: Path, run_root: Path, indexes: AcceptedIn
             },
         }
         summary["deterministic_facets"] = [{"tag": tag, "assignment_id": aid} for tag, aid in summary["deterministic_facets"]]
-        request = ModelRequest(
+        base_request = ModelRequest(
             schema=PROPOSAL_SCHEMA, persona="", role=bundle["role_id"], guidance=prompt, summary=summary,
             allowed_scanners=(), allowed_build_systems=(), allowed_components=(cid,),
             allowed_paths=tuple(sorted(paths)), allowed_build_units=(), provider=model["provider"],
             model=model["model"], reasoning=model["reasoning"], max_input_tokens=model["max_input_tokens"],
             max_output_tokens=model["max_output_tokens"])
-        request_id = _digest({"request": asdict(request), "unit": unit_id})
+        request_id = _digest({"request": asdict(base_request), "unit": unit_id})
         entry: dict[str, Any] = {"component_id": cid, "request_id": request_id, "excerpt_lines": len(excerpts),
                                  "guidance_bundle_sha256": guidance_sha256}
+        excerpt_key_set = {(row["path"], row["line"]) for row in excerpts}
+        byte_cap = int(model["max_input_tokens"]) * 4
+
+        def _fit_tagging_req(req: ModelRequest) -> ModelRequest:
+            if req.prior_response is None or len(canonical_json(asdict(req))) <= byte_cap:
+                return req
+            without_prev = replace(req, prior_response=None)
+            if len(canonical_json(asdict(without_prev))) > byte_cap:
+                return without_prev
+            raw_prev = req.prior_response
+            low, high = 64, len(raw_prev)
+            best = without_prev
+            while low <= high:
+                mid = (low + high) // 2
+                cand = replace(req, prior_response=_bound_previous_response(raw_prev, max_chars=mid))
+                if len(canonical_json(asdict(cand))) <= byte_cap:
+                    best = cand
+                    low = mid + 1
+                else:
+                    high = mid - 1
+            return best
+
         try:
-            result = infer(request, timeout_seconds=int(model["timeout_seconds"]))
-            accepted = _validate(
-                result.proposal, component_id=cid, vocabulary=vocabulary,
-                excerpt_keys={(row["path"], row["line"]) for row in excerpts},
-                assignment_ids=assignment_ids,
-                max_claims_per_component=model_pass.max_claims_per_component,
-                min_citations_per_claim=model_pass.min_citations_per_claim,
-                max_citations_per_claim=model_pass.max_citations_per_claim,
-                max_claim_chars=model_pass.max_claim_chars,
-            )
+            current_req = base_request
+            rem_used = 0
+            last_fault_cause: str | None = None
+            while True:
+                raw_out: str | None = None
+                parsed_prop: Any = None
+                try:
+                    result = infer(current_req, timeout_seconds=int(model["timeout_seconds"]))
+                    raw_out = result.raw_response
+                    parsed_prop = result.proposal
+                    accepted = _validate(
+                        result.proposal, component_id=cid, vocabulary=vocabulary,
+                        excerpt_keys=excerpt_key_set,
+                        assignment_ids=assignment_ids,
+                        max_claims_per_component=model_pass.max_claims_per_component,
+                        min_citations_per_claim=model_pass.min_citations_per_claim,
+                        max_citations_per_claim=model_pass.max_citations_per_claim,
+                        max_claim_chars=model_pass.max_claim_chars,
+                    )
+                    if rem_used > 0:
+                        emit_remediation_succeeded(
+                            attempt=rem_used,
+                            max_attempts=eff_remediation,
+                            fault_cause_resolved=last_fault_cause or "schema_validation_error",
+                            schema=PROPOSAL_SCHEMA,
+                            role=bundle["role_id"],
+                            cell_id=cid,
+                            provider=str(model["provider"]),
+                            model=str(model["model"]),
+                            run_root=run_root,
+                            job_id="job_security_tagging",
+                        )
+                    break
+                except (ProposalRejected, ModelOutputError) as exc:
+                    remediable = (
+                        isinstance(exc, ProposalRejected)
+                        or (is_remediable_output_failure(exc) and "byte bound" not in str(exc))
+                    )
+                    if not remediable:
+                        raise
+                    diag = extract_output_fault_diagnostics(
+                        [str(exc)] if isinstance(exc, ProposalRejected) else exc,
+                        raw_output=raw_out,
+                        parsed_proposal=parsed_prop,
+                        expected_schema=PROPOSAL_SCHEMA,
+                    )
+                    if not safety.active() and rem_used < eff_remediation:
+                        rem_used += 1
+                        last_fault_cause = diag.fault_cause
+                        emit_remediation_started(
+                            attempt=rem_used,
+                            max_attempts=eff_remediation,
+                            fault_cause=diag.fault_cause,
+                            error_count=len(diag.fault_reasons),
+                            schema=PROPOSAL_SCHEMA,
+                            role=bundle["role_id"],
+                            cell_id=cid,
+                            provider=str(model["provider"]),
+                            model=str(model["model"]),
+                            run_root=run_root,
+                            job_id="job_security_tagging",
+                        )
+                        current_req = _fit_tagging_req(
+                            replace(
+                                base_request,
+                                repair_errors=diag.fault_reasons,
+                                prior_response=diag.previous_response,
+                                remediation_attempt=rem_used,
+                            )
+                        )
+                        continue
+                    if rem_used > 0:
+                        emit_remediation_exhausted(
+                            attempts_tried=rem_used,
+                            last_fault_cause=last_fault_cause or diag.fault_cause,
+                            schema=PROPOSAL_SCHEMA,
+                            role=bundle["role_id"],
+                            cell_id=cid,
+                            provider=str(model["provider"]),
+                            model=str(model["model"]),
+                            run_root=run_root,
+                            job_id="job_security_tagging",
+                        )
+                    raise
         except ProposalRejected as exc:
             gaps.append(f"collation:model_pass_rejected:{cid}: {exc}")
             entry.update(status="rejected", reason=str(exc))

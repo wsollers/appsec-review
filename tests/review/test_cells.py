@@ -423,7 +423,8 @@ def test_malformed_turns_are_invalid(tmp_path: Path, turn) -> None:
 def test_retry_creates_a_new_attempt_under_the_same_fingerprint_and_keeps_the_failed_receipt(tmp_path: Path) -> None:
     cap = capability()
     infer = ScriptedInfer(final(OUTSIDE), final(LEAD))
-    outcome = run(tmp_path, infer, cap=cap, max_attempts=2, retry_on_invalid_output=True)
+    outcome = run(tmp_path, infer, cap=cap, max_attempts=2, retry_on_invalid_output=True,
+                  response_remediation_attempts=0)
     assert outcome.record.status is CellStatus.SUCCEEDED and outcome.record.attempts == 2
     first, second = outcome.receipt_paths
     assert (first.name, second.name) == ("attempt-1.json", "attempt-2.json") and first.parent == second.parent

@@ -739,14 +739,18 @@ async def _send_once(client: Any, catalog: Mapping[str, Any],
                         usage=usage_payload,
                     )
                 bounded = raw.encode("utf-8") if isinstance(raw, str) else b""
-                raise ModelOutputError(
+                wrapped = ModelOutputError(
                     str(exc),
                     raw_response=bounded[:2 * 1024 * 1024].decode("utf-8", "ignore"),
                     rejected_output=bounded[:131072].decode("utf-8", "ignore"),
                     failure_class=exc.failure_class,
                     usage=usage_payload,
                     raw_response_truncated=len(bounded) > 2 * 1024 * 1024,
-                ) from exc
+                )
+                for note in getattr(exc, "__notes__", ()) or ():
+                    if isinstance(note, str):
+                        wrapped.add_note(note[:1024])
+                raise wrapped from exc
             result = attach_peak_tokens(
                 ModelResult(
                     proposal=proposal,

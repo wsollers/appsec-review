@@ -144,7 +144,11 @@ cyber-safety refusal, [`execution.py`](../../src/appsec_review/inference/executi
 3-tier ladder (`Attempt 2` `medium` step-down -> `Attempt 3` / cyber-refusal failover from
 `gemini-4-neon` or `gemini-4-carbon` to `gemini-4-hydrogen` at `high`), while
 [`usage.py`](../../src/appsec_review/inference/usage.py) records per-subcall `peak_input_tokens` and
-`peak_output_tokens`. Review transports grant the model
+`peak_output_tokens`. Every structured request embeds an up-front `response_contract` with closed
+JSON skeletons, enumerated-field allowed sets and per-value semantic meanings, and cross-field
+relational invariants, and transitions into a tunable `[turn_limits].response_remediation_attempts = 3`
+in-place Response Remediation loop on any JSON parse, closed-schema, enum, or citation/bijection
+violation ([LLM response contracts and remediation](llm-response-remediation.md)). Review transports grant the model
 no tools: the application interprets retrieval requests between turns and checks the issued
 [cell capability](../../src/appsec_review/review/capability.py) (closing MCP tool enums and
 pooling read-only SQLite shard FDs to prevent `EMFILE`).

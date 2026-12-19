@@ -141,7 +141,7 @@ def test_nested_model_values_reach_bounded_repair(tmp_path, field, value):
                          limits=replace(PlanningFeedbackSettings(), max_calls=2))
     assert result["status"] == "ACCEPTED"
     assert len(calls) == result["calls"] == 2
-    assert calls[1].repair_errors and calls[1].prior_response is None
+    assert calls[1].repair_errors and calls[1].prior_response is not None
     exhausted, rejected = _run(tmp_path / "exhausted", [parsed, parsed],
                                limits=replace(PlanningFeedbackSettings(), max_calls=2))
     assert exhausted["status"] == "BUDGET_EXCEEDED"

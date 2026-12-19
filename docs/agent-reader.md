@@ -38,6 +38,10 @@ Current documentation entrypoints:
 Relevant bounded procedures and design references:
 
 - [`architecture/README.md`](architecture/README.md) — full architecture navigation.
+- [`architecture/llm-response-remediation.md`](architecture/llm-response-remediation.md) — global
+  up-front structured response contracts (`response_contract.py` + `enum_meanings.py`), input shape
+  verification and handoff isolation (`input_verification.py`), and the tunable
+  `[turn_limits].response_remediation_attempts = 3` in-place remediation state machine and telemetry.
 - [`architecture/testing.md`](architecture/testing.md) — test tiers, the unit harness, test standards and the working loop.
 - [`processes/walk-charter.md`](processes/walk-charter.md) — standing agreement for a job-by-job walk of a review: roles, the four checks, stops, fresh sessions; each walk's terms and state are under `walks/`.
 - [`processes/system-review-prompt.md`](processes/system-review-prompt.md) — orchestrator prompt for a component-by-component review of the whole system: the eighteen-component map with every registered job assigned, the per-component sub-agent brief and return format, and the merge into one report under `reviews/`.

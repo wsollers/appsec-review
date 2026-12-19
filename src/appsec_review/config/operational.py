@@ -602,6 +602,7 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting(None, ('turn_limits', 'min_requests_per_turn'), category='coverage', value_type='positive_integer'),
     OperationalSetting(None, ('turn_limits', 'max_requests_per_turn'), category='coverage', value_type='positive_integer'),
     OperationalSetting(None, ('turn_limits', 'max_window_lines'), category='coverage', value_type='positive_integer'),
+    OperationalSetting(None, ('turn_limits', 'response_remediation_attempts'), category='execution', value_type='nonnegative_integer'),
     OperationalSetting('job_owasp_control_assessment', ('settings', 'min_requests_per_turn'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_owasp_control_assessment', ('settings', 'max_requests_per_turn'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_owasp_control_assessment', ('settings', 'max_text_chars'), category='coverage', value_type='positive_integer'),
@@ -792,6 +793,7 @@ _IMPLICIT_OPERATIONAL_DEFAULTS: dict[tuple[str, ...], int | float] = {
     ('jobs', 'job_threat_model_generation', 'settings', 'svg_canvas_max_height'): 2400,
     ('jobs', 'job_threat_model_generation', 'settings', 'max_tm7_threats'): 4000,
     ('jobs', 'job_threat_model_generation', 'settings', 'max_core_bundle_kb'): 6144,
+    ('turn_limits', 'response_remediation_attempts'): 3,
 }
 
 
@@ -806,6 +808,7 @@ def _implicit_section_defaults() -> dict[tuple[str, ...], Mapping[str, Any]]:
             "min_requests_per_turn": 1,
             "max_requests_per_turn": 12,
             "max_window_lines": 120,
+            "response_remediation_attempts": 3,
         },
         ("jobs", "job_target_analysis_plan", "settings", "proposal_bounds"): {
             "max_proposals": 256,

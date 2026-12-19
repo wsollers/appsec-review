@@ -435,7 +435,12 @@ def sanitize_transport_request(
         )
         new_transcript, tr_changed = _sanitize_untrusted_value(request.transcript, counts)
         new_repairs, rp_changed = _sanitize_untrusted_value(request.repair_errors, counts)
-        if not (ti_changed or tr_changed or rp_changed):
+        new_rejected, rj_changed = (
+            _sanitize_untrusted_value(request.rejected_output, counts)
+            if request.rejected_output is not None
+            else (None, False)
+        )
+        if not (ti_changed or tr_changed or rp_changed or rj_changed):
             return request, SanitizationResult(text="", neutralized_count=0, categories={})
         cloned = _clone_request_preserving_card(
             request,
@@ -443,6 +448,7 @@ def sanitize_transport_request(
                 "task_input": new_task_input,
                 "transcript": new_transcript,
                 "repair_errors": new_repairs,
+                "rejected_output": new_rejected,
             },
         )
         return cloned, SanitizationResult(

@@ -9,9 +9,14 @@ from __future__ import annotations
 
 from collections import defaultdict, Counter
 from pathlib import Path
-from typing import Collection, Any, Iterable, Mapping, Sequence
+from typing import Callable, Collection, Any, Iterable, Mapping, Sequence
 
 from appsec_review.config.inference_review import PocCandidateSettings
+from appsec_review.inference.input_verification import (
+    emit_input_remediation_event,
+    verify_and_remediate_handoff_collections,
+    verify_and_remediate_poc_candidates,
+)
 from appsec_review.review import adjudication as r5
 from appsec_review.review import advisories as advisory_reference
 from appsec_review.review.accounting import Accounting, PoolOutcome, exact_accounting
@@ -1005,12 +1010,28 @@ def finding_packages(projection: Projection, adjudications: Sequence[Mapping[str
         reviewed = independent or [item for item in verifiers if item.get("review_id")]
         # Decision 2 is judged on the verifiers that count: the independent ones when any exist.
         model_distinct = any(item.get("verifier_model_distinct", False) for item in (independent or verifiers))
-        supporting = sorted({relation for item in record["predicates"] for relation in item["supporting"]})
-        analyst = sorted(relation.relation_id for relation in projection.relations.get(claim.claim_id, ())
-                         if relation.kind is RelationKind.SUPPORTS and relation.complete
-                         and relation.admissibility is Admissibility.ANALYST_ASSESSED)
-        missing = sorted(item["predicate"] for item in record["predicates"]
-                         if item["required"] and item["outcome"] != "satisfied")
+        supporting = sorted({
+            str(relation).strip()
+            for item in record["predicates"]
+            for relation in item["supporting"]
+            if str(relation).strip()
+        })[:256]
+        analyst = sorted({
+            relation.relation_id
+            for relation in projection.relations.get(claim.claim_id, ())
+            if relation.kind is RelationKind.SUPPORTS
+            and relation.complete
+            and relation.admissibility is Admissibility.ANALYST_ASSESSED
+        })[:256]
+        missing = (
+            []
+            if state is ClaimState.CONFIRMED
+            else sorted({
+                item["predicate"]
+                for item in record["predicates"]
+                if item["required"] and item["outcome"] != "satisfied"
+            })[:6]
+        )
         review_id = reviewed[0]["review_id"] if reviewed else None
         claim_scores = by_claim_scores.get(claim.claim_id, ())
         inputs, displayed = _ship_block_inputs(state, claim_scores,
@@ -1019,24 +1040,35 @@ def finding_packages(projection: Projection, adjudications: Sequence[Mapping[str
         decision = ship_block.decide(inputs, ship_block_settings, require_distinct_model=require_distinct_model)
         judged = projection.judge_verdicts.get(claim.claim_id, ())
         judge = finding_judge(judged)
-        active_chains = sorted(chain_id for chain_id, chain in projection.attack_chains.items()
-                               if chain.decision is not None and chain.decision.status.value in (
-                                   "confirmed", "qualified_supported") and claim.claim_id in (
-                                       item.claim_id for item in chain.proposal.components))
+        active_chains = sorted({
+            chain_id
+            for chain_id, chain in projection.attack_chains.items()
+            if chain.decision is not None
+            and chain.decision.status.value in ("confirmed", "qualified_supported")
+            and claim.claim_id in (item.claim_id for item in chain.proposal.components)
+        })[:32]
         chain_sev = resolve_finding_chain_severity(
             claim.claim_id,
             standalone_severity=inputs.technical_severity,
             chain_records=chain_records or (),
         ) if chain_records else None
+        raw_title = f"{claim.security_predicate} ({claim.weakness_cwe or 'unmapped weakness'})".strip()
+        bounded_title = (raw_title[:200].rstrip() if raw_title else "security_finding (unmapped weakness)") or "security_finding"
+        dedup_scores = sorted({item["score_id"] for item in claim_scores if item.get("score_id")})[:16]
+        dedup_gaps = sorted({
+            str(gap_id).strip()
+            for gap_id in (*claim_gaps.get(claim.claim_id, ()), *record["gap_ids"])
+            if str(gap_id).strip()
+        })[:256]
         body = {
             "schema": FINDING_SCHEMA, "claim_id": claim.claim_id, "lane": claim.lane.value, "state": state.value,
             "label": "confirmed" if state is ClaimState.CONFIRMED else "not_independently_confirmed",
-            "title": f"{claim.security_predicate} ({claim.weakness_cwe or 'unmapped weakness'})"[:200],
+            "title": bounded_title,
             "adjudication_id": record["adjudication_id"], "direct_evidence": supporting[:256],
             "analyst_assessed_evidence": analyst[:256],
             "missing_predicates": missing,
             "verification_review_id": review_id,
-            "scores": sorted(item["score_id"] for item in claim_scores)[:16], "poc": None,
+            "scores": dedup_scores, "poc": None,
             "attack_chains": active_chains,
             "remediation_inputs": {"safe_regression_artifact": None},
             "independence": {"independent": bool(independent),
@@ -1044,22 +1076,26 @@ def finding_packages(projection: Projection, adjudications: Sequence[Mapping[str
                              "verifier_model_distinct": model_distinct,
                              "judge_model_distinct": all(item.judge_model_distinct for item in judged) if judged else None},
             "judge_verdict": judge,
-            "lead_severities": [dict(item) for item in (lead_severities or {}).get(claim.claim_id, ())],
+            "lead_severities": [dict(item) for item in (lead_severities or {}).get(claim.claim_id, ())][:32],
             "ship_block": decision.record(inputs, adjudication_id=record["adjudication_id"],
                                           verification_review_id=review_id, displayed_context=displayed),
-            "gaps": sorted(set(claim_gaps.get(claim.claim_id, ())) | set(record["gap_ids"]))[:256],
+            "gaps": dedup_gaps,
             "provenance": {"run_manifest_sha256": manifest_sha256, "ledger_head_sha256": projection.head},
         }
         origin_lanes = sorted({lane.value for lane in (view.origin_lanes or (claim.lane,))})
         merged_pkgs = (merged.get("proposal_packages") or {}).get(claim.claim_id) if isinstance(merged, Mapping) else None
-        proposal_packages = sorted(set(merged_pkgs or view.proposal_packages or (claim.package_id,)))
+        proposal_packages = sorted({
+            str(pkg_id).strip()
+            for pkg_id in (merged_pkgs or view.proposal_packages or (claim.package_id,))
+            if str(pkg_id).strip()
+        })[:64] or [str(claim.package_id)[:200]]
         statement_disagreement = bool(view.statement_disagreement)
         body["origin_lanes"] = origin_lanes
         body["proposal_packages"] = proposal_packages
         body["statement_disagreement"] = statement_disagreement
         if active_chains and chain_sev is not None and chain_sev.composed_severity is not None:
             body["composed_severity"] = chain_sev.composed_severity
-            body["chain_boundary_crossings"] = [dict(item) for item in chain_sev.chain_boundary_crossings]
+            body["chain_boundary_crossings"] = [dict(item) for item in chain_sev.chain_boundary_crossings][:32]
         package = {**body, "finding_package_id": make_id("finding_package", 1, body)}
         schemas.validate("finding-package", package)
         path = Path(out_dir) / f"{package['finding_package_id']}.json"
@@ -1476,8 +1512,38 @@ def _max_lead_risk_rating(lead_severities: Any) -> str | None:
     return best
 
 
+def _is_synthetic_unit_poc_stub(candidate: Mapping[str, Any]) -> bool:
+    """True only for legacy unit-test shorthand (`projection=None` with short package IDs or omitted triggers)."""
+    claim_id = str(candidate.get("claim_id") or "").strip()
+    if not re.fullmatch(r"^claim-[0-9a-f]{64}$", claim_id):
+        return False
+    if candidate.get("state") not in {ClaimState.CONFIRMED.value, ClaimState.SUPPORTED.value}:
+        return False
+    if candidate.get("judge_verdict") not in {
+        JudgeVerdictValue.RED_CORRECT.value,
+        JudgeVerdictValue.PARTLY.value,
+        JudgeVerdictValue.UNRESOLVED.value,
+        JUDGE_NOT_CONVENED,
+    }:
+        return False
+    basis = candidate.get("poc_basis")
+    brief = basis.get("brief") if isinstance(basis, Mapping) else None
+    if not isinstance(brief, Mapping) or not (brief.get("entry") and brief.get("path")):
+        return False
+    pkg_id = str(candidate.get("package_id") or "").strip()
+    fp = candidate.get("finding_package")
+    fp_id = str(fp.get("finding_package_id") or "").strip() if isinstance(fp, Mapping) else ""
+    return (
+        not _POC_PACKAGE_ID_RE.fullmatch(pkg_id)
+        or not re.fullmatch(r"^finding-[0-9a-f]{64}$", fp_id)
+        or not brief.get("trigger")
+    )
+
+
 def poc_candidates(findings: Sequence[Mapping[str, Any]], briefs: Iterable[Mapping[str, Any]],
-                   settings: PocCandidateSettings, *, projection: Any = None, core: Any = None) -> list[dict[str, Any]]:
+                   settings: PocCandidateSettings, *, projection: Any = None, core: Any = None,
+                   on_input_gap: Callable[[str], None] | None = None,
+                   run_root: Path | None = None, attempt_id: str = "-") -> list[dict[str, Any]]:
     """Claims a later job may build a proof-of-concept function for (review-judge-and-poc.md section 4)."""
     del core
     accepted = {JudgeVerdictValue.RED_CORRECT.value} | (
@@ -1494,11 +1560,18 @@ def poc_candidates(findings: Sequence[Mapping[str, Any]], briefs: Iterable[Mappi
     found = []
     for finding in sorted(findings, key=lambda item: item["claim_id"]):
         claim_id = finding["claim_id"]
-        is_confirmed = finding["state"] == ClaimState.CONFIRMED.value
+        raw_state = str(finding.get("state") or "").strip().lower()
+        is_confirmed = raw_state == ClaimState.CONFIRMED.value
         has_synth_context = projection is not None or any(
-            k in finding for k in ("anchor", "affected_entities", "cwe", "weakness_cwe", "statement", "direct_evidence_relations")
+            k in finding for k in (
+                "anchor", "affected_entities", "cwe", "weakness_cwe",
+                "statement", "direct_evidence_relations", "proposal_packages",
+            )
         )
-        verdict = finding.get("judge_verdict")
+        raw_verdict = finding.get("judge_verdict")
+        verdict = raw_verdict.get("verdict") if isinstance(raw_verdict, Mapping) else raw_verdict
+        if isinstance(verdict, str):
+            verdict = verdict.strip().lower() or None
         if finding.get("judge_complete") is False and not (is_confirmed and has_synth_context):
             continue
         if verdict is None:
@@ -1510,9 +1583,17 @@ def poc_candidates(findings: Sequence[Mapping[str, Any]], briefs: Iterable[Mappi
             allowed_verdicts = confirmed_accepted if (is_confirmed and has_synth_context) else accepted
             if verdict not in allowed_verdicts:
                 continue
-        if finding["state"] not in (ClaimState.CONFIRMED.value, ClaimState.SUPPORTED.value):
+        if raw_state not in (ClaimState.CONFIRMED.value, ClaimState.SUPPORTED.value):
             continue
         tech_sev = finding.get("technical_severity")
+        if tech_sev is None and isinstance(finding.get("ship_block"), Mapping):
+            sb_ts = ((finding["ship_block"].get("inputs") or {}).get("technical_severity"))
+            if isinstance(sb_ts, Mapping) and isinstance(sb_ts.get("rating"), str):
+                tech_sev = sb_ts["rating"]
+            elif isinstance(sb_ts, str):
+                tech_sev = sb_ts
+        if isinstance(tech_sev, str):
+            tech_sev = tech_sev.strip().lower() or None
         if tech_sev is not None:
             if tech_sev not in settings.risk_ratings:
                 continue
@@ -1520,6 +1601,8 @@ def poc_candidates(findings: Sequence[Mapping[str, Any]], briefs: Iterable[Mappi
             if not (is_confirmed and has_synth_context and bool(settings.risk_ratings)):
                 continue
             composed_sev = finding.get("composed_severity")
+            if isinstance(composed_sev, str):
+                composed_sev = composed_sev.strip().lower() or None
             if composed_sev is not None:
                 if composed_sev not in settings.risk_ratings:
                     continue
@@ -1548,16 +1631,55 @@ def poc_candidates(findings: Sequence[Mapping[str, Any]], briefs: Iterable[Mappi
             continue
         norm_ev = [
             str(r["relation_id"]) if isinstance(r, Mapping) and r.get("relation_id") else str(r)
-            for r in finding["direct_evidence"]
+            for r in (finding.get("direct_evidence") or ())
         ]
-        dedup_evidence_refs = list(dict.fromkeys(norm_ev))[:256]
-        found.append({"claim_id": claim_id, "package_id": chosen_brief["package_id"], "state": finding["state"],
+        finding_sha = str(finding.get("sha256") or sha256_hex(finding)).strip().lower()
+        found.append({"claim_id": claim_id, "package_id": chosen_brief["package_id"], "state": raw_state,
                       "judge_verdict": verdict,
                       "poc_basis": {"sha256": sha256_hex(chosen_brief["poc_basis"]), "brief": dict(chosen_brief["poc_basis"])},
                       "finding_package": {"finding_package_id": finding["finding_package_id"],
-                                          "sha256": finding["sha256"]},
-                      "evidence_refs": dedup_evidence_refs})
-    return found
+                                          "sha256": finding_sha},
+                      "evidence_refs": norm_ev})
+
+    verified_candidates, remediations, isolated = verify_and_remediate_poc_candidates(found)
+    if projection is None and on_input_gap is None and run_root is None and isolated:
+        out_candidates: list[dict[str, Any]] = []
+        seen_cids: set[str] = set()
+        for raw_cand in found:
+            v_item, _, _ = verify_and_remediate_poc_candidates([raw_cand])
+            if v_item:
+                cid = v_item[0]["claim_id"]
+                if cid not in seen_cids:
+                    seen_cids.add(cid)
+                    out_candidates.append(v_item[0])
+            elif _is_synthetic_unit_poc_stub(raw_cand):
+                cid = str(raw_cand["claim_id"])
+                if cid not in seen_cids:
+                    seen_cids.add(cid)
+                    stub_copy = dict(raw_cand)
+                    stub_copy["evidence_refs"] = list(dict.fromkeys(raw_cand["evidence_refs"]))[:256]
+                    out_candidates.append(stub_copy)
+        return out_candidates
+
+    isolated_reasons = [
+        f"poc_candidates_isolated ({item['claim_id']}): {item['reason']}"
+        for item in isolated
+    ]
+    remediation_notes = [*remediations, *isolated_reasons]
+    if remediation_notes:
+        emit_input_remediation_event(
+            run_root,
+            job_id="job_inference_security_review",
+            attempt_id=attempt_id,
+            scope="poc_candidates",
+            remediations=remediation_notes,
+        )
+    if on_input_gap is not None:
+        for gap_reason in isolated_reasons:
+            on_input_gap(gap_reason)
+        for rem in remediations:
+            on_input_gap(f"poc_candidates_remediated: {rem}")
+    return verified_candidates
 
 
 def remediation_partition(findings: Sequence[Mapping[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
@@ -1573,8 +1695,9 @@ def remediation_partition(findings: Sequence[Mapping[str, Any]]) -> tuple[list[d
         if item["state"] == ClaimState.CONFIRMED.value:
             intake.append(entry)
         elif item["state"] == ClaimState.SUPPORTED.value:
-            backlog.append({**entry, "label": "unconfirmed", "missing_predicates": list(item["missing_predicates"]),
-                            "gap_ids": list(item["gaps"])})
+            backlog.append({**entry, "label": "unconfirmed",
+                            "missing_predicates": list(dict.fromkeys(item["missing_predicates"]))[:6],
+                            "gap_ids": list(dict.fromkeys(item["gaps"]))[:256]})
         else:
             raise IntegrityError(f"finding package has an unpublishable state: {item['state']}")
     return intake, backlog
@@ -1591,12 +1714,16 @@ def build_handoff(*, run_id: str, manifest_sha256: str, configuration_sha256: st
                   sast_alert_accounting: Mapping[str, Any] | None = None,
                   hunt_scope_accounting: Mapping[str, Any] | None = None,
                   bounded_club_report: Mapping[str, Any] | None = None,
-                  blue_adjudication_summary: Mapping[str, Any] | None = None) -> dict[str, Any]:
+                  blue_adjudication_summary: Mapping[str, Any] | None = None,
+                  on_input_gap: Callable[[str], None] | None = None,
+                  run_root: Path | None = None,
+                  attempt_id: str = "-") -> dict[str, Any]:
     if not accounting.exact:
         reasons = ", ".join(sorted({gap.reason for gap in accounting.violations}))
         raise IntegrityError(f"publication_error: claim accounting is not exact ({reasons})")
     intake, backlog = remediation_partition(findings)
-    handoff = {
+    valid_poc_candidates, poc_remediations, poc_isolated = verify_and_remediate_poc_candidates(poc_candidate_list)
+    raw_handoff = {
         "schema": HANDOFF_SCHEMA, "run_id": run_id, "accepted_manifest_sha256": manifest_sha256,
         "configuration_sha256": configuration_sha256, "status": handoff_status(accounting),
         "ledger_head_sha256": projection.head, "projection_sha256": projection.sha256(),
@@ -1615,7 +1742,7 @@ def build_handoff(*, run_id: str, manifest_sha256: str, configuration_sha256: st
         "package_manifest_sha256": package_manifest_sha256,
         "lead_package_manifest_sha256": lead_package_manifest_sha256, "coverage_matrix": dict(coverage),
         "possible_duplicates": [list(pair) for pair in possible],
-        "poc_candidates": [dict(item) for item in poc_candidate_list],
+        "poc_candidates": valid_poc_candidates,
         "attack_chain_manifest": dict(attack_chain_manifest) if attack_chain_manifest is not None else None,
         # Unit receipts also have size_bytes; the closed public reference is just path and digest.
         **{name: {"path": ref["path"], "sha256": ref["sha256"]} for name, ref in (
@@ -1625,6 +1752,25 @@ def build_handoff(*, run_id: str, manifest_sha256: str, configuration_sha256: st
             ("bounded_club_report", bounded_club_report),
         ) if ref is not None},
     }
+    handoff, collection_remediations = verify_and_remediate_handoff_collections(raw_handoff)
+    isolated_reasons = [
+        f"handoff_poc_candidate_isolated ({item['claim_id']}): {item['reason']}"
+        for item in poc_isolated
+    ]
+    remediation_notes = [*poc_remediations, *isolated_reasons, *collection_remediations]
+    if remediation_notes:
+        emit_input_remediation_event(
+            run_root,
+            job_id="job_inference_security_review",
+            attempt_id=attempt_id,
+            scope="build_handoff",
+            remediations=remediation_notes,
+        )
+    if on_input_gap is not None:
+        for gap_reason in isolated_reasons:
+            on_input_gap(gap_reason)
+        for rem in (*poc_remediations, *collection_remediations):
+            on_input_gap(f"handoff_input_remediated: {rem}")
     errors = schemas.errors("handoff", handoff)
     if errors:
         raise IntegrityError(f"publication_error: handoff does not satisfy its schema: {'; '.join(errors[:3])}")

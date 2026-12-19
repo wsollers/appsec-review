@@ -276,8 +276,8 @@ def test_unsupplied_tool_fact_is_a_validation_error_that_the_repair_turn_fixes()
 
 def test_unsupplied_tool_fact_that_survives_repair_fails_the_batch() -> None:
     reply = single_reply(NUMERIC_CITED, tool_fact="O2")
-    outcome, calls = triage_one(lead("lead-num"), reply, reply)
-    assert len(calls) == 2
+    outcome, calls = triage_one(lead("lead-num"), reply, reply, reply, reply)
+    assert len(calls) == 4
     row = outcome.document["leads"][0]
     assert row["state"] == "unresolved" and row["gap"]["code"] == "triage_failed:invalid_output"
 

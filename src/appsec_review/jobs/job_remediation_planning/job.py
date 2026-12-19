@@ -226,11 +226,17 @@ def build_job(*, infer: Infer | None = None, builds_factory: Callable[[Path], Ac
                            f"regression_spec.{reg_key}", nonempty=True)
                 return parsed_ans
 
+            rem_attempts = (
+                unit.job.config.settings.get("response_remediation_attempts")
+                if isinstance(unit.job.config.settings, Mapping)
+                else None
+            )
             answer, receipt = run_model(
                 infer=infer or default_infer, profile=configured.writer, role="remediation_writer",
                 cell_id=f"remediation-writer:{finding['claim_id']}", guidance_text=text,
                 guidance_sha256=guidance_sha, task=task, retrieve=reader.retrieve,
                 bounds=configured.bounds, unit=unit,
+                response_remediation_attempts=rem_attempts,
                 validate=lambda value: _parse_writer_answer(value).document)
             receipt_ref = write_json(unit, f"{index}/writer-receipt.json", receipt, root=proposals_dir)
             if answer is None:
