@@ -1,4 +1,4 @@
-"""Command line: ``python -m appsec_review.reporting render|telemetry|efficacy|model-comparison|palette``.
+"""Command line: ``python -m appsec_review.reporting render|telemetry|efficacy|model-comparison|suite|palette``.
 
 ``render`` writes ``report.html`` (format ``html``) or ``report.tex`` plus ``source-date-epoch``
 (format ``tex``, the input of the ``tool-report-latex`` image) into ``--out``. It never writes into
@@ -8,6 +8,11 @@ the run directory. Exit status: 0 on success, 2 on a usage or input error.
 ``telemetry-report.tex`` into ``--out`` without Docker; ``--format pdf`` writes the receipted report
 into ``<run>/data/telemetry/report/``. Exit status: 0 when a report was produced, 1 when it was not,
 2 on a usage or input error.
+
+``suite`` renders the 5-artifact interactive Job-Card HTML report suite (metrics/telemetry,
+run-over-run trajectory, model & lane effectiveness, performance/parallelization waterfall, and
+developer action & remediation workbench) plus ``suite-summary.json``. With ``--out``, writes
+strictly to ``--out`` and leaves the run directory untouched.
 """
 from __future__ import annotations
 
@@ -118,6 +123,37 @@ def _parser() -> argparse.ArgumentParser:
     fsummary.add_argument("--runs-dir", default="runs", help="directory holding run directories (default: runs)")
     fsummary.add_argument("--out", "--output-dir", dest="out", required=True, help="output directory or .md path")
     fsummary.add_argument("--label", default=None, help="optional package label shown in the heading")
+    suite = commands.add_parser(
+        "suite",
+        help="render the 5-artifact interactive Job-Card HTML report suite",
+        description="Renders the self-contained interactive HTML report suite (metrics, ror, model, perf, dev) "
+                    "plus suite-summary.json. With --out, writes strictly to --out and never mutates the run directory.",
+    )
+    suite.add_argument("--run", required=True, help="run id (under --runs-dir) or a run directory")
+    suite.add_argument("--runs-dir", default="runs", help="directory holding peer run directories (default: runs)")
+    suite.add_argument(
+        "--compare-run",
+        action="append",
+        default=[],
+        help="additional run id or directory to include in run-over-run/model/perf comparisons (repeatable)",
+    )
+    suite.add_argument(
+        "--out",
+        "--output-dir",
+        dest="out",
+        default=None,
+        help="output directory (default: <run>/data/telemetry/reports/; when set, run directory stays read-only)",
+    )
+    suite.add_argument(
+        "--only",
+        default=None,
+        help="comma-separated subset of artifacts to render: metrics,ror,model,perf,dev (default: all 5)",
+    )
+    suite.add_argument(
+        "--include-inflight",
+        action="store_true",
+        help="include in-progress peer runs alongside completed peer runs when auto-discovering cohorts",
+    )
     return root
 
 
@@ -467,6 +503,51 @@ def _findings_summary(args: argparse.Namespace) -> int:
     return 0
 
 
+def _suite(args: argparse.Namespace) -> int:
+    from .suite import write_report_suite
+
+    run_dir = _resolve_run(args.run, args.runs_dir)
+    if not (run_dir / "data").is_dir():
+        print(f"error: {run_dir} is not a run directory (no data/ subdirectory)", file=sys.stderr)
+        return 2
+    runs_dir = Path(args.runs_dir) if args.runs_dir else None
+    compare_paths: list[Path] = []
+    for raw_peer in args.compare_run or ():
+        peer_dir = _resolve_run(raw_peer, args.runs_dir)
+        if not (peer_dir / "data").is_dir():
+            print(f"error: --compare-run {peer_dir} is not a run directory (no data/ subdirectory)", file=sys.stderr)
+            return 2
+        compare_paths.append(peer_dir)
+    out = Path(args.out) if args.out else None
+    try:
+        summary = write_report_suite(
+            run_dir,
+            out_dir=out,
+            runs_dir=runs_dir,
+            compare_runs=compare_paths,
+            only=args.only,
+            include_inflight=bool(args.include_inflight),
+        )
+    except (OSError, ValueError) as exc:
+        print(f"error: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return 2
+    print(
+        json.dumps(
+            {
+                "run_id": summary["run_id"],
+                "peer_run_ids": summary["peer_run_ids"],
+                "status": summary["status"],
+                "output_dir": summary["output_dir"],
+                "selected_keys": summary["selected_keys"],
+                "files": summary["files"],
+                "named_gaps": len(summary["named_gaps"]),
+            },
+            sort_keys=True,
+        )
+    )
+    return 0
+
+
 def main(argv: Sequence[str] | None = None, *, telemetry_renderer=None, efficacy_renderer=None) -> int:
     parser = _parser()
     args = parser.parse_args(argv)
@@ -480,6 +561,8 @@ def main(argv: Sequence[str] | None = None, *, telemetry_renderer=None, efficacy
         return _model_comparison(args)
     if args.command == "findings-summary":
         return _findings_summary(args)
+    if args.command == "suite":
+        return _suite(args)
     if args.command == "palette":
         directory = Path(args.template_dir) if args.template_dir else default_template_dir()
         if args.write:
