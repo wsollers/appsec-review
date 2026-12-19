@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Callable
 
 from appsec_review.config.telemetry_report import TelemetryReportSettings
+from .suite import finalize_report_suite
 from .telemetry_render import TelemetryReportReceipt, render_telemetry_report
 
 LOGGER = logging.getLogger(__name__)
@@ -23,11 +24,14 @@ def finalize_telemetry_report(run_root: Path, settings: TelemetryReportSettings,
     """Render ``run_root``'s telemetry report; ``None`` when disabled or when rendering raised."""
     if not settings.enabled:
         return None
+    receipt: TelemetryReportReceipt | None = None
     try:
-        return (renderer or render_telemetry_report)(Path(run_root), settings, repository_root=repository_root)
+        receipt = (renderer or render_telemetry_report)(Path(run_root), settings, repository_root=repository_root)
     except Exception as exc:  # the report is advisory; it must never fail or delay run completion
         LOGGER.warning("telemetry report for run %s was not produced: %s", Path(run_root).name, type(exc).__name__)
-        return None
+    if renderer is None and (Path(run_root) / "data").is_dir():
+        finalize_report_suite(Path(run_root), repository_root=repository_root)
+    return receipt
 
 
-__all__ = ["finalize_telemetry_report"]
+__all__ = ["finalize_report_suite", "finalize_telemetry_report"]
