@@ -790,7 +790,6 @@ def compile_request_response_contract(request: Any) -> dict[str, Any]:
         sum_map = summary if isinstance(summary, Mapping) else {}
         hosts = list(sum_map.get("supported_repository_hosts") or ("github.com", "gitlab.com"))
         enums = {
-            "confidence": _enum_spec((0, 1, 2, 3), field_path="tier", schema_id=schema),
             "repository.host": _enum_spec(hosts, field_path="host", schema_id=schema),
         }
         expected_format = {
@@ -800,14 +799,14 @@ def compile_request_response_contract(request: Any) -> dict[str, Any]:
                 "schema": schema,
                 "candidate_id": "<exact candidate.candidate_id>",
                 "repository": {"host": "github.com", "owner": "<org>", "name": "<repo>", "url": "https://github.com/<org>/<repo>"},
-                "confidence": 2,
+                "confidence": 0.85,
                 "evidence_refs": ["<exact string from allowed_evidence_refs>"],
                 "rationale": "<concise provenance basis>",
             },
         }
         invariants = (
             "`candidate_id` must equal `summary.candidate.candidate_id`.",
-            "When unresolved, set `repository: null` and `confidence: 0`; when resolved, `repository.host` must be in `supported_repository_hosts`, `confidence > 0`, and `evidence_refs` must be a non-empty subset of `allowed_evidence_refs`.",
+            "When unresolved, set `repository: null` and `confidence: 0`; when resolved, `repository.host` must be in `supported_repository_hosts`, `confidence` must be a number in `(0, 0.95]`, and `evidence_refs` must be a non-empty subset of `allowed_evidence_refs`.",
         )
         return ResponseContract(schema, None, role, expected_format, enums, invariants).to_dict()
 
@@ -829,24 +828,47 @@ def compile_request_response_contract(request: Any) -> dict[str, Any]:
 
     if schema == "appsec-review/native-metadata-plan/1":
         expected_format = {
-            "required": ["schema", "candidate_id", "selected_paths", "rationale"],
+            "required": ["schema", "candidate_id", "files", "version_patterns"],
             "additionalProperties": False,
+            "skeleton": {
+                "schema": schema,
+                "candidate_id": "<exact payload.candidate_id>",
+                "files": ["<exact path from available_files>"],
+                "version_patterns": [],
+            },
         }
         invariants = (
-            "`candidate_id` must match the input `payload.candidate_id`, and every path in `selected_paths` must appear in `payload.available_files`.",
+            "Top-level keys are closed to `{schema, candidate_id, files, version_patterns}`; `candidate_id` must match `payload.candidate_id`.",
+            "Every path in `files` must appear in `payload.available_files`, and `version_patterns` must contain only bounded literal strings.",
         )
         return ResponseContract(schema, None, role, expected_format, {}, invariants).to_dict()
 
     if schema == "appsec-review/native-metadata-proposal/1":
+        enums = {
+            "claims[].field": _enum_spec(
+                ("version", "purl", "supplier", "download_location", "license_declared", "upstream"),
+                field_path="metadata_claim_field",
+                schema_id=schema,
+            ),
+        }
         expected_format = {
-            "required": ["schema", "candidate_id", "version", "purl", "supplier", "download_location", "license_declared", "upstream"],
+            "required": ["schema", "candidate_id", "claims"],
             "additionalProperties": False,
+            "skeleton": {
+                "schema": schema,
+                "candidate_id": "<exact payload.candidate_id>",
+                "claims": [{
+                    "field": "version",
+                    "value": "<exact literal metadata value>",
+                    "citations": [{"path": "<shown path>", "start_line": 1, "end_line": 1, "quote": "<exact verbatim line text>"}],
+                }],
+            },
         }
         invariants = (
-            "`candidate_id` must match `payload.candidate_id`.",
-            "Every non-null metadata claim must include `citations` (`[{path, start_line, end_line, quote}]`) quoting exact text from supplied `payload.files` within `[start_line..end_line]`.",
+            "Top-level keys are closed to `{schema, candidate_id, claims}` with `candidate_id` equal to `payload.candidate_id`.",
+            "Every entry in `claims` must have closed keys `{field, value, citations}` where `citations` (`[{path, start_line, end_line, quote}]`) quotes exact shown lines from `payload.files`.",
         )
-        return ResponseContract(schema, None, role, expected_format, {}, invariants).to_dict()
+        return ResponseContract(schema, None, role, expected_format, enums, invariants).to_dict()
 
     # 11. Security tagging model pass
     if schema == "appsec-review/unit-purpose-proposal/1":

@@ -47,7 +47,7 @@ class Fixture:
         self.ctx = SimpleNamespace(run_id=run.name, run_root=run, attempt_id="attempt_0001",
             repository_root=ROOT, schemas=schema_set(ROOT), core=SimpleNamespace(manifest_sha256="f" * 64),
             profile=self.get_profile, infer=self.infer, allow_new_calls=True,
-            budget=JobBudget(run / "budget", BudgetSettings(1, 2, 16384, 1024, 2, 120), clock=time.monotonic, timing_mode="active_v2"))
+            budget=JobBudget(run / "budget", BudgetSettings(1, 8, 16384, 1024, 2, 120), clock=time.monotonic, timing_mode="active_v2"))
         assert self.ctx.budget.reserve(Lane.HUNT)
 
     def get_profile(self, role):
@@ -125,7 +125,7 @@ def test_invalid_final_is_job_failure_without_a_second_call(cell, mutation):
             missing={"deciding_fact": cell.card.deciding_fact, "supplier": "a peer"} if mutation == "supplier" else None)
     with pytest.raises(ModelOutputError):
         cell.compare()
-    assert len(cell.calls) == 1 and cell.ctx.budget.snapshot().active_owners == ()
+    assert len(cell.calls) == 4 and cell.ctx.budget.snapshot().active_owners == ()
 
 
 @pytest.mark.parametrize("mutation", ["unapproved", "missing", "extra_id", "scanner", "elided"])

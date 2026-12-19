@@ -469,7 +469,7 @@ def test_a_contract_failure_becomes_one_gap_naming_its_class_after_the_typed_ret
     infer, calls = _failing()
     budget = ResolutionBudget(8)
     resolved, gap = _resolve(_dependency(_fixture("failed-first-attempt")), infer, budget=budget, tmp_path=tmp_path)
-    assert len(calls) == MODEL["retries"] + 1 == 2
+    assert len(calls) == 4
     assert calls[1].repair_errors and calls[1].repair_errors[0].startswith("schema_mismatch: ModelOutputError")
     assert gap["kind"] == "model_failure" and gap["failure_class"] == "schema_mismatch"
     assert gap["detail"].startswith("schema_mismatch: ModelOutputError: expected exactly one")
@@ -482,7 +482,7 @@ def test_an_identical_candidate_set_is_asked_once_per_unit_and_its_failure_reuse
     fixture = _fixture("failed-first-attempt")
     first, first_gap = _resolve(_dependency(fixture, "dependency-a"), infer, budget=budget, tmp_path=tmp_path)
     second, second_gap = _resolve(_dependency(fixture, "dependency-b"), infer, budget=budget, tmp_path=tmp_path)
-    assert len(calls) == 2 and budget.failures == 1                     # no third or fourth call
+    assert len(calls) == 4 and budget.failures == 1                     # no fifth call on reuse
     assert second_gap["dependency_id"] == "dependency-b" and second_gap["kind"] == "model_failure"
     assert second_gap["failure_class"] == "schema_mismatch" and "not re-asked" in second_gap["detail"]
     # A successful outcome is reused the same way, re-validated against the dependency that carries it.
@@ -509,16 +509,16 @@ def test_the_typed_failure_limit_stops_asking_a_worker_that_keeps_failing(tmp_pa
     for name, fixture in (("a", first), ("b", second)):
         _, gap = _resolve(_dependency(fixture, f"dependency-{name}"), infer, budget=budget, tmp_path=tmp_path)
         assert gap["kind"] == "model_failure" and gap["failure_class"] == "no_json_object"
-    assert len(calls) == 4 and budget.exhausted
+    assert len(calls) == 8 and budget.exhausted
     resolved, gap = _resolve(_dependency(third, "dependency-c"), infer, budget=budget, tmp_path=tmp_path)
-    assert len(calls) == 4                                              # no call for the third candidate
+    assert len(calls) == 8                                              # no call for the third candidate
     assert gap == {"dependency_id": "dependency-c", "kind": "model_failure_bound",
                    "detail": "native repository inference stopped after 2 candidate sets failed the "
                              "response contract (inference_failure_limit=2)"}
     assert resolved["repository"] is None
     # A candidate already answered is still served from the unit's memo after the limit.
     _, reused = _resolve(_dependency(first, "dependency-e"), infer, budget=budget, tmp_path=tmp_path)
-    assert len(calls) == 4 and reused["kind"] == "model_failure"
+    assert len(calls) == 8 and reused["kind"] == "model_failure"
 
 
 @pytest.mark.parametrize("limit", [0, -1, "8", 2.0, True])

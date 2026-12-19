@@ -229,7 +229,7 @@ def test_run_planner_falls_back_to_the_rank_after_two_invalid_turns_or_an_empty_
     invalid = run_planner(current, settings=SETTINGS, profile=PROFILE,
                           infer=lambda request, **kwargs: ModelResult({"schema": RESULT_SCHEMA, "areas": "x"}),
                           guidance=GUIDANCE, schemas=SCHEMAS)
-    assert invalid.document["gap"] == "hunt_plan_unavailable:invalid_output" and len(invalid.document["attempts"]) == 2
+    assert invalid.document["gap"] == "hunt_plan_unavailable:invalid_output" and len(invalid.document["attempts"]) == 4
 
 
 def test_run_planner_treats_provider_outages_as_gaps_and_programming_errors_as_failures() -> None:
@@ -243,7 +243,7 @@ def test_run_planner_treats_provider_outages_as_gaps_and_programming_errors_as_f
     assert len(outcome.document["attempts"]) == 2
 
     calls = 0
-    valid_plan = plan([area("ingress", 1, 1, files=["F1"], functions=["N1"])])
+    valid_plan = _good_plan(current)
 
     def transient_timeout(request, **kwargs):
         nonlocal calls

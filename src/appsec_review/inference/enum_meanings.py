@@ -64,6 +64,14 @@ FIELD_SCOPED_ENUM_MEANINGS: Mapping[str, Mapping[str, str]] = {
         "cannot_verify": "Available evidence is incomplete, clipped, redacted, ambiguous, or absent; decisive proof is unavailable.",
         "not_applicable": "The control obligation does not apply to the component's technology, role, or data sensitivity.",
     },
+    "metadata_claim_field": {
+        "version": "Exact upstream release version string attested in component metadata or headers.",
+        "purl": "Package URL (`pkg:...`) identifying the upstream component package.",
+        "supplier": "Organization or author supplying the upstream component.",
+        "download_location": "Canonical upstream distribution or archive download URL.",
+        "license_declared": "SPDX license expression or declared license identifier in component files.",
+        "upstream": "Canonical upstream source repository URL.",
+    },
 }
 
 
