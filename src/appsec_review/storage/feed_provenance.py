@@ -118,7 +118,10 @@ def _publication(root: Path, ref: Mapping[str, Any], feed: str,
 
 
 def _verify_snapshot(root: Path, manifest: Mapping[str, Any], feed: str) -> dict[str, Any]:
-    from appsec_review.jobs.job_third_party_data_sync.publication import verify_snapshot_directory
+    from appsec_review.jobs.job_third_party_data_sync.publication import (
+        matches_snapshot_content_id,
+        verify_snapshot_directory,
+    )
     path = verify_reference(root, manifest)
     head = document = json.loads(path.read_bytes())
     if document.get("publication_provenance") not in {None, "required-v1"}:
@@ -128,7 +131,7 @@ def _verify_snapshot(root: Path, manifest: Mapping[str, Any], feed: str) -> dict
     verify_snapshot_directory(path.parent, document)
     if feed in STEPS and feed != "nvd":
         unsigned = {key: value for key, value in document.items() if key != "snapshot_id"}
-        if document["snapshot_id"] != "sha256-" + _digest(unsigned)[:24]:
+        if not matches_snapshot_content_id(document["snapshot_id"], unsigned):
             raise ValueError("public-feed snapshot content identity mismatch")
     if feed == "nvd":
         seen = set()
