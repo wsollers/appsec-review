@@ -178,22 +178,45 @@ CWE_EQUIVALENCE_GROUPS: tuple[frozenset[str], ...] = (
     frozenset({"CWE-119", "CWE-120", "CWE-121", "CWE-122", "CWE-131", "CWE-787", "CWE-788"}),
     frozenset({"CWE-119", "CWE-125", "CWE-126", "CWE-127", "CWE-170"}),
     frozenset({"CWE-190", "CWE-191", "CWE-192", "CWE-194", "CWE-195", "CWE-196", "CWE-197", "CWE-680", "CWE-681", "CWE-682"}),
-    frozenset({"CWE-74", "CWE-77", "CWE-78", "CWE-88"}),
+    frozenset({"CWE-74", "CWE-77", "CWE-78", "CWE-88", "CWE-150"}),
+    frozenset({"CWE-74", "CWE-93", "CWE-113", "CWE-150"}),
     frozenset({"CWE-22", "CWE-23", "CWE-36", "CWE-59", "CWE-61", "CWE-73"}),
     frozenset({"CWE-415", "CWE-416", "CWE-825"}),
+    frozenset({"CWE-362", "CWE-416"}),
     frozenset({"CWE-89", "CWE-564", "CWE-943"}),
     frozenset({"CWE-79", "CWE-80", "CWE-83", "CWE-87"}),
     frozenset({"CWE-94", "CWE-95", "CWE-96", "CWE-1336"}),
-    frozenset({"CWE-93", "CWE-113"}),
     frozenset({"CWE-287", "CWE-288", "CWE-290", "CWE-294", "CWE-306", "CWE-384"}),
     frozenset({"CWE-256", "CWE-259", "CWE-312", "CWE-321", "CWE-522", "CWE-798"}),
     frozenset({"CWE-269", "CWE-284", "CWE-285", "CWE-639", "CWE-732", "CWE-862", "CWE-863"}),
     frozenset({"CWE-295", "CWE-311", "CWE-319", "CWE-326", "CWE-327", "CWE-328", "CWE-330", "CWE-338", "CWE-347"}),
     frozenset({"CWE-362", "CWE-366", "CWE-367"}),
-    frozenset({"CWE-400", "CWE-401", "CWE-674", "CWE-770", "CWE-772", "CWE-789", "CWE-835", "CWE-1333"}),
+    frozenset({"CWE-400", "CWE-401", "CWE-409", "CWE-674", "CWE-770", "CWE-772", "CWE-789", "CWE-835", "CWE-1333"}),
     frozenset({"CWE-494", "CWE-829", "CWE-1104", "CWE-1357", "CWE-1395"}),
     frozenset({"CWE-611", "CWE-776"}),
 )
+
+_PREDICATE_SMOKE_CWES: Mapping[str, str] = {
+    "memory_corruption": "CWE-787",
+    "use_after_free": "CWE-416",
+    "out_of_bounds_read": "CWE-125",
+    "integer_error": "CWE-190",
+    "injection": "CWE-74",
+    "command_injection": "CWE-78",
+    "sql_injection": "CWE-89",
+    "code_injection": "CWE-94",
+    "path_traversal": "CWE-22",
+    "ssrf": "CWE-918",
+    "deserialization": "CWE-502",
+    "authn_bypass": "CWE-287",
+    "authz_bypass": "CWE-862",
+    "info_disclosure": "CWE-200",
+    "crypto_weakness": "CWE-327",
+    "race_condition": "CWE-362",
+    "resource_exhaustion": "CWE-400",
+    "insecure_configuration": "CWE-16",
+    "supply_chain_compromise": "CWE-1395",
+}
 
 
 def normalize_smoke_cwe(value: Any) -> str | None:
@@ -206,12 +229,43 @@ def normalize_smoke_cwe(value: Any) -> str | None:
     return None
 
 
-def cwes_compatible(cwe_a: Any, cwe_b: Any) -> bool:
+def infer_smoke_claim_cwe(claim: Mapping[str, Any], titles: Iterable[str] = ()) -> str | None:
+    """Resolve a claim's CWE from ``weakness_cwe``, finding titles, or ``security_predicate`` (M2-14)."""
+    explicit = normalize_smoke_cwe(claim.get("weakness_cwe") or claim.get("cwe"))
+    if explicit is not None:
+        return explicit
+    for title in titles:
+        from_title = normalize_smoke_cwe(title)
+        if from_title is not None:
+            return from_title
+    pred = claim.get("security_predicate")
+    if isinstance(pred, str):
+        return _PREDICATE_SMOKE_CWES.get(pred.strip().lower())
+    return None
+
+
+def cwes_compatible(
+    cwe_a: Any,
+    cwe_b: Any,
+    *,
+    security_predicate: str | None = None,
+    titles: Iterable[str] = (),
+    disallow_unmapped_wildcard: bool = False,
+) -> bool:
     """Whether two CWE identifiers match directly, belong to the same sibling group, or one is absent."""
     norm_a = normalize_smoke_cwe(cwe_a)
-    norm_b = normalize_smoke_cwe(cwe_b)
-    if norm_a is None or norm_b is None:
+    if norm_a is None:
         return True
+    norm_b = normalize_smoke_cwe(cwe_b)
+    if norm_b is None:
+        for title in titles:
+            norm_b = normalize_smoke_cwe(title)
+            if norm_b is not None:
+                break
+    if norm_b is None and isinstance(security_predicate, str):
+        norm_b = _PREDICATE_SMOKE_CWES.get(security_predicate.strip().lower())
+    if norm_b is None:
+        return not disallow_unmapped_wildcard
     if norm_a == norm_b:
         return True
     return any(norm_a in group and norm_b in group for group in CWE_EQUIVALENCE_GROUPS)
@@ -1749,12 +1803,27 @@ def keyed_scoring(run: RunData, key: Mapping[str, Any], *, matches_only: bool = 
     claim_proposal_packages_by_id: dict[str, list[str]] = {}
     claim_origin_lanes_by_id: dict[str, list[str]] = {}
     claim_cwe_by_id: dict[str, str | None] = {}
+    claim_inferred_cwe_by_id: dict[str, str | None] = {}
     for claim in claims:
         cid = str(claim.get("claim_id"))
         pkgs_for_claim = _claim_proposal_packages(claim, merge)
         claim_proposal_packages_by_id[cid] = pkgs_for_claim
         claim_origin_lanes_by_id[cid] = _claim_origin_lanes(claim, merge, package_lanes, pkgs_for_claim)
         claim_cwe_by_id[cid] = normalize_smoke_cwe(claim.get("weakness_cwe") or claim.get("cwe"))
+        claim_inferred_cwe_by_id[cid] = infer_smoke_claim_cwe(claim, titles_by_claim.get(cid, ()))
+    tp_primary_sites_by_claim: dict[str, list[Location]] = defaultdict(list)
+    for tp_item in items:
+        if tp_item.klass != "true_positive_code" or not tp_item.path:
+            continue
+        for claim in claims:
+            cid = str(claim.get("claim_id"))
+            if not cwes_compatible(tp_item.cwe, claim_cwe_by_id.get(cid)):
+                continue
+            sites, _ = sites_by_claim[cid]
+            for location in sites:
+                if location.overlaps(tp_item.path, tp_item.start, tp_item.end):
+                    if location not in tp_primary_sites_by_claim[cid]:
+                        tp_primary_sites_by_claim[cid].append(location)
     findings_by_claim: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
     for finding in findings:
         findings_by_claim[str(finding["claim_id"])].append(finding)
@@ -1806,12 +1875,24 @@ def keyed_scoring(run: RunData, key: Mapping[str, Any], *, matches_only: bool = 
                     and packages[package_id]["kind"] == "finding_lead" for package_id in proposing)
                 site_source = "dependency"
             elif item.path:
-                if item.klass in NEGATIVE_CLASSES and not cwes_compatible(item.cwe, claim_cwe_by_id.get(claim_id)):
+                if item.klass in NEGATIVE_CLASSES and not cwes_compatible(
+                    item.cwe,
+                    claim_inferred_cwe_by_id.get(claim_id),
+                    disallow_unmapped_wildcard=(item.cwe is not None),
+                ):
                     continue
                 # Only the claim's primary site (the affected construct) can fall inside the planted span; a
                 # citation of an entry point or a dataflow context inside the span is never a match.
+                # When a claim already matches a planted TP at its primary sink span, non-overlapping caller
+                # or sibling spans cited under affected_construct do not bleed over onto negative items.
                 sites, site_source = sites_by_claim[claim_id]
+                tp_sites = tp_primary_sites_by_claim.get(claim_id) if item.klass in NEGATIVE_CLASSES else None
                 for location in sites:
+                    if tp_sites and not any(
+                        location.overlaps(tp_loc.path, tp_loc.start_line, tp_loc.end_line)
+                        for tp_loc in tp_sites
+                    ):
+                        continue
                     if location.overlaps(item.path, item.start, item.end):
                         matched = True
                         citing.append(location)

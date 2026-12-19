@@ -1259,6 +1259,7 @@
           "enum": [
             "red_correct",
             "partly",
+            "unresolved",
             "not_convened"
           ]
         },

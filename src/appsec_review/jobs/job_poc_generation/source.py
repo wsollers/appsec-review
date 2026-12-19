@@ -137,7 +137,7 @@ def default_writer_settings() -> PocGenerationSettings:
         enabled=True,
         workers=1,
         max_candidates=16,
-        accepted_judge_verdicts=("red_correct", "not_convened"),
+        accepted_judge_verdicts=("red_correct", "not_convened", "partly", "unresolved"),
         models={
             "default": ModelProfile(
                 provider="claude-cli",

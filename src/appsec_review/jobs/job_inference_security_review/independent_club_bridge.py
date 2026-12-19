@@ -73,6 +73,7 @@ from appsec_review.review.independence import (
 )
 from appsec_review.review.independent_club import (
     BOARD_SCHEMA,
+    CHALLENGE_SCHEMA,
     COHORT_ACCOUNTING_SCHEMA,
     COHORT_ID,
     FOLLOWUP_LEDGER_SCHEMA,
@@ -119,7 +120,10 @@ from appsec_review.review.streaming_pipeline import (
     evaluate_reanalysis_eligibility,
 )
 from appsec_review.jobs.accepted_review import accepted_handoff_binding, project_finding, read_job_outputs
-from appsec_review.jobs.artifacts import INDEPENDENT_CLUB_VERIFICATION
+from appsec_review.jobs.artifacts import EMBEDDED_BLUE_CHALLENGES, INDEPENDENT_CLUB_VERIFICATION
+from appsec_review.review.claims import normalize_cwe
+from appsec_review.review.scoring.application_matrix import LEGACY_CWE_IMPACT_CLASSES
+from appsec_review.review.scoring.factors import predicate_fallback_impact
 from appsec_review.jobs.bound_artifacts import artifact_ref, read_bound_json
 from appsec_review.jobs.job_independent_review_club.job import open_club_retrieval_core
 from appsec_review.review.scope import AcceptedScope
@@ -1001,6 +1005,155 @@ def _read_declared_club_json(
         raise IntegrityError(f"upstream {CLUB_JOB_ID}/{output_kind} is invalid or missing: {exc}") from exc
 
 
+_CLUB_SEVERITY_RANK: Mapping[str, int] = {
+    "critical": 4,
+    "high": 3,
+    "medium": 2,
+    "low": 1,
+}
+_CLUB_CWE_IMPACT_OVERRIDES: Mapping[str, str] = {
+    "CWE-79": "medium",
+    "CWE-190": "medium",
+    "CWE-209": "low",
+    "CWE-476": "medium",
+    "CWE-502": "critical",
+    "CWE-601": "low",
+}
+
+
+def _clean_club_severity(raw: Any) -> str | None:
+    if isinstance(raw, str):
+        norm = raw.strip().lower()
+        if norm in _CLUB_SEVERITY_RANK:
+            return norm
+    return None
+
+
+def _derive_club_cwe_predicate_severity(cwe_id: Any, security_predicate: Any) -> str | None:
+    norm_cwe = normalize_cwe(str(cwe_id)) if isinstance(cwe_id, str) and cwe_id.strip() else None
+    pred_str = str(security_predicate or "").strip().lower()
+    if norm_cwe is not None and norm_cwe in _CLUB_CWE_IMPACT_OVERRIDES:
+        cwe_band: str | None = _CLUB_CWE_IMPACT_OVERRIDES[norm_cwe]
+    elif norm_cwe is not None:
+        cwe_band = LEGACY_CWE_IMPACT_CLASSES.get(norm_cwe)
+    else:
+        cwe_band = None
+    fb_imp = predicate_fallback_impact(pred_str)
+    pred_band = fb_imp[0] if fb_imp is not None else None
+    if norm_cwe in {"CWE-79", "CWE-209", "CWE-601"} and pred_band in {None, "medium", "high"}:
+        return cwe_band
+    candidates = [b for b in (cwe_band, pred_band) if b in _CLUB_SEVERITY_RANK]
+    if not candidates:
+        return None
+    return max(candidates, key=lambda item: _CLUB_SEVERITY_RANK[item])
+
+
+def _derive_club_finding_severity(
+    proposition: NeutralVerifierProposition,
+    *,
+    explicit_severity: Any = None,
+) -> str:
+    for raw_cand in (
+        explicit_severity,
+        getattr(proposition, "severity", None),
+        getattr(proposition, "reported_severity", None),
+    ):
+        cleaned = _clean_club_severity(raw_cand)
+        if cleaned is not None:
+            return cleaned
+    derived = _derive_club_cwe_predicate_severity(
+        proposition.cwe_id,
+        proposition.security_predicate.value,
+    )
+    return derived if derived is not None else "medium"
+
+
+def _load_embedded_blue_challenges(
+    run_root: Path,
+    club_summary: Mapping[str, Any],
+) -> tuple[dict[str, str] | None, list[dict[str, Any]], frozenset[str], dict[str, int]]:
+    """Load ``job_independent_review_club``'s ``embedded_blue_challenges`` cleanly (M2-10)."""
+    resolved_run = Path(run_root).resolve()
+    declared_ref = club_summary.get("blue_challenges")
+    expected_sha = (
+        str(declared_ref["sha256"])
+        if isinstance(declared_ref, Mapping) and isinstance(declared_ref.get("sha256"), str)
+        else None
+    )
+
+    resolved_inputs = resolve_artifact_inputs(
+        resolved_run,
+        replace(EMBEDDED_BLUE_CHALLENGES, optional=True),
+    )
+    preferred_inputs = sorted(
+        resolved_inputs,
+        key=lambda item: (0 if item.relative_path == "blue-challenges.json" else 1, item.relative_path),
+    )
+
+    chosen_ref: dict[str, str] | None = None
+    doc: Any = None
+
+    if isinstance(declared_ref, Mapping) and {"path", "sha256"} <= set(declared_ref):
+        cand_path = resolved_run / str(declared_ref["path"])
+        if cand_path.is_file():
+            doc = _read_declared_club_json(
+                resolved_run,
+                "embedded_blue_challenges",
+                declared_ref,
+            )
+            chosen_ref = {
+                "path": str(declared_ref["path"]),
+                "sha256": str(declared_ref["sha256"]),
+            }
+        elif preferred_inputs:
+            matched_item = next(
+                (
+                    it
+                    for it in preferred_inputs
+                    if expected_sha is None or file_sha256(it.path) == expected_sha
+                ),
+                None,
+            )
+            if matched_item is None:
+                raise IntegrityError(
+                    f"upstream {CLUB_JOB_ID}/embedded_blue_challenges artifact does not match declared sha256"
+                )
+            chosen_ref = artifact_ref(resolved_run, matched_item.path.resolve())
+            doc = _read_declared_club_json(resolved_run, "embedded_blue_challenges", chosen_ref)
+        else:
+            # Surface missing declared embedded_blue_challenges deterministically via _read_declared_club_json
+            doc = _read_declared_club_json(resolved_run, "embedded_blue_challenges", declared_ref)
+    elif preferred_inputs:
+        chosen_ref = artifact_ref(resolved_run, preferred_inputs[0].path.resolve())
+        doc = _read_declared_club_json(resolved_run, "embedded_blue_challenges", chosen_ref)
+
+    if doc is None:
+        return None, [], frozenset(), {}
+
+    if not isinstance(doc, Mapping) or doc.get("schema") != CHALLENGE_SCHEMA:
+        raise IntegrityError("club blue-challenges.json schema mismatch")
+
+    raw_rows = (
+        doc.get("challenges")
+        if isinstance(doc.get("challenges"), list)
+        else doc.get("items")
+        if isinstance(doc.get("items"), list)
+        else ()
+    )
+    rows: list[dict[str, Any]] = [dict(ch) for ch in raw_rows if isinstance(ch, Mapping)]
+    attempt_ids = frozenset(
+        str(ch["attempt_id"])
+        for ch in rows
+        if isinstance(ch.get("attempt_id"), str) and ch["attempt_id"].strip()
+    )
+    disp_counts: Counter[str] = Counter(
+        str(ch["disposition"])
+        for ch in rows
+        if isinstance(ch.get("disposition"), str) and ch["disposition"].strip()
+    )
+    return chosen_ref, rows, attempt_ids, dict(sorted(disp_counts.items()))
+
+
 def _parse_proposition(raw: Mapping[str, Any]) -> NeutralVerifierProposition:
     blue_disp_raw = raw.get("blue_disposition")
     blue_disp = BlueChallengeDisposition(str(blue_disp_raw)) if blue_disp_raw is not None else None
@@ -1145,6 +1298,7 @@ def synthesize_promoted_club_finding(
     schemas: SchemaSet | None = None,
     ship_block_settings: ShipBlockSettings = ShipBlockSettings(),
     require_distinct_model: bool = True,
+    proposition_severity: str | None = None,
 ) -> SynthesizedPromotedClubFinding | None:
     """Synthesize hash-bound downstream review-package, finding-package/2, PocCandidate, and relations."""
     from appsec_review.jobs.job_poc_generation.candidates import (
@@ -1404,6 +1558,10 @@ def synthesize_promoted_club_finding(
         if state_val == ClaimState.CONFIRMED.value or verifier_independent
         else None
     )
+    club_severity = _derive_club_finding_severity(
+        proposition,
+        explicit_severity=proposition_severity,
+    )
     sb_inputs = ShipBlockInputs(
         claim_state=ClaimState(state_val),
         technical_severity=None,
@@ -1412,6 +1570,7 @@ def synthesize_promoted_club_finding(
         kev_listed=None,
         verifier_model_distinct=bool(verifier_model_distinct),
         severity_missing_factors=("unscored_independent_club_finding",),
+        severity_floor=club_severity,
     )
     sb_decision = ship_block.decide(
         sb_inputs,
@@ -1496,6 +1655,9 @@ def synthesize_promoted_club_finding(
         "verifier_independent": bool(verifier_independent),
         "origin_lanes": [Lane.HUNT.value],
         "proposal_packages": [package_id],
+        "severity": club_severity,
+        "technical_severity": club_severity,
+        "severity_floor": club_severity,
     }
 
     def _clean_locator(raw_loc: Any) -> str:
@@ -1838,8 +2000,18 @@ def load_promoted_club_findings(run_root: Path) -> PromotedClubFindings:
         ):
             raise IntegrityError(f"promoted club finding_package artifact disagrees with {f_id}")
 
+        projected_f = project_finding(f_ref, f_doc, ())
+        sb_proj = projected_f.get("ship_block") if isinstance(projected_f.get("ship_block"), Mapping) else {}
+        loaded_sev = (
+            _clean_club_severity(item.get("technical_severity"))
+            or _clean_club_severity(item.get("severity"))
+            or _clean_club_severity(item.get("severity_floor"))
+            or _clean_club_severity(sb_proj.get("technical_severity"))
+            or _clean_club_severity(sb_proj.get("technical_severity_floor"))
+            or _derive_club_cwe_predicate_severity(item.get("weakness_cwe"), item.get("security_predicate"))
+        )
         findings[f_id] = {
-            **project_finding(f_ref, f_doc, ()),
+            **projected_f,
             "schema": FINDING_PACKAGE_SCHEMA,
             "package_id": pkg_id,
             "cohort": str(item.get("cohort") or COHORT_ID),
@@ -1851,6 +2023,15 @@ def load_promoted_club_findings(run_root: Path) -> PromotedClubFindings:
             "verifier_independent": bool((f_doc.get("independence") or {}).get("independent", False)),
             "origin_lanes": [str(x) for x in f_doc.get("origin_lanes", (Lane.HUNT.value,))],
             "proposal_packages": [str(x) for x in f_doc.get("proposal_packages", (pkg_id,))],
+            **(
+                {
+                    "severity": loaded_sev,
+                    "technical_severity": loaded_sev,
+                    "severity_floor": loaded_sev,
+                }
+                if loaded_sev is not None
+                else {}
+            ),
         }
 
         raw_rel_ref = item.get("relations")
@@ -2140,17 +2321,9 @@ def preverify_independent_club_propositions(
     verifier_handoffs_doc = _read_declared_club_json(run_root, "verifier_handoffs", club_summary["verifier_handoffs"])
     followup_doc = _read_declared_club_json(run_root, "autonomous_followup_ledger", club_summary["followup_ledger"])
     accounting_doc = _read_declared_club_json(run_root, "club_accounting_and_metrics", club_summary["accounting"])
-    blue_attempt_ids: frozenset[str] = frozenset()
-    if isinstance(club_summary.get("blue_challenges"), Mapping):
-        with contextlib.suppress(Exception):
-            blue_challenges_doc = _read_declared_club_json(
-                run_root, "club_board_and_coverage", club_summary["blue_challenges"]
-            )
-            blue_attempt_ids = frozenset(
-                str(ch["attempt_id"])
-                for ch in blue_challenges_doc.get("challenges", ())
-                if isinstance(ch, Mapping) and ch.get("attempt_id")
-            )
+    blue_challenges_ref, blue_challenge_rows, blue_attempt_ids, blue_dispositions = (
+        _load_embedded_blue_challenges(run_root, club_summary)
+    )
 
     if board_doc.get("schema") != BOARD_SCHEMA:
         raise IntegrityError("club board.json schema mismatch")
@@ -3425,7 +3598,11 @@ def preverify_independent_club_propositions(
             "sha256": str(club_summary_ref["sha256"]),
         },
         "club_artifacts": {
-            key: {"path": str(club_summary[key]["path"]), "sha256": str(club_summary[key]["sha256"])}
+            key: (
+                dict(blue_challenges_ref)
+                if key == "blue_challenges" and blue_challenges_ref is not None
+                else {"path": str(club_summary[key]["path"]), "sha256": str(club_summary[key]["sha256"])}
+            )
             for key in (
                 "board",
                 "sealed_observations",
@@ -3436,6 +3613,14 @@ def preverify_independent_club_propositions(
                 "metrics",
                 "timeline",
             )
+        },
+        "embedded_blue_challenges": {
+            "available": blue_challenges_ref is not None,
+            **({"artifact": dict(blue_challenges_ref)} if blue_challenges_ref is not None else {}),
+            "count": len(blue_challenge_rows),
+            "attempt_ids": sorted(blue_attempt_ids),
+            "by_disposition": dict(blue_dispositions),
+            "challenges": list(blue_challenge_rows),
         },
         "items": [_work_to_preverified_item(run_root, work) for work in verified_work],
         "gaps": preverify_gaps,
@@ -3515,6 +3700,49 @@ def finalize_independent_club_verification(
         str(k): {"path": str(v["path"]), "sha256": str(v["sha256"])}
         for k, v in dict(preverified_doc["club_artifacts"]).items()
     }
+    raw_emb_blue = preverified_doc.get("embedded_blue_challenges")
+    if isinstance(raw_emb_blue, Mapping):
+        embedded_blue_summary: dict[str, Any] = {
+            "available": bool(raw_emb_blue.get("available")),
+            **(
+                {
+                    "artifact": {
+                        "path": str(raw_emb_blue["artifact"]["path"]),
+                        "sha256": str(raw_emb_blue["artifact"]["sha256"]),
+                    }
+                }
+                if isinstance(raw_emb_blue.get("artifact"), Mapping)
+                and {"path", "sha256"} <= set(raw_emb_blue["artifact"])
+                else {}
+            ),
+            "count": int(raw_emb_blue.get("count", 0)),
+            "attempt_ids": [str(a) for a in raw_emb_blue.get("attempt_ids", ())],
+            "by_disposition": {
+                str(k): int(v) for k, v in dict(raw_emb_blue.get("by_disposition") or {}).items()
+            },
+            "challenges": [
+                dict(ch) for ch in raw_emb_blue.get("challenges", ()) if isinstance(ch, Mapping)
+            ],
+        }
+    else:
+        fb_ref, fb_rows, fb_att_ids, fb_disp = _load_embedded_blue_challenges(
+            run_root,
+            {"blue_challenges": club_artifacts["blue_challenges"]}
+            if "blue_challenges" in club_artifacts
+            else {},
+        )
+        embedded_blue_summary = {
+            "available": fb_ref is not None,
+            **({"artifact": dict(fb_ref)} if fb_ref is not None else {}),
+            "count": len(fb_rows),
+            "attempt_ids": sorted(fb_att_ids),
+            "by_disposition": dict(fb_disp),
+            "challenges": list(fb_rows),
+        }
+    blue_challenges_by_prop: dict[str, list[dict[str, Any]]] = {}
+    for ch_row in embedded_blue_summary.get("challenges", ()):
+        if isinstance(ch_row, Mapping) and isinstance(ch_row.get("proposition_id"), str):
+            blue_challenges_by_prop.setdefault(ch_row["proposition_id"], []).append(dict(ch_row))
     bridge_gaps = [str(g) for g in preverified_doc.get("gaps", ())]
     ordered_items = sorted(preverified_doc.get("items", ()), key=lambda item: int(item["idx"]))
 
@@ -3651,6 +3879,9 @@ def finalize_independent_club_verification(
                     "weakness_cwe": prop.cwe_id,
                     "security_predicate": prop.security_predicate.value,
                     "statement": prop.neutral_predicate,
+                    "severity": synthesized.finding_projection.get("severity"),
+                    "technical_severity": synthesized.finding_projection.get("technical_severity"),
+                    "severity_floor": synthesized.finding_projection.get("severity_floor"),
                     "affected_entities": list(prop.affected_entities),
                     "verifier_independent": independent,
                     "package": synthesized.package_ref,
@@ -3671,6 +3902,7 @@ def finalize_independent_club_verification(
             "affected_entities": list(prop.affected_entities),
             "disputed_by_embedded_blue": prop.disputed_by_embedded_blue,
             "blue_disposition": None if prop.blue_disposition is None else prop.blue_disposition.value,
+            "embedded_blue_challenges": list(blue_challenges_by_prop.get(prop.proposition_id, ())),
             "verifier_cell_id": cid,
             "verifier_status": verifier_status,
             "verifier_receipt": receipt_ref,
@@ -3772,6 +4004,7 @@ def finalize_independent_club_verification(
         "club_handoff": club_handoff_ref,
         "club_summary": club_summary_ref,
         "club_artifacts": club_artifacts,
+        "embedded_blue_challenges": embedded_blue_summary,
         "claims_by_state": claims_by_state,
         "counts": counts,
         "propositions": proposition_records,

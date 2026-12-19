@@ -99,6 +99,67 @@ TAG_BASES = frozenset({"declared", "invoked", "derived"})
 
 TAGS_NOT_SUPPLIED = "accepted security tag assignments were not supplied to scoring"
 
+PREDICATE_FALLBACK_RULE = "security-predicate-impact-fallback/1"
+PREDICATE_FALLBACK_KEY = "security_predicate_impact_fallback"
+
+# Deterministic representative CWE and consequence impact class when a claim has weakness_cwe=None
+# or a CWE absent from the MITRE consequence lookup (M2-14). "other" never receives a fallback.
+PREDICATE_FALLBACK_CWES: Mapping[str, str] = MappingProxyType({
+    "memory_corruption": "CWE-787",
+    "use_after_free": "CWE-416",
+    "command_injection": "CWE-78",
+    "code_injection": "CWE-94",
+    "sql_injection": "CWE-89",
+    "deserialization": "CWE-502",
+    "injection": "CWE-74",
+    "authn_bypass": "CWE-287",
+    "authz_bypass": "CWE-862",
+    "path_traversal": "CWE-22",
+    "ssrf": "CWE-918",
+    "supply_chain_compromise": "CWE-1395",
+    "out_of_bounds_read": "CWE-125",
+    "info_disclosure": "CWE-200",
+    "crypto_weakness": "CWE-327",
+    "integer_error": "CWE-190",
+    "race_condition": "CWE-362",
+    "resource_exhaustion": "CWE-400",
+    "insecure_configuration": "CWE-16",
+})
+
+PREDICATE_IMPACT_CLASSES: Mapping[str, tuple[str, str, tuple[str, ...]]] = MappingProxyType({
+    "memory_corruption": ("critical", "Execute Unauthorized Code or Commands", ("Confidentiality", "Integrity", "Availability")),
+    "use_after_free": ("critical", "Execute Unauthorized Code or Commands", ("Confidentiality", "Integrity", "Availability")),
+    "command_injection": ("critical", "Execute Unauthorized Code or Commands", ("Confidentiality", "Integrity", "Availability")),
+    "code_injection": ("critical", "Execute Unauthorized Code or Commands", ("Confidentiality", "Integrity", "Availability")),
+    "sql_injection": ("critical", "Execute Unauthorized Code or Commands", ("Confidentiality", "Integrity", "Availability")),
+    "deserialization": ("critical", "Execute Unauthorized Code or Commands", ("Confidentiality", "Integrity", "Availability")),
+    "injection": ("high", "Modify Application Data", ("Confidentiality", "Integrity")),
+    "authn_bypass": ("high", "Bypass Protection Mechanism", ("Access Control", "Confidentiality", "Integrity")),
+    "authz_bypass": ("high", "Gain Privileges or Assume Identity", ("Access Control", "Confidentiality", "Integrity")),
+    "path_traversal": ("high", "Modify Files or Directories", ("Confidentiality", "Integrity")),
+    "ssrf": ("high", "Bypass Protection Mechanism", ("Access Control", "Confidentiality", "Integrity")),
+    "supply_chain_compromise": ("high", "Modify Application Data", ("Confidentiality", "Integrity", "Availability")),
+    "out_of_bounds_read": ("medium", "Read Memory", ("Confidentiality",)),
+    "info_disclosure": ("medium", "Read Application Data", ("Confidentiality",)),
+    "crypto_weakness": ("medium", "Read Application Data", ("Confidentiality",)),
+    "integer_error": ("medium", "DoS: Crash, Exit, or Restart", ("Availability", "Integrity")),
+    "race_condition": ("medium", "Alter Execution Logic", ("Availability", "Integrity")),
+    "resource_exhaustion": ("medium", "DoS: Resource Consumption (CPU)", ("Availability",)),
+    "insecure_configuration": ("medium", "Alter Execution Logic", ("Availability", "Integrity")),
+})
+
+
+def predicate_fallback_cwe(security_predicate: str | None) -> str | None:
+    if not isinstance(security_predicate, str):
+        return None
+    return PREDICATE_FALLBACK_CWES.get(security_predicate.strip().lower())
+
+
+def predicate_fallback_impact(security_predicate: str | None) -> tuple[str, str, tuple[str, ...]] | None:
+    if not isinstance(security_predicate, str):
+        return None
+    return PREDICATE_IMPACT_CLASSES.get(security_predicate.strip().lower())
+
 
 class CitationKind(StrEnum):
     EVIDENCE_RELATION = "evidence_relation"
@@ -231,6 +292,7 @@ class FactorInput:
     tags_unavailable_reason: str = TAGS_NOT_SUPPLIED
     kev_listed: bool | None = None
     warrants: Mapping[str, PredicateWarrant] | None = None
+    security_predicate: str | None = None
 
     def raw_supporting_for(self, predicate: Predicate) -> tuple[EvidenceRelation, ...]:
         return tuple(item for item in self.supporting
@@ -263,7 +325,8 @@ def factor_input(*, claim_id: str, adjudication_id: str, claim_state: ClaimState
                  affected_entities: Iterable[str], predicates: Iterable[Mapping[str, Any]],
                  relations: Iterable[EvidenceRelation], source: "EvidenceSource | None" = None,
                  kev_listed: bool | None = None,
-                 warrants: Iterable[PredicateWarrant] | None = None) -> FactorInput:
+                 warrants: Iterable[PredicateWarrant] | None = None,
+                 security_predicate: str | None = None) -> FactorInput:
     """Build a claim's :class:`FactorInput` from its adjudication record and projected relations.
 
     Only relations the adjudication counted as supporting enter. ``source`` re-resolves their cited
@@ -322,7 +385,7 @@ def factor_input(*, claim_id: str, adjudication_id: str, claim_state: ClaimState
                        weakness_cwe=weakness_cwe, supporting=supporting,
                        entities=MappingProxyType(dict(sorted(entities.items()))), unresolved=tuple(sorted(unresolved)),
                        tags=tags, tags_unavailable_reason=reason, kev_listed=kev_listed,
-                       warrants=warrant_map)
+                       warrants=warrant_map, security_predicate=security_predicate)
 
 
 @runtime_checkable
@@ -607,18 +670,53 @@ class ImpactClassExtractor:
                 "catalog": self.catalog.identity()}
 
     def extract(self, data: FactorInput) -> FactorValue | MissingFactor:
-        return self.extract_cwe(data.weakness_cwe)
+        return self.extract_cwe(data.weakness_cwe, security_predicate=data.security_predicate)
 
-    def extract_cwe(self, cwe: str | None) -> FactorValue | MissingFactor:
-        if cwe is None:
-            return MissingFactor(self.factor, "claim has no weakness CWE")
+    def _predicate_fallback_value(
+        self,
+        security_predicate: str | None,
+        *,
+        cwe: str | None = None,
+        catalog_detail: Mapping[str, list[str]] | None = None,
+    ) -> FactorValue | None:
+        mapped = predicate_fallback_impact(security_predicate)
+        if mapped is None or security_predicate is None:
+            return None
+        norm_pred = security_predicate.strip().lower()
+        impact_class, tech_impact, scopes = mapped
+        detail: dict[str, list[str]] = {
+            "basis": ["predicate_fallback"],
+            "rule": [PREDICATE_FALLBACK_RULE],
+            "security_predicate": [norm_pred],
+            "technical_impacts": [tech_impact],
+            "scopes": list(scopes),
+            **(dict(catalog_detail) if catalog_detail else {}),
+        }
+        if cwe is not None:
+            detail["cwe"] = [cwe]
+        fb_cwe = predicate_fallback_cwe(norm_pred)
+        if fb_cwe is not None and cwe is None:
+            detail["fallback_cwe"] = [fb_cwe]
+        return FactorValue(
+            self.factor,
+            impact_class,
+            (Citation(CitationKind.CONFIGURATION, f"{PREDICATE_FALLBACK_KEY}.{norm_pred}"),),
+            detail,
+        )
+
+    def extract_cwe(self, cwe: str | None, *, security_predicate: str | None = None) -> FactorValue | MissingFactor:
         catalog = self.catalog
-        derived, reason = self._derive(cwe)
         catalog_detail: dict[str, list[str]] = {}
         if catalog.status != "unavailable":
             catalog_detail = {"catalog_snapshot": [str(catalog.snapshot_id)], "catalog_status": [catalog.status]}
             if catalog.gap:
                 catalog_detail["catalog_gap"] = [catalog.gap[:200]]
+        if cwe is None:
+            fallback = self._predicate_fallback_value(security_predicate, catalog_detail=catalog_detail)
+            if fallback is not None:
+                return fallback
+            return MissingFactor(self.factor, "claim has no weakness CWE")
+        derived, reason = self._derive(cwe)
         override = self.overrides.get(cwe)
         if override is not None:
             detail = {"cwe": [cwe], "basis": ["override"], "rule": [cwe_impact.DERIVATION_RULE], **catalog_detail}
@@ -629,6 +727,9 @@ class ImpactClassExtractor:
             return FactorValue(self.factor, override.impact_class,
                                (Citation(CitationKind.CONFIGURATION, f"{cwe_impact.OVERRIDE_KEY}.{cwe}"),), detail)
         if derived is None:
+            fallback = self._predicate_fallback_value(security_predicate, cwe=cwe, catalog_detail=catalog_detail)
+            if fallback is not None:
+                return fallback
             return MissingFactor(self.factor, reason)
         detail = {"cwe": [cwe], "basis": ["derived"], "rule": [cwe_impact.DERIVATION_RULE],
                   "technical_impacts": list(derived.impacts), "scopes": list(derived.scopes), **catalog_detail}
@@ -715,8 +816,8 @@ def default_factor_registry(cwe_impact_overrides: Mapping[str, Any] | None = Non
 
 
 __all__ = [
-    "DATA_TAGS", "EXPOSURE_TAGS", "FACTORS_VERSION", "PRIVILEGE_TAGS", "SCALES", "SOURCE_CLASS_VALUES",
+    "DATA_TAGS", "EXPOSURE_TAGS", "FACTORS_VERSION", "PREDICATE_FALLBACK_CWES", "PREDICATE_FALLBACK_KEY", "PREDICATE_FALLBACK_RULE", "PREDICATE_IMPACT_CLASSES", "PRIVILEGE_TAGS", "SCALES", "SOURCE_CLASS_VALUES",
     "Citation", "CitationKind", "EvidenceSource", "FactorExtractor", "FactorId", "FactorInput", "FactorRegistry",
     "FactorSet", "FactorValue", "MissingFactor", "ResolvedEntity", "TagAssignment", "default_factor_registry",
-    "factor_input", "locator_path",
+    "factor_input", "locator_path", "predicate_fallback_cwe", "predicate_fallback_impact",
 ]
