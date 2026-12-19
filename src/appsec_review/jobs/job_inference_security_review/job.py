@@ -1654,7 +1654,32 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         lanes_docs = lane_documents(unit)
         briefs = [entry for document in lanes_docs if document.get("poc_basis")
                   for entry in _read(unit.job.run_root, document["poc_basis"])["briefs"]]
-        candidates = stages.poc_candidates(findings, briefs, settings.poc_candidates, projection=projection)
+        handoff_input_gaps: list[str] = []
+
+        def _record_handoff_input_gap(reason: str) -> None:
+            bounded_reason = str(reason).strip()[:240]
+            handoff_input_gaps.append(bounded_reason)
+            unit.job.record_gap(
+                producer_gap(
+                    GapCode.PRODUCER_REPORTED_GAP,
+                    bounded_reason,
+                    unit_id=unit.unit_id,
+                    retryable=False,
+                ),
+                unit_id=unit.unit_id,
+                code=GapCode.PRODUCER_REPORTED_GAP.value,
+                retryable=False,
+            )
+
+        candidates = stages.poc_candidates(
+            findings,
+            briefs,
+            settings.poc_candidates,
+            projection=projection,
+            on_input_gap=_record_handoff_input_gap,
+            run_root=unit.job.run_root,
+            attempt_id=unit.job.attempt_root.name,
+        )
         scope = _scope(unit)
         lead_unit_out = unit.output("packages.assemble_lead_packages")
         excluded_doc = (
@@ -1713,7 +1738,10 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             sast_alert_accounting=sast_terminal_ref,
             hunt_scope_accounting=hunt_scope_ref,
             bounded_club_report=club_ref,
-            blue_adjudication_summary=blue_summary_ref)
+            blue_adjudication_summary=blue_summary_ref,
+            on_input_gap=_record_handoff_input_gap,
+            run_root=unit.job.run_root,
+            attempt_id=unit.job.attempt_root.name)
         irc_gap = False
         if irc_verification is not None:
             handoff["independent_club_verification"] = {
@@ -1744,6 +1772,8 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
             gaps.append("bounded_club: unsettled questions or unmapped nominations; see the protected report")
         if irc_gap:
             gaps.append("independent_review_club: blind verification or upstream club reported coverage gaps")
+        if handoff_input_gaps:
+            gaps.extend(bounded_gap_messages(handoff_input_gaps, 16))
         origin, config_ref = audit.trusted_origin(unit, scope, artifact, settings.decision_audit)
         inputs = audit.AuditInputs(
             handoff=artifact, ledger=ledger_out["ledger"], projection=ledger_out["projection"],
@@ -1783,7 +1813,8 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
         return {"schema": SCHEMA, "artifact": artifact, "status": handoff["status"],
                 "review_incomplete": accounting.review_incomplete, "ledger_head_sha256": projection.head,
                 "item_count": accounting.claims_total, "gaps": gaps,
-                "terminal_status": "SUCCEEDED" if handoff["status"] == "COMPLETE" and not audit_gap and not club_gap and not irc_gap
+                "terminal_status": "SUCCEEDED"
+                if handoff["status"] == "COMPLETE" and not audit_gap and not club_gap and not irc_gap and not handoff_input_gaps
                 else "COMPLETED_WITH_GAPS",
                 **({"independent_club_verification": irc_verification.report_ref}
                    if irc_verification is not None else {}),
