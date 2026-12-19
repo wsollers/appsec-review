@@ -684,11 +684,17 @@ class _Investigation:
         budget_fn = getattr(self.propose, "payload_byte_limit", None)
         return int(budget_fn(stage)) if callable(budget_fn) else self.bounds.max_payload_bytes
 
-    def request(self, stage: Literal["plan", "metadata"], payload: dict[str, Any]) -> Mapping[str, Any] | None:
+    def request(
+        self,
+        stage: Literal["plan", "metadata"],
+        payload: dict[str, Any],
+        *,
+        validate: Callable[[Mapping[str, Any]], None] | None = None,
+    ) -> Mapping[str, Any] | None:
         scope = payload["candidate_id"]
         self.last_failure_kind = None
         if self.propose is None:
-            self.gap("input_missing", scope, "metadata investigation model is unavailable")
+            self.gap("input_missing", scope, f"metadata investigation model is unavailable")
             return None
         payload_bytes = canonical_json(payload)
         payload_limit = self._payload_limit(stage)
@@ -709,8 +715,12 @@ class _Investigation:
         if over_payload:
             self.gap("bounds", scope, f"max_payload_bytes: {stage} request omitted")
             return None
+        from .native_inference_runtime import NativeProposer
         try:
-            result = self.propose(stage, deepcopy(payload))
+            if isinstance(self.propose, NativeProposer) and validate is not None:
+                result = self.propose(stage, deepcopy(payload), validate=validate)
+            else:
+                result = self.propose(stage, deepcopy(payload))
         except NativeInferenceError as exc:
             self.last_failure_kind = exc.kind
             self.gap("upstream_partial", scope, f"{stage} proposal failed ({exc.kind}): {exc}")
@@ -814,23 +824,27 @@ class _Investigation:
         self._new_evidence[record["evidence_id"]] = record
         return record["evidence_id"]
 
-    def citation(self, value: Any, reads: Mapping[str, _Read]) -> tuple[str, int, int, str] | None:
+    def _citation_matches_reads(self, value: Any, reads: Mapping[str, _Read]) -> bool:
         if not isinstance(value, Mapping) or set(value) != {"path", "start_line", "end_line", "quote"}:
-            return None
+            return False
         path, first, last, quotation = (value.get(key) for key in (
             "path", "start_line", "end_line", "quote"))
         if (not isinstance(path, str) or path not in reads or type(first) is not int
                 or type(last) is not int or first < 1 or last < first
                 or not (set(range(first, last + 1)) <= reads[path].shown_lines)
                 or not _literal(quotation, self.bounds.field_bytes, multiline=True)):
-            return None
+            return False
         read = reads[path]
         start, end = read.offsets[first - 1], read.offsets[last]
         exact = read.data[start:end].decode("utf-8")
         without_eol = exact.removesuffix("\n").removesuffix("\r")
-        if quotation not in {exact, without_eol} or len(exact.encode("utf-8")) > self.bounds.field_bytes:
+        return quotation in {exact, without_eol} and len(exact.encode("utf-8")) <= self.bounds.field_bytes
+
+    def citation(self, value: Any, reads: Mapping[str, _Read]) -> tuple[str, int, int, str] | None:
+        if not self._citation_matches_reads(value, reads):
             return None
-        return path, first, last, self.file_evidence(read, first, last)
+        path, first, last = value["path"], value["start_line"], value["end_line"]
+        return path, first, last, self.file_evidence(reads[path], first, last)
 
     def root(
         self,
@@ -887,7 +901,33 @@ class _Investigation:
             and ev["kind"] in {"macro_version", "macro_version_tuple"}
             and ev["path"] in payload["available_files"]
         ))
-        plan = self.request("plan", payload)
+        available_set = set(payload["available_files"])
+
+        def _validate_plan_proposal(raw_plan: Mapping[str, Any]) -> None:
+            if (
+                not isinstance(raw_plan, Mapping)
+                or set(raw_plan) != {"schema", "candidate_id", "files", "version_patterns"}
+                or raw_plan.get("schema") != PLAN_SCHEMA
+                or raw_plan.get("candidate_id") != scope
+                or not isinstance(raw_plan.get("files"), list)
+                or len(raw_plan["files"]) > self.bounds.files_per_root
+                or not isinstance(raw_plan.get("version_patterns"), list)
+                or len(raw_plan["version_patterns"]) > self.bounds.files_per_root
+                or any(not _literal(value, self.bounds.field_bytes) for value in raw_plan["version_patterns"])
+            ):
+                raise ValueError(
+                    f"invalid metadata investigation plan: expected closed keys {{schema, candidate_id, files, version_patterns}} with candidate_id={scope!r}"
+                )
+            bad_paths = [
+                p for p in raw_plan["files"]
+                if not isinstance(p, str) or p not in available_set
+            ]
+            if bad_paths:
+                raise ValueError(
+                    f"plan.files contains uncataloged or out-of-scope paths {bad_paths[:5]}; select only from available_files"
+                )
+
+        plan = self.request("plan", payload, validate=_validate_plan_proposal)
         if plan is None:
             if discovery_header_paths:
                 self._apply_deterministic_headers_only(scope, name, domain, candidate["root_id"], candidates, discovery_header_paths)
@@ -964,7 +1004,35 @@ class _Investigation:
         # Header version macros the parser itself read under the component root are direct
         # evidence without a model citation; every other field still needs the model's citation.
         proposals["version"].extend(self.header_literals(scope, facts, all_reads))
-        response = self.request("metadata", metadata_payload)
+        def _validate_metadata_proposal(raw_resp: Mapping[str, Any]) -> None:
+            if (
+                not isinstance(raw_resp, Mapping)
+                or set(raw_resp) != {"schema", "candidate_id", "claims"}
+                or raw_resp.get("schema") != METADATA_SCHEMA
+                or raw_resp.get("candidate_id") != scope
+                or not isinstance(raw_resp.get("claims"), list)
+                or len(raw_resp["claims"]) > self.bounds.files_per_root * len(_FIELDS)
+            ):
+                raise ValueError(
+                    f"invalid metadata proposal: expected closed keys {{schema, candidate_id, claims}} with candidate_id={scope!r}"
+                )
+            for idx, item in enumerate(raw_resp["claims"]):
+                if not isinstance(item, Mapping) or set(item) != {"field", "value", "citations"}:
+                    raise ValueError(f"claims[{idx}] must have exact keys {{field, value, citations}}")
+                if item.get("field") not in _FIELDS:
+                    raise ValueError(f"claims[{idx}].field {item.get('field')!r} must be one of {_FIELDS}")
+                if not _literal(item.get("value"), self.bounds.field_bytes):
+                    raise ValueError(f"claims[{idx}].value must be a non-empty bounded literal string")
+                cites = item.get("citations")
+                if not isinstance(cites, list) or not 1 <= len(cites) <= self.bounds.files_per_root:
+                    raise ValueError(f"claims[{idx}].citations must be a non-empty bounded list")
+                for c_idx, cite in enumerate(cites):
+                    if not self._citation_matches_reads(cite, reads):
+                        raise ValueError(
+                            f"claims[{idx}].citations[{c_idx}] ({cite!r}) does not match an exact supplied path, shown line range, and verbatim quote"
+                        )
+
+        response = self.request("metadata", metadata_payload, validate=_validate_metadata_proposal)
         if response is None and self.last_failure_kind == "model_failure":
             non_header_files = [
                 entry for entry in metadata_payload["files"]
@@ -975,7 +1043,11 @@ class _Investigation:
                 for dropped_path, dropped_read in reads.items():
                     if dropped_path not in kept_paths:
                         dropped_read.shown_lines.clear()
-                response = self.request("metadata", {**metadata_payload, "files": non_header_files})
+                response = self.request(
+                    "metadata",
+                    {**metadata_payload, "files": non_header_files},
+                    validate=_validate_metadata_proposal,
+                )
         claims: list[Any] = []
         if response is None:
             if not proposals["version"]:

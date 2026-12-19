@@ -1734,6 +1734,33 @@ def prepare_feedback_request(request):
     return current, canonical_json(asdict(current))
 
 
+def _fit_feedback_remediation_request(request, req_byte_cap: int):
+    """Ensure attached `prior_response` on a remediation turn does not overflow `req_byte_cap`."""
+    from dataclasses import replace
+    from appsec_review.inference.response_remediation import _bound_previous_response
+
+    sanitized, encoded = prepare_feedback_request(request)
+    if len(encoded) <= req_byte_cap or sanitized.prior_response is None:
+        return sanitized
+    without_prev = replace(sanitized, prior_response=None)
+    _, without_bytes = prepare_feedback_request(without_prev)
+    if len(without_bytes) > req_byte_cap:
+        return without_prev
+    raw_prev = sanitized.prior_response
+    low, high = 64, len(raw_prev)
+    best = without_prev
+    while low <= high:
+        mid = (low + high) // 2
+        candidate = replace(sanitized, prior_response=_bound_previous_response(raw_prev, max_chars=mid))
+        _, cand_bytes = prepare_feedback_request(candidate)
+        if len(cand_bytes) <= req_byte_cap:
+            best = candidate
+            low = mid + 1
+        else:
+            high = mid - 1
+    return best
+
+
 def _feedback_inventory(request, catalog):
     """Source inventory bounded by selected unit roots and their exact accepted descriptors."""
     units = [unit for unit in catalog.get("build_units", ())
@@ -1870,7 +1897,8 @@ def feedback_request(request, catalog, limits=None, *, proposal_bounds: Proposal
 
 def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_root, identity,
                      clock=None, on_call=None, call_timeout_seconds=None, context=None, guidance_sha256=None,
-                     proposal_bounds: ProposalBoundsSettings | None = None):
+                     proposal_bounds: ProposalBoundsSettings | None = None,
+                     response_remediation_attempts: int | None = None):
     """One finite evidence/repair conversation. Only a validated complete final is reusable."""
     from dataclasses import asdict, replace
     import time
@@ -1878,6 +1906,14 @@ def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_ro
     from appsec_review.inference import ModelOutputError
     from appsec_review.inference.cyber_filter import is_json_embedded_cyber_refusal
     from appsec_review.inference.errors import CopilotRoutingError, ExecutionLimit, FailureCategory, ProviderError, failure_category
+    from appsec_review.inference.response_remediation import (
+        emit_remediation_exhausted,
+        emit_remediation_started,
+        emit_remediation_succeeded,
+        extract_output_fault_diagnostics,
+        is_remediable_output_failure,
+        resolve_response_remediation_attempts,
+    )
     from appsec_review.runtime import execution_safety as safety
     from appsec_review.inference.execution import Execution, RetryPolicy
     from appsec_review.storage import atomic_bytes
@@ -1889,6 +1925,23 @@ def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_ro
     call_timeout_seconds = limits.deadline_seconds if call_timeout_seconds is None else call_timeout_seconds
     if type(call_timeout_seconds) is not int or call_timeout_seconds < 1:
         raise ValueError("feedback model call timeout must be a positive integer")
+    run_root = context.run_root if context is not None else None
+    if response_remediation_attempts is not None:
+        eff_remediation = resolve_response_remediation_attempts(
+            response_remediation_attempts, run_root=run_root
+        )
+    elif limits.max_calls <= 1:
+        eff_remediation = 0
+    else:
+        eff_remediation = min(
+            resolve_response_remediation_attempts(None, run_root=run_root),
+            limits.max_calls - 1,
+        )
+    call_limit = (
+        max(limits.max_calls, 1 + eff_remediation)
+        if response_remediation_attempts is not None
+        else limits.max_calls
+    )
     policy = RetryPolicy(limits.max_calls, on_timeout=True, on_provider_error=True, on_invalid_output=True)
     engine = Execution(timeout_seconds=limits.deadline_seconds, max_calls=limits.max_calls,
                        max_request_bytes=min(limits.max_request_bytes, request.max_input_tokens * 4),
@@ -1936,6 +1989,26 @@ def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_ro
     documents, calls, rounds, errors = {}, 0, 0, []
     current = request
     retry_count, retry_reason = 0, None
+    rem_used = 0
+    last_fault_cause: str | None = None
+    exhausted_logged = False
+
+    def _log_exhausted(cause: str) -> None:
+        nonlocal exhausted_logged
+        if rem_used > 0 and not exhausted_logged:
+            exhausted_logged = True
+            emit_remediation_exhausted(
+                attempts_tried=rem_used,
+                last_fault_cause=cause,
+                schema=current.schema,
+                role=current.role,
+                provider=current.provider,
+                model=current.model,
+                context=context,
+                run_root=run_root,
+                job_id="job_target_analysis_plan",
+            )
+
     def repair_allowed(error=FailureCategory.SCHEMA):
         nonlocal retry_count, retry_reason
         try:
@@ -1947,7 +2020,53 @@ def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_ro
             retry_count += 1
             retry_reason = error.value if isinstance(error, FailureCategory) else failure_category(error).value
         return allowed
-    while calls < limits.max_calls:
+
+    def remediate_output(diag, reason_list: list[str]) -> bool:
+        nonlocal current, retry_count, retry_reason, rem_used, last_fault_cause, call_limit
+        if safety.active() or rem_used >= eff_remediation:
+            _log_exhausted(last_fault_cause or diag.fault_cause)
+            return False
+        try:
+            engine.deadline.remaining()
+        except ExecutionLimit:
+            errors.append("internal_feedback_deadline")
+            return False
+        rem_used += 1
+        last_fault_cause = diag.fault_cause
+        if calls >= engine.max_calls:
+            engine.extend_for_remediation(
+                extra_calls=1,
+                extra_timeout_seconds=call_timeout_seconds if calls >= limits.max_calls else 0.0,
+            )
+        if calls >= call_limit:
+            call_limit = calls + 1
+        retry_count += 1
+        retry_reason = FailureCategory.SCHEMA.value
+        bounded_reasons = list(reason_list[:20])
+        emit_remediation_started(
+            attempt=rem_used,
+            max_attempts=eff_remediation,
+            fault_cause=diag.fault_cause,
+            error_count=len(bounded_reasons),
+            schema=current.schema,
+            role=current.role,
+            provider=current.provider,
+            model=current.model,
+            context=context,
+            run_root=run_root,
+            job_id="job_target_analysis_plan",
+        )
+        req_cap = min(limits.max_request_bytes, current.max_input_tokens * 4)
+        candidate = replace(
+            current,
+            repair_errors=tuple(model_safe(bounded_reasons)),
+            prior_response=model_safe(diag.previous_response),
+            remediation_attempt=rem_used,
+        )
+        current = _fit_feedback_remediation_request(candidate, req_cap)
+        return True
+
+    while calls < call_limit:
         try:
             engine.deadline.remaining()
         except ExecutionLimit:
@@ -1976,9 +2095,15 @@ def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_ro
                       exc.code if isinstance(exc, ExecutionLimit) else "model_timeout"]
             if on_call:
                 on_call("REJECTED", calls, key, type(exc).__name__)
+            if isinstance(exc, ModelOutputError) and is_remediable_output_failure(exc) and "byte bound" not in str(exc):
+                diag = extract_output_fault_diagnostics(exc, expected_schema=current.schema)
+                errors = ["model_output_invalid", *[r for r in diag.fault_reasons if r != "model_output_invalid"]][:20]
+                if not remediate_output(diag, errors):
+                    break
+                continue
             if not repair_allowed(exc):
                 break
-            current = replace(current, repair_errors=tuple(errors), prior_response=None)
+            current = replace(current, repair_errors=tuple(errors), prior_response=None, remediation_attempt=0)
             continue
         finally:
             calls = engine.calls
@@ -1987,20 +2112,22 @@ def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_ro
             on_call("COMPLETED", calls, key, None, result)
         raw_size = len(result.raw_response.encode()) if result.raw_response is not None else 0
         response_size = max(raw_size, len(canonical_json(result.proposal)))
-        if clock() - started >= limits.deadline_seconds:
+        if clock() >= engine.deadline.expires:
             errors = ["internal_feedback_deadline"]
             break
         if response_size > limits.max_response_bytes:
             errors = ["feedback_response_byte_bound"]
             if not repair_allowed():
                 break
-            current = replace(current, repair_errors=tuple(errors), prior_response=None)
+            current = replace(current, repair_errors=tuple(errors), prior_response=None, remediation_attempt=0)
             continue
         if not isinstance(result.proposal, Mapping):
             errors = ["model_response_must_be_an_object"]
-            if not repair_allowed():
+            diag = extract_output_fault_diagnostics(
+                errors, raw_output=result.raw_response, parsed_proposal=result.proposal, expected_schema=current.schema
+            )
+            if not remediate_output(diag, errors):
                 break
-            current = replace(current, repair_errors=tuple(errors), prior_response=None)
             continue
         proposal = copy.deepcopy(dict(result.proposal))
         if is_json_embedded_cyber_refusal(proposal):
@@ -2012,19 +2139,35 @@ def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_ro
             errors = ["cyber_policy_refusal"]
             if not repair_allowed(refusal_err):
                 break
-            current = replace(current, repair_errors=tuple(errors), prior_response=None)
+            current = replace(current, repair_errors=tuple(errors), prior_response=None, remediation_attempt=0)
             continue
         if model_safe(proposal) != proposal:
             errors = ["sensitive_model_output_rejected"]
-            if not repair_allowed():
+            diag = extract_output_fault_diagnostics(
+                errors, raw_output=model_safe(result.raw_response), parsed_proposal=model_safe(proposal),
+                expected_schema=current.schema,
+            )
+            if not remediate_output(diag, errors):
                 break
-            current = replace(current, repair_errors=tuple(errors), prior_response=None)
             continue
         if proposal.get("schema") == PROPOSAL_SCHEMA and proposal.get("action") == "need_evidence":
             requests = proposal.get("requests")
             if (set(proposal) != {"schema", "action", "requests"} or not isinstance(requests, list)
                     or not limits.min_documents <= len(requests) <= limits.max_documents):
-                errors = ["invalid_bounded_evidence_request"]
+                detail = (
+                    f"need_evidence requires closed keys {{schema, action, requests}} with "
+                    f"{limits.min_documents}..{limits.max_documents} request objects"
+                )
+                diag = extract_output_fault_diagnostics(
+                    ["invalid_bounded_evidence_request", detail],
+                    raw_output=result.raw_response,
+                    parsed_proposal=proposal,
+                    expected_schema=current.schema,
+                )
+                errors = list(diag.fault_reasons)
+                if not remediate_output(diag, errors):
+                    break
+                continue
             elif rounds >= limits.max_evidence_rounds:
                 errors = ["evidence_rounds_exhausted"]
                 break
@@ -2072,20 +2215,58 @@ def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_ro
                     request_errors.append("additive_evidence_byte_bound")
                 if request_errors:
                     errors = sorted(set(request_errors))
+                    if "internal_feedback_deadline" in errors:
+                        break
+                    diag = extract_output_fault_diagnostics(
+                        errors,
+                        raw_output=result.raw_response,
+                        parsed_proposal=proposal,
+                        expected_schema=current.schema,
+                    )
+                    if not remediate_output(diag, errors):
+                        break
+                    continue
                 else:
+                    if rem_used > 0:
+                        emit_remediation_succeeded(
+                            attempt=rem_used,
+                            max_attempts=eff_remediation,
+                            fault_cause_resolved=last_fault_cause or "turn_protocol_violation",
+                            schema=current.schema,
+                            role=current.role,
+                            provider=current.provider,
+                            model=current.model,
+                            context=context,
+                            run_root=run_root,
+                            job_id="job_target_analysis_plan",
+                        )
                     documents.update(additions)
                     metrics["evidence_bytes"] = sum(len(item["content"].encode()) for item in documents.values())
                     retry_count, retry_reason = 0, None
+                    rem_used = 0
+                    last_fault_cause = None
+                    exhausted_logged = False
+                    if eff_remediation > 0 and not safety.active():
+                        needed_calls = calls + 1 + eff_remediation
+                        if needed_calls > call_limit:
+                            call_limit = needed_calls
+                        if needed_calls > engine.max_calls:
+                            engine.extend_for_remediation(
+                                extra_calls=needed_calls - engine.max_calls,
+                                extra_timeout_seconds=call_timeout_seconds,
+                            )
                     current = replace(current, summary={**request.summary,
                         "evidence": [documents[path] for path in sorted(documents)]},
-                        repair_errors=(), prior_response=None)
+                        repair_errors=(), prior_response=None, remediation_attempt=0)
                     continue
         else:
             errors = _proposal_type_errors(proposal)
             if errors:
-                if not repair_allowed():
+                diag = extract_output_fault_diagnostics(
+                    errors, raw_output=result.raw_response, parsed_proposal=proposal, expected_schema=current.schema
+                )
+                if not remediate_output(diag, errors):
                     break
-                current = replace(current, repair_errors=tuple(errors), prior_response=None)
                 continue
             augmented = evidence_catalog(catalog, documents.values())
             units = index_nodes_by_id(augmented.get("build_units", ()))
@@ -2103,6 +2284,19 @@ def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_ro
                 allowed_build_systems=current.allowed_build_systems,
                 proposal_bounds=bounds)
             if not errors:
+                if rem_used > 0:
+                    emit_remediation_succeeded(
+                        attempt=rem_used,
+                        max_attempts=eff_remediation,
+                        fault_cause_resolved=last_fault_cause or "schema_validation_error",
+                        schema=current.schema,
+                        role=current.role,
+                        provider=current.provider,
+                        model=current.model,
+                        context=context,
+                        run_root=run_root,
+                        job_id="job_target_analysis_plan",
+                    )
                 withheld = proposal["abstentions"]
                 status = "PARTIAL" if withheld else "ACCEPTED"
                 if not withheld:
@@ -2114,9 +2308,13 @@ def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_ro
                             "model abstained: " + "; ".join(
                                 f"{item['build_unit_id']}: {model_safe(item['reason'])}" for item in withheld)
                             if withheld else None), "cache_key": key, "cache_hit": False})
-        if not repair_allowed():
-            break
-        current = replace(current, repair_errors=tuple(model_safe(errors[:20])), prior_response=None)
+            diag = extract_output_fault_diagnostics(
+                errors, raw_output=result.raw_response, parsed_proposal=proposal, expected_schema=current.schema
+            )
+            if not remediate_output(diag, errors):
+                break
+            continue
+    _log_exhausted(last_fault_cause or "schema_validation_error")
     return finish({"status": "BUDGET_EXCEEDED", "proposal": None, "documents": list(documents.values()),
             "calls": calls, "errors": model_safe(errors[:20]), "gap": (
                 "bounded feedback exhausted: " + "; ".join(model_safe(errors[:20]))),
