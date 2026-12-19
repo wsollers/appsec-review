@@ -84,6 +84,10 @@ BASE_DECLARED_INPUTS: tuple[tuple[str, str], ...] = (
     ("job_svf_alias_analysis", "svf_alias_sets"),
     ("job_binary_evidence_indexing", "binary_functions"),
 )
+OWASP_STANDALONE_INPUTS: tuple[tuple[str, str], ...] = (
+    ("job_owasp_control_assessment", "owasp_workbench"),
+    ("job_owasp_control_assessment", "owasp_control_gaps"),
+)
 DECLARATION_INPUTS: tuple[tuple[str, str], ...] = (
     ("job_target_catalog", "declaration_symbols"),
     ("job_target_catalog", "target_documents"),
@@ -96,15 +100,14 @@ DECLARATION_INPUTS: tuple[tuple[str, str], ...] = (
     ("job_codeql_analysis", "codeql_observations"),
     ("job_clang_static_analysis", "clang_static_observations"),
     ("job_cpp_compiled_analysis", "infer_observations"),
-)
-OWASP_STANDALONE_INPUTS: tuple[tuple[str, str], ...] = (
-    ("job_owasp_control_assessment", "owasp_workbench"),
-    ("job_owasp_control_assessment", "owasp_control_gaps"),
+    *OWASP_STANDALONE_INPUTS,
 )
 DECLARED_INPUTS: tuple[tuple[str, str], ...] = BASE_DECLARED_INPUTS + DECLARATION_INPUTS
 SYNTAX_INPUT = ("job_tree_sitter_ast", "tree_sitter_ast")
 OWASP_INPUT = ("job_owasp_control_assessment", "owasp_workbench")
+OWASP_GAPS_INPUT = ("job_owasp_control_assessment", "owasp_control_gaps")
 OWASP_SHARD_SCHEMA = "appsec-review/owasp-index-shard/1"
+OWASP_CONTROL_GAP_SCHEMA = "appsec-review/owasp-control-gap/1"
 
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _ASCII_TOKEN = re.compile(r"[A-Za-z0-9]")
@@ -132,15 +135,25 @@ class _Producer:
     owned_artifacts: Mapping[str, tuple[Mapping[str, Any], ...]] = MappingProxyType({})
 
 
+_NON_SHARD_OWASP_JSON_NAMES = frozenset({
+    "manifest.json",
+    "owasp-workbench-manifest.json",
+    "owasp-workbench-result.json",
+    "owasp-control-gaps.json",
+})
+
+
 def _matches_owasp_shard(path: str) -> bool:
     if path.startswith("jobs/job_owasp_control_assessment/") and path.endswith(".json"):
         parts = path.split("/")
         if len(parts) >= 6 and parts[3] == "out" and parts[4] in {"owasp_workbench", "owasp_documents"}:
-            return parts[-1] != "manifest.json"
+            return parts[-1] not in _NON_SHARD_OWASP_JSON_NAMES
+        if len(parts) >= 7 and parts[4] == "out" and parts[5] in {"owasp_workbench", "owasp_documents"}:
+            return parts[-1] not in _NON_SHARD_OWASP_JSON_NAMES
     if not path.startswith("data/indexes/owasp/") or not path.endswith(".json"):
         return False
     parts = path.split("/")
-    return len(parts) >= 5 and parts[3] not in {"manifests", "receipts"} and parts[-1] != "manifest.json"
+    return len(parts) >= 5 and parts[3] not in {"manifests", "receipts"} and parts[-1] not in _NON_SHARD_OWASP_JSON_NAMES
 
 
 _DEFAULT_SQLITE_INDEX_BY_ARTIFACT: Mapping[tuple[str, str], str] = MappingProxyType({
@@ -326,11 +339,7 @@ class IndexEvidenceView:
                  resolved_config_sha256: str | None = None) -> None:
         self.run_root = Path(run_root).resolve()
         self._pins = None if upstream_handoffs is None else dict(upstream_handoffs)
-        effective_inputs = (
-            (*DECLARED_INPUTS, *OWASP_STANDALONE_INPUTS)
-            if inputs is None and (self._pins is None or "job_owasp_control_assessment" in self._pins)
-            else (DECLARED_INPUTS if inputs is None else inputs)
-        )
+        effective_inputs = DECLARED_INPUTS if inputs is None else inputs
         self._inputs = frozenset((str(producer), str(output_kind)) for producer, output_kind in effective_inputs)
         self._producers: dict[str, _Producer | None] = {}
         self._control_rows_cache: tuple[str, list[Any]] | None = None
@@ -380,27 +389,37 @@ class IndexEvidenceView:
                             sha = artifact_digests.get(rel) or file_sha256(f)
                             artifact_digests[rel] = sha
                             if art.kind == "sqlite":
+                                if (producer, art.name) == OWASP_INPUT:
+                                    continue
                                 desc = _sqlite_descriptor_from_file(self.run_root, producer, art.name, f, sha)
                                 if desc is not None:
                                     owned.setdefault(art.name, []).append(desc)
                             else:
                                 ref = MappingProxyType({"path": rel, "sha256": sha})
                                 owned_artifacts_lists.setdefault(art.name, []).append(ref)
-                                if producer == "job_owasp_control_assessment" and art.name == "owasp_documents":
-                                    owned_artifacts_lists.setdefault("owasp_workbench", []).append(ref)
-                    # Also pick up out/owasp_workbench if published under that directory name
+                                if (
+                                    producer == "job_owasp_control_assessment"
+                                    and art.name == "owasp_documents"
+                                    and f.name not in _NON_SHARD_OWASP_JSON_NAMES
+                                ):
+                                    existing_wb = {str(r["path"]) for r in owned_artifacts_lists.get("owasp_workbench", ())}
+                                    if rel not in existing_wb:
+                                        owned_artifacts_lists.setdefault("owasp_workbench", []).append(ref)
+                    # Also pick up out/owasp_workbench JSON shards published under that directory name
                     if producer == "job_owasp_control_assessment":
                         wb_dir = current_dir / "out" / "owasp_workbench"
                         if wb_dir.is_dir():
                             for f in sorted(p for p in wb_dir.rglob("*.json") if p.is_file() and not p.is_symlink()):
-                                if f.name == "manifest.json":
+                                if f.name in _NON_SHARD_OWASP_JSON_NAMES:
                                     continue
                                 rel = f.relative_to(self.run_root).as_posix()
                                 sha = artifact_digests.get(rel) or file_sha256(f)
                                 artifact_digests[rel] = sha
-                                owned_artifacts_lists.setdefault("owasp_workbench", []).append(
-                                    MappingProxyType({"path": rel, "sha256": sha})
-                                )
+                                existing_wb = {str(r["path"]) for r in owned_artifacts_lists.get("owasp_workbench", ())}
+                                if rel not in existing_wb:
+                                    owned_artifacts_lists.setdefault("owasp_workbench", []).append(
+                                        MappingProxyType({"path": rel, "sha256": sha})
+                                    )
 
             legacy_decls = _legacy_contract_declarations(self.run_root, handoff)
             shards: dict[tuple[str, str, str], Mapping[str, Any]] = {}
@@ -701,6 +720,45 @@ class IndexEvidenceView:
         ordered = sorted(records, key=lambda item: (item.entity_id, item.name, item.publication.sha256))
         return Page(tuple(ordered[:bound]), len(ordered) > bound)
 
+    @staticmethod
+    def _normalize_owasp_control_gaps_payload(decoded: Mapping[str, Any]) -> dict[str, Any]:
+        payload = dict(decoded)
+        if "gaps" in payload or not isinstance(payload.get("control_gaps"), list):
+            return payload
+        normalized_gaps: list[dict[str, Any]] = []
+        for raw_item in payload["control_gaps"]:
+            if not isinstance(raw_item, Mapping):
+                continue
+            entry = dict(raw_item)
+            asvs_id = str(entry.get("asvs_id") or "").strip()
+            control_identity = str(entry.get("control_identity") or "").strip()
+            if not entry.get("control_id"):
+                entry["control_id"] = control_identity or asvs_id
+            if entry.get("component_id") == "unknown":
+                entry["component_id"] = None
+            if not entry.get("path"):
+                for span_item in entry.get("subject_spans") or ():
+                    if isinstance(span_item, Mapping):
+                        span_path = span_item.get("path")
+                        if isinstance(span_path, str) and span_path.strip():
+                            entry["path"] = span_path.strip()
+                            break
+            if not entry.get("summary"):
+                label = asvs_id or control_identity or str(entry.get("gap_id") or "control")
+                verdict = str(entry.get("verdict") or entry.get("control_status") or "not_satisfied")
+                qualifiers = [
+                    str(tag).strip()
+                    for group in (entry.get("cwe_ids") or (), entry.get("mechanisms") or ())
+                    if isinstance(group, (list, tuple))
+                    for tag in group
+                    if isinstance(tag, str) and tag.strip()
+                ]
+                suffix = f" [{', '.join(qualifiers)}]" if qualifiers else ""
+                entry["summary"] = f"Verified OWASP control gap {label} ({verdict}){suffix}"
+            normalized_gaps.append(entry)
+        payload["gaps"] = normalized_gaps
+        return payload
+
     def artifacts(self, producer: str, output_kind: str, *, limit: int) -> Page:
         """Artifact-level JSON records owned by ``(producer, output_kind)`` in ``entity_id`` order."""
         self._declared(producer, output_kind)
@@ -712,7 +770,10 @@ class IndexEvidenceView:
         for ref in found.owned_artifacts.get(output_kind, ()):
             decoded = self._read_artifact_json(found, producer, output_kind, ref)
             if isinstance(decoded, Mapping):
-                payload: dict[str, Any] = dict(decoded)
+                if (producer, output_kind) == OWASP_GAPS_INPUT:
+                    payload = self._normalize_owasp_control_gaps_payload(decoded)
+                else:
+                    payload = dict(decoded)
             elif isinstance(decoded, list):
                 payload = {"items": decoded}
             else:

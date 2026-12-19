@@ -15,9 +15,11 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable, Sequence
+from dataclasses import dataclass
 from datetime import UTC, datetime
 import os
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import sys
@@ -47,6 +49,220 @@ DEFAULT_CONTEXT = "default"          # the in-WSL engine; Docker Desktop's is "d
 EXT4 = "ext4"
 MIN_PYTHON = (3, 11)
 REPORT_PREFIX = "[run-readiness]"
+GIB = 1024**3
+CGROUP_ROOT = Path("/sys/fs/cgroup")
+ROOT_SLICE_NAME = "appsecreview.slice"
+SERVICES_SLICE_NAME = "appsecreview-services.slice"
+MIN_ROOT_SLICE_BYTES = 24 * GIB
+MIN_SERVICES_SLICE_BYTES = 16 * GIB
+TARGET_ROOT_SLICE_GIB = 28
+TARGET_SERVICES_SLICE_GIB = 20
+SLICE_REMEDIATION_COMMAND = "sudo scripts/configure-wsl-slices.sh"
+_MEM_UNIT_FACTORS = {
+    "": 1,
+    "b": 1,
+    "k": 1024,
+    "kb": 1024,
+    "kib": 1024,
+    "m": 1024**2,
+    "mb": 1024**2,
+    "mib": 1024**2,
+    "g": GIB,
+    "gb": GIB,
+    "gib": GIB,
+    "t": 1024**4,
+    "tb": 1024**4,
+    "tib": 1024**4,
+}
+_MEM_LIMIT_RE = re.compile(r"^\s*(\d+(?:\.\d+)?)\s*([A-Za-z]{0,3})\s*$")
+
+
+@dataclass(frozen=True, slots=True)
+class CgroupSliceCheck:
+    slice_name: str
+    path: Path
+    present: bool
+    raw: str | None
+    limit_bytes: int | None
+    min_bytes: int
+    target_gib: int
+    ok: bool
+    error: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class CgroupSliceReadiness:
+    ok: bool
+    checks: tuple[CgroupSliceCheck, ...]
+    errors: tuple[str, ...]
+
+    def summary(self) -> str:
+        present_checks = [item for item in self.checks if item.present]
+        if not present_checks:
+            return "not present on this host (skipped)"
+        parts = []
+        for item in present_checks:
+            val = (item.raw or "max") if item.limit_bytes is None else f"{item.limit_bytes / GIB:.2f} GiB"
+            parts.append(f"{item.slice_name}={val} ({'ok' if item.ok else 'BELOW MINIMUM'})")
+        return ", ".join(parts)
+
+
+def parse_cgroup_memory_max(raw: str) -> tuple[bool, int | None]:
+    text = raw.strip()
+    if not text:
+        return False, None
+    if text.lower() == "max":
+        return True, None
+    if text.isdigit():
+        val = int(text)
+        return (True, val) if 0 < val < (1 << 60) else (False, None)
+    match = _MEM_LIMIT_RE.match(text)
+    if match is None:
+        return False, None
+    factor = _MEM_UNIT_FACTORS.get(match.group(2).lower())
+    if factor is None:
+        return False, None
+    val = int(float(match.group(1)) * factor)
+    return (True, val) if 0 < val < (1 << 60) else (False, None)
+
+
+def check_cgroup_slice_memory_envelopes(
+    *,
+    cgroup_root: Path | None = None,
+    root_slice_path: Path | None = None,
+    services_slice_path: Path | None = None,
+    exists_fn: Callable[[Path], bool] | None = None,
+    read_text_fn: Callable[[Path], str] | None = None,
+) -> CgroupSliceReadiness:
+    """Inspect host systemd cgroup v2 slice ``memory.max`` envelopes when present on Linux."""
+    path_exists = (lambda p: p.is_file()) if exists_fn is None else exists_fn
+    read_text = (lambda p: p.read_text(encoding="utf-8")) if read_text_fn is None else read_text_fn
+    base = Path(CGROUP_ROOT if cgroup_root is None else cgroup_root)
+    specs: tuple[tuple[str, tuple[Path, ...], int, int], ...] = (
+        (
+            ROOT_SLICE_NAME,
+            (Path(root_slice_path),) if root_slice_path is not None else (base / ROOT_SLICE_NAME / "memory.max",),
+            MIN_ROOT_SLICE_BYTES,
+            TARGET_ROOT_SLICE_GIB,
+        ),
+        (
+            SERVICES_SLICE_NAME,
+            (Path(services_slice_path),)
+            if services_slice_path is not None
+            else (
+                base / SERVICES_SLICE_NAME / "memory.max",
+                base / ROOT_SLICE_NAME / SERVICES_SLICE_NAME / "memory.max",
+            ),
+            MIN_SERVICES_SLICE_BYTES,
+            TARGET_SERVICES_SLICE_GIB,
+        ),
+    )
+    checks: list[CgroupSliceCheck] = []
+    errors: list[str] = []
+    for slice_name, candidates, min_bytes, target_gib in specs:
+        existing_paths = [cand for cand in candidates if path_exists(cand)]
+        if not existing_paths:
+            checks.append(
+                CgroupSliceCheck(
+                    slice_name=slice_name,
+                    path=candidates[0],
+                    present=False,
+                    raw=None,
+                    limit_bytes=None,
+                    min_bytes=min_bytes,
+                    target_gib=target_gib,
+                    ok=True,
+                )
+            )
+            continue
+        for path in existing_paths:
+            try:
+                raw = read_text(path).strip()
+            except FileNotFoundError:
+                checks.append(
+                    CgroupSliceCheck(
+                        slice_name=slice_name,
+                        path=path,
+                        present=False,
+                        raw=None,
+                        limit_bytes=None,
+                        min_bytes=min_bytes,
+                        target_gib=target_gib,
+                        ok=True,
+                    )
+                )
+                continue
+            except OSError as exc:
+                err = f"cannot read {slice_name} ({path}): {exc}; run `{SLICE_REMEDIATION_COMMAND}`"
+                errors.append(err)
+                checks.append(
+                    CgroupSliceCheck(
+                        slice_name=slice_name,
+                        path=path,
+                        present=True,
+                        raw=None,
+                        limit_bytes=None,
+                        min_bytes=min_bytes,
+                        target_gib=target_gib,
+                        ok=False,
+                        error=err,
+                    )
+                )
+                continue
+            valid, limit_bytes = parse_cgroup_memory_max(raw)
+            if not valid:
+                err = (
+                    f"cgroup slice {slice_name} ({path}) has invalid memory.max={raw!r}; "
+                    f"run `{SLICE_REMEDIATION_COMMAND}`"
+                )
+                errors.append(err)
+                checks.append(
+                    CgroupSliceCheck(
+                        slice_name=slice_name,
+                        path=path,
+                        present=True,
+                        raw=raw,
+                        limit_bytes=None,
+                        min_bytes=min_bytes,
+                        target_gib=target_gib,
+                        ok=False,
+                        error=err,
+                    )
+                )
+            elif limit_bytes is not None and limit_bytes < min_bytes:
+                err = (
+                    f"cgroup slice {slice_name} ({path}) memory.max is {limit_bytes} bytes "
+                    f"({limit_bytes / GIB:.2f} GiB), below minimum {min_bytes // GIB} GiB "
+                    f"(expected {target_gib} GiB); run `{SLICE_REMEDIATION_COMMAND}`"
+                )
+                errors.append(err)
+                checks.append(
+                    CgroupSliceCheck(
+                        slice_name=slice_name,
+                        path=path,
+                        present=True,
+                        raw=raw,
+                        limit_bytes=limit_bytes,
+                        min_bytes=min_bytes,
+                        target_gib=target_gib,
+                        ok=False,
+                        error=err,
+                    )
+                )
+            else:
+                checks.append(
+                    CgroupSliceCheck(
+                        slice_name=slice_name,
+                        path=path,
+                        present=True,
+                        raw=raw,
+                        limit_bytes=limit_bytes,
+                        min_bytes=min_bytes,
+                        target_gib=target_gib,
+                        ok=True,
+                    )
+                )
+    return CgroupSliceReadiness(ok=not errors, checks=tuple(checks), errors=tuple(errors))
 
 
 class Host:
@@ -149,6 +365,11 @@ def step_host(host: Host, args: argparse.Namespace) -> None:
     if not host.exists(root / ".venv" / "bin" / "appsec-review") and not host.dry_run:
         raise ReadinessError("no .venv with appsec-review installed: `python3 -m venv .venv && . .venv/bin/activate && "
                        "python -m pip install -e \".[test]\"`", REFUSED)
+    slice_readiness = check_cgroup_slice_memory_envelopes(exists_fn=host.exists)
+    if not slice_readiness.ok and not host.dry_run:
+        raise ReadinessError("; ".join(slice_readiness.errors), REFUSED)
+    if any(item.present for item in slice_readiness.checks):
+        say(f"{REPORT_PREFIX} cgroup slices: {slice_readiness.summary()}")
 
 
 def step_key(host: Host, args: argparse.Namespace) -> None:

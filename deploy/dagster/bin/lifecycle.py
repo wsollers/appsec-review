@@ -26,6 +26,7 @@ from host import (EFFECTIVE_MEMORY_MAX_VARIABLE, IMAGE_SERVICES, IMAGE_VARIABLE,
                   read_environment, reject_native_environment, reject_other_deployments,
                   resolve_effective_memory_max_bytes, validate_deployment)
 from image_signing import IMAGE_ID, Runner, SigningError, SigningSettings, sign_image, sign_modules, verify_image
+from ops_readiness import CGROUP_ROOT, CgroupSliceReadiness, check_cgroup_slice_memory_envelopes
 
 
 deployment = Path(__file__).resolve().parents[1]
@@ -43,6 +44,17 @@ commands = {
     "stop": ["stop"],
 }
 LAUNCHING = {"start", "reload"}
+
+
+def check_host_slice_readiness(
+    platform: str,
+    *,
+    cgroup_root: Path | None = None,
+) -> CgroupSliceReadiness:
+    if platform == "windows":
+        return CgroupSliceReadiness(ok=True, checks=(), errors=())
+    root = CGROUP_ROOT if cgroup_root is None else cgroup_root
+    return check_cgroup_slice_memory_envelopes(cgroup_root=root)
 
 
 def benchmark_catalog(root: Path) -> str:
@@ -182,6 +194,17 @@ def run_action(action: str, platform: str, profile: str, environ: Mapping[str, s
             print(f"refusing to {action}: the mounted sources could not be signed: {error}",
                   file=sys.stderr, flush=True)
             return REFUSED
+        slice_readiness = check_host_slice_readiness(platform)
+        if not slice_readiness.ok:
+            print(
+                f"refusing to {action}: host systemd cgroup slice envelope below minimum: "
+                + "; ".join(slice_readiness.errors),
+                file=sys.stderr,
+                flush=True,
+            )
+            return REFUSED
+        if any(item.present for item in slice_readiness.checks):
+            print(f"cgroup slices ready: {slice_readiness.summary()}", flush=True)
         # Compose mounts exactly the trust anchors and envelopes the host verification used; only actions
         # that create containers fix the code-location's GITHUB_TOKEN.
         environment = {**compose_environment(environ), **settings.compose_environment(), **modules,
@@ -211,6 +234,17 @@ def run_action(action: str, platform: str, profile: str, environ: Mapping[str, s
         compose += ["-f", str(deployment / "compose.msvc.yaml")]
     result = runner(compose + commands[action], cwd=repository, env=environment,
                     check=False).returncode
+    if action == "status":
+        slice_readiness = check_host_slice_readiness(platform)
+        if not slice_readiness.ok:
+            print(
+                "cgroup slice readiness FAILED: " + "; ".join(slice_readiness.errors),
+                file=sys.stderr,
+                flush=True,
+            )
+            return FAILED if result == OK else result
+        if any(item.present for item in slice_readiness.checks):
+            print(f"cgroup slices ready: {slice_readiness.summary()}", flush=True)
     if action in LAUNCHING and result == OK:
         record_image(environment_file, image_id)
     return result
