@@ -34,6 +34,14 @@ from appsec_review.inference.execution import (
     step_down_gemini_reasoning_on_timeout,
 )
 from appsec_review.inference.recording import recorded
+from appsec_review.inference.response_remediation import (
+    emit_remediation_exhausted,
+    emit_remediation_started,
+    emit_remediation_succeeded,
+    extract_output_fault_diagnostics,
+    is_remediable_output_failure,
+    resolve_response_remediation_attempts,
+)
 from appsec_review.inference.usage import total_reported
 from appsec_review.observability import PipelineLog
 from appsec_review.retrieval.core import retrieval_caller
@@ -483,7 +491,8 @@ def _request(view: Mapping[str, Any], *, batch: Mapping[str, Any], role: str, gu
              text: str, profile: Mapping[str, Any], settings: OwaspSettings,
              transcript: Sequence[Mapping[str, Any]], queries: int, turn: int, retry: int,
              part: int | str | None, repair_errors: Sequence[str] = (), stage: Stage | None = None,
-             cleaned_body: Mapping[str, Any] | None = None, rescue: bool = False) -> ReviewModelRequest:
+             cleaned_body: Mapping[str, Any] | None = None, rescue: bool = False,
+             rejected_output: str | None = None, remediation_attempt: int = 0) -> ReviewModelRequest:
     """One worker turn over a batch part's assembled view (batching.assemble); the budget check reads it."""
     min_requests = _min_requests_per_turn(settings)
     max_requests = _max_requests_per_turn(settings)
@@ -494,8 +503,16 @@ def _request(view: Mapping[str, Any], *, batch: Mapping[str, Any], role: str, gu
     if settings.review_flow is ReviewFlow.STAGED:
         stage = stage or Stage.CONSIDER
     body = cleaned_body if cleaned_body is not None else _clean(question_view(view) if stage is Stage.CONSIDER else view)
-    task = {"mode": "assessment", **body,
-            "contract": {**_CONTRACT,
+    remediation_slimmed = bool(
+        isinstance(body.get("trimmed"), Mapping) and body["trimmed"].get("remediation_slimmed")
+    )
+    base_contract = (
+        {"schema": TURN_SCHEMA, "actions": ["retrieve", "final"]}
+        if remediation_slimmed
+        else _CONTRACT
+    )
+    task = {"mode": "assessment", **{k: v for k, v in body.items() if not (remediation_slimmed and k == "reading_rule")},
+            "contract": {**base_contract,
                          "expected_supported_obligations": expected_supported,
                          "min_requests_per_turn": min_requests,
                          "max_requests_per_turn": max_requests,
@@ -529,7 +546,7 @@ def _request(view: Mapping[str, Any], *, batch: Mapping[str, Any], role: str, gu
                                        max_requests_this_turn=max_this_turn if stage is Stage.ELABORATE else 0)
         if stage is Stage.CONCLUDE:
             contract = task["contract"]
-            del contract["retrieve"]
+            contract.pop("retrieve", None)
             contract.update(actions=["final"], citation=CONCLUSION_CITATION_RULE, top_level_rule=(
                 "Return only the final object's schema, action and results keys, without a wrapper. "
                 "Retain its assessed outcome or narrow to cannot_verify."))
@@ -546,7 +563,9 @@ def _request(view: Mapping[str, Any], *, batch: Mapping[str, Any], role: str, gu
             f"owasp:{batch['batch_id']}:{role}:{turn}:{retry}"
             + (f":part{part}" if part is not None else "")
             + (":rescue" if rescue else "")
-        ))
+        ),
+        rejected_output=rejected_output,
+        remediation_attempt=remediation_attempt)
 
 
 def _calibration(attempts: Sequence[Mapping[str, Any]]) -> dict[str, int | None]:
@@ -646,7 +665,8 @@ def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, An
                 settings: OwaspSettings, resolver: EvidenceResolver, infer: Infer,
                 fallback_profile: Mapping[str, Any] | None = None,
                 part_pool: PublicationThreadPoolExecutor | None = None,
-                attempt_id: str = "-", unit_id: str = "validation.assessment") -> dict[str, Any]:
+                attempt_id: str = "-", unit_id: str = "validation.assessment",
+                response_remediation_attempts: int | None = None) -> dict[str, Any]:
     """Assess a batch in as many request-sized parts as its input budget needs (D-owasp_control_assessment-1).
 
     Each part is assembled once (shared evidence, component context and procedures by id), estimated
@@ -717,6 +737,7 @@ def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, An
                 log=log,
                 correlation=correlation,
                 rescue_profile=rescue_profile,
+                response_remediation_attempts=response_remediation_attempts,
             )
             metrics_snap = (
                 dict(part_resolver.metrics)
@@ -784,6 +805,7 @@ def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, An
                     log=log,
                     correlation=correlation,
                     rescue_profile=rescue_profile,
+                    response_remediation_attempts=response_remediation_attempts,
                 )
         else:
             part_worker_count = min(len(parts), len(dispatchable_indices), effective_part_workers)
@@ -929,7 +951,8 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                       primary_profile: Mapping[str, Any] | None = None,
                       prior_attempts: Sequence[Mapping[str, Any]] = (),
                       is_rescue: bool = False,
-                      part_label: int | str | None = None) -> dict[str, Any]:
+                      part_label: int | str | None = None,
+                      response_remediation_attempts: int | None = None) -> dict[str, Any]:
     packages = part.packages
     key = _receipt_key(
         packages, part, guidance=guidance, profile=profile, settings=settings,
@@ -1014,6 +1037,25 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
     queries = 0
     terminal = "turn_limit"
     policy = RetryPolicy(int(profile["retries"]) + 1, True, True, True)
+    from appsec_review.inference import PROVIDERS as _INF_PROVIDERS
+    if safety.active():
+        eff_remediation_attempts = 0
+    elif response_remediation_attempts is not None:
+        eff_remediation_attempts = resolve_response_remediation_attempts(
+            response_remediation_attempts, settings=settings, run_root=run_root
+        )
+    elif int(profile["retries"]) <= 0:
+        eff_remediation_attempts = 0
+    elif isinstance(profile, Mapping) and "response_remediation_attempts" in profile:
+        eff_remediation_attempts = resolve_response_remediation_attempts(
+            profile.get("response_remediation_attempts"), settings=settings, run_root=run_root
+        )
+    elif str(profile.get("provider") or "").strip() not in _INF_PROVIDERS:
+        eff_remediation_attempts = int(profile["retries"])
+    else:
+        eff_remediation_attempts = resolve_response_remediation_attempts(
+            None, settings=settings, run_root=run_root
+        )
     bonus_compaction_calls = 1 if policy.attempts == 1 else 0
     initial_reasoning = str(profile.get("reasoning") or "").strip().lower()
     bonus_stepdown_calls = (
@@ -1046,6 +1088,9 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
     for turn in range(settings.max_turns):
         retry_reason = None
         repair_errors: tuple[str, ...] = ()
+        rejected_output: str | None = None
+        schema_remediations_used = 0
+        last_fault_cause = ""
         prior_retry_error: BaseException | None = None
         retry = 0
         max_turn_attempts = policy.attempts
@@ -1056,7 +1101,8 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                 req = _request(view, batch=batch, role=role, guidance=guidance, text=text, profile=profile,
                                settings=settings, transcript=transcript, queries=queries, turn=turn, retry=retry,
                                part=part_tag, repair_errors=repair_errors, stage=active_stage,
-                               cleaned_body=precleaned, rescue=is_rescue)
+                               cleaned_body=precleaned, rescue=is_rescue,
+                               rejected_output=rejected_output, remediation_attempt=schema_remediations_used)
                 if output_cap_reasoning_override is not None:
                     req = replace(req, reasoning=output_cap_reasoning_override)
                 return step_down_gemini_reasoning_on_timeout(req, retry + 1, prior_retry_error)
@@ -1073,12 +1119,30 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             request = build_request(current_view, precleaned=cached_body)
             estimate, request_sha256 = _measure_request(request)
             turn_trim_budget = (max_tokens * 4) // 5 if (is_copilot_sdk and max_tokens >= 16_000) else max_tokens
-            if estimate > turn_trim_budget and (transcript or repair_errors or is_rescue):
+            if estimate > turn_trim_budget and (transcript or repair_errors or rejected_output is not None or is_rescue):
                 from .batching import trim as _trim_turn
                 trimmed_view, _, trimmed_after = _trim_turn(
                     current_view,
                     estimate=lambda candidate: _measure_request(build_request(candidate))[0],
                     budget=turn_trim_budget, before=estimate)
+                if trimmed_after > max_tokens and (repair_errors or rejected_output is not None):
+                    slim_pkgs = []
+                    for row_pkg in trimmed_view.get("packages", ()):
+                        if isinstance(row_pkg, Mapping):
+                            rcopy = {k: v for k, v in row_pkg.items() if k != "procedure"}
+                            if isinstance(rcopy.get("control"), Mapping) and "text" in rcopy["control"]:
+                                rcopy["control"] = {k: v for k, v in rcopy["control"].items() if k != "text"}
+                            slim_pkgs.append(rcopy)
+                        else:
+                            slim_pkgs.append(row_pkg)
+                    slim_meta = dict(trimmed_view.get("trimmed") or {"rule": REQUEST_RULE, "reason": "input_budget"})
+                    slim_meta["remediation_slimmed"] = True
+                    slim_view = {**trimmed_view, "packages": slim_pkgs, "trimmed": slim_meta}
+                    if rejected_output is not None and len(rejected_output) > 256:
+                        rejected_output = rejected_output[:256]
+                    slim_after = _measure_request(build_request(slim_view))[0]
+                    if slim_after < trimmed_after:
+                        trimmed_view, trimmed_after = slim_view, slim_after
                 if trimmed_after <= max_tokens and trimmed_after < estimate:
                     current_view = trimmed_view
                     cleaned_current_view = _clean(current_view)
@@ -1125,8 +1189,9 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             call_started = time.monotonic()
             receipt_count = len(engine.receipts)
             retry_error = None
+            result: ModelResult | None = None
             try:
-                result: ModelResult = engine.call(recorded(infer), request,
+                result = engine.call(recorded(infer), request,
                     timeout_seconds=int(profile["timeout_seconds"]), retry_count=retry,
                     retry_reason=retry_reason)
                 attempt.update({
@@ -1198,6 +1263,19 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                 **{key: value for key, value in attempt.items() if key != "error"},
                 "batch_id": batch["batch_id"], "cell_id": request.cell_id})
             if proposal is not None:
+                if schema_remediations_used > 0:
+                    emit_remediation_succeeded(
+                        attempt=schema_remediations_used,
+                        max_attempts=eff_remediation_attempts,
+                        fault_cause_resolved=last_fault_cause or "schema_validation_error",
+                        schema=request.schema,
+                        role=role,
+                        cell_id=request.cell_id,
+                        provider=request.provider,
+                        model=request.model,
+                        run_root=run_root,
+                        context=engine.context,
+                    )
                 break
             if (
                 isinstance(retry_error, ModelTokenCapExceeded)
@@ -1358,6 +1436,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                                 primary_profile=primary_profile,
                                 is_rescue=is_rescue,
                                 part_label=sub_label,
+                                response_remediation_attempts=response_remediation_attempts,
                             )
                         )
                 merged_sub_rows: dict[str, dict[str, Any]] = {}
@@ -1416,16 +1495,75 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                         else {}
                     ),
                 }
+            if retry_error is not None and is_remediable_output_failure(retry_error):
+                diag = extract_output_fault_diagnostics(
+                    retry_error,
+                    raw_output=result.raw_response if result is not None else None,
+                    parsed_proposal=result.proposal if result is not None else None,
+                    expected_schema=request.schema,
+                )
+                if schema_remediations_used < eff_remediation_attempts and not safety.active():
+                    try:
+                        engine.deadline.wait(policy.delay(retry + 1), sleep=engine.sleep)
+                    except ExecutionLimit:
+                        terminal = "execution_deadline"
+                        break
+                    schema_remediations_used += 1
+                    last_fault_cause = diag.fault_cause
+                    merged_reasons = list(repair_errors)
+                    for item in diag.fault_reasons:
+                        cleaned_item = redact(item)[0][:360]
+                        if cleaned_item and cleaned_item not in merged_reasons:
+                            merged_reasons.append(cleaned_item)
+                    repair_errors = tuple(merged_reasons[-12:])
+                    rejected_output = (
+                        redact(diag.previous_response)[0]
+                        if diag.previous_response is not None
+                        else None
+                    )
+                    if retry + 1 >= max_turn_attempts or engine.calls >= engine.max_calls:
+                        if retry + 1 >= max_turn_attempts:
+                            max_turn_attempts += 1
+                        engine.extend_for_remediation(
+                            extra_calls=1,
+                            extra_timeout_seconds=int(profile["timeout_seconds"]),
+                        )
+                    emit_remediation_started(
+                        attempt=schema_remediations_used,
+                        max_attempts=eff_remediation_attempts,
+                        fault_cause=diag.fault_cause,
+                        error_count=len(diag.fault_reasons),
+                        schema=request.schema,
+                        role=role,
+                        cell_id=request.cell_id,
+                        provider=request.provider,
+                        model=request.model,
+                        run_root=run_root,
+                        context=engine.context,
+                    )
+                    prior_retry_error = retry_error
+                    retry_reason = failure_category(retry_error).value
+                    retry += 1
+                    continue
+                if eff_remediation_attempts > 0 and not safety.active():
+                    emit_remediation_exhausted(
+                        attempts_tried=schema_remediations_used,
+                        last_fault_cause=diag.fault_cause,
+                        schema=request.schema,
+                        role=role,
+                        cell_id=request.cell_id,
+                        provider=request.provider,
+                        model=request.model,
+                        run_root=run_root,
+                        context=engine.context,
+                    )
+                break
             try:
                 if not engine.retry(retry + 1, retry_error, policy):
                     break
             except ExecutionLimit:
                 terminal = "execution_deadline"
                 break
-            if isinstance(retry_error, ModelOutputError):
-                cleaned_error = redact(str(retry_error))[0][:240]
-                if cleaned_error and cleaned_error not in repair_errors:
-                    repair_errors = (*repair_errors, cleaned_error)[-4:]
             prior_retry_error = retry_error
             retry_reason = failure_category(retry_error).value
             retry += 1
@@ -1532,6 +1670,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             primary_profile=profile,
             prior_attempts=attempts,
             is_rescue=True,
+            response_remediation_attempts=response_remediation_attempts,
         )
         return {
             **rescue_outcome,
@@ -1678,7 +1817,8 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
               validation_retrieval: Mapping[str, int] | None = None,
               fallback_profile: Mapping[str, Any] | None = None,
               part_pool: PublicationThreadPoolExecutor | None = None,
-              attempt_id: str = "-", unit_id: str = "validation.assessment") -> dict[str, Any]:
+              attempt_id: str = "-", unit_id: str = "validation.assessment",
+              response_remediation_attempts: int | None = None) -> dict[str, Any]:
     ready = [package for package in packages if any(item.get("supported") for item in package["proof_obligations"])]
     if ready and resolver is None:
         raise ValueError("dispatchable obligations require an accepted evidence resolver")
@@ -1695,12 +1835,14 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
         repository_root=repository_root, run_root=run_root, batch=batch, packages=ready,
         role="control_assessor", profile=worker_profile, fallback_profile=effective_fallback,
         settings=settings, resolver=resolver, infer=infer, part_pool=part_pool,
-        attempt_id=attempt_id, unit_id=unit_id) if ready else empty
+        attempt_id=attempt_id, unit_id=unit_id,
+        response_remediation_attempts=response_remediation_attempts) if ready else empty
     # A new request context with the original evidence, no worker answer or transcript.
     reviewer = (
         investigate(repository_root=repository_root, run_root=run_root, batch=batch, packages=ready,
             role="independent_reviewer", profile=reviewer_profile, settings=settings, resolver=resolver, infer=infer,
-            part_pool=part_pool, attempt_id=attempt_id, unit_id=unit_id)
+            part_pool=part_pool, attempt_id=attempt_id, unit_id=unit_id,
+            response_remediation_attempts=response_remediation_attempts)
         if ready and independent and worker.get("proposal") is not None else empty
     )
     worker_rows = {row["row_id"]: row for row in worker["proposal"]["results"]} if worker["proposal"] else {}
