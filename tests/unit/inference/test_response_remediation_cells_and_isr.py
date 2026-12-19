@@ -943,4 +943,3 @@ def test_chains_and_teams_run_cell_wires_three_attempt_remediation(tmp_path: Pat
     assert cell.record is not None and cell.record.status is CellStatus.SUCCEEDED
     assert len(seen) == 4
     assert cell.outcome is not None and cell.outcome.result == {"candidates": [], "gaps": []}
-
