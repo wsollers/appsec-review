@@ -14,6 +14,7 @@
 \usepackage{fontspec}
 \usepackage{xcolor}
 \usepackage{graphicx}
+\usepackage{pdfpages}
 \usepackage{booktabs}
 \usepackage{colortbl}
 \usepackage{array}
@@ -315,6 +316,7 @@ Authoritative repository sources: \code{AGENTS.md}, \code{docs/architecture/*}, 
     Build tool images, CodeQL, or sign & Sec.\ \ref{sec:containers-signing} & \code{containers/catalog.toml}, \code{docs/operations/signing.md} \\
     Run quality gates, pytest, or repair & Sec.\ \ref{sec:quality-testing} & \code{docs/development/quality-gates.md}, \code{docs/operations/recovery-repair.md} \\
     Sync docs or record deferred TODOs & Sec.\ \ref{sec:docs-prose} & \code{docs/docs-sync.json}, \code{docs/TODO.md}, \code{scripts/generate-docs.sh} \\
+    Inspect per-job visual dossiers (51) & Sec.\ \ref{sec:job-dossiers} & \code{docs/jobs/README.md}, \code{docs/jobs/markdown/*.md}, \code{docs/jobs/pdf/*.pdf} \\
   \end{tabularx}
 \end{tcolorbox}
 
@@ -1061,9 +1063,15 @@ Repository documentation and engineering reports follow a strict direct-prose st
 \end{itemize}
 
 \begin{notebox}[evidence-accent]{Rebuilding This Developer Guide}
-Regenerate \code{docs/developer-guide.pdf} deterministically after editing \code{docs/developer-guide.tex}:\\
+Regenerate per-job Markdown/PDF dossiers and \code{docs/developer-guide.pdf} deterministically:\\
+\code{python scripts/generate-job-dossiers.py}\\
 \code{scripts/build-developer-guide.sh}\\
-The script mounts \code{docs/developer-guide.tex} and \code{containers/report/latex/template/appsec-palette.tex} read-only into \code{appsec-review/tool-report-latex:1.0.0} with \code{--network none --read-only --cap-drop ALL --security-opt no-new-privileges} and \code{xelatex -no-shell-escape}, runs up to three passes until cross-references settle, and prints \code{pdfinfo} metadata plus the \code{Overfull} box count.
+The build script mounts \code{docs/developer-guide.tex}, \code{docs/generated/developer-guide-jobs.tex}, \code{docs/jobs/pdf/}, and \code{containers/report/latex/template/appsec-palette.tex} read-only into \code{appsec-review/tool-report-latex:1.0.0} with \code{--network none --read-only --cap-drop ALL --security-opt no-new-privileges} and \code{xelatex -no-shell-escape}, runs up to three passes until cross-references settle, and prints \code{pdfinfo} metadata plus the \code{Overfull} box count.
 \end{notebox}
+
+% ============================================================================
+% SECTION 10: PER-JOB VISUAL ARCHITECTURE AND DATAFLOW DOSSIERS (51 JOBS)
+% ============================================================================
+\input{developer-guide-jobs.tex}
 
 \end{document}

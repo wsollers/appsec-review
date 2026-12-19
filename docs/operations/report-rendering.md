@@ -171,6 +171,63 @@ containers/build-all.sh build tool-report-latex     # or containers\build-all.ps
 containers/build-all.sh smoke --functional tool-report-latex
 ```
 
+## Developer Guide and per-job Style 03 dossiers
+
+In addition to run reports, the same offline `tool-report-latex:1.0.0` image compiles the
+repository's **Developer Guide** (`docs/developer-guide.pdf`) and collects all per-job **Style 03
+(Visual Architecture & Dataflow Dossier)** PDFs into Section 10. See
+[Reporting and metrics](../architecture/reporting-and-metrics.md#developer-guide-and-per-job-style-03-architecture-dossiers)
+for the architecture boundary.
+
+### Layout
+
+| Path | Role | Format / Orientation |
+| --- | --- | --- |
+| `docs/jobs/README.md` | Master clickable index grouped by Stages 1–6 + Maintenance | Markdown |
+| `docs/jobs/markdown/<job_id>.md` | Individual Style 03 dossier (frontmatter, contract tables, 3 Mermaid diagrams, topological swimlanes, bounds, gaps, acceptance A–D, resume, tests) | Markdown |
+| `docs/jobs/pdf/<job_id>.pdf` | Individual Style 03 vector-SVG dossier rendered via headless Edge | Letter Landscape (`792×612 pt`) PDF |
+| `docs/generated/developer-guide-jobs.tex` | Generated Section 10 master `longtable` + `pdfpages` embeds | LaTeX fragment |
+| `docs/developer-guide.tex` | Core Developer Guide source (Sections 1–9 + `\input{developer-guide-jobs.tex}`) | XeLaTeX source |
+| `docs/developer-guide.pdf` | Collected guide: portrait A4 core + Section 10 index + full-bleed landscape job dossiers | Mixed-orientation PDF |
+
+**LaTeX embedding invariants:** `docs/generated/developer-guide-jobs.tex` switches to
+`\pagestyle{empty}` after the Section 10 index and invokes
+`\includepdf[pages=-, fitpaper=true, pagecommand={\thispagestyle{empty}}, addtotoc={1,subsection,2,{\code{...}},job:<job_id>}]{/dossiers/<job_id>.pdf}`.
+`fitpaper=true` preserves the exact `792×612 pt` landscape media box per job page,
+`pagecommand={\thispagestyle{empty}}` prevents portrait `fancyhdr` rules/footers from overlapping
+embedded landscape pages, and keeping `addtotoc` titles to plain `\code{...}` avoids `pdfpages`
+leaking raw LaTeX spacing commands (`\hspace`, `\texorpdfstring`) into PDF outline bookmarks.
+
+### Regenerating
+
+Run the three steps in order whenever registered jobs, steps/tasks, schemas, or authored
+`docs/operations/job_*.md` contracts change:
+
+```text
+# 1. Refresh source-derived inventory and generated indexes (WSL / Linux)
+scripts/generate-docs.sh
+
+# 2. Regenerate all Style 03 Markdown dossiers, landscape PDF dossiers,
+#    docs/jobs/README.md, and docs/generated/developer-guide-jobs.tex
+python scripts/generate-job-dossiers.py
+# Useful flags:
+#   --skip-pdf                 refresh Markdown, index, and LaTeX fragment only (<1 s)
+#   --only job_a job_b         regenerate selected jobs only
+#   --workers 6                parallel headless-Edge PDF workers (default: 4)
+#   --edge <path>              explicit Edge/Chromium executable override
+
+# 3. Compile docs/developer-guide.pdf inside tool-report-latex:1.0.0 (WSL / Linux)
+scripts/build-developer-guide.sh [--keep-artifacts DIR]
+```
+
+`scripts/build-developer-guide.sh` bind-mounts `docs/developer-guide.tex`,
+`docs/generated/developer-guide-jobs.tex`, `docs/jobs/pdf/` (as `/dossiers`), and
+`containers/report/latex/template/appsec-palette.tex` read-only into
+`appsec-review/tool-report-latex:1.0.0` with `--network none --read-only --cap-drop ALL
+--security-opt no-new-privileges`, runs up to three `xelatex -no-shell-escape` passes until
+references settle, and prints `pdfinfo` metadata and the `Overfull` box count. When adding new
+jobs under `docs/jobs/`, register the new files in `docs/docs-ledger.json` (sorted by path).
+
 ## Limits and what is not done
 
 - Only `job_inference_security_review` recordings are drawn; a recording's longest call chain is the

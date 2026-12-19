@@ -292,6 +292,53 @@ The [operator guide](../operations/finding-metrics.md#1-publish-a-runs-finding-s
 the adjacent and all-pairs denominators and when either is unavailable.
 None of these presentation paths establishes new finding, coverage or runtime-proof authority.
 
+### Developer Guide and per-job Style 03 architecture dossiers
+
+Repository-level developer documentation follows the same read-only projection boundary as run
+reporting: it derives job topology and contract views from checked-in declarations without
+launching jobs, inspecting target checkouts, or reading live runs.
+
+- **Generator and sources (`scripts/generate-job-dossiers.py`)**: Projects
+  [`docs/generated/inventory.json`](../generated/inventory.json) (source-derived jobs, steps,
+  tasks, consumed/produced artifacts, schemas, indexes, MCP bindings, and test maps),
+  `docs/docs-sync.json` (the frontmatter reconciliation watermark), and the authored operational
+  contracts under [`docs/operations/README.md`](../operations/README.md) (`docs/operations/job_*.md`)
+  into **Style 03 (Visual Architecture & Dataflow Dossier)** artifacts for every registered job.
+  It never edits `docs/operations/job_*.md`, preserving `scripts/generate-docs.py` generated blocks
+  and authored-page checks.
+- **Directory and artifact layout**:
+  - [`docs/jobs/README.md`](../jobs/README.md) — master index grouped by the canonical pipeline
+    stages (Stages 1–6 plus Maintenance, matching `docs/developer-guide.tex` Table 1), linking
+    each job's Style 03 Markdown dossier, landscape PDF dossier, and operational contract page.
+  - `docs/jobs/markdown/<job_id>.md` — per-job Style 03 Markdown dossier with six-field YAML
+    frontmatter, contract summary, three Mermaid diagrams (macro pipeline context, Kahn-topological
+    intra-job step/task DAG with parallel branch detection, and artifact/index/MCP lineage),
+    topological step/task swimlanes (`IN → ENGINE → OUT`), TOML bounds, named gap taxonomy,
+    acceptance checks A–D, whole-job recovery rules, and focused test selectors.
+  - `docs/jobs/pdf/<job_id>.pdf` — per-job Letter Landscape (`792×612 pt`) PDF rendered from
+    self-contained HTML and bespoke inline vector SVG diagrams using headless Microsoft Edge
+    (`--headless --print-to-pdf --no-pdf-header-footer`) and the shared
+    `src/appsec_review/reporting/tokens.py` colour palette.
+  - `docs/generated/developer-guide-jobs.tex` — generated LaTeX Section 10 collection fragment
+    containing a clickable master `longtable` index and one `pdfpages` `\includepdf` directive per
+    job (`pages=-, fitpaper=true, pagecommand={\thispagestyle{empty}}`, with plain
+    `\code{<job_id>}` subsection bookmarks inside `addtotoc` — never `\hspace` or
+    `\texorpdfstring`, which `pdfpages` leaks literally into PDF outline strings).
+  - `docs/developer-guide.pdf` (source: `docs/developer-guide.tex`, builder:
+    `scripts/build-developer-guide.sh`) — compiled mixed-orientation PDF combining the portrait A4
+    Developer Guide (Sections 1–9 plus Section 10 master index) with all embedded full-bleed
+    Letter Landscape per-job Style 03 PDFs (`\pagestyle{empty}` suppresses portrait `fancyhdr`
+    headers/footers across embedded landscape pages).
+- **Regeneration order** (run whenever job contracts, steps/tasks, schemas, or `docs/operations/job_*.md`
+  change):
+  1. `scripts/generate-docs.sh` — refresh `docs/generated/inventory.json` and generated indexes.
+  2. `python scripts/generate-job-dossiers.py` — regenerate all Style 03 Markdown dossiers,
+     landscape PDF dossiers, `docs/jobs/README.md`, and `docs/generated/developer-guide-jobs.tex`
+     (supports `--skip-pdf`, `--only <job_id>...`, and `--workers N`).
+  3. `scripts/build-developer-guide.sh` — compile `docs/developer-guide.pdf` inside the offline
+     pinned `appsec-review/tool-report-latex:1.0.0` container (operational details in
+     [report rendering](../operations/report-rendering.md#developer-guide-and-per-job-style-03-dossiers)).
+
 ## Decisions
 
 - **2026-10-28 — Evidence completion:** the
@@ -343,6 +390,7 @@ implementation absent.
 | Certification and final presentation | [Final gate](../operations/job_final_publication_gate.md), [final report](../operations/job_final_report_publication.md), [detailed finding report](../operations/job_detailed_finding_report.md) |
 | Affected-only machine-readable export | [OpenVEX export](../operations/job_openvex_export.md) |
 | Operational measurements | [Metrics](../operations/metrics.md), [telemetry report](../operations/telemetry-report.md), [finding metrics](../operations/finding-metrics.md), [model comparison report](../operations/model-comparison-report.md), [manual guidance evaluation](../operations/guidance-evaluation.md) |
+| Developer documentation & job dossiers | [Style 03 job dossier index](../jobs/README.md), [report rendering](../operations/report-rendering.md#developer-guide-and-per-job-style-03-dossiers), `docs/developer-guide.tex` |
 
 Exact contracts, failure branches and acceptance checks stay on the job pages.
 [Review inference and guidance](review-inference-and-guidance.md) owns the model/evidence decision
