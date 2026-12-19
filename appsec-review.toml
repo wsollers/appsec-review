@@ -299,6 +299,8 @@ inference_score = 4
 min_requests_per_turn = 1
 max_requests_per_turn = 24
 max_window_lines = 240
+# Dedicated structured-output remediation retries per LLM turn/request before faulting or degrading.
+response_remediation_attempts = 3
 
 [jobs.job_third_party_data_sync]
 name = "third_party_data_sync"

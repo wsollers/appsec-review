@@ -21,8 +21,28 @@ from . import anthropic_api, claude_cli, copilot_sdk, openai_api
 from ._copilot_worker import worker_scope
 from .claude_cli import ModelOutputError, parse_model_payload
 from .cyber_filter import observe_inference_exception
+from .enum_meanings import describe_enum_value, describe_enum_values
 from .errors import CopilotRoutingError, ExecutionContractError, ModelCancelled, ModelTimeout, ProviderError
+from .input_verification import (
+    verify_and_remediate_handoff_collections,
+    verify_and_remediate_poc_candidates,
+    verify_and_remediate_request_input,
+)
 from .request import Infer, ModelRequest, ModelResult, ReviewModelRequest
+from .response_contract import ResponseContract, compile_request_response_contract
+from .response_remediation import (
+    FaultDiagnostics,
+    REMEDIATION_EXHAUSTED_EVENT,
+    REMEDIATION_STARTED_EVENT,
+    REMEDIATION_SUCCEEDED_EVENT,
+    build_remediation_envelope,
+    emit_remediation_exhausted,
+    emit_remediation_started,
+    emit_remediation_succeeded,
+    extract_output_fault_diagnostics,
+    is_remediable_output_failure,
+    resolve_response_remediation_attempts,
+)
 from .untrusted_boundary import (
     SanitizationResult,
     sanitize_transport_request,
@@ -143,8 +163,16 @@ def check_models(provider: str, names: Sequence[str], *, timeout_seconds: int) -
 
 
 __all__ = [
-    "Infer", "MODEL_CHECKS", "ModelOutputError", "ModelRequest", "ModelResult", "PROVIDERS",
-    "ReviewModelRequest", "SanitizationResult", "check_models", "infer", "parse_model_payload",
+    "FaultDiagnostics", "Infer", "MODEL_CHECKS", "ModelOutputError", "ModelRequest", "ModelResult", "PROVIDERS",
+    "REMEDIATION_EXHAUSTED_EVENT", "REMEDIATION_STARTED_EVENT", "REMEDIATION_SUCCEEDED_EVENT",
+    "ResponseContract", "ReviewModelRequest", "SanitizationResult",
+    "build_remediation_envelope", "check_models", "compile_request_response_contract",
+    "describe_enum_value", "describe_enum_values",
+    "emit_remediation_exhausted", "emit_remediation_started", "emit_remediation_succeeded",
+    "extract_output_fault_diagnostics", "infer", "is_remediable_output_failure", "parse_model_payload",
+    "resolve_response_remediation_attempts",
     "sanitize_transport_request", "sanitize_untrusted_text", "sanitize_user_prompt_injections",
+    "verify_and_remediate_handoff_collections", "verify_and_remediate_poc_candidates",
+    "verify_and_remediate_request_input",
     "worker_scope", "wrap_untrusted_target_data",
 ]

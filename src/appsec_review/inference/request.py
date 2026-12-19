@@ -27,6 +27,7 @@ class ModelRequest:
     allowed_image_profiles: tuple[str, ...] = ()
     repair_errors: tuple[str, ...] = ()
     prior_response: str | None = None
+    remediation_attempt: int = 0
     capability_artifact_card: Mapping[str, Any] = field(init=False)
 
     def __post_init__(self) -> None:
@@ -58,6 +59,8 @@ class ReviewModelRequest:
     max_output_tokens: int
     repair_errors: tuple[str, ...] = ()
     cell_id: str = ""
+    rejected_output: str | None = None
+    remediation_attempt: int = 0
     capability_artifact_card: Mapping[str, Any] = field(init=False)
 
     def __post_init__(self) -> None:
@@ -144,8 +147,11 @@ def review_prompt(request: ReviewModelRequest, *, include_guidance: bool) -> dic
     Guidance travels here only for a transport without a separate system channel.
     """
     from appsec_review.guidance.cards import verify_card
+    from .response_contract import compile_request_response_contract
+    from .response_remediation import build_remediation_envelope
     prompt: dict[str, Any] = {
         "response_schema": request.schema,
+        "response_contract": compile_request_response_contract(request),
         "role": request.role, "persona": request.persona, "stack_profile": request.stack_profile,
         "guidance_bundle_sha256": request.guidance_bundle_sha256,
         "task_input": {key: value for key, value in request.task_input.items() if key != "artifact_admission"},
@@ -174,18 +180,24 @@ def review_prompt(request: ReviewModelRequest, *, include_guidance: bool) -> dic
         task["turn_protocol"] = protocol
     if include_guidance:
         prompt["guidance"] = request.guidance_text
-    if request.repair_errors:
-        prompt["repair"] = {"validation_errors": list(request.repair_errors),
-                            "instruction": ("Return only one corrected JSON object. Its top-level "
-                                            f"schema must be exactly {request.schema}.")}
+    if request.repair_errors or request.rejected_output is not None:
+        prompt["repair"] = build_remediation_envelope(
+            request,
+            validation_errors=request.repair_errors,
+            previous_response=request.rejected_output,
+            attempt=request.remediation_attempt or 1,
+        )
     return prompt
 
 
 def plan_prompt(request: ModelRequest, *, include_persona: bool = True) -> dict[str, Any]:
     """One renderer for all specialized transports, with the same generated card."""
     from appsec_review.guidance.cards import verify_card
+    from .response_contract import compile_request_response_contract
+    from .response_remediation import build_remediation_envelope
     prompt: dict[str, Any] = {
         "task": request.guidance, "response_schema": request.schema,
+        "response_contract": compile_request_response_contract(request),
         "catalog_summary": request.summary,
         "capability_artifact_card": verify_card(request.capability_artifact_card),
         "allowlists": {"scanners": request.allowed_scanners, "build_systems": request.allowed_build_systems,
@@ -195,17 +207,20 @@ def plan_prompt(request: ModelRequest, *, include_persona: bool = True) -> dict[
     }
     if include_persona:
         prompt.update(persona=request.persona, role=request.role)
-    if request.repair_errors:
-        prompt["repair"] = {"validation_errors": request.repair_errors,
-                            "rejected_response": request.prior_response,
-                            "instruction": ("Return only one corrected JSON object. Its top-level "
-                                            f"schema must be exactly {request.schema}.")}
+    if request.repair_errors or request.prior_response is not None:
+        prompt["repair"] = build_remediation_envelope(
+            request,
+            validation_errors=request.repair_errors,
+            previous_response=request.prior_response,
+            attempt=request.remediation_attempt or 1,
+            include_rejected_response_alias=True,
+        )
     return prompt
 
 
 # Keep Copilot's stable prefix while preserving the existing byte-for-byte provider formats.
 _COPILOT_ORDER = {
-    (): ("guidance", "response_schema", "guidance_bundle_sha256", "role", "persona", "stack_profile",
+    (): ("guidance", "response_schema", "response_contract", "guidance_bundle_sha256", "role", "persona", "stack_profile",
          "limits", "tool_catalog", "task_input", "capability_artifact_card", "transcript", "repair"),
     ("task_input",): ("tool_catalog", "turn_protocol", "protocol", "output_schema", "task"),
     ("task_input", "turn_protocol"): ("tool_catalog",),

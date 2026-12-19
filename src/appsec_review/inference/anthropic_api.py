@@ -90,13 +90,17 @@ def _post(body: Mapping[str, Any], schema: str, *, key: str, endpoint: str,
         failure_class = ("truncated_output" if stop_reason_str == "max_tokens"
                          else "refusal" if stop_reason_str == "refusal"
                          else exc.failure_class)
-        raise ModelOutputError(
+        wrapped = ModelOutputError(
             "Anthropic response was not a complete schema object",
             raw_response=raw_text,
             rejected_output=text.encode("utf-8")[:131072].decode("utf-8", "ignore"),
             failure_class=failure_class,
             stop_reason=stop_reason_str,
-        ) from exc
+        )
+        for note in getattr(exc, "__notes__", ()) or ():
+            if isinstance(note, str):
+                wrapped.add_note(note[:1024])
+        raise wrapped from exc
     usage = envelope.get("usage", {}) if isinstance(envelope.get("usage"), Mapping) else {}
     if envelope.get("model") is not None and not isinstance(envelope["model"], str):
         raise ModelOutputError("Anthropic API returned an invalid model identity")

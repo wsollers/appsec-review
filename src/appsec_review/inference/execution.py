@@ -217,6 +217,11 @@ class Deadline:
             raise ValueError("model timeout must be a positive integer")
         return min(requested, max(1, math.ceil(self.remaining())))
 
+    def extend(self, extra_seconds: float) -> None:
+        if isinstance(extra_seconds, bool) or not math.isfinite(extra_seconds) or extra_seconds < 0:
+            raise ValueError("extra_seconds must be finite and non-negative")
+        self.expires += extra_seconds
+
     def wait(self, seconds: float, *, sleep: Callable[[float], None] = time.sleep) -> None:
         if isinstance(seconds, bool) or not math.isfinite(seconds) or seconds < 0:
             raise ValueError("backoff must be finite and non-negative")
@@ -360,6 +365,15 @@ class Execution:
         self._retry_origin: tuple[str, str, str] | None = None
         self._last_dispatched_target: tuple[str, str] | None = None
 
+    def extend_for_remediation(self, *, extra_calls: int = 1, extra_timeout_seconds: float = 0.0) -> None:
+        """Grant bounded call/deadline headroom for an active response-remediation attempt."""
+        if safety.active():
+            return
+        if type(extra_calls) is int and extra_calls > 0:
+            self.max_calls += extra_calls
+        if isinstance(extra_timeout_seconds, (int, float)) and extra_timeout_seconds > 0:
+            self.deadline.extend(float(extra_timeout_seconds))
+
     def retry(self, attempt: int, error: BaseException | FailureCategory, policy: RetryPolicy) -> bool:
         check_error: BaseException | FailureCategory = error
         if isinstance(error, BaseException):
@@ -413,6 +427,13 @@ class Execution:
              step_down_on_timeout: bool = True) -> ModelResult:
         if not isinstance(request, (ModelRequest, ReviewModelRequest)):
             raise ExecutionContractError("unsupported inference request contract")
+        from .input_verification import verify_and_remediate_request_input
+        request, _ = verify_and_remediate_request_input(
+            request,
+            run_root=self.context.run_root if self.context is not None else None,
+            job_id=self.context.job_id if self.context is not None else "-",
+            attempt_id=self.context.attempt_id if self.context is not None else "-",
+        )
         if type(retry_count) is not int or retry_count < 0:
             raise ExecutionContractError("retry_count must be a non-negative integer")
         if retry_reason is not None and retry_reason not in {value.value for value in FailureCategory}:

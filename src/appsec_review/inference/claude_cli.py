@@ -76,6 +76,9 @@ def parse_model_payload(raw: str, schema: str) -> Mapping[str, Any]:
     decoder = json.JSONDecoder()
     candidates: list[Mapping[str, Any]] = []
     bare_verifier_candidates: list[Mapping[str, Any]] = []
+    seen_schemas: list[str] = []
+    seen_key_sets: list[list[str]] = []
+    best_decode_error: tuple[int, json.JSONDecodeError] | None = None
     objects = 0
     accepted_end = -1
     for index, character in enumerate(text):
@@ -83,9 +86,17 @@ def parse_model_payload(raw: str, schema: str) -> Mapping[str, Any]:
             continue
         try:
             value, end_offset = decoder.raw_decode(text[index:])
-        except json.JSONDecodeError:
+        except json.JSONDecodeError as decode_err:
+            abs_pos = index + decode_err.pos
+            if best_decode_error is None or abs_pos > best_decode_error[0]:
+                best_decode_error = (abs_pos, decode_err)
             continue
         objects += 1
+        if isinstance(value, Mapping):
+            if isinstance(value.get("schema"), str) and len(seen_schemas) < 5:
+                seen_schemas.append(value["schema"])
+            if len(seen_key_sets) < 3:
+                seen_key_sets.append(sorted(str(k) for k in list(value.keys())[:12]))
         matched: Mapping[str, Any] | None = None
         if isinstance(value, Mapping) and value.get("schema") == schema:
             matched = value
@@ -119,8 +130,24 @@ def parse_model_payload(raw: str, schema: str) -> Mapping[str, Any]:
     if len(unique) != 1:
         failure_class = ("several_objects" if len(unique) > 1 else "empty_reply" if not text
                          else "schema_mismatch" if objects else "no_json_object")
-        raise ModelOutputError(f"expected exactly one {schema} JSON object, found {len(unique)}",
-                               failure_class=failure_class)
+        err = ModelOutputError(
+            f"expected exactly one {schema} JSON object, found {len(unique)}",
+            rejected_output=text.encode("utf-8")[:_REJECTED_BYTES].decode("utf-8", "ignore"),
+            failure_class=failure_class,
+        )
+        if best_decode_error is not None and not objects:
+            abs_pos, dec = best_decode_error
+            line_no = text.count("\n", 0, abs_pos) + 1
+            last_nl = text.rfind("\n", 0, abs_pos)
+            col_no = abs_pos + 1 if last_nl == -1 else abs_pos - last_nl
+            err.add_note(
+                f"json_decode_error: {dec.msg} at line {line_no} column {col_no} (char {abs_pos})"[:512]
+            )
+        elif failure_class == "schema_mismatch" and (seen_schemas or seen_key_sets):
+            err.add_note(
+                f"schema_mismatch_detail: observed_schemas={seen_schemas}, observed_keys={seen_key_sets}"[:512]
+            )
+        raise err
     return next(iter(unique.values()))
 
 
@@ -173,10 +200,14 @@ def contract_failure(exc: ModelOutputError, raw: str, *, retained_bytes: int) ->
     stop_reason = _stop_reason(envelope)
     failure_class = ("truncated_output" if stop_reason == "max_tokens" else
                      "refusal" if _refused(envelope) else exc.failure_class)
-    return ModelOutputError(str(exc), raw_response=retained,
-                            rejected_output=rejected.encode("utf-8")[:_REJECTED_BYTES].decode("utf-8", "ignore"),
-                            failure_class=failure_class, stop_reason=stop_reason, usage=_usage(envelope),
-                            raw_response_truncated=truncated)
+    wrapped = ModelOutputError(str(exc), raw_response=retained,
+                               rejected_output=rejected.encode("utf-8")[:_REJECTED_BYTES].decode("utf-8", "ignore"),
+                               failure_class=failure_class, stop_reason=stop_reason, usage=_usage(envelope),
+                               raw_response_truncated=truncated)
+    for note in getattr(exc, "__notes__", ()) or ():
+        if isinstance(note, str):
+            wrapped.add_note(note[:1024])
+    return wrapped
 
 
 def retained_reply_bytes(max_output_tokens: int) -> int:
