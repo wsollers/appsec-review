@@ -111,7 +111,7 @@ def test_job_registry_topology_and_contract_invariants(tmp_path: Path) -> None:
     order = list(jobs)
     assert order.index(JOB_ID) < order.index("job_review_data_indexing")
     assert order.index(JOB_ID) < order.index("job_threat_model_report")
-    assert "job_owasp_control_assessment" not in jobs[JOB_ID]["dependencies"]
+    assert "job_owasp_control_assessment" in jobs[JOB_ID]["dependencies"]
     assert "job_cbmc_analysis" not in jobs[JOB_ID]["dependencies"]
     assert jobs["job_threat_model_report"]["dependencies"] == [JOB_ID]
     assert "job_threat_model_report" not in jobs["job_review_data_indexing"]["dependencies"]

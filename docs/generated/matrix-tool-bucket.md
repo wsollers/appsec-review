@@ -4,7 +4,7 @@ kind: "generated"
 subsystem: "runtime interchange"
 status: "current"
 jobs: []
-last reconciled: "5e023b32b81b61c232ac43950406aa559ba6f5d8"
+last reconciled: "14819cad743077cf0fa7c0ee75a113ac480c4f09"
 ---
 
 <!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py, docs/intelligence-buckets.json, src/appsec_review/tool_inputs.py, src/appsec_review/jobs/cataloging.py, src/appsec_review/review/capability.py by scripts/generate-docs.py; do not edit -->

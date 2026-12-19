@@ -807,8 +807,9 @@ def test_supported_novel_finding_promotes_candidate_without_remediation_relation
     assert cand.state == "supported"
     assert cand.poc_basis.usable is True
     assert any("missing_or_ineffective_guard" in u for u in cand.poc_basis.unknowns)
-    # Supported findings are never admitted into confirmed remediation relations
-    assert promoted.relations_by_claim == {}
+    # Supported findings hydrate accepted relations so downstream dossier/OpenVEX verification resolves citations
+    assert prop_supported.claim_id in promoted.relations_by_claim
+    assert len(promoted.relations_by_claim[prop_supported.claim_id]) >= 1
 
 
 def test_load_promoted_club_findings_empty_and_tamper_detection(tmp_path: Path) -> None:

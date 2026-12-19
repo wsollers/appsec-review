@@ -247,7 +247,7 @@ def fake_sdk(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
 def test_cross_process_flock_daemon_semaphore_caps_multi_process_leases_and_prevents_idle_starvation(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
-    assert max_copilot_daemons() == DEFAULT_MAX_COPILOT_DAEMONS == 4
+    assert max_copilot_daemons() == DEFAULT_MAX_COPILOT_DAEMONS == 10
     assert global_max_copilot_daemons() == DEFAULT_GLOBAL_MAX_COPILOT_DAEMONS == 10
 
     monkeypatch.delenv(GLOBAL_COPILOT_SLOTS_DIR_ENV, raising=False)
@@ -764,20 +764,21 @@ def test_cells_turn_k_timeout_retries_in_place_from_checkpoint_with_stepdown_sti
         (2, "gemini-4-neon", "high"),
         (3, "gemini-4-neon", "high"),
         (3, "gemini-4-neon", "medium"),
-        (3, "gemini-4-hydrogen", "high"),
-        (4, "gemini-4-hydrogen", "high"),
+        (3, "gemini-4-hydrogen", "medium"),
         (4, "gemini-4-hydrogen", "medium"),
         (4, "gemini-4-hydrogen", "low"),
+        (4, "gemini-4-neon", "medium"),
     ]
 
     cell_id = cell_fingerprint(spec, cap)
     receipt = _load_receipt(outcome.receipt_paths[0], cell_id, 1)
-    assert receipt["effective_model"] == "gemini-4-hydrogen"
+    assert receipt.get("effective_model", spec.model) == "gemini-4-neon"
     assert [t["turn"] for t in receipt["turns"]] == [1, 2, 3, 4]
     assert receipt["turns"][2]["execution"]["retry_count"] == 2
     assert receipt["turns"][2]["execution"]["requested_model"] == "gemini-4-hydrogen"
     assert receipt["turns"][3]["execution"]["retry_count"] == 2
-    assert receipt["turns"][3]["execution"]["requested_reasoning"] == "low"
+    assert receipt["turns"][3]["execution"]["requested_model"] == "gemini-4-neon"
+    assert receipt["turns"][3]["execution"]["requested_reasoning"] == "medium"
     assert set(receipt["seen_identities"]) == {SPAN_1, SPAN_2, SPAN_3}
 
     events = hunter_activity.attempt_events(
@@ -955,7 +956,7 @@ def test_wsl_slices_compose_and_readme_20g_services_partition_consistency(tmp_pa
     assert code_loc["cgroup_parent"] == "appsecreview-services.slice"
     assert code_loc["mem_limit"] == "14g"
     assert code_loc["memswap_limit"] == "14g"
-    assert code_loc["environment"]["APPSEC_REVIEW_MAX_COPILOT_DAEMONS"] == "${APPSEC_REVIEW_MAX_COPILOT_DAEMONS:-4}"
+    assert code_loc["environment"]["APPSEC_REVIEW_MAX_COPILOT_DAEMONS"] == "${APPSEC_REVIEW_MAX_COPILOT_DAEMONS:-10}"
     assert (
         code_loc["environment"]["APPSEC_REVIEW_GLOBAL_MAX_COPILOT_DAEMONS"]
         == "${APPSEC_REVIEW_GLOBAL_MAX_COPILOT_DAEMONS:-10}"

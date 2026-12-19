@@ -71,8 +71,8 @@ def test_owasp_worker_caps_warm_reuse_and_token_cap_compaction(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     assert DEFAULT_MAX_WORKERS == 6
-    assert DEFAULT_DAGSTER_CELL_MAX_WORKERS == 2
-    assert owasp_assessment.MAX_PART_WORKERS == 2
+    assert DEFAULT_DAGSTER_CELL_MAX_WORKERS == 3
+    assert owasp_assessment.MAX_PART_WORKERS == 4
     assert owasp_assessment.COPILOT_SDK_MAX_OBLIGATIONS_PER_PART == 8
 
     # Standalone review_batches enters worker_scope even for 1 batch and caps reduced concurrency to <= 2.

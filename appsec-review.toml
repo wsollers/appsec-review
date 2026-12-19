@@ -2075,7 +2075,7 @@ timeout_seconds = 1800
 mode = "seeded"
 seed_depth = 3
 max_seed_depth = 8
-seed_limit = 200
+seed_limit = 400
 # The precompile action fills the query compile cache before evaluation. The cache is shared across
 # runs and keyed by the declared CodeQL release, so a pack compiles cold only after a CodeQL
 # release or pack change (`containers/build.py query-packs --warm` pre-fills it). A cold compile

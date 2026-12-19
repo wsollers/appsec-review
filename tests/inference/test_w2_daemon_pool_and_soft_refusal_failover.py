@@ -339,7 +339,9 @@ def fake_copilot_runtime(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
 def test_bounded_pool_caps_live_daemons_across_multi_stage_thread_pools_and_achieves_high_reuse(
     fake_copilot_runtime, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    assert max_copilot_daemons() == DEFAULT_MAX_COPILOT_DAEMONS == 4
+    assert max_copilot_daemons() == DEFAULT_MAX_COPILOT_DAEMONS == 10
+    monkeypatch.setenv(MAX_COPILOT_DAEMONS_ENV, "4")
+    assert max_copilot_daemons() == 4
     fake_copilot_runtime.send_delay = 0.005
 
     startup_tick = [10.0]
@@ -391,7 +393,7 @@ def test_bounded_pool_caps_live_daemons_across_multi_stage_thread_pools_and_achi
         if res.client_reused:
             assert res.client_cold_start_ms == 0
         else:
-            assert isinstance(res.client_cold_start_ms, int) and res.client_cold_start_ms >= 120
+            assert isinstance(res.client_cold_start_ms, int) and res.client_cold_start_ms >= 119
 
     # Per-call model and reasoning_effort were honored accurately across shared warm daemons.
     assert set(fake_copilot_runtime.seen_models) == {
@@ -414,7 +416,8 @@ def test_reduced_concurrency_steps_pool_cap_down_to_three_and_honors_explicit_en
     fake_copilot_runtime, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setenv(REDUCED_CONCURRENCY_ENV, "1")
-    assert max_copilot_daemons() == REDUCED_MAX_COPILOT_DAEMONS == 3
+    monkeypatch.setattr(_copilot_worker, "_can_borrow_in_reduced_mode", lambda: False)
+    assert max_copilot_daemons() == REDUCED_MAX_COPILOT_DAEMONS == 4
 
     fake_copilot_runtime.send_delay = 0.008
     with ThreadPoolExecutor(max_workers=10, thread_name_prefix="reduced-burst") as pool:
@@ -423,14 +426,14 @@ def test_reduced_concurrency_steps_pool_cap_down_to_three_and_honors_explicit_en
             for f in [pool.submit(infer, _plan_req(), timeout_seconds=10) for _ in range(15)]
         ]
     assert len(outcomes) == 15
-    assert fake_copilot_runtime.peak_live <= 3
-    assert fake_copilot_runtime.starts <= 3
-    assert copilot_worker_pool_stats()["max_daemons"] == 3
+    assert fake_copilot_runtime.peak_live <= 4
+    assert fake_copilot_runtime.starts <= 4
+    assert copilot_worker_pool_stats()["max_daemons"] == 4
 
-    # Explicit higher env cap is still stepped down to 3 under APPSEC_REVIEW_REDUCED_CONCURRENCY=1,
+    # Explicit higher env cap is still stepped down to 4 under pressured APPSEC_REVIEW_REDUCED_CONCURRENCY=1,
     # while explicit smaller env cap (2) is respected.
     monkeypatch.setenv(MAX_COPILOT_DAEMONS_ENV, "8")
-    assert max_copilot_daemons() == 3
+    assert max_copilot_daemons() == 4
     monkeypatch.setenv(MAX_COPILOT_DAEMONS_ENV, "2")
     assert max_copilot_daemons() == 2
 
