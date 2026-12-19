@@ -83,7 +83,7 @@ from appsec_review.jobs.artifacts import (
     TREE_SITTER_COVERAGE,
 )
 import sqlite3
-from appsec_review.owasp_workbench.assessment import prepare_guidance, run_batch
+from appsec_review.owasp_workbench.assessment import MAX_PART_WORKERS, prepare_guidance, run_batch
 from appsec_review.owasp_workbench.engine import (
     DEFAULT_MAX_WORKERS,
     UNRESOLVED_OUTCOMES,
@@ -217,7 +217,7 @@ _EVENT_COUNTERS = (
 CELLS = ("cell_01", "cell_02", "cell_03", "cell_04")
 VERIFY_CELLS = CELLS
 VERIFICATION_TASKS = (*VERIFY_CELLS, "independent_review")
-DEFAULT_DAGSTER_CELL_MAX_WORKERS = 2
+DEFAULT_DAGSTER_CELL_MAX_WORKERS = 3
 DEFAULT_VERIFY_CELL_MAX_WORKERS = 4
 REDUCED_VERIFY_CELL_MAX_WORKERS = 2
 DEFAULT_VERIFY_MAX_WORKERS = 10
@@ -649,6 +649,84 @@ def _read_spool_record(
     ):
         return None
     return dict(doc)
+
+
+def batch_lpt_priority(
+    batch: Mapping[str, Any],
+    packages: Sequence[Mapping[str, Any]] | None = None,
+    *,
+    batch_index: int = 0,
+) -> tuple[int, int, int]:
+    """Return (supported_obligations_count, total_rows_count, -batch_index) for LPT descending order."""
+    if packages is not None:
+        supported_obligations = sum(
+            1
+            for pkg in packages
+            for ob in pkg.get("proof_obligations", ())
+            if ob.get("supported")
+        )
+    else:
+        supported_obligations = sum(
+            1
+            for row in batch.get("results", ())
+            for ob in row.get("obligations", ())
+            if (ob.get("obligation") or ob).get("supported")
+        )
+    if "row_ids" in batch:
+        total_rows = len(batch["row_ids"])
+    elif packages is not None:
+        total_rows = len(packages)
+    elif "results" in batch:
+        total_rows = len(batch["results"])
+    else:
+        total_rows = 0
+    return (supported_obligations, total_rows, -int(batch_index))
+
+
+def _lpt_ascending_key(
+    batch: Mapping[str, Any],
+    packages: Sequence[Mapping[str, Any]] | None = None,
+    *,
+    batch_index: int = 0,
+) -> tuple[int, int, int, str]:
+    supported_obligations, total_rows, neg_batch_index = batch_lpt_priority(
+        batch,
+        packages,
+        batch_index=batch_index,
+    )
+    return (
+        -supported_obligations,
+        -total_rows,
+        -neg_batch_index,
+        str(batch.get("batch_id") or ""),
+    )
+
+
+def lpt_sort_positions(
+    positions: Sequence[int] | range,
+    batches: Sequence[Mapping[str, Any]],
+    packages_by_batch: Mapping[str, Sequence[Mapping[str, Any]]],
+) -> list[int]:
+    """Order batch positions Longest-Processing-Time-First (LPT) descending with deterministic tie-breaking."""
+    return sorted(
+        positions,
+        key=lambda pos: _lpt_ascending_key(
+            batches[pos],
+            packages_by_batch.get(str(batches[pos]["batch_id"])),
+            batch_index=pos,
+        ),
+    )
+
+
+def lpt_order_batches(
+    batches: Sequence[Mapping[str, Any]],
+    packages_by_batch: Mapping[str, Sequence[Mapping[str, Any]]],
+) -> list[Mapping[str, Any]]:
+    """Return batches ordered Longest-Processing-Time-First (LPT) descending."""
+    return [
+        batches[pos]
+        for pos in lpt_sort_positions(range(len(batches)), batches, packages_by_batch)
+    ]
 
 
 _IGNORED_PROVENANCE_KEYS = frozenset(
@@ -1240,7 +1318,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                 if _reduced_concurrency():
                     effective_limit = 1
                 elif multiprocess:
-                    effective_limit = min(2, max(1, worker_limit))
+                    effective_limit = min(DEFAULT_DAGSTER_CELL_MAX_WORKERS, max(1, worker_limit))
                 else:
                     effective_limit = min(6, max(1, worker_limit))
                 launched_count = sum(1 for pos in positions if _is_launched(pos))
@@ -1338,7 +1416,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                                 outcomes.update(fut.result())
 
                     if multiprocess and batches_dir is not None and claims_dir is not None:
-                        for pos in assigned_positions:
+                        for pos in lpt_sort_positions(assigned_positions, batches, packages_by_batch):
                             while pos not in outcomes:
                                 loaded_doc = _read_spool_record(
                                     batches_dir / f"batch_{pos:06d}.json", key_sha=key_sha,
@@ -1362,7 +1440,8 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
 
             attempt_root = getattr(unit.job, "attempt_root", None)
             if attempt_root is None:
-                local_outcomes = _execute_work_stealing(assigned_positions, worker_limit=cell_max_workers)
+                lpt_assigned = lpt_sort_positions(assigned_positions, batches, packages_by_batch)
+                local_outcomes = _execute_work_stealing(lpt_assigned, worker_limit=cell_max_workers)
                 cell_records = [local_outcomes[pos] for pos in assigned_positions]
             else:
                 orchestration = getattr(unit.job, "orchestration", None) or {}
@@ -1377,8 +1456,9 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                 batches_dir = spool_dir / "batches"
                 claims_dir = spool_dir / "claims"
                 stamp_path = spool_dir / "stamp.json"
-                ordered_positions = [*assigned_positions,
-                                     *(pos for pos in range(len(batches)) if pos % len(CELLS) != index)]
+                ordered_positions = lpt_sort_positions(
+                    range(len(batches)), batches, packages_by_batch
+                )
                 if is_multiprocess:
                     step_workers = len(CELLS)
                     if hasattr(unit.job.config, "step"):
@@ -1386,9 +1466,13 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                             step_workers = max(len(CELLS), int(unit.job.config.step("validation").workers))
                         except (KeyError, TypeError, ValueError):
                             step_workers = len(CELLS)
-                    per_cell_workers = max(
-                        1,
-                        min(DEFAULT_DAGSTER_CELL_MAX_WORKERS, math.ceil(cell_max_workers / step_workers)),
+                    per_cell_workers = (
+                        DEFAULT_DAGSTER_CELL_MAX_WORKERS
+                        if max_workers is None
+                        else max(
+                            1,
+                            min(DEFAULT_DAGSTER_CELL_MAX_WORKERS, math.ceil(cell_max_workers / step_workers)),
+                        )
                     )
                     mp_outcomes = _execute_work_stealing(
                         ordered_positions, worker_limit=per_cell_workers,
@@ -1500,9 +1584,14 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
         if not items:
             return [], ()
         if typed.mode is AssessmentMode.ASSESSMENT:
+            all_work_batches = unit.output("batching.partition_work")["work"]["batches"]
             batches_by_id = {
                 item["batch_id"]: item
-                for item in unit.output("batching.partition_work")["work"]["batches"]
+                for item in all_work_batches
+            }
+            batch_index_by_id = {
+                item["batch_id"]: idx
+                for idx, item in enumerate(all_work_batches)
             }
             packages_by_batch = unit.output("batching.build_packages")["packages"]
             verify_workers = max(1, worker_cap if max_workers is None else min(max_workers, worker_cap))
@@ -1542,12 +1631,22 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                     finally:
                         _close_resolver_thread_pool(batch_resolver)
 
-                reviewed_batches = review_batches(
-                    items,
+                lpt_indices = sorted(
+                    range(len(items)),
+                    key=lambda idx: _lpt_ascending_key(
+                        batches_by_id.get(items[idx]["batch_id"], items[idx]),
+                        packages_by_batch.get(items[idx]["batch_id"]),
+                        batch_index=batch_index_by_id.get(items[idx]["batch_id"], idx),
+                    ),
+                )
+                lpt_reviewed = review_batches(
+                    [items[idx] for idx in lpt_indices],
                     reviewer=review,
                     max_workers=verify_workers,
                     use_worker_scope=False,
                 )
+                reviewed_by_idx = dict(zip(lpt_indices, lpt_reviewed, strict=True))
+                reviewed_batches = [reviewed_by_idx[idx] for idx in range(len(items))]
                 verified = tuple(
                     sorted(
                         (dict(result) for batch in reviewed_batches for result in batch["results"]),
@@ -1594,10 +1693,9 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
         ver_batches_dir = ver_spool_dir / "batches"
         ver_claims_dir = ver_spool_dir / "claims"
         verify_workers = max(1, worker_cap if max_workers is None else min(max_workers, worker_cap))
-        ordered_positions = [
-            *assigned_positions,
-            *(pos for pos in range(len(all_work_batches)) if pos % len(CELLS) != index),
-        ]
+        ordered_positions = lpt_sort_positions(
+            range(len(all_work_batches)), all_work_batches, packages_by_batch
+        )
 
         res_lock = threading.Lock()
         base_resolver_box: list[Any] = []
@@ -1784,7 +1882,7 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                         for fut in futures:
                             outcomes.update(fut.result())
 
-            for pos in assigned_positions:
+            for pos in lpt_sort_positions(assigned_positions, all_work_batches, packages_by_batch):
                 bid = all_work_batches[pos]["batch_id"]
                 while pos not in outcomes:
                     loaded = _read_spool_record(
@@ -1886,9 +1984,10 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                 break
         extra_gap_reasons: list[str] = []
         if cell_outputs:
-            reviewed_batches = [
-                batch for cell_out in cell_outputs for batch in cell_out.get("batch_results", ())
-            ]
+            reviewed_batches = sorted(
+                (batch for cell_out in cell_outputs for batch in cell_out.get("batch_results", ())),
+                key=lambda item: str(item.get("batch_id") or ""),
+            )
             verified = tuple(
                 sorted(
                     (
@@ -1911,6 +2010,10 @@ def build_job(*, fail_cell: str | None = None, infer: Infer | None = None,
                 unit,
                 batches,
                 worker_cap=verify_cap,
+            )
+            reviewed_batches = sorted(
+                reviewed_batches,
+                key=lambda item: str(item.get("batch_id") or ""),
             )
         row_gap_reasons = [gap for result in verified for gap in result.get("gaps", ())]
         cell_only_gaps = set(extra_gap_reasons) - set(row_gap_reasons)
