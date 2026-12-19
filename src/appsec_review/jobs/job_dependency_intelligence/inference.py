@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, dataclass, field, replace
 import hashlib
 from pathlib import Path
 import subprocess
@@ -70,9 +70,33 @@ def _reuse(dependency: Mapping[str, Any], dependency_id: str, outcome: tuple[str
     return dict(dependency), None
 
 
+def _fit_resolution_request_budget(request: ModelRequest) -> ModelRequest:
+    from appsec_review.inference.response_remediation import _bound_previous_response
+
+    byte_cap = int(request.max_input_tokens) * 4
+    if request.prior_response is None or len(canonical_json(asdict(request))) <= byte_cap:
+        return request
+    without_prev = replace(request, prior_response=None)
+    if len(canonical_json(asdict(without_prev))) > byte_cap:
+        return without_prev
+    raw_prev = request.prior_response
+    low, high = 64, len(raw_prev)
+    best = without_prev
+    while low <= high:
+        mid = (low + high) // 2
+        cand = replace(request, prior_response=_bound_previous_response(raw_prev, max_chars=mid))
+        if len(canonical_json(asdict(cand))) <= byte_cap:
+            best = cand
+            low = mid + 1
+        else:
+            high = mid - 1
+    return best
+
+
 def resolve_with_inference(dependency: Mapping[str, Any], *, repository_root: Path, run_root: Path,
                            model: Mapping[str, Any], supported_hosts: tuple[str, ...], infer: Infer | None,
-                           max_candidate_bytes: int, budget: ResolutionBudget | None = None
+                           max_candidate_bytes: int, budget: ResolutionBudget | None = None,
+                           response_remediation_attempts: int | None = None
                            ) -> tuple[dict[str, Any], dict[str, Any] | None]:
     """Resolve one native candidate or return a dependency-scoped gap record."""
     dependency_id = str(dependency["dependency_id"])
@@ -102,31 +126,63 @@ def resolve_with_inference(dependency: Mapping[str, Any], *, repository_root: Pa
             "dependency_id": dependency_id, "kind": "model_failure_bound",
             "detail": (f"native repository inference stopped after {budget.failures} candidate sets "
                        f"failed the response contract (inference_failure_limit={budget.failure_limit})")}
-    request = ModelRequest(
+    base_request = ModelRequest(
         schema=PROPOSAL_SCHEMA, persona=PERSONA_ID, role=ROLE_ID, guidance=guidance,
         summary=summary, allowed_scanners=(), allowed_build_systems=(), allowed_components=(),
         allowed_paths=(), allowed_build_units=(), provider=str(model["provider"]), model=str(model["model"]),
         reasoning=str(model["reasoning"]), max_input_tokens=int(model["max_input_tokens"]),
         max_output_tokens=int(model["max_output_tokens"]),
     )
-    if len(canonical_json(summary)) + len(guidance.encode()) > request.max_input_tokens * 4:
+    if len(canonical_json(summary)) + len(guidance.encode()) > base_request.max_input_tokens * 4:
         return dict(dependency), {"dependency_id": dependency_id, "kind": "bounds",
                                   "detail": "native inference request exceeds its token-derived byte bound"}
+    from appsec_review.inference.response_remediation import (
+        emit_remediation_exhausted,
+        emit_remediation_started,
+        emit_remediation_succeeded,
+        extract_output_fault_diagnostics,
+        is_remediable_output_failure,
+        resolve_response_remediation_attempts,
+    )
     from appsec_review.runtime import execution_safety as safety
-    policy = RetryPolicy(int(model["retries"]) + 1, True, True, True)
+
+    retries_cfg = int(model["retries"])
+    timeout_sec = int(model["timeout_seconds"])
+    explicit_rem = (
+        response_remediation_attempts
+        if response_remediation_attempts is not None
+        else model.get("response_remediation_attempts")
+        if "response_remediation_attempts" in model
+        else None
+    )
+    eff_remediation = (
+        resolve_response_remediation_attempts(explicit_rem, settings=model, run_root=run_root)
+        if explicit_rem is not None or retries_cfg > 0
+        else 0
+    )
+    policy = RetryPolicy(retries_cfg + 1, True, True, True)
     engine = Execution(
-        timeout_seconds=max(1, policy.attempts) * int(model["timeout_seconds"]),
+        timeout_seconds=max(1, policy.attempts) * timeout_sec,
         max_calls=policy.attempts,
         guidance_sha256=guidance_sha,
     )
+    request = base_request
     errors: list[str] = []
     failure_class: str | None = None
     retry_reason = None
-    for attempt in range(1, policy.attempts + 1):
+    attempt = 1
+    rem_used = 0
+    last_fault_cause: str | None = None
+    while True:
+        raw_out: str | None = None
+        parsed_prop: Any = None
+        validation_reasons: tuple[str, ...] = ()
         try:
-            result = engine.call(infer, request, timeout_seconds=int(model["timeout_seconds"]),
+            result = engine.call(infer, request, timeout_seconds=timeout_sec,
                                  retry_count=attempt - 1, retry_reason=retry_reason)
+            raw_out = result.raw_response
             proposal = result.proposal
+            parsed_prop = proposal
             if is_json_embedded_cyber_refusal(proposal):
                 raise ProviderError(
                     "Model emitted JSON-embedded cyber policy refusal",
@@ -136,13 +192,42 @@ def resolve_with_inference(dependency: Mapping[str, Any], *, repository_root: Pa
             if (proposal.get("schema") == PROPOSAL_SCHEMA and
                     proposal.get("candidate_id") == candidate.get("candidate_id") and
                     proposal.get("repository") is None and proposal.get("confidence") == 0):
+                if rem_used > 0:
+                    emit_remediation_succeeded(
+                        attempt=rem_used,
+                        max_attempts=eff_remediation,
+                        fault_cause_resolved=last_fault_cause or "schema_validation_error",
+                        schema=PROPOSAL_SCHEMA,
+                        role=ROLE_ID,
+                        cell_id=dependency_id,
+                        provider=base_request.provider,
+                        model=base_request.model,
+                        context=engine.context,
+                        run_root=run_root,
+                        job_id="job_dependency_intelligence",
+                    )
                 if budget is not None:
                     budget.outcomes[key] = ("none", None)
                 return dict(dependency), None
             try:
                 resolved = apply_model_resolution(dependency, proposal, supported_hosts=supported_hosts)
             except ValueError as exc:
-                raise ModelOutputError(str(exc)) from exc
+                validation_reasons = (str(exc),)
+                raise ModelOutputError(str(exc), raw_response=result.raw_response) from exc
+            if rem_used > 0:
+                emit_remediation_succeeded(
+                    attempt=rem_used,
+                    max_attempts=eff_remediation,
+                    fault_cause_resolved=last_fault_cause or "schema_validation_error",
+                    schema=PROPOSAL_SCHEMA,
+                    role=ROLE_ID,
+                    cell_id=dependency_id,
+                    provider=base_request.provider,
+                    model=base_request.model,
+                    context=engine.context,
+                    run_root=run_root,
+                    job_id="job_dependency_intelligence",
+                )
             if budget is not None:
                 budget.outcomes[key] = ("proposal", dict(proposal))
             return resolved, None
@@ -153,15 +238,90 @@ def resolve_with_inference(dependency: Mapping[str, Any], *, repository_root: Pa
             errors = [f"{failure_class}: {type(exc).__name__}: {exc}"[:2048]]
             safety.retain_failure("dependency.inference", exc, dependency_id=dependency_id,
                                   failure_class=failure_class)
-            safety.fail(errors[0], action="dependency.inference")
+            if (
+                isinstance(exc, ModelOutputError)
+                and is_remediable_output_failure(exc)
+                and "byte bound" not in str(exc)
+            ):
+                diag = extract_output_fault_diagnostics(
+                    validation_reasons if validation_reasons else exc,
+                    raw_output=raw_out,
+                    parsed_proposal=parsed_prop,
+                    expected_schema=PROPOSAL_SCHEMA,
+                )
+                lead = errors[0][:360]
+                repair_reasons = (lead, *[r for r in diag.fault_reasons if r != lead])[:20]
+                if not safety.active() and rem_used < eff_remediation:
+                    try:
+                        engine.deadline.wait(policy.delay(attempt), sleep=engine.sleep)
+                    except ExecutionLimit:
+                        break
+                    if engine.calls >= engine.max_calls:
+                        engine.extend_for_remediation(extra_calls=1, extra_timeout_seconds=timeout_sec)
+                    rem_used += 1
+                    last_fault_cause = diag.fault_cause
+                    emit_remediation_started(
+                        attempt=rem_used,
+                        max_attempts=eff_remediation,
+                        fault_cause=diag.fault_cause,
+                        error_count=len(repair_reasons),
+                        schema=PROPOSAL_SCHEMA,
+                        role=ROLE_ID,
+                        cell_id=dependency_id,
+                        provider=base_request.provider,
+                        model=base_request.model,
+                        context=engine.context,
+                        run_root=run_root,
+                        job_id="job_dependency_intelligence",
+                    )
+                    retry_reason = failure_category(exc).value
+                    request = _fit_resolution_request_budget(
+                        replace(
+                            base_request,
+                            repair_errors=repair_reasons,
+                            prior_response=diag.previous_response,
+                            remediation_attempt=rem_used,
+                        )
+                    )
+                    attempt += 1
+                    continue
+                if rem_used > 0:
+                    emit_remediation_exhausted(
+                        attempts_tried=rem_used,
+                        last_fault_cause=last_fault_cause or diag.fault_cause,
+                        schema=PROPOSAL_SCHEMA,
+                        role=ROLE_ID,
+                        cell_id=dependency_id,
+                        provider=base_request.provider,
+                        model=base_request.model,
+                        context=engine.context,
+                        run_root=run_root,
+                        job_id="job_dependency_intelligence",
+                    )
+                break
             try:
                 retry = engine.retry(attempt, exc, policy)
             except ExecutionLimit:
                 retry = False
             if not retry:
+                if rem_used > 0:
+                    emit_remediation_exhausted(
+                        attempts_tried=rem_used,
+                        last_fault_cause=last_fault_cause or "schema_validation_error",
+                        schema=PROPOSAL_SCHEMA,
+                        role=ROLE_ID,
+                        cell_id=dependency_id,
+                        provider=base_request.provider,
+                        model=base_request.model,
+                        context=engine.context,
+                        run_root=run_root,
+                        job_id="job_dependency_intelligence",
+                    )
                 break
             retry_reason = failure_category(exc).value
-            request = replace(request, repair_errors=tuple(errors), prior_response=None)
+            request = replace(base_request, repair_errors=tuple(errors), prior_response=None, remediation_attempt=0)
+            attempt += 1
+    safety.fail(errors[0] if errors else "native repository inference failed", action="dependency.inference")
     gap = {"dependency_id": dependency_id, "kind": "model_failure", "failure_class": failure_class,
            "detail": errors[0] if errors else "native repository inference failed"}
     if budget is not None:

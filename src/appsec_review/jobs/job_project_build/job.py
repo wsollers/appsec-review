@@ -822,10 +822,35 @@ def _repair_guidance(unit: UnitContext, family: str, model: Mapping[str, Any]) -
     return persona, role, guidance, identity
 
 
+def _fit_repair_request_budget(request: ModelRequest) -> ModelRequest:
+    from dataclasses import asdict, replace
+    from appsec_review.inference.response_remediation import _bound_previous_response
+
+    byte_cap = int(request.max_input_tokens) * 4
+    if request.prior_response is None or len(canonical_json(asdict(request))) <= byte_cap:
+        return request
+    without_prev = replace(request, prior_response=None)
+    if len(canonical_json(asdict(without_prev))) > byte_cap:
+        return without_prev
+    raw_prev = request.prior_response
+    low, high = 64, len(raw_prev)
+    best = without_prev
+    while low <= high:
+        mid = (low + high) // 2
+        candidate = replace(request, prior_response=_bound_previous_response(raw_prev, max_chars=mid))
+        if len(canonical_json(asdict(candidate))) <= byte_cap:
+            best = candidate
+            low = mid + 1
+        else:
+            high = mid - 1
+    return best
+
+
 def _infer_repair(unit: UnitContext, *, action: Mapping[str, Any], recipe: Mapping[str, Any],
                   dockerfile: bytes, diagnostics: Mapping[str, Any], attempts: list[Mapping[str, Any]],
                   repair_number: int, infer: Infer,
-                  bounds: BuildRepairBounds | None = None) -> Mapping[str, Any]:
+                  bounds: BuildRepairBounds | None = None,
+                  response_remediation_attempts: int | None = None) -> Mapping[str, Any]:
     model = unit.job.config.settings["model"]
     repair_bounds = (
         bounds if bounds is not None
@@ -835,6 +860,14 @@ def _infer_repair(unit: UnitContext, *, action: Mapping[str, Any], recipe: Mappi
     from appsec_review.inference.cyber_filter import is_json_embedded_cyber_refusal
     from appsec_review.inference.errors import (
         CopilotRoutingError, ExecutionLimit, ModelOutputError, ProviderError, failure_category,
+    )
+    from appsec_review.inference.response_remediation import (
+        emit_remediation_exhausted,
+        emit_remediation_started,
+        emit_remediation_succeeded,
+        extract_output_fault_diagnostics,
+        is_remediable_output_failure,
+        resolve_response_remediation_attempts,
     )
     from appsec_review.runtime import execution_safety as safety
     from appsec_review.inference.execution import CallContext, Execution, RetryPolicy
@@ -869,21 +902,55 @@ def _infer_repair(unit: UnitContext, *, action: Mapping[str, Any], recipe: Mappi
     )
     retries = int(model.get("retries", 0))
     timeout_seconds = int(model["timeout_seconds"])
+    explicit_rem = (
+        response_remediation_attempts
+        if response_remediation_attempts is not None
+        else model.get("response_remediation_attempts")
+        if isinstance(model, Mapping) and "response_remediation_attempts" in model
+        else unit.job.config.settings.get("response_remediation_attempts")
+        if isinstance(unit.job.config.settings, Mapping) and "response_remediation_attempts" in unit.job.config.settings
+        else None
+    )
+    has_resolved_cfg = any(
+        (Path(unit.job.run_root) / rel).is_file()
+        for rel in (
+            Path("data") / "configuration" / "resolved-configuration.json",
+            Path("data") / "configuration" / "resolved.json",
+        )
+    )
+    if explicit_rem is not None or retries > 0 or ("retries" not in model and has_resolved_cfg):
+        eff_remediation = resolve_response_remediation_attempts(
+            explicit_rem,
+            settings=unit.job.config.settings,
+            run_root=unit.job.run_root,
+        )
+    else:
+        eff_remediation = 0
     policy = RetryPolicy(retries + 1, True, True, True)
+    call_ctx = CallContext(
+        unit.job.run_root, unit.job.run_id, "job_project_build",
+        unit.job.attempt_id, "repair", str(action["build_unit_id"]),
+        build_unit_id=str(action["build_unit_id"]),
+    )
     engine = Execution(timeout_seconds=max(1, policy.attempts) * timeout_seconds,
                        max_calls=policy.attempts,
                        guidance_sha256=guidance_sha,
-                       context=CallContext(unit.job.run_root, unit.job.run_id, "job_project_build",
-                                           unit.job.attempt_id, "repair", str(action["build_unit_id"]),
-                                           build_unit_id=str(action["build_unit_id"])))
+                       context=call_ctx)
     request = base_request
     retry_reason: str | None = None
     last_error: BaseException | None = None
-    for attempt in range(1, policy.attempts + 1):
+    attempt = 1
+    rem_used = 0
+    last_fault_cause: str | None = None
+    while True:
         validation_errors: tuple[str, ...] = ()
+        raw_out: str | None = None
+        parsed_prop: Any = None
         try:
             result = engine.call(infer, request, timeout_seconds=timeout_seconds,
                                  retry_count=attempt - 1, retry_reason=retry_reason)
+            raw_out = result.raw_response
+            parsed_prop = result.proposal
             if result.raw_response is not None:
                 atomic_bytes(unit.unit_root / str(action["build_unit_id"]) /
                              f"repair-{repair_number:03d}" / "model-response.txt",
@@ -898,23 +965,102 @@ def _infer_repair(unit: UnitContext, *, action: Mapping[str, Any], recipe: Mappi
                                               build_system=str(action["build_system"]),
                                               bounds=repair_bounds)
             if errors:
-                validation_errors = tuple(errors[:8])
-                raise ModelOutputError("; ".join(errors))
+                validation_errors = tuple(errors[:20])
+                raise ModelOutputError("; ".join(errors), raw_response=result.raw_response)
+            if rem_used > 0:
+                emit_remediation_succeeded(
+                    attempt=rem_used,
+                    max_attempts=eff_remediation,
+                    fault_cause_resolved=last_fault_cause or "schema_validation_error",
+                    schema=REPAIR_SCHEMA,
+                    role=role,
+                    cell_id=str(action["build_unit_id"]),
+                    provider=base_request.provider,
+                    model=base_request.model,
+                    context=call_ctx,
+                    run_root=unit.job.run_root,
+                    job_id="job_project_build",
+                )
             return result.proposal
         except (ModelOutputError, CopilotRoutingError, ProviderError, TimeoutError, subprocess.TimeoutExpired, ExecutionLimit) as exc:
             if isinstance(exc, CopilotRoutingError) and (safety.active() or exc.__cause__ is not None):
                 raise
             last_error = exc
+            if (
+                isinstance(exc, ModelOutputError)
+                and is_remediable_output_failure(exc)
+                and "byte bound" not in str(exc)
+            ):
+                diag = extract_output_fault_diagnostics(
+                    validation_errors if validation_errors else exc,
+                    raw_output=raw_out,
+                    parsed_proposal=parsed_prop,
+                    expected_schema=REPAIR_SCHEMA,
+                )
+                if not safety.active() and rem_used < eff_remediation:
+                    engine.deadline.wait(policy.delay(attempt), sleep=engine.sleep)
+                    if engine.calls >= engine.max_calls:
+                        engine.extend_for_remediation(extra_calls=1, extra_timeout_seconds=timeout_seconds)
+                    rem_used += 1
+                    last_fault_cause = diag.fault_cause
+                    emit_remediation_started(
+                        attempt=rem_used,
+                        max_attempts=eff_remediation,
+                        fault_cause=diag.fault_cause,
+                        error_count=len(diag.fault_reasons),
+                        schema=REPAIR_SCHEMA,
+                        role=role,
+                        cell_id=str(action["build_unit_id"]),
+                        provider=base_request.provider,
+                        model=base_request.model,
+                        context=call_ctx,
+                        run_root=unit.job.run_root,
+                        job_id="job_project_build",
+                    )
+                    retry_reason = failure_category(exc).value
+                    request = _fit_repair_request_budget(
+                        replace(
+                            base_request,
+                            repair_errors=diag.fault_reasons,
+                            prior_response=diag.previous_response,
+                            remediation_attempt=rem_used,
+                        )
+                    )
+                    attempt += 1
+                    continue
+                if rem_used > 0:
+                    emit_remediation_exhausted(
+                        attempts_tried=rem_used,
+                        last_fault_cause=last_fault_cause or diag.fault_cause,
+                        schema=REPAIR_SCHEMA,
+                        role=role,
+                        cell_id=str(action["build_unit_id"]),
+                        provider=base_request.provider,
+                        model=base_request.model,
+                        context=call_ctx,
+                        run_root=unit.job.run_root,
+                        job_id="job_project_build",
+                    )
+                raise
             if not engine.retry(attempt, exc, policy):
+                if rem_used > 0:
+                    emit_remediation_exhausted(
+                        attempts_tried=rem_used,
+                        last_fault_cause=last_fault_cause or "schema_validation_error",
+                        schema=REPAIR_SCHEMA,
+                        role=role,
+                        cell_id=str(action["build_unit_id"]),
+                        provider=base_request.provider,
+                        model=base_request.model,
+                        context=call_ctx,
+                        run_root=unit.job.run_root,
+                        job_id="job_project_build",
+                    )
                 raise
             retry_reason = failure_category(exc).value
-            if isinstance(exc, ModelOutputError):
-                feedback = validation_errors or ("response did not match the build-image-repair JSON contract",)
-                request = replace(base_request, repair_errors=feedback)
-            else:
+            if rem_used == 0:
                 request = base_request
-    assert last_error is not None
-    raise last_error
+            attempt += 1
 
 
 def _probe_with_repairs(unit: UnitContext, entry: Mapping[str, Any], *, profile: BuildProfile,
@@ -1549,7 +1695,7 @@ def _validate_config(context, _result) -> None:
     model = context.config.settings.get("model")
     required_model = {"enabled", "provider", "model", "reasoning", "max_input_tokens",
                       "max_output_tokens", "timeout_seconds"}
-    optional_model = {"retries"}
+    optional_model = {"retries", "response_remediation_attempts"}
     if (not isinstance(model, Mapping)
             or not required_model <= set(model)
             or not set(model) <= (required_model | optional_model)):
@@ -1564,6 +1710,11 @@ def _validate_config(context, _result) -> None:
         raise ValueError("project-build repair model limits must be positive integers")
     if "retries" in model and (type(model["retries"]) is not int or not 0 <= model["retries"] <= 10):
         raise ValueError("project-build repair model retries must be an integer between 0 and 10")
+    if "response_remediation_attempts" in model and (
+        type(model["response_remediation_attempts"]) is not int
+        or not 0 <= model["response_remediation_attempts"] <= 16
+    ):
+        raise ValueError("project-build repair response_remediation_attempts must be an integer between 0 and 16")
 
 
 def _image_dict(image: Any, user: str) -> dict[str, Any]:

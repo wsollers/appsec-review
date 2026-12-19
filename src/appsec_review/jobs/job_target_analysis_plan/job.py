@@ -412,9 +412,27 @@ def build_job(*, infer: Infer | None = None, fail_task: str | None = None) -> Jo
         catalog_units = {str(value["build_unit_id"]): value for value in catalog.get("build_units", ())}
         from appsec_review.config import PlanningFeedbackSettings, parse_bounded_settings
         from appsec_review.config.loader import parse_proposal_bounds
+        from appsec_review.inference.response_remediation import resolve_response_remediation_attempts
         limits = parse_bounded_settings(unit.job.config.settings.get("feedback", {}), PlanningFeedbackSettings)
         proposal_bounds = parse_proposal_bounds(unit.job.config.settings.get("proposal_bounds"))
-        limits = replace(limits, max_calls=min(limits.max_calls, 1 + model["retries"]))
+        explicit_rem = (
+            model.get("response_remediation_attempts")
+            if isinstance(model, Mapping) and "response_remediation_attempts" in model
+            else unit.job.config.settings.get("response_remediation_attempts")
+            if isinstance(unit.job.config.settings, Mapping)
+            else None
+        )
+        eff_remediation = (
+            resolve_response_remediation_attempts(
+                explicit_rem, settings=unit.job.config.settings, run_root=unit.job.run_root
+            )
+            if explicit_rem is not None or int(model["retries"]) > 0
+            else 0
+        )
+        limits = replace(
+            limits,
+            max_calls=min(limits.max_calls, max(1 + int(model["retries"]), 1 + eff_remediation)),
+        )
         guidance = load_runtime_skill(unit.job.repository_root, "target-analysis-planning",
                                       job_id="job_target_analysis_plan").text
         prompt_root = unit.job.repository_root / "pipeline" / "prompt-fragments"
@@ -545,7 +563,8 @@ def build_job(*, infer: Infer | None = None, fail_task: str | None = None) -> Jo
                 context=CallContext(unit.job.run_root, unit.job.run_id, "job_target_analysis_plan",
                                     unit.job.attempt_id, "inference", unit.unit_id),
                 call_timeout_seconds=int(model["timeout_seconds"]),
-                proposal_bounds=proposal_bounds)
+                proposal_bounds=proposal_bounds,
+                response_remediation_attempts=eff_remediation)
 
         workers = max(1, min(int(model.get("workers", 4)), len(partitions)))
         with ThreadPoolExecutor(max_workers=workers) as pool:

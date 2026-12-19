@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, fields
 import hashlib
 from typing import Any, Literal, Protocol, TypedDict
@@ -68,6 +68,9 @@ class NativeInferenceBounds:
         for field in fields(self):
             if type(getattr(self, field.name)) is not int or getattr(self, field.name) < 1:
                 raise ValueError(f"{field.name} must be a positive integer")
+
+
+ProposalValidator = Callable[[Mapping[str, Any]], None]
 
 
 class Propose(Protocol):

@@ -819,8 +819,18 @@ class _Curation:
             return
         self.calls += 1
         over_cap: NativeInferenceOverCap | None = None
+        validated_holder: list[dict[str, Any]] = []
+        from .native_inference_runtime import NativeProposer
+
+        def _validate_in_proposer(raw_proposal: Mapping[str, Any]) -> None:
+            validated_holder.clear()
+            validated_holder.append(self.validate(raw_proposal, identifiers))
+
         try:
-            proposal = propose("curate", payload)
+            if isinstance(propose, NativeProposer):
+                proposal = propose("curate", payload, validate=_validate_in_proposer)
+            else:
+                proposal = propose("curate", payload)
         except NativeInferenceOverCap as exc:
             # The reply exists; whether it is worth keeping is decided by validation below.
             over_cap, proposal = exc, exc.proposal
@@ -829,7 +839,7 @@ class _Curation:
                 self.preserve(identifier, f"proposal failed ({exc.kind}): {exc}")
             return
         try:
-            validated = self.validate(proposal, identifiers)
+            validated = validated_holder[0] if validated_holder else self.validate(proposal, identifiers)
         except _InvalidProposal as exc:
             suffix = f"; {over_cap}" if over_cap is not None else ""
             for identifier in identifiers:
@@ -1369,8 +1379,18 @@ def curate_native_components(
         assert batch_payload is not None
         batch_propose, child_proposer = _fork_batch_proposer(propose, bundles)
         over_cap: NativeInferenceOverCap | None = None
+        validated_holder: list[dict[str, Any]] = []
+        from .native_inference_runtime import NativeProposer
+
+        def _validate_in_proposer(raw_proposal: Mapping[str, Any]) -> None:
+            validated_holder.clear()
+            validated_holder.append(curation.validate(raw_proposal, batch_ids))
+
         try:
-            proposal = batch_propose("curate", batch_payload)
+            if isinstance(batch_propose, NativeProposer):
+                proposal = batch_propose("curate", batch_payload, validate=_validate_in_proposer)
+            else:
+                proposal = batch_propose("curate", batch_payload)
         except NativeInferenceOverCap as exc:
             over_cap, proposal = exc, exc.proposal
         except NativeInferenceError as exc:
@@ -1395,7 +1415,7 @@ def curate_native_components(
         with budget_lock:
             completed_calls += 1
         try:
-            validated = curation.validate(proposal, batch_ids)
+            validated = validated_holder[0] if validated_holder else curation.validate(proposal, batch_ids)
         except _InvalidProposal as exc:
             suffix = f"; {over_cap}" if over_cap is not None else ""
             return _CurationBatchOutcome(

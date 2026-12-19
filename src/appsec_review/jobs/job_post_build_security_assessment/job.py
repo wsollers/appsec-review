@@ -1814,9 +1814,19 @@ def build_job(
                               "refuted_count": 0, "unvalidated_count": 0}
                     calls = 0
                 else:
+                    from dataclasses import asdict as _asdict_req
                     from appsec_review.inference.cyber_filter import is_json_embedded_cyber_refusal
                     from appsec_review.inference.errors import (
                         CopilotRoutingError, ExecutionLimit, ModelOutputError, ProviderError, failure_category,
+                    )
+                    from appsec_review.inference.response_remediation import (
+                        _bound_previous_response,
+                        emit_remediation_exhausted,
+                        emit_remediation_started,
+                        emit_remediation_succeeded,
+                        extract_output_fault_diagnostics,
+                        is_remediable_output_failure,
+                        resolve_response_remediation_attempts,
                     )
                     from appsec_review.runtime import execution_safety as safety
                     from appsec_review.inference.execution import CallContext, Execution, RetryPolicy
@@ -1838,20 +1848,70 @@ def build_job(
                     )
                     calls, proposal = 0, None
                     last_error: Exception | None = None
-                    policy = RetryPolicy(int(settings["retries"]) + 1, True, True, True)
+                    retries_cfg = int(settings["retries"])
+                    timeout_sec = int(settings["timeout_seconds"])
+                    explicit_rem = (
+                        settings.get("response_remediation_attempts")
+                        if isinstance(settings, Mapping) and "response_remediation_attempts" in settings
+                        else unit.job.config.settings.get("response_remediation_attempts")
+                        if isinstance(unit.job.config.settings, Mapping) and "response_remediation_attempts" in unit.job.config.settings
+                        else None
+                    )
+                    eff_remediation = (
+                        resolve_response_remediation_attempts(
+                            explicit_rem,
+                            settings=unit.job.config.settings,
+                            run_root=unit.job.run_root,
+                        )
+                        if explicit_rem is not None or retries_cfg > 0
+                        else 0
+                    )
+                    policy = RetryPolicy(retries_cfg + 1, True, True, True)
+                    call_ctx = CallContext(
+                        unit.job.run_root, unit.job.run_id,
+                        "job_post_build_security_assessment", unit.job.attempt_id,
+                        "inference", _display(case_id), case_id=_display(case_id),
+                    )
                     engine = Execution(
-                        timeout_seconds=max(1, policy.attempts) * int(settings["timeout_seconds"]),
+                        timeout_seconds=max(1, policy.attempts) * timeout_sec,
                         max_calls=policy.attempts,
                         guidance_sha256=guidance_sha,
-                        context=CallContext(unit.job.run_root, unit.job.run_id,
-                                            "job_post_build_security_assessment", unit.job.attempt_id,
-                                            "inference", _display(case_id), case_id=_display(case_id)))
+                        context=call_ctx,
+                    )
+
+                    def _fit_post_build_req(req: ModelRequest) -> ModelRequest:
+                        if req.prior_response is None or len(canonical_json(_asdict_req(req))) <= budget_bytes:
+                            return req
+                        without_prev = replace(req, prior_response=None)
+                        if len(canonical_json(_asdict_req(without_prev))) > budget_bytes:
+                            return without_prev
+                        raw_prev = req.prior_response
+                        low, high = 64, len(raw_prev)
+                        best = without_prev
+                        while low <= high:
+                            mid = (low + high) // 2
+                            cand = replace(req, prior_response=_bound_previous_response(raw_prev, max_chars=mid))
+                            if len(canonical_json(_asdict_req(cand))) <= budget_bytes:
+                                best = cand
+                                low = mid + 1
+                            else:
+                                high = mid - 1
+                        return best
+
                     retry_reason = None
                     accepted = False
-                    for attempt in range(1, policy.attempts + 1):
+                    attempt = 1
+                    rem_used = 0
+                    last_fault_cause: str | None = None
+                    while True:
+                        raw_out: str | None = None
+                        parsed_prop: Any = None
+                        validation_reasons: tuple[str, ...] = ()
                         try:
-                            proposal = engine.call(infer, model_request, timeout_seconds=int(settings["timeout_seconds"]),
+                            proposal = engine.call(infer, model_request, timeout_seconds=timeout_sec,
                                                    retry_count=attempt - 1, retry_reason=retry_reason)
+                            raw_out = proposal.raw_response
+                            parsed_prop = proposal.proposal
                             if is_json_embedded_cyber_refusal(proposal.proposal):
                                 raise ProviderError(
                                     "Model emitted JSON-embedded cyber policy refusal",
@@ -1870,24 +1930,119 @@ def build_job(
                                     bounds=bounds,
                                 )
                             except ValueError as exc:
-                                raise ModelOutputError(str(exc)) from exc
+                                validation_reasons = (str(exc),)
+                                raise ModelOutputError(str(exc), raw_response=proposal.raw_response) from exc
+                            if not result["observations"] and result["rejections"]:
+                                validation_reasons = tuple(
+                                    f"observations[{rej.get('index', idx)}]: {rej.get('reason', 'rejected')}"
+                                    for idx, rej in enumerate(result["rejections"][:20])
+                                )
+                                raise ModelOutputError(
+                                    "; ".join(validation_reasons),
+                                    raw_response=proposal.raw_response,
+                                )
+                            if rem_used > 0:
+                                emit_remediation_succeeded(
+                                    attempt=rem_used,
+                                    max_attempts=eff_remediation,
+                                    fault_cause_resolved=last_fault_cause or "schema_validation_error",
+                                    schema=INFERENCE_PROPOSAL_SCHEMA,
+                                    role=base_model_request.role,
+                                    cell_id=_display(case_id),
+                                    provider=base_model_request.provider,
+                                    model=base_model_request.model,
+                                    context=call_ctx,
+                                    run_root=unit.job.run_root,
+                                    job_id="job_post_build_security_assessment",
+                                )
                             accepted = True
                             break
                         except (ModelOutputError, CopilotRoutingError, ProviderError, TimeoutError, subprocess.TimeoutExpired, ExecutionLimit) as exc:
                             if isinstance(exc, CopilotRoutingError) and (safety.active() or exc.__cause__ is not None):
                                 raise
                             last_error = exc
+                            if (
+                                isinstance(exc, ModelOutputError)
+                                and is_remediable_output_failure(exc)
+                                and "byte bound" not in str(exc)
+                            ):
+                                diag = extract_output_fault_diagnostics(
+                                    validation_reasons if validation_reasons else exc,
+                                    raw_output=raw_out,
+                                    parsed_proposal=parsed_prop,
+                                    expected_schema=INFERENCE_PROPOSAL_SCHEMA,
+                                )
+                                if not safety.active() and rem_used < eff_remediation:
+                                    try:
+                                        engine.deadline.wait(policy.delay(attempt), sleep=engine.sleep)
+                                    except ExecutionLimit:
+                                        break
+                                    if engine.calls >= engine.max_calls:
+                                        engine.extend_for_remediation(extra_calls=1, extra_timeout_seconds=timeout_sec)
+                                    rem_used += 1
+                                    last_fault_cause = diag.fault_cause
+                                    emit_remediation_started(
+                                        attempt=rem_used,
+                                        max_attempts=eff_remediation,
+                                        fault_cause=diag.fault_cause,
+                                        error_count=len(diag.fault_reasons),
+                                        schema=INFERENCE_PROPOSAL_SCHEMA,
+                                        role=base_model_request.role,
+                                        cell_id=_display(case_id),
+                                        provider=base_model_request.provider,
+                                        model=base_model_request.model,
+                                        context=call_ctx,
+                                        run_root=unit.job.run_root,
+                                        job_id="job_post_build_security_assessment",
+                                    )
+                                    retry_reason = failure_category(exc).value
+                                    model_request = _fit_post_build_req(
+                                        replace(
+                                            base_model_request,
+                                            repair_errors=diag.fault_reasons,
+                                            prior_response=diag.previous_response,
+                                            remediation_attempt=rem_used,
+                                        )
+                                    )
+                                    attempt += 1
+                                    continue
+                                if rem_used > 0:
+                                    emit_remediation_exhausted(
+                                        attempts_tried=rem_used,
+                                        last_fault_cause=last_fault_cause or diag.fault_cause,
+                                        schema=INFERENCE_PROPOSAL_SCHEMA,
+                                        role=base_model_request.role,
+                                        cell_id=_display(case_id),
+                                        provider=base_model_request.provider,
+                                        model=base_model_request.model,
+                                        context=call_ctx,
+                                        run_root=unit.job.run_root,
+                                        job_id="job_post_build_security_assessment",
+                                    )
+                                break
                             try:
                                 retry = engine.retry(attempt, exc, policy)
                             except ExecutionLimit:
                                 retry = False
                             if not retry:
+                                if rem_used > 0:
+                                    emit_remediation_exhausted(
+                                        attempts_tried=rem_used,
+                                        last_fault_cause=last_fault_cause or "schema_validation_error",
+                                        schema=INFERENCE_PROPOSAL_SCHEMA,
+                                        role=base_model_request.role,
+                                        cell_id=_display(case_id),
+                                        provider=base_model_request.provider,
+                                        model=base_model_request.model,
+                                        context=call_ctx,
+                                        run_root=unit.job.run_root,
+                                        job_id="job_post_build_security_assessment",
+                                    )
                                 break
                             retry_reason = failure_category(exc).value
-                            if isinstance(exc, ModelOutputError):
-                                model_request = replace(base_model_request, repair_errors=(str(exc)[:240],))
-                            else:
+                            if rem_used == 0:
                                 model_request = base_model_request
+                            attempt += 1
                         finally:
                             calls = engine.calls
                     if not accepted:
