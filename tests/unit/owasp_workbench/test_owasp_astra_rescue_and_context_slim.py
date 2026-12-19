@@ -804,4 +804,4 @@ def test_dagster_multiprocess_cell_clamps_worker_threads_to_two(
     handlers = {u.unit_id: u.handler for u in built.units}
     res = handlers["validation.cell_01"](_make_unit(ctx, "validation.cell_01", outputs))
     assert res["failed_batch_count"] == 0
-    assert observed_pool_sizes == [2]
+    assert observed_pool_sizes == [3]

@@ -5,7 +5,7 @@ from collections import deque
 from collections.abc import Mapping, Sequence
 from concurrent.futures import FIRST_EXCEPTION, wait
 import copy
-from dataclasses import asdict, fields
+from dataclasses import asdict, fields, replace
 import hashlib
 import json
 import os
@@ -68,12 +68,21 @@ DENSE_REVIEWER_PERSONAS = frozenset({"api_web", "authentication_session"})
 REVIEWER_OUTPUT_TOKENS_PER_OBLIGATION = 5_400
 REVIEWER_DENSE_OUTPUT_TOKENS_PER_OBLIGATION = 6_144
 REVIEWER_SMALL_OUTPUT_TOKENS_PER_OBLIGATION = 1_500
-GEMINI_HIGH_REVIEWER_OUTPUT_TOKENS_PER_OBLIGATION = 18_000
-MAX_PART_WORKERS = 2
+GEMINI_HIGH_REVIEWER_OUTPUT_TOKENS_PER_OBLIGATION = 10_000
+MAX_PART_WORKERS = 4
 
 
 def _reduced_concurrency() -> bool:
     return os.environ.get("APPSEC_REVIEW_REDUCED_CONCURRENCY") == "1"
+
+
+def _step_down_reasoning_on_output_cap(reasoning: object) -> str | None:
+    normalized = str(reasoning or "").strip().lower()
+    if normalized in HIGH_REASONING_EFFORTS:
+        return "medium"
+    if normalized == "medium":
+        return "low"
+    return None
 
 
 def _min_requests_per_turn(settings: OwaspSettings | None = None) -> int:
@@ -1006,12 +1015,21 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
     terminal = "turn_limit"
     policy = RetryPolicy(int(profile["retries"]) + 1, True, True, True)
     bonus_compaction_calls = 1 if policy.attempts == 1 else 0
+    initial_reasoning = str(profile.get("reasoning") or "").strip().lower()
+    bonus_stepdown_calls = (
+        2
+        if initial_reasoning in HIGH_REASONING_EFFORTS
+        else 1
+        if initial_reasoning == "medium"
+        else 0
+    )
     engine = Execution(
         timeout_seconds=max(
             1,
-            int(profile["timeout_seconds"]) * max(1, settings.max_turns * policy.attempts + bonus_compaction_calls),
+            int(profile["timeout_seconds"])
+            * max(1, settings.max_turns * policy.attempts + bonus_compaction_calls + bonus_stepdown_calls),
         ),
-        max_calls=settings.max_turns * policy.attempts + 1,
+        max_calls=settings.max_turns * policy.attempts + 1 + bonus_stepdown_calls,
         context=CallContext(run_root, **correlation, batch_id=str(batch["batch_id"])),
     )
     current_view = part.view
@@ -1023,6 +1041,8 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
     min_requests = _min_requests_per_turn(settings)
     max_requests = _max_requests_per_turn(settings)
     compaction_retries_used = 0
+    output_cap_stepdowns_used = 0
+    output_cap_reasoning_override: str | None = None
     for turn in range(settings.max_turns):
         retry_reason = None
         repair_errors: tuple[str, ...] = ()
@@ -1037,6 +1057,8 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                                settings=settings, transcript=transcript, queries=queries, turn=turn, retry=retry,
                                part=part_tag, repair_errors=repair_errors, stage=active_stage,
                                cleaned_body=precleaned, rescue=is_rescue)
+                if output_cap_reasoning_override is not None:
+                    req = replace(req, reasoning=output_cap_reasoning_override)
                 return step_down_gemini_reasoning_on_timeout(req, retry + 1, prior_retry_error)
 
             def _measure_request(candidate_request: ReviewModelRequest) -> tuple[int, str]:
@@ -1272,6 +1294,16 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
 
                 sub_parts = halve_part(part, estimate=_estimate_split_view, budget=split_budget)
                 if sub_parts is None:
+                    next_reasoning = _step_down_reasoning_on_output_cap(request.reasoning)
+                    if next_reasoning is not None and output_cap_stepdowns_used < 2:
+                        if retry + 1 >= max_turn_attempts:
+                            max_turn_attempts += 1
+                        output_cap_stepdowns_used += 1
+                        output_cap_reasoning_override = next_reasoning
+                        prior_retry_error = retry_error
+                        retry_reason = failure_category(retry_error).value
+                        retry += 1
+                        continue
                     break
                 sub_outcomes: list[dict[str, Any]] = []
                 for sub_idx, sub_part in enumerate(sub_parts):

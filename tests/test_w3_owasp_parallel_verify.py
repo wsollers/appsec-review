@@ -870,7 +870,7 @@ def test_w3_owasp_independent_reviewer_tightened_cap_and_halve_part_fallback(
     assert DEFAULT_REVIEWER_MAX_OBLIGATIONS_PER_PART == 8
     assert REVIEWER_OUTPUT_TOKENS_PER_OBLIGATION == 5_400
     assert REVIEWER_DENSE_OUTPUT_TOKENS_PER_OBLIGATION == 6_144
-    assert GEMINI_HIGH_REVIEWER_OUTPUT_TOKENS_PER_OBLIGATION == 18_000
+    assert GEMINI_HIGH_REVIEWER_OUTPUT_TOKENS_PER_OBLIGATION == 10_000
 
     cli_high_out = {
         "provider": "claude-cli",
@@ -913,10 +913,10 @@ def test_w3_owasp_independent_reviewer_tightened_cap_and_halve_part_fallback(
     }
     assert _effective_max_obligations_per_part(
         gemini_high_32k, typed_16, role="independent_reviewer", persona="api_web"
-    ) == 1
+    ) == 3
     assert _effective_max_obligations_per_part(
         gemini_high_32k, typed_16, role="independent_reviewer", persona="authentication_session"
-    ) == 1
+    ) == 3
 
     gemini_256k = {
         "provider": "copilot-sdk",
