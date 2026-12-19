@@ -26,6 +26,7 @@ from appsec_review.config.inference_review import InferenceSecurityReviewSetting
 from appsec_review.guidance.compose import compose_bundle, load_registry, pin_bundle, render_prompt
 from appsec_review.inference import ModelResult, ReviewModelRequest
 from appsec_review.inference.execution import CallContext
+from appsec_review.inference.response_remediation import resolve_response_remediation_attempts
 from appsec_review.jobs.job_independent_review_club.dissection_scope import (
     DISSECTION_ENTITY_PREFIXES,
     DISSECTION_INDEXES,
@@ -2702,6 +2703,13 @@ def preverify_independent_club_propositions(
                         req_log.append(json.dumps(asdict(req), sort_keys=True, default=str).encode("utf-8"))
                         return infer(req, timeout_seconds=timeout_seconds)
 
+                    eff_remediation = (
+                        0
+                        if attempts_cap <= 1 or not retry.retry_on_invalid_output
+                        else resolve_response_remediation_attempts(
+                            None, settings=settings, run_root=run_root
+                        )
+                    )
                     return run_cell(
                         active_spec,
                         infer=_capturing_infer,
@@ -2717,6 +2725,7 @@ def preverify_independent_club_propositions(
                         retry_on_provider_error=retry.retry_on_provider_error,
                         retry_on_invalid_output=retry.retry_on_invalid_output,
                         backoff_seconds=retry.backoff_seconds,
+                        response_remediation_attempts=eff_remediation,
                         execution_context=CallContext(
                             run_root,
                             unit.job.run_id,

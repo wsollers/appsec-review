@@ -37,6 +37,7 @@ from appsec_review.inference import ModelOutputError, ModelResult, ReviewModelRe
 from appsec_review.inference.cyber_filter import is_cyber_policy_rejection
 from appsec_review.inference.errors import CopilotRoutingError, ExecutionLimit, ProviderError
 from appsec_review.inference.execution import CallContext
+from appsec_review.inference.response_remediation import resolve_response_remediation_attempts
 from appsec_review.inference.usage import Usage
 from appsec_review.interchange import GapCode, producer_gap
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
@@ -4047,6 +4048,7 @@ class ClubManager:
         clock_ns: Callable[[], int] = time.monotonic_ns,
         retry_backoff_seconds: tuple[int, ...] = (2, 5),
         model_inflight_caps: Mapping[str, int] | None = None,
+        response_remediation_attempts: int | None = None,
     ) -> None:
         if not settings.sast_blind:
             raise IntegrityError("Independent Review Club requires sast_blind=True")
@@ -4066,6 +4068,7 @@ class ClubManager:
         self._unit_id = unit_id
         self._clock_ns = clock_ns
         self._retry_backoff_seconds = tuple(retry_backoff_seconds)
+        self._response_remediation_attempts = response_remediation_attempts
 
         self._registry = load_registry(self._repository_root)
         tax_root = self._repository_root / TAXONOMY_DIRECTORY
@@ -5036,47 +5039,50 @@ class ClubManager:
             def _club_infer(request: ReviewModelRequest, *, timeout_seconds: int) -> ModelResult:
                 if self._store.is_expired() or self._store.effective_worker_timeout() <= 0:
                     raise CellBudgetExceeded("club_deadline_expired")
+                logical_turn = (len(request.transcript) // 2) + 1
+                is_in_place_retry = bool(request.remediation_attempt or request.repair_errors)
                 if not request.transcript:
-                    turn_counter[0] = 0
-                    pending_returned_refs.clear()
-                    cell_attempt[0] += 1
-                turn_counter[0] += 1
-                tnum = turn_counter[0]
-                if tnum == 1:
-                    shown_meta: dict[str, Any] = {"turn": 1, "sast_blind": True}
-                    if cell_attempt[0] > 1:
-                        shown_meta["cell_attempt"] = cell_attempt[0]
-                    self._timeline.record_evidence_shown(
-                        team_id=team_id,
-                        participant_id=token.participant_id,
-                        role=role,
-                        assignment_id=lease.assignment_id,
-                        attempt_id=lease.attempt_id,
-                        area_id=area.area_id,
-                        evidence_refs=all_entities,
-                        limits=limits_view,
-                        metadata=shown_meta,
-                    )
-                else:
-                    if request.transcript:
-                        last_app = request.transcript[-1]
-                        if isinstance(last_app, Mapping):
-                            for resp_item in last_app.get("responses", ()) or ():
-                                if isinstance(resp_item, Mapping) and resp_item.get("status") == "denied":
-                                    self._timeline.record_request_denied(
-                                        team_id=team_id,
-                                        participant_id=token.participant_id,
-                                        role=role,
-                                        assignment_id=lease.assignment_id,
-                                        attempt_id=lease.attempt_id,
-                                        area_id=area.area_id,
-                                        limits=limits_view,
-                                        capability=capability,
-                                        metadata={
-                                            "denial_code": str(resp_item.get("code") or "denied"),
-                                            "turn": tnum - 1,
-                                        },
-                                    )
+                    if not is_in_place_retry or cell_attempt[0] == 0:
+                        turn_counter[0] = 1
+                        pending_returned_refs.clear()
+                        cell_attempt[0] += 1
+                        shown_meta: dict[str, Any] = {"turn": 1, "sast_blind": True}
+                        if cell_attempt[0] > 1:
+                            shown_meta["cell_attempt"] = cell_attempt[0]
+                        self._timeline.record_evidence_shown(
+                            team_id=team_id,
+                            participant_id=token.participant_id,
+                            role=role,
+                            assignment_id=lease.assignment_id,
+                            attempt_id=lease.attempt_id,
+                            area_id=area.area_id,
+                            evidence_refs=all_entities,
+                            limits=limits_view,
+                            metadata=shown_meta,
+                        )
+                    else:
+                        turn_counter[0] = 1
+                elif logical_turn > turn_counter[0]:
+                    turn_counter[0] = logical_turn
+                    tnum = turn_counter[0]
+                    last_app = request.transcript[-1]
+                    if isinstance(last_app, Mapping):
+                        for resp_item in last_app.get("responses", ()) or ():
+                            if isinstance(resp_item, Mapping) and resp_item.get("status") == "denied":
+                                self._timeline.record_request_denied(
+                                    team_id=team_id,
+                                    participant_id=token.participant_id,
+                                    role=role,
+                                    assignment_id=lease.assignment_id,
+                                    attempt_id=lease.attempt_id,
+                                    area_id=area.area_id,
+                                    limits=limits_view,
+                                    capability=capability,
+                                    metadata={
+                                        "denial_code": str(resp_item.get("code") or "denied"),
+                                        "turn": tnum - 1,
+                                    },
+                                )
                     self._timeline.record_included_in_next_dispatch(
                         team_id=team_id,
                         participant_id=token.participant_id,
@@ -5133,6 +5139,11 @@ class ClubManager:
                             output_tokens=int(usage.output_tokens or 0),
                         )
 
+            eff_remediation = resolve_response_remediation_attempts(
+                self._response_remediation_attempts,
+                settings=self._settings,
+                run_root=self._run_root,
+            )
             outcome: CellOutcome | None = None
             caught_exc: BaseException | None = None
             try:
@@ -5148,6 +5159,7 @@ class ClubManager:
                     retry_on_provider_error=True,
                     retry_on_invalid_output=True,
                     backoff_seconds=self._retry_backoff_seconds,
+                    response_remediation_attempts=eff_remediation,
                     launch_allowed=lambda: (
                         not self._store.is_expired() and self._store.effective_worker_timeout() > 0
                     ),

@@ -1,22 +1,31 @@
 """Final-only comparison of one owner-approved question; no retrieval or claim publication."""
 from __future__ import annotations
 
+from dataclasses import replace
 import os
 import re
 from typing import Any, Mapping
 
 from appsec_review.guidance.compose import compose_comparison_bundle, pin_bundle, render_prompt
 from appsec_review.inference import ModelOutputError, ReviewModelRequest
-from appsec_review.inference.errors import CopilotRoutingError, ExecutionLimit, ProviderError
+from appsec_review.inference.errors import CopilotRoutingError, ExecutionLimit, FailureCategory, ProviderError
 from appsec_review.inference.execution import CallContext, Execution
 from appsec_review.inference.recording import MODE_ENVIRONMENT
+from appsec_review.inference.response_remediation import (
+    emit_remediation_exhausted,
+    emit_remediation_started,
+    emit_remediation_succeeded,
+    extract_output_fault_diagnostics,
+    is_remediable_output_failure,
+    resolve_response_remediation_attempts,
+)
 from appsec_review.review.bounded_club import ClubQuestion
 from appsec_review.review.cells import CellBudgetExceeded
 from appsec_review.review.identity import make_id, sha256_hex
 from appsec_review.review.models import IntegrityError, Role
 from appsec_review.runtime import execution_safety as safety
 
-from .teams import CellCallAccounting, PackageWork, ReviewContext
+from .teams import CellCallAccounting, PackageWork, ReviewContext, _can_afford_cell_turn
 
 ROLE = Role.BOUNDED_COMPARATOR
 TASK = "compare_approved_question"
@@ -65,47 +74,70 @@ def _disclosure(question: ClubQuestion, evidence: Mapping[str, Mapping[str, Any]
     return rows
 
 
-def _answer(ctx: ReviewContext, value: Mapping[str, Any], card: Mapping[str, str],
-            rows: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
-    if ctx.schemas.errors("bounded-comparison-answer", value):
-        raise ModelOutputError("invalid bounded comparison answer shape")
+def _validate_answer(
+    ctx: ReviewContext,
+    value: Any,
+    card: Mapping[str, str],
+    rows: Mapping[str, Any],
+) -> tuple[tuple[dict[str, Any], list[str]] | None, list[str]]:
+    if not isinstance(value, Mapping):
+        return None, ["invalid bounded comparison answer shape: reply must be a JSON object"]
+    schema_errors = ctx.schemas.errors("bounded-comparison-answer", value)
+    if schema_errors:
+        return None, ["invalid bounded comparison answer shape", *[str(e) for e in schema_errors]]
+    errors: list[str] = []
     if any(value[key] != card[key] for key in ("binding", "question_id")):
-        raise ModelOutputError("comparison answer changed the question or binding")
+        errors.append("comparison answer changed the question or binding")
     cited_spans = set()
     for citation in [*value["citations"], *value["countercitations"]]:
         ref, i, line = (citation[key] for key in ("evidence_id", "span", "line"))
         if ref not in rows or i >= len(rows[ref]["spans"]):
-            raise ModelOutputError("comparison cited an undisclosed source span")
+            errors.append("comparison cited an undisclosed source span")
+            continue
         span = rows[ref]["spans"][i]
         first, last = span["lines"]
         if not first <= line <= last:
-            raise ModelOutputError("comparison citation outside the disclosed lines")
+            errors.append("comparison citation outside the disclosed lines")
+            continue
         source = span["text"][line - first].removeprefix(f"{line}| ").strip()
         if not source or citation["quote"] != source:
-            raise ModelOutputError("comparison citation did not quote the disclosed source line")
+            errors.append("comparison citation did not quote the disclosed source line")
+            continue
         cited_spans.add((ref, i))
     cited = {ref for ref, _ in cited_spans}
     disposition, counter = value["disposition"], value["counterassessment"]
     if bool(counter) != bool(value["countercitations"]):
-        raise ModelOutputError("counterevidence and its assessment must be paired")
+        errors.append("counterevidence and its assessment must be paired")
     if disposition in {"property_supported", "mismatch_supported"} and (
             not value["citations"] or not counter or len(cited_spans) != sum(len(r["spans"]) for r in rows.values())
             or counter.strip().casefold() == value["assessment"].strip().casefold()):
-        raise ModelOutputError("decisive comparison requires grounded assessment of the fact and countercase")
+        errors.append("decisive comparison requires grounded assessment of the fact and countercase")
     if disposition == "no_conclusion" and not value["citations"]:
-        raise ModelOutputError("inconclusive comparison must cite the examined evidence")
+        errors.append("inconclusive comparison must cite the examined evidence")
     missing = ({key: card[key] for key in ("deciding_fact", "supplier")} if disposition == "blocked" else None)
     if value["missing"] != missing:
-        raise ModelOutputError("missing fact and supplier must match the approved blocked question")
+        errors.append("missing fact and supplier must match the approved blocked question")
     for summary in (value["assessment"], counter or ""):
         if set(re.findall(r"asr:[\w:-]+", summary)) - cited:
-            raise ModelOutputError("comparison narrative names uncited evidence")
-    return dict(value), sorted(cited)
+            errors.append("comparison narrative names uncited evidence")
+            break
+    if errors:
+        return None, errors
+    return (dict(value), sorted(cited)), []
+
+
+def _answer(ctx: ReviewContext, value: Mapping[str, Any], card: Mapping[str, str],
+            rows: Mapping[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    validated, errors = _validate_answer(ctx, value, card, rows)
+    if validated is None:
+        raise ModelOutputError(errors[0] if errors else "invalid bounded comparison answer shape")
+    return validated
 
 
 @safety.guarded("review.bounded_comparison")
 def compare_question(ctx: ReviewContext, work: PackageWork, question: ClubQuestion,
-                     evidence: Mapping[str, Mapping[str, Any]]) -> dict:
+                     evidence: Mapping[str, Mapping[str, Any]], *,
+                     response_remediation_attempts: int | None = None) -> dict:
     """Caller admits the team/package and authenticates every publisher-sanitized excerpt.
 
     The evidence hash covers the normalized projection in the request. A call receipt proves
@@ -126,7 +158,7 @@ def compare_question(ctx: ReviewContext, work: PackageWork, question: ClubQuesti
         "package_id": work.package_id, "package_sha256": work.sha256, "guidance_bundle": pin, "task": task,
         "model": [profile.provider, profile.model, profile.reasoning],
         "limits": [profile.max_input_tokens, profile.max_output_tokens, profile.timeout_seconds]})
-    request = ReviewModelRequest(
+    base_request = ReviewModelRequest(
         schema=SCHEMA, role=ROLE.value, persona="none", stack_profile="none", guidance_bundle_sha256=pin,
         guidance_text=render_prompt(bundle), task_input=task, transcript=(), provider=profile.provider,
         model=profile.model, reasoning=profile.reasoning, max_input_tokens=profile.max_input_tokens,
@@ -140,39 +172,198 @@ def compare_question(ctx: ReviewContext, work: PackageWork, question: ClubQuesti
                "provider_receipt": None, "model_attention": None}
     if not profile.enabled or not ctx.allow_new_calls:
         return {**outcome, "reason": "model_profile_disabled" if not profile.enabled else "team_package_not_admitted"}
+    settings_obj = getattr(ctx, "settings", None)
+    retry_cfg = getattr(settings_obj, "retry", None)
+    if safety.active():
+        eff_remediation = 0
+    elif response_remediation_attempts is not None:
+        eff_remediation = resolve_response_remediation_attempts(
+            response_remediation_attempts,
+            settings=settings_obj,
+            run_root=ctx.run_root,
+        )
+    elif retry_cfg is not None and (
+        getattr(retry_cfg, "max_attempts", 2) <= 1
+        or getattr(retry_cfg, "retry_on_invalid_output", True) is False
+    ):
+        eff_remediation = 0
+    else:
+        eff_remediation = resolve_response_remediation_attempts(
+            None,
+            settings=settings_obj,
+            run_root=ctx.run_root,
+        )
     accounting = CellCallAccounting(ctx, cell_id)
     context = CallContext(ctx.run_root, ctx.run_id, "job_inference_security_review", ctx.attempt_id,
                           "publication", "compare_approved_questions", package_id=work.package_id, lane=work.lane.value)
     execution = Execution(max_calls=1, timeout_seconds=profile.timeout_seconds, context=context,
                           accounting=accounting, guidance_sha256=pin, max_request_bytes=profile.max_input_tokens * 4,
                           max_response_bytes=profile.max_output_tokens * 8)
+    current_request = base_request
+    rem_used = 0
+    last_fault_cause = ""
+    last_output_error: ModelOutputError | None = None
     try:
-        result = execution.call(ctx.infer, request, timeout_seconds=profile.timeout_seconds)
-    except CellBudgetExceeded:
-        if not accounting.denial_reason:
-            raise
-        outcome["reason"] = accounting.denial_reason
-    except CopilotRoutingError as exc:
-        if safety.active() or exc.__cause__ is not None:
-            raise
-        outcome["reason"] = exc.code
-        if execution.receipts and execution.receipts[-1].dispatched:
-            outcome["execution"] = "exhausted"
-    except ProviderError as exc:
-        if safety.active():
-            raise
-        outcome["reason"] = f"provider_error:{type(exc).__name__}"
-        if execution.receipts and execution.receipts[-1].dispatched:
-            outcome["execution"] = "exhausted"
-    except ExecutionLimit as exc:
-        if exc.code not in {"execution_deadline", "input_byte_bound", "model_token_cap"}:
-            raise
-        outcome["reason"] = exc.code
-        if execution.receipts[-1].dispatched:
-            outcome["execution"] = "exhausted"
-    else:
-        outcome["answer"], outcome["cited_evidence_ids"] = _answer(ctx, result.proposal, card, rows)
-        outcome["execution"] = "valid_final"
+        while True:
+            try:
+                result = execution.call(
+                    ctx.infer,
+                    current_request,
+                    timeout_seconds=profile.timeout_seconds,
+                    retry_count=rem_used,
+                    retry_reason=FailureCategory.SCHEMA.value if rem_used > 0 else None,
+                )
+            except CellBudgetExceeded:
+                if rem_used > 0 and last_output_error is not None:
+                    raise last_output_error
+                if not accounting.denial_reason:
+                    raise
+                outcome["reason"] = accounting.denial_reason
+                break
+            except CopilotRoutingError as exc:
+                if safety.active() or exc.__cause__ is not None:
+                    raise
+                outcome["reason"] = exc.code
+                if execution.receipts and execution.receipts[-1].dispatched:
+                    outcome["execution"] = "exhausted"
+                break
+            except ProviderError as exc:
+                if safety.active():
+                    raise
+                outcome["reason"] = f"provider_error:{type(exc).__name__}"
+                if execution.receipts and execution.receipts[-1].dispatched:
+                    outcome["execution"] = "exhausted"
+                break
+            except ExecutionLimit as exc:
+                if exc.code not in {"execution_deadline", "input_byte_bound", "model_token_cap"}:
+                    raise
+                outcome["reason"] = exc.code
+                if execution.receipts[-1].dispatched:
+                    outcome["execution"] = "exhausted"
+                break
+            except ModelOutputError as exc:
+                if not is_remediable_output_failure(exc) or eff_remediation <= 0 or safety.active():
+                    raise
+                last_output_error = exc
+                diag = extract_output_fault_diagnostics(exc, expected_schema=SCHEMA)
+                if rem_used >= eff_remediation:
+                    emit_remediation_exhausted(
+                        attempts_tried=rem_used,
+                        last_fault_cause=diag.fault_cause,
+                        schema=SCHEMA,
+                        role=ROLE.value,
+                        cell_id=cell_id,
+                        provider=profile.provider,
+                        model=profile.model,
+                        context=context,
+                    )
+                    raise
+                replay = os.environ.get(MODE_ENVIRONMENT) == "replay"
+                if not getattr(ctx, "allow_new_calls", True) or not _can_afford_cell_turn(
+                    ctx.budget,
+                    input_tokens=profile.max_input_tokens,
+                    output_tokens=profile.max_output_tokens,
+                    replay=replay,
+                ):
+                    raise
+                rem_used += 1
+                last_fault_cause = diag.fault_cause
+                execution.extend_for_remediation(
+                    extra_calls=1,
+                    extra_timeout_seconds=profile.timeout_seconds,
+                )
+                emit_remediation_started(
+                    attempt=rem_used,
+                    max_attempts=eff_remediation,
+                    fault_cause=diag.fault_cause,
+                    error_count=len(diag.fault_reasons),
+                    schema=SCHEMA,
+                    role=ROLE.value,
+                    cell_id=cell_id,
+                    provider=profile.provider,
+                    model=profile.model,
+                    context=context,
+                )
+                current_request = replace(
+                    base_request,
+                    repair_errors=diag.fault_reasons,
+                    rejected_output=diag.previous_response,
+                    remediation_attempt=rem_used,
+                )
+                continue
+
+            validated, val_errors = _validate_answer(ctx, result.proposal, card, rows)
+            if validated is not None:
+                if rem_used > 0:
+                    emit_remediation_succeeded(
+                        attempt=rem_used,
+                        max_attempts=eff_remediation,
+                        fault_cause_resolved=last_fault_cause,
+                        schema=SCHEMA,
+                        role=ROLE.value,
+                        cell_id=cell_id,
+                        provider=profile.provider,
+                        model=profile.model,
+                        context=context,
+                    )
+                outcome["answer"], outcome["cited_evidence_ids"] = validated
+                outcome["execution"] = "valid_final"
+                break
+
+            val_exc = ModelOutputError(val_errors[0] if val_errors else "invalid bounded comparison answer shape")
+            last_output_error = val_exc
+            if eff_remediation <= 0 or safety.active():
+                raise val_exc
+            diag = extract_output_fault_diagnostics(
+                val_errors,
+                raw_output=result.raw_response,
+                parsed_proposal=result.proposal,
+                expected_schema=SCHEMA,
+            )
+            if rem_used >= eff_remediation:
+                emit_remediation_exhausted(
+                    attempts_tried=rem_used,
+                    last_fault_cause=diag.fault_cause,
+                    schema=SCHEMA,
+                    role=ROLE.value,
+                    cell_id=cell_id,
+                    provider=profile.provider,
+                    model=profile.model,
+                    context=context,
+                )
+                raise val_exc
+            replay = os.environ.get(MODE_ENVIRONMENT) == "replay"
+            if not getattr(ctx, "allow_new_calls", True) or not _can_afford_cell_turn(
+                ctx.budget,
+                input_tokens=profile.max_input_tokens,
+                output_tokens=profile.max_output_tokens,
+                replay=replay,
+            ):
+                raise val_exc
+            rem_used += 1
+            last_fault_cause = diag.fault_cause
+            execution.extend_for_remediation(
+                extra_calls=1,
+                extra_timeout_seconds=profile.timeout_seconds,
+            )
+            emit_remediation_started(
+                attempt=rem_used,
+                max_attempts=eff_remediation,
+                fault_cause=diag.fault_cause,
+                error_count=len(diag.fault_reasons),
+                schema=SCHEMA,
+                role=ROLE.value,
+                cell_id=cell_id,
+                provider=profile.provider,
+                model=profile.model,
+                context=context,
+            )
+            current_request = replace(
+                base_request,
+                repair_errors=diag.fault_reasons,
+                rejected_output=diag.previous_response,
+                remediation_attempt=rem_used,
+            )
     finally:
         # The shared engine writes this immutable receipt even for a denied reservation or a failed call.
         if execution.receipt_refs:

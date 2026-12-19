@@ -42,9 +42,18 @@ from appsec_review.inference.errors import (
 )
 from appsec_review.runtime import execution_safety as safety
 from appsec_review.inference.execution import (
+    CallContext,
     Execution,
     RetryPolicy,
     step_down_gemini_reasoning_on_timeout,
+)
+from appsec_review.inference.response_remediation import (
+    emit_remediation_exhausted,
+    emit_remediation_started,
+    emit_remediation_succeeded,
+    extract_output_fault_diagnostics,
+    is_remediable_output_failure,
+    resolve_response_remediation_attempts,
 )
 from appsec_review.review.hunt_plan_settings import BriefBounds, HuntingSettings
 from appsec_review.review.identity import sha256_hex
@@ -676,7 +685,8 @@ def profile_record(name: str, profile: Any) -> dict[str, Any]:
 
 
 def build_request(brief: Brief, *, guidance: PlannerGuidance, profile: Any, settings: HuntingSettings | None = None,
-                  cell_id: str, repair_errors: Sequence[str] = (), prior: str | None = None):
+                  cell_id: str, repair_errors: Sequence[str] = (), prior: str | None = None,
+                  rejected_output: str | None = None, remediation_attempt: int = 0):
     from appsec_review.inference import ReviewModelRequest
     effective = settings if settings is not None else HuntingSettings(enabled=True)
     brief_doc = dict(brief.document)
@@ -708,20 +718,30 @@ def build_request(brief: Brief, *, guidance: PlannerGuidance, profile: Any, sett
             "max_text_chars": effective.max_text_chars,
         },
     }
+    effective_rejected = rejected_output if rejected_output is not None else prior
     transcript = ({"from": "worker", "content": prior[:8000]},) if prior is not None else ()
     return ReviewModelRequest(
         schema=RESULT_SCHEMA, role=ROLE, persona="generalist", stack_profile="generic",
         guidance_bundle_sha256=guidance.bundle_sha256, guidance_text=guidance.text, task_input=task_input,
         transcript=transcript, provider=profile.provider, model=profile.model, reasoning=profile.reasoning,
         max_input_tokens=profile.max_input_tokens, max_output_tokens=profile.max_output_tokens,
-        repair_errors=tuple(repair_errors), cell_id=cell_id)
+        repair_errors=tuple(repair_errors), cell_id=cell_id,
+        rejected_output=effective_rejected,
+        remediation_attempt=remediation_attempt)
 
 
 def request_sha256(request: Any) -> str:
-    return sha256_hex({"schema": request.schema, "role": request.role, "guidance": request.guidance_bundle_sha256,
-                       "task_input": request.task_input, "transcript": list(request.transcript),
-                       "provider": request.provider, "model": request.model, "reasoning": request.reasoning,
-                       "repair_errors": list(request.repair_errors)})
+    payload: dict[str, Any] = {
+        "schema": request.schema, "role": request.role, "guidance": request.guidance_bundle_sha256,
+        "task_input": request.task_input, "transcript": list(request.transcript),
+        "provider": request.provider, "model": request.model, "reasoning": request.reasoning,
+        "repair_errors": list(request.repair_errors),
+    }
+    if getattr(request, "remediation_attempt", 0):
+        payload["remediation_attempt"] = int(request.remediation_attempt)
+    if getattr(request, "rejected_output", None) is not None:
+        payload["rejected_output"] = request.rejected_output
+    return sha256_hex(payload)
 
 
 def plan_fingerprint(brief: Brief, *, settings: HuntingSettings, profile: Any, guidance: PlannerGuidance) -> str:
@@ -815,8 +835,10 @@ def _compact_prior_proposal(proposal: Any) -> str:
 
 def run_planner(brief: Brief, *, settings: HuntingSettings, profile: Any, infer: Callable[..., Any],
                 guidance: PlannerGuidance, schemas: Any, cell_id: str = "hunt-planner",
-                max_attempts: int = 2) -> PlannerOutcome:
-    """One model turn, then bounded repair or timeout/provider retry turns; salvage on the last turn.
+                max_attempts: int = 2,
+                response_remediation_attempts: int | None = None,
+                run_root: Path | None = None) -> PlannerOutcome:
+    """One model turn, then bounded response-remediation or timeout/provider retry turns; salvage on the last turn.
 
     A model problem never fails the run: the outcome falls back to the rank selection with a named gap.
     Programming errors propagate.
@@ -824,7 +846,23 @@ def run_planner(brief: Brief, *, settings: HuntingSettings, profile: Any, infer:
     fingerprint = plan_fingerprint(brief, settings=settings, profile=profile, guidance=guidance)
     attempts: list[dict[str, Any]] = []
     policy = RetryPolicy(max_attempts, on_timeout=True, on_provider_error=True, on_invalid_output=True)
-    execution = Execution(timeout_seconds=max(1, policy.attempts) * profile.timeout_seconds, max_calls=policy.attempts)
+    call_context = CallContext.current()
+    eff_run_root = call_context.run_root if call_context is not None else run_root
+    if safety.active():
+        eff_remediation = 0
+    elif response_remediation_attempts is not None:
+        eff_remediation = resolve_response_remediation_attempts(
+            response_remediation_attempts, run_root=eff_run_root
+        )
+    elif policy.attempts > 1:
+        eff_remediation = resolve_response_remediation_attempts(None, run_root=eff_run_root)
+    else:
+        eff_remediation = 0
+    execution = Execution(
+        timeout_seconds=max(1, policy.attempts) * profile.timeout_seconds,
+        max_calls=policy.attempts,
+        context=call_context,
+    )
     base_request = build_request(brief, guidance=guidance, profile=profile, settings=settings, cell_id=cell_id)
     current, prior = base_request, None
     errors: list[str] = []
@@ -833,7 +871,11 @@ def run_planner(brief: Brief, *, settings: HuntingSettings, profile: Any, infer:
     plan: ValidatedPlan | None = None
     gap: str | None = None if profile.enabled else f"{FALLBACK_GAP}:model_profile_disabled"
     turn = 0
-    for turn in range(1, policy.attempts + 1) if profile.enabled else ():
+    non_schema_turn = 0
+    rem_used = 0
+    last_fault_cause = ""
+    while profile.enabled:
+        turn += 1
         attempt: dict[str, Any] = {"turn": turn, "request_sha256": request_sha256(current)}
         req_model = getattr(current, "model", None)
         if req_model is not None and req_model != getattr(profile, "model", None):
@@ -844,6 +886,9 @@ def run_planner(brief: Brief, *, settings: HuntingSettings, profile: Any, infer:
         attempts.append(attempt)
         over_cap: ModelTokenCapExceeded | None = None
         result = None
+        category = FailureCategory.SCHEMA
+        candidate_gap: str | None = None
+        diag = None
         try:
             result = execution.call(infer, current, timeout_seconds=profile.timeout_seconds,
                                     retry_count=turn - 1, retry_reason=retry_reason if turn > 1 else None)
@@ -879,11 +924,18 @@ def run_planner(brief: Brief, *, settings: HuntingSettings, profile: Any, infer:
             )
             category, candidate_gap = FailureCategory.PROVIDER, f"{FALLBACK_GAP}:provider_error"
         except ModelOutputError as exc:
-            last_error = exc
-            attempt["error"] = "ModelOutputError"
-            errors, prior = [f"the reply was not one bounded {RESULT_SCHEMA} JSON object"], None
-            attempt["errors"] = errors
-            category, candidate_gap = FailureCategory.SCHEMA, None
+            if not is_remediable_output_failure(exc):
+                last_error = exc
+                attempt["error"] = "cyber_policy_refusal"
+                category, candidate_gap = FailureCategory.PROVIDER, f"{FALLBACK_GAP}:provider_error"
+            else:
+                last_error = exc
+                attempt["error"] = "ModelOutputError"
+                diag = extract_output_fault_diagnostics(exc, expected_schema=RESULT_SCHEMA)
+                errors = list(diag.fault_reasons)
+                prior = diag.previous_response
+                attempt["errors"] = errors
+                category, candidate_gap = FailureCategory.SCHEMA, None
         if result is not None:
             usage = execution.receipts[-1].usage
             attempt["usage"] = {**usage.actual, "source": usage.source, "unavailable_reason": usage.unavailable_reason}
@@ -893,24 +945,103 @@ def run_planner(brief: Brief, *, settings: HuntingSettings, profile: Any, infer:
                     "tokens": over_cap.tokens,
                     "cap": over_cap.cap,
                 }
-            last = turn == policy.attempts or over_cap is not None
+            last = rem_used >= eff_remediation or over_cap is not None
             plan, errors = validate_plan(result.proposal, brief, settings, schemas=schemas, salvage=last)
             if plan is not None:
                 attempt["valid"] = True
                 attempt["notes"] = list(plan.notes)
+                if rem_used > 0:
+                    emit_remediation_succeeded(
+                        attempt=rem_used,
+                        max_attempts=eff_remediation,
+                        fault_cause_resolved=last_fault_cause,
+                        schema=RESULT_SCHEMA,
+                        role=ROLE,
+                        cell_id=cell_id,
+                        provider=current.provider,
+                        model=current.model,
+                        run_root=eff_run_root,
+                        context=call_context,
+                    )
                 break
             attempt["errors"] = errors
             if over_cap is not None:
                 attempt["error"] = over_cap.code
                 gap = f"{FALLBACK_GAP}:budget"
                 break
-            prior = _compact_prior_proposal(result.proposal)
+            compacted = _compact_prior_proposal(result.proposal)
+            diag = extract_output_fault_diagnostics(
+                errors,
+                raw_output=result.raw_response if result.raw_response is not None else compacted,
+                parsed_proposal=result.proposal,
+                expected_schema=RESULT_SCHEMA,
+            )
+            errors = list(diag.fault_reasons)
+            prior = compacted if result.raw_response is None else diag.previous_response
             category, candidate_gap = FailureCategory.SCHEMA, None
+        if category is FailureCategory.SCHEMA:
+            if safety.active() or eff_remediation <= 0:
+                break
+            assert diag is not None
+            if rem_used >= eff_remediation:
+                emit_remediation_exhausted(
+                    attempts_tried=rem_used,
+                    last_fault_cause=diag.fault_cause,
+                    schema=RESULT_SCHEMA,
+                    role=ROLE,
+                    cell_id=cell_id,
+                    provider=current.provider,
+                    model=current.model,
+                    run_root=eff_run_root,
+                    context=call_context,
+                )
+                break
+            rem_used += 1
+            last_fault_cause = diag.fault_cause
+            execution.extend_for_remediation(
+                extra_calls=1,
+                extra_timeout_seconds=profile.timeout_seconds,
+            )
+            try:
+                execution.deadline.remaining()
+            except ExecutionLimit:
+                gap = f"{FALLBACK_GAP}:budget"
+                break
+            emit_remediation_started(
+                attempt=rem_used,
+                max_attempts=eff_remediation,
+                fault_cause=diag.fault_cause,
+                error_count=len(diag.fault_reasons),
+                schema=RESULT_SCHEMA,
+                role=ROLE,
+                cell_id=cell_id,
+                provider=current.provider,
+                model=current.model,
+                run_root=eff_run_root,
+                context=call_context,
+            )
+            retry_reason = FailureCategory.SCHEMA.value
+            rebuilt = build_request(
+                brief,
+                guidance=guidance,
+                profile=profile,
+                settings=settings,
+                cell_id=cell_id,
+                repair_errors=errors,
+                prior=prior,
+                rejected_output=diag.previous_response,
+                remediation_attempt=rem_used,
+            )
+            if (rebuilt.model, rebuilt.reasoning) != (current.model, current.reasoning):
+                rebuilt = replace(rebuilt, model=current.model, reasoning=current.reasoning)
+            current = rebuilt
+            continue
+        non_schema_turn += 1
         retry_target: BaseException | FailureCategory = (
-            last_error if last_error is not None and category is not FailureCategory.SCHEMA else category
+            last_error if last_error is not None else category
         )
         try:
-            retry = execution.retry(turn, retry_target, policy)
+            retry = execution.retry(non_schema_turn, retry_target, policy)
         except ExecutionLimit:
             gap = f"{FALLBACK_GAP}:budget"
             break
@@ -919,12 +1050,8 @@ def run_planner(brief: Brief, *, settings: HuntingSettings, profile: Any, infer:
                 gap = candidate_gap
             break
         retry_reason = category.value
-        if category is FailureCategory.SCHEMA:
-            current = build_request(brief, guidance=guidance, profile=profile, settings=settings, cell_id=cell_id,
-                                    repair_errors=errors, prior=prior)
-        else:
-            effective_err = execution._last_error if isinstance(execution._last_error, BaseException) else last_error
-            current = _step_down_planner_request(base_request, turn + 1, effective_err)
+        effective_err = execution._last_error if isinstance(execution._last_error, BaseException) else last_error
+        current = _step_down_planner_request(base_request, non_schema_turn + 1, effective_err)
     if plan is None and gap is None:
         gap = f"{FALLBACK_GAP}:{'empty_plan' if any('assigns nothing' in error for attempt in attempts for error in attempt.get('errors', ())) else 'invalid_output'}"
     plan_id = f"plan-{sha256_hex({'fingerprint': fingerprint, 'plan': plan.record()})}" if plan is not None else None
