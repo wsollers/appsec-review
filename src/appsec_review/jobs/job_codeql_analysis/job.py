@@ -9,7 +9,9 @@ from dataclasses import asdict, replace
 import hashlib
 import json
 from pathlib import Path, PurePosixPath
+import re
 import shutil
+from urllib.parse import unquote, urlparse
 import threading
 from typing import Any
 
@@ -96,6 +98,207 @@ GRAPH_EXPORTS_SCHEMA = "appsec-review/codeql-graph-exports/1"
 _RUNNER = ("containers", "tools", "codeql", "codeql_runner.py")
 _ASSET_LOCK = ("containers", "tools", "codeql", "assets.lock.json")
 SCOPE_FILE, SEEDS_FILE = "scope.csv", "seeds.csv"
+DEFAULT_CODEQL_SEED_LIMIT = 400
+_SEED_CANDIDATE_SCAN_CEILING = 100_000
+THIRD_PARTY_CODEQL_DIR_SEGMENTS: frozenset[str] = frozenset({
+    "third_party",
+    "third-party",
+    "thirdparty",
+    "3rdparty",
+    "3rd_party",
+    "3rd-party",
+    "vendor",
+    "vendors",
+    "vendored",
+    "external",
+    "externals",
+    "extern",
+    "deps",
+    "_deps",
+    "node_modules",
+    "bower_components",
+    "vcpkg_installed",
+    "subprojects",
+    "submodules",
+})
+_TEST_CODEQL_DIR_SEGMENTS: frozenset[str] = frozenset({
+    "test",
+    "tests",
+    "__tests__",
+    "testing",
+    "unittests",
+    "unit_tests",
+    "integration_tests",
+    "spec",
+    "specs",
+    "testdata",
+})
+_CAMEL_CASE_TEST_FILE_RE = re.compile(r"(?:^|[A-Za-z0-9_])Tests?\.[^.]+$")
+
+
+def _normalize_codeql_candidate_path(raw_path: str | None) -> tuple[tuple[str, ...], bool]:
+    if not raw_path:
+        return (), False
+    raw = str(raw_path).strip()
+    if not raw:
+        return (), False
+    if "://" in raw or raw.startswith("file:"):
+        try:
+            parsed = urlparse(raw)
+        except ValueError:
+            return (), False
+        if parsed.scheme not in {"", "file"} or parsed.netloc:
+            return (), False
+        raw = unquote(parsed.path)
+    raw = raw.replace("\\", "/")
+    trailing_slash = raw.endswith("/")
+    for prefix in (
+        "/scratch/workspace/",
+        "scratch/workspace/",
+        "/workspace/",
+        "workspace/",
+        "/target/source/",
+        "/scratch/source/",
+        "/target/",
+        "/scratch/",
+    ):
+        if raw.startswith(prefix):
+            raw = raw[len(prefix):]
+            break
+    while raw.startswith("./"):
+        raw = raw[2:]
+    raw = raw.lstrip("/")
+    if raw.lower().startswith("@generated/"):
+        gen_parts = [seg for seg in raw.split("/") if seg and seg != "."]
+        raw = "/".join(gen_parts[2:] if len(gen_parts) >= 3 else gen_parts[1:])
+    parts = tuple(seg for seg in raw.split("/") if seg and seg != ".")
+    if ".." in parts:
+        return (), False
+    return parts, trailing_slash
+
+
+def is_third_party_codeql_path(raw_path: str | None) -> bool:
+    """Return True when ``raw_path`` lies under a third-party, vendor, external, or node_modules tree."""
+    parts, trailing_slash = _normalize_codeql_candidate_path(raw_path)
+    if not parts:
+        return False
+    dir_parts = parts if trailing_slash else parts[:-1]
+    return any(seg.lower() in THIRD_PARTY_CODEQL_DIR_SEGMENTS for seg in dir_parts)
+
+
+def is_test_codeql_path(raw_path: str | None) -> bool:
+    """Return True when ``raw_path`` is a test directory or test file (``*_test.*``, ``*Test.*``, ``test_*``)."""
+    parts, trailing_slash = _normalize_codeql_candidate_path(raw_path)
+    if not parts:
+        return False
+    dir_parts = parts if trailing_slash else parts[:-1]
+    if any(seg.lower() in _TEST_CODEQL_DIR_SEGMENTS for seg in dir_parts):
+        return True
+    if trailing_slash:
+        return False
+    name = parts[-1]
+    lower_name = name.lower()
+    stem = PurePosixPath(lower_name).stem
+    base_stem = lower_name.split(".", 1)[0]
+    if stem.startswith("test_") or base_stem.startswith("test_"):
+        return True
+    if stem.endswith(("_test", "_tests", "-test", "-tests")) or base_stem.endswith(("_test", "_tests", "-test", "-tests")):
+        return True
+    if any(tok in lower_name for tok in (".test.", ".spec.", "_test.", "_tests.", "-test.", "-tests.")):
+        return True
+    if _CAMEL_CASE_TEST_FILE_RE.search(name):
+        return True
+    return False
+
+
+def codeql_seed_path_tier(raw_path: str | None) -> int:
+    """Priority tier for CodeQL seed selection: 0 = 1P non-test production, 1 = test, 2 = third-party/vendor."""
+    if is_third_party_codeql_path(raw_path):
+        return seeding.PATH_TIER_VENDORED
+    if is_test_codeql_path(raw_path):
+        return seeding.PATH_TIER_TEST
+    return seeding.PATH_TIER_FIRST_PARTY
+
+
+def _effective_seed_limit(export: Any) -> int:
+    raw = getattr(export, "seed_limit", None)
+    if isinstance(raw, int) and not isinstance(raw, bool) and raw >= 1:
+        return raw
+    return DEFAULT_CODEQL_SEED_LIMIT
+
+
+def select_codeql_seeds(
+    seeds: Iterable[seeding.Seed],
+    *,
+    seed_limit: int = DEFAULT_CODEQL_SEED_LIMIT,
+) -> tuple[tuple[seeding.Seed, ...], int]:
+    """Select up to ``seed_limit`` seeds, sorting non-test 1P production files strictly ahead of test/3P files."""
+    if seed_limit < 1:
+        raise ValueError("seed_limit must be a positive integer")
+    deduped: dict[tuple[str, int, int], seeding.Seed] = {}
+    for seed in seeds:
+        existing = deduped.get(seed.key)
+        if existing is None or (seed.rank, seed.sources) < (existing.rank, existing.sources):
+            deduped[seed.key] = seed
+    ranked = sorted(
+        deduped.values(),
+        key=lambda item: (codeql_seed_path_tier(item.path), item.rank, item.key),
+    )
+    kept = ranked[:seed_limit]
+    chosen = tuple(sorted(kept, key=lambda item: item.key))
+    return chosen, len(ranked) - len(kept)
+
+
+def _primary_codeql_observation_paths(record: Mapping[str, Any]) -> tuple[str, ...]:
+    candidates: list[str] = []
+
+    def _add_loc_mapping(loc: Mapping[str, Any]) -> None:
+        loc_path = loc.get("path")
+        if isinstance(loc_path, str) and loc_path.strip():
+            candidates.append(loc_path)
+            return
+        for container_key in ("producer_location", "physicalLocation"):
+            phys = loc.get(container_key)
+            if isinstance(phys, Mapping):
+                art = phys.get("artifactLocation")
+                uri = art.get("uri") if isinstance(art, Mapping) else None
+                if isinstance(uri, str) and uri.strip():
+                    candidates.append(uri)
+
+    loc = record.get("location")
+    if isinstance(loc, Mapping):
+        _add_loc_mapping(loc)
+    for key in ("target_path", "path", "file"):
+        val = record.get(key)
+        if isinstance(val, str) and val.strip():
+            candidates.append(val)
+    if not candidates:
+        locs = record.get("locations")
+        if not isinstance(locs, Sequence) or isinstance(locs, (str, bytes)):
+            payload = record.get("payload")
+            locs = payload.get("locations") if isinstance(payload, Mapping) else None
+        if isinstance(locs, Sequence) and not isinstance(locs, (str, bytes)) and locs:
+            first_loc = locs[0]
+            if isinstance(first_loc, Mapping):
+                _add_loc_mapping(first_loc)
+    return tuple(candidates)
+
+
+def filter_first_party_codeql_observations(
+    records: Sequence[Mapping[str, Any]],
+) -> tuple[list[Mapping[str, Any]], int]:
+    """Filter out CodeQL SARIF/observation findings whose primary path is under third_party/vendor/external/node_modules."""
+    kept: list[Mapping[str, Any]] = []
+    dropped = 0
+    for rec in records:
+        if not isinstance(rec, Mapping):
+            continue
+        primary_paths = _primary_codeql_observation_paths(rec)
+        if any(is_third_party_codeql_path(path) for path in primary_paths):
+            dropped += 1
+            continue
+        kept.append(rec)
+    return kept, dropped
 
 
 class FrameworkIntegrityError(ValueError):
@@ -1028,7 +1231,7 @@ def _export_identity(database: Mapping[str, Any], profile: Mapping[str, Any],
         "bounds": {"row_limit": settings.export_queries.row_limit,
                    "max_bytes": settings.export_queries.max_bytes,
                    "timeout_seconds": settings.export_queries.timeout_seconds},
-        "export_scope": seeding.identity_fragment(export.mode, export.seed_depth, export.seed_limit, seeds),
+        "export_scope": seeding.identity_fragment(export.mode, export.seed_depth, _effective_seed_limit(export), seeds),
         "runner_sha256": runner_sha256,
     })).hexdigest()
 
@@ -1229,7 +1432,7 @@ def _seeded_record(settings: CodeQLAnalysisSettings, scope_seeds: seeding.ScopeS
     if export.mode != "seeded":
         return seeding.whole_program_section()
     return seeding.seeded_section(
-        depth=export.seed_depth, seed_limit=export.seed_limit, scope_seeds=scope_seeds,
+        depth=export.seed_depth, seed_limit=_effective_seed_limit(export), scope_seeds=scope_seeds,
         plan=plan or seeding.SeedPlan(), seed_functions=documents.get("seed_functions"),
         neighborhood=documents.get("neighborhood"))
 
@@ -1379,16 +1582,58 @@ def _seed_plan(unit: UnitContext, scopes: Sequence[CodeQLScope], *,
                prepared: seeding.PreparedSeeds | None = None) -> seeding.SeedPlan:
     """Seeds of every scope from accepted upstream shards, CodeQL's own findings, and structural fallbacks."""
     manifests = unit.output("plan.inventory").get("upstream_manifests", ())
+    seed_limit = _effective_seed_limit(_settings(unit).export_queries)
+    scan_limit = max(seed_limit, _SEED_CANDIDATE_SCAN_CEILING)
     try:
-        return seeding.extract_seeds(
+        raw_plan = seeding.extract_seeds(
             unit.job.run_root, manifests, scopes,
-            seed_limit=_settings(unit).export_queries.seed_limit,
+            seed_limit=scan_limit,
             extra_observation_shards=extra_observation_shards,
             include_structural_fallbacks=True,
             prepared=prepared,
         )
     except seeding.SeedIntegrityError as exc:
         raise FrameworkIntegrityError(str(exc)) from exc
+
+    prepared_structural = dict(prepared.structural) if prepared is not None else {}
+    reranked_scopes: dict[str, seeding.ScopeSeeds] = {}
+    for scope_id, raw_scope in raw_plan.scopes.items():
+        obs_seeds = [
+            seed for seed in raw_scope.seeds
+            if not seed.sources or any(src.origin != "structural" for src in seed.sources)
+        ]
+        kept_obs, dropped_obs = select_codeql_seeds(obs_seeds, seed_limit=seed_limit)
+        chosen: dict[tuple[str, int, int], seeding.Seed] = {seed.key: seed for seed in kept_obs}
+        if len(chosen) < seed_limit:
+            if scope_id in prepared_structural:
+                ordered_fallbacks = sorted(
+                    prepared_structural[scope_id],
+                    key=lambda pair: (codeql_seed_path_tier(pair[1].path), *pair[0][1:]),
+                )
+                fallback_iter = [pair[1] for pair in ordered_fallbacks]
+            else:
+                struct_only = [
+                    seed for seed in raw_scope.seeds
+                    if seed.sources and all(src.origin == "structural" for src in seed.sources)
+                ]
+                fallback_iter = sorted(
+                    struct_only,
+                    key=lambda item: (codeql_seed_path_tier(item.path), item.rank, item.key),
+                )
+            for fb_seed in fallback_iter:
+                if fb_seed.key in chosen:
+                    continue
+                chosen[fb_seed.key] = fb_seed
+                if len(chosen) >= seed_limit:
+                    break
+        final_seeds = tuple(chosen[key] for key in sorted(chosen))
+        reranked_scopes[scope_id] = seeding.ScopeSeeds(
+            scope_id,
+            final_seeds,
+            max(len(obs_seeds), len(final_seeds)),
+            dropped_obs,
+        )
+    return replace(raw_plan, scopes=reranked_scopes)
 
 
 def _export_one(unit: UnitContext, database: Mapping[str, Any], *,
@@ -1418,7 +1663,7 @@ def _export_one(unit: UnitContext, database: Mapping[str, Any], *,
     plan = seed_plan if seed_plan is not None or not seeded_mode else _seed_plan(unit, [scope])
     scope_seeds = plan.for_scope(scope.scope_id) if plan is not None else seeding.ScopeSeeds(scope.scope_id)
     if seeded_mode and not scope_seeds.seeds:
-        section = seeding.skipped_section(depth=export.seed_depth, seed_limit=export.seed_limit,
+        section = seeding.skipped_section(depth=export.seed_depth, seed_limit=_effective_seed_limit(export),
                                           scope_seeds=scope_seeds, plan=plan or seeding.SeedPlan())
         _emit_unexecuted(unit, "CODEQL_ACTION_SKIPPED", scope, tool_id="codeql-graph-export",
                          action="export", reason=seeding.NO_SEEDS_GAP, profile=profile)
@@ -1701,11 +1946,28 @@ def _normalize_one(unit: UnitContext, query: Mapping[str, Any]) -> Mapping[str, 
             unit_id=unit.unit_id)
         records, normalization_gaps = normalize_sarif(sarif, files=scope.files, root=scope.root,
             query_identity=str(query["query_identity"]), result_limit=_settings(unit).result_limit)
+        all_native_ids = {str(rec.get("native_id")) for rec in records if rec.get("native_id")}
+        records, filtered_third_party = filter_first_party_codeql_observations(records)
+        dropped_native_ids = all_native_ids - {
+            str(rec.get("native_id")) for rec in records if rec.get("native_id")
+        }
+        if dropped_native_ids:
+            normalization_gaps = [
+                gap for gap in normalization_gaps
+                if not any(f"result {nid} " in gap or f"for {nid} " in gap for nid in dropped_native_ids)
+            ]
         gaps.extend(normalization_gaps)
         # First-party scoping (T-5016): results located in vendored, SDK, generated or test files are counted,
         # never published and never a gap; the database itself covered the whole unit.
         records, excluded_results = scope_first_party(
             records, getattr(_settings(unit), "source_dispositions", None) or SourceDispositions())
+        if filtered_third_party:
+            excluded_results = dict(
+                sorted({
+                    **excluded_results,
+                    "vendored": excluded_results.get("vendored", 0) + filtered_third_party,
+                }.items())
+            )
     elif isinstance(query.get("sarif"), Mapping):
         pinned_sarif = artifact_reference(unit.job.run_root, query["sarif"])
         if pinned_sarif.size_bytes > _settings(unit).sarif_bytes_limit:

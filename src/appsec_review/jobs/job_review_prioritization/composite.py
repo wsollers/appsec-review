@@ -16,7 +16,7 @@ All upstream reads go strictly through ``.inputs`` (``accepted_upstream``) so pr
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 import hashlib
 import math
@@ -47,6 +47,74 @@ _EXCLUDED_DISPOSITION_NAMES = frozenset({
 _STYLISTIC_CPPCHECK_SEVERITIES = frozenset({"style", "performance", "portability", "information"})
 _NON_SOURCE_SAST_CLASSES = frozenset({"secret", "dependency", "configuration", "inventory", "binary", "diagnostic"})
 _SEVERITIES = ("critical", "high", "medium", "low")
+SEMGREP_ENGINE_FAMILY = "semgrep_family"
+_SEMGREP_FAMILY_ALIASES = frozenset({
+    "semgrep", "tool-semgrep", "opengrep", "tool-opengrep",
+    "semgrep_family", "semgrep-pro", "semgrep_pro",
+})
+_CODEQL_FAMILY_ALIASES = frozenset({
+    "codeql", "tool-codeql", "codeql-sarif", "job_codeql_analysis",
+})
+_CLANGSA_FAMILY_ALIASES = frozenset({
+    "clang-static-analyzer", "clang-static-analysis", "tool-clang-static-analysis",
+    "clangsa", "clang-tidy", "tool-clang-tidy", "job_clang_static_analysis",
+})
+
+
+def corroborating_tool_family(tool_name: str | None) -> str:
+    """Normalize scanner identifiers into independent rule-engine families."""
+    token = str(tool_name or "").strip().lower()
+    if not token:
+        return ""
+    token = token.split(":", 1)[0].strip()
+    if not token:
+        return ""
+    if token in _SEMGREP_FAMILY_ALIASES:
+        return SEMGREP_ENGINE_FAMILY
+    if token in _CODEQL_FAMILY_ALIASES:
+        return "codeql"
+    if token in _CLANGSA_FAMILY_ALIASES:
+        return "clang-static-analysis"
+    return token.removeprefix("tool-")
+
+
+def independent_corroborating_families(tools: Iterable[str | None]) -> tuple[str, ...]:
+    """Return sorted distinct independent rule-engine families across ``tools``."""
+    return tuple(sorted({fam for raw in tools if (fam := corroborating_tool_family(raw))}))
+
+
+def count_corroborating_tool_families(tools: Iterable[str | None]) -> int:
+    """Count independent corroborating engine families (semgrep + opengrep == 1, semgrep + codeql == 2)."""
+    return len(independent_corroborating_families(tools))
+
+
+def refresh_item_corroboration(
+    item: dict[str, Any], *, extra_scanners: Iterable[str | None] = (),
+) -> dict[str, Any]:
+    """Refresh priority-item corroboration fields to reflect deduplicated independent tool families."""
+    raw_candidates = [
+        *(item.get("corroborating_scanners") or ()),
+        *(tok for tok in (item.get("corroborating_tools") or ())
+          if str(tok or "").strip() and str(tok).strip() != SEMGREP_ENGINE_FAMILY),
+        *extra_scanners,
+    ]
+    raw_scanners = sorted({
+        cleaned for raw in raw_candidates
+        if (cleaned := str(raw or "").strip()) and cleaned != SEMGREP_ENGINE_FAMILY
+    })
+    family_inputs = [
+        *raw_scanners,
+        *(item.get("corroborating_tools") or ()),
+        *(item.get("corroborating_tool_families") or ()),
+    ]
+    families = list(independent_corroborating_families(family_inputs))
+    item["corroborating_scanners"] = raw_scanners
+    item["corroborating_tools"] = list(families)
+    item["corroborating_tool_families"] = list(families)
+    item["corroborating_family_count"] = len(families)
+    item["corroborating_tool_count"] = len(families)
+    item["multi_tool_corroborated"] = len(families) >= 2
+    return item
 _SURFACE_FEATURES = (
     "ingress",
     "public_api",
@@ -716,14 +784,49 @@ def _is_stylistic_or_non_sast(payload: Mapping[str, Any]) -> bool:
     return False
 
 
-def _collect_sast_evidence(
+def _collect_sast_evidence_with_scanners(
     run_root: Path, semantic_doc: Mapping[str, Any], sources: Mapping[str, Any],
-) -> tuple[dict[str, list[tuple[int, int]]], dict[str, list[tuple[int, int]]], set[str]]:
+) -> tuple[
+    dict[str, list[tuple[int, int]]],
+    dict[str, list[tuple[int, int]]],
+    set[str],
+    dict[str, set[str]],
+    dict[str, list[tuple[int, int, str]]],
+    dict[str, set[str]],
+]:
     file_spans: dict[str, set[tuple[int, int]]] = defaultdict(set)
     unattributed_spans: dict[str, set[tuple[int, int]]] = defaultdict(set)
     function_ids: set[str] = set()
+    file_scanners: dict[str, set[str]] = defaultdict(set)
+    span_scanners: dict[str, set[tuple[int, int, str]]] = defaultdict(set)
+    fn_scanners: dict[str, set[str]] = defaultdict(set)
 
-    def add_loc(loc: Mapping[str, Any] | None, *, unattributed: bool = True) -> None:
+    def add_scanner_loc(loc: Mapping[str, Any] | None, scanners: Iterable[str | None]) -> None:
+        if not isinstance(loc, Mapping):
+            return
+        p = _norm_path(loc.get("path"))
+        if not p:
+            return
+        raw_s = loc.get("start_line")
+        if raw_s is None:
+            raw_s = loc.get("line")
+        raw_e = loc.get("end_line") or raw_s
+        s = int(raw_s) if isinstance(raw_s, int) and not isinstance(raw_s, bool) and raw_s >= 1 else None
+        e = max(s, int(raw_e) if isinstance(raw_e, int) and not isinstance(raw_e, bool) else s) if s is not None else None
+        for raw_sc in scanners:
+            sc = str(raw_sc or "").strip()
+            if not sc:
+                continue
+            file_scanners[p].add(sc)
+            if s is not None and e is not None:
+                span_scanners[p].add((s, e, sc))
+
+    def add_loc(
+        loc: Mapping[str, Any] | None,
+        *,
+        unattributed: bool = True,
+        scanners: Iterable[str | None] = (),
+    ) -> None:
         if not isinstance(loc, Mapping):
             return
         p = _norm_path(loc.get("path"))
@@ -737,11 +840,34 @@ def _collect_sast_evidence(
             file_spans[p].add((s, e))
             if unattributed:
                 unattributed_spans[p].add((s, e))
+        if scanners:
+            add_scanner_loc(loc, scanners)
 
-    def ingest_observation(entity: Mapping[str, Any], *, skip_multistep_flows: bool = False) -> None:
+    def ingest_observation(
+        entity: Mapping[str, Any],
+        *,
+        skip_multistep_flows: bool = False,
+        default_scanner: str = "",
+    ) -> None:
         payload = entity.get("payload") if isinstance(entity.get("payload"), Mapping) else {}
         if _is_stylistic_or_non_sast(payload):
             return
+        scanner = ""
+        try:
+            scanner = str(scanner_of(payload) or "").strip()
+        except Exception:
+            scanner = ""
+        if default_scanner == "codeql" and scanner in {"", "tool-codeql", "codeql"}:
+            scanner = "codeql"
+        elif not scanner:
+            scanner = default_scanner
+        primary_loc = (
+            entity.get("location")
+            if isinstance(entity.get("location"), Mapping)
+            else (payload.get("location") if isinstance(payload.get("location"), Mapping) else None)
+        )
+        if scanner and primary_loc is not None:
+            add_scanner_loc(primary_loc, (scanner,))
         flows = [st for st in (payload.get("flows") or ()) if isinstance(st, Mapping)]
         if skip_multistep_flows and len(flows) >= 2:
             return
@@ -753,21 +879,43 @@ def _collect_sast_evidence(
             if isinstance(step, Mapping):
                 add_loc(step.get("location") if isinstance(step.get("location"), Mapping) else step)
 
-    signal_lists = [
-        *(semantic_doc.get("semgrep_signals") or ()),
-        *(((semantic_doc.get("semgrep") or {}).get("signals")) or ()),
-        *(semantic_doc.get("clangsa_signals") or ()),
-        *(semantic_doc.get("clang_static_signals") or ()),
-        *(semantic_doc.get("sast_signals") or ()),
-        *(semantic_doc.get("codeql_signals") or ()),
+    tagged_signal_lists: list[tuple[str, Sequence[Any]]] = [
+        ("semgrep", semantic_doc.get("semgrep_signals") or ()),
+        ("semgrep", ((semantic_doc.get("semgrep") or {}).get("signals")) or ()),
+        ("clang-static-analysis", semantic_doc.get("clangsa_signals") or ()),
+        ("clang-static-analysis", semantic_doc.get("clang_static_signals") or ()),
+        ("", semantic_doc.get("sast_signals") or ()),
+        ("codeql", semantic_doc.get("codeql_signals") or ()),
     ]
-    for sig in signal_lists:
-        if isinstance(sig, Mapping):
-            fn_id = sig.get("function_id")
-            has_fn = isinstance(fn_id, str) and bool(fn_id)
-            if has_fn:
-                function_ids.add(fn_id)
-            add_loc(sig, unattributed=not has_fn)
+    for fallback_scanner, sig_items in tagged_signal_lists:
+        for sig in sig_items:
+            if isinstance(sig, Mapping):
+                sig_sc = str(
+                    sig.get("producer") or sig.get("tool") or sig.get("scanner") or fallback_scanner
+                ).strip()
+                fn_id = sig.get("function_id")
+                has_fn = isinstance(fn_id, str) and bool(fn_id)
+                if has_fn:
+                    function_ids.add(fn_id)
+                    if sig_sc:
+                        fn_scanners[fn_id].add(sig_sc)
+                add_loc(sig, unattributed=not has_fn, scanners=(sig_sc,) if sig_sc else ())
+
+    corr_doc = semantic_doc.get("corroborated_sast")
+    if isinstance(corr_doc, Mapping):
+        for cl in corr_doc.get("clusters", ()) or ():
+            if isinstance(cl, Mapping):
+                cl_sc = [str(s).strip() for s in (cl.get("corroborating_scanners") or ()) if str(s).strip()]
+                add_loc(
+                    cl.get("location") if isinstance(cl.get("location"), Mapping) else None,
+                    scanners=cl_sc,
+                )
+        for raw_locus in corr_doc.get("codeql_loci", ()) or ():
+            if isinstance(raw_locus, (list, tuple)) and len(raw_locus) == 3:
+                add_scanner_loc(
+                    {"path": raw_locus[0], "start_line": raw_locus[1], "end_line": raw_locus[2]},
+                    ("codeql",),
+                )
 
     codeql_list = [
         *(semantic_doc.get("semantic_paths") or ()),
@@ -784,15 +932,20 @@ def _collect_sast_evidence(
                 if isinstance(fn_id, str) and fn_id:
                     path_fns.append(fn_id)
             function_ids.update(path_fns)
+            for fn_id in path_fns:
+                fn_scanners[fn_id].add("codeql")
             unattr = not bool(path_fns)
             for endpoint in ("sink", "source"):
                 node = cpath.get(endpoint)
                 if isinstance(node, Mapping):
-                    add_loc(node, unattributed=unattr)
+                    add_loc(node, unattributed=unattr, scanners=("codeql",))
             for step in cpath.get("flow_steps") or ():
                 if isinstance(step, Mapping):
-                    add_loc(step.get("location") if isinstance(step.get("location"), Mapping) else None,
-                            unattributed=unattr)
+                    add_loc(
+                        step.get("location") if isinstance(step.get("location"), Mapping) else None,
+                        unattributed=unattr,
+                        scanners=("codeql",),
+                    )
 
     semgrep_enabled = bool(sources.get("semgrep", True))
     codeql_enabled = bool(sources.get("codeql", True))
@@ -800,12 +953,12 @@ def _collect_sast_evidence(
     if semgrep_enabled and has_handoff(run_root, "job_evidence_collection"):
         handoff, _ = accepted_handoff(run_root, "job_evidence_collection")
         outputs = handoff.get("outputs") or {}
-        mf_key_name = (
-            "evidence_publication.publish_handoff"
-            if "evidence_publication.publish_handoff" in outputs
-            else "publish_evidence.publish_handoff"
+        out = (
+            outputs.get("evidence_publication.publish_handoff")
+            or outputs.get("publish_evidence.publish_handoff")
+            or outputs.get("acceptance.publish_handoff")
+            or {}
         )
-        out = outputs.get(mf_key_name) or {}
         from appsec_review.indexing.sast import read_scanner_output, scanner_handoff_payload
         document = scanner_handoff_payload(run_root, handoff)
         corr = (document or {}).get("corroborated_sast_evidence")
@@ -815,7 +968,11 @@ def _collect_sast_evidence(
                 raise ValueError("scanner corroboration schema mismatch")
             for cl in cdoc.get("clusters", ()) or ():
                 if isinstance(cl, Mapping):
-                    add_loc(cl.get("location") if isinstance(cl.get("location"), Mapping) else None)
+                    cl_sc = [str(s).strip() for s in (cl.get("corroborating_scanners") or ()) if str(s).strip()]
+                    add_loc(
+                        cl.get("location") if isinstance(cl.get("location"), Mapping) else None,
+                        scanners=cl_sc,
+                    )
         if isinstance(out.get("index_manifest"), Mapping):
             from appsec_review.indexing.store import ShardSet
             from appsec_review.retrieval.index import load_verified_manifest
@@ -826,9 +983,9 @@ def _collect_sast_evidence(
                                          kinds=(EntityKind.TOOL_OBSERVATION.value,)):
                 ingest_observation(entity)
 
-    for obs_job, obs_enabled in (
-        ("job_codeql_analysis", codeql_enabled),
-        ("job_clang_static_analysis", semgrep_enabled or codeql_enabled),
+    for obs_job, obs_enabled, default_sc in (
+        ("job_codeql_analysis", codeql_enabled, "codeql"),
+        ("job_clang_static_analysis", semgrep_enabled or codeql_enabled, "clang-static-analysis"),
     ):
         if not obs_enabled or not has_handoff(run_root, obs_job):
             continue
@@ -848,7 +1005,11 @@ def _collect_sast_evidence(
                 obs_store = ShardSet(run_root, obs_doc["indexes"])
                 for entity in obs_store.entities(obs_store.select(index="observations", job=obs_job),
                                                  kinds=(EntityKind.TOOL_OBSERVATION.value,)):
-                    ingest_observation(entity, skip_multistep_flows=(obs_job == "job_codeql_analysis" and bool(codeql_list)))
+                    ingest_observation(
+                        entity,
+                        skip_multistep_flows=(obs_job == "job_codeql_analysis" and bool(codeql_list)),
+                        default_scanner=default_sc,
+                    )
         except (OSError, KeyError, ValueError):
             continue
 
@@ -856,7 +1017,17 @@ def _collect_sast_evidence(
         {p: sorted(vals) for p, vals in file_spans.items()},
         {p: sorted(vals) for p, vals in unattributed_spans.items()},
         function_ids,
+        {p: set(vals) for p, vals in file_scanners.items()},
+        {p: sorted(vals) for p, vals in span_scanners.items()},
+        {f: set(vals) for f, vals in fn_scanners.items()},
     )
+
+
+def _collect_sast_evidence(
+    run_root: Path, semantic_doc: Mapping[str, Any], sources: Mapping[str, Any],
+) -> tuple[dict[str, list[tuple[int, int]]], dict[str, list[tuple[int, int]]], set[str]]:
+    f_spans, u_spans, fn_ids, _, _, _ = _collect_sast_evidence_with_scanners(run_root, semantic_doc, sources)
+    return f_spans, u_spans, fn_ids
 
 
 def _collect_sast_spans(
@@ -1012,8 +1183,10 @@ def apply_composite_prioritization(
         or bool(semantic_doc)
         or cfg.enable_sast_silence_hunt
     )
-    file_sast_spans, fn_sast_spans, sast_function_ids = (
-        _collect_sast_evidence(run_root, semantic_doc, sources) if collect_sast else ({}, {}, set())
+    file_sast_spans, fn_sast_spans, sast_function_ids, file_sast_scanners, span_sast_scanners, fn_sast_scanners = (
+        _collect_sast_evidence_with_scanners(run_root, semantic_doc, sources)
+        if collect_sast
+        else ({}, {}, set(), {}, {}, {})
     )
 
     boosted_units = 0
@@ -1048,7 +1221,25 @@ def apply_composite_prioritization(
             if int(features.get(k) or 0) > 0
         )
         fn_sast_hit = isinstance(fn_id, str) and fn_id in sast_function_ids
-        sast_covered = sem_paths > 0 or explicit_sast > 0 or fn_sast_hit or overlap_hits > 0
+        observed_scanners: set[str] = set()
+        if scope == "file":
+            observed_scanners.update(file_sast_scanners.get(path, ()))
+        else:
+            if isinstance(fn_id, str):
+                observed_scanners.update(fn_sast_scanners.get(fn_id, ()))
+            if isinstance(start_line, int):
+                hi_span = end_line if isinstance(end_line, int) and end_line >= start_line else start_line
+                for s_ln, e_ln, sc_name in span_sast_scanners.get(path, ()):
+                    if s_ln <= hi_span and e_ln >= start_line:
+                        observed_scanners.add(sc_name)
+        refresh_item_corroboration(item, extra_scanners=observed_scanners)
+        sast_covered = (
+            sem_paths > 0
+            or explicit_sast > 0
+            or fn_sast_hit
+            or overlap_hits > 0
+            or int(item.get("corroborating_family_count") or 0) > 0
+        )
 
         cc_factor = cc_files.get(path, 0.0)
         if scope == "function":
