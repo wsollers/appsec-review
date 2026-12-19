@@ -56,6 +56,14 @@ from appsec_review.inference.execution import (
     step_down_gemini_reasoning_on_timeout,
 )
 from appsec_review.inference.request import ModelResult
+from appsec_review.inference.response_remediation import (
+    emit_remediation_exhausted,
+    emit_remediation_started,
+    emit_remediation_succeeded,
+    extract_output_fault_diagnostics,
+    is_remediable_output_failure,
+    resolve_response_remediation_attempts,
+)
 from appsec_review.inference.usage import Usage
 from appsec_review.retrieval.core import RetrievalIntegrityError
 from appsec_review.review import advisories as advisory_reference
@@ -703,7 +711,8 @@ def finding_fingerprint(item: Mapping[str, Any], *, settings: TriageSettings, pr
 
 def build_request(items: Sequence[Mapping[str, Any]], *, guidance: TriageGuidance, profile: Any, name: str,
                   catalog: Mapping[str, Any], settings: TriageSettings, batch_id: str,
-                  repair_errors: Sequence[str] = (), prior: str | None = None):
+                  repair_errors: Sequence[str] = (), prior: str | None = None,
+                  rejected_output: str | None = None, remediation_attempt: int = 0):
     from appsec_review.inference import ReviewModelRequest
     task_input = {
         "task": TASK, "untrusted": UNTRUSTED_NOTICE, "findings": [dict(item) for item in items],
@@ -713,21 +722,31 @@ def build_request(items: Sequence[Mapping[str, Any]], *, guidance: TriageGuidanc
                    "severity": list(ASSESSED_VALUES), "basis": list(MODEL_BASES),
                    "tool_fact": "null, or the id of one entry of that finding's tool_facts",
                    "numeric_reasoning_rule": numeric_reasoning.RULE}}
+    effective_rejected = rejected_output if rejected_output is not None else prior
     transcript = ({"from": "worker", "content": prior[:8000]},) if prior is not None else ()
     return ReviewModelRequest(
         schema=RESULT_SCHEMA, role=ROLE, persona="generalist", stack_profile="generic",
         guidance_bundle_sha256=guidance.bundle_sha256, guidance_text=guidance.text, task_input=task_input,
         transcript=transcript, provider=profile.provider, model=profile.model, reasoning=profile.reasoning,
         max_input_tokens=profile.max_input_tokens, max_output_tokens=profile.max_output_tokens,
-        repair_errors=tuple(repair_errors), cell_id=batch_id)
+        repair_errors=tuple(repair_errors), cell_id=batch_id,
+        rejected_output=effective_rejected,
+        remediation_attempt=remediation_attempt)
 
 
 def request_sha256(request: Any) -> str:
-    return sha256_hex({"schema": request.schema, "role": request.role, "guidance": request.guidance_bundle_sha256,
-                       "task_input": request.task_input, "transcript": list(request.transcript),
-                       "provider": request.provider, "model": request.model, "reasoning": request.reasoning,
-                       "max_input_tokens": request.max_input_tokens, "max_output_tokens": request.max_output_tokens,
-                       "repair_errors": list(request.repair_errors)})
+    payload: dict[str, Any] = {
+        "schema": request.schema, "role": request.role, "guidance": request.guidance_bundle_sha256,
+        "task_input": request.task_input, "transcript": list(request.transcript),
+        "provider": request.provider, "model": request.model, "reasoning": request.reasoning,
+        "max_input_tokens": request.max_input_tokens, "max_output_tokens": request.max_output_tokens,
+        "repair_errors": list(request.repair_errors),
+    }
+    if getattr(request, "remediation_attempt", 0):
+        payload["remediation_attempt"] = int(request.remediation_attempt)
+    if getattr(request, "rejected_output", None) is not None:
+        payload["rejected_output"] = request.rejected_output
+    return sha256_hex(payload)
 
 
 def estimated_tokens(request: Any) -> int:
@@ -986,7 +1005,8 @@ def run_triage(leads: Sequence[Lead], *, settings: TriageSettings, profile: Any,
                schemas: Any, cache_dir: Path | None = None, shared: SharedArtifacts | None = None,
                budget: JobBudget | None = None, max_workers: int = 4,
                max_attempts: int = 2, retry_on_timeout: bool = False,
-               retry_on_provider_error: bool = False) -> TriageOutcome:
+               retry_on_provider_error: bool = False,
+               response_remediation_attempts: int | None = None) -> TriageOutcome:
     """Assess every lead of ``leads``: table and CWE catalog for all, then batched model turns for the unknown.
 
     The deterministic steps run for every lead, whatever its reported severity, so a lead the scanner labelled
@@ -1123,7 +1143,9 @@ def run_triage(leads: Sequence[Lead], *, settings: TriageSettings, profile: Any,
                 sub_req, sub_group, infer=infer, profile=profile, settings=settings, guidance=guidance,
                 name=settings.model_profile, catalog=catalog, schemas=schemas, batch_id=sub_id,
                 accounting=accounting, max_attempts=max_attempts,
-                retry_on_timeout=retry_on_timeout, retry_on_provider_error=retry_on_provider_error)
+                retry_on_timeout=retry_on_timeout, retry_on_provider_error=retry_on_provider_error,
+                response_remediation_attempts=response_remediation_attempts,
+                run_root=shared.run_root if shared is not None else None)
             over_cap_failed = items is None and bool(
                 attempts and ("over_cap" in attempts[-1] or attempts[-1].get("error") == "input_byte_bound")
             )
@@ -1268,9 +1290,11 @@ def _converse(request: Any, group: Sequence[_Pending], *, infer: Callable[..., A
               schemas: Any, batch_id: str,
               accounting: CallAccounting | None = None,
               max_attempts: int = 2, retry_on_timeout: bool = False,
-              retry_on_provider_error: bool = False
+              retry_on_provider_error: bool = False,
+              response_remediation_attempts: int | None = None,
+              run_root: Path | None = None
               ) -> tuple[list[dict[str, Any]] | None, list[dict[str, Any]], str | None, int]:
-    """One model turn, then bounded repair or timeout/provider failover turns."""
+    """One model turn, then bounded response-remediation or timeout/provider failover turns."""
     attempts: list[dict[str, Any]] = []
     if not profile.enabled:
         return None, attempts, "triage_failed:model_profile_disabled", 0
@@ -1285,11 +1309,27 @@ def _converse(request: Any, group: Sequence[_Pending], *, infer: Callable[..., A
     )
     base_context = CallContext.current()
     call_context = replace(base_context, batch_id=batch_id) if base_context is not None else None
+    eff_run_root = call_context.run_root if call_context is not None else run_root
+    if safety.active():
+        eff_remediation = 0
+    elif response_remediation_attempts is not None:
+        eff_remediation = resolve_response_remediation_attempts(
+            response_remediation_attempts, run_root=eff_run_root
+        )
+    elif policy.attempts > 1:
+        eff_remediation = resolve_response_remediation_attempts(None, run_root=eff_run_root)
+    else:
+        eff_remediation = 0
     execution = Execution(timeout_seconds=max(1, policy.attempts) * profile.timeout_seconds, max_calls=policy.attempts,
                           context=call_context, accounting=accounting)
     retry_reason: str | None = None
     last_error: BaseException | None = None
-    for turn in range(1, policy.attempts + 1):
+    turn = 0
+    non_schema_turn = 0
+    rem_used = 0
+    last_fault_cause = ""
+    while True:
+        turn += 1
         attempt: dict[str, Any] = {"turn": turn, "request_sha256": request_sha256(current)}
         req_model = getattr(current, "model", None)
         if req_model is not None and req_model != getattr(profile, "model", None):
@@ -1303,6 +1343,7 @@ def _converse(request: Any, group: Sequence[_Pending], *, infer: Callable[..., A
         category = FailureCategory.SCHEMA
         candidate_gap: str | None = None
         errors: list[str] = []
+        diag = None
         try:
             result = execution.call(infer, current, timeout_seconds=profile.timeout_seconds,
                                     retry_count=turn - 1, retry_reason=retry_reason if turn > 1 else None)
@@ -1336,12 +1377,19 @@ def _converse(request: Any, group: Sequence[_Pending], *, infer: Callable[..., A
                 "cyber_policy_refusal" if exc.code == "content_filter_json" else type(exc).__name__
             )
             category, candidate_gap = FailureCategory.PROVIDER, "triage_failed:provider_error"
-        except ModelOutputError:
-            last_error = None
-            attempt["error"] = "ModelOutputError"
-            errors, prior = [f"the reply was not one bounded {RESULT_SCHEMA} JSON object"], None
-            attempt["errors"] = errors
-            category, candidate_gap = FailureCategory.SCHEMA, None
+        except ModelOutputError as exc:
+            if not is_remediable_output_failure(exc):
+                last_error = exc
+                attempt["error"] = "cyber_policy_refusal"
+                category, candidate_gap = FailureCategory.PROVIDER, "triage_failed:provider_error"
+            else:
+                last_error = None
+                attempt["error"] = "ModelOutputError"
+                diag = extract_output_fault_diagnostics(exc, expected_schema=RESULT_SCHEMA)
+                errors = list(diag.fault_reasons)
+                prior = diag.previous_response
+                attempt["errors"] = errors
+                category, candidate_gap = FailureCategory.SCHEMA, None
         if over_cap is not None and result is None:
             if execution.receipts:
                 usage = execution.receipts[-1].usage
@@ -1378,18 +1426,97 @@ def _converse(request: Any, group: Sequence[_Pending], *, infer: Callable[..., A
                                                                        for entry in group})
             if items is not None:
                 attempt["valid"] = True
+                if rem_used > 0:
+                    emit_remediation_succeeded(
+                        attempt=rem_used,
+                        max_attempts=eff_remediation,
+                        fault_cause_resolved=last_fault_cause,
+                        schema=RESULT_SCHEMA,
+                        role=ROLE,
+                        cell_id=batch_id,
+                        provider=current.provider,
+                        model=current.model,
+                        run_root=eff_run_root,
+                        context=call_context,
+                    )
                 return items, attempts, None, execution.calls
             attempt["errors"] = errors
             if over_cap is not None:
                 attempt["error"] = over_cap.code
                 return None, attempts, "triage_failed:budget", execution.calls
-            prior = json.dumps(result.proposal, sort_keys=True, default=str)
+            diag = extract_output_fault_diagnostics(
+                errors,
+                raw_output=result.raw_response,
+                parsed_proposal=result.proposal,
+                expected_schema=RESULT_SCHEMA,
+            )
+            errors = list(diag.fault_reasons)
+            prior = diag.previous_response
             category, candidate_gap = FailureCategory.SCHEMA, None
+        if category is FailureCategory.SCHEMA:
+            if safety.active() or eff_remediation <= 0:
+                break
+            assert diag is not None
+            if rem_used >= eff_remediation:
+                emit_remediation_exhausted(
+                    attempts_tried=rem_used,
+                    last_fault_cause=diag.fault_cause,
+                    schema=RESULT_SCHEMA,
+                    role=ROLE,
+                    cell_id=batch_id,
+                    provider=current.provider,
+                    model=current.model,
+                    run_root=eff_run_root,
+                    context=call_context,
+                )
+                break
+            rem_used += 1
+            last_fault_cause = diag.fault_cause
+            execution.extend_for_remediation(
+                extra_calls=1,
+                extra_timeout_seconds=profile.timeout_seconds,
+            )
+            try:
+                execution.deadline.remaining()
+            except ExecutionLimit:
+                return None, attempts, "triage_failed:budget", execution.calls
+            emit_remediation_started(
+                attempt=rem_used,
+                max_attempts=eff_remediation,
+                fault_cause=diag.fault_cause,
+                error_count=len(diag.fault_reasons),
+                schema=RESULT_SCHEMA,
+                role=ROLE,
+                cell_id=batch_id,
+                provider=current.provider,
+                model=current.model,
+                run_root=eff_run_root,
+                context=call_context,
+            )
+            retry_reason = FailureCategory.SCHEMA.value
+            rebuilt = build_request(
+                [entry.item for entry in group],
+                guidance=guidance,
+                profile=profile,
+                name=name,
+                catalog=catalog,
+                settings=settings,
+                batch_id=batch_id,
+                repair_errors=errors,
+                prior=prior,
+                rejected_output=prior,
+                remediation_attempt=rem_used,
+            )
+            if (rebuilt.model, rebuilt.reasoning) != (current.model, current.reasoning):
+                rebuilt = replace(rebuilt, model=current.model, reasoning=current.reasoning)
+            current = rebuilt
+            continue
+        non_schema_turn += 1
         retry_target: BaseException | FailureCategory = (
-            last_error if last_error is not None and category is not FailureCategory.SCHEMA else category
+            last_error if last_error is not None else category
         )
         try:
-            retry = execution.retry(turn, retry_target, policy)
+            retry = execution.retry(non_schema_turn, retry_target, policy)
         except ExecutionLimit:
             return None, attempts, "triage_failed:budget", execution.calls
         if not retry:
@@ -1397,13 +1524,8 @@ def _converse(request: Any, group: Sequence[_Pending], *, infer: Callable[..., A
                 return None, attempts, candidate_gap, execution.calls
             break
         retry_reason = category.value
-        if category is FailureCategory.SCHEMA:
-            current = build_request([entry.item for entry in group], guidance=guidance, profile=profile, name=name,
-                                    catalog=catalog, settings=settings, batch_id=batch_id, repair_errors=errors,
-                                    prior=prior)
-        else:
-            effective_err = execution._last_error if isinstance(execution._last_error, BaseException) else last_error
-            current = step_down_gemini_reasoning_on_timeout(base_request, turn + 1, effective_err)
+        effective_err = execution._last_error if isinstance(execution._last_error, BaseException) else last_error
+        current = step_down_gemini_reasoning_on_timeout(base_request, non_schema_turn + 1, effective_err)
     return None, attempts, "triage_failed:invalid_output", execution.calls
 
 

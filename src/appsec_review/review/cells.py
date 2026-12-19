@@ -37,7 +37,16 @@ from appsec_review.inference.errors import (
     CopilotRoutingError, ExecutionLimit, FailureCategory, ModelTokenCapExceeded, ProviderError, failure_category,
 )
 from appsec_review.inference.execution import CallAccounting, CallContext, Execution, RetryPolicy
+from appsec_review.inference.response_remediation import (
+    emit_remediation_exhausted,
+    emit_remediation_started,
+    emit_remediation_succeeded,
+    extract_output_fault_diagnostics,
+    is_remediable_output_failure,
+    resolve_response_remediation_attempts,
+)
 from appsec_review.inference.usage import Usage
+from appsec_review.runtime import execution_safety as safety
 from appsec_review.retrieval.core import RetrievalGap, RetrievalIntegrityError, retrieval_caller
 from appsec_review.graph.contract import QUERY_CODE_GRAPH
 from appsec_review.review.capability import (
@@ -260,6 +269,7 @@ class _Attempt:
     effective_model: str | None = None
     failure_code: str | None = None
     seen_coverage_gaps: set[str] = field(default_factory=set)
+    remediation_exhausted: bool = False
 
     def end(self, status: CellStatus, gap_class: GapClass, reason: str) -> None:
         self.status, self.gap_class, self.reason = status, gap_class, reason[:256]
@@ -485,6 +495,12 @@ def _is_turn_output_token_cap(err: BaseException | FailureCategory) -> bool:
     return isinstance(err, ModelTokenCapExceeded) and err.dimension == "output"
 
 
+def _is_turn_remediable_schema_failure(err: BaseException | FailureCategory) -> bool:
+    if err is FailureCategory.SCHEMA:
+        return True
+    return isinstance(err, ModelOutputError) and is_remediable_output_failure(err)
+
+
 def _effective_turn_model_and_reasoning(
     spec: CellSpec,
     turn_retry_index: int,
@@ -576,7 +592,11 @@ def _effective_turn_model_and_reasoning(
         )
         return (target_fallback, fb_reasoning, True)
 
-    non_cap_failures = sum(1 for err, _ in turn_failures if not _is_turn_output_token_cap(err))
+    non_cap_failures = sum(
+        1
+        for err, _ in turn_failures
+        if not _is_turn_output_token_cap(err) and not _is_turn_remediable_schema_failure(err)
+    )
     if turn_retry_index >= 2 and non_cap_failures >= 2 and can_failover:
         fb_steps = sum(
             1
@@ -778,13 +798,13 @@ def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapabil
              max_window_lines: int = DEFAULT_MAX_WINDOW_LINES,
              max_transcript_bytes: int | None = None,
              fallback_model: str | None = None,
+             response_remediation_attempts: int | None = None,
              grant_population: GrantPopulationLookup | None = None,
              execution_context: CallContext | None = None,
              accounting: CallAccounting | None = None,
              launch_allowed: Callable[[], bool] | None = None,
              clock: Callable[[], float] | None = None, sleep: Callable[[float], None] | None = None) -> CellOutcome:
     """Run one cell to exactly one terminal status, retrying per policy without widening it."""
-    from appsec_review.runtime import execution_safety as safety
     _validate_turn_limits(min_requests_per_turn, max_requests_per_turn, max_window_lines, max_transcript_bytes)
     safety.check_running()
     cell_id = _bind(spec, capability, core)
@@ -838,6 +858,7 @@ def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapabil
                                    model_override=effective_model,
                                    reasoning_override=effective_reasoning,
                                    fallback_model=fallback_model,
+                                   response_remediation_attempts=response_remediation_attempts,
                                    sticky_from_cyber=prior_cyber,
                                    min_requests_per_turn=min_requests_per_turn,
                                    max_requests_per_turn=max_requests_per_turn,
@@ -869,7 +890,7 @@ def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapabil
                 GapClass.AUTHORITY_ERROR, GapClass.BUDGET_GAP}:
             safety.fail(attempt.reason, action="review.cell")
         if (attempt.status is CellStatus.SUCCEEDED or attempt.gap_class is GapClass.AUTHORITY_ERROR
-                or attempt.reason.startswith("cell_budget_exceeded:")):
+                or attempt.reason.startswith("cell_budget_exceeded:") or attempt.remediation_exhausted):
             break
         if launch_allowed is not None and not launch_allowed():
             break
@@ -920,6 +941,7 @@ def reuse_or_run(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCap
                  max_window_lines: int = DEFAULT_MAX_WINDOW_LINES,
                  max_transcript_bytes: int | None = None,
                  fallback_model: str | None = None,
+                 response_remediation_attempts: int | None = None,
                  **retry: Any) -> CellOutcome:
     """Reuse a succeeded, revalidated receipt with this fingerprint; otherwise run the cell.
 
@@ -949,6 +971,7 @@ def reuse_or_run(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCap
                         max_window_lines=max_window_lines,
                         max_transcript_bytes=max_transcript_bytes,
                         fallback_model=fallback_model,
+                        response_remediation_attempts=response_remediation_attempts,
                         **retry)
     from appsec_review.review.result_cache import MemoPointer, memo_key
     key = memo_key(spec, capability, memo.run_id)
@@ -964,6 +987,7 @@ def reuse_or_run(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCap
                        max_window_lines=max_window_lines,
                        max_transcript_bytes=max_transcript_bytes,
                        fallback_model=fallback_model,
+                       response_remediation_attempts=response_remediation_attempts,
                        **retry)
     if outcome.record.status is CellStatus.SUCCEEDED and outcome.record.receipt_sha256:
         memo.cache.put_if_absent(key, MemoPointer(cell_id, outcome.record.attempts, outcome.record.receipt_sha256))
@@ -1062,6 +1086,7 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                  retry_reason: str | None = None, model_override: str | None = None,
                  reasoning_override: str | None = None,
                  fallback_model: str | None = None,
+                 response_remediation_attempts: int | None = None,
                  sticky_from_cyber: bool = False,
                  attempt: _Attempt | None = None,
                  grant_population: GrantPopulationLookup | None = None,
@@ -1070,6 +1095,20 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                  max_window_lines: int = DEFAULT_MAX_WINDOW_LINES,
                  max_transcript_bytes: int | None = None) -> _Attempt:
     attempt = attempt if attempt is not None else _Attempt(number)
+    ctx_run_root = execution.context.run_root if execution.context is not None else None
+    if safety.active():
+        eff_remediation_attempts = 0
+    elif response_remediation_attempts is not None:
+        eff_remediation_attempts = resolve_response_remediation_attempts(
+            response_remediation_attempts, run_root=ctx_run_root
+        )
+    elif policy is not None and policy.on_invalid_output and policy.max_attempts > 1:
+        eff_remediation_attempts = resolve_response_remediation_attempts(
+            None, run_root=ctx_run_root
+        )
+    else:
+        eff_remediation_attempts = 0
+    remediation_schema = spec.output_schema or TURN_SCHEMA
     effective_model = model_override if model_override is not None else spec.model
     effective_reasoning = reasoning_override if reasoning_override is not None else spec.reasoning
     attempt.effective_model = effective_model
@@ -1133,6 +1172,9 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
         turn_retry_count = 0
         turn_retry_reason: str | None = None
         turn_repair_errors: tuple[str, ...] = ()
+        turn_rejected_output: str | None = None
+        turn_remediation_used = 0
+        turn_last_fault_cause: str = ""
         turn_failures: list[tuple[BaseException | FailureCategory, str]] = []
 
         def _can_retry_turn_in_place(
@@ -1163,6 +1205,89 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                 return False
             return True
 
+        def _remediate_turn_output(
+            error_or_errors: BaseException | Sequence[str] | str,
+            *,
+            raw_output: str | None = None,
+            parsed_proposal: Any = None,
+            active_model: str,
+        ) -> bool:
+            nonlocal turn_remediation_used, turn_last_fault_cause, turn_repair_errors
+            nonlocal turn_rejected_output, turn_retry_count, turn_retry_reason
+            if eff_remediation_attempts <= 0 or checkpoint is None or safety.active():
+                return False
+            diag = extract_output_fault_diagnostics(
+                error_or_errors,
+                raw_output=raw_output,
+                parsed_proposal=parsed_proposal,
+                expected_schema=TURN_SCHEMA,
+            )
+            if turn_remediation_used >= eff_remediation_attempts:
+                emit_remediation_exhausted(
+                    attempts_tried=turn_remediation_used,
+                    last_fault_cause=diag.fault_cause,
+                    schema=remediation_schema,
+                    role=Role(spec.role).value,
+                    cell_id=cell_id,
+                    provider=spec.provider,
+                    model=active_model,
+                    context=execution.context,
+                )
+                attempt.remediation_exhausted = True
+                return False
+            if launch_allowed is not None and not launch_allowed():
+                return False
+            execution.extend_for_remediation(
+                extra_calls=1,
+                extra_timeout_seconds=spec.timeout_seconds,
+            )
+            try:
+                execution.deadline.remaining()
+            except ExecutionLimit as limit_exc:
+                attempt.failure_code = "execution_deadline"
+                attempt.end(CellStatus.TIMED_OUT, GapClass.BUDGET_GAP, "cell_budget_exceeded:cell_deadline")
+                attempt.retry_error = limit_exc
+                return False
+            if launch_allowed is not None and not launch_allowed():
+                return False
+            turn_remediation_used += 1
+            turn_last_fault_cause = diag.fault_cause
+            turn_repair_errors = diag.fault_reasons
+            turn_rejected_output = diag.previous_response
+            emit_remediation_started(
+                attempt=turn_remediation_used,
+                max_attempts=eff_remediation_attempts,
+                fault_cause=diag.fault_cause,
+                error_count=len(diag.fault_reasons),
+                schema=remediation_schema,
+                role=Role(spec.role).value,
+                cell_id=cell_id,
+                provider=spec.provider,
+                model=active_model,
+                context=execution.context,
+            )
+            failure_marker: BaseException | FailureCategory = (
+                error_or_errors if isinstance(error_or_errors, BaseException) else FailureCategory.SCHEMA
+            )
+            turn_failures.append((failure_marker, active_model.strip().lower()))
+            turn_retry_count += 1
+            turn_retry_reason = FailureCategory.SCHEMA.value
+            return True
+
+        def _note_turn_remediation_succeeded(active_model: str) -> None:
+            if turn_remediation_used > 0:
+                emit_remediation_succeeded(
+                    attempt=turn_remediation_used,
+                    max_attempts=eff_remediation_attempts,
+                    fault_cause_resolved=turn_last_fault_cause,
+                    schema=remediation_schema,
+                    role=Role(spec.role).value,
+                    cell_id=cell_id,
+                    provider=spec.provider,
+                    model=active_model,
+                    context=execution.context,
+                )
+
         while True:
             if turn_retry_count > 0 and checkpoint is not None:
                 (
@@ -1172,12 +1297,14 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                     deferred_zero_query_final,
                 ) = _restore_turn_checkpoint(checkpoint, attempt)
 
-            if turn_number == 1 and turn_retry_count == 0:
+            if turn_number == 1 and turn_retry_count == 0 and turn_remediation_used == 0:
                 turn_model = effective_model
                 turn_reasoning = effective_reasoning
                 call_retry_count = retry_index
                 call_retry_reason = retry_reason
                 call_repair_errors = repair_errors
+                call_rejected_output: str | None = None
+                call_remediation_attempt = 0
             else:
                 turn_model, turn_reasoning, promote_sticky = _effective_turn_model_and_reasoning(
                     spec,
@@ -1200,6 +1327,12 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                 call_retry_count = turn_retry_count
                 call_retry_reason = turn_retry_reason
                 call_repair_errors = turn_repair_errors
+                call_rejected_output = turn_rejected_output
+                call_remediation_attempt = (
+                    turn_remediation_used
+                    if (turn_repair_errors or turn_rejected_output is not None)
+                    else 0
+                )
 
             attempt.effective_model = turn_model
             attempt.reasoning = turn_reasoning
@@ -1216,7 +1349,9 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                 transcript=tuple(transcript),
                 provider=spec.provider, model=turn_model, reasoning=turn_reasoning,
                 max_input_tokens=spec.max_input_tokens, max_output_tokens=spec.max_output_tokens,
-                repair_errors=call_repair_errors, cell_id=cell_id)
+                repair_errors=call_repair_errors, cell_id=cell_id,
+                rejected_output=call_rejected_output,
+                remediation_attempt=call_remediation_attempt)
             previous_catalog_sha256 = request.capability_artifact_card.get("catalog_sha256")
             entry: dict[str, Any] = {"turn": turn_number, "request_sha256": sha256_hex(asdict(request)),
                                      "transcript_sha256": sha256_hex(transcript),
@@ -1289,12 +1424,17 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                 attempt.end(CellStatus.INVALID, GapClass.SCHEMA_ERROR, "model_output_unparseable")
                 attempt.repair_errors = (f"the reply was not exactly one {TURN_SCHEMA} object",)
                 attempt.retry_error = exc
+                if is_remediable_output_failure(exc) and eff_remediation_attempts > 0:
+                    if _remediate_turn_output(exc, active_model=turn_model):
+                        continue
+                    return attempt
                 if _can_retry_turn_in_place(exc, allow_invalid_output=True):
                     is_cyber = is_cyber_refusal_exception(exc)
                     turn_failures.append((exc, turn_model.strip().lower()))
                     turn_retry_count += 1
                     turn_retry_reason = FailureCategory.PROVIDER.value if is_cyber else FailureCategory.SCHEMA.value
                     turn_repair_errors = () if is_cyber else attempt.repair_errors
+                    turn_rejected_output = None
                     continue
                 return attempt
             except (TimeoutError, subprocess.TimeoutExpired) as exc:
@@ -1306,10 +1446,10 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                     turn_retry_count += 1
                     turn_retry_reason = FailureCategory.TIMEOUT.value
                     turn_repair_errors = ()
+                    turn_rejected_output = None
                     continue
                 return attempt
             except CopilotRoutingError as exc:
-                from appsec_review.runtime import execution_safety as safety
                 if safety.active() or exc.__cause__ is not None:
                     raise
                 attempt.end(CellStatus.FAILED, GapClass.WORKER_GAP, exc.code)
@@ -1348,6 +1488,7 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                     turn_retry_count += 1
                     turn_retry_reason = FailureCategory.PROVIDER.value
                     turn_repair_errors = ()
+                    turn_rejected_output = None
                     continue
                 return attempt
             finally:
@@ -1428,6 +1569,7 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                     turn_retry_count += 1
                     turn_retry_reason = FailureCategory.BUDGET.value
                     turn_repair_errors = ()
+                    turn_rejected_output = None
                     continue
                 attempt.gaps.append(_gap(cell_id, spec, attempt.number, f"turn-{turn_number}", GapClass.BUDGET_GAP,
                                          f"model_token_cap: {'final' if kept else 'retrieve'} turn used {over_cap.tokens} "
@@ -1444,11 +1586,21 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
             if error:
                 attempt.end(CellStatus.INVALID, GapClass.SCHEMA_ERROR, "malformed_turn")
                 attempt.repair_errors = (error,)
+                if eff_remediation_attempts > 0:
+                    if _remediate_turn_output(
+                        attempt.repair_errors,
+                        raw_output=response.raw_response,
+                        parsed_proposal=response.proposal,
+                        active_model=turn_model,
+                    ):
+                        continue
+                    return attempt
                 if policy is not None and policy.on_invalid_output and _can_retry_turn_in_place(FailureCategory.SCHEMA):
                     turn_failures.append((FailureCategory.SCHEMA, turn_model.strip().lower()))
                     turn_retry_count += 1
                     turn_retry_reason = FailureCategory.SCHEMA.value
                     turn_repair_errors = attempt.repair_errors
+                    turn_rejected_output = None
                     continue
                 return attempt
             entry["action"] = turn["action"]
@@ -1474,6 +1626,7 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                         turn_retry_count += 1
                         turn_retry_reason = FailureCategory.PROVIDER.value
                         turn_repair_errors = ()
+                        turn_rejected_output = None
                         continue
                     return attempt
                 if spec.expand is not None:
@@ -1488,11 +1641,21 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                         attempt.end(CellStatus.INVALID, GapClass.SCHEMA_ERROR, "final_result_rejected")
                         attempt.repair_errors = tuple(expansion.errors[:MAX_REPAIR_ERRORS]) or (
                             "the compact answer could not be expanded",)
+                        if eff_remediation_attempts > 0 and (over_cap is None or over_cap.dimension == "output"):
+                            if _remediate_turn_output(
+                                attempt.repair_errors,
+                                raw_output=response.raw_response,
+                                parsed_proposal=response.proposal,
+                                active_model=turn_model,
+                            ):
+                                continue
+                            return attempt
                         if policy is not None and policy.on_invalid_output and _can_retry_turn_in_place(FailureCategory.SCHEMA):
                             turn_failures.append((FailureCategory.SCHEMA, turn_model.strip().lower()))
                             turn_retry_count += 1
                             turn_retry_reason = FailureCategory.SCHEMA.value
                             turn_repair_errors = attempt.repair_errors
+                            turn_rejected_output = None
                             continue
                         return attempt
                     final = _plain(expansion.result)
@@ -1503,11 +1666,21 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                         attempt.compact = final               # a rejected direct answer is retained the same way
                     attempt.end(CellStatus.INVALID, GapClass.SCHEMA_ERROR, "final_result_rejected")
                     attempt.repair_errors = tuple(errors[:MAX_REPAIR_ERRORS])
+                    if eff_remediation_attempts > 0 and (over_cap is None or over_cap.dimension == "output"):
+                        if _remediate_turn_output(
+                            attempt.repair_errors,
+                            raw_output=response.raw_response,
+                            parsed_proposal=response.proposal,
+                            active_model=turn_model,
+                        ):
+                            continue
+                        return attempt
                     if policy is not None and policy.on_invalid_output and _can_retry_turn_in_place(FailureCategory.SCHEMA):
                         turn_failures.append((FailureCategory.SCHEMA, turn_model.strip().lower()))
                         turn_retry_count += 1
                         turn_retry_reason = FailureCategory.SCHEMA.value
                         turn_repair_errors = attempt.repair_errors
+                        turn_rejected_output = None
                         continue
                     return attempt
                 has_evidence_requests = isinstance(final, Mapping) and bool(final.get("evidence_requests"))
@@ -1560,6 +1733,7 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                             "final_required": next_final_required,
                         }
                     )
+                    _note_turn_remediation_succeeded(turn_model)
                     checkpoint = _capture_turn_checkpoint(
                         attempt,
                         transcript=transcript,
@@ -1568,6 +1742,7 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
                         deferred_zero_query_final=deferred_zero_query_final,
                     )
                     break
+                _note_turn_remediation_succeeded(turn_model)
                 attempt.result = final
                 return attempt
             if final_required:
@@ -1791,6 +1966,7 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
             if skipped_for_budget > 0:
                 app_turn["transcript_budget_note"] = TRANSCRIPT_BUDGET_NOTE
             transcript.append(app_turn)
+            _note_turn_remediation_succeeded(turn_model)
             checkpoint = _capture_turn_checkpoint(
                 attempt,
                 transcript=transcript,

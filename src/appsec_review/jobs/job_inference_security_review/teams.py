@@ -68,6 +68,7 @@ BUILD_SECURITY_INDEX = "build_security"
 PEELF_ENTITY_PREFIXES = (f"asr:{EntityKind.BINARY_FUNCTION.value}:",)
 BINARY_ENTITY_PREFIXES = tuple(f"asr:{kind.value}:" for kind in (
     EntityKind.BINARY_FUNCTION, EntityKind.BINARY_CALL_SITE, EntityKind.BINARY_IMPORT, EntityKind.BINARY_STRING))
+from appsec_review.inference.response_remediation import resolve_response_remediation_attempts
 from appsec_review.review.budget import JobBudget
 from appsec_review.review.adjudication import adjudicate
 from appsec_review.review.capability import (
@@ -765,6 +766,7 @@ class ReviewContext:
     native_continuity: Any = None
     _native_continuity_loaded: bool = False
     attempt_root: Path | None = None
+    response_remediation_attempts: int | None = None
     _red_pool: Any = field(default=None, repr=False, compare=False)
     _review_pool: Any = field(default=None, repr=False, compare=False)
     _judge_pool: Any = field(default=None, repr=False, compare=False)
@@ -1689,17 +1691,44 @@ def _close_thread_retrieval_pools(ctx: Any) -> None:
     close_current_thread_retrieval_pools()
 
 
+def _resolve_ctx_remediation_attempts(
+    ctx: Any,
+    retry: Any = None,
+    explicit: int | None = None,
+) -> int:
+    chosen = explicit if explicit is not None else getattr(ctx, "response_remediation_attempts", None)
+    settings_obj = getattr(ctx, "settings", None)
+    run_root = getattr(ctx, "run_root", None)
+    if chosen is not None:
+        return resolve_response_remediation_attempts(chosen, settings=settings_obj, run_root=run_root)
+    eff_retry = retry if retry is not None else getattr(settings_obj, "retry", None)
+    if eff_retry is not None and (
+        getattr(eff_retry, "max_attempts", 2) <= 1
+        or getattr(eff_retry, "retry_on_invalid_output", True) is False
+    ):
+        return 0
+    return resolve_response_remediation_attempts(None, settings=settings_obj, run_root=run_root)
+
+
 def _run(ctx: ReviewContext, cell: _Cell, validate: Callable[[Mapping[str, Any]], list[str]], *,
-         capture: bool = False) -> None:
+         capture: bool = False,
+         response_remediation_attempts: int | None = None) -> None:
     """Run or reuse one cell; ordinary failures end in a terminal record, never an exception."""
     try:
-        _run_cell_inner(ctx, cell, validate, capture=capture)
+        _run_cell_inner(
+            ctx,
+            cell,
+            validate,
+            capture=capture,
+            response_remediation_attempts=response_remediation_attempts,
+        )
     finally:
         _close_thread_retrieval_pools(ctx)
 
 
 def _run_cell_inner(ctx: ReviewContext, cell: _Cell, validate: Callable[[Mapping[str, Any]], list[str]], *,
-                    capture: bool = False) -> None:
+                    capture: bool = False,
+                    response_remediation_attempts: int | None = None) -> None:
     from appsec_review.observability import PipelineLog
     started = time.monotonic()
 
@@ -1723,6 +1752,9 @@ def _run_cell_inner(ctx: ReviewContext, cell: _Cell, validate: Callable[[Mapping
         completed(cell.outcome, 0)
         return
     retry = ctx.settings.retry
+    eff_remediation = _resolve_ctx_remediation_attempts(
+        ctx, retry=retry, explicit=response_remediation_attempts
+    )
     budgets = getattr(ctx.settings, "budgets", None)
     guard = _Guard(ctx, cell, profile, capture=capture)
     try:
@@ -1741,6 +1773,7 @@ def _run_cell_inner(ctx: ReviewContext, cell: _Cell, validate: Callable[[Mapping
                                retry_on_provider_error=retry.retry_on_provider_error,
                                retry_on_invalid_output=retry.retry_on_invalid_output,
                                backoff_seconds=retry.backoff_seconds,
+                               response_remediation_attempts=eff_remediation,
                                min_requests_per_turn=getattr(budgets, "min_requests_per_turn", MIN_REQUESTS_PER_TURN),
                                max_requests_per_turn=getattr(budgets, "max_requests_per_turn", MAX_REQUESTS_PER_TURN),
                                max_window_lines=getattr(budgets, "max_window_lines", DEFAULT_MAX_WINDOW_LINES),
