@@ -43,11 +43,16 @@ from . import scoring
 from .composite import (
     COMPOSITE_SCORE_IDENTITY,
     PRIORITIZATION_SIGNALS_SCHEMA,
+    SEMGREP_ENGINE_FAMILY,
     VENDOR_DIR_SEGMENTS,
     CompositePrioritizationSettings,
     _completion_status,
     apply_composite_prioritization,
+    corroborating_tool_family,
+    count_corroborating_tool_families,
+    independent_corroborating_families,
     is_third_party_path,
+    refresh_item_corroboration,
     score_normalization,
 )
 from .complexity import COGNITIVE_DEVIATIONS, COGNITIVE_IDENTITY, CYCLOMATIC_IDENTITY, file_summary, function_units
@@ -198,42 +203,6 @@ RESERVATION_SETTINGS = {"cpu": (1, 256), "memory_mb": (1, 1024 * 1024), "io_slot
 CATEGORY_ORDER = ("privilege_shift", "semantic_path", "sink", "ingress", "sensitive_wrapper", "state_mutation",
                   "custom_parsing", "parser", "middleware", "validator", "suppression", "public_api")
 SKIPPED = {"SKIPPED_NA", "SKIPPED_POLICY"}
-SEMGREP_ENGINE_FAMILY = "semgrep_family"
-_SEMGREP_FAMILY_ALIASES = frozenset({"semgrep", "tool-semgrep", "opengrep", "tool-opengrep"})
-_CODEQL_FAMILY_ALIASES = frozenset({"codeql", "tool-codeql", "codeql-sarif", "job_codeql_analysis"})
-_CLANGSA_FAMILY_ALIASES = frozenset({
-    "clang-static-analyzer",
-    "clang-static-analysis",
-    "tool-clang-static-analysis",
-    "clangsa",
-})
-
-
-def corroborating_tool_family(tool_name: str | None) -> str:
-    """Normalize scanner identifiers into independent rule-engine families."""
-    token = str(tool_name or "").strip().lower()
-    if not token:
-        return ""
-    token = token.split(":", 1)[0].strip()
-    if not token:
-        return ""
-    if token in _SEMGREP_FAMILY_ALIASES:
-        return SEMGREP_ENGINE_FAMILY
-    if token in _CODEQL_FAMILY_ALIASES:
-        return "codeql"
-    if token in _CLANGSA_FAMILY_ALIASES:
-        return "clang-static-analysis"
-    return token.removeprefix("tool-")
-
-
-def independent_corroborating_families(tools: Iterable[str | None]) -> tuple[str, ...]:
-    """Return sorted distinct independent rule-engine families across ``tools``."""
-    return tuple(sorted({fam for raw in tools if (fam := corroborating_tool_family(raw))}))
-
-
-def count_corroborating_tool_families(tools: Iterable[str | None]) -> int:
-    """Count independent corroborating engine families (semgrep + opengrep == 1, semgrep + codeql == 2)."""
-    return len(independent_corroborating_families(tools))
 
 
 def _spans_overlap_or_bucket(
@@ -254,17 +223,30 @@ def normalize_corroborated_sast_cluster(
     """Normalize a SAST corroboration cluster to count independent engine families while preserving raw tools."""
     raw_scanners = sorted(
         {
-            str(scanner).strip()
-            for scanner in (*(cluster.get("corroborating_scanners") or ()), *extra_tools)
-            if str(scanner).strip()
+            cleaned
+            for scanner in (
+                *(cluster.get("corroborating_scanners") or ()),
+                *(tok for tok in (cluster.get("corroborating_tools") or ())
+                  if str(tok or "").strip() and str(tok).strip() != SEMGREP_ENGINE_FAMILY),
+                *extra_tools,
+            )
+            if (cleaned := str(scanner or "").strip()) and cleaned != SEMGREP_ENGINE_FAMILY
         }
     )
-    families = independent_corroborating_families(raw_scanners)
+    family_inputs = (
+        raw_scanners
+        if raw_scanners
+        else [*(cluster.get("corroborating_tools") or ()), *(cluster.get("corroborating_tool_families") or ())]
+    )
+    families = independent_corroborating_families(family_inputs)
     normalized = dict(cluster)
     normalized["corroborating_scanners"] = raw_scanners
+    normalized["corroborating_tools"] = list(families)
     normalized["corroborating_tool_families"] = list(families)
     normalized["raw_corroboration_count"] = len(raw_scanners)
     normalized["corroboration_count"] = len(families)
+    normalized["corroborating_family_count"] = len(families)
+    normalized["corroborating_tool_count"] = len(families)
     normalized["multi_tool_corroborated"] = len(families) >= 2
     return normalized
 
@@ -333,9 +315,12 @@ def corroborate_sast_loci(
             "end_line": grp["end_line"],
             "cwe_family": grp["cwe_family"],
             "corroborating_scanners": raw_scanners,
+            "corroborating_tools": list(families),
             "corroborating_tool_families": list(families),
             "raw_corroboration_count": len(raw_scanners),
             "corroboration_count": len(families),
+            "corroborating_family_count": len(families),
+            "corroborating_tool_count": len(families),
             "multi_tool_corroborated": len(families) >= 2,
             "observations": grp["observations"],
         })
@@ -1485,7 +1470,9 @@ def build_job() -> Job:
                                "language": record["language"], "component_id": record["component_id"],
                                "start_line": 1, "features": features, "evidence": list(dict.fromkeys(evidence)),
                                "corroborating_scanners": file_scanners_sorted,
+                               "corroborating_tools": list(file_families),
                                "corroborating_tool_families": file_families,
+                               "corroborating_family_count": len(file_families),
                                "corroborating_tool_count": len(file_families),
                                "multi_tool_corroborated": len(file_families) >= 2,
                                "coupling_lower_bound": coupling.get("coupling_lower_bound", False),
@@ -1559,7 +1546,9 @@ def build_job() -> Job:
                     "anonymous": item["anonymous"], "parent_function": item["parent_function"],
                     "features": unit_features, "evidence": list(dict.fromkeys(links)),
                     "corroborating_scanners": fn_scanners_sorted,
+                    "corroborating_tools": list(fn_families),
                     "corroborating_tool_families": fn_families,
+                    "corroborating_family_count": len(fn_families),
                     "corroborating_tool_count": len(fn_families),
                     "multi_tool_corroborated": len(fn_families) >= 2,
                     "metrics": {key: item[key] for key in (
@@ -1967,10 +1956,22 @@ def build_job() -> Job:
                                                    "missing_features", "composite_modifiers")}
             if item.get("hunt_priority_reason"):
                 base["hunt_priority_reason"] = item["hunt_priority_reason"]
-            if item.get("corroborating_scanners"):
-                base["corroborating_scanners"] = list(item["corroborating_scanners"])
-                base["corroborating_tool_families"] = list(item.get("corroborating_tool_families") or ())
-                base["corroborating_tool_count"] = int(item.get("corroborating_tool_count") or 0)
+            if item.get("corroborating_scanners") or item.get("corroborating_tool_families"):
+                fams = list(item.get("corroborating_tool_families") or ())
+                fam_count = int(
+                    item.get("corroborating_family_count")
+                    if item.get("corroborating_family_count") is not None
+                    else len(fams)
+                )
+                base["corroborating_scanners"] = list(item.get("corroborating_scanners") or ())
+                base["corroborating_tools"] = list(item.get("corroborating_tools") or fams)
+                base["corroborating_tool_families"] = fams
+                base["corroborating_family_count"] = fam_count
+                base["corroborating_tool_count"] = int(
+                    item.get("corroborating_tool_count")
+                    if item.get("corroborating_tool_count") is not None
+                    else fam_count
+                )
                 base["multi_tool_corroborated"] = bool(item.get("multi_tool_corroborated"))
             return base
 

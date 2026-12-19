@@ -22,44 +22,237 @@
 // destination objects: `destination_object_bytes` is always -1.
 import python
 import semmle.python.dataflow.new.DataFlow
+import semmle.python.Concepts
+import semmle.python.Frameworks
 import GraphExport
 
-/** A variable read anywhere inside `e` (`e` itself included). */
-Variable mentioned(Expr e) {
-  exists(Name n | n = e.getASubExpression*() and n.isUse() and result = n.getVariable())
+/** Catalog API sink call and operand, matching `GraphExport::sink(sinkNode, operandNode, argumentIndex, _, _)` without all-pairs `argumentIndex`. */
+private predicate apiSinkCandidate(DataFlow::CallCfgNode call, DataFlow::Node operand, int arg) {
+  exists(string mod, string api |
+    GraphExport::apiCallName(call, mod, api) and
+    GraphExport::apiSinkArgument(mod, api, arg)
+  |
+    arg >= 0 and operand = call.getArg(arg)
+    or
+    arg = -1 and operand = call
+  )
 }
 
-/** The branch condition of the condition block `guard`. */
-Expr conditionOf(ConditionBlock guard) { result = guard.getLastNode().getNode() }
+private predicate isApiSinkCall(DataFlow::Node n) { apiSinkCandidate(n, _, _) }
 
-/** A single-operator comparison condition. */
+/** Concepts model sink candidate, matching `GraphExport::modelSink`. */
+private predicate modelSinkCandidate(DataFlow::Node sinkNode, DataFlow::Node operand) {
+  exists(SqlExecution e | sinkNode = e and operand = e.getSql())
+  or
+  exists(SystemCommandExecution e | sinkNode = e and operand = e.getCommand())
+  or
+  exists(FileSystemAccess e | sinkNode = e and operand = e.getAPathArgument())
+  or
+  exists(Http::Client::Request e | sinkNode = e and operand = e.getAUrlPart())
+  or
+  exists(Decoding e | e.mayExecuteInput() and sinkNode = e and operand = e.getAnInput())
+  or
+  exists(CodeExecution e | sinkNode = e and operand = e.getCode())
+  or
+  exists(Ldap::LdapExecution e | sinkNode = e and operand = e.getFilter())
+  or
+  exists(XML::XPathExecution e | sinkNode = e and operand = e.getXPath())
+  or
+  exists(XML::XmlParsing e | e.vulnerableTo(_) and sinkNode = e and operand = e.getAnInput())
+  or
+  exists(TemplateConstruction e | sinkNode = e and operand = e.getSourceArg())
+  or
+  exists(Http::Server::HttpRedirectResponse e |
+    sinkNode = e and operand = e.getRedirectLocation()
+  )
+  or
+  exists(Http::Server::ResponseHeaderWrite e | sinkNode = e and operand = e.getValueArg())
+  or
+  exists(RegexExecution e | sinkNode = e and operand = e.getRegex())
+  or
+  exists(Logging e | sinkNode = e and operand = e.getAnInput())
+  or
+  exists(Http::Server::HttpResponse e | sinkNode = e and operand = e.getBody())
+  or
+  exists(NoSqlExecution e | sinkNode = e and operand = e.getQuery())
+}
+
+/** Bound positional argument index of `operand` in `sinkNode`, else -1 (never evaluated unanchored). */
+bindingset[sinkNode, operand]
+pragma[inline]
+private int boundArgumentIndex(DataFlow::Node sinkNode, DataFlow::Node operand) {
+  if operand = sinkNode.(DataFlow::CallCfgNode).getArg(_)
+  then result = min(int i | operand = sinkNode.(DataFlow::CallCfgNode).getArg(i))
+  else result = -1
+}
+
+/** Exported sink node, operand node, and positional argument index. */
+predicate exportedSinkNode(DataFlow::Node sinkNode, DataFlow::Node operandNode, int argumentIndex) {
+  GraphExport::nodeInSource(sinkNode) and
+  GraphExport::exportedNode(sinkNode) and
+  (
+    apiSinkCandidate(sinkNode, operandNode, argumentIndex)
+    or
+    not isApiSinkCall(sinkNode) and
+    modelSinkCandidate(sinkNode, operandNode) and
+    argumentIndex = boundArgumentIndex(sinkNode, operandNode)
+  )
+}
+
+/** Exported sink candidate with an AST expression operand. */
+predicate exportedSinkOperand(DataFlow::Node sinkNode, Expr operand, int argumentIndex) {
+  exists(DataFlow::Node operandNode |
+    exportedSinkNode(sinkNode, operandNode, argumentIndex) and
+    operand = operandNode.asExpr()
+  )
+}
+
+/** A scope that contains at least one exported sink candidate. */
+Scope exportedSinkScope() {
+  exists(DataFlow::Node sinkNode |
+    exportedSinkNode(sinkNode, _, _) and
+    result = sinkNode.getScope()
+  )
+}
+
+/** The branch condition of the condition block `guard` in an exported sink scope. */
+Expr conditionOf(ConditionBlock guard) {
+  guard.getScope() = exportedSinkScope() and
+  result = guard.getLastNode().getNode()
+}
+
+/** Root test expression of an `If`, `IfExp`, `While`, or `ConditionBlock` in `scope`. */
+Expr guardTestRoot(Scope scope) {
+  scope = exportedSinkScope() and
+  (
+    exists(If i | i.getScope() = scope and result = i.getTest())
+    or
+    exists(IfExp ie | ie.getScope() = scope and result = ie.getTest())
+    or
+    exists(While w | w.getScope() = scope and result = w.getTest())
+    or
+    exists(ConditionBlock guard | guard.getScope() = scope and result = conditionOf(guard))
+  )
+}
+
+/** Sub-expression of a branch guard test in `scope` (`If.getTest().getASubExpression*()`, `IfExp.getTest().getASubExpression*()`, etc.). */
+predicate guardTestSubExpr(Scope scope, Expr sub) {
+  exists(Expr root | root = guardTestRoot(scope) |
+    sub = root.getASubExpression*() and
+    sub.getScope() = scope
+  )
+}
+
+/** A single-operator comparison condition in a guard test. */
 Compare comparison(ConditionBlock guard) {
-  result = conditionOf(guard) and count(result.getAComparator()) = 1
+  result = conditionOf(guard) and
+  guardTestSubExpr(guard.getScope(), result) and
+  count(result.getAComparator()) = 1
+}
+
+/** Sub-expression of an exported sink operand (`operand` itself included) in `scope`. */
+predicate sinkOperandSubExpr(Scope scope, Expr operand, Expr sub) {
+  exists(DataFlow::Node sinkNode |
+    exportedSinkOperand(sinkNode, operand, _) and
+    scope = sinkNode.getScope() and
+    sub = operand.getASubExpression*() and
+    sub.getScope() = scope
+  )
+}
+
+/** Sub-expression of `guard`'s branch condition in `guard`'s scope. */
+predicate guardConditionSubExpr(ConditionBlock guard, Expr sub) {
+  exists(Expr cond | cond = conditionOf(guard) |
+    guardTestSubExpr(guard.getScope(), sub) and
+    sub = cond.getASubExpression*()
+  )
+}
+
+/** A variable read anywhere inside the exported sink `operand`. */
+Variable mentionedInOperand(Scope scope, Expr operand) {
+  exists(Name n |
+    sinkOperandSubExpr(scope, operand, n) and
+    n.isUse() and
+    result = n.getVariable()
+  )
+}
+
+/** A variable read anywhere inside `guard`'s branch condition. */
+Variable mentionedInGuard(ConditionBlock guard) {
+  exists(Name n |
+    guardConditionSubExpr(guard, n) and
+    n.isUse() and
+    result = n.getVariable()
+  )
+}
+
+/** A variable read anywhere inside `arm` of a single-operator guard comparison `c`. */
+pragma[inline]
+Variable mentionedInCompareArm(Compare c, Expr arm) {
+  c = comparison(_) and
+  arm = [c.getLeft(), c.getComparator(0)] and
+  exists(Name n | n = arm.getASubExpression*() and n.isUse() and result = n.getVariable())
 }
 
 /** `guard` is evaluated against `operand` of a sink candidate. */
 predicate sinkGuardOperand(ConditionBlock guard, Expr operand) {
-  exists(DataFlow::Node sinkNode, DataFlow::Node operandNode |
-    GraphExport::sink(sinkNode, operandNode, _, _, _) and
-    operand = operandNode.asExpr() and
+  exists(DataFlow::Node sinkNode |
+    exportedSinkOperand(sinkNode, operand, _) and
     guardState(sinkNode, operand, guard, _, _)
   )
 }
 
-/** `guard` compares an expression the operand's value locally flows from or shares a variable with. */
+/** Anchored dataflow node of a comparison operand in `guard`. */
+predicate guardComparisonNode(ConditionBlock guard, Expr operand, DataFlow::Node guardNode) {
+  sinkGuardOperand(guard, operand) and
+  exists(Compare c, Expr compared |
+    c = comparison(guard) and
+    compared = [c.getLeft(), c.getComparator(0)] and
+    guardTestSubExpr(guard.getScope(), compared) and
+    guardNode.asExpr() = compared and
+    guardNode.getScope() = guard.getScope()
+  )
+}
+
+/** Anchored dataflow node of a sub-expression of the sink `operand` evaluated against `guard`. */
+predicate sinkOperandFlowNode(ConditionBlock guard, Expr operand, DataFlow::Node operandSubNode) {
+  sinkGuardOperand(guard, operand) and
+  exists(Expr sub |
+    sinkOperandSubExpr(guard.getScope(), operand, sub) and
+    operandSubNode.asExpr() = sub and
+    operandSubNode.getScope() = guard.getScope()
+  )
+}
+
+/** Intraprocedural local dataflow anchored to scopes containing an exported sink. */
+pragma[inline]
+predicate anchoredLocalFlow(DataFlow::Node fromNode, DataFlow::Node toNode) {
+  fromNode.getScope() = exportedSinkScope() and
+  fromNode.getScope() = toNode.getScope() and
+  DataFlow::localFlow(fromNode, toNode)
+}
+
+/** `guard` compares an expression the operand's value locally flows from/to or shares a variable with. */
 predicate comparesOperand(ConditionBlock guard, Expr operand) {
   sinkGuardOperand(guard, operand) and
-  exists(Expr compared, Compare c |
-    c = comparison(guard) and compared = [c.getLeft(), c.getComparator(0)]
-  |
-    exists(Variable v |
+  (
+    exists(Compare c, Expr compared, Variable v, Expr sub |
+      c = comparison(guard) and
+      compared = [c.getLeft(), c.getComparator(0)] and
       compared.(Name).getVariable() = v and
-      operand.getASubExpression*().(Name).getVariable() = v
+      sinkOperandSubExpr(guard.getScope(), operand, sub) and
+      sub.(Name).getVariable() = v
     )
     or
     exists(DataFlow::Node fromNode, DataFlow::Node toNode |
-      fromNode.asExpr() = compared and toNode.asExpr() = operand.getASubExpression*() and
-      DataFlow::localFlow(fromNode, toNode)
+      (
+        guardComparisonNode(guard, operand, fromNode) and
+        sinkOperandFlowNode(guard, operand, toNode)
+        or
+        sinkOperandFlowNode(guard, operand, fromNode) and
+        guardComparisonNode(guard, operand, toNode)
+      ) and
+      anchoredLocalFlow(fromNode, toNode)
     )
   )
 }
@@ -69,7 +262,7 @@ string constrains(ConditionBlock guard, Expr operand) {
   if comparesOperand(guard, operand)
   then result = "true"
   else
-    if mentioned(operand) = mentioned(conditionOf(guard))
+    if mentionedInOperand(guard.getScope(), operand) = mentionedInGuard(guard)
     then result = "unknown"
     else result = "false"
 }
@@ -87,10 +280,10 @@ string boundDisplay(ConditionBlock guard, Expr operand) {
   sinkGuardOperand(guard, operand) and
   (
     exists(Compare c | c = comparison(guard) |
-      if mentioned(c.getLeft()) = mentioned(operand)
+      if mentionedInCompareArm(c, c.getLeft()) = mentionedInOperand(guard.getScope(), operand)
       then result = c.getComparator(0).toString()
       else
-        if mentioned(c.getComparator(0)) = mentioned(operand)
+        if mentionedInCompareArm(c, c.getComparator(0)) = mentionedInOperand(guard.getScope(), operand)
         then result = c.getLeft().toString()
         else result = c.getComparator(0).toString()
     )
@@ -158,11 +351,15 @@ predicate operandColumns(
   )
 }
 
-BasicBlock sinkBlock(DataFlow::Node sinkNode) { result = sinkNode.asCfgNode().getBasicBlock() }
+BasicBlock sinkBlock(DataFlow::Node sinkNode) {
+  exportedSinkNode(sinkNode, _, _) and
+  result = sinkNode.asCfgNode().getBasicBlock()
+}
 
 predicate guardState(
   DataFlow::Node sinkNode, Expr operand, ConditionBlock guard, string state, string polarity
 ) {
+  exportedSinkOperand(sinkNode, operand, _) and
   guard.getScope() = sinkNode.getScope() and
   (
     exists(boolean testIsTrue | guard.controls(sinkBlock(sinkNode), testIsTrue) |
@@ -171,7 +368,7 @@ predicate guardState(
     )
     or
     not guard.controls(sinkBlock(sinkNode), _) and
-    mentioned(operand) = mentioned(conditionOf(guard)) and
+    mentionedInOperand(sinkNode.getScope(), operand) = mentionedInGuard(guard) and
     polarity = "unknown" and
     (
       if sinkBlock(sinkNode).strictlyDominates(guard)
@@ -192,14 +389,16 @@ query predicate guards(
   int rhs_start_column, int rhs_end_line, int rhs_end_column, string rhs_kind, string rhs_value,
   int destination_object_bytes
 ) {
-  exists(DataFlow::Node sinkNode, DataFlow::Node operandNode, Expr operand |
-    GraphExport::sink(sinkNode, operandNode, argument_index, _, _) and
-    operand = operandNode.asExpr() and
+  exists(DataFlow::Node sinkNode, DataFlow::Node operandNode |
+    exportedSinkNode(sinkNode, operandNode, argument_index) and
     GraphExport::locationColumns(sinkNode.getLocation(), sink_path, sink_start_line,
       sink_start_column, sink_end_line, sink_end_column) and
     destination_object_bytes = -1
   |
-    exists(ConditionBlock guard | guardState(sinkNode, operand, guard, guard_state, polarity) |
+    exists(Expr operand, ConditionBlock guard |
+      operand = operandNode.asExpr() and
+      guardState(sinkNode, operand, guard, guard_state, polarity)
+    |
       GraphExport::locationColumns(conditionOf(guard).getLocation(), condition_path,
         condition_start_line, condition_start_column, condition_end_line, condition_end_column) and
       condition_display = conditionOf(guard).toString() and
@@ -213,7 +412,14 @@ query predicate guards(
         rhs_end_column, rhs_kind, rhs_value)
     )
     or
-    not exists(ConditionBlock guard | guard.controls(sinkBlock(sinkNode), _)) and
+    (
+      not exists(operandNode.asExpr())
+      or
+      not exists(ConditionBlock guard |
+        guard.getScope() = sinkNode.getScope() and
+        guard.controls(sinkBlock(sinkNode), _)
+      )
+    ) and
     guard_state = "none" and
     polarity = "unknown" and
     condition_path = "" and
