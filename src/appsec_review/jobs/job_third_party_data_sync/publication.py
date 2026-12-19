@@ -99,6 +99,24 @@ class HttpDownloader:
             }
 
 
+def compute_snapshot_id(unsigned: Mapping[str, Any]) -> str:
+    return "sha256-" + hashlib.sha256(canonical_json(unsigned)).hexdigest()[:24]
+
+
+def matches_snapshot_content_id(snapshot_id: str, unsigned: Mapping[str, Any]) -> bool:
+    if not isinstance(snapshot_id, str) or not snapshot_id:
+        return False
+    if snapshot_id == compute_snapshot_id(unsigned):
+        return True
+    legacy_bytes = json.dumps(
+        unsigned,
+        sort_keys=True,
+        separators=(",", ":"),
+        ensure_ascii=False,
+    ).encode("utf-8")
+    return snapshot_id == "sha256-" + hashlib.sha256(legacy_bytes).hexdigest()[:24]
+
+
 def publish_snapshot(
     root: Path,
     *,
@@ -129,7 +147,7 @@ def publish_snapshot(
     }
     if current() is not None:
         unsigned["publication_provenance"] = "required-v1"
-    snapshot_id = "sha256-" + hashlib.sha256(canonical_json(unsigned)).hexdigest()[:24]
+    snapshot_id = compute_snapshot_id(unsigned)
     manifest = {**unsigned, "snapshot_id": snapshot_id}
     if max_manifest_bytes is not None and len(canonical_json(manifest)) > max_manifest_bytes:
         raise ValueError(f"{feed_id} manifest exceeds its byte bound")

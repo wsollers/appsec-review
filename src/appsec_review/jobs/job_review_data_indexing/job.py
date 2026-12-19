@@ -57,6 +57,7 @@ from appsec_review.jobs.artifacts import (
     OWASP_CONTROL_GAPS,
     PRECOMPUTED_PRODUCTS,
     REVIEW_INDEX_MANIFEST,
+    SANITIZER_BUILD_SUMMARY,
     VALIDATION_SNAPSHOT,
 )
 from appsec_review.retrieval.core import resolve_context_manifest
@@ -314,7 +315,10 @@ def _streaming_file_sha256(path: Path, *, drop_cache: bool = True) -> str:
 
 def _verify_and_record_feed_current(root: Path, feed: str) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
     from copy import deepcopy
-    from appsec_review.jobs.job_third_party_data_sync.publication import POINTER_SCHEMAS
+    from appsec_review.jobs.job_third_party_data_sync.publication import (
+        POINTER_SCHEMAS,
+        matches_snapshot_content_id,
+    )
     from appsec_review.storage import feed_provenance
     from appsec_review.storage.shared import REQUESTS, current, put_bytes, reference, safe_path, verify_reference
     from appsec_review.storage.validation import current_validation
@@ -346,7 +350,7 @@ def _verify_and_record_feed_current(root: Path, feed: str) -> tuple[dict[str, An
         raise ValueError("invalid snapshot manifest")
     if feed in feed_provenance.STEPS and feed != "nvd":
         unsigned = {key: value for key, value in manifest.items() if key != "snapshot_id"}
-        if manifest["snapshot_id"] != "sha256-" + digest(unsigned)[:24]:
+        if not matches_snapshot_content_id(manifest["snapshot_id"], unsigned):
             raise ValueError("public-feed snapshot content identity mismatch")
     elif feed == "nvd":
         from appsec_review.jobs.job_third_party_data_sync.steps.nvd_sync.feed import NvdPublisher
@@ -363,7 +367,7 @@ def _verify_and_record_feed_current(root: Path, feed: str) -> tuple[dict[str, An
     if owner is not None:
         claim = feed_provenance._claim(owner)
         _, config = feed_provenance._configured_root(owner.run_root, claim, feed)
-        fingerprint = digest({"feed_id": feed, "manifest": manifest_ref, "mode": mode})
+        fingerprint = feed_provenance._digest({"feed_id": feed, "manifest": manifest_ref, "mode": mode})
         slot_rel = (
             owner._slot("feed-snapshot", fingerprint)
             if hasattr(owner, "_slot")
@@ -675,9 +679,42 @@ def threat_model_status(run_root: Path) -> dict[str, Any]:
     }
 
 
+def _select_sanitizer_summary_reference(handoff: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    outputs = handoff.get("outputs")
+    if isinstance(outputs, Mapping):
+        direct = (outputs.get("acceptance.publish_handoff") or {}).get("artifact")
+        if isinstance(direct, Mapping):
+            return direct
+    artifact_dir_marker = f"/out/{SANITIZER_BUILD_SUMMARY.name}/"
+    ranked: list[tuple[int, str, Mapping[str, Any]]] = []
+    for ref in handoff.get("artifacts") or ():
+        if not isinstance(ref, Mapping):
+            continue
+        raw_path = str(ref.get("path") or "")
+        if not raw_path:
+            continue
+        filename = Path(raw_path).name
+        in_summary_dir = artifact_dir_marker in raw_path and raw_path.endswith(".json")
+        if in_summary_dir and filename == "sanitizer-build-summary.json":
+            ranked.append((0, raw_path, ref))
+        elif in_summary_dir and filename == "sanitizer-build-handoff.json":
+            ranked.append((1, raw_path, ref))
+        elif in_summary_dir:
+            ranked.append((2, raw_path, ref))
+        elif filename == "sanitizer-build-summary.json":
+            ranked.append((3, raw_path, ref))
+        elif filename == "sanitizer-build-handoff.json":
+            ranked.append((4, raw_path, ref))
+    if not ranked:
+        return None
+    ranked.sort(key=lambda item: (item[0], item[1]))
+    return ranked[0][2]
+
+
 def sanitizer_status(run_root: Path, snapshot: str, *, disabled: bool = False) -> dict[str, Any]:
     """Read only the admitted summary, never the protected build tree or a floating handoff."""
     from appsec_review.jobs.engineering_contracts import SANITIZER_BUILD_HANDOFF_SCHEMA
+    from appsec_review.runtime.artifacts import completed_instances
     from appsec_review.storage.shared import safe_path
 
     job_id = "job_sanitizer_build"
@@ -689,23 +726,15 @@ def sanitizer_status(run_root: Path, snapshot: str, *, disabled: bool = False) -
     handoff = accepted.handoff
     if handoff["source_fingerprint"] != snapshot or handoff["target_snapshot"] != snapshot:
         raise ValueError("sanitizer summary target snapshot differs from indexing")
-    reference = (handoff.get("outputs", {}).get("acceptance.publish_handoff") or {}).get("artifact")
-    if not isinstance(reference, Mapping):
-        reference = next(
-            (
-                ref for ref in (handoff.get("artifacts") or ())
-                if isinstance(ref, Mapping)
-                and (
-                    str(ref.get("path", "")).endswith("/out/sanitizer_build_summary/sanitizer-build-handoff.json")
-                    or Path(str(ref.get("path", ""))).name == "sanitizer-build-handoff.json"
-                )
-            ),
-            None,
-        )
+    reference = _select_sanitizer_summary_reference(handoff)
     if not isinstance(reference, Mapping):
         return {"status": "unavailable", "reason": "accepted sanitizer handoff has no summary artifact"}
     path = safe_path(run_root, reference["path"])
-    if (safe_path(run_root, accepted.path).parent not in path.parents
+    accepted_attempt_dirs = {safe_path(run_root, accepted.path).parent.resolve()}
+    if isinstance(handoff.get("instances"), list):
+        for _inst, cur_dir, _st in completed_instances(Path(run_root).resolve(), job_id):
+            accepted_attempt_dirs.add(Path(cur_dir).resolve())
+    if (not (accepted_attempt_dirs & set(path.resolve().parents))
             or not any(ref["path"] == reference["path"] and ref["sha256"] == reference["sha256"]
                        for ref in handoff["artifacts"])):
         raise ValueError("sanitizer summary is not pinned to its accepted attempt")
