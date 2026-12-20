@@ -490,3 +490,44 @@ def test_finalize_report_suite_best_effort_never_raises(tmp_path: Path, monkeypa
 
     monkeypatch.setattr(suite_mod, "write_report_suite", _boom)
     assert finalize_report_suite(run_root) is None
+
+
+def test_remediation_extractors_resolve_nested_finding_claim_id(tmp_path: Path) -> None:
+    from appsec_review.reporting.suite import _run_extractor as rx
+
+    run_root = tmp_path / "run-nested-claim-id"
+    plan_att = run_root / "jobs" / "job_remediation_planning" / "default" / "attempt_0001"
+    (plan_att / "out" / "remediation_planning_summary").mkdir(parents=True)
+    (plan_att / "out" / "remediation_proposals" / "0").mkdir(parents=True)
+    (plan_att / "status.json").write_text(json.dumps({"terminal_status": "SUCCEEDED"}), encoding="utf-8")
+    (plan_att.parent / "current").symlink_to("attempt_0001")
+    finding_ref = {"claim_id": "claim-nested-001", "finding_package_id": "finding-nested-001", "sha256": "a" * 64}
+    (plan_att / "out" / "remediation_planning_summary" / "remediation-planning.json").write_text(
+        json.dumps({"items": [{"finding": finding_ref, "status": "proposal_generated", "reason": "guard"}]}),
+        encoding="utf-8",
+    )
+    (plan_att / "out" / "remediation_proposals" / "0" / "plan.json").write_text(
+        json.dumps({"finding": finding_ref, "status": "proposal_generated", "violated_invariant": "inv"}),
+        encoding="utf-8",
+    )
+
+    val_att = run_root / "jobs" / "job_remediation_validation" / "default" / "attempt_0001"
+    (val_att / "out" / "remediation_validation_summary").mkdir(parents=True)
+    (val_att / "out" / "remediation_validation_receipts" / "0").mkdir(parents=True)
+    (val_att / "status.json").write_text(json.dumps({"terminal_status": "SUCCEEDED"}), encoding="utf-8")
+    (val_att.parent / "current").symlink_to("attempt_0001")
+    (val_att / "out" / "remediation_validation_summary" / "remediation-validations.json").write_text(
+        json.dumps({"items": [{"finding": finding_ref, "status": "build_checked", "reason": "compiled"}]}),
+        encoding="utf-8",
+    )
+    (val_att / "out" / "remediation_validation_receipts" / "0" / "validation.json").write_text(
+        json.dumps({"finding": finding_ref, "status": "build_checked", "reason": "compiled"}),
+        encoding="utf-8",
+    )
+
+    proposals = rx._read_remediation_proposals(run_root)
+    validations = rx._read_remediation_validations(run_root)
+    assert set(proposals) == {"claim-nested-001"}
+    assert proposals["claim-nested-001"]["violated_invariant"] == "inv"
+    assert set(validations) == {"claim-nested-001"}
+    assert validations["claim-nested-001"]["status"] == "build_checked"

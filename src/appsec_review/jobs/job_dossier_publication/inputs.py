@@ -70,8 +70,72 @@ def _references(value: Any):
             yield from _references(item)
 
 
+def _enrich_for_remediation_intake(
+    run_root: Path,
+    pkg: Mapping[str, Any],
+    *,
+    promoted: Any = None,
+) -> Mapping[str, Any]:
+    if pkg.get("state") != "supported":
+        return pkg
+    fid = str(pkg.get("finding_package_id") or "")
+    extra_fields: dict[str, Any] = {}
+    raw_club = promoted.findings.get(fid) if promoted is not None and getattr(promoted, "findings", None) else None
+    if isinstance(raw_club, Mapping):
+        for k in ("severity", "technical_severity", "standalone_severity", "severity_floor", "composed_severity"):
+            if k not in pkg and isinstance(raw_club.get(k), str) and raw_club[k].strip():
+                extra_fields[k] = raw_club[k]
+        if "lead_severities" not in pkg and isinstance(raw_club.get("lead_severities"), list):
+            extra_fields["lead_severities"] = list(raw_club["lead_severities"])
+    if (
+        ("lead_severities" not in pkg or "composed_severity" not in pkg)
+        and isinstance(pkg.get("path"), str)
+        and isinstance(pkg.get("sha256"), str)
+    ):
+        resolved_run = Path(run_root).resolve()
+        pkg_disk = resolved_run / str(pkg["path"])
+        if pkg_disk.is_file():
+            try:
+                raw_pkg_doc = read_bound_json(
+                    resolved_run,
+                    {"path": str(pkg["path"]), "sha256": str(pkg["sha256"])},
+                )
+            except ValueError:
+                raw_pkg_doc = None
+            if isinstance(raw_pkg_doc, Mapping):
+                if (
+                    "lead_severities" not in pkg
+                    and "lead_severities" not in extra_fields
+                    and isinstance(raw_pkg_doc.get("lead_severities"), list)
+                ):
+                    extra_fields["lead_severities"] = list(raw_pkg_doc["lead_severities"])
+                if (
+                    "composed_severity" not in pkg
+                    and "composed_severity" not in extra_fields
+                    and isinstance(raw_pkg_doc.get("composed_severity"), str)
+                ):
+                    extra_fields["composed_severity"] = raw_pkg_doc["composed_severity"]
+    return {**pkg, **extra_fields} if extra_fields else pkg
+
+
+def _is_remediation_admitted(
+    run_root: Path,
+    finding: Mapping[str, Any],
+    *,
+    promoted: Any = None,
+) -> bool:
+    if finding.get("state") == "confirmed":
+        return True
+    if finding.get("state") != "supported":
+        return False
+    from appsec_review.jobs.job_remediation_planning.inputs import _admitted_supported_severity
+    enriched = _enrich_for_remediation_intake(run_root, finding, promoted=promoted)
+    return _admitted_supported_severity(enriched) in {"critical", "high"}
+
+
 def accepted_producer(root: Path, job: str, review: Mapping[str, str], findings: Mapping[str, Any],
-                      settings: DossierPublicationSettings) -> dict[str, Any] | None:
+                      settings: DossierPublicationSettings, *,
+                      promoted: Any = None) -> dict[str, Any] | None:
     try:
         bound = accepted_handoff_binding(root, job, lookup=accepted_handoff)
     except ValueError as exc:
@@ -102,7 +166,7 @@ def accepted_producer(root: Path, job: str, review: Mapping[str, str], findings:
         if binding.finding_package_id in seen:
             raise IntegrityError("dossier producer repeats a finding outcome: " + job)
         seen.add(binding.finding_package_id)
-        if job != "job_poc_generation" and expected["state"] != "confirmed":
+        if job != "job_poc_generation" and not _is_remediation_admitted(root, expected, promoted=promoted):
             raise IntegrityError("remediation attachment is not for a confirmed finding")
         if job == "job_poc_generation":
             verify_nonexecution_assurance(row)
@@ -210,7 +274,7 @@ def load_inputs(root: Path, verified: Mapping[str, Any], settings: DossierPublic
         scope = bound_json(root, scope_output["artifact"], settings.max_artifact_bytes)
         manifest = {"path": scope["manifest_path"], "sha256": scope["manifest_sha256"]}
     resolve_bound(root, manifest)
-    producers = {job: accepted_producer(root, job, review_ref, findings, settings) for job in PRODUCERS}
+    producers = {job: accepted_producer(root, job, review_ref, findings, settings, promoted=promoted) for job in PRODUCERS}
     planning = producers["job_remediation_planning"]
     validation = producers["job_remediation_validation"]
     if validation is not None:

@@ -288,3 +288,21 @@ def test_attachments_cover_poc_compile_files_language_pin_and_corrupt_handoff_er
     snap = {**chain_fx.review, **chain_out}
     with pytest.raises(IntegrityError, match="changed during gate publication"):
         intake.reverify_snapshot(chain_fx.root, snap)
+
+
+def test_verify_attachments_admits_high_supported_remediation_intake(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fixture = Fixture(tmp_path / "high-sup-gate", monkeypatch)
+    fixture.review["packages"][0]["state"] = "supported"
+    fixture.review["packages"][0]["ship_block"] = {
+        "policy": "ship-block-policy/1",
+        "status": "needs_verification",
+        "technical_severity": "high",
+    }
+    planning = fixture.planning()
+    fixture.publish("remediation_planning", planning)
+    fixture.publish("remediation_validation", fixture.validation(planning))
+    verified = fixture.verify("remediation_planning", "remediation_validation")
+    assert len(verified["attachments"]["remediation_planning"]) == 1
+    assert len(verified["attachments"]["remediation_validation"]) == 1

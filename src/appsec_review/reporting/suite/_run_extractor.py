@@ -1184,7 +1184,10 @@ def _extract_findings_summary_from_trackers_and_jobs(
                     attack_chains_count += len(cdoc["chains"])
 
     pocs_summary = _quick_count_job_summary(run_root, "job_poc_generation", "poc_generation_summary/poc-generation.json", include_inflight=include_inflight)
-    rem_summary = _quick_count_job_summary(run_root, "job_remediation_planning", "remediation_proposals/remediation-planning.json", include_inflight=include_inflight)
+    rem_summary = (
+        _quick_count_job_summary(run_root, "job_remediation_planning", "remediation_planning_summary/remediation-planning.json", include_inflight=include_inflight)
+        or _quick_count_job_summary(run_root, "job_remediation_planning", "remediation_proposals/remediation-planning.json", include_inflight=include_inflight)
+    )
     val_summary = _quick_count_job_summary(run_root, "job_remediation_validation", "remediation_validation_summary/remediation-validations.json", include_inflight=include_inflight)
 
     lanes = t_sum.get("lanes") if isinstance(t_sum.get("lanes"), Mapping) else {}
@@ -2067,6 +2070,20 @@ def _read_isr_findings_and_chains(
     return by_claim, chains
 
 
+def _extract_row_claim_id(doc: Mapping[str, Any]) -> str:
+    """Resolve ``claim_id`` from either top-level ``claim_id`` or nested ``finding`` / ``finding_package``."""
+    direct = str(doc.get("claim_id") or "").strip()
+    if direct:
+        return direct
+    for nested_key in ("finding", "finding_package"):
+        nested = doc.get(nested_key)
+        if isinstance(nested, Mapping):
+            cid = str(nested.get("claim_id") or "").strip()
+            if cid:
+                return cid
+    return ""
+
+
 def _read_remediation_proposals(
     run_root: Path,
     *,
@@ -2078,13 +2095,18 @@ def _read_remediation_proposals(
     for loc in _scan_job_attempts(run_root, include_inflight=include_inflight):
         if loc.job_id != "job_remediation_planning":
             continue
-        pdir = loc.attempt_dir / "out" / "remediation_proposals"
-        if not pdir.is_dir():
-            continue
+        out_root = loc.attempt_dir / "out"
+        pdir = out_root / "remediation_proposals"
 
         # 1) Read index / summary outcomes if present
-        for idx_name in ("remediation-planning.json", "outcomes.json", "index.json"):
-            idoc = read_json_ro(pdir / idx_name)
+        summary_candidates = [
+            out_root / "remediation_planning_summary" / "remediation-planning.json",
+            pdir / "remediation-planning.json",
+            pdir / "outcomes.json",
+            pdir / "index.json",
+        ]
+        for idx_path in summary_candidates:
+            idoc = read_json_ro(idx_path)
             if not isinstance(idoc, Mapping):
                 continue
             rows = idoc.get("outcomes") or idoc.get("proposals") or idoc.get("items") or []
@@ -2092,12 +2114,15 @@ def _read_remediation_proposals(
                 for row in rows:
                     if not isinstance(row, Mapping):
                         continue
-                    cid = str(row.get("claim_id") or "").strip()
+                    cid = _extract_row_claim_id(row)
                     if not cid:
                         continue
                     entry = by_claim.setdefault(cid, {"claim_id": cid})
                     entry.setdefault("status", str(row.get("status") or "none"))
                     entry.setdefault("reason", str(row.get("reason") or row.get("summary") or ""))
+
+        if not pdir.is_dir():
+            continue
 
         # 2) Walk per-proposal subdirectories (<idx>/plan.json, patch.json, source-context.json)
         try:
@@ -2112,7 +2137,9 @@ def _read_remediation_proposals(
                 continue
             plan_map = plan_doc if isinstance(plan_doc, Mapping) else {}
             patch_map = patch_doc if isinstance(patch_doc, Mapping) else {}
-            cid = str(plan_map.get("claim_id") or patch_map.get("claim_id") or sdir.name).strip()
+            cid = _extract_row_claim_id(plan_map) or _extract_row_claim_id(patch_map)
+            if not cid and sdir.name.startswith("claim-"):
+                cid = sdir.name.strip()
             if not cid:
                 continue
 
@@ -2140,9 +2167,11 @@ def _read_remediation_proposals(
             if fp.name in ("remediation-planning.json", "outcomes.json", "index.json"):
                 continue
             doc = read_json_ro(fp)
-            if not isinstance(doc, Mapping) or not doc.get("claim_id"):
+            if not isinstance(doc, Mapping):
                 continue
-            cid = str(doc["claim_id"]).strip()
+            cid = _extract_row_claim_id(doc)
+            if not cid:
+                continue
             entry = by_claim.setdefault(cid, {"claim_id": cid})
             entry.setdefault("status", str(doc.get("status") or "proposal_generated"))
             entry.setdefault("reason", str(doc.get("reason") or doc.get("summary") or ""))
@@ -2172,7 +2201,7 @@ def _read_remediation_validations(
                 for row in rows:
                     if not isinstance(row, Mapping):
                         continue
-                    cid = str(row.get("claim_id") or "").strip()
+                    cid = _extract_row_claim_id(row)
                     if not cid:
                         continue
                     entry = by_claim.setdefault(cid, {"claim_id": cid})
@@ -2202,7 +2231,9 @@ def _read_remediation_validations(
                     vmap = vdoc if isinstance(vdoc, Mapping) else {}
                     smap = sem_doc if isinstance(sem_doc, Mapping) else {}
                     bmap = bld_doc if isinstance(bld_doc, Mapping) else {}
-                    cid = str(vmap.get("claim_id") or smap.get("claim_id") or bmap.get("claim_id") or "").strip()
+                    cid = _extract_row_claim_id(vmap) or _extract_row_claim_id(smap) or _extract_row_claim_id(bmap)
+                    if not cid and child.name.startswith("claim-"):
+                        cid = child.name.strip()
                     if not cid:
                         continue
                     entry = by_claim.setdefault(cid, {"claim_id": cid})
@@ -2219,10 +2250,14 @@ def _read_remediation_validations(
                             if k in bmap
                         } or dict(bmap)
                 elif child.is_file() and child.suffix == ".json":
-                    doc = read_json_ro(child)
-                    if not isinstance(doc, Mapping) or not doc.get("claim_id"):
+                    if child.name in ("outcomes.json", "remediation-validations.json", "index.json"):
                         continue
-                    cid = str(doc["claim_id"]).strip()
+                    doc = read_json_ro(child)
+                    if not isinstance(doc, Mapping):
+                        continue
+                    cid = _extract_row_claim_id(doc)
+                    if not cid:
+                        continue
                     entry = by_claim.setdefault(cid, {"claim_id": cid})
                     entry.setdefault("status", str(doc.get("status") or doc.get("validation_status") or "none"))
                     entry.setdefault("reason", str(doc.get("reason") or doc.get("summary") or ""))

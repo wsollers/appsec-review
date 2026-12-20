@@ -618,3 +618,42 @@ def test_dossier_settings_supports_large_projection_artifacts() -> None:
             **cfg.job(JOB_ID).settings,
             "max_artifact_bytes": 268_435_457,
         })
+
+
+def test_high_severity_supported_finding_remediation_attachment_is_admitted(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    env = _seed_env(tmp_path, monkeypatch)
+    cfg = settings(render_pdf=False)
+    high_sup_finding = dict(
+        env.source["finding"],
+        state="supported",
+        ship_block={"policy": "ship-block-policy/1", "status": "needs_verification", "technical_severity": "high"},
+    )
+    high_sup_claim = dict(env.source["claim"], state="supported")
+    env.verified["packages"] = [high_sup_finding]
+    env.verified["inputs"]["projection"] = _write(
+        env.root,
+        "high-sup-proj.json",
+        {"claims": [high_sup_claim], "relations": {high_sup_claim["claim_id"]: env.source["relations"]}},
+    )
+    plan_ref = _write(
+        env.root,
+        "high-sup-plan.json",
+        {
+            "schema": REMEDIATION_PLAN_SCHEMA,
+            "run_id": env.root.name,
+            "finding": env.binding,
+            "status": "proposal_generated",
+            "upstream": {"review_handoff": env.verified["inputs"]["review_handoff"]},
+            "assurance": nonexecution_assurance(),
+        },
+    )
+    env.producer(
+        "job_remediation_planning",
+        REMEDIATION_PLANNING_SCHEMA,
+        REMEDIATION_PLANNING_HANDOFF_SCHEMA,
+        [{"finding": env.binding, "status": "proposal_generated", "reason": "High supported", "plan": plan_ref, "gap_ids": []}],
+    )
+    loaded = inputs.load_inputs(env.root, env.verified, cfg)
+    assert loaded["producers"]["job_remediation_planning"] is not None

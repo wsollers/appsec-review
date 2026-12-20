@@ -105,12 +105,67 @@ def capability(enabled: bool, *, handoff: dict[str, str] | None = None,
     return record
 
 
-def _finding(binding: Any, findings: Mapping[str, Mapping[str, Any]], *, confirmed: bool = False) -> dict[str, str]:
+def _is_remediation_admitted_finding(
+    run_root: Path,
+    finding: Mapping[str, Any],
+    *,
+    promoted: PromotedClubFindings | None = None,
+) -> bool:
+    if finding.get("state") == "confirmed":
+        return True
+    if finding.get("state") != "supported":
+        return False
+    from appsec_review.jobs.job_remediation_planning.inputs import _admitted_supported_severity
+    fid = str(finding.get("finding_package_id") or "")
+    extra_fields: dict[str, Any] = {}
+    raw_club = promoted.findings.get(fid) if promoted is not None and promoted.findings else None
+    if isinstance(raw_club, Mapping):
+        for k in ("severity", "technical_severity", "standalone_severity", "severity_floor", "composed_severity"):
+            if k not in finding and isinstance(raw_club.get(k), str) and raw_club[k].strip():
+                extra_fields[k] = raw_club[k]
+        if "lead_severities" not in finding and isinstance(raw_club.get("lead_severities"), list):
+            extra_fields["lead_severities"] = list(raw_club["lead_severities"])
+    if (
+        ("lead_severities" not in finding or "composed_severity" not in finding)
+        and isinstance(finding.get("path"), str)
+        and isinstance(finding.get("sha256"), str)
+    ):
+        resolved_run = Path(run_root).resolve()
+        pkg_disk = resolved_run / str(finding["path"])
+        if pkg_disk.is_file():
+            try:
+                raw_pkg_doc = read_bound_json(
+                    resolved_run,
+                    {"path": str(finding["path"]), "sha256": str(finding["sha256"])},
+                )
+            except ValueError:
+                raw_pkg_doc = None
+            if isinstance(raw_pkg_doc, Mapping):
+                if (
+                    "lead_severities" not in finding
+                    and "lead_severities" not in extra_fields
+                    and isinstance(raw_pkg_doc.get("lead_severities"), list)
+                ):
+                    extra_fields["lead_severities"] = list(raw_pkg_doc["lead_severities"])
+                if (
+                    "composed_severity" not in finding
+                    and "composed_severity" not in extra_fields
+                    and isinstance(raw_pkg_doc.get("composed_severity"), str)
+                ):
+                    extra_fields["composed_severity"] = raw_pkg_doc["composed_severity"]
+    enriched = {**finding, **extra_fields} if extra_fields else finding
+    return _admitted_supported_severity(enriched) in {"critical", "high"}
+
+
+def _finding(binding: Any, findings: Mapping[str, Mapping[str, Any]], *, confirmed: bool = False,
+             remediation_admitted: frozenset[str] | None = None) -> dict[str, str]:
     parsed = contracts.FindingBinding.from_mapping(binding)
     finding = findings.get(parsed.finding_package_id)
     require(finding is not None and finding["claim_id"] == parsed.claim_id and finding["sha256"] == parsed.sha256,
             "attachment belongs to a different finding or review")
     require(not confirmed or finding["state"] == "confirmed", "remediation requires a confirmed finding")
+    require(remediation_admitted is None or parsed.finding_package_id in remediation_admitted,
+            "remediation requires a confirmed finding")
     return parsed.as_dict()
 
 
@@ -237,10 +292,15 @@ def _remediation(run_root: Path, name: str, document: Mapping[str, Any], finding
                  promoted: PromotedClubFindings | None = None) -> list[dict[str, Any]]:
     effective_findings = _merge_promoted_findings(run_root, findings, bindings, promoted=promoted)
     key = "plan" if name == "remediation_planning" else "validation"
+    admitted_ids = frozenset(
+        identity
+        for identity, item in effective_findings.items()
+        if _is_remediation_admitted_finding(run_root, item, promoted=promoted)
+    )
     expected_schema = contracts.REMEDIATION_PLAN_SCHEMA if key == "plan" else contracts.REMEDIATION_VALIDATION_SCHEMA
     result = []
     for row in document["items"]:
-        finding = _finding(row["finding"], effective_findings, confirmed=True)
+        finding = _finding(row["finding"], effective_findings, remediation_admitted=admitted_ids)
         require(row["status"] in STATUSES[name], f"unsupported {name} status")
         ref = row[key]
         if ref is not None:
@@ -269,8 +329,7 @@ def _remediation(run_root: Path, name: str, document: Mapping[str, Any], finding
         result.append({"finding": finding, "status": row["status"], key: ref,
                        "gap_ids": list(row["gap_ids"]), **contracts.nonexecution_assurance()})
     ids = [row["finding"]["finding_package_id"] for row in result]
-    require(len(ids) == len(set(ids)) and set(ids) == {
-        identity for identity, finding in effective_findings.items() if finding["state"] == "confirmed"},
+    require(len(ids) == len(set(ids)) and set(ids) == admitted_ids,
         f"{name} does not exactly account for the confirmed finding intake")
     return sorted(result, key=lambda row: row["finding"]["finding_package_id"])
 
