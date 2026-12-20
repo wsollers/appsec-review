@@ -1101,3 +1101,35 @@ def test_peelf_graph_batch_roles_locations_details_and_job_batched_exe_viewer_ex
     assert defect0["enclosing_symbol"] == "parse_frame"
     assert defect0["diagram_provenance"]["3b"] == "exe_viewer_fanout"
     assert defect0["diagram_provenance"]["3c"] == "exe_viewer_cfg"
+
+
+def test_sanitize_handles_truncated_redacted_marker_and_caps_dense_cfg_edges() -> None:
+    from appsec_review.reporting.detailed_finding_report import (
+        FlowDiagram,
+        FlowEdge,
+        FlowNode,
+        assert_no_redaction_markers,
+        sanitize_flow_diagram,
+        sanitize_report_text,
+    )
+
+    cleaned = sanitize_report_text(' = req.get_header_value("<redacted:19 cha...")', code=True)
+    assert "<redacted:" not in cleaned.lower()
+    assert "[REDACTED]" in cleaned
+    assert_no_redaction_markers(cleaned, artifact_name="test")
+
+    nodes = tuple(FlowNode(node_id=f"bb_{i}", label=f"BB {i}", role="step") for i in range(32))
+    edges = tuple(
+        FlowEdge(
+            source=f"bb_{i}",
+            target=f"bb_{j}",
+            label="cfg" if j == i + 1 else "def-use",
+            style="solid" if j == i + 1 else "dashed",
+        )
+        for i in range(20)
+        for j in range(i + 1, 20)
+    )
+    assert len(edges) == 190
+    capped = sanitize_flow_diagram(FlowDiagram(nodes=nodes, edges=edges))
+    assert len(capped.edges) == 128
+    assert sum(1 for e in capped.edges if e.style == "solid") == 19

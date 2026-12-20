@@ -84,7 +84,7 @@ _SEVERITY_ORDER: dict[str, int] = {
     "UNSPECIFIED": 5,
 }
 _REDACT_MARKER_RE = re.compile(
-    r"(?:<redacted:\d+\s+chars>|&lt;redacted:\d+\s+chars&gt;)",
+    r"(?:<redacted:(?:\d+\s+chars>|[^>\n\"']*?(?:>|\.{3}|$))|&lt;redacted:(?:\d+\s+chars&gt;|[^&\n\"']*?(?:&gt;|\.{3}|$)))",
     re.IGNORECASE,
 )
 _SLUG_INVALID_RE = re.compile(r"[^a-z0-9._-]+")
@@ -138,6 +138,10 @@ def assert_no_redaction_markers(text: str, *, artifact_name: str) -> None:
         raise IntegrityError(f"unnormalized <redacted:> marker leaked into {artifact_name}")
 
 
+_MAX_DIAGRAM_NODES = 64
+_MAX_DIAGRAM_EDGES = 128
+
+
 def sanitize_flow_diagram(diagram: FlowDiagram) -> FlowDiagram:
     """Return a copy of ``diagram`` with every label, location, detail, edge and caption sanitized."""
     nodes = tuple(
@@ -148,9 +152,10 @@ def sanitize_flow_diagram(diagram: FlowDiagram) -> FlowDiagram:
             location=sanitize_report_text(node.location, code=True, max_len=240),
             detail=sanitize_report_text(node.detail, code=True, max_len=240),
         )
-        for idx, node in enumerate(diagram.nodes)
+        for idx, node in enumerate(diagram.nodes[:_MAX_DIAGRAM_NODES])
     )
-    edges = tuple(
+    valid_node_ids = {node.node_id for node in nodes}
+    sanitized_edges = [
         FlowEdge(
             source=sanitize_report_text(edge.source, max_len=96),
             target=sanitize_report_text(edge.target, max_len=96),
@@ -158,7 +163,16 @@ def sanitize_flow_diagram(diagram: FlowDiagram) -> FlowDiagram:
             style=edge.style,
         )
         for edge in diagram.edges
-    )
+    ]
+    sanitized_edges = [
+        edge for edge in sanitized_edges
+        if edge.source in valid_node_ids and edge.target in valid_node_ids
+    ]
+    if len(sanitized_edges) > _MAX_DIAGRAM_EDGES:
+        solid = [edge for edge in sanitized_edges if edge.style == "solid"]
+        other = [edge for edge in sanitized_edges if edge.style != "solid"]
+        sanitized_edges = (solid + other)[:_MAX_DIAGRAM_EDGES]
+    edges = tuple(sanitized_edges)
     caption = sanitize_report_text(diagram.caption, max_len=512) if diagram.caption else None
     lane_badge = sanitize_report_text(diagram.lane_badge, max_len=96) if diagram.lane_badge else None
     return FlowDiagram(
