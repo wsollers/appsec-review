@@ -37,9 +37,15 @@ from appsec_review.review.scoring import (
     registry_from_settings,
 )
 from appsec_review.review.scoring.cwe_impact import ImpactOverride
+import re
+
 from appsec_review.review.scoring.factors import (
-    EvidenceSource, FactorSet, ImpactClassExtractor, MissingFactor, factor_input,
-    predicate_fallback_cwe, predicate_fallback_impact,
+    DATA_TAGS, EXPOSURE_TAGS, PRIVILEGE_TAGS, SCALES, TAG_BASES,
+    AttackerControlExtractor, Citation, CitationKind, EvidenceSource, FactorId,
+    FactorInput, FactorRegistry, FactorSet, FactorValue, GuardAbsentExtractor,
+    ImpactClassExtractor, MissingFactor, TagAssignment, TagExtractor,
+    TaintPathExtractor, ThreatExtractor, VerificationExtractor, factor_input,
+    locator_path, predicate_fallback_cwe, predicate_fallback_impact,
 )
 from appsec_review.review.scoring.interface import ScoreProviderResult, ScoreRequest, SeverityAssessment
 from appsec_review.review import ship_block
@@ -712,6 +718,196 @@ def claim_lead_severities(merged: Mapping[str, Any], documents: Mapping[str, Map
     return found
 
 
+_STAGE_EXPOSURE_TAGS: Mapping[str, str] = {
+    **EXPOSURE_TAGS,
+    "surface:entry:remote-input": "public",
+    "exposure:client-facing": "public",
+    "exposure:internal": "internal_network",
+    "exposure:operator-only": "local",
+    "exposure:build-time": "local",
+}
+_STAGE_PRIVILEGE_TAGS: Mapping[str, str] = {
+    **PRIVILEGE_TAGS,
+    "exposure:operator-only": "elevated",
+    "role:authorization": "elevated",
+    "func:exec:process-spawn": "elevated",
+    "infra:iac:terraform": "elevated",
+    "infra:container:image-build": "elevated",
+}
+_STAGE_DATA_TAGS: Mapping[str, str] = {
+    **DATA_TAGS,
+    "asset:credentials": "secret",
+    "asset:keys": "secret",
+    "asset:session-tokens": "secret",
+    "asset:pii": "sensitive",
+    "asset:money": "sensitive",
+    "data:pii-flow": "sensitive",
+}
+
+
+class _StageDataSensitivityExtractor:
+    """Extract ``data_sensitivity`` from accepted ``data:*`` and ``asset:*`` security tags (#30)."""
+
+    factor = FactorId.DATA_SENSITIVITY
+
+    def extract(self, data: FactorInput) -> FactorValue | MissingFactor:
+        if data.tags is None:
+            return MissingFactor(self.factor, data.tags_unavailable_reason)
+        scale = SCALES[self.factor]
+        candidates: list[tuple[str, TagAssignment, dict[str, str]]] = []
+        for item in data.tags:
+            if item.basis not in TAG_BASES:
+                continue
+            mapped = _STAGE_DATA_TAGS.get(item.tag)
+            if mapped is None and item.tag.startswith("data:"):
+                mapped = "sensitive"
+            if mapped is not None:
+                candidates.append((mapped, item, {"tag": item.tag, "match": item.match}))
+        if not candidates:
+            return MissingFactor(self.factor, "no accepted data tag on the affected entities or component")
+        best = max(scale.index(val) for val, _, _ in candidates)
+        winners = [(src, det) for val, src, det in candidates if scale.index(val) == best]
+        citations = tuple(Citation(CitationKind.TAG_ASSIGNMENT, src.assignment_id) for src, _ in winners)
+        details: dict[str, set[str]] = {}
+        for _src, det in winners:
+            for k, v in det.items():
+                details.setdefault(k, set()).add(str(v))
+        return FactorValue(
+            self.factor,
+            scale[best],
+            citations,
+            {k: sorted(vs) for k, vs in sorted(details.items())},
+        )
+
+
+class _StageThreatExtractor:
+    """Extract ``threat`` from CISA KEV when available, else grounded #32 threat-model context."""
+
+    factor = FactorId.THREAT
+
+    def __init__(
+        self,
+        references: Mapping[str, Mapping[str, Any]],
+        scope_threats_by_path: Mapping[str, tuple[str, ...]],
+    ) -> None:
+        self._base = ThreatExtractor()
+        self._references = references
+        self._scope_threats_by_path = scope_threats_by_path
+
+    def extract(self, data: FactorInput) -> FactorValue | MissingFactor:
+        if data.kev_listed is not None:
+            return self._base.extract(data)
+        ref_entry = self._references.get(data.claim_id) or {}
+        explicit_threats = [
+            str(tid).strip()
+            for tid in (ref_entry.get("threat_ids") or ())
+            if isinstance(tid, str) and str(tid).strip()
+        ]
+        paths = {path for rel in data.supporting if (path := locator_path(rel.locator))}
+        paths |= {ent.path for ent in data.entities.values() if ent.path}
+        path_threats: list[str] = []
+        for path in sorted(paths):
+            path_threats.extend(self._scope_threats_by_path.get(path, ()))
+        combined = list(dict.fromkeys([*explicit_threats, *path_threats]))[:16]
+        if combined:
+            citations = tuple(
+                Citation(
+                    CitationKind.ENTITY if tid.startswith("asr:") else CitationKind.REFERENCE_INPUT,
+                    tid,
+                )
+                for tid in combined
+            )
+            return FactorValue(
+                self.factor,
+                "not_listed",
+                citations,
+                {"basis": ["threat_model_context"], "threats": combined},
+            )
+        return self._base.extract(data)
+
+
+def _load_scope_threat_and_source_maps(
+    evidence: EvidenceSource | None,
+) -> tuple[dict[str, tuple[str, ...]], dict[str, str]]:
+    scope = getattr(evidence, "_scope", None)
+    if scope is None or not hasattr(scope, "select") or not hasattr(scope, "store"):
+        return {}, {}
+    source_paths: dict[str, str] = {
+        str(sf.identity): str(sf.path)
+        for sf in getattr(scope, "source_files", ())
+        if getattr(sf, "identity", None) and getattr(sf, "path", None)
+    }
+    by_path: dict[str, list[str]] = defaultdict(list)
+    stride_shards = scope.select(
+        lambda shard: shard.get("name") == "observations"
+        and str(shard.get("shard_id") or "").startswith("threat-model-stride")
+    )
+    for shard in stride_shards:
+        for row in scope.store.entities((shard,), kinds=("tool_observation",)):
+            loc = row.get("location")
+            path = str(loc["path"]) if isinstance(loc, Mapping) and loc.get("path") else None
+            ident = str(row.get("identity") or "")
+            if path and ident:
+                by_path[path].append(ident)
+    return {p: tuple(sorted(set(ids))) for p, ids in by_path.items()}, source_paths
+
+
+def _enrich_factor_input_tags(
+    data: FactorInput,
+    claim: Claim,
+    reference: Mapping[str, Any],
+    evidence: EvidenceSource | None,
+    source_paths_by_id: Mapping[str, str],
+) -> FactorInput:
+    extra_tags: list[TagAssignment] = []
+    for raw_tag in reference.get("tag_assignments") or ():
+        if isinstance(raw_tag, TagAssignment):
+            extra_tags.append(raw_tag)
+        elif isinstance(raw_tag, Mapping):
+            aid = str(raw_tag.get("assignment_id") or "").strip()
+            tname = str(raw_tag.get("tag") or "").strip()
+            basis = str(raw_tag.get("basis") or "").strip()
+            match = str(raw_tag.get("match") or "component").strip()
+            if aid and tname and basis:
+                extra_tags.append(TagAssignment(aid, tname, basis, match))
+    if evidence is not None and data.tags is not None and not data.tags and source_paths_by_id:
+        inferred_paths = {
+            source_paths_by_id[eid]
+            for eid in claim.affected_entities
+            if eid in source_paths_by_id
+        }
+        if inferred_paths:
+            resolved_more = evidence.tags(set(claim.affected_entities), inferred_paths, set())
+            if resolved_more:
+                extra_tags.extend(resolved_more)
+    if not extra_tags:
+        return data
+    merged_by_id: dict[str, TagAssignment] = {
+        item.assignment_id: item for item in (data.tags or ())
+    }
+    for item in extra_tags:
+        merged_by_id.setdefault(item.assignment_id, item)
+    return _dc_replace(data, tags=tuple(merged_by_id[k] for k in sorted(merged_by_id)))
+
+
+def _stage_factor_registry(
+    cwe_impact_overrides: Mapping[str, Any] | None,
+    cwe_catalog: ImpactCatalog | None,
+    threat_extractor: _StageThreatExtractor,
+) -> FactorRegistry:
+    return FactorRegistry((
+        VerificationExtractor(),
+        TaintPathExtractor(),
+        AttackerControlExtractor(),
+        GuardAbsentExtractor(),
+        TagExtractor(FactorId.EXPOSURE, _STAGE_EXPOSURE_TAGS, "surface:entry"),
+        TagExtractor(FactorId.PRIVILEGE, _STAGE_PRIVILEGE_TAGS, "surface:priv"),
+        _StageDataSensitivityExtractor(),
+        ImpactClassExtractor(cwe_impact_overrides, cwe_catalog),
+        threat_extractor,
+    ))
+
+
 def score_claims(adjudications: Sequence[Mapping[str, Any]], projection: Projection,
                  cwe_impact_overrides: Mapping[str, Any], out_dir: Path, ledger_path: Path, stream: str,
                  schemas: SchemaSet, references: Mapping[str, Mapping[str, Any]] | None = None, *,
@@ -769,7 +965,9 @@ def score_claims(adjudications: Sequence[Mapping[str, Any]], projection: Project
     )
     registry = (registry_from_settings(effective_scoring, cwe_catalog) if effective_scoring is not None
                 else default_registry(effective_overrides, catalog=cwe_catalog))
-    factor_registry = default_factor_registry(effective_overrides, cwe_catalog)
+    scope_threats_by_path, source_paths_by_id = _load_scope_threat_and_source_maps(evidence)
+    threat_extractor = _StageThreatExtractor(references or {}, scope_threats_by_path)
+    factor_registry = _stage_factor_registry(effective_overrides, cwe_catalog, threat_extractor)
     writer = LedgerWriter(ledger_path, stream)
     scores: list[dict[str, Any]] = []
     warrants_by_claim: dict[str, list[PredicateWarrant]] | None = None
@@ -795,7 +993,9 @@ def score_claims(adjudications: Sequence[Mapping[str, Any]], projection: Project
                             weakness_cwe=effective_cwe, affected_entities=claim.affected_entities,
                             predicates=record["predicates"], relations=projection.relations.get(claim.claim_id, ()),
                             source=evidence, kev_listed=reference.get("kev_listed"),
-                            warrants=warrants_by_claim.get(claim.claim_id, ()) if warrants_by_claim is not None else None)
+                            warrants=warrants_by_claim.get(claim.claim_id, ()) if warrants_by_claim is not None else None,
+                            security_predicate=pred_str)
+        data = _enrich_factor_input_tags(data, claim, reference, evidence, source_paths_by_id)
         for provider_id in registry.ids():
             provider = registry.get(provider_id)
             wanted = consumed_factors(provider)
@@ -1540,6 +1740,62 @@ def _is_synthetic_unit_poc_stub(candidate: Mapping[str, Any]) -> bool:
     )
 
 
+_POC_CANON_ENTITY_RE = re.compile(r"^asr:[a-z0-9_]+:[0-9a-f]{64}$")
+_POC_CANON_LIMITS = {"entry": 4, "path": 16, "trigger": 8, "preconditions": 8, "unknowns": 8}
+_POC_CANON_TRIGGER_KEYS = ("field", "where", "constraint", "why")
+
+
+def _bound_canon_poc_text(value: Any, fallback: str) -> str:
+    text = " ".join(str(value or "").split()).strip()
+    if not text:
+        text = fallback
+    return text[:240]
+
+
+def _canonicalize_poc_brief(raw_brief: Mapping[str, Any]) -> dict[str, Any]:
+    """Canonicalize ``poc_basis.brief`` identically to ``input_verification`` before hashing."""
+    entry_ids = list(dict.fromkeys(
+        s for s in (str(x).strip() for x in (raw_brief.get("entry") or ()))
+        if _POC_CANON_ENTITY_RE.fullmatch(s)
+    ))[:_POC_CANON_LIMITS["entry"]]
+    path_ids = list(dict.fromkeys(
+        s for s in (str(x).strip() for x in (raw_brief.get("path") or ()))
+        if _POC_CANON_ENTITY_RE.fullmatch(s)
+    ))[:_POC_CANON_LIMITS["path"]]
+    raw_triggers = raw_brief.get("trigger")
+    clean_triggers: list[dict[str, str]] = []
+    if isinstance(raw_triggers, Sequence) and not isinstance(raw_triggers, (str, bytes)):
+        for trow in raw_triggers[:_POC_CANON_LIMITS["trigger"]]:
+            if isinstance(trow, Mapping):
+                clean_triggers.append({
+                    k: _bound_canon_poc_text(trow.get(k), k)
+                    for k in _POC_CANON_TRIGGER_KEYS
+                })
+    if not (entry_ids and path_ids and clean_triggers):
+        return dict(raw_brief)
+    clean_pre = [
+        _bound_canon_poc_text(item, "default configuration")
+        for item in list(raw_brief.get("preconditions") or ())[:_POC_CANON_LIMITS["preconditions"]]
+        if item is not None and str(item).strip()
+    ]
+    clean_unk = [
+        _bound_canon_poc_text(item, "runtime state")
+        for item in list(raw_brief.get("unknowns") or ())[:_POC_CANON_LIMITS["unknowns"]]
+        if item is not None and str(item).strip()
+    ]
+    return {
+        "entry": entry_ids,
+        "path": path_ids,
+        "trigger": clean_triggers,
+        "input_format": _bound_canon_poc_text(raw_brief.get("input_format"), "structured input"),
+        "preconditions": list(dict.fromkeys(clean_pre)),
+        "expected_observation": _bound_canon_poc_text(
+            raw_brief.get("expected_observation"), "security invariant violation"
+        ),
+        "unknowns": list(dict.fromkeys(clean_unk)),
+    }
+
+
 def poc_candidates(findings: Sequence[Mapping[str, Any]], briefs: Iterable[Mapping[str, Any]],
                    settings: PocCandidateSettings, *, projection: Any = None, core: Any = None,
                    on_input_gap: Callable[[str], None] | None = None,
@@ -1629,15 +1885,17 @@ def poc_candidates(findings: Sequence[Mapping[str, Any]], briefs: Iterable[Mappi
                 chosen_brief = min(ep_only, key=lambda item: (str(item.get("cell_id", "")), str(item["package_id"])))
         if chosen_brief is None:
             continue
-        norm_ev = [
-            str(r["relation_id"]) if isinstance(r, Mapping) and r.get("relation_id") else str(r)
+        norm_ev = list(dict.fromkeys(
+            str(r["relation_id"]).strip() if isinstance(r, Mapping) and r.get("relation_id") else str(r).strip()
             for r in (finding.get("direct_evidence") or ())
-        ]
+            if r is not None and str(r["relation_id"] if isinstance(r, Mapping) and r.get("relation_id") else r).strip()
+        ))[:256]
         finding_sha = str(finding.get("sha256") or sha256_hex(finding)).strip().lower()
-        found.append({"claim_id": claim_id, "package_id": chosen_brief["package_id"], "state": raw_state,
+        clean_brief = _canonicalize_poc_brief(chosen_brief["poc_basis"])
+        found.append({"claim_id": claim_id, "package_id": str(chosen_brief["package_id"]).strip(), "state": raw_state,
                       "judge_verdict": verdict,
-                      "poc_basis": {"sha256": sha256_hex(chosen_brief["poc_basis"]), "brief": dict(chosen_brief["poc_basis"])},
-                      "finding_package": {"finding_package_id": finding["finding_package_id"],
+                      "poc_basis": {"sha256": sha256_hex(clean_brief), "brief": clean_brief},
+                      "finding_package": {"finding_package_id": str(finding["finding_package_id"]).strip(),
                                           "sha256": finding_sha},
                       "evidence_refs": norm_ev})
 
@@ -1675,10 +1933,8 @@ def poc_candidates(findings: Sequence[Mapping[str, Any]], briefs: Iterable[Mappi
             remediations=remediation_notes,
         )
     if on_input_gap is not None:
-        for gap_reason in isolated_reasons:
+        for gap_reason in dict.fromkeys(isolated_reasons):
             on_input_gap(gap_reason)
-        for rem in remediations:
-            on_input_gap(f"poc_candidates_remediated: {rem}")
     return verified_candidates
 
 
@@ -1767,10 +2023,8 @@ def build_handoff(*, run_id: str, manifest_sha256: str, configuration_sha256: st
             remediations=remediation_notes,
         )
     if on_input_gap is not None:
-        for gap_reason in isolated_reasons:
+        for gap_reason in dict.fromkeys(isolated_reasons):
             on_input_gap(gap_reason)
-        for rem in (*poc_remediations, *collection_remediations):
-            on_input_gap(f"handoff_input_remediated: {rem}")
     errors = schemas.errors("handoff", handoff)
     if errors:
         raise IntegrityError(f"publication_error: handoff does not satisfy its schema: {'; '.join(errors[:3])}")

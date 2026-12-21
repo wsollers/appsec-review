@@ -47,7 +47,7 @@ from appsec_review.inference.response_remediation import (
 )
 from appsec_review.inference.usage import Usage
 from appsec_review.runtime import execution_safety as safety
-from appsec_review.retrieval.core import RetrievalGap, RetrievalIntegrityError, retrieval_caller
+from appsec_review.retrieval.core import _CALLER, RetrievalGap, RetrievalIntegrityError, retrieval_caller
 from appsec_review.graph.contract import QUERY_CODE_GRAPH
 from appsec_review.review.capability import (
     EXPAND_SCHEMA, EXPAND_TOOL, GRAPH_ROW_KINDS, LOCATOR_TOOLS, TOOL_OBSERVATION_PREFIX, AuthorityDenied,
@@ -924,8 +924,12 @@ def run_cell(spec: CellSpec, *, infer: Infer, core: Any, capability: CellCapabil
               "turns": sum(len(item.turns) for item in attempts),
               "queries": sum(item.queries for item in attempts),
               "denials": sum(item.denials for item in attempts),
-              "input_tokens": _total(item.input_tokens for item in attempts),
-              "output_tokens": _total(item.output_tokens for item in attempts)}
+              "input_tokens": _total(
+                  item.input_tokens for item in attempts if item.turns or len(attempts) == 1 or item.input_tokens
+              ),
+              "output_tokens": _total(
+                  item.output_tokens for item in attempts if item.turns or len(attempts) == 1 or item.output_tokens
+              )}
     return CellOutcome(
         record=_record(spec, cell_id, final.status, final.number, gaps, paths[-1]),
         result=final.result if final.status is CellStatus.SUCCEEDED else None,
@@ -1119,8 +1123,9 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
     attempt.labels = (view.table(citable_package) if view is not None else LabelTable({}, known=citable_package))
     from appsec_review.guidance.cards import review_admission, review_tool_catalog
     from appsec_review.retrieval.core import RetrievalGap
+    caller_job_id = _effective_job_id(execution)
     try:
-        admission = review_admission(core, capability, job_id="job_inference_security_review",
+        admission = review_admission(core, capability, job_id=caller_job_id,
                                      reviewer_directory=spec.uses_reviewer_directory(capability),
                                      grant_population=grant_population)
     except RetrievalGap as exc:
@@ -1795,7 +1800,7 @@ def _run_attempt(spec: CellSpec, cell_id: str, number: int, *, infer: Infer, cor
             skipped_for_budget = 0
             pending_specialists = set(distinct_specialist_indices)
             pending_deferred = set(deferred_specialist_indices)
-            with retrieval_caller(job_id="job_inference_security_review", cell_id=cell_id,
+            with retrieval_caller(job_id=caller_job_id, cell_id=cell_id,
                                   role=spec.role.value, turn=turn_number, caller_kind="review_cell"):
                 for step_idx, index in enumerate(execution_order):
                     item = requests_batch[index]
@@ -3093,9 +3098,19 @@ def _plain(value: Any) -> Any:
     return json.loads(json.dumps(value, default=str))
 
 
+def _effective_job_id(execution: Execution) -> str:
+    ctx = execution.context
+    if ctx is not None and isinstance(ctx.job_id, str) and ctx.job_id.strip():
+        return ctx.job_id.strip()
+    enclosing = _CALLER.get().get("job_id")
+    if isinstance(enclosing, str) and enclosing.strip():
+        return enclosing.strip()
+    return "job_inference_security_review"
+
+
 def _total(values: Iterator[int | None]) -> int | None:
-    values = list(values)
-    return sum(value for value in values if value is not None) if all(value is not None for value in values) else None
+    known = [value for value in values if value is not None]
+    return sum(known) if known else None
 
 
 def _usage(attempt: _Attempt, entry: dict[str, Any], usage: Usage, *, dispatched: bool) -> None:
@@ -3103,11 +3118,11 @@ def _usage(attempt: _Attempt, entry: dict[str, Any], usage: Usage, *, dispatched
                  cache_tokens=usage.actual["cache_tokens"], cache_write_tokens=usage.actual_cache_write_tokens)
     if usage.source == "replay":
         entry["replayed_usage"] = asdict(usage)
+    turns = attempt.turns if any(item is entry for item in attempt.turns) else [*attempt.turns, entry]
     for name in ("input_tokens", "output_tokens"):
         value = usage.actual[name] if dispatched and usage.source != "replay" else 0
         entry[name] = value
-        prior = getattr(attempt, name)
-        setattr(attempt, name, prior + value if prior is not None and value is not None else None)
+        setattr(attempt, name, _total(item.get(name) for item in turns))
 
 
 def _record_routing_gap(

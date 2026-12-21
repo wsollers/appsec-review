@@ -43,6 +43,12 @@ POC_TEXT = 240
 CLOSED_PRECONDITIONS = frozenset(item.value for item in Precondition)
 PREDICATES = ("affected_construct", "attacker_input_control", "source_to_sink_reachability",
               "missing_or_ineffective_guard", "configuration_enables", "security_impact")
+CORE_VERIFIER_PREDICATES = frozenset({
+    "affected_construct",
+    "attacker_input_control",
+    "source_to_sink_reachability",
+    "missing_or_ineffective_guard",
+})
 
 SchemaErrors = Callable[[str, Any], list[str]]
 
@@ -215,6 +221,29 @@ def expand_blue(compact: Mapping[str, Any], labels: LabelTable, *, claim_id: str
     return expansion
 
 
+def _verifier_supports_disposition(disposition: str, positions: Sequence[Position]) -> bool:
+    """Whether resolved predicate stances back a verifier's declared disposition."""
+    if disposition in {"contradicted", "not_reachable", "not_exploitable_in_observed_configuration"}:
+        return any(item.stance == "contradicts" for item in positions)
+    if disposition in {"confirmed", "supported"}:
+        if any(item.stance == "contradicts" for item in positions):
+            return False
+        core = [item for item in positions if item.predicate in CORE_VERIFIER_PREDICATES]
+        substantive = [item for item in positions if item.predicate != "security_impact"]
+        if not any(item.stance == "supports" for item in substantive):
+            return False
+        if any(item.stance == UNRESOLVED for item in core):
+            return False
+        if disposition == "confirmed":
+            if any(item.stance == UNRESOLVED for item in substantive):
+                return False
+            if core:
+                return all(item.stance == "supports" for item in core)
+            return all(item.stance == "supports" for item in substantive)
+        return True
+    return True
+
+
 def expand_verifier(compact: Mapping[str, Any], labels: LabelTable, *, claim_id: str,
                     schema_errors: SchemaErrors) -> Expansion:
     expansion = Expansion()
@@ -240,13 +269,17 @@ def expand_verifier(compact: Mapping[str, Any], labels: LabelTable, *, claim_id:
     if expansion.errors:
         return expansion
     disposition = compact["disposition"]
-    strongest = overall_stance(compact, positions)
     # Predicate stances and verifier dispositions are different closed vocabularies.
     # Retain a declared conclusion only if its predicate evidence survived resolution.
-    required = {"supported": "supports", "confirmed": "supports", "contradicted": "contradicts",
-                "not_reachable": "contradicts", "not_exploitable_in_observed_configuration": "contradicts"}
-    if disposition in required and (strongest != required[disposition] or gap_citations
-                                    or any(item.requested for item in positions)):
+    required = frozenset({
+        "supported", "confirmed", "contradicted",
+        "not_reachable", "not_exploitable_in_observed_configuration",
+    })
+    if disposition in required and (
+        not _verifier_supports_disposition(disposition, positions)
+        or gap_citations
+        or any(item.requested for item in positions)
+    ):
         disposition = "insufficient_evidence"
     citations = citations_of(positions)
     expansion.verifier_metrics = {

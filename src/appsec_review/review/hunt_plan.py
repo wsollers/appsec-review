@@ -29,9 +29,9 @@ place of the turn cap, incremental filing, the coverage ledger) is the follow-on
 from __future__ import annotations
 
 from collections import Counter, defaultdict
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field, is_dataclass, replace
 import json
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 import re
 import subprocess
 from typing import Any, Callable, Iterable, Mapping, Sequence
@@ -1096,16 +1096,31 @@ class HuntSelection:
         self.sites: list[tuple[str, int | None, str, str]] = []       # (path, line, area_id, kind)
         self._sites_by_path: dict[str, list[tuple[int | None, str]]] = defaultdict(list)
         self.area_files: dict[str, str] = {}
+        self._areas_by_path: dict[str, list[str]] = defaultdict(list)
+        self._paths_by_area: dict[str, set[str]] = defaultdict(set)
         for area in sorted(plan["areas"], key=lambda item: int(item["priority"])):
+            aid = str(area["area_id"])
             for item in area["functions"]:
-                self.sites.append((item["path"], item["line"], area["area_id"], "function"))
-                self._sites_by_path[item["path"]].append((item["line"], area["area_id"]))
+                fpath = str(item["path"])
+                self.sites.append((fpath, item["line"], aid, "function"))
+                self._sites_by_path[fpath].append((item["line"], aid))
+                self._paths_by_area[aid].add(fpath)
+                if aid not in self._areas_by_path[fpath]:
+                    self._areas_by_path[fpath].append(aid)
             for item in area["entry_points"]:
                 if item.get("path"):
-                    self.sites.append((item["path"], item.get("line"), area["area_id"], "entry_point"))
-                    self._sites_by_path[item["path"]].append((item.get("line"), area["area_id"]))
+                    epath = str(item["path"])
+                    self.sites.append((epath, item.get("line"), aid, "entry_point"))
+                    self._sites_by_path[epath].append((item.get("line"), aid))
+                    self._paths_by_area[aid].add(epath)
+                    if aid not in self._areas_by_path[epath]:
+                        self._areas_by_path[epath].append(aid)
             for item in area["files"]:
-                self.area_files.setdefault(item["path"], area["area_id"])
+                apath = str(item["path"])
+                self.area_files.setdefault(apath, aid)
+                self._paths_by_area[aid].add(apath)
+                if aid not in self._areas_by_path[apath]:
+                    self._areas_by_path[apath].append(aid)
         self.unassigned_sites = [(item["path"], item.get("line")) for item in plan["unassigned"] if item.get("path")]
         self._unassigned_by_path: dict[str, list[int | None]] = defaultdict(list)
         for path, line in self.unassigned_sites:
@@ -1141,9 +1156,30 @@ class HuntSelection:
         """(area_id, reason) for one review unit; a unit outside every area gets a reason and no area."""
         members = self._members(unit)
         if members:
-            area_id = min(members, key=lambda item: (-members[item], int(self.areas[item]["priority"])))
+            area_id = min(
+                members,
+                key=lambda item: (
+                    self.areas[item]["status"] != AREA_REACHED,
+                    -members[item],
+                    int(self.areas[item]["priority"]),
+                ),
+            )
         else:
-            area_id = next((self.area_files[path] for path in unit.paths if path in self.area_files), None)
+            candidate_areas = [
+                aid
+                for path in unit.paths
+                for aid in self._areas_by_path.get(path, ())
+            ]
+            if candidate_areas:
+                area_id = min(
+                    dict.fromkeys(candidate_areas),
+                    key=lambda item: (
+                        self.areas[item]["status"] != AREA_REACHED,
+                        int(self.areas[item]["priority"]),
+                    ),
+                )
+            else:
+                area_id = None
         if area_id is None:
             if self._has_unassigned_site(unit):
                 return None, "unassigned"
@@ -1151,6 +1187,79 @@ class HuntSelection:
         if self.areas[area_id]["status"] != AREA_REACHED:
             return None, f"not_reached:{area_id}"
         return area_id, None
+
+    def _partition_multi_area_unit(
+        self,
+        item: RankedUnit,
+        primary_area: str,
+    ) -> list[tuple[str, RankedUnit]]:
+        """Split a multi-file fallback unit across every reached planned area represented in its paths."""
+        unit = item.unit
+        if unit.operation is not None or len(unit.paths) <= 1 or not is_dataclass(unit):
+            return [(primary_area, item)]
+        unit_path_set = set(unit.paths)
+        reached_areas = [
+            aid
+            for aid in sorted(self.areas, key=lambda k: int(self.areas[k]["priority"]))
+            if self.areas[aid]["status"] == AREA_REACHED and (self._paths_by_area[aid] & unit_path_set)
+        ]
+        if len(reached_areas) <= 1:
+            return [(primary_area, item)]
+        if primary_area not in reached_areas:
+            reached_areas.insert(0, primary_area)
+
+        claimed_any = set().union(*(self._paths_by_area[aid] & unit_path_set for aid in reached_areas))
+        stem_owners: dict[tuple[str, str], str] = {}
+        for aid in reached_areas:
+            for p in sorted(self._paths_by_area[aid] & unit_path_set):
+                pp = PurePosixPath(p)
+                if pp.suffix.lower() in {".c", ".cc", ".cpp", ".cxx"}:
+                    stem_owners.setdefault((str(pp.parent), pp.stem), aid)
+
+        effective_paths: dict[str, set[str]] = {
+            aid: set(self._paths_by_area[aid] & unit_path_set) for aid in reached_areas
+        }
+        for p in unit.paths:
+            if p in claimed_any:
+                continue
+            pp = PurePosixPath(p)
+            if pp.suffix.lower() in {".h", ".hh", ".hpp", ".hxx"}:
+                companion_owner = stem_owners.get((str(pp.parent), pp.stem))
+                if companion_owner is not None:
+                    effective_paths[companion_owner].add(p)
+                    claimed_any.add(p)
+
+        unclaimed_paths = [p for p in unit.paths if p not in claimed_any]
+        sub_paths_by_area: dict[str, tuple[str, ...]] = {}
+        for aid in reached_areas:
+            owned = [p for p in unit.paths if p in effective_paths[aid]]
+            if aid == primary_area and unclaimed_paths:
+                owned = list(dict.fromkeys([*owned, *unclaimed_paths]))
+            sub_paths_by_area[aid] = tuple(owned)
+
+        leads_by_area: dict[str, list[Any]] = {aid: [] for aid in reached_areas}
+        for lead in getattr(unit, "leads", ()):
+            lpath = getattr(lead, "path", None)
+            owner_area = next(
+                (aid for aid in reached_areas if lpath is not None and lpath in effective_paths[aid]),
+                primary_area,
+            )
+            leads_by_area[owner_area].append(lead)
+
+        partitions: list[tuple[str, RankedUnit]] = []
+        for aid in reached_areas:
+            sub_paths = sub_paths_by_area[aid]
+            if not sub_paths:
+                continue
+            sub_key = unit.key if aid == primary_area else f"{unit.key}@area:{aid}"
+            sub_unit = replace(
+                unit,
+                key=sub_key,
+                paths=sub_paths,
+                leads=tuple(leads_by_area[aid]),
+            )
+            partitions.append((aid, RankedUnit(sub_unit, item.position, item.unit_count)))
+        return partitions or [(primary_area, item)]
 
     def select(
         self,
@@ -1200,8 +1309,9 @@ class HuntSelection:
             if area_id is None:
                 reasons[item.unit.key] = str(reason)
                 continue
-            chosen.append((int(self.areas[area_id]["priority"]), item.position, item))
-            assignments[item.unit.key] = area_id
+            for part_area, part_item in self._partition_multi_area_unit(item, area_id):
+                chosen.append((int(self.areas[part_area]["priority"]), part_item.position, part_item))
+                assignments[part_item.unit.key] = part_area
         chosen.sort(key=lambda entry: (entry[0], entry[1]))
         if len(chosen) <= hunt_max_units:
             selected_entries = chosen

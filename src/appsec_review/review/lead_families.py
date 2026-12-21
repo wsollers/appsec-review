@@ -42,7 +42,7 @@ from appsec_review.retrieval.observations import (
 )
 from appsec_review.review import advisories as advisory_reference
 from appsec_review.review.dispositions import EXCLUDED_DISPOSITIONS, FIRST_PARTY
-from appsec_review.review.lead_filters import STYLISTIC, LeadFilters
+from appsec_review.review.lead_filters import STYLISTIC, LeadFilters, StylisticRuleClass
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.scope import AcceptedScope, ScopeGap, sorted_gaps
 from appsec_review.review.secret_redaction import redact_message
@@ -161,8 +161,9 @@ OBSERVATION_PRODUCERS: tuple[ProducerDecision, ...] = (
                      "post_build_hardening. Each row already is one check result at its own severity; admitting "
                      "catalog binaries as leads is a separate scoping decision"),
     ProducerDecision(_CLANG, "*", "source_sast", "Clang Static Analyzer and clang-tidy findings"),
-    ProducerDecision("job_threat_model_generation", "threat-model-stride", "source_sast",
-                     "STRIDE threat-model candidate issues (routing context; zero direct predicates)"),
+    ProducerDecision("job_threat_model_generation", "threat-model-stride", None,
+                     "STRIDE threat-model candidate prompts are DFD routing context (zero direct predicates), "
+                     "reviewed through Lane B unit/package context rather than Lane A SAST lead packages"),
     ProducerDecision(_CPP, "infer", "source_sast", "Infer findings (null dereference, leaks, buffer overrun)"),
     ProducerDecision(_CODEQL, "*", "codeql", "CodeQL results"),
     ProducerDecision(_ARTIFACT, "*", "artifact_scanner",
@@ -919,6 +920,64 @@ def collect_leads(scope: AcceptedScope, triage: Mapping[str, LeadTriage] | None 
                           dict(sorted(non_lead.items())), excluded)
 
 
+BUILTIN_STYLISTIC_CLASSES: tuple[StylisticRuleClass, ...] = (
+    StylisticRuleClass(
+        "infer",
+        rule_ids=(
+            "PULSE_CONST_REFABLE",
+            "PULSE_UNNECESSARY_COPY",
+            "PULSE_UNNECESSARY_COPY_ASSIGNMENT",
+            "PULSE_UNNECESSARY_COPY_INTERMEDIATE",
+            "PULSE_UNNECESSARY_COPY_MOVABLE",
+            "PULSE_UNNECESSARY_COPY_RETURN",
+            "PULSE_READONLY_SHARED_PTR_PARAM",
+            "DEAD_STORE",
+            "INEFFICIENT_KEYSET_ITERATOR",
+        ),
+        reason="Infer C++ value/copy/const-ref/dead-store maintainability lints carry no security signal",
+    ),
+    StylisticRuleClass(
+        "tool-shellcheck",
+        rule_ids=("2148", "SC2148", "2034", "SC2034"),
+        reason="ShellCheck shebang/unused-variable style lints carry no security signal",
+    ),
+    StylisticRuleClass(
+        "codeql",
+        rule_ids=(
+            "cpp/cert/provide-a-valid-ordering-predicate",
+            "cpp/cert/function-reuses-reserved-name",
+            "cpp/cert/handle-all-exceptions",
+            "cpp/cert/signal-handler-must-be-a-plain-old-function",
+            "cpp/cert/do-not-use-std-endl",
+            "cpp/commented-out-code",
+            "cpp/unused-local-variable",
+            "cpp/unused-static-function",
+        ),
+        reason="CodeQL C++ language-lawyer/dead-code style rules carry no security signal",
+    ),
+    StylisticRuleClass(
+        "*clang*",
+        rule_ids=(
+            "readability-*",
+            "modernize-*",
+            "performance-*",
+            "llvm-*",
+            "llvmlibc-*",
+            "google-*",
+            "hicpp-*",
+            "zircon-*",
+            "abseil-*",
+            "fuchsia-*",
+            "altera-*",
+            "misc-const-correctness",
+            "misc-include-cleaner",
+            "misc-unused-*",
+        ),
+        reason="clang-tidy readability/modernize/style checks carry no security signal",
+    ),
+)
+
+
 def scope_leads(scope: AcceptedScope, leads: Iterable[Lead], filters: LeadFilters
                 ) -> tuple[tuple[Lead, ...], tuple[ExcludedLead, ...]]:
     """Split normalized leads into the review scope and the excluded rest (T-165, T-167).
@@ -939,6 +998,12 @@ def scope_leads(scope: AcceptedScope, leads: Iterable[Lead], filters: LeadFilter
             excluded.append(ExcludedLead(lead, disposition, detail))
             continue
         rule_class = filters.stylistic_class(lead.scanner, lead.native_severity, lead.rule_id)
+        if rule_class is None:
+            rule_class = next(
+                (item for item in BUILTIN_STYLISTIC_CLASSES
+                 if item.matches(lead.scanner, lead.native_severity, lead.rule_id)),
+                None,
+            )
         if rule_class is not None:
             excluded.append(ExcludedLead(lead, STYLISTIC, f"{lead.scanner} {lead.rule_id} (native severity "
                                          f"{lead.native_severity}) matches lead_filters.stylistic scanner "
