@@ -80,6 +80,7 @@ DEFAULT_MAX_CITATIONS = 24
 DEFAULT_MAX_HYPOTHESES = 8
 GEMINI_MAX_OBLIGATIONS_PER_PART = 4
 GEMINI_REVIEWER_MAX_OBLIGATIONS_PER_PART = 3
+COPILOT_GEMINI_REVIEWER_MAX_OBLIGATIONS_PER_PART = 4
 COPILOT_SDK_MAX_OBLIGATIONS_PER_PART = 8
 DEFAULT_REVIEWER_MAX_OBLIGATIONS_PER_PART = 8
 HIGH_REASONING_EFFORTS = frozenset({"high", "xhigh", "max"})
@@ -88,6 +89,7 @@ REVIEWER_OUTPUT_TOKENS_PER_OBLIGATION = 5_400
 REVIEWER_DENSE_OUTPUT_TOKENS_PER_OBLIGATION = 6_144
 REVIEWER_SMALL_OUTPUT_TOKENS_PER_OBLIGATION = 1_500
 GEMINI_HIGH_REVIEWER_OUTPUT_TOKENS_PER_OBLIGATION = 10_000
+COPILOT_GEMINI_HIGH_REVIEWER_OUTPUT_TOKENS_PER_OBLIGATION = 8_000
 MAX_PART_WORKERS = 4
 DYNAMIC_POOL_MAX_WORKERS = 10
 COPILOT_MAX_PART_WORKERS = DYNAMIC_POOL_MAX_WORKERS
@@ -120,6 +122,27 @@ def _step_down_reasoning_on_output_cap(reasoning: object) -> str | None:
     if normalized == "medium":
         return "low"
     return None
+
+
+def _extract_token_cap_reply(
+    exc: ModelTokenCapExceeded,
+) -> tuple[Mapping[str, Any] | None, str | None, ModelResult | None]:
+    raw_result = getattr(exc, "result", None)
+    if raw_result is None:
+        return None, None, None
+    if isinstance(raw_result, ModelResult):
+        return (
+            raw_result.proposal if isinstance(raw_result.proposal, Mapping) else None,
+            raw_result.raw_response if isinstance(raw_result.raw_response, str) else None,
+            raw_result,
+        )
+    if isinstance(raw_result, Mapping):
+        return raw_result, None, None
+    cand_proposal = getattr(raw_result, "proposal", None)
+    if isinstance(cand_proposal, Mapping):
+        cand_raw = getattr(raw_result, "raw_response", None)
+        return cand_proposal, cand_raw if isinstance(cand_raw, str) else None, None
+    return None, None, None
 
 
 def _min_requests_per_turn(settings: OwaspSettings | None = None) -> int:
@@ -625,10 +648,20 @@ def _effective_max_obligations_per_part(
     provider_name = str(profile.get("provider") or "").strip()
     reasoning = str(profile.get("reasoning") or "").strip().lower()
     high_reasoning = reasoning in HIGH_REASONING_EFFORTS
+    max_output_tokens = int(profile.get("max_output_tokens") or 0)
+    copilot_32k_reviewer = (
+        provider_name == "copilot-sdk"
+        and (max_output_tokens == 0 or max_output_tokens >= 32_768)
+    )
     if model_name.startswith("gemini"):
+        reviewer_gemini_cap = (
+            COPILOT_GEMINI_REVIEWER_MAX_OBLIGATIONS_PER_PART
+            if copilot_32k_reviewer
+            else GEMINI_REVIEWER_MAX_OBLIGATIONS_PER_PART
+        )
         cap = min(
             cap,
-            GEMINI_REVIEWER_MAX_OBLIGATIONS_PER_PART
+            reviewer_gemini_cap
             if role == "independent_reviewer"
             else GEMINI_MAX_OBLIGATIONS_PER_PART,
         )
@@ -639,12 +672,16 @@ def _effective_max_obligations_per_part(
             cap = min(cap, max(1, (int(settings.max_obligations_per_part) * 2) // 3))
         else:
             cap = min(cap, DEFAULT_REVIEWER_MAX_OBLIGATIONS_PER_PART)
-        max_output_tokens = int(profile.get("max_output_tokens") or 0)
         if max_output_tokens > 0:
             normalized_persona = str(persona or "").strip().lower()
             if model_name.startswith("gemini") and high_reasoning:
+                gemini_high_reserve = (
+                    COPILOT_GEMINI_HIGH_REVIEWER_OUTPUT_TOKENS_PER_OBLIGATION
+                    if copilot_32k_reviewer
+                    else GEMINI_HIGH_REVIEWER_OUTPUT_TOKENS_PER_OBLIGATION
+                )
                 reserve = max(
-                    GEMINI_HIGH_REVIEWER_OUTPUT_TOKENS_PER_OBLIGATION,
+                    gemini_high_reserve,
                     int(settings.high_reasoning_tokens_per_subject),
                 )
             elif high_reasoning:
@@ -1313,6 +1350,43 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             receipt_count = len(engine.receipts)
             retry_error = None
             result: ModelResult | None = None
+            salvaged_cap_exc: ModelTokenCapExceeded | None = None
+            salvaged_model_res: ModelResult | None = None
+
+            def _validate_turn_proposal(candidate: Mapping[str, Any]) -> Mapping[str, Any]:
+                if not isinstance(candidate, Mapping) or candidate.get("schema") != request.schema:
+                    raise ValueError("OWASP model returned a malformed turn")
+                if staged and staged.stage is not Stage.CONCLUDE:
+                    staged.validate(candidate, settings)
+                    if staged.stage is Stage.ELABORATE and candidate["requests"] != []:
+                        remaining = min(max_requests, settings.max_queries - queries)
+                        _validate_retrieval(
+                            {"schema": TURN_SCHEMA, "action": "retrieve", "requests": candidate["requests"]},
+                            min_requests=min(min_requests, remaining),
+                            max_requests=remaining,
+                            max_text_chars=settings.max_text_chars,
+                        )
+                    return candidate
+                if candidate.get("action") == "final":
+                    stripped = _strip_unsupported_obligations(candidate, packages)
+                    validate_final(stripped, packages, settings)
+                    if staged:
+                        stripped = staged.check_conclusion(stripped)
+                    return stripped
+                if not staged and candidate.get("action") == "retrieve":
+                    remaining_for_turn = max(0, settings.max_queries - queries)
+                    effective_min = min(min_requests, max(1, remaining_for_turn))
+                    _validate_retrieval(
+                        candidate,
+                        min_requests=effective_min,
+                        max_requests=max_requests,
+                        max_text_chars=settings.max_text_chars,
+                    )
+                    return candidate
+                if staged:
+                    raise ValueError("OWASP conclude requires the final decision contract")
+                raise ValueError('OWASP model returned an unsupported action; expected "retrieve" or "final"')
+
             try:
                 result = engine.call(recorded(infer), request,
                     timeout_seconds=int(profile["timeout_seconds"]), retry_count=retry,
@@ -1331,30 +1405,7 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                         code="content_filter_json",
                     )
                 try:
-                    if not isinstance(proposal, Mapping) or proposal.get("schema") != request.schema:
-                        raise ValueError("OWASP model returned a malformed turn")
-                    if staged and staged.stage is not Stage.CONCLUDE:
-                        staged.validate(proposal, settings)
-                        if staged.stage is Stage.ELABORATE and proposal["requests"] != []:
-                            remaining = min(max_requests, settings.max_queries - queries)
-                            _validate_retrieval({"schema": TURN_SCHEMA, "action": "retrieve",
-                                                 "requests": proposal["requests"]},
-                                                min_requests=min(min_requests, remaining), max_requests=remaining,
-                                                max_text_chars=settings.max_text_chars)
-                    elif proposal.get("action") == "final":
-                        proposal = _strip_unsupported_obligations(proposal, packages)
-                        validate_final(proposal, packages, settings)
-                        if staged:
-                            proposal = staged.check_conclusion(proposal)
-                    elif not staged and proposal.get("action") == "retrieve":
-                        remaining_for_turn = max(0, settings.max_queries - queries)
-                        effective_min = min(min_requests, max(1, remaining_for_turn))
-                        _validate_retrieval(proposal, min_requests=effective_min, max_requests=max_requests,
-                                            max_text_chars=settings.max_text_chars)
-                    else:
-                        if staged:
-                            raise ValueError("OWASP conclude requires the final decision contract")
-                        raise ValueError('OWASP model returned an unsupported action; expected "retrieve" or "final"')
+                    proposal = _validate_turn_proposal(proposal)
                 except ValueError as exc:
                     raise ModelOutputError(str(exc)) from exc
                 terminal = "succeeded"
@@ -1362,12 +1413,46 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             except (ModelOutputError, CopilotRoutingError, ProviderError, TimeoutError, subprocess.TimeoutExpired, ExecutionLimit) as exc:
                 if isinstance(exc, CopilotRoutingError) and (safety.active() or exc.__cause__ is not None):
                     raise
-                terminal = ("timeout" if isinstance(exc, (TimeoutError, subprocess.TimeoutExpired)) else
-                            exc.code if isinstance(exc, ExecutionLimit) else "invalid_or_provider_error")
-                attempt.update({"outcome": terminal, "error_class": type(exc).__name__,
-                                "error": redact(str(exc))[0][:1000]})
-                proposal = None
-                retry_error = exc
+                salvaged_proposal: Mapping[str, Any] | None = None
+                if isinstance(exc, ModelTokenCapExceeded) and getattr(exc, "dimension", None) == "output":
+                    cand_prop, cand_raw, cand_res = _extract_token_cap_reply(exc)
+                    can_salvage = (
+                        cand_prop is not None
+                        and not is_json_embedded_cyber_refusal(cand_prop)
+                        and (
+                            not safety.active()
+                            or (cand_prop.get("action") == "final" and (not staged or staged.stage is Stage.CONCLUDE))
+                        )
+                    )
+                    if can_salvage and cand_prop is not None:
+                        try:
+                            salvaged_proposal = _validate_turn_proposal(cand_prop)
+                        except (ValueError, TypeError, KeyError):
+                            salvaged_proposal = None
+                        if salvaged_proposal is not None:
+                            salvaged_cap_exc = exc
+                            salvaged_model_res = cand_res
+                            proposal = salvaged_proposal
+                            terminal = "succeeded"
+                            retry_error = None
+                            attempt.update({
+                                "output_tokens_estimated": (len(canonical_json(salvaged_proposal)) + 3) // 4,
+                                "response_sha256": digest(salvaged_proposal),
+                                "raw_response_sha256": (
+                                    hashlib.sha256(cand_raw.encode()).hexdigest()
+                                    if cand_raw is not None
+                                    else None
+                                ),
+                                "outcome": "succeeded",
+                                "output_cap_salvaged": True,
+                            })
+                if salvaged_proposal is None:
+                    terminal = ("timeout" if isinstance(exc, (TimeoutError, subprocess.TimeoutExpired)) else
+                                exc.code if isinstance(exc, ExecutionLimit) else "invalid_or_provider_error")
+                    attempt.update({"outcome": terminal, "error_class": type(exc).__name__,
+                                    "error": redact(str(exc))[0][:1000]})
+                    proposal = None
+                    retry_error = exc
             finally:
                 if len(engine.receipts) > receipt_count:
                     call = engine.receipts[-1]
@@ -1376,6 +1461,30 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
                                     "usage_unavailable_reason": call.usage.unavailable_reason,
                                     "dispatched": call.dispatched,
                                     **{key + "_reported": value for key, value in call.usage.actual.items()}})
+                if salvaged_cap_exc is not None:
+                    if (
+                        attempt["input_tokens_reported"] is None
+                        and salvaged_model_res is not None
+                        and salvaged_model_res.input_tokens is not None
+                    ):
+                        attempt["input_tokens_reported"] = int(salvaged_model_res.input_tokens)
+                    if attempt["output_tokens_reported"] is None:
+                        if salvaged_model_res is not None and salvaged_model_res.output_tokens is not None:
+                            attempt["output_tokens_reported"] = int(salvaged_model_res.output_tokens)
+                        elif isinstance(getattr(salvaged_cap_exc, "tokens", None), int):
+                            attempt["output_tokens_reported"] = int(salvaged_cap_exc.tokens)
+                    if (
+                        attempt["served_provider"] is None
+                        and salvaged_model_res is not None
+                        and isinstance(salvaged_model_res.served_provider, str)
+                    ):
+                        attempt["served_provider"] = salvaged_model_res.served_provider
+                    if (
+                        attempt["served_model"] is None
+                        and salvaged_model_res is not None
+                        and isinstance(salvaged_model_res.served_model, str)
+                    ):
+                        attempt["served_model"] = salvaged_model_res.served_model
             measured = attempt["input_tokens_reported"]
             attempt.update(estimated_input_tokens=estimate, input_tokens=measured,
                            output_tokens=attempt["output_tokens_reported"], cache_tokens=attempt["cache_tokens_reported"],
@@ -1385,6 +1494,13 @@ def _investigate_part(part: Part, *, number: int, parts: int, run_root: Path, ba
             log.write("OWASP_MODEL_ATTEMPT", **correlation, details={
                 **{key: value for key, value in attempt.items() if key != "error"},
                 "batch_id": batch["batch_id"], "cell_id": request.cell_id})
+            if salvaged_cap_exc is not None:
+                log.write("OWASP_OUTPUT_CAP_SALVAGED", **correlation, details={
+                    "batch_id": batch["batch_id"], "role": role, "part": number,
+                    "cell_id": request.cell_id,
+                    "observed_output_tokens": int(salvaged_cap_exc.tokens),
+                    "max_output_tokens": int(salvaged_cap_exc.cap),
+                    "row_ids": list(part.row_ids)})
             if proposal is not None:
                 if schema_remediations_used > 0:
                     emit_remediation_succeeded(

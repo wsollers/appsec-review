@@ -117,6 +117,7 @@ def test_copilot_prod_neon_hydrogen_profile_sizing_preflight_and_operator_parity
     ) == [
         ("job_inference_security_review", "settings.models.fallback"),
         ("job_inference_security_review", "settings.models.verifier"),
+        ("job_owasp_control_assessment", "settings.models.reviewer"),
     ]
 
     # All 5 single-model jobs use gemini-4-neon <=200K/32768 with retries=2 (3 attempts -> Hydrogen failover).
@@ -142,7 +143,7 @@ def test_copilot_prod_neon_hydrogen_profile_sizing_preflight_and_operator_parity
     assert isinstance(owasp, OwaspSettings)
     assert owasp.review_flow is ReviewFlow.DIRECT
     owasp_rev = cfg.job("job_owasp_control_assessment").settings["models"]["reviewer"]
-    assert (owasp_rev["model"], owasp_rev["reasoning"], owasp_rev["retries"]) == ("gemini-4-neon", "high", 2)
+    assert (owasp_rev["model"], owasp_rev["reasoning"], owasp_rev["retries"]) == ("gemini-4-hydrogen", "high", 2)
 
     # ISR settings: max_attempts == 3, distinct gemini-4-hydrogen verifier, SHIP_BLOCKING eligible.
     isr = cfg.job("job_inference_security_review").typed_settings
@@ -178,7 +179,7 @@ def test_copilot_prod_neon_hydrogen_profile_sizing_preflight_and_operator_parity
         severity_score_id="score-sb-1",
         lead_families=("sast",),
         kev_listed=False,
-        verifier_model_distinct=False,
+        verifier_model_distinct=bool(isr.verifier_distinctness()["distinct"]),
     )
     sb_decision = ship_block.decide(
         sb_inputs,

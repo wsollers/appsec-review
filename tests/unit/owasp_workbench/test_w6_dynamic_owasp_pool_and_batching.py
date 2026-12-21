@@ -39,8 +39,10 @@ from appsec_review.owasp_workbench import (
     standards_manifest,
     target_class_ledger,
 )
-from appsec_review.owasp_workbench import evidence as owasp_evidence
+from appsec_review.owasp_workbench import assessment as owasp_assessment, evidence as owasp_evidence
 from appsec_review.owasp_workbench.assessment import (
+    COPILOT_GEMINI_HIGH_REVIEWER_OUTPUT_TOKENS_PER_OBLIGATION,
+    COPILOT_GEMINI_REVIEWER_MAX_OBLIGATIONS_PER_PART,
     COPILOT_MAX_PART_WORKERS,
     DYNAMIC_POOL_MAX_WORKERS,
     GEMINI_HIGH_REVIEWER_OUTPUT_TOKENS_PER_OBLIGATION,
@@ -48,6 +50,7 @@ from appsec_review.owasp_workbench.assessment import (
     GEMINI_REVIEWER_MAX_OBLIGATIONS_PER_PART,
     MAX_PART_WORKERS,
     TURN_SCHEMA,
+    _effective_max_obligations_per_part,
     _effective_part_workers,
     _plan_packed_parts,
     investigate,
@@ -913,3 +916,312 @@ def test_w6_ci_configuration_analysis_empty_and_unsupported_fast_path(
         res_real = job_real.handler(u_real.job)
     assert {tool_id for tool_id, _ in calls} == {"tool-zizmor", "tool-checkov", "tool-actionlint"}
     assert res_real["outputs"]["ci_coverage.publish_handoff"]["finding_count"] >= 2
+
+
+def test_w7_copilot_prod_neon_hydrogen_owasp_reviewer_routing_and_4_per_part_packing() -> None:
+    """W7-S1: copilot-prod-neon-hydrogen routes OWASP reviewer to gemini-4-hydrogen@high and packs 4 obligations/part."""
+    assert COPILOT_GEMINI_REVIEWER_MAX_OBLIGATIONS_PER_PART == 4
+    assert COPILOT_GEMINI_HIGH_REVIEWER_OUTPUT_TOKENS_PER_OBLIGATION == 8_000
+    assert GEMINI_REVIEWER_MAX_OBLIGATIONS_PER_PART == 3
+    assert GEMINI_HIGH_REVIEWER_OUTPUT_TOKENS_PER_OBLIGATION == 10_000
+
+    nh_job = _cached_neon_hydrogen_cfg().job("job_owasp_control_assessment")
+    nh_settings = nh_job.settings
+    nh_typed = nh_job.typed_settings
+
+    worker = nh_settings["model"]
+    reviewer = nh_settings["models"][nh_settings["reviewer_profile"]]
+    assert (
+        worker["provider"],
+        worker["model"],
+        worker["reasoning"],
+        worker["max_input_tokens"],
+        worker["max_output_tokens"],
+        worker["timeout_seconds"],
+        worker["retries"],
+    ) == ("copilot-sdk", "gemini-4-neon", "medium", 200_000, 32_768, 360, 2)
+    assert (
+        reviewer["provider"],
+        reviewer["model"],
+        reviewer["reasoning"],
+        reviewer["max_input_tokens"],
+        reviewer["max_output_tokens"],
+        reviewer["timeout_seconds"],
+        reviewer["retries"],
+    ) == ("copilot-sdk", "gemini-4-hydrogen", "high", 200_000, 32_768, 360, 2)
+    assert worker["model"] != reviewer["model"]
+
+    for persona in ("api_web", "authentication_session", "general", ""):
+        assert (
+            _effective_max_obligations_per_part(
+                worker,
+                nh_typed,
+                role="control_assessor",
+                persona=persona,
+            )
+            == 4
+        )
+        assert (
+            _effective_max_obligations_per_part(
+                reviewer,
+                nh_typed,
+                role="independent_reviewer",
+                persona=persona,
+            )
+            == 4
+        )
+        assert (
+            _effective_max_obligations_per_part(
+                {**reviewer, "model": "gemini-4-neon"},
+                nh_typed,
+                role="independent_reviewer",
+                persona=persona,
+            )
+            == 4
+        )
+
+    # Legacy non-copilot-sdk and smaller max_output_tokens caps remain preserved.
+    non_copilot_reviewer = {**reviewer, "provider": "openai-compatible"}
+    assert (
+        _effective_max_obligations_per_part(
+            non_copilot_reviewer,
+            nh_typed,
+            role="independent_reviewer",
+            persona="api_web",
+        )
+        == 3
+    )
+    small_out_reviewer = {**reviewer, "max_output_tokens": 16_384}
+    assert (
+        _effective_max_obligations_per_part(
+            small_out_reviewer,
+            nh_typed,
+            role="independent_reviewer",
+            persona="api_web",
+        )
+        == 1
+    )
+    assert (
+        _effective_max_obligations_per_part(
+            reviewer,
+            replace(nh_typed, max_obligations_per_part=2),
+            role="independent_reviewer",
+            persona="api_web",
+        )
+        == 2
+    )
+
+
+def test_w7_output_token_cap_salvages_valid_reply_and_falls_back_to_halve_part(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """W7-S1: valid exc.result on output ModelTokenCapExceeded is salvaged without halve_part; None/invalid splits."""
+    real_halve_part = owasp_assessment.halve_part
+    halve_calls = 0
+
+    def spy_halve_part(*args: Any, **kwargs: Any) -> Any:
+        nonlocal halve_calls
+        halve_calls += 1
+        return real_halve_part(*args, **kwargs)
+
+    monkeypatch.setattr(owasp_assessment, "halve_part", spy_halve_part)
+
+    copilot_hydrogen_reviewer = {
+        "enabled": True,
+        "provider": "copilot-sdk",
+        "model": "gemini-4-hydrogen",
+        "reasoning": "high",
+        "max_input_tokens": 200_000,
+        "max_output_tokens": 32_768,
+        "timeout_seconds": 30,
+        "retries": 0,
+    }
+
+    # 1. Valid ModelResult exceeding max_output_tokens (34,500 > 32,768) is salvaged in 1 call without halve_part.
+    salvage_root = tmp_path / "salvage_valid_model_result"
+    s_ctx, s_outputs, s_batches, s_boundary = _prepare_fixture(
+        monkeypatch, salvage_root, functions_per_component=(4,), max_subjects=8
+    )
+    s_batch = s_batches[0]
+    s_pkgs = s_outputs["batching.build_packages"]["packages"][s_batch["batch_id"]]
+    expected_ids = [
+        ob["obligation_id"]
+        for pkg in s_pkgs
+        for ob in pkg["proof_obligations"]
+        if ob.get("supported")
+    ]
+    assert len(expected_ids) == 4
+    s_settings = owasp_job.parse_settings(s_ctx.config.settings)
+
+    valid_calls = 0
+
+    def over_cap_valid_infer(request: Any, **_kwargs: Any) -> ModelResult:
+        nonlocal valid_calls
+        valid_calls += 1
+        base = _turn_response(request)
+        return replace(base, output_tokens=34_500)
+
+    with publication_scope(s_ctx):
+        inv_valid = investigate(
+            repository_root=ROOT,
+            run_root=salvage_root,
+            batch=s_batch,
+            packages=s_pkgs,
+            role="independent_reviewer",
+            profile=copilot_hydrogen_reviewer,
+            settings=s_settings,
+            resolver=s_boundary.resolver,
+            infer=over_cap_valid_infer,
+            attempt_id=s_ctx.attempt_id,
+            unit_id="verification.cell_01",
+        )
+
+    assert inv_valid["status"] == "succeeded"
+    assert valid_calls == 1
+    assert halve_calls == 0
+    assert len(inv_valid["parts"]) == 1
+    assert [ob["obligation_id"] for ob in inv_valid["proposal"]["results"][0]["obligations"]] == expected_ids
+    assert inv_valid["attempts"][0]["outcome"] == "succeeded"
+    assert inv_valid["attempts"][0]["output_cap_salvaged"] is True
+    assert inv_valid["attempts"][0]["output_tokens"] == 34_500
+    pipeline_records = [
+        json.loads(line)
+        for line in (salvage_root / "data" / "logs" / "pipeline.jsonl").read_text(encoding="utf-8").splitlines()
+    ]
+    salvaged_events = [r for r in pipeline_records if r.get("event_type") == "OWASP_OUTPUT_CAP_SALVAGED"]
+    assert len(salvaged_events) == 1
+    assert salvaged_events[0]["details"]["observed_output_tokens"] == 34_500
+    assert salvaged_events[0]["details"]["max_output_tokens"] == 32_768
+
+    # 2. Direct ModelTokenCapExceeded carrying a raw parsed Mapping payload also salvages without halve_part.
+    payload_root = tmp_path / "salvage_parsed_mapping"
+    p_ctx, p_outputs, p_batches, p_boundary = _prepare_fixture(
+        monkeypatch, payload_root, functions_per_component=(4,), max_subjects=8
+    )
+    p_batch = p_batches[0]
+    p_pkgs = p_outputs["batching.build_packages"]["packages"][p_batch["batch_id"]]
+    mapping_calls = 0
+
+    def over_cap_mapping_infer(request: Any, **_kwargs: Any) -> ModelResult:
+        nonlocal mapping_calls
+        mapping_calls += 1
+        raise ModelTokenCapExceeded(
+            _turn_response(request).proposal,
+            tokens=35_100,
+            cap=32_768,
+            dimension="output",
+        )
+
+    with publication_scope(p_ctx):
+        inv_mapping = investigate(
+            repository_root=ROOT,
+            run_root=payload_root,
+            batch=p_batch,
+            packages=p_pkgs,
+            role="independent_reviewer",
+            profile=copilot_hydrogen_reviewer,
+            settings=owasp_job.parse_settings(p_ctx.config.settings),
+            resolver=p_boundary.resolver,
+            infer=over_cap_mapping_infer,
+            attempt_id=p_ctx.attempt_id,
+            unit_id="verification.cell_01",
+        )
+
+    assert inv_mapping["status"] == "succeeded"
+    assert mapping_calls == 1
+    assert halve_calls == 0
+    assert inv_mapping["attempts"][0]["output_cap_salvaged"] is True
+    assert inv_mapping["attempts"][0]["output_tokens"] == 35_100
+
+    # 3. Missing exc.result (None) falls back to halve_part and completes via split sub-parts.
+    none_root = tmp_path / "fallback_none_result"
+    n_ctx, n_outputs, n_batches, n_boundary = _prepare_fixture(
+        monkeypatch, none_root, functions_per_component=(4,), max_subjects=8
+    )
+    n_batch = n_batches[0]
+    n_pkgs = n_outputs["batching.build_packages"]["packages"][n_batch["batch_id"]]
+    none_calls: list[int] = []
+
+    def over_cap_none_infer(request: Any, **_kwargs: Any) -> ModelResult:
+        obs_count = sum(
+            1
+            for pkg in request.task_input.get("packages", ())
+            for ob in pkg.get("proof_obligations", ())
+            if ob.get("supported")
+        )
+        none_calls.append(obs_count)
+        if obs_count == 4:
+            raise ModelTokenCapExceeded(None, tokens=35_200, cap=32_768, dimension="output")
+        return _turn_response(request)
+
+    with publication_scope(n_ctx):
+        inv_none = investigate(
+            repository_root=ROOT,
+            run_root=none_root,
+            batch=n_batch,
+            packages=n_pkgs,
+            role="independent_reviewer",
+            profile=copilot_hydrogen_reviewer,
+            settings=owasp_job.parse_settings(n_ctx.config.settings),
+            resolver=n_boundary.resolver,
+            infer=over_cap_none_infer,
+            attempt_id=n_ctx.attempt_id,
+            unit_id="verification.cell_01",
+        )
+
+    assert inv_none["status"] == "succeeded"
+    assert halve_calls == 1
+    assert none_calls[0] == 4
+    assert sorted(none_calls[1:]) == [2, 2]
+    assert len(inv_none["proposal"]["results"][0]["obligations"]) == 4
+
+    # 4. Invalid exc.result (omits obligations) rejects salvage and falls back to halve_part.
+    halve_calls = 0
+    invalid_root = tmp_path / "fallback_invalid_result"
+    i_ctx, i_outputs, i_batches, i_boundary = _prepare_fixture(
+        monkeypatch, invalid_root, functions_per_component=(4,), max_subjects=8
+    )
+    i_batch = i_batches[0]
+    i_pkgs = i_outputs["batching.build_packages"]["packages"][i_batch["batch_id"]]
+    invalid_calls: list[int] = []
+
+    def over_cap_invalid_infer(request: Any, **_kwargs: Any) -> ModelResult:
+        obs_count = sum(
+            1
+            for pkg in request.task_input.get("packages", ())
+            for ob in pkg.get("proof_obligations", ())
+            if ob.get("supported")
+        )
+        invalid_calls.append(obs_count)
+        if obs_count == 4:
+            broken = deepcopy(_turn_response(request).proposal)
+            broken["results"][0]["obligations"] = broken["results"][0]["obligations"][:2]
+            return ModelResult(
+                broken,
+                input_tokens=160,
+                output_tokens=36_100,
+                served_model=request.model,
+                served_provider=request.provider,
+            )
+        return _turn_response(request)
+
+    with publication_scope(i_ctx):
+        inv_invalid = investigate(
+            repository_root=ROOT,
+            run_root=invalid_root,
+            batch=i_batch,
+            packages=i_pkgs,
+            role="independent_reviewer",
+            profile=copilot_hydrogen_reviewer,
+            settings=owasp_job.parse_settings(i_ctx.config.settings),
+            resolver=i_boundary.resolver,
+            infer=over_cap_invalid_infer,
+            attempt_id=i_ctx.attempt_id,
+            unit_id="verification.cell_01",
+        )
+
+    assert inv_invalid["status"] == "succeeded"
+    assert halve_calls == 1
+    assert invalid_calls[0] == 4
+    assert sorted(invalid_calls[1:]) == [2, 2]
+    assert len(inv_invalid["proposal"]["results"][0]["obligations"]) == 4

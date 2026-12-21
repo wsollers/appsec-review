@@ -2,8 +2,9 @@
 # Select with --profile copilot-prod-neon-hydrogen or APPSEC_REVIEW_PROFILE=copilot-prod-neon-hydrogen.
 #
 # Uses gemini-4-neon across primary discovery, planning, triage, blue refutation, judging, PoC, and
-# remediation roles, with gemini-4-hydrogen@high on models.verifier (independent_verifier) and
-# models.fallback so blind verification runs on a distinct fast model (verifier_model_distinct = True,
+# remediation roles, with gemini-4-hydrogen@high on ISR models.verifier (independent_verifier), OWASP
+# models.reviewer (independent_reviewer), and models.fallback so blind verification runs on a distinct
+# fast model (verifier_model_distinct = True,
 # require_distinct_model_for_ship_blocking = true) while preserving 3-tier deliberation-timeout
 # step-down and cyber/policy refusal failover across every AI-leveraging job.
 
@@ -54,7 +55,7 @@ retries = 2
 
 [jobs.job_owasp_control_assessment.settings.models.reviewer]
 provider = "copilot-sdk"
-model = "gemini-4-neon"
+model = "gemini-4-hydrogen"
 reasoning = "high"
 max_input_tokens = 200000
 max_output_tokens = 32768
