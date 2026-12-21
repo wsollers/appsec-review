@@ -3567,8 +3567,20 @@ def _match_node_query(node: Mapping[str, Any], query: str) -> bool:
         or node.get("qualified_name") == query
     ):
         return True
-    if _simple_symbol(node["name"]) == _simple_symbol(query) and _simple_symbol(query):
+    if any(
+        isinstance(ev, Mapping) and ev.get("identity") == query
+        for ev in node.get("evidence", ())
+    ):
         return True
+    if not query.startswith("asr:"):
+        q_sym = _simple_symbol(query)
+        if q_sym:
+            node_name = str(node["name"])
+            if _simple_symbol(node_name) == q_sym:
+                return True
+            if node.get("node_kind") == "sink" and " [" in node_name:
+                if _simple_symbol(node_name.split(" [", 1)[0]) == q_sym:
+                    return True
     return False
 
 
@@ -3577,7 +3589,8 @@ class CpgRuntimeIndex:
 
     __slots__ = (
         "_edges", "_lock", "all_edge_kinds", "backward_adj_all", "cross_language_edge",
-        "forward_adj_all", "interproc_adj", "node_order", "node_rank", "nodes_by_id", "nodes_by_path",
+        "forward_adj_all", "interproc_adj", "interproc_rev_adj", "node_order", "node_rank",
+        "nodes_by_id", "nodes_by_path",
     )
 
     def __init__(self, cpg: Mapping[str, Any]) -> None:
@@ -3610,6 +3623,7 @@ class CpgRuntimeIndex:
         self.forward_adj_all: Mapping[str, tuple[Mapping[str, Any], ...]] | None = None
         self.backward_adj_all: Mapping[str, tuple[Mapping[str, Any], ...]] | None = None
         self.interproc_adj: Mapping[str, tuple[Mapping[str, Any], ...]] | None = None
+        self.interproc_rev_adj: Mapping[str, tuple[Mapping[str, Any], ...]] | None = None
         self.cross_language_edge: bool = False
 
     def ensure_slice_adj(self, direction: str) -> Mapping[str, tuple[Mapping[str, Any], ...]]:
@@ -3684,6 +3698,22 @@ class CpgRuntimeIndex:
             self.cross_language_edge = cross_lang
             self.interproc_adj = {k: tuple(v) for k, v in inter_adj.items()}
             return self.interproc_adj, cross_lang
+
+    def ensure_interproc_reverse(self) -> tuple[Mapping[str, tuple[Mapping[str, Any], ...]], bool]:
+        if self.interproc_rev_adj is not None:
+            return self.interproc_rev_adj, self.cross_language_edge
+        with self._lock:
+            if self.interproc_rev_adj is not None:
+                return self.interproc_rev_adj, self.cross_language_edge
+            fwd_map, cross_lang = self.ensure_interproc()
+            rev_adj: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+            for edges in fwd_map.values():
+                for edge in edges:
+                    dst_id = str(edge.get("target_id") or "")
+                    if dst_id in self.nodes_by_id:
+                        rev_adj[dst_id].append(edge)
+            self.interproc_rev_adj = {k: tuple(v) for k, v in rev_adj.items()}
+            return self.interproc_rev_adj, cross_lang
 
 
 def build_cpg_runtime_index(cpg: Mapping[str, Any]) -> CpgRuntimeIndex:
@@ -3832,6 +3862,209 @@ def find_interprocedural_paths(
             )
             return merged_results
 
+    def _emit_path_record(
+        node_chain: tuple[str, ...],
+        edge_chain: tuple[Mapping[str, Any], ...],
+        signature: tuple[str, ...],
+    ) -> dict[str, Any]:
+        start_node = nodes[node_chain[0]]
+        end_node = nodes[node_chain[-1]]
+        hops_out: list[dict[str, Any]] = []
+        doms_out: list[dict[str, Any]] = []
+        seen_doms: set[tuple[str, str]] = set()
+        tiers: list[str] = []
+        for idx, edge in enumerate(edge_chain):
+            s_n = nodes[str(edge["source_id"])]
+            t_n = nodes[str(edge["target_id"])]
+            etier = str(edge.get("resolution_tier") or "syntactic_fallback")
+            tiers.append(etier)
+            hops_out.append(
+                {
+                    "step_index": idx,
+                    "source_id": str(edge["source_id"]),
+                    "source_name": str(s_n.get("name") or ""),
+                    "target_id": str(edge["target_id"]),
+                    "target_name": str(t_n.get("name") or ""),
+                    "edge_kind": str(edge.get("edge_kind") or "CALLS"),
+                    "resolution_tier": etier,
+                    "path": edge.get("path") or s_n.get("path"),
+                    "line": edge.get("line") or s_n.get("start_line"),
+                    "edge_id": edge.get("edge_id"),
+                    "exact": bool(edge.get("exact")),
+                    "evidence": list(edge.get("evidence", ())),
+                    "guard_dominators": list(edge.get("guard_dominators", ())),
+                }
+            )
+            for dom in edge.get("guard_dominators", ()):
+                if isinstance(dom, Mapping):
+                    cd = _clean_guard_dom(
+                        dom,
+                        default_path=str(s_n.get("path") or ""),
+                        fn_name=str(s_n.get("name") or ""),
+                    )
+                    key = (cd["node_id"], cd["branch"])
+                    if key not in seen_doms:
+                        seen_doms.add(key)
+                        doms_out.append(cd)
+        polarities = sorted({d["guard_polarity"] for d in doms_out})
+        ep_linked = bool(
+            start_node.get("is_entrypoint") or start_node.get("node_kind") == "entrypoint"
+        )
+        path_id = _cpg_digest("cpg:path", {"chain": list(node_chain), "edges": list(signature)})
+        return {
+            "schema": ALTERNATE_CPG_SCHEMA,
+            "record_type": "cpg_path",
+            "path_id": path_id,
+            "source_id": node_chain[0],
+            "source_name": str(start_node.get("name") or ""),
+            "sink_id": node_chain[-1],
+            "sink_name": str(end_node.get("name") or ""),
+            "sink_class": end_node.get("sink_class"),
+            "language": str(start_node.get("language") or end_node.get("language") or "unknown"),
+            "hop_count": len(hops_out),
+            "entrypoint_linked": ep_linked,
+            "resolution_tier": _combine_path_tiers(tiers),
+            "guard_polarities": polarities,
+            "guard_dominators": doms_out,
+            "hops": hops_out,
+            "exact": all(bool(edge.get("exact")) for edge in edge_chain),
+        }
+
+    if source is None and sink is not None:
+        valid_start_ids = set(start_ids)
+        if runtime_index is not None:
+            rev_map, _ = runtime_index.ensure_interproc_reverse()
+            rev_adj: dict[str, list[Mapping[str, Any]]] = defaultdict(
+                list, {k: list(v) for k, v in rev_map.items()}
+            )
+        else:
+            rev_adj = defaultdict(list)
+            for edge_list in adj.values():
+                for edge in edge_list:
+                    dst_id = str(edge.get("target_id") or "")
+                    if dst_id in nodes:
+                        rev_adj[dst_id].append(edge)
+
+        has_incoming = {dst_id for dst_id, elist in rev_adj.items() if elist}
+        for dst_id, edge_list in list(rev_adj.items()):
+            edge_list.sort(
+                key=lambda e: (
+                    _TIER_RANK.get(str(e.get("resolution_tier")), 9),
+                    (
+                        0
+                        if _is_first_party_source(str(nodes[str(e["source_id"])].get("path") or ""), dispositions)
+                        else 1
+                    )
+                    if (dispositions is not None and dispositions.configured)
+                    else 0,
+                    0
+                    if str(e["source_id"]) in valid_start_ids
+                    else (1 if str(e["source_id"]) in has_incoming else 2),
+                    str(nodes[str(e["source_id"])].get("path") or ""),
+                    int(e.get("line") or nodes[str(e["source_id"])].get("start_line") or 0),
+                    str(e["source_id"]),
+                    str(e.get("edge_kind") or ""),
+                )
+            )
+            dedup_rev: list[Mapping[str, Any]] = []
+            seen_rev_steps: set[tuple[Any, ...]] = set()
+            for e in edge_list:
+                sid = str(e["source_id"])
+                if dst_id in target_ids:
+                    dedup_rev.append(e)
+                    continue
+                if sid not in has_incoming and sid not in valid_start_ids:
+                    step_key_rev: tuple[Any, ...] = ("root", sid)
+                else:
+                    gsig = tuple(
+                        (str(d.get("node_id") or ""), str(d.get("branch") or ""))
+                        for d in e.get("guard_dominators", ())
+                        if isinstance(d, Mapping)
+                    )
+                    step_key_rev = ("mid", sid, gsig)
+                if step_key_rev not in seen_rev_steps:
+                    seen_rev_steps.add(step_key_rev)
+                    dedup_rev.append(e)
+            rev_adj[dst_id] = dedup_rev
+
+        results: list[dict[str, Any]] = []
+        seen_signatures: set[tuple[str, ...]] = set()
+        queue: deque[tuple[str, frozenset[str], tuple[str, ...], tuple[Mapping[str, Any], ...], int]] = deque()
+        for tid in sorted(
+            target_ids,
+            key=lambda i: (str(nodes[i].get("path") or ""), int(nodes[i].get("start_line") or 0), i),
+        ):
+            if len(queue) >= MAX_PATH_FRONTIER:
+                cuts["frontier_limit"] += 1
+                continue
+            queue.append((tid, frozenset({tid}), (tid,), (), 0))
+
+        while queue and len(results) < max_paths:
+            if check_deadline:
+                check_deadline()
+            if stats["visited_states"] >= MAX_PATH_STATES:
+                cuts["work_limit"] += len(queue)
+                break
+            stats["visited_states"] += 1
+            curr_id, visited, node_chain, edge_chain, call_hops = queue.popleft()
+            if edge_chain and curr_id in valid_start_ids:
+                signature = tuple(str(e.get("edge_id")) for e in edge_chain)
+                if signature not in seen_signatures:
+                    seen_signatures.add(signature)
+                    results.append(_emit_path_record(node_chain, edge_chain, signature))
+                    if len(results) >= max_paths:
+                        break
+
+            for edge in rev_adj.get(curr_id, ()):
+                if check_deadline:
+                    check_deadline()
+                if stats["inspected_edges"] >= MAX_TRAVERSAL_EDGES:
+                    cuts["edge_work_limit"] += 1
+                    break
+                stats["inspected_edges"] += 1
+                prev_id = str(edge["source_id"])
+                if prev_id in visited:
+                    continue
+                if nodes[prev_id].get("node_kind") == "sink":
+                    continue
+                if (
+                    dispositions is not None
+                    and dispositions.configured
+                    and prev_id not in valid_start_ids
+                    and not rev_adj.get(prev_id)
+                    and not _is_first_party_source(str(nodes[prev_id].get("path") or ""), dispositions)
+                ):
+                    continue
+                ekind = str(edge.get("edge_kind") or "CALLS")
+                next_call_hops = call_hops + (0 if ekind in {"ENTRYPOINT_TO_FN", "FN_TO_SINK"} else 1)
+                if next_call_hops > max_hops or len(edge_chain) + 1 > 16:
+                    cuts["hop_limit"] += 1
+                    continue
+                if len(queue) >= MAX_PATH_FRONTIER:
+                    cuts["frontier_limit"] += 1
+                    continue
+                queue.append(
+                    (
+                        prev_id,
+                        visited | {prev_id},
+                        (prev_id, *node_chain),
+                        (edge, *edge_chain),
+                        next_call_hops,
+                    )
+                )
+
+        if queue and len(results) >= max_paths:
+            cuts["path_limit"] += len(queue)
+        stats.update(
+            cuts=dict(cuts),
+            truncated=bool(cuts),
+            gaps=[
+                f"alternate_cpg_{kind}: {count} unexamined traversal branches"
+                for kind, count in sorted(cuts.items())
+            ],
+        )
+        return results
+
     has_outgoing = {src_id for src_id, elist in adj.items() if elist}
     for src_id, edge_list in list(adj.items()):
         edge_list.sort(
@@ -3865,9 +4098,9 @@ def find_interprocedural_paths(
                 dedup_edges.append(e)
         adj[src_id] = dedup_edges
 
-    results: list[dict[str, Any]] = []
-    seen_signatures: set[tuple[str, ...]] = set()
-    queue: deque[tuple[str, frozenset[str], tuple[str, ...], tuple[Mapping[str, Any], ...], int]] = deque()
+    results = []
+    seen_signatures = set()
+    queue = deque()
     for sid in sorted(
         start_ids,
         key=lambda i: (str(nodes[i].get("path") or ""), int(nodes[i].get("start_line") or 0), i),
@@ -3889,70 +4122,7 @@ def find_interprocedural_paths(
             signature = tuple(str(e.get("edge_id")) for e in edge_chain)
             if signature not in seen_signatures:
                 seen_signatures.add(signature)
-                start_node = nodes[node_chain[0]]
-                end_node = nodes[curr_id]
-                hops_out: list[dict[str, Any]] = []
-                doms_out: list[dict[str, Any]] = []
-                seen_doms: set[tuple[str, str]] = set()
-                tiers: list[str] = []
-                for idx, edge in enumerate(edge_chain):
-                    s_n = nodes[str(edge["source_id"])]
-                    t_n = nodes[str(edge["target_id"])]
-                    etier = str(edge.get("resolution_tier") or "syntactic_fallback")
-                    tiers.append(etier)
-                    hops_out.append(
-                        {
-                            "step_index": idx,
-                            "source_id": str(edge["source_id"]),
-                            "source_name": str(s_n.get("name") or ""),
-                            "target_id": str(edge["target_id"]),
-                            "target_name": str(t_n.get("name") or ""),
-                            "edge_kind": str(edge.get("edge_kind") or "CALLS"),
-                            "resolution_tier": etier,
-                            "path": edge.get("path") or s_n.get("path"),
-                            "line": edge.get("line") or s_n.get("start_line"),
-                            "edge_id": edge.get("edge_id"),
-                            "exact": bool(edge.get("exact")),
-                            "evidence": list(edge.get("evidence", ())),
-                            "guard_dominators": list(edge.get("guard_dominators", ())),
-                        }
-                    )
-                    for dom in edge.get("guard_dominators", ()):
-                        if isinstance(dom, Mapping):
-                            cd = _clean_guard_dom(
-                                dom,
-                                default_path=str(s_n.get("path") or ""),
-                                fn_name=str(s_n.get("name") or ""),
-                            )
-                            key = (cd["node_id"], cd["branch"])
-                            if key not in seen_doms:
-                                seen_doms.add(key)
-                                doms_out.append(cd)
-                polarities = sorted({d["guard_polarity"] for d in doms_out})
-                ep_linked = bool(
-                    start_node.get("is_entrypoint") or start_node.get("node_kind") == "entrypoint"
-                )
-                path_id = _cpg_digest("cpg:path", {"chain": list(node_chain), "edges": list(signature)})
-                results.append(
-                    {
-                        "schema": ALTERNATE_CPG_SCHEMA,
-                        "record_type": "cpg_path",
-                        "path_id": path_id,
-                        "source_id": node_chain[0],
-                        "source_name": str(start_node.get("name") or ""),
-                        "sink_id": curr_id,
-                        "sink_name": str(end_node.get("name") or ""),
-                        "sink_class": end_node.get("sink_class"),
-                        "language": str(start_node.get("language") or end_node.get("language") or "unknown"),
-                        "hop_count": len(hops_out),
-                        "entrypoint_linked": ep_linked,
-                        "resolution_tier": _combine_path_tiers(tiers),
-                        "guard_polarities": polarities,
-                        "guard_dominators": doms_out,
-                        "hops": hops_out,
-                        "exact": all(bool(edge.get("exact")) for edge in edge_chain),
-                    }
-                )
+                results.append(_emit_path_record(node_chain, edge_chain, signature))
             if nodes[curr_id]["node_kind"] == "sink":
                 continue
 
@@ -3998,7 +4168,6 @@ def find_interprocedural_paths(
                  gaps=[f"alternate_cpg_{kind}: {count} unexamined traversal branches"
                        for kind, count in sorted(cuts.items())])
     return results
-
 
 def compute_cpg_slice(
     cpg: Mapping[str, Any],

@@ -155,6 +155,51 @@ def preferred_indexes_for_identity(identity: str) -> tuple[str, ...]:
     return _preferred_indexes_for_kind(match.group(1))
 
 
+_EXCERPT_INDEX_HINTS: Mapping[str, tuple[str, ...]] = MappingProxyType({
+    "source_file": ("source",),
+    "source_span": ("source", "tags", "analysis"),
+    "ast_node": ("analysis",),
+    "symbol": ("graph", "analysis", "compiled"),
+    **dict.fromkeys(
+        ("call_site", "sink_site", "entry_point", "dataflow_path", "guard_fact", "range_fact", "flow_summary", "codeql_database"),
+        ("graph",),
+    ),
+    "ir_entity": ("compiled", "analysis", "graph"),
+    "tool_observation": ("observations", "build_security", "evidence"),
+    **dict.fromkeys(("document", "document_section", "document_record"), ("documents", "source")),
+    **dict.fromkeys(("change_context_signal", "change", "history_signal"), ("history", "precomputed")),
+    "precomputed_fact": ("precomputed",),
+    "tag_assignment": ("tags", "precomputed"),
+    **dict.fromkeys(("compile_unit", "build_action"), ("build_security", "build", "compiled")),
+    **dict.fromkeys(("executable", "library", "object_file", "build_artifact"), ("artifacts", "build_security", "build")),
+    **dict.fromkeys(("binary_function", "binary_call_site", "binary_import", "binary_string"), ("build_security", "binary")),
+    "evidence_artifact": ("observations", "artifacts", "evidence"),
+    **dict.fromkeys(("priority_item", "hotspot"), ("priority",)),
+    **dict.fromkeys(("component", "project"), ("components", "source", "inventory")),
+})
+
+_THIRD_PARTY_PATH_SEGMENTS: frozenset[str] = frozenset({
+    "third_party", "third-party", "thirdparty", "3rdparty",
+    "vendor", "vendors", "vendored", "external", "externals", "extern",
+    "node_modules", "bower_components",
+})
+
+
+def _is_third_party_search_entity(entity: Mapping[str, Any]) -> bool:
+    payload = entity.get("payload")
+    if isinstance(payload, Mapping) and str(payload.get("disposition") or "").upper() == "THIRD_PARTY":
+        return True
+    loc = entity.get("location")
+    path_str = loc.get("path") if isinstance(loc, Mapping) else None
+    if not isinstance(path_str, str) or not path_str:
+        name_str = entity.get("name")
+        path_str = name_str if isinstance(name_str, str) and "/" in name_str else ""
+    if not path_str:
+        return False
+    parts = [seg.lower() for seg in path_str.replace("\\", "/").split("/") if seg]
+    return any(seg in _THIRD_PARTY_PATH_SEGMENTS for seg in (parts[:-1] or parts))
+
+
 @contextmanager
 def retrieval_caller(*, job_id: str, caller_kind: str, cell_id: str | None = None,
                      role: str | None = None, turn: int | None = None, if_unset: bool = False) -> Iterator[None]:
@@ -1830,16 +1875,14 @@ class RetrievalCore:
         "query_change_context": ("history",),
         "query_hotspots": ("priority",),
         "query_precomputed": ("precomputed",),
-        "query_observations": ("observations",),
+        "query_observations": ("observations", "precomputed"),
         dfd_controls.QUERY: ("observations",),
         "query_dataset_inventory": ("inventory",),
         "query_build_security": ("build_security",),
         "query_threat_boundaries": ("precomputed",),
-        "query_auth_surfaces": ("precomputed",),
-        "query_crypto_usage": ("precomputed",),
-        "query_input_surfaces": ("precomputed",),
         "query_owasp_gaps": ("precomputed",),
         "query_doc_drift": ("precomputed", "observations"),
+        "query_engineering_signals": ("precomputed", "history", "priority", "analysis", "observations", "evidence"),
         "query_sca_reachability": ("precomputed", "components", "observations", "inventory"),
         "query_sanitizer_readiness": ("build_security", "inventory"),
         "query_code_graph": ("graph",),
@@ -1849,9 +1892,9 @@ class RetrievalCore:
         "query_syntax": ("analysis",),
         "query_cfg_function": ("analysis",),
         "query_guard_dominators": ("analysis",),
-        "query_debug_symbols": ("debug_symbols", "compiled", "graph"),
+        "query_debug_symbols": ("debug_symbols",),
         "list_codeql_databases": ("graph",),
-        "query_codeql_neighborhood": ("graph", "precomputed"),
+        "query_codeql_neighborhood": ("graph",),
     }
 
     def _declared_indexes(self, tool: str, parameters: Mapping[str, Any]) -> Iterable[str]:
@@ -1862,6 +1905,8 @@ class RetrievalCore:
         if "indexes" in parameters:
             selected = parameters["indexes"]
             return selected if selected else self.indexes
+        if tool == "query_debug_symbols" and parameters.get("mode") == "graph_links":
+            return ("debug_symbols", "graph")
         if tool == "query_engineering_signals":
             fam = parameters.get("signal_family")
             names: list[str] = []
@@ -2019,7 +2064,7 @@ class RetrievalCore:
         offset = self._offset(cursor, request_hash)
 
         def operation(deadline: float):
-            found: list[tuple[float, str, dict[str, Any]]] = []
+            found: list[tuple[int, float, str, str, dict[str, Any]]] = []
             gaps: list[str] = ["accepted index set is empty"] if not names else []
             for name in names:
                 self._check_deadline(deadline)
@@ -2043,7 +2088,26 @@ class RetrievalCore:
                             ):
                                 continue
                     with closing(self._database(shard, deadline)) as database:
-                        sql = """SELECT e.*, l.*, bm25(search_fts) AS rank FROM search_fts
+                        sql = """SELECT e.*, l.*, bm25(search_fts) AS rank,
+                                 CASE
+                                     WHEN json_extract(e.payload_json, '$.disposition') = 'THIRD_PARTY' THEN 1
+                                     WHEN l.path IS NOT NULL AND (
+                                         lower(l.path) LIKE 'third_party/%' OR lower(l.path) LIKE '%/third_party/%'
+                                         OR lower(l.path) LIKE 'third-party/%' OR lower(l.path) LIKE '%/third-party/%'
+                                         OR lower(l.path) LIKE 'thirdparty/%' OR lower(l.path) LIKE '%/thirdparty/%'
+                                         OR lower(l.path) LIKE '3rdparty/%' OR lower(l.path) LIKE '%/3rdparty/%'
+                                         OR lower(l.path) LIKE 'vendor/%' OR lower(l.path) LIKE '%/vendor/%'
+                                         OR lower(l.path) LIKE 'vendors/%' OR lower(l.path) LIKE '%/vendors/%'
+                                         OR lower(l.path) LIKE 'vendored/%' OR lower(l.path) LIKE '%/vendored/%'
+                                         OR lower(l.path) LIKE 'external/%' OR lower(l.path) LIKE '%/external/%'
+                                         OR lower(l.path) LIKE 'externals/%' OR lower(l.path) LIKE '%/externals/%'
+                                         OR lower(l.path) LIKE 'extern/%' OR lower(l.path) LIKE '%/extern/%'
+                                         OR lower(l.path) LIKE 'node_modules/%' OR lower(l.path) LIKE '%/node_modules/%'
+                                         OR lower(l.path) LIKE 'bower_components/%' OR lower(l.path) LIKE '%/bower_components/%'
+                                     ) THEN 1
+                                     ELSE 0
+                                 END AS path_tier
+                                 FROM search_fts
                                  JOIN entities e ON e.identity=search_fts.identity
                                  LEFT JOIN locations l ON l.entity_id=e.identity
                                  WHERE search_fts MATCH ?"""
@@ -2051,12 +2115,13 @@ class RetrievalCore:
                         if kind_values:
                             sql += " AND e.kind IN (" + ",".join("?" for _ in kind_values) + ")"
                             values.extend(kind_values)
-                        sql += " ORDER BY rank, e.identity LIMIT ?"
+                        sql += " ORDER BY path_tier, rank, e.identity LIMIT ?"
                         values.append(offset + limit + 1)
                         for row in database.execute(sql, values):
                             value = self._entity(row, name)
                             value["shard_id"] = shard_id_val
-                            found.append((float(row["rank"]), row["identity"], shard_id_val, value))
+                            tier = 1 if (int(row["path_tier"]) or _is_third_party_search_entity(value)) else 0
+                            found.append((tier, float(row["rank"]), row["identity"], shard_id_val, value))
                         if not use_router:
                             gaps.extend(f"{name}/{shard_id_val}: {item['gap']}"
                                         for item in database.execute(
@@ -2064,8 +2129,8 @@ class RetrievalCore:
                     if not use_router:
                         gaps.extend(f"{name}/{shard_id_val}: {gap}"
                                     for gap in shard.get("gaps", ()))
-            found.sort(key=lambda item: (item[0], item[1], item[2]))
-            page = [item[3] for item in found[offset:offset + limit]]
+            found.sort(key=lambda item: (item[0], item[1], item[2], item[3]))
+            page = [item[4] for item in found[offset:offset + limit]]
             return page, gaps, len(found) > offset + limit, offset
         return self._execute("search", parameters, operation)
 
@@ -2396,38 +2461,70 @@ class RetrievalCore:
             "sha256": self.manifest_sha256,
             "content_sha256": self.manifest["content_sha256"],
         }
-        responses = {}
+        responses: dict[str, dict[str, Any]] = {}
+        duration_ms = max(0, int((self.clock() - batch.started) * 1000))
         for eid in ids:
             parameters = {"identity": eid, "kind": None, "name": None, "path": None, "indexes": names, "limit": 1}
-            with self._query_scope("find", parameters) as synthetic:
-                rows = matches.get(eid, [])
-                row_slice = deep_clone_json(rows[:1])
-                if self.limits.max_response_bytes is not None:
-                    response = self._envelope(
-                        tool="find", results=row_slice, gaps=gaps, started=batch.started,
-                        request_hash=synthetic.request_hash, has_more=len(rows) > 1,
-                        truncated=timed_out, status="timeout" if timed_out else "ok",
-                    )
-                else:
-                    has_more = len(rows) > 1
-                    response = {
-                        "schema": RESPONSE_SCHEMA,
-                        "tool": "find",
-                        "run_id": self.run_id,
-                        "gaps_truncated": bounded_gaps_trunc,
+            req_hash = self._request_hash("find", parameters)
+            rows = matches.get(eid, [])
+            row_slice = deep_clone_json(rows[:1])
+            if self.limits.max_response_bytes is not None:
+                response = self._envelope(
+                    tool="find", results=row_slice, gaps=gaps, started=batch.started,
+                    request_hash=req_hash, has_more=len(rows) > 1,
+                    truncated=timed_out, status="timeout" if timed_out else "ok",
+                )
+            else:
+                has_more = len(rows) > 1
+                response = {
+                    "schema": RESPONSE_SCHEMA,
+                    "tool": "find",
+                    "run_id": self.run_id,
+                    "gaps_truncated": bounded_gaps_trunc,
+                    "status": "timeout" if timed_out else "ok",
+                    "index_manifest": dict(manifest_ref),
+                    "indexes": [dict(x) for x in indexes_template],
+                    "results": row_slice,
+                    "pagination": {
+                        "next_cursor": self._cursor(len(row_slice), req_hash) if has_more else None
+                    },
+                    "coverage_gaps": list(bounded_gaps_list),
+                    "truncated": timed_out,
+                    "duration_ms": duration_ms,
+                }
+            responses[eid] = response
+
+        if len(ids) == 1:
+            only_id = ids[0]
+            only_params = {"identity": only_id, "kind": None, "name": None, "path": None, "indexes": names, "limit": 1}
+            with self._query_scope("find", only_params) as synthetic:
+                synthetic.complete(responses[only_id], duration_ms=duration_ms)
+        elif len(ids) > 1:
+            hit_count = sum(1 for r in responses.values() if r["results"])
+            batch_subop_params = {"identities": ids, "kind": None, "name": None, "path": None, "indexes": names, "limit": 1}
+            batch_subop_filters = {
+                "identity": ids[0],
+                "identity_count": len(ids),
+                "identities_sample": list(ids[:8]),
+                "hit_count": hit_count,
+                "miss_count": len(ids) - hit_count,
+                "kind": None,
+                "name": None,
+                "path": None,
+                "indexes": names,
+                "limit": 1,
+            }
+            with self._query_scope("find", batch_subop_params, filters=batch_subop_filters) as synthetic:
+                synthetic.complete(
+                    {
                         "status": "timeout" if timed_out else "ok",
-                        "index_manifest": dict(manifest_ref),
-                        "indexes": [dict(x) for x in indexes_template],
-                        "results": row_slice,
-                        "pagination": {
-                            "next_cursor": self._cursor(len(row_slice), synthetic.request_hash) if has_more else None
-                        },
                         "coverage_gaps": list(bounded_gaps_list),
-                        "truncated": timed_out,
-                        "duration_ms": max(0, int((self.clock() - batch.started) * 1000)),
-                    }
-                synthetic.complete(response)
-                responses[eid] = response
+                        "truncated": timed_out or any(r["truncated"] for r in responses.values()),
+                        "gaps_truncated": bounded_gaps_trunc or any(r["gaps_truncated"] for r in responses.values()),
+                    },
+                    duration_ms=duration_ms,
+                    result_count=sum(len(r["results"]) for r in responses.values()),
+                )
         return responses
 
     def dataset_inventory(self, indexes: Iterable[str]) -> dict[str, list[dict[str, Any]]]:
@@ -2608,15 +2705,56 @@ class RetrievalCore:
         return (row.get("index") == "precomputed" and payload.get("query_set") == "threat_boundaries"
                 and isinstance(result, Mapping) and privacy_tag(result.get("tag")))
 
+    def _tags_may_hold_kind(self, kind_val: str) -> bool:
+        if kind_val not in {"source_span", "tag_assignment"} or "tags" not in self.indexes:
+            return False
+        if not self._can_use_router_cache():
+            return True
+        for shard in self.indexes["tags"]:
+            cached = self._shard_cache.get(_shard_key(shard))
+            if cached is None or cached.snapshot is None:
+                return True
+            prof = self._router.get_profile(shard, cached.snapshot)
+            if kind_val in prof.entity_kinds:
+                return True
+        return False
+
+    def _find_for_excerpt(self, identity: str, parsed: LogicalIdentity) -> dict[str, Any]:
+        kind_val = parsed.kind.value
+        hinted = [
+            idx
+            for idx in _EXCERPT_INDEX_HINTS.get(kind_val, _preferred_indexes_for_kind(kind_val))
+            if idx in self.indexes
+        ]
+        if not hinted:
+            return self.find(identity=identity, limit=2)
+        first_scope = [hinted[0]]
+        if "tags" != hinted[0] and self._tags_may_hold_kind(kind_val):
+            first_scope.append("tags")
+        found = self.find(identity=identity, indexes=first_scope, limit=2)
+        if found["status"] == "timeout" or found["results"]:
+            return found
+        tried = set(first_scope)
+        rest_hinted = [idx for idx in hinted[1:] if idx not in tried]
+        if rest_hinted:
+            found = self.find(identity=identity, indexes=rest_hinted, limit=2)
+            if found["status"] == "timeout" or found["results"]:
+                return found
+            tried.update(rest_hinted)
+        remaining = [idx for idx in self.indexes if idx not in tried]
+        if not remaining:
+            return found
+        return self.find(identity=identity, indexes=remaining, limit=2)
+
     def read_excerpt(self, *, identity: str, context_lines: int = 2) -> dict[str, Any]:
-        LogicalIdentity.parse(identity)
+        parsed = LogicalIdentity.parse(identity)
         if not 0 <= context_lines <= 20:
             raise ValueError("context line bound exceeded")
         parameters = {"identity": identity, "context_lines": context_lines}
 
         def operation(deadline: float):
             self._check_deadline(deadline)
-            found = self.find(identity=identity, limit=2)
+            found = self._find_for_excerpt(identity, parsed)
             if found["status"] == "timeout":
                 raise sqlite3.OperationalError("interrupted")
             matches = found["results"]
@@ -2636,8 +2774,21 @@ class RetrievalCore:
                 lines = data.decode("utf-8").splitlines()
             except UnicodeDecodeError:
                 return [], ["source excerpt is not UTF-8 text"], False, 0
-            start = max(1, int(location["start_line"]) - context_lines)
-            end = min(len(lines), int(location["end_line"]) + context_lines)
+            raw_start = int(location["start_line"])
+            raw_end = int(location["end_line"])
+            if (
+                raw_end <= 1 < len(lines)
+                and raw_start <= 1
+                and (
+                    match.get("kind") == EntityKind.SOURCE_FILE.value
+                    or location.get("mapping_method") == "inventory-exact"
+                    or (int(location.get("start_byte", 0)) == 0 and int(location.get("end_byte", 0)) >= len(data))
+                    or (int(location.get("start_byte", 0)) == 0 and int(location.get("end_byte", 0)) == 0)
+                )
+            ):
+                raw_end = len(lines)
+            start = max(1, raw_start - context_lines)
+            end = min(len(lines), raw_end + context_lines)
             excerpt = "\n".join(lines[start - 1:end])
             encoded = excerpt.encode()
             truncated = self.limits.max_excerpt_bytes is not None and len(encoded) > self.limits.max_excerpt_bytes
@@ -2657,8 +2808,8 @@ class RetrievalCore:
         and byte bound. Generated paths never fall back to the target tree. Review-package
         spans are therefore always read through an accepted, resolving entity.
         """
-        LogicalIdentity.parse(identity)
-        found = self.find(identity=identity, limit=2)
+        parsed = LogicalIdentity.parse(identity)
+        found = self._find_for_excerpt(identity, parsed)
         if found["status"] == "timeout":
             return None, "query execution-time budget exceeded"
         matches = found["results"]

@@ -2529,6 +2529,24 @@ def model_facing_area_entities(labelled_entities: Sequence[Mapping[str, Any]]) -
     ]
 
 
+def _normalize_callable_query_name(raw_name: Any) -> str | None:
+    if not isinstance(raw_name, str):
+        return None
+    name = raw_name.strip()
+    if not name or name.startswith("asr:") or "/" in name or "\\" in name:
+        return None
+    if " [" in name:
+        name = name.split(" [", 1)[0].strip()
+    if "(" in name:
+        name = name.split("(", 1)[0].strip()
+    if " " in name and not name.startswith("operator"):
+        name = name.rsplit(" ", 1)[-1].strip()
+    name = name.lstrip("*&!~")
+    if not name or len(name) > 256:
+        return None
+    return name
+
+
 def lookup_sast_blind_caller_entities(
     raw_core: Any,
     affected_entities: Sequence[str],
@@ -2552,31 +2570,219 @@ def lookup_sast_blind_caller_entities(
         ):
             caller_ids.append(cand)
 
-    symbol_targets: list[str] = []
     clean_targets: list[str] = []
     for eid in affected_entities[:8]:
         if not isinstance(eid, str) or eid.startswith(TOOL_OBSERVATION_PREFIX) or not LOGICAL_ID_RE.fullmatch(eid):
             continue
         if eid not in clean_targets:
             clean_targets.append(eid)
-        if eid.startswith("asr:symbol:") and eid not in symbol_targets:
-            symbol_targets.append(eid)
-        elif not eid.startswith("asr:symbol:"):
-            with contextlib.suppress(Exception):
-                with retrieval_caller(job_id=JOB_ID, caller_kind="club_verifier_callers", if_unset=True):
-                    f_rows = blind.find(identity=eid, limit=1).get("results", ()) or ()
-                if f_rows and isinstance(f_rows[0], Mapping):
-                    pl = f_rows[0].get("payload") if isinstance(f_rows[0].get("payload"), Mapping) else {}
-                    res = pl.get("result") if isinstance(pl.get("result"), Mapping) else {}
-                    enc = res.get("enclosing_function") if isinstance(res.get("enclosing_function"), Mapping) else {}
-                    enc_sym = enc.get("symbol")
-                    if (
-                        isinstance(enc_sym, str)
-                        and enc_sym.startswith("asr:symbol:")
-                        and LOGICAL_ID_RE.fullmatch(enc_sym)
-                        and enc_sym not in symbol_targets
-                    ):
-                        symbol_targets.append(enc_sym)
+    if not clean_targets:
+        return (), []
+
+    resolved_rows: dict[str, Mapping[str, Any]] = {}
+    with contextlib.suppress(Exception):
+        with retrieval_caller(job_id=JOB_ID, caller_kind="club_verifier_callers", if_unset=True):
+            if hasattr(blind, "resolve_identities"):
+                batch_resp = blind.resolve_identities(clean_targets)
+                for eid, env in (batch_resp.items() if isinstance(batch_resp, Mapping) else ()):
+                    r_list = env.get("results") if isinstance(env, Mapping) else None
+                    if r_list and isinstance(r_list[0], Mapping):
+                        resolved_rows[str(eid)] = r_list[0]
+            else:
+                for eid in clean_targets:
+                    r_list = blind.find(identity=eid, limit=1).get("results", ()) or ()
+                    if r_list and isinstance(r_list[0], Mapping):
+                        resolved_rows[eid] = r_list[0]
+
+    symbol_targets: list[str] = []
+    cpg_sink_queries: list[tuple[str, str]] = []
+    seen_cpg_queries: set[str] = set()
+
+    def _add_cpg_query(q: Any, origin_eid: str) -> None:
+        if not isinstance(q, str):
+            return
+        q_clean = q.strip()
+        if not q_clean or q_clean in seen_cpg_queries:
+            return
+        seen_cpg_queries.add(q_clean)
+        cpg_sink_queries.append((q_clean, origin_eid))
+
+    artifact_prefixes = (
+        "asr:executable:", "asr:library:", "asr:object_file:", "asr:build_artifact:", "asr:artifact:",
+    )
+    non_callable_prefixes = (
+        "asr:document_record:", "asr:document_chunk:", "asr:component:", "asr:build_action:",
+        "asr:compile_unit:", "asr:source_file:", "asr:precomputed_fact:", "asr:change_context_signal:",
+    )
+
+    for eid in clean_targets:
+        row = resolved_rows.get(eid)
+        pl = row.get("payload") if isinstance(row, Mapping) and isinstance(row.get("payload"), Mapping) else {}
+        res = pl.get("result") if isinstance(pl.get("result"), Mapping) else {}
+        loc = row.get("location") if isinstance(row, Mapping) and isinstance(row.get("location"), Mapping) else {}
+
+        if eid.startswith("asr:symbol:"):
+            if eid not in symbol_targets:
+                symbol_targets.append(eid)
+            for cand_name in (pl.get("qualified_name"), row.get("name") if isinstance(row, Mapping) else None):
+                norm = _normalize_callable_query_name(cand_name)
+                if norm:
+                    _add_cpg_query(norm, eid)
+            if not any(orig == eid for _, orig in cpg_sink_queries):
+                _add_cpg_query(eid, eid)
+            continue
+
+        if eid.startswith(artifact_prefixes):
+            for dbg_mode in ("graph_links", "symbol"):
+                if any(orig == eid for _, orig in cpg_sink_queries) and symbol_targets:
+                    break
+                with contextlib.suppress(Exception):
+                    with retrieval_caller(job_id=JOB_ID, caller_kind="club_verifier_callers", if_unset=True):
+                        dbg = blind.query_debug_symbols(mode=dbg_mode, artifact_identity=eid, limit=12)
+                    for d_row in (dbg.get("results") or ()) if isinstance(dbg, Mapping) else ():
+                        if not isinstance(d_row, Mapping):
+                            continue
+                        d_pl = d_row.get("payload") if isinstance(d_row.get("payload"), Mapping) else {}
+                        d_data = d_pl.get("data") if isinstance(d_pl.get("data"), Mapping) else {}
+                        for gl in d_row.get("graph_links") or ():
+                            if isinstance(gl, Mapping):
+                                gsym = gl.get("graph_identity")
+                                if (
+                                    isinstance(gsym, str)
+                                    and gsym.startswith("asr:symbol:")
+                                    and LOGICAL_ID_RE.fullmatch(gsym)
+                                    and gsym not in symbol_targets
+                                ):
+                                    symbol_targets.append(gsym)
+                        for fn_cand in (
+                            d_data.get("demangled_name"),
+                            d_pl.get("demangled_name"),
+                            d_pl.get("symbol_name"),
+                            d_row.get("name"),
+                        ):
+                            norm = _normalize_callable_query_name(fn_cand)
+                            if (
+                                norm
+                                and norm not in {"main", "_start", "__libc_start_main"}
+                                and not norm.startswith(("std::", "__gnu_cxx::", "nlohmann::", "_Z"))
+                            ):
+                                _add_cpg_query(norm, eid)
+                                break
+            if not any(orig == eid for _, orig in cpg_sink_queries):
+                derived_ir_or_spans: list[str] = []
+                with contextlib.suppress(Exception):
+                    with retrieval_caller(job_id=JOB_ID, caller_kind="club_verifier_callers", if_unset=True):
+                        tr = blind.trace(
+                            identity=eid,
+                            relations=("DERIVED_FROM", "LINKS_INTO", "COMPILES_TO", "DEFINES"),
+                            depth=2,
+                            limit=12,
+                        )
+                    for t_row in (tr.get("results") or ()) if isinstance(tr, Mapping) else ():
+                        if not isinstance(t_row, Mapping):
+                            continue
+                        for ep_key in ("source_id", "target_id", "identity"):
+                            ep = t_row.get(ep_key)
+                            if not isinstance(ep, str) or not LOGICAL_ID_RE.fullmatch(ep):
+                                continue
+                            if ep.startswith("asr:symbol:") and ep not in symbol_targets:
+                                symbol_targets.append(ep)
+                            elif ep.startswith(("asr:ir_entity:", "asr:source_span:")) and len(derived_ir_or_spans) < 4 and ep not in derived_ir_or_spans:
+                                derived_ir_or_spans.append(ep)
+                if derived_ir_or_spans and hasattr(blind, "resolve_identities"):
+                    with contextlib.suppress(Exception):
+                        with retrieval_caller(job_id=JOB_ID, caller_kind="club_verifier_callers", if_unset=True):
+                            d_batch = blind.resolve_identities(derived_ir_or_spans)
+                        for deid in derived_ir_or_spans:
+                            denv = d_batch.get(deid) if isinstance(d_batch, Mapping) else None
+                            dr_list = denv.get("results") if isinstance(denv, Mapping) else None
+                            if dr_list and isinstance(dr_list[0], Mapping):
+                                drow = dr_list[0]
+                                dpl = drow.get("payload") if isinstance(drow.get("payload"), Mapping) else {}
+                                for fn_cand in (dpl.get("demangled_name"), dpl.get("function"), drow.get("name")):
+                                    norm = _normalize_callable_query_name(fn_cand)
+                                    if norm and norm not in {"main", "_start", "__libc_start_main"}:
+                                        _add_cpg_query(norm, eid)
+                                        break
+            continue
+
+        if eid.startswith("asr:binary_function:"):
+            for fn_cand in (pl.get("demangled_name"), pl.get("function"), row.get("name") if isinstance(row, Mapping) else None):
+                norm = _normalize_callable_query_name(fn_cand)
+                if norm:
+                    _add_cpg_query(norm, eid)
+                    short_sym = norm.rsplit("::", 1)[-1]
+                    with contextlib.suppress(Exception):
+                        with retrieval_caller(job_id=JOB_ID, caller_kind="club_verifier_callers", if_unset=True):
+                            sym_hits = blind.find(kind="symbol", name=short_sym, limit=2).get("results", ()) or ()
+                        for sh in sym_hits:
+                            sid = sh.get("identity") if isinstance(sh, Mapping) else None
+                            if (
+                                isinstance(sid, str)
+                                and sid.startswith("asr:symbol:")
+                                and LOGICAL_ID_RE.fullmatch(sid)
+                                and sid not in symbol_targets
+                            ):
+                                symbol_targets.append(sid)
+                    break
+            continue
+
+        for holder_key in ("enclosing_function", "function", "callee"):
+            holder = res.get(holder_key) or pl.get(holder_key)
+            if isinstance(holder, Mapping):
+                enc_sym = holder.get("symbol") or holder.get("identity")
+                if (
+                    isinstance(enc_sym, str)
+                    and enc_sym.startswith("asr:symbol:")
+                    and LOGICAL_ID_RE.fullmatch(enc_sym)
+                    and enc_sym not in symbol_targets
+                ):
+                    symbol_targets.append(enc_sym)
+                for fn_cand in (holder.get("qualified_name"), holder.get("name")):
+                    norm = _normalize_callable_query_name(fn_cand)
+                    if norm:
+                        _add_cpg_query(norm, eid)
+
+        if eid.startswith("asr:sink_site:"):
+            _add_cpg_query(eid, eid)
+        elif not eid.startswith(non_callable_prefixes):
+            loc_path = loc.get("path")
+            loc_line = loc.get("start_line")
+            if isinstance(loc_path, str) and loc_path and isinstance(loc_line, int) and loc_line >= 1:
+                with contextlib.suppress(Exception):
+                    with retrieval_caller(job_id=JOB_ID, caller_kind="club_verifier_callers", if_unset=True):
+                        sl = blind.query_cpg_slice(path=loc_path, line=loc_line, max_depth=1, limit=2)
+                    for s_node in (sl.get("results") or ()) if isinstance(sl, Mapping) else ():
+                        if isinstance(s_node, Mapping):
+                            fn_id = s_node.get("function_id")
+                            if isinstance(fn_id, str) and fn_id.startswith("cpg:fn:"):
+                                _add_cpg_query(fn_id, eid)
+                                break
+            if not any(orig == eid for _, orig in cpg_sink_queries):
+                norm = _normalize_callable_query_name(row.get("name") if isinstance(row, Mapping) else None)
+                if norm:
+                    _add_cpg_query(norm, eid)
+                elif row is None:
+                    _add_cpg_query(eid, eid)
+
+    unresolved_syms = [s for s in symbol_targets[:4] if s not in resolved_rows]
+    if unresolved_syms:
+        with contextlib.suppress(Exception):
+            with retrieval_caller(job_id=JOB_ID, caller_kind="club_verifier_callers", if_unset=True):
+                if hasattr(blind, "resolve_identities"):
+                    sym_batch = blind.resolve_identities(unresolved_syms)
+                    for seid, senv in (sym_batch.items() if isinstance(sym_batch, Mapping) else ()):
+                        r_list = senv.get("results") if isinstance(senv, Mapping) else None
+                        if r_list and isinstance(r_list[0], Mapping):
+                            resolved_rows[str(seid)] = r_list[0]
+        for seid in unresolved_syms:
+            srow = resolved_rows.get(seid)
+            if isinstance(srow, Mapping):
+                spl = srow.get("payload") if isinstance(srow.get("payload"), Mapping) else {}
+                for cand_name in (spl.get("qualified_name"), srow.get("name")):
+                    norm = _normalize_callable_query_name(cand_name)
+                    if norm:
+                        _add_cpg_query(norm, seid)
 
     for sym_eid in symbol_targets[:4]:
         with contextlib.suppress(Exception):
@@ -2600,15 +2806,60 @@ def lookup_sast_blind_caller_entities(
                         edge_doc["call_site"] = cs_id
                     caller_edges.append(edge_doc)
 
-    for eid in clean_targets[:4]:
+    resolved_caller_sym_cache: dict[tuple[str, str], str | None] = {}
+
+    def _resolve_caller_logical_id(caller_name: Any, caller_path: Any) -> str | None:
+        norm_fn = _normalize_callable_query_name(caller_name) or ""
+        norm_path = str(caller_path).strip() if isinstance(caller_path, str) else ""
+        cache_key = (norm_path, norm_fn)
+        if cache_key in resolved_caller_sym_cache:
+            return resolved_caller_sym_cache[cache_key]
+        found_id: str | None = None
+        short_fn = norm_fn.rsplit("::", 1)[-1] if norm_fn else ""
+        with contextlib.suppress(Exception):
+            with retrieval_caller(job_id=JOB_ID, caller_kind="club_verifier_callers", if_unset=True):
+                if norm_path and short_fn and "graph" in getattr(blind, "indexes", {}):
+                    g_hits = blind.find(kind="symbol", path=norm_path, indexes=("graph",), limit=20).get("results", ()) or ()
+                    for gh in g_hits:
+                        if not isinstance(gh, Mapping):
+                            continue
+                        gname = _normalize_callable_query_name(gh.get("name")) or ""
+                        gid = gh.get("identity")
+                        if (
+                            isinstance(gid, str)
+                            and LOGICAL_ID_RE.fullmatch(gid)
+                            and not gid.startswith(TOOL_OBSERVATION_PREFIX)
+                            and (gname == norm_fn or gname == short_fn or gname.endswith("::" + short_fn))
+                        ):
+                            found_id = gid
+                            break
+                if found_id is None:
+                    for q_kwargs in (
+                        ({"kind": "symbol", "path": norm_path, "name": norm_fn, "limit": 1} if norm_path and norm_fn else None),
+                        ({"kind": "symbol", "path": norm_path, "name": short_fn, "limit": 1} if norm_path and short_fn and short_fn != norm_fn else None),
+                        ({"kind": "symbol", "name": norm_fn, "limit": 1} if norm_fn else None),
+                        ({"kind": "source_file", "path": norm_path, "limit": 1} if norm_path else None),
+                    ):
+                        if not q_kwargs:
+                            continue
+                        hits = blind.find(**q_kwargs).get("results", ()) or ()
+                        if hits and isinstance(hits[0], Mapping):
+                            hid = hits[0].get("identity")
+                            if isinstance(hid, str) and LOGICAL_ID_RE.fullmatch(hid) and not hid.startswith(TOOL_OBSERVATION_PREFIX):
+                                found_id = hid
+                                break
+        resolved_caller_sym_cache[cache_key] = found_id
+        return found_id
+
+    for sink_query, origin_eid in cpg_sink_queries[:6]:
         resp: Any = None
         with contextlib.suppress(Exception):
             with retrieval_caller(job_id=JOB_ID, caller_kind="club_verifier_callers", if_unset=True):
-                resp = blind.query_call_paths(sink=eid, max_hops=2, limit=6)
+                resp = blind.query_call_paths(sink=sink_query, max_hops=2, limit=6)
         if resp is None:
             with contextlib.suppress(Exception):
                 with retrieval_caller(job_id=JOB_ID, caller_kind="club_verifier_callers", if_unset=True):
-                    resp = blind.query_call_paths(target=eid, max_hops=2, limit=6)
+                    resp = blind.query_call_paths(target=sink_query, max_hops=2, limit=6)
         for row in (resp.get("results") or resp.get("paths") or ()) if isinstance(resp, Mapping) else ():
             if not isinstance(row, Mapping):
                 continue
@@ -2619,11 +2870,48 @@ def lookup_sast_blind_caller_entities(
                 for n in nodes:
                     nid = n.get("identity") if isinstance(n, Mapping) else n
                     _add_caller_id(nid)
+            hops_list = row.get("hops")
+            resolved_src_eid: str | None = None
+            compact_hops: list[dict[str, Any]] = []
+            if isinstance(hops_list, (list, tuple)):
+                for idx, h in enumerate(hops_list):
+                    if not isinstance(h, Mapping):
+                        continue
+                    for ev in h.get("evidence") or ():
+                        if isinstance(ev, Mapping):
+                            _add_caller_id(ev.get("identity"))
+                    if idx == 0 and len(caller_ids) < max_callers:
+                        resolved_src_eid = _resolve_caller_logical_id(
+                            h.get("source_name") or row.get("source_name"),
+                            h.get("path"),
+                        )
+                        _add_caller_id(resolved_src_eid)
+                    compact_hops.append({
+                        "step_index": int(h.get("step_index", idx)),
+                        "source_name": h.get("source_name"),
+                        "target_name": h.get("target_name"),
+                        "edge_kind": h.get("edge_kind"),
+                        "path": h.get("path"),
+                        "line": h.get("line"),
+                        "resolution_tier": h.get("resolution_tier"),
+                    })
             if len(caller_edges) < max_callers:
-                caller_edges.append({
+                edge_entry: dict[str, Any] = {
                     k: v for k, v in row.items()
-                    if k in {"source_id", "target_id", "caller", "callee", "hops", "entry_id", "nodes"}
-                })
+                    if k in {"source_id", "target_id", "caller", "callee", "entry_id", "nodes"}
+                }
+                if resolved_src_eid:
+                    edge_entry["source_id"] = resolved_src_eid
+                edge_entry.setdefault("target_id", origin_eid)
+                if row.get("source_name") and "caller" not in edge_entry:
+                    edge_entry["caller"] = row.get("source_name")
+                if row.get("sink_name") and "callee" not in edge_entry:
+                    edge_entry["callee"] = row.get("sink_name")
+                if compact_hops:
+                    edge_entry["hops"] = compact_hops
+                elif "hops" in row:
+                    edge_entry["hops"] = row["hops"]
+                caller_edges.append(edge_entry)
     return tuple(caller_ids), caller_edges
 
 

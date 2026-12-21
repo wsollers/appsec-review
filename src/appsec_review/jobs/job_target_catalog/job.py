@@ -605,18 +605,31 @@ def build_job(*, fail_task: str | None = None) -> Job:
                 continue
             identity = LogicalIdentity.derive(EntityKind.SOURCE_FILE, unit.job.source_fingerprint,
                                               {"path": item["path"], "sha256": item["sha256"]})
-            source = _target(unit) / item["path"]
+            try:
+                source = safe_path(_target(unit), item["path"])
+            except ValueError as error:
+                raise CatalogIntegrityError(str(error)) from error
             text = ""
             line_count = 1
-            if item["language"] is not None and item["size_bytes"] <= 16 * 1024 * 1024:
+            if item["size_bytes"] <= 16 * 1024 * 1024:
                 try:
-                    text = source.read_text(encoding="utf-8")
-                    line_count = max(1, len(text.splitlines()))
-                except (OSError, UnicodeError):
+                    raw_bytes = source.read_bytes()
+                except OSError:
                     gap_records.append(producer_gap(
                         GapCode.PARSER_ERROR, f"{item['path']}: text decode failed",
                         unit_id=unit.unit_id, scope_id=str(item["path"]),
                     ))
+                else:
+                    if b"\x00" not in raw_bytes:
+                        try:
+                            text = raw_bytes.decode("utf-8")
+                            line_count = max(1, len(text.splitlines()))
+                        except UnicodeError:
+                            if item["language"] is not None:
+                                gap_records.append(producer_gap(
+                                    GapCode.PARSER_ERROR, f"{item['path']}: text decode failed",
+                                    unit_id=unit.unit_id, scope_id=str(item["path"]),
+                                ))
             location = SourceLocation(
                 target_snapshot=unit.job.source_fingerprint, path=item["path"], file_sha256=item["sha256"],
                 start_byte=0, end_byte=item["size_bytes"], start_line=1, end_line=line_count,
