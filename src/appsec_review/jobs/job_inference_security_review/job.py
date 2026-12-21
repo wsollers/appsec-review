@@ -974,7 +974,8 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                     # lane A order uses the effective severity (reported if known, else assessed by triage)
                     rank = lead_package_rank(document)
                 else:
-                    rank = (int(shared.positions[package.unit_key]), package.package_id)
+                    base_unit_key = str(package.unit_key or "").split("@area:", 1)[0]
+                    rank = (int(shared.positions[base_unit_key]), package.package_id)
                 sanitized = {key: value for key, value in document.items()
                              if key not in {"package_id", "manifest_sha256", "input_fingerprint", "run_id"}}
                 pkg_entities = shared.entities_by_package[package.package_id]

@@ -1467,11 +1467,13 @@ def build_hunt_scope_accounting(
     configured = _dedup_preserve_order(configured_unit_keys)
     assigned = _dedup_preserve_order(assigned_unit_keys)
     completed = _dedup_preserve_order(completed_unit_keys)
-    assigned_set = set(assigned)
+    assigned_set = set(assigned) | {k.split("@area:", 1)[0] for k in assigned}
     incomplete_pairs: set[tuple[str, str]] = {
         (str(unit_key), str(reason)) for unit_key, reason in incomplete_units
     }
-    already_incomplete_keys = {unit_key for unit_key, _reason in incomplete_pairs}
+    already_incomplete_keys = {unit_key for unit_key, _reason in incomplete_pairs} | {
+        unit_key.split("@area:", 1)[0] for unit_key, _reason in incomplete_pairs
+    }
     for unit_key in configured:
         if unit_key not in assigned_set and unit_key not in already_incomplete_keys:
             incomplete_pairs.add((unit_key, "unit_not_in_scope"))

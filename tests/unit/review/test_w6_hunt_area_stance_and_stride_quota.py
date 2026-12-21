@@ -826,3 +826,26 @@ def test_cells_club_retrieval_caller_job_id_and_partial_null_token_summing(tmp_p
     assert default_cell_callers[0]["job_id"] == "job_inference_security_review"
     assert default_outcome.counts["input_tokens"] is None
     assert default_outcome.counts["output_tokens"] is None
+
+
+def test_area_suffixed_hunt_package_resolves_base_unit_position_and_scope_accounting() -> None:
+    """Regression for 2026-12-21-0002 KeyError on @area:-partitioned hunt packages in job.py:977."""
+    from appsec_review.review.hunt_plan import build_hunt_scope_accounting
+
+    base_key = "unit:component:0001:-:build-unit-2ece1c31f2ab1c2983b1:r0000"
+    sub_key = f"{base_key}@area:app-save-crash-parsing"
+    positions = {base_key: 4}
+
+    resolved_base = str(sub_key).split("@area:", 1)[0]
+    assert int(positions[resolved_base]) == 4
+
+    acct = build_hunt_scope_accounting(
+        scanner_blind=True,
+        configured_unit_keys=(base_key,),
+        assigned_unit_keys=(sub_key,),
+        completed_unit_keys=(sub_key,),
+        incomplete_units=(),
+        leaked_scanner_fields=(),
+    )
+    assert acct.incomplete_units == ()
+    assert acct.scope_complete is True

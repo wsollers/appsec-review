@@ -1569,7 +1569,7 @@ def _cell(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, Any], *, 
     )
     if role == Role.HYPOTHESIS_HUNTER:
         cell.assignment = hunter_activity.assignment(spec, capability, work.document, routing, guidance["bundle"],
-            configured=work.unit_key in getattr(ctx.settings.lanes, "hunt_unit_keys", ()))
+            configured=(work.unit_key in getattr(ctx.settings.lanes, "hunt_unit_keys", ()) or str(work.unit_key or "").split("@area:", 1)[0] in getattr(ctx.settings.lanes, "hunt_unit_keys", ())))
     return cell
 
 
@@ -3121,7 +3121,7 @@ def _unlaunched_red_cell(
             work.document,
             routing,
             guidance["bundle"],
-            configured=work.unit_key in getattr(ctx.settings.lanes, "hunt_unit_keys", ()),
+            configured=(work.unit_key in getattr(ctx.settings.lanes, "hunt_unit_keys", ()) or str(work.unit_key or "").split("@area:", 1)[0] in getattr(ctx.settings.lanes, "hunt_unit_keys", ())),
         )
     return cell
 

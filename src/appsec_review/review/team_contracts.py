@@ -227,7 +227,7 @@ class HuntScopeAccounting:
         return (
             not self.incomplete_units
             and set(self.assigned_unit_keys) <= set(self.completed_unit_keys)
-            and (not self.configured_unit_keys or set(self.configured_unit_keys) <= set(self.completed_unit_keys))
+            and (not self.configured_unit_keys or set(self.configured_unit_keys) <= (set(self.completed_unit_keys) | {k.split('@area:', 1)[0] for k in self.completed_unit_keys}))
         )
 
     def to_json(self) -> dict[str, Any]:
