@@ -34,6 +34,7 @@ _CLEANUP_SECONDS = 5
 _STOP_TIMEOUT_SECONDS = 3.0
 _CATALOG_TTL_SECONDS = 300
 _IDLE_TTL_SECONDS = 180.0
+_SUSTAINED_SLOT_WAIT_EVICT_SECONDS = 2.0
 
 MAX_COPILOT_DAEMONS_ENV = "APPSEC_REVIEW_MAX_COPILOT_DAEMONS"
 GLOBAL_MAX_COPILOT_DAEMONS_ENV = "APPSEC_REVIEW_GLOBAL_MAX_COPILOT_DAEMONS"
@@ -501,7 +502,7 @@ class _GlobalSlotLease:
 def _acquire_global_slot(
     *,
     deadline: float,
-    on_wait: Callable[[], None] | None = None,
+    on_wait: Callable[..., Any] | None = None,
 ) -> _GlobalSlotLease | None:
     from appsec_review.runtime import execution_safety as safety
 
@@ -512,8 +513,20 @@ def _acquire_global_slot(
     slots_dir.mkdir(parents=True, exist_ok=True)
     slots_dir_key = str(slots_dir)
     open_flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_CLOEXEC", 0)
-    saw_foreign_contention = False
-    evicted_on_wait = False
+    waited_for_slot = False
+    wait_started: float | None = None
+    notified_zero_arg = False
+    on_wait_arity = 0
+    if on_wait is not None:
+        try:
+            params = list(inspect.signature(on_wait).parameters.values())
+            if any(
+                p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.VAR_POSITIONAL)
+                for p in params
+            ):
+                on_wait_arity = 1
+        except (TypeError, ValueError):
+            on_wait_arity = 0
 
     while True:
         safety.check_running()
@@ -537,7 +550,7 @@ def _acquire_global_slot(
                     slot_index=idx,
                     slots_dir=slots_dir_key,
                     global_max=global_max,
-                    contended=saw_foreign_contention,
+                    contended=waited_for_slot,
                 )
             except OSError as exc:
                 if fd is not None:
@@ -548,7 +561,6 @@ def _acquire_global_slot(
                 with _GLOBAL_SLOT_LOCK:
                     _LOCAL_HELD_GLOBAL_SLOTS.discard(slot_key)
                 if exc.errno in (errno.EACCES, errno.EAGAIN, errno.EWOULDBLOCK):
-                    saw_foreign_contention = True
                     continue
                 raise
             except BaseException:
@@ -561,9 +573,17 @@ def _acquire_global_slot(
                     _LOCAL_HELD_GLOBAL_SLOTS.discard(slot_key)
                 raise
 
-        if not evicted_on_wait and on_wait is not None:
-            evicted_on_wait = True
-            on_wait()
+        waited_for_slot = True
+        now_wait = _idle_clock()
+        if wait_started is None:
+            wait_started = now_wait
+        waited_seconds = max(0.0, now_wait - wait_started)
+        if on_wait is not None:
+            if on_wait_arity >= 1:
+                on_wait(waited_seconds)
+            elif not notified_zero_arg and waited_seconds >= _SUSTAINED_SLOT_WAIT_EVICT_SECONDS:
+                notified_zero_arg = True
+                on_wait()
         with _GLOBAL_SLOT_COND:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -936,8 +956,11 @@ class _Worker:
             if observation.client_reused:
                 observation.client_cold_start_ms = 0
         if self.client is not None:
-            # A cached catalog must not make a dead connection look healthy.
+            # A cached catalog must not make a dead connection look healthy; refresh expired catalog in-place.
             await self.client.ping()
+            if not self.catalog or _catalog_clock() >= self.expires:
+                self.catalog = {item.id: item for item in await self.client.list_models()}
+                self.expires = _catalog_clock() + _CATALOG_TTL_SECONDS
         else:
             started = _startup_clock()
             before = asyncio.all_tasks()
@@ -1028,9 +1051,6 @@ class _Worker:
                 raise ExecutionContractError("Copilot worker teardown is unconfirmed")
             safety.check_running()
             if self.client is not None and self.home != auth_home():
-                self.close(min(effective_deadline, time.monotonic() + _CLEANUP_SECONDS))
-                safety.check_running()
-            elif self.client is not None and _catalog_clock() >= self.expires:
                 self.close(min(effective_deadline, time.monotonic() + _CLEANUP_SECONDS))
                 safety.check_running()
             if self.loop is None:
@@ -1172,8 +1192,9 @@ class _CopilotWorkerPool:
         *,
         idle_now: float,
         idle_ttl: float,
-        cat_now: float,
+        cat_now: float | None = None,
     ) -> bool:
+        del cat_now  # Catalog TTL refreshes in-place via list_models() without killing warm daemons.
         worker = entry.worker
         return (
             self._closed
@@ -1183,7 +1204,6 @@ class _CopilotWorkerPool:
             or worker.loop is None
             or worker.loop.is_closed()
             or (idle_now - entry.returned_at) >= idle_ttl
-            or cat_now >= worker.expires
         )
 
     def _collect_expired_locked(self, *, idle_now: float, idle_ttl: float, cat_now: float) -> list[_Worker]:
@@ -1208,6 +1228,18 @@ class _CopilotWorkerPool:
         if evicted:
             _close_workers(evicted, time.monotonic() + _CLEANUP_SECONDS, suppress_errors=suppress_errors)
         return len(evicted)
+
+    def _on_global_slot_wait(self, waited_seconds: float, *, sustained_evicted: list[bool]) -> None:
+        # Never kill warm idle clients within local cap on a brief try_acquire miss;
+        # evict excess over local process cap immediately, and all idle only on sustained wait.
+        with self._lock:
+            local_idle_cap = max(0, self.max_daemons - len(self._checked_out))
+            over_local = len(self._idle) > local_idle_cap
+        if over_local:
+            self._evict_excess_idle(local_idle_cap, suppress_errors=True)
+        if not sustained_evicted[0] and waited_seconds >= _SUSTAINED_SLOT_WAIT_EVICT_SECONDS:
+            sustained_evicted[0] = True
+            self._evict_excess_idle(0, suppress_errors=True)
 
     def checkout(self, signature: tuple[object, str, str], *, deadline: float) -> _Worker:
         from appsec_review.runtime import execution_safety as safety
@@ -1260,9 +1292,10 @@ class _CopilotWorkerPool:
         to_close: list[_Worker] = []
         try:
             idle_ttl = _idle_ttl_seconds()
+            sustained_evicted = [False]
             lease = _acquire_global_slot(
                 deadline=deadline,
-                on_wait=lambda: self._evict_excess_idle(0, suppress_errors=True),
+                on_wait=lambda waited_s: self._on_global_slot_wait(waited_s, sustained_evicted=sustained_evicted),
             )
             effective_cap = (
                 min(self.max_daemons, lease.global_max)
@@ -1386,7 +1419,6 @@ class _CopilotWorkerPool:
                     and worker.client is not None
                     and worker.loop is not None
                     and not worker.loop.is_closed()
-                    and cat_now < worker.expires
                     and max_idle_keep >= 1
                 )
                 if can_park:
@@ -1535,6 +1567,10 @@ def worker_scope():
 
 def last_queue_delay_ms() -> int | None:
     return getattr(_local, "last_queue_delay_ms", None)
+
+
+def reset_last_queue_delay_ms() -> None:
+    _local.last_queue_delay_ms = None
 
 
 def _run(operation, timeout_seconds: int | float):

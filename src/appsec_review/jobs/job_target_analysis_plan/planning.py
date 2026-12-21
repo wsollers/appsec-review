@@ -1993,6 +1993,12 @@ def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_ro
     last_fault_cause: str | None = None
     exhausted_logged = False
 
+    def _planning_role_id(raw_role: str) -> str:
+        cleaned = str(raw_role or "").strip()
+        if cleaned and re.fullmatch(r"[A-Za-z0-9_.:/@+-]{1,64}", cleaned):
+            return cleaned
+        return "target_analysis_planner"
+
     def _log_exhausted(cause: str) -> None:
         nonlocal exhausted_logged
         if rem_used > 0 and not exhausted_logged:
@@ -2001,7 +2007,7 @@ def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_ro
                 attempts_tried=rem_used,
                 last_fault_cause=cause,
                 schema=current.schema,
-                role=current.role,
+                role=_planning_role_id(current.role),
                 provider=current.provider,
                 model=current.model,
                 context=context,
@@ -2048,8 +2054,9 @@ def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_ro
             max_attempts=eff_remediation,
             fault_cause=diag.fault_cause,
             error_count=len(bounded_reasons),
+            first_error=bounded_reasons[0] if bounded_reasons else "",
             schema=current.schema,
-            role=current.role,
+            role=_planning_role_id(current.role),
             provider=current.provider,
             model=current.model,
             context=context,
@@ -2233,7 +2240,7 @@ def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_ro
                             max_attempts=eff_remediation,
                             fault_cause_resolved=last_fault_cause or "turn_protocol_violation",
                             schema=current.schema,
-                            role=current.role,
+                            role=_planning_role_id(current.role),
                             provider=current.provider,
                             model=current.model,
                             context=context,
@@ -2290,7 +2297,7 @@ def bounded_feedback(infer, request, *, catalog, limits, read_document, cache_ro
                         max_attempts=eff_remediation,
                         fault_cause_resolved=last_fault_cause or "schema_validation_error",
                         schema=current.schema,
-                        role=current.role,
+                        role=_planning_role_id(current.role),
                         provider=current.provider,
                         model=current.model,
                         context=context,

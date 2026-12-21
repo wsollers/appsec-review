@@ -11,8 +11,9 @@ work; it is not a finding, and nothing in it says a function is safe.
 Only a `hunting-campaign-plan` object: `areas`, `unassigned` and `gaps`. Each area names an `area_id`, a `title`,
 a bounded `mission` (what the hunters of this area look for and where), `weakness_classes` from the closed
 `security_predicate` vocabulary, a `priority` (1 is hunted first), an `agents` count, the `files`, `functions`
-and `entry_points` it covers by the brief's ids, and a `rationale`. Every N and E id of the brief appears in
-exactly one area or in `unassigned` with a reason; an id the brief did not list is refused with feedback.
+and `entry_points` it covers by the brief's short `F*`, `N*` and `E*` ids (never literal file paths), and a
+`rationale`. Every N and E id of the brief appears in exactly one area or in `unassigned` with a reason; an id the
+brief did not list is refused with feedback.
 The closed vocabulary of `weakness_classes` is: memory_corruption, out_of_bounds_read, use_after_free,
 integer_error, injection, command_injection, sql_injection, code_injection, path_traversal, ssrf,
 deserialization, authn_bypass, authz_bypass, info_disclosure, crypto_weakness, race_condition,
@@ -74,15 +75,15 @@ application records them as not reached.
  "unassigned": [], "gaps": []}
 ```
 
-Do not do this: an id the brief did not list, a weakness outside the vocabulary, a function in two areas, and
-an unaccounted function:
+Do not do this: an `F` id the brief did not list (`F12`), an uppercase `area_id`, a weakness outside the vocabulary,
+a function in two areas, and an unaccounted function:
 
 ```json
 {"schema": "appsec-review/hunting-campaign-plan/1",
  "areas": [
-  {"area_id": "ingress", "title": "Ingress", "mission": "Look at the obviously dangerous network code.",
+  {"area_id": "Ingress", "title": "Ingress", "mission": "Look at the obviously dangerous network code.",
    "weakness_classes": ["buffer overflow"], "priority": 1, "agents": 2,
-   "files": ["src/net/server.cpp"], "functions": ["N1", "N2", "N3"], "entry_points": ["E1", "E2"],
+   "files": ["F12"], "functions": ["N1", "N2", "N3"], "entry_points": ["E1", "E2"],
    "rationale": "the network code"},
   {"area_id": "decoders", "title": "Decoders", "mission": "Check the decoders.",
    "weakness_classes": ["memory_corruption"], "priority": 2, "agents": 1,
