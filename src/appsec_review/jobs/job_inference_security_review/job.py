@@ -1056,6 +1056,60 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                     stage_hint="isr.assemble_lead_packages",
                 )
             return result
+
+        def salvage_degraded(
+            unit: UnitContext,
+            *,
+            reason: str = "retry_fault_exhausted",
+            gap_record: Mapping[str, Any] | None = None,
+        ) -> Mapping[str, Any]:
+            del gap_record
+            manifest_ref = unit.output("scope.accept_manifest")
+            manifest_path = unit.job.run_root / manifest_ref["manifest_path"]
+            manifest_doc = _read(unit.job.run_root, _artifact(unit.job.run_root, manifest_path))
+            gap_msg = f"{lane.value}: degraded lane package assembly ({reason[:160]})"
+            document = {
+                "schema": "appsec-review/inference-review-lane-packages/1",
+                "lane": lane.value,
+                "package_manifest": _artifact(unit.job.run_root, manifest_path),
+                "package_manifest_content_sha256": manifest_doc["content_sha256"],
+                "lane_counts": {item.value: 0 for item in Lane},
+                "packages": [],
+                "admission": manifest_doc.get("admission", []),
+                "accepted_cwe_ids": [],
+                "cwe_reference": base_reference.record(),
+                "rule_predicates": {},
+                "units": [
+                    {
+                        "unit_key": row["unit_key"],
+                        "position": row["position"],
+                        "hunted": False if lane is Lane.HUNT else row["hunted"],
+                        "source_ids": row["source_ids"],
+                        "coverage_scope": row["coverage_scope"],
+                        "hunt_area": row.get("hunt_area"),
+                        "hunt_gap": f"assembly_degraded:{reason[:80]}" if lane is Lane.HUNT else row.get("hunt_gap"),
+                    }
+                    for row in manifest_doc.get("units", ())
+                ],
+                "hunt_plan": {"status": "degraded", "reason": reason[:160]},
+            }
+            out: dict[str, Any] = {
+                "artifact": _write(unit, f"{lane.value}-packages.json", document, artifact=INFERENCE_REVIEW_PACKAGES),
+                "package_count": 0,
+                "gaps": [gap_msg],
+                "terminal_status": ProducerStatus.COMPLETED_WITH_GAPS.value,
+            }
+            if lane is Lane.LEAD:
+                excluded_doc = {
+                    "schema": "appsec-review/excluded-leads/1",
+                    "run_id": unit.job.run_id,
+                    "manifest_sha256": manifest_ref["manifest_sha256"],
+                    "excluded": [],
+                }
+                out["excluded_leads"] = _write(unit, "excluded-leads.json", excluded_doc, artifact=INFERENCE_REVIEW_PACKAGES)
+            return out
+
+        handler.salvage_degraded = salvage_degraded  # type: ignore[attr-defined]
         return handler
 
     # lanes --------------------------------------------------------------------------------------
