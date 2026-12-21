@@ -45,6 +45,7 @@ from .teams import (
     _not_launched,
     _resolve_ctx_remediation_attempts,
     _run,
+    resolve_verifier_profile_for_distinct,
 )
 
 TASKS = {
@@ -53,7 +54,25 @@ TASKS = {
     "weakest_link_verifier": ("chain_weakest_link_verifier", Role.INDEPENDENT_VERIFIER, "chain-challenge-result"),
 }
 MAX_CONTINUITY_QUERIES = 16
+MAX_COMPOSE_WORKERS = 8
+DEFAULT_COMPOSE_BATCH_PAIRS = 25
 MAX_CHALLENGE_WORKERS = 4
+_DEFAULT_TASK_IDS = {
+    "composer": "compose_candidates",
+    "refuter": "refute_edges",
+    "weakest_link_verifier": "verify_weakest_links",
+}
+
+
+def _telemetry_ids(kind: str, stream: str | None = None) -> tuple[str, str]:
+    default_task = _DEFAULT_TASK_IDS.get(kind, kind)
+    if isinstance(stream, str) and "." in stream:
+        left, right = stream.split(".", 1)
+        if left and right:
+            return left, right
+    if isinstance(stream, str) and stream in {"compose_candidates", "refute_edges", "verify_weakest_links"}:
+        return "attack_chains", stream
+    return "attack_chains", default_task
 
 
 def _write(ctx: ReviewContext, path: Path, value: Mapping[str, Any]) -> policy.Artifact:
@@ -212,9 +231,24 @@ def _resolve(
     return _derive(ctx, resolved), gaps
 
 
-def _cell(ctx: ReviewContext, kind: str, inputs: Mapping[str, Any], entities: Sequence[str], identity: str) -> _Cell:
+def _cell(
+    ctx: ReviewContext,
+    kind: str,
+    inputs: Mapping[str, Any],
+    entities: Sequence[str],
+    identity: str,
+    *,
+    peers: Sequence[Any] | None = None,
+) -> _Cell:
     task, role, schema = TASKS[kind]
-    profile = ctx.settings.profile_for(role)
+    if kind == "weakest_link_verifier":
+        profile, effective_fallback, promoted = resolve_verifier_profile_for_distinct(
+            ctx.settings,
+            origin_red_actors=peers,
+        )
+    else:
+        profile = ctx.settings.profile_for(role)
+        effective_fallback, promoted = None, False
     bounds = ctx.settings.attack_chains
     package_sha = sha256_hex(inputs)
     raw_indexes = getattr(ctx, "index_names", ()) or tuple(
@@ -289,7 +323,14 @@ def _cell(ctx: ReviewContext, kind: str, inputs: Mapping[str, Any], entities: Se
         output_schema=f"appsec-review/{schema}/1",
         validator_version=policy.POLICY,
     )
-    return _Cell(spec, capability, kind)
+    return _Cell(
+        spec,
+        capability,
+        kind,
+        promoted_for_distinct=promoted,
+        effective_fallback=effective_fallback,
+        profile_override=profile,
+    )
 
 
 def _bundle_for_cell(
@@ -370,8 +411,10 @@ def _run_cell(
     *,
     acquire_semaphore: bool = True,
     response_remediation_attempts: int | None = None,
+    step_id: str | None = None,
+    task_id: str | None = None,
 ) -> None:
-    profile = ctx.settings.profile_for(cell.spec.role)
+    profile = cell.profile_override if cell.profile_override is not None else ctx.settings.profile_for(cell.spec.role)
     if not profile.enabled:
         cell.record, gap = _not_launched(cell, "model_profile_disabled", GapClass.CHAIN_GAP)
         cell.outcome = CellOutcome(cell.record, None, (gap,), (), (), False, {})
@@ -388,6 +431,8 @@ def _run_cell(
             validate,
             capture=True,
             response_remediation_attempts=eff_remediation,
+            step_id=step_id,
+            task_id=task_id,
         )
 
 
@@ -455,6 +500,82 @@ def _load_component_severities(ctx: Any, explicit: Mapping[str, str] | None) -> 
     return resolved
 
 
+@dataclass(frozen=True, slots=True)
+class _ComposeBatch:
+    identity: str
+    component_ids: tuple[str, ...]
+    admitted_pairs: tuple[tuple[str, str], ...]
+    seed_hints: tuple[dict[str, Any], ...]
+    candidate_limit: int
+
+
+def _partition_composer_batches(
+    admitted_pairs: Sequence[tuple[str, str]],
+    bounded_hints: Sequence[dict[str, Any]],
+    ids: Sequence[str],
+    *,
+    assess_limit: int,
+    batch_pairs: int,
+) -> list[_ComposeBatch]:
+    eff_batch_pairs = max(1, int(batch_pairs))
+    if len(admitted_pairs) <= eff_batch_pairs:
+        return [
+            _ComposeBatch(
+                identity="attack-chain-composition",
+                component_ids=tuple(ids),
+                admitted_pairs=tuple(admitted_pairs),
+                seed_hints=tuple(bounded_hints),
+                candidate_limit=assess_limit,
+            )
+        ]
+
+    raw_chunks = [
+        list(admitted_pairs[offset : offset + eff_batch_pairs])
+        for offset in range(0, len(admitted_pairs), eff_batch_pairs)
+    ]
+    n_batches = len(raw_chunks)
+    admitted_set = set(admitted_pairs)
+    chunk_hints: list[list[dict[str, Any]]] = [[] for _ in range(n_batches)]
+    for hint in bounded_hints:
+        seq = hint["component_claim_ids"]
+        h_pairs = [pair for pair in zip(seq, seq[1:]) if pair in admitted_set]
+        target_idx = next(
+            (idx for idx, chunk in enumerate(raw_chunks) if any(pair in chunk for pair in h_pairs)),
+            0,
+        )
+        chunk_hints[target_idx].append(hint)
+        for pair in h_pairs:
+            if pair not in raw_chunks[target_idx]:
+                raw_chunks[target_idx].append(pair)
+
+    if assess_limit >= n_batches:
+        base_lim, rem_lim = divmod(assess_limit, n_batches)
+        limits_per_batch = [base_lim + (1 if idx < rem_lim else 0) for idx in range(n_batches)]
+    else:
+        limits_per_batch = [1 for _ in range(n_batches)]
+
+    batches: list[_ComposeBatch] = []
+    for idx in range(n_batches):
+        b_pairs = tuple(raw_chunks[idx])
+        b_hints = tuple(chunk_hints[idx])
+        b_claim_set = {
+            cid for left, right in b_pairs for cid in (left, right)
+        } | {
+            cid for hint in b_hints for cid in hint["component_claim_ids"]
+        }
+        b_ids = tuple(cid for cid in ids if cid in b_claim_set)
+        batches.append(
+            _ComposeBatch(
+                identity=f"attack-chain-composition:{idx:04d}",
+                component_ids=b_ids,
+                admitted_pairs=b_pairs,
+                seed_hints=b_hints,
+                candidate_limit=limits_per_batch[idx],
+            )
+        )
+    return batches
+
+
 def compose(
     ctx: ReviewContext,
     projection: Projection,
@@ -467,6 +588,8 @@ def compose(
     extra_verifier_claims: set[str] | frozenset[str] | None = None,
     component_severities: Mapping[str, str] | None = None,
     component_units: Mapping[str, str] | None = None,
+    max_workers: int = MAX_COMPOSE_WORKERS,
+    batch_pairs: int = DEFAULT_COMPOSE_BATCH_PAIRS,
 ) -> dict[str, Any]:
     """Verify cited per-finding paths and compose multi-finding attack-chain candidates when continuity exists."""
     bounds = ctx.settings.attack_chains
@@ -640,108 +763,154 @@ def compose(
         gaps.add("max_expansions reached; unexplored frontier is not a count of all possible paths")
 
     environment = str(ctx.core.manifest["target_snapshot"])
-    entities = tuple(sorted({ref for cid in ids for ref in projection.claims[cid].claim.affected_entities}))
-    inputs = {
-        "environment": environment,
-        "components": [
-            {
-                **policy.document(components[cid]),
-                "affected_entities": list(projection.claims[cid].claim.affected_entities),
-                "security_predicate": predicates[cid],
-                "weakness_cwe": projection.claims[cid].claim.weakness_cwe,
-            }
-            for cid in ids
-        ],
-        "admitted_pairs": [
-            {
-                "from_claim_id": left,
-                "to_claim_id": right,
-                "same_native_executable": same_exec_pairs[(left, right)],
-            }
-            for left, right in admitted_pairs
-        ],
-        "seed_hints": hints[: bounds.max_candidates_per_composition],
-        "output_contract": ctx.schemas.documents["chain-composer-result.schema.json"],
-        "candidate_limit": assess_limit,
-        "max_links": max_links,
-    }
-    cell = _cell(ctx, "composer", inputs, entities, "attack-chain-composition")
-    _run_cell(ctx, cell, lambda res: ctx.schemas.errors("chain-composer-result", res))
-    _record(writer, cell)
-    expected = {cell.cell_id: Lane.HUNT.value}
-
-    records: list[dict[str, Any]] = []
-    if cell.outcome and cell.outcome.result is not None:
-        result = cell.outcome.result
-        gaps.update(g for g in result.get("gaps", ()) if isinstance(g, str) and g)
-        raw_candidates = list(result["candidates"])
-        accounting["proposed"] = len(raw_candidates)
-        admitted_pair_set = set(admitted_pairs)
-        seen: set[str] = set()
-        composer_actor = _actor(cell)
-        for candidate in raw_candidates:
-            ordered = candidate.get("component_claim_ids") or ()
-            edge_values = candidate.get("edges") or ()
-            objective = candidate.get("objective", "")
-            prereq_raw = candidate.get("prerequisites") or ()
-            if (
-                not isinstance(ordered, list)
-                or not 2 <= len(ordered) <= max_links
-                or len(set(ordered)) != len(ordered)
-                or not isinstance(edge_values, list)
-                or len(edge_values) != len(ordered) - 1
-                or not isinstance(objective, str)
-                or not 1 <= len(objective) <= 1000
-                or any(cid not in components for cid in ordered)
-                or any(pair not in admitted_pair_set for pair in zip(ordered, ordered[1:]))
-                or not _valid_candidate_edges(projection, ordered, edge_values)
-            ):
-                accounting["rejected"] += 1
-                gaps.add("candidate_rejected:nonadjudicated_component_or_unadmitted_edge")
-                continue
-            prerequisites = tuple(
-                sorted({p for p in prereq_raw if isinstance(p, str) and 1 <= len(p) <= 2000})
-            )[:256]
-            edges = tuple(
-                _empty_edge(left, right, item["output_entity"], item["input_entity"])
-                for (left, right), item in zip(zip(ordered, ordered[1:]), edge_values)
-            )
-            parts = tuple(components[cid] for cid in ordered)
-            chain_id = policy.chain_identity(parts, edges, objective, environment)
-            if chain_id in seen:
-                accounting["deduplicated"] += 1
-                continue
-            try:
-                _ = policy.Proposal(chain_id, objective, environment, parts, edges, prerequisites, composer_actor)
-            except ValueError:
-                accounting["rejected"] += 1
-                gaps.add("candidate_rejected:invalid_proposal_contract")
-                continue
-            seen.add(chain_id)
-            is_capped = accounting["assessed"] >= assess_limit
-            if not is_capped:
-                resolved = [_resolve(ctx, edge, environment) for edge in edges]
-                edges = tuple(item[0] for item in resolved)
-                gaps.update(gap for item in resolved for gap in item[1])
-                accounting["assessed"] += 1
-            else:
-                accounting["capped"] += 1
-            proposal = policy.Proposal(chain_id, objective, environment, parts, edges, prerequisites, composer_actor)
-            artifact = _write(ctx, out_dir / f"{chain_id}.proposal.json", policy.document(proposal))
-            writer.propose_chain(proposal, artifact)
-            records.append(
+    bounded_hints = hints[: bounds.max_candidates_per_composition]
+    batches = _partition_composer_batches(
+        admitted_pairs,
+        bounded_hints,
+        ids,
+        assess_limit=assess_limit,
+        batch_pairs=batch_pairs,
+    )
+    entities = tuple(
+        sorted({ref for cid in ids for ref in projection.claims[cid].claim.affected_entities})
+    )
+    components_doc = [
+        {
+            **policy.document(components[cid]),
+            "affected_entities": list(projection.claims[cid].claim.affected_entities),
+            "security_predicate": predicates[cid],
+            "weakness_cwe": projection.claims[cid].claim.weakness_cwe,
+        }
+        for cid in ids
+    ]
+    cells: list[_Cell] = []
+    for batch in batches:
+        batch_inputs = {
+            "environment": environment,
+            "components": components_doc,
+            "admitted_pairs": [
                 {
-                    "proposal": policy.document(proposal),
-                    "artifact": policy.document(artifact),
-                    "disposition": "capped" if is_capped else "assessed",
+                    "from_claim_id": left,
+                    "to_claim_id": right,
+                    "same_native_executable": same_exec_pairs[(left, right)],
                 }
-            )
-        accounting["admitted"] = len(records)
-        if not records:
-            gaps.add("no_meaningful_chain_candidates_proposed")
+                for left, right in batch.admitted_pairs
+            ],
+            "seed_hints": list(batch.seed_hints),
+            "output_contract": ctx.schemas.documents["chain-composer-result.schema.json"],
+            "candidate_limit": batch.candidate_limit,
+            "max_links": max_links,
+        }
+        cells.append(_cell(ctx, "composer", batch_inputs, entities, batch.identity))
+
+    step_id, task_id = _telemetry_ids("composer", stream)
+    worker_limit = max(1, min(int(max_workers), MAX_COMPOSE_WORKERS))
+    composer_profile = ctx.settings.profile_for(TASKS["composer"][1])
+    validate_composer = lambda res: ctx.schemas.errors("chain-composer-result", res)  # noqa: E731
+    if not composer_profile.enabled or len(cells) <= 1 or worker_limit <= 1:
+        for cell in cells:
+            _run_cell(ctx, cell, validate_composer, step_id=step_id, task_id=task_id)
     else:
-        assert cell.record is not None
-        gaps.add(f"composition:{cell.record.status.value}")
+        semaphore = getattr(ctx, "semaphore", None)
+        gate = semaphore.acquire(Lane.HUNT) if semaphore is not None else nullcontext()
+        with gate:
+            with PublicationThreadPoolExecutor(
+                max_workers=min(worker_limit, len(cells)),
+                thread_name_prefix="chain-composer",
+            ) as pool:
+                futures = [
+                    pool.submit(
+                        _run_cell,
+                        ctx,
+                        cell,
+                        validate_composer,
+                        acquire_semaphore=False,
+                        step_id=step_id,
+                        task_id=task_id,
+                    )
+                    for cell in cells
+                ]
+                _await_ordered(futures, ctx=ctx)
+
+    expected: dict[str, str] = {}
+    records: list[dict[str, Any]] = []
+    admitted_pair_set = set(admitted_pairs)
+    seen: set[str] = set()
+    any_succeeded = False
+    for cell in cells:
+        _record(writer, cell)
+        expected[cell.cell_id] = Lane.HUNT.value
+        if cell.outcome and cell.outcome.result is not None:
+            any_succeeded = True
+            result = cell.outcome.result
+            gaps.update(g for g in result.get("gaps", ()) if isinstance(g, str) and g)
+            raw_candidates = list(result["candidates"])
+            accounting["proposed"] += len(raw_candidates)
+            composer_actor = _actor(cell)
+            for candidate in raw_candidates:
+                ordered = candidate.get("component_claim_ids") or ()
+                edge_values = candidate.get("edges") or ()
+                objective = candidate.get("objective", "")
+                prereq_raw = candidate.get("prerequisites") or ()
+                if (
+                    not isinstance(ordered, list)
+                    or not 2 <= len(ordered) <= max_links
+                    or len(set(ordered)) != len(ordered)
+                    or not isinstance(edge_values, list)
+                    or len(edge_values) != len(ordered) - 1
+                    or not isinstance(objective, str)
+                    or not 1 <= len(objective) <= 1000
+                    or any(cid not in components for cid in ordered)
+                    or any(pair not in admitted_pair_set for pair in zip(ordered, ordered[1:]))
+                    or not _valid_candidate_edges(projection, ordered, edge_values)
+                ):
+                    accounting["rejected"] += 1
+                    gaps.add("candidate_rejected:nonadjudicated_component_or_unadmitted_edge")
+                    continue
+                prerequisites = tuple(
+                    sorted({p for p in prereq_raw if isinstance(p, str) and 1 <= len(p) <= 2000})
+                )[:256]
+                edges = tuple(
+                    _empty_edge(left, right, item["output_entity"], item["input_entity"])
+                    for (left, right), item in zip(zip(ordered, ordered[1:]), edge_values)
+                )
+                parts = tuple(components[cid] for cid in ordered)
+                chain_id = policy.chain_identity(parts, edges, objective, environment)
+                if chain_id in seen:
+                    accounting["deduplicated"] += 1
+                    continue
+                try:
+                    _ = policy.Proposal(chain_id, objective, environment, parts, edges, prerequisites, composer_actor)
+                except ValueError:
+                    accounting["rejected"] += 1
+                    gaps.add("candidate_rejected:invalid_proposal_contract")
+                    continue
+                seen.add(chain_id)
+                is_capped = accounting["assessed"] >= assess_limit
+                if not is_capped:
+                    resolved = [_resolve(ctx, edge, environment) for edge in edges]
+                    edges = tuple(item[0] for item in resolved)
+                    gaps.update(gap for item in resolved for gap in item[1])
+                    accounting["assessed"] += 1
+                else:
+                    accounting["capped"] += 1
+                proposal = policy.Proposal(chain_id, objective, environment, parts, edges, prerequisites, composer_actor)
+                artifact = _write(ctx, out_dir / f"{chain_id}.proposal.json", policy.document(proposal))
+                writer.propose_chain(proposal, artifact)
+                records.append(
+                    {
+                        "proposal": policy.document(proposal),
+                        "artifact": policy.document(artifact),
+                        "disposition": "capped" if is_capped else "assessed",
+                    }
+                )
+        else:
+            assert cell.record is not None
+            gaps.add(f"composition:{cell.record.status.value}")
+
+    accounting["admitted"] = len(records)
+    if any_succeeded and not records:
+        gaps.add("no_meaningful_chain_candidates_proposed")
 
     if accounting["seeds_rejected"]:
         gaps.add("seed_hints_rejected:nonadjudicated_or_invalid_components")
@@ -845,10 +1014,10 @@ def challenge(
         entities = tuple(
             sorted({identity for edge in proposal.edges for identity in (edge.output_entity, edge.input_entity)})
         )
-        cell = _cell(ctx, kind, inputs, entities, proposal.chain_id)
         peers = [proposal.composer]
         if kind == "weakest_link_verifier" and proposal.chain_id in prior:
             peers.append(prior[proposal.chain_id].actor)
+        cell = _cell(ctx, kind, inputs, entities, proposal.chain_id, peers=peers)
         independent = policy.independent(_actor(cell), peers, distinct_model=(kind == "weakest_link_verifier"))
         reason: str | None = None
         if entry["disposition"] == "capped":
@@ -881,11 +1050,15 @@ def challenge(
 
     launchable = [plan for plan in plans if plan.reason is None]
     worker_limit = max(1, min(int(max_workers), MAX_CHALLENGE_WORKERS))
-    profile = ctx.settings.profile_for(TASKS[kind][1])
+    step_id, task_id = _telemetry_ids(kind, stream)
     if launchable:
-        if not profile.enabled or len(launchable) <= 1 or worker_limit <= 1:
+        any_enabled = any(
+            (plan.cell.profile_override if plan.cell.profile_override is not None else ctx.settings.profile_for(TASKS[kind][1])).enabled
+            for plan in launchable
+        )
+        if not any_enabled or len(launchable) <= 1 or worker_limit <= 1:
             for plan in launchable:
-                _run_cell(ctx, plan.cell, plan.validate)
+                _run_cell(ctx, plan.cell, plan.validate, step_id=step_id, task_id=task_id)
         else:
             semaphore = getattr(ctx, "semaphore", None)
             gate = semaphore.acquire(Lane.HUNT) if semaphore is not None else nullcontext()
@@ -895,7 +1068,15 @@ def challenge(
                     thread_name_prefix=f"chain-{kind}",
                 ) as pool:
                     futures = [
-                        pool.submit(_run_cell, ctx, plan.cell, plan.validate, acquire_semaphore=False)
+                        pool.submit(
+                            _run_cell,
+                            ctx,
+                            plan.cell,
+                            plan.validate,
+                            acquire_semaphore=False,
+                            step_id=step_id,
+                            task_id=task_id,
+                        )
                         for plan in launchable
                     ]
                     _await_ordered(futures, ctx=ctx)

@@ -1,11 +1,11 @@
 # Production Neon-primary / Hydrogen-failover model profile through the GitHub Copilot SDK transport.
 # Select with --profile copilot-prod-neon-hydrogen or APPSEC_REVIEW_PROFILE=copilot-prod-neon-hydrogen.
 #
-# Uses gemini-4-neon across every AI-calling role (zero gpt-6.3-astra / claude-*), sized for the
-# <=200K input / 32,768 output Copilot SDK context bounds, with automatic 3-tier deliberation-timeout
-# step-down (high -> medium -> gemini-4-hydrogen@high; medium -> low -> gemini-4-hydrogen@high) and
-# Attempt-2 cyber/policy refusal failover to gemini-4-hydrogen@high across every AI-leveraging job.
-# Declares models.fallback = gemini-4-hydrogen so intake/connectivity preflight verifies both models.
+# Uses gemini-4-neon across primary discovery, planning, triage, blue refutation, judging, PoC, and
+# remediation roles, with gemini-4-hydrogen@high on models.verifier (independent_verifier) and
+# models.fallback so blind verification runs on a distinct fast model (verifier_model_distinct = True,
+# require_distinct_model_for_ship_blocking = true) while preserving 3-tier deliberation-timeout
+# step-down and cyber/policy refusal failover across every AI-leveraging job.
 
 [jobs.job_target_analysis_plan.settings.model]
 provider = "copilot-sdk"
@@ -86,7 +86,7 @@ max_reanalysis_bounces = 1
 max_attempts = 3
 
 [jobs.job_inference_security_review.settings.verification]
-require_distinct_model_for_ship_blocking = false
+require_distinct_model_for_ship_blocking = true
 
 [jobs.job_inference_security_review.settings.models.default]
 provider = "copilot-sdk"
@@ -134,7 +134,7 @@ thinking_min_output_tokens = 4096
 
 [jobs.job_inference_security_review.settings.models.verifier]
 provider = "copilot-sdk"
-model = "gemini-4-neon"
+model = "gemini-4-hydrogen"
 reasoning = "high"
 max_input_tokens = 200000
 max_output_tokens = 32768

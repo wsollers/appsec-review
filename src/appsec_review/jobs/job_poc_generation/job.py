@@ -16,6 +16,7 @@ from __future__ import annotations
 from appsec_review.storage.shared import PublicationThreadPoolExecutor as ThreadPoolExecutor
 import hashlib
 import math
+import threading
 import time
 from pathlib import Path
 import shutil
@@ -241,6 +242,7 @@ class Services:
         self.view_factory = view_factory
         self.sink_resolver = sink_resolver or review_inputs.sink_of
         self.repository_root = repository_root
+        self._executor_lock = threading.Lock()
 
     def repo(self, unit: UnitContext) -> Path:
         return Path(self.repository_root or unit.job.repository_root).resolve()
@@ -248,24 +250,25 @@ class Services:
     def executor(self, unit: UnitContext, settings: PocGenerationSettings, build: BuildUnit,
                  cache: dict[str, Any]) -> Any:
         key = build.image_id
-        if key not in cache:
-            profile = BuildProfile("native", build.image_tag, build.image_id, build.image_user,
-                                   derived_from_image_id=build.image_derived_from)
-            executor = (
-                self.executor_factory(unit, profile)
-                if self.executor_factory
-                else BuildContainerExecutor(
-                    profile,
-                    timeout_seconds=settings.build.command_timeout_seconds,
-                    output_bytes=settings.build.output_bytes,
-                    network="none",
-                    execution_evidence_root=unit.unit_root / "execution-evidence",
-                    expected_exit_codes=frozenset({0, 1}),
+        with self._executor_lock:
+            if key not in cache:
+                profile = BuildProfile("native", build.image_tag, build.image_id, build.image_user,
+                                       derived_from_image_id=build.image_derived_from)
+                executor = (
+                    self.executor_factory(unit, profile)
+                    if self.executor_factory
+                    else BuildContainerExecutor(
+                        profile,
+                        timeout_seconds=settings.build.command_timeout_seconds,
+                        output_bytes=settings.build.output_bytes,
+                        network="none",
+                        execution_evidence_root=unit.unit_root / "execution-evidence",
+                        expected_exit_codes=frozenset({0, 1}),
+                    )
                 )
-            )
-            executor.resolve()
-            cache[key] = executor
-        return cache[key]
+                executor.resolve()
+                cache[key] = executor
+            return cache[key]
 
 
 def _terminal(status: str, reason: str, **extra: Any) -> dict[str, Any]:

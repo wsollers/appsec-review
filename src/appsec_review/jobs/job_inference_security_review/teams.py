@@ -798,7 +798,20 @@ class ReviewContext:
         if self._had_prior_receipts is None:
             self._had_prior_receipts = _dir_has_cell_receipts(self.receipts_root)
 
-    def profile(self, role: Role) -> ModelProfileSettings:
+    def profile(
+        self,
+        role: Role,
+        *,
+        lane: Lane | None = None,
+        origin_red_actors: Sequence[ActorRecord] | None = None,
+    ) -> ModelProfileSettings:
+        if role is Role.INDEPENDENT_VERIFIER:
+            selected, _, _ = resolve_verifier_profile_for_distinct(
+                self.settings,
+                origin_red_actors=origin_red_actors,
+                lane=lane,
+            )
+            return selected
         return self.settings.profile_for(role)
 
     def _population(self, indexes: Sequence[str]) -> dict[str, Any]:
@@ -1146,10 +1159,104 @@ class _Cell:
     record: CellRecord | None = None
     requests: list[bytes] = field(default_factory=list)
     assignment: dict[str, Any] | None = None
+    promoted_for_distinct: bool = False
+    effective_fallback: ModelProfileSettings | None = None
+    profile_override: ModelProfileSettings | None = None
 
     @property
     def cell_id(self) -> str:
         return cell_fingerprint(self.spec, self.capability)
+
+
+def resolve_verifier_profile_for_distinct(
+    settings: Any,
+    *,
+    origin_red_actors: Sequence[ActorRecord] | None = None,
+    lane: Lane | None = None,
+    verifier_profile: ModelProfileSettings | None = None,
+) -> tuple[ModelProfileSettings, ModelProfileSettings | None, bool]:
+    """Resolve ``independent_verifier`` profile, promoting to ``models.fallback`` when needed for distinctness."""
+    base_verifier = (
+        verifier_profile
+        if verifier_profile is not None
+        else settings.profile_for(Role.INDEPENDENT_VERIFIER)
+    )
+    raw_models = getattr(settings, "models", None)
+    raw_fallback_profile = raw_models.get("fallback") if isinstance(raw_models, Mapping) else None
+    fallback_profile = (
+        raw_fallback_profile
+        if raw_fallback_profile is not None and getattr(raw_fallback_profile, "enabled", True)
+        else None
+    )
+    if not getattr(base_verifier, "enabled", True) and fallback_profile is not None:
+        base_verifier = fallback_profile
+
+    if origin_red_actors:
+        origin_reds = list(origin_red_actors)
+    elif lane is not None and hasattr(settings, "profile_for"):
+        red_role = Role.RED_TEAM_ANALYST if lane is Lane.LEAD else Role.HYPOTHESIS_HUNTER
+        red_prof = settings.profile_for(red_role)
+        origin_reds = [
+            ActorRecord(f"probe-{red_role.value}", red_prof.provider, red_prof.model, f"probe-{red_role.value}")
+        ]
+    elif hasattr(settings, "profile_for"):
+        origin_reds = [
+            ActorRecord(
+                f"probe-{role.value}",
+                settings.profile_for(role).provider,
+                settings.profile_for(role).model,
+                f"probe-{role.value}",
+            )
+            for role in sorted(RED_ROLES, key=lambda item: item.value)
+        ]
+    else:
+        origin_reds = []
+
+    selected_profile = base_verifier
+    effective_fallback = fallback_profile
+    promoted_for_distinct = False
+    if fallback_profile is not None and origin_reds:
+        primary_probe = ActorRecord("probe-primary", base_verifier.provider, base_verifier.model, "probe-primary")
+        fallback_probe = ActorRecord("probe-fallback", fallback_profile.provider, fallback_profile.model, "probe-fallback")
+        if not model_distinct(primary_probe, origin_reds) and model_distinct(
+            fallback_probe, origin_reds
+        ):
+            selected_profile = fallback_profile
+            promoted_for_distinct = True
+            effective_fallback = (
+                base_verifier
+                if getattr(base_verifier, "enabled", True)
+                and (base_verifier.provider, base_verifier.model)
+                != (selected_profile.provider, selected_profile.model)
+                else None
+            )
+    return selected_profile, effective_fallback, promoted_for_distinct
+
+
+_CHAIN_UNIT_TASK_IDS: Mapping[str, str] = {
+    "chain_composer": "compose_candidates",
+    "chain_refuter": "refute_edges",
+    "chain_weakest_link_verifier": "verify_weakest_links",
+}
+
+
+def _resolve_cell_telemetry_ids(
+    cell: _Cell,
+    *,
+    step_id: str | None = None,
+    task_id: str | None = None,
+) -> tuple[str, str]:
+    spec = cell.spec
+    default_chain_task = _CHAIN_UNIT_TASK_IDS.get(spec.task)
+    if default_chain_task is not None or spec.role is Role.ATTACK_CHAIN_ANALYST:
+        return (
+            step_id or "attack_chains",
+            task_id or default_chain_task or spec.task or "attack_chains",
+        )
+    return (
+        step_id or f"{spec.lane.value}_review",
+        task_id or "teams",
+    )
 
 
 # ------------------------------------------------------------------------------------------------
@@ -1342,7 +1449,8 @@ def _admission_summary(candidates: set[str], capability: CellCapability, populat
 def _cell(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, Any], *, role: Role, persona: str,
           task: str, kind: str, task_input: Mapping[str, Any], claim: Claim | None = None,
           strategy: str | None = None, view: PackageView | None = None,
-          side_map: Mapping[str, str] | None = None, extra_entities: Sequence[str] = ()) -> _Cell:
+          side_map: Mapping[str, str] | None = None, extra_entities: Sequence[str] = (),
+          origin_red_actors: Sequence[ActorRecord] | None = None) -> _Cell:
     invocation = None
     expand: Expander
     schema_errors = ctx.schemas.errors
@@ -1359,7 +1467,22 @@ def _cell(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, Any], *, 
     else:
         expand = lambda compact, labels: expand_verifier(  # noqa: E731
             compact, labels, claim_id=claim.claim_id, schema_errors=schema_errors)
-    profile = ctx.profile(role)
+    if role is Role.INDEPENDENT_VERIFIER:
+        base_ver = (
+            ctx.settings.profile_for(role)
+            if isinstance(ctx, ReviewContext)
+            else (ctx.profile(role) if callable(getattr(ctx, "profile", None)) else ctx.settings.profile_for(role))
+        )
+        profile, effective_fallback, promoted_for_distinct = resolve_verifier_profile_for_distinct(
+            ctx.settings,
+            origin_red_actors=origin_red_actors,
+            lane=work.lane,
+            verifier_profile=base_ver if not isinstance(ctx, ReviewContext) else None,
+        )
+    else:
+        profile = _profile_for(ctx, role, lane=work.lane)
+        effective_fallback = None
+        promoted_for_distinct = False
     blind = bool(work.lane is Lane.HUNT and ctx.settings.lanes.hunt_scanner_blind)
     has_peelf = _ctx_has_peelf_dissection(ctx)
     raw_index_names = set(ctx.index_names)
@@ -1434,7 +1557,16 @@ def _cell(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, Any], *, 
         validator_version=ctx.red_validator_version() if invocation else VALIDATOR_VERSION, reuse_basis=work.basis,
         view=view if view is not None else ctx.package_view(work), expand=expand,
         admission=_admission_summary(candidates, capability, population, guidance["bundle"]))
-    cell = _Cell(spec, capability, kind, strategy, invocation)
+    cell = _Cell(
+        spec,
+        capability,
+        kind,
+        strategy,
+        invocation,
+        promoted_for_distinct=promoted_for_distinct,
+        effective_fallback=effective_fallback,
+        profile_override=profile,
+    )
     if role == Role.HYPOTHESIS_HUNTER:
         cell.assignment = hunter_activity.assignment(spec, capability, work.document, routing, guidance["bundle"],
             configured=work.unit_key in getattr(ctx.settings.lanes, "hunt_unit_keys", ()))
@@ -1712,7 +1844,9 @@ def _resolve_ctx_remediation_attempts(
 
 def _run(ctx: ReviewContext, cell: _Cell, validate: Callable[[Mapping[str, Any]], list[str]], *,
          capture: bool = False,
-         response_remediation_attempts: int | None = None) -> None:
+         response_remediation_attempts: int | None = None,
+         step_id: str | None = None,
+         task_id: str | None = None) -> None:
     """Run or reuse one cell; ordinary failures end in a terminal record, never an exception."""
     try:
         _run_cell_inner(
@@ -1721,6 +1855,8 @@ def _run(ctx: ReviewContext, cell: _Cell, validate: Callable[[Mapping[str, Any]]
             validate,
             capture=capture,
             response_remediation_attempts=response_remediation_attempts,
+            step_id=step_id,
+            task_id=task_id,
         )
     finally:
         _close_thread_retrieval_pools(ctx)
@@ -1728,15 +1864,18 @@ def _run(ctx: ReviewContext, cell: _Cell, validate: Callable[[Mapping[str, Any]]
 
 def _run_cell_inner(ctx: ReviewContext, cell: _Cell, validate: Callable[[Mapping[str, Any]], list[str]], *,
                     capture: bool = False,
-                    response_remediation_attempts: int | None = None) -> None:
+                    response_remediation_attempts: int | None = None,
+                    step_id: str | None = None,
+                    task_id: str | None = None) -> None:
     from appsec_review.observability import PipelineLog
     started = time.monotonic()
+    eff_step_id, eff_task_id = _resolve_cell_telemetry_ids(cell, step_id=step_id, task_id=task_id)
 
     def completed(outcome: CellOutcome, dispatches: int) -> None:
         spec = cell.spec
         PipelineLog(ctx.run_root).write("INFERENCE_REVIEW_CELL_COMPLETED", run_id=ctx.run_id,
             job_id="job_inference_security_review", attempt_id=ctx.attempt_id,
-            step_id=f"{spec.lane.value}_review", task_id="teams", details={
+            step_id=eff_step_id, task_id=eff_task_id, details={
                 "cell_id": cell.cell_id, "package_id": spec.package_id, "lane": spec.lane.value,
                 "role": spec.role.value, "persona": spec.persona,
                 "terminal_status": outcome.record.status.value, "reused": outcome.reused,
@@ -1745,7 +1884,11 @@ def _run_cell_inner(ctx: ReviewContext, cell: _Cell, validate: Callable[[Mapping
                 "gap_count": len(outcome.gaps),
                 "duration_ms": max(0, int((time.monotonic() - started) * 1000))})
 
-    profile = ctx.profile(cell.spec.role)
+    profile = (
+        cell.profile_override
+        if cell.profile_override is not None
+        else _profile_for(ctx, cell.spec.role, lane=cell.spec.lane)
+    )
     if not profile.enabled:
         cell.record, gap = _not_launched(cell, "model_profile_disabled", GapClass.COVERAGE_GAP)
         cell.outcome = CellOutcome(cell.record, None, (gap,), (), (), False, {})
@@ -1756,6 +1899,21 @@ def _run_cell_inner(ctx: ReviewContext, cell: _Cell, validate: Callable[[Mapping
         ctx, retry=retry, explicit=response_remediation_attempts
     )
     budgets = getattr(ctx.settings, "budgets", None)
+    raw_models = getattr(getattr(ctx, "settings", None), "models", None)
+    raw_fb = raw_models.get("fallback") if isinstance(raw_models, Mapping) else None
+    fb_prof = (
+        cell.effective_fallback
+        if cell.promoted_for_distinct
+        else (raw_fb if raw_fb is not None and getattr(raw_fb, "enabled", True) else None)
+    )
+    eff_fallback_model = (
+        fb_prof.model
+        if not cell.promoted_for_distinct
+        and fb_prof is not None
+        and str(fb_prof.provider).strip().lower() == str(cell.spec.provider).strip().lower()
+        and str(fb_prof.model).strip().lower() != str(cell.spec.model).strip().lower()
+        else None
+    )
     guard = _Guard(ctx, cell, profile, capture=capture)
     try:
         outcome = reuse_or_run(cell.spec, infer=guard.dispatch, core=ctx.core, capability=cell.capability,
@@ -1773,6 +1931,7 @@ def _run_cell_inner(ctx: ReviewContext, cell: _Cell, validate: Callable[[Mapping
                                retry_on_provider_error=retry.retry_on_provider_error,
                                retry_on_invalid_output=retry.retry_on_invalid_output,
                                backoff_seconds=retry.backoff_seconds,
+                               fallback_model=eff_fallback_model,
                                response_remediation_attempts=eff_remediation,
                                min_requests_per_turn=getattr(budgets, "min_requests_per_turn", MIN_REQUESTS_PER_TURN),
                                max_requests_per_turn=getattr(budgets, "max_requests_per_turn", MAX_REQUESTS_PER_TURN),
@@ -1788,7 +1947,7 @@ def _run_cell_inner(ctx: ReviewContext, cell: _Cell, validate: Callable[[Mapping
                                    ),
                                execution_context=CallContext(ctx.run_root, ctx.run_id,
                                    "job_inference_security_review", ctx.attempt_id,
-                                   f"{cell.spec.lane.value}_review", "teams",
+                                   eff_step_id, eff_task_id,
                                    package_id=cell.spec.package_id, lane=cell.spec.lane.value))
     except CellNotLaunched:
         replay = os.environ.get(MODE_ENVIRONMENT) == "replay"
@@ -2808,11 +2967,26 @@ def _route_without_sqlite(ctx: ReviewContext, work: PackageWork) -> dict[str, An
     return routing
 
 
-def _profile_for(ctx: Any, role: Role) -> ModelProfileSettings:
+def _profile_for(
+    ctx: Any,
+    role: Role,
+    *,
+    lane: Lane | None = None,
+    origin_red_actors: Sequence[ActorRecord] | None = None,
+) -> ModelProfileSettings:
+    if isinstance(ctx, ReviewContext):
+        return ctx.profile(role, lane=lane, origin_red_actors=origin_red_actors)
     profile_fn = getattr(ctx, "profile", None)
-    if callable(profile_fn):
-        return profile_fn(role)
-    return ctx.settings.profile_for(role)
+    base_profile = profile_fn(role) if callable(profile_fn) else ctx.settings.profile_for(role)
+    if role is Role.INDEPENDENT_VERIFIER and hasattr(ctx, "settings"):
+        selected, _, _ = resolve_verifier_profile_for_distinct(
+            ctx.settings,
+            origin_red_actors=origin_red_actors,
+            lane=lane,
+            verifier_profile=base_profile,
+        )
+        return selected
+    return base_profile
 
 
 def _without_new_calls(ctx: Any) -> Any:
@@ -3598,7 +3772,8 @@ def _team_body(ctx: ReviewContext, work: PackageWork, routing: Mapping[str, Any]
             )
         verifier = _cell(ctx, work, routing, role=Role.INDEPENDENT_VERIFIER, persona=group["persona"],
                          task=VERIFIER_TASK, kind="verifier", claim=claim, view=claim_view,
-                         task_input=verifier_input)
+                         task_input=verifier_input,
+                         origin_red_actors=tuple(_actor(c) for c in group["cells"]))
         reviews.append((group, blues, verifier))
     workers = max(1, teams.blue_per_team + teams.verifier_per_team)
     with _borrow_or_create_pool(
@@ -5802,8 +5977,8 @@ class _StreamingCoordinator:
         if _fast_drain_exhaustion(self.ctx, work) is not None and getattr(snap, "live_reservations", 0) > 0:
             return True
         red_role = Role.RED_TEAM_ANALYST if work.lane is Lane.LEAD else Role.HYPOTHESIS_HUNTER
-        red_prof = _profile_for(self.ctx, red_role)
-        ver_prof = _profile_for(self.ctx, Role.INDEPENDENT_VERIFIER)
+        red_prof = _profile_for(self.ctx, red_role, lane=work.lane)
+        ver_prof = _profile_for(self.ctx, Role.INDEPENDENT_VERIFIER, lane=work.lane)
         if (
             snap.output_tokens + snap.reserved_output_tokens
             + red_prof.max_output_tokens + ver_prof.max_output_tokens
@@ -7372,6 +7547,7 @@ def _on_streaming_verify_refute_inner(
             claim_ents = cs.entities_by_bounce.get(bounce_index, pkg_state.initial_work.entities)
             cur_work = replace(pkg_state.initial_work, round_index=bounce_index, entities=claim_ents)
             widened_extra = cs.extra_widened_by_bounce.get(bounce_index, ())
+            origin_red_actors = tuple(_actor(c) for c in cs.canonical_red_cells_up_to(bounce_index))
 
         teams_cfg = ctx.settings.teams
         claim_view, added = _claim_view_for_bounce(
@@ -7426,6 +7602,7 @@ def _on_streaming_verify_refute_inner(
             claim=claim,
             view=claim_view,
             task_input=verifier_input,
+            origin_red_actors=origin_red_actors,
         )
 
         workers = max(1, teams_cfg.blue_per_team + teams_cfg.verifier_per_team)
@@ -7946,8 +8123,8 @@ def _on_streaming_judge_settle_inner(
         ]
 
         red_role = Role.RED_TEAM_ANALYST if pkg_state.work.lane is Lane.LEAD else Role.HYPOTHESIS_HUNTER
-        red_prof = _profile_for(ctx, red_role)
-        ver_prof = _profile_for(ctx, Role.INDEPENDENT_VERIFIER)
+        red_prof = _profile_for(ctx, red_role, lane=pkg_state.work.lane)
+        ver_prof = _profile_for(ctx, Role.INDEPENDENT_VERIFIER, lane=pkg_state.work.lane)
         replay = os.environ.get(MODE_ENVIRONMENT) == "replay"
         has_reusable = _may_have_reusable_red_cells(ctx, pkg_state.work.package_id) and (
             getattr(ctx, "_had_prior_receipts", False) or getattr(ctx, "cell_cache", None) is not None

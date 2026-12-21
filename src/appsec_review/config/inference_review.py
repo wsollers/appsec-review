@@ -476,7 +476,7 @@ class DecisionAuditSettings:
     """Publication-only bounds; an absent table preserves historical audit unavailability."""
 
     enabled: bool = False
-    max_input_bytes: int = 64 * 1024 * 1024
+    max_input_bytes: int = 256 * 1024 * 1024
     max_records: int = 100_000
     shard_records: int = 5000
     shard_bytes: int = 8 * 1024 * 1024
@@ -494,7 +494,7 @@ class DecisionAuditSettings:
         result = cls(
             enabled=_bool(table["enabled"], f"{field}.enabled"),
             max_input_bytes=_int(table["max_input_bytes"], f"{field}.max_input_bytes",
-                                 4096, 64 * 1024 * 1024),
+                                 4096, 512 * 1024 * 1024),
             max_records=_int(table["max_records"], f"{field}.max_records", 1, 1_000_000),
             shard_records=_int(table["shard_records"], f"{field}.shard_records", 1, 5000),
             shard_bytes=_int(table["shard_bytes"], f"{field}.shard_bytes", 4096, 8 * 1024 * 1024),

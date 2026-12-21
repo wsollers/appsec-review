@@ -3195,7 +3195,7 @@ workers = 8
 # Model-free protected projection. Frozen configurations without this table remain audit-unavailable.
 [jobs.job_inference_security_review.settings.decision_audit]
 enabled = true
-max_input_bytes = 67108864
+max_input_bytes = 268435456
 max_records = 100000
 shard_records = 5000
 shard_bytes = 8388608
@@ -3826,7 +3826,7 @@ workers = 1
 
 [jobs.job_poc_generation.settings]
 enabled = true
-workers = 4
+workers = 10
 max_candidates = 96
 # red_correct: the judge sided with the analyst. not_convened: no judge saw the claim (judge disabled or not
 # launched); partly/unresolved: confirmed by independent R5/R6 verifier without adverse judge refutation.
