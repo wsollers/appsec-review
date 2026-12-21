@@ -1,0 +1,110 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://appsec-review.local/schemas/lean/lean-counterexample-witness.schema.json",
+  "title": "Kernel-Checked Lean Counterexample Witness",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "run_id",
+    "claim_id",
+    "finding_package_id",
+    "finding_package_sha256",
+    "declaration_name",
+    "lean_modules",
+    "lean_source",
+    "axioms_used",
+    "witness_bindings",
+    "expected_violation"
+  ],
+  "properties": {
+    "schema": {
+      "const": "appsec-review/lean-counterexample-witness/1"
+    },
+    "run_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "claim_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "finding_package_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 200
+    },
+    "finding_package_sha256": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "declaration_name": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "lean_modules": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "type": "string",
+        "maxLength": 128
+      }
+    },
+    "lean_source": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 16384
+    },
+    "axioms_used": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "type": "string",
+        "maxLength": 128
+      }
+    },
+    "witness_bindings": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "parameter",
+          "lean_value",
+          "concrete_summary"
+        ],
+        "properties": {
+          "parameter": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "lean_value": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "concrete_summary": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          }
+        }
+      }
+    },
+    "expected_violation": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000
+    }
+  }
+}

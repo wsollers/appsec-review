@@ -30,6 +30,10 @@ from appsec_review.jobs.artifacts import (
     INFERENCE_REVIEW_PACKAGES,
     LANGUAGE_BUILD_RECEIPTS,
     LEAD_TRIAGE,
+    LEAN_FINDING_RESULTS,
+    LEAN_FINDING_VERIFICATION_SUMMARY,
+    LEAN_FINDING_WITNESSES,
+    LEAN_FORMALIZATION_SUMMARY,
     POC_GENERATION_SUMMARY,
     POC_REPRODUCERS,
     POC_WRITER_CELLS,
@@ -54,6 +58,7 @@ from appsec_review.jobs.engineering_contracts import (
     FINAL_PUBLICATION_GATE_HANDOFF_SCHEMA, FINAL_PUBLICATION_GATE_SCHEMA,
 )
 from appsec_review.jobs.job_inference_security_review.schemas import SCHEMA_DIRECTORY, SchemaSet
+from appsec_review.lean.consumer import load_lean_verification_context
 from appsec_review.review.models import IntegrityError
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
 from appsec_review.runtime.artifacts import Artifact
@@ -101,6 +106,10 @@ CONSUMES: tuple[Artifact, ...] = dedup_artifacts(
     REMEDIATION_VALIDATION_SUMMARY,
     REMEDIATION_VALIDATION_RECEIPTS,
     DOSSIER_PUBLICATIONS,
+    LEAN_FORMALIZATION_SUMMARY,
+    LEAN_FINDING_VERIFICATION_SUMMARY,
+    LEAN_FINDING_RESULTS,
+    LEAN_FINDING_WITNESSES,
 )
 
 
@@ -173,6 +182,16 @@ def build_job(*, repository_root: Path | None = None) -> Job:
                 "frozen configuration has a conflicting certified binding")
         if not bound_configuration:
             document["bindings"].append(configuration_ref)
+        lean_view = load_lean_verification_context(unit.job.run_root)
+        if lean_view.bindings:
+            existing_by_path = {str(ref["path"]): str(ref["sha256"]) for ref in document["bindings"]}
+            for lean_ref in lean_view.bindings:
+                lpath, lsha = str(lean_ref["path"]), str(lean_ref["sha256"])
+                if lpath in existing_by_path:
+                    require(existing_by_path[lpath] == lsha, "Lean artifact has a conflicting certified binding")
+                else:
+                    existing_by_path[lpath] = lsha
+                    document["bindings"].append({"path": lpath, "sha256": lsha})
         poc = document["capabilities"]["poc_generation"]
         if "job_poc_generation" in upstream:
             require(

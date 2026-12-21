@@ -82,6 +82,7 @@ PIPELINE_STAGES: list[tuple[str, str, list[str]]] = [
             "job_cpp_compiled_analysis",
             "job_clang_static_analysis",
             "job_cbmc_analysis",
+            "job_lean_formalization",
             "job_sanitizer_build",
             "job_cpp_symbol_index",
             "job_binary_evidence_indexing",
@@ -117,6 +118,7 @@ PIPELINE_STAGES: list[tuple[str, str, list[str]]] = [
         "Stage 6",
         "Validate & Report",
         [
+            "job_lean_finding_verification",
             "job_poc_generation",
             "job_remediation_planning",
             "job_remediation_validation",

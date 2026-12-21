@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_poc_generation"]
-last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
+last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 
 # job_poc_generation — Visual Architecture & Dataflow Dossier
@@ -19,13 +19,13 @@ last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 | **Stage / Subsystem** | Stage 6 (Validate & Report) / `review inference and guidance` |
 | **Execution Mode** | Container + LLM + Deterministic |
 | **Steps / Tasks** | 7 steps / 7 tasks (max workers: `1`) |
-| **Accepted Inputs** | 97 artifacts (63 required, 34 optional) from 29 upstream producer(s) |
+| **Accepted Inputs** | 99 artifacts (63 required, 36 optional) from 30 upstream producer(s) |
 | **Published Datasets** | 3 datasets (0 indexed, 3 artifact-only) |
 | **Downstream Consumers** | 3 job(s) consume sealed `current/out/` artifacts |
 | **Retrieval Indexes / MCP** | None / `coverage`, `query_dataset_inventory` |
 | **Bound Tools** | Container: None · Internal: None |
 | **Model / Guidance** | Providers: `claude-cli` · Models: `claude-haiku-5-5` · Specialized workers: 1 |
-| **Dagster Predecessors** | `job_inference_security_review` |
+| **Dagster Predecessors** | `job_lean_finding_verification` |
 | **Strict Gaps** | `true` |
 
 ### Purpose & Epistemic Boundary
@@ -78,7 +78,7 @@ flowchart LR
     UP9["job_codeql_analysis<br/>4 artifacts (2 req / 2 opt)<br/>codeql_predecessor_import, codeql_graph_export +2"]:::up
     UP10["job_binary_evidence_indexing<br/>3 artifacts (2 req / 1 opt)<br/>binary_functions, binary_pseudo_c +1"]:::up
     UP11["job_change_context_analysis<br/>3 artifacts (2 req / 1 opt)<br/>change_context, change_context_documents +1"]:::up
-    UP_MORE["+17 more upstream jobs<br/>(39 additional artifacts)"]:::up
+    UP_MORE["+18 more upstream jobs<br/>(41 additional artifacts)"]:::up
   end
 
   subgraph JOB["job_poc_generation (7 steps · 7 tasks)"]
@@ -214,7 +214,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W0 | `load.verify_inputs` | **LLM** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L289`](../../../src/appsec_review/jobs/job_poc_generation/job.py#L289) |
+| W0 | `load.verify_inputs` | **LLM** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L297`](../../../src/appsec_review/jobs/job_poc_generation/job.py#L297) |
 
 ### Step 2: `plan` (1 task)
 
@@ -227,7 +227,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W1 | `plan.briefs` | **DET** | `1` / `application` | `load.verify_inputs` | In-process / undeclared (`T-147`) · [`job.py#L363`](../../../src/appsec_review/jobs/job_poc_generation/job.py#L363) |
+| W1 | `plan.briefs` | **DET** | `1` / `application` | `load.verify_inputs` | In-process / undeclared (`T-147`) · [`job.py#L371`](../../../src/appsec_review/jobs/job_poc_generation/job.py#L371) |
 
 ### Step 3: `write` (1 task)
 
@@ -239,7 +239,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W2 | `write.poc_writer` | **LLM** | `1` / `application` | `plan.briefs` | In-process / undeclared (`T-147`) · [`job.py#L398`](../../../src/appsec_review/jobs/job_poc_generation/job.py#L398) |
+| W2 | `write.poc_writer` | **LLM** | `1` / `application` | `plan.briefs` | In-process / undeclared (`T-147`) · [`job.py#L407`](../../../src/appsec_review/jobs/job_poc_generation/job.py#L407) |
 
 ### Step 4: `validate` (1 task)
 
@@ -253,7 +253,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W3 | `validate.policy` | **DET** | `1` / `application` | `load.verify_inputs`, `plan.briefs`, `write.poc_writer` | In-process / undeclared (`T-147`) · [`job.py#L455`](../../../src/appsec_review/jobs/job_poc_generation/job.py#L455) |
+| W3 | `validate.policy` | **DET** | `1` / `application` | `load.verify_inputs`, `plan.briefs`, `write.poc_writer` | In-process / undeclared (`T-147`) · [`job.py#L464`](../../../src/appsec_review/jobs/job_poc_generation/job.py#L464) |
 
 ### Step 5: `compile` (1 task)
 
@@ -268,7 +268,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W4 | `compile.build_check` | **CONTAINER** | `1` / `cpp_build` | `plan.briefs`, `validate.policy` | In-process / undeclared (`T-147`) · [`job.py#L486`](../../../src/appsec_review/jobs/job_poc_generation/job.py#L486) |
+| W4 | `compile.build_check` | **CONTAINER** | `1` / `cpp_build` | `plan.briefs`, `validate.policy` | In-process / undeclared (`T-147`) · [`job.py#L495`](../../../src/appsec_review/jobs/job_poc_generation/job.py#L495) |
 
 ### Step 6: `package` (1 task)
 
@@ -281,7 +281,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W5 | `package.files` | **DET** | `1` / `application` | `load.verify_inputs`, `plan.briefs`, `write.poc_writer`, `validate.policy`, `compile.build_check` | In-process / undeclared (`T-147`) · [`job.py#L518`](../../../src/appsec_review/jobs/job_poc_generation/job.py#L518) |
+| W5 | `package.files` | **DET** | `1` / `application` | `load.verify_inputs`, `plan.briefs`, `write.poc_writer`, `validate.policy`, `compile.build_check` | In-process / undeclared (`T-147`) · [`job.py#L527`](../../../src/appsec_review/jobs/job_poc_generation/job.py#L527) |
 
 ### Step 7: `publish` (1 task)
 
@@ -297,7 +297,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W6 | `publish.publish_handoff` | **SEAL** | `1` / `application` | `load.verify_inputs`, `package.files` | In-process / undeclared (`T-147`) · [`job.py#L537`](../../../src/appsec_review/jobs/job_poc_generation/job.py#L537) |
+| W6 | `publish.publish_handoff` | **SEAL** | `1` / `application` | `load.verify_inputs`, `package.files` | In-process / undeclared (`T-147`) · [`job.py#L546`](../../../src/appsec_review/jobs/job_poc_generation/job.py#L546) |
 
 ---
 
@@ -404,6 +404,8 @@ flowchart LR
 | `job_inference_security_review` | `claim_ledger` | `appsec-review/ledger-event/1` | `required` | `reject` |
 | `job_inference_security_review` | `attack_chains` | `appsec-review/attack-chain-manifest/1` | `optional` | `gap` |
 | `job_inference_security_review` | `scores_and_findings` | `appsec-review/finding-package/2` | `required` | `reject` |
+| `job_lean_finding_verification` | `lean_finding_verification_summary` | `appsec-review/lean-finding-verification-summary/1` | `optional` | `gap` |
+| `job_lean_finding_verification` | `lean_finding_witnesses` | `appsec-review/lean-counterexample-witness/1` | `optional` | `gap` |
 
 ### Published Datasets & Retrieval Routes
 
@@ -434,7 +436,7 @@ flowchart LR
 | `retry.retry_on_provider_error` | `true` |
 | `retry.retry_on_timeout` | `true` |
 | `roles` | `{1 keys}` |
-| `workers` | `4` |
+| `workers` | `10` |
 
 ### Model Usage & Guidance
 

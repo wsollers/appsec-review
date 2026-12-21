@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "runtime interchange"
 status: "current"
 jobs: ["job_review_data_indexing"]
-last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
+last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 
 # job_review_data_indexing — Visual Architecture & Dataflow Dossier
@@ -21,7 +21,7 @@ last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 | **Steps / Tasks** | 7 steps / 17 tasks (max workers: `1`) |
 | **Accepted Inputs** | 153 artifacts (79 required, 74 optional) from 35 upstream producer(s) |
 | **Published Datasets** | 10 datasets (3 indexed, 7 artifact-only) |
-| **Downstream Consumers** | 9 job(s) consume sealed `current/out/` artifacts |
+| **Downstream Consumers** | 10 job(s) consume sealed `current/out/` artifacts |
 | **Retrieval Indexes / MCP** | `inventory`, `links`, `precomputed` / `coverage`, `find`, `query_dataset_inventory`, `query_observations`, `query_precomputed`, `trace` |
 | **Bound Tools** | Container: None · Internal: None |
 | **Model / Guidance** | None (deterministic / non-LLM) |
@@ -76,10 +76,11 @@ flowchart LR
     DN2["job_final_publication_gate<br/>2 artifact(s)"]:::down
     DN3["job_independent_review_club<br/>6 artifact(s)"]:::down
     DN4["job_inference_security_review<br/>5 artifact(s)"]:::down
-    DN5["job_openvex_export<br/>2 artifact(s)"]:::down
-    DN6["job_poc_generation<br/>5 artifact(s)"]:::down
-    DN7["job_remediation_planning<br/>5 artifact(s)"]:::down
-    DN8["job_review_package_assembly<br/>5 artifact(s)"]:::down
+    DN5["job_lean_finding_verification<br/>5 artifact(s)"]:::down
+    DN6["job_openvex_export<br/>2 artifact(s)"]:::down
+    DN7["job_poc_generation<br/>5 artifact(s)"]:::down
+    DN8["job_remediation_planning<br/>5 artifact(s)"]:::down
+    DN9["job_review_package_assembly<br/>5 artifact(s)"]:::down
   end
   UP0 --> ENGINE
   UP1 --> ENGINE
@@ -103,6 +104,7 @@ flowchart LR
   SEAL --> DN6
   SEAL --> DN7
   SEAL --> DN8
+  SEAL --> DN9
 ```
 
 ---

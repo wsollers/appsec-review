@@ -4,7 +4,7 @@ kind: "review"
 subsystem: "images and deployment"
 status: "historical"
 jobs: ["job_cpg_analysis", "job_evidence_collection"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 # Container migration acceptance record
 
@@ -127,12 +127,12 @@ decision would weaken the recorded acceptance contract.
 
 ## Status update (2026-10-14)
 
-The counts above describe the 2026-10-08 acceptance. The catalog has since grown to 35 enabled tool
+The counts above describe the 2026-10-08 acceptance. The catalog has since grown to 36 enabled tool
 images plus 4 bases and eleven build environments (shared native toolchain, C/C++, Go, Python, PHP,
 Rust/WebAssembly, Node/TypeScript, Android, Java/Kotlin, .NET and private Windows MSVC), adding tools not derived from the legacy archive (see
 `containers/README.md`). Not every enabled tool has an asset lock: `tool-sqlite-fts` packages a
 repository-owned script on `base-python` and has none. `job_evidence_collection` now registers 20
-adapters, including `tool-opengrep` for the SEI CERT rule pack; the nine tools whose `tool.toml`
+adapters, including `tool-opengrep` for the SEI CERT rule pack; the sixteen tools whose `tool.toml`
 sets `static_adapter = false` are run by their own jobs. The registry-equality rule above still
 applies to the remaining tools.
 

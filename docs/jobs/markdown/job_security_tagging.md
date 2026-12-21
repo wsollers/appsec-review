@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_security_tagging"]
-last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
+last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 
 # job_security_tagging — Visual Architecture & Dataflow Dossier
@@ -21,7 +21,7 @@ last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 | **Steps / Tasks** | 7 steps / 12 tasks (max workers: `4`) |
 | **Accepted Inputs** | 106 artifacts (56 required, 50 optional) from 24 upstream producer(s) |
 | **Published Datasets** | 2 datasets (1 indexed, 1 artifact-only) |
-| **Downstream Consumers** | 10 job(s) consume sealed `current/out/` artifacts |
+| **Downstream Consumers** | 11 job(s) consume sealed `current/out/` artifacts |
 | **Retrieval Indexes / MCP** | `tags` / `coverage`, `find`, `query_dataset_inventory`, `search`, `trace` |
 | **Bound Tools** | Container: None · Internal: None |
 | **Model / Guidance** | Providers: profile · Models: profile · Specialized workers: 1 |
@@ -77,12 +77,13 @@ flowchart LR
     DN1["job_dossier_publication<br/>2 artifact(s)"]:::down
     DN2["job_independent_review_club<br/>2 artifact(s)"]:::down
     DN3["job_inference_security_review<br/>2 artifact(s)"]:::down
-    DN4["job_owasp_control_assessment<br/>1 artifact(s)"]:::down
-    DN5["job_poc_generation<br/>2 artifact(s)"]:::down
-    DN6["job_remediation_planning<br/>2 artifact(s)"]:::down
-    DN7["job_review_data_indexing<br/>2 artifact(s)"]:::down
-    DN8["job_review_package_assembly<br/>2 artifact(s)"]:::down
-    DN9["job_threat_model_generation<br/>1 artifact(s)"]:::down
+    DN4["job_lean_finding_verification<br/>2 artifact(s)"]:::down
+    DN5["job_owasp_control_assessment<br/>1 artifact(s)"]:::down
+    DN6["job_poc_generation<br/>2 artifact(s)"]:::down
+    DN7["job_remediation_planning<br/>2 artifact(s)"]:::down
+    DN8["job_review_data_indexing<br/>2 artifact(s)"]:::down
+    DN9["job_review_package_assembly<br/>2 artifact(s)"]:::down
+    DN10["job_threat_model_generation<br/>1 artifact(s)"]:::down
   end
   UP0 --> ENGINE
   UP1 --> ENGINE
@@ -107,6 +108,7 @@ flowchart LR
   SEAL --> DN7
   SEAL --> DN8
   SEAL --> DN9
+  SEAL --> DN10
 ```
 
 ---

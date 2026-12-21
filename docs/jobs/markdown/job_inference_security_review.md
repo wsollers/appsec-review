@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_inference_security_review"]
-last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
+last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 
 # job_inference_security_review — Visual Architecture & Dataflow Dossier
@@ -21,7 +21,7 @@ last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 | **Steps / Tasks** | 12 steps / 19 tasks (max workers: `8`) |
 | **Accepted Inputs** | 102 artifacts (70 required, 32 optional) from 32 upstream producer(s) |
 | **Published Datasets** | 16 datasets (0 indexed, 16 artifact-only) |
-| **Downstream Consumers** | 6 job(s) consume sealed `current/out/` artifacts |
+| **Downstream Consumers** | 7 job(s) consume sealed `current/out/` artifacts |
 | **Retrieval Indexes / MCP** | None / `coverage`, `query_dataset_inventory` |
 | **Bound Tools** | Container: None · Internal: None |
 | **Model / Guidance** | Providers: `claude-cli` · Models: `claude-haiku-5-5`, `claude-sonnet-5-5` · Specialized workers: 0 |
@@ -110,10 +110,11 @@ flowchart LR
   subgraph DOWN["Downstream Consumers"]
     DN0["job_dossier_publication<br/>13 artifact(s)"]:::down
     DN1["job_final_publication_gate<br/>14 artifact(s)"]:::down
-    DN2["job_openvex_export<br/>13 artifact(s)"]:::down
-    DN3["job_poc_generation<br/>7 artifact(s)"]:::down
-    DN4["job_remediation_planning<br/>7 artifact(s)"]:::down
-    DN5["job_remediation_validation<br/>7 artifact(s)"]:::down
+    DN2["job_lean_finding_verification<br/>4 artifact(s)"]:::down
+    DN3["job_openvex_export<br/>13 artifact(s)"]:::down
+    DN4["job_poc_generation<br/>7 artifact(s)"]:::down
+    DN5["job_remediation_planning<br/>7 artifact(s)"]:::down
+    DN6["job_remediation_validation<br/>7 artifact(s)"]:::down
   end
   UP0 --> ENGINE
   UP1 --> ENGINE
@@ -134,6 +135,7 @@ flowchart LR
   SEAL --> DN3
   SEAL --> DN4
   SEAL --> DN5
+  SEAL --> DN6
 ```
 
 ---

@@ -849,7 +849,7 @@ _NAME = re.compile(r"[a-z][a-z0-9_]{0,63}")
 PROFILE_MODEL_JOBS: tuple[str, ...] = (
     "job_target_analysis_plan", "job_project_build", "job_post_build_security_assessment",
     "job_dependency_intelligence", "job_owasp_control_assessment")
-PROFILE_NAMED_MODEL_JOBS: tuple[str, ...] = ("job_poc_generation",)
+PROFILE_NAMED_MODEL_JOBS: tuple[str, ...] = ("job_poc_generation", "job_lean_finding_verification")
 PROFILE_COMPLETION_MODEL_JOBS: Mapping[str, str] = MappingProxyType({
     "job_remediation_planning": "writer",
     "job_remediation_validation": "reviewer",
@@ -994,7 +994,7 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
     jobs = (
         table(root["jobs"], "jobs", {
             *PROFILE_MODEL_JOBS, *PROFILE_NAMED_MODEL_JOBS, *PROFILE_COMPLETION_MODEL_JOBS,
-            JOB_ID, "job_independent_review_club", "job_cbmc_analysis"})
+            JOB_ID, "job_independent_review_club", "job_cbmc_analysis", "job_lean_formalization"})
         if "jobs" in root else {}
     )
     for job_id in sorted(jobs):
@@ -1030,7 +1030,10 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
                         )
             continue
         if job_id in PROFILE_NAMED_MODEL_JOBS:
-            settings = table(job["settings"], f"{field}.settings", {"models", "retry"})
+            allowed_named = {"models", "retry", "enabled"} if job_id == "job_lean_finding_verification" else {"models", "retry"}
+            settings = table(job["settings"], f"{field}.settings", allowed_named)
+            if "enabled" in settings:
+                keys += typed({"enabled": settings["enabled"]}, f"{field}.settings", {"enabled": bool})
             if "models" in settings:
                 models = table(settings["models"], f"{field}.settings.models")
                 for name in sorted(models):
@@ -1056,7 +1059,7 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
             settings = table(job["settings"], f"{field}.settings", {model_field})
             keys += typed(settings[model_field], f"{field}.settings.{model_field}", PROFILE_REVIEW_MODEL_KEYS)
             continue
-        if job_id == "job_cbmc_analysis":
+        if job_id in {"job_cbmc_analysis", "job_lean_formalization"}:
             settings = table(job["settings"], f"{field}.settings", {"enabled"})
             keys += typed(settings, f"{field}.settings", {"enabled": bool})
             continue
@@ -2122,6 +2125,12 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
         elif job_id == "job_cbmc_analysis":
             from .cbmc import CbmcSettings
             typed_settings = CbmcSettings.from_mapping(settings)
+        elif job_id == "job_lean_formalization":
+            from appsec_review.lean.contracts import LeanFormalizationSettings
+            typed_settings = LeanFormalizationSettings.from_mapping(settings)
+        elif job_id == "job_lean_finding_verification":
+            from appsec_review.lean.contracts import LeanFindingVerificationSettings
+            typed_settings = LeanFindingVerificationSettings.from_mapping(settings)
         elif job_id == "job_independent_review_club":
             from .independent_club import (
                 parse_frozen_independent_club_settings,

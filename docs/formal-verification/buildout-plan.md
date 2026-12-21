@@ -4,18 +4,25 @@ kind: "history"
 subsystem: "review inference and guidance"
 status: "historical"
 jobs: ["job_code_graph_index", "job_codeql_analysis", "job_cpp_compiled_analysis", "job_cpp_symbol_index", "job_document_issue_analysis", "job_inference_security_review", "job_language_build", "job_review_data_indexing", "job_review_package_assembly", "job_sanitizer_build", "job_svf_alias_analysis"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 # Buildout Plan: SAST-to-Lean Verification and Proof-Directed Fuzzing
 
-**Status:** Proposed implementation plan; no capability described here is implemented merely by
-this document
+**Status:** Historical buildout exploration; for the implemented pipeline jobs see
+[Lean formalization verification](../architecture/lean-formalization-verification.md),
+[`job_lean_formalization`](../operations/job_lean_formalization.md), and
+[`job_lean_finding_verification`](../operations/job_lean_finding_verification.md)
 
-**Current boundary:** The separate [CBMC producer](../architecture/cbmc-bounded-analysis.md)
-now supplies conditional original-source function-entry evidence. It does not implement the
-Lean verifier, source certification, fuzz lab or execution authority proposed here. References
-below to SVF as an available producer retain the historical plan; SVF is disabled by default
-and its tooling is manual.
+**Current boundary:** Production Lean 4 verification now runs in `wave1_review` via
+[`job_lean_formalization`](../operations/job_lean_formalization.md) and
+[`job_lean_finding_verification`](../operations/job_lean_finding_verification.md) inside offline
+`tool-lean` (`2 CPU`, `4 GiB` RAM, 3-layer `COMPLETED_WITH_GAPS` fault barrier); see
+[Lean formalization verification](../architecture/lean-formalization-verification.md) and the
+[operator runbook](../operations/lean-formalization-verification.md). The separate
+[CBMC producer](../architecture/cbmc-bounded-analysis.md) supplies opt-in conditional function-entry
+evidence, while the `job_formal_fuzz_lab` execution track and `local_copy_bounds/1` IR lowering
+sketched in this historical plan are not active graph jobs. References below to SVF as an available
+producer retain the historical plan; SVF is disabled by default and its tooling is manual.
 
 **Design authority:** [SAST-to-Lean Verification and Proof-Directed
 Fuzzing](sast-to-lean-and-proof-directed-fuzzing.md)

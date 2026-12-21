@@ -526,6 +526,9 @@
     "remediation_reviewer": {
       "responsibility": "Independently assess one inert correction and bounded static or compile-check evidence without declaring a runtime fix."
     },
+    "lean_obligation_writer": {
+      "responsibility": "Translate one candidate finding intersecting a modeled Lean 4 component into a bounded mathematical specification theorem or counterexample witness obligation without widening model authority."
+    },
     "club_team_lead": {
       "responsibility": "Choose an available component area from the neutral board with an explicit selection reason, frame discrete outside-in and inside-out readings, reconcile sealed observations and bounded inbox clarifications, preserve disagreement with embedded Blue without averaging, and emit neutral in-scope propositions, bounded follow-up questions naming exact missing deciding evidence and supplier, or an explicit no-claim outcome.",
       "path": "pipeline/prompt-fragments/roles/club_team_lead.md",
@@ -1047,6 +1050,12 @@
       "path": "pipeline/skills/independent-club-workflow/SKILL.md",
       "jobs": [
         "job_independent_review_club"
+      ]
+    },
+    "lean-finding-verification": {
+      "path": "pipeline/skills/lean-finding-verification/SKILL.md",
+      "jobs": [
+        "job_lean_finding_verification"
       ]
     }
   },

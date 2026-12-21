@@ -79,6 +79,9 @@ CITATIONS = {
                  "tool_fact id. Triage is prioritization, not a verified finding.",
     "cited_line": "Each claim cites a supplied excerpt as exactly {path, line} or a supplied deterministic "
                   "facet as exactly {assignment_id}. Values come from allowed_values; nothing else is evidence.",
+    "modeled_symbol": "lean_imports and modeled_symbols name only modules and declarations present in the "
+                      "supplied formalization package; unmodeled scope or missing specifications are reported "
+                      "via disposition, never by inventing axioms or sorry.",
 }
 
 

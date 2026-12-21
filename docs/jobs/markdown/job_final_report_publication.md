@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "reporting and metrics"
 status: "current"
 jobs: ["job_final_report_publication"]
-last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
+last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 
 # job_final_report_publication — Visual Architecture & Dataflow Dossier
@@ -147,7 +147,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W0 | `load.accepted_gate` | **SEAL** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L428`](../../../src/appsec_review/jobs/job_final_report_publication/job.py#L428) |
+| W0 | `load.accepted_gate` | **SEAL** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L736`](../../../src/appsec_review/jobs/job_final_report_publication/job.py#L736) |
 
 ### Step 2: `report` (3 tasks)
 
@@ -240,9 +240,9 @@ See [private format custody](../../operations/dossier-publication.md#private-for
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W1 | `report.assemble` | **DET** | `1` / `application` | `load.accepted_gate` | In-process / undeclared (`T-147`) · [`job.py#L442`](../../../src/appsec_review/jobs/job_final_report_publication/job.py#L442) |
-| W2 | `report.render` | **DET** | `1` / `application` | `load.accepted_gate`, `report.assemble` | In-process / undeclared (`T-147`) · [`job.py#L502`](../../../src/appsec_review/jobs/job_final_report_publication/job.py#L502) |
-| W2 | `report.render_pdf` | **DET** | `1` / `application` | `load.accepted_gate`, `report.assemble` | In-process / undeclared (`T-147`) · [`job.py#L595`](../../../src/appsec_review/jobs/job_final_report_publication/job.py#L595) |
+| W1 | `report.assemble` | **DET** | `1` / `application` | `load.accepted_gate` | In-process / undeclared (`T-147`) · [`job.py#L750`](../../../src/appsec_review/jobs/job_final_report_publication/job.py#L750) |
+| W2 | `report.render` | **DET** | `1` / `application` | `load.accepted_gate`, `report.assemble` | In-process / undeclared (`T-147`) · [`job.py#L810`](../../../src/appsec_review/jobs/job_final_report_publication/job.py#L810) |
+| W2 | `report.render_pdf` | **DET** | `1` / `application` | `load.accepted_gate`, `report.assemble` | In-process / undeclared (`T-147`) · [`job.py#L923`](../../../src/appsec_review/jobs/job_final_report_publication/job.py#L923) |
 
 ### Step 3: `acceptance` (1 task)
 
@@ -258,7 +258,7 @@ See [private format custody](../../operations/dossier-publication.md#private-for
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W3 | `acceptance.publish_handoff` | **SEAL** | `1` / `application` | `load.accepted_gate`, `report.assemble`, `report.render`, `report.render_pdf` | In-process / undeclared (`T-147`) · [`job.py#L682`](../../../src/appsec_review/jobs/job_final_report_publication/job.py#L682) |
+| W3 | `acceptance.publish_handoff` | **SEAL** | `1` / `application` | `load.accepted_gate`, `report.assemble`, `report.render`, `report.render_pdf` | In-process / undeclared (`T-147`) · [`job.py#L1038`](../../../src/appsec_review/jobs/job_final_report_publication/job.py#L1038) |
 
 ---
 

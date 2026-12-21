@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_owasp_control_assessment"]
-last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
+last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 
 # job_owasp_control_assessment — Visual Architecture & Dataflow Dossier
@@ -285,8 +285,8 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W0 | `characterization.load_inputs` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L1140`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1140) |
-| W1 | `characterization.classify_components` | **DET** | `1` / `application` | `characterization.load_inputs` | In-process / undeclared (`T-147`) · [`job.py#L1147`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1147) |
+| W0 | `characterization.load_inputs` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L1222`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1222) |
+| W1 | `characterization.classify_components` | **DET** | `1` / `application` | `characterization.load_inputs` | In-process / undeclared (`T-147`) · [`job.py#L1229`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1229) |
 
 ### Step 2: `standards_selection` (2 tasks)
 
@@ -297,8 +297,8 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W0 | `standards_selection.ingest_catalogs` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L1128`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1128) |
-| W1 | `standards_selection.select_profiles` | **DET** | `1` / `application` | `standards_selection.ingest_catalogs` | In-process / undeclared (`T-147`) · [`job.py#L1134`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1134) |
+| W0 | `standards_selection.ingest_catalogs` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L1210`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1210) |
+| W1 | `standards_selection.select_profiles` | **DET** | `1` / `application` | `standards_selection.ingest_catalogs` | In-process / undeclared (`T-147`) · [`job.py#L1216`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1216) |
 
 ### Step 3: `applicability` (1 task)
 
@@ -311,7 +311,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W2 | `applicability.build_matrix` | **DET** | `1` / `application` | `standards_selection.select_profiles`, `characterization.classify_components` | In-process / undeclared (`T-147`) · [`job.py#L1160`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1160) |
+| W2 | `applicability.build_matrix` | **DET** | `1` / `application` | `standards_selection.select_profiles`, `characterization.classify_components` | In-process / undeclared (`T-147`) · [`job.py#L1242`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1242) |
 
 ### Step 4: `batching` (2 tasks)
 
@@ -333,8 +333,8 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W3 | `batching.partition_work` | **DET** | `1` / `application` | `applicability.build_matrix` | In-process / undeclared (`T-147`) · [`job.py#L1175`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1175) |
-| W4 | `batching.build_packages` | **DET** | `1` / `application` | `batching.partition_work`, `standards_selection.select_profiles`, `characterization.load_inputs`, `characterization.classify_components`, `applicability.build_matrix` | In-process / undeclared (`T-147`) · [`job.py#L1183`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1183) |
+| W3 | `batching.partition_work` | **DET** | `1` / `application` | `applicability.build_matrix` | In-process / undeclared (`T-147`) · [`job.py#L1257`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1257) |
+| W4 | `batching.build_packages` | **DET** | `1` / `application` | `batching.partition_work`, `standards_selection.select_profiles`, `characterization.load_inputs`, `characterization.classify_components`, `applicability.build_matrix` | In-process / undeclared (`T-147`) · [`job.py#L1265`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1265) |
 
 ### Step 5: `validation` (4 tasks)
 
@@ -362,10 +362,10 @@ attempts, whereas producer gaps are not a one-to-one record of failed turns.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W5 | `validation.cell_01` | **DET** | `1` / `owasp_validator` | `batching.partition_work`, `batching.build_packages` | In-process / undeclared (`T-147`) · [`job.py#L1228`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1228) |
-| W5 | `validation.cell_02` | **DET** | `1` / `owasp_validator` | `batching.partition_work`, `batching.build_packages` | In-process / undeclared (`T-147`) · [`job.py#L1228`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1228) |
-| W5 | `validation.cell_03` | **DET** | `1` / `owasp_validator` | `batching.partition_work`, `batching.build_packages` | In-process / undeclared (`T-147`) · [`job.py#L1228`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1228) |
-| W5 | `validation.cell_04` | **DET** | `1` / `owasp_validator` | `batching.partition_work`, `batching.build_packages` | In-process / undeclared (`T-147`) · [`job.py#L1228`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1228) |
+| W5 | `validation.cell_01` | **DET** | `1` / `owasp_validator` | `batching.partition_work`, `batching.build_packages` | In-process / undeclared (`T-147`) · [`job.py#L1310`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1310) |
+| W5 | `validation.cell_02` | **DET** | `1` / `owasp_validator` | `batching.partition_work`, `batching.build_packages` | In-process / undeclared (`T-147`) · [`job.py#L1310`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1310) |
+| W5 | `validation.cell_03` | **DET** | `1` / `owasp_validator` | `batching.partition_work`, `batching.build_packages` | In-process / undeclared (`T-147`) · [`job.py#L1310`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1310) |
+| W5 | `validation.cell_04` | **DET** | `1` / `owasp_validator` | `batching.partition_work`, `batching.build_packages` | In-process / undeclared (`T-147`) · [`job.py#L1310`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1310) |
 
 ### Step 6: `verification` (5 tasks)
 
@@ -379,11 +379,11 @@ attempts, whereas producer gaps are not a one-to-one record of failed turns.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W6 | `verification.cell_01` | **LLM** | `1` / `owasp_verification` | `batching.partition_work`, `batching.build_packages`, `validation.cell_01` | In-process / undeclared (`T-147`) · [`job.py#L1913`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1913) |
-| W6 | `verification.cell_02` | **LLM** | `1` / `owasp_verification` | `batching.partition_work`, `batching.build_packages`, `validation.cell_02` | In-process / undeclared (`T-147`) · [`job.py#L1913`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1913) |
-| W6 | `verification.cell_03` | **LLM** | `1` / `owasp_verification` | `batching.partition_work`, `batching.build_packages`, `validation.cell_03` | In-process / undeclared (`T-147`) · [`job.py#L1913`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1913) |
-| W6 | `verification.cell_04` | **LLM** | `1` / `owasp_verification` | `batching.partition_work`, `batching.build_packages`, `validation.cell_04` | In-process / undeclared (`T-147`) · [`job.py#L1913`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1913) |
-| W7 | `verification.independent_review` | **LLM** | `1` / `owasp_verification` | `verification.cell_01`, `verification.cell_02`, `verification.cell_03`, `verification.cell_04` | In-process / undeclared (`T-147`) · [`job.py#L1977`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L1977) |
+| W6 | `verification.cell_01` | **LLM** | `1` / `owasp_verification` | `batching.partition_work`, `batching.build_packages`, `validation.cell_01` | In-process / undeclared (`T-147`) · [`job.py#L2151`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L2151) |
+| W6 | `verification.cell_02` | **LLM** | `1` / `owasp_verification` | `batching.partition_work`, `batching.build_packages`, `validation.cell_02` | In-process / undeclared (`T-147`) · [`job.py#L2151`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L2151) |
+| W6 | `verification.cell_03` | **LLM** | `1` / `owasp_verification` | `batching.partition_work`, `batching.build_packages`, `validation.cell_03` | In-process / undeclared (`T-147`) · [`job.py#L2151`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L2151) |
+| W6 | `verification.cell_04` | **LLM** | `1` / `owasp_verification` | `batching.partition_work`, `batching.build_packages`, `validation.cell_04` | In-process / undeclared (`T-147`) · [`job.py#L2151`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L2151) |
+| W7 | `verification.independent_review` | **LLM** | `1` / `owasp_verification` | `verification.cell_01`, `verification.cell_02`, `verification.cell_03`, `verification.cell_04` | In-process / undeclared (`T-147`) · [`job.py#L2215`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L2215) |
 
 ### Step 7: `join` (1 task)
 
@@ -394,7 +394,7 @@ attempts, whereas producer gaps are not a one-to-one record of failed turns.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W8 | `join.deterministic_join` | **DET** | `1` / `owasp_verification` | `applicability.build_matrix`, `verification.independent_review` | In-process / undeclared (`T-147`) · [`job.py#L2038`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L2038) |
+| W8 | `join.deterministic_join` | **DET** | `1` / `owasp_verification` | `applicability.build_matrix`, `verification.independent_review` | In-process / undeclared (`T-147`) · [`job.py#L2276`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L2276) |
 
 ### Step 8: `publication` (2 tasks)
 
@@ -417,8 +417,8 @@ attempts, whereas producer gaps are not a one-to-one record of failed turns.
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W9 | `publication.publish_indexes` | **INDEX** | `1` / `application` | `standards_selection.ingest_catalogs`, `standards_selection.select_profiles`, `characterization.load_inputs`, `characterization.classify_components`, `applicability.build_matrix`, `batching.partition_work`, `batching.build_packages`, `join.deterministic_join`, `verification.independent_review` | In-process / undeclared (`T-147`) · [`job.py#L2050`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L2050) |
-| W10 | `publication.publish_handoff` | **SEAL** | `1` / `application` | `standards_selection.select_profiles`, `standards_selection.ingest_catalogs`, `applicability.build_matrix`, `join.deterministic_join`, `publication.publish_indexes`, `batching.build_packages`, `verification.independent_review`, `validation.cell_01`, `validation.cell_02`, `validation.cell_03`, `validation.cell_04` | In-process / undeclared (`T-147`) · [`job.py#L2123`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L2123) |
+| W9 | `publication.publish_indexes` | **INDEX** | `1` / `application` | `standards_selection.ingest_catalogs`, `standards_selection.select_profiles`, `characterization.load_inputs`, `characterization.classify_components`, `applicability.build_matrix`, `batching.partition_work`, `batching.build_packages`, `join.deterministic_join`, `verification.independent_review` | In-process / undeclared (`T-147`) · [`job.py#L2288`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L2288) |
+| W10 | `publication.publish_handoff` | **SEAL** | `1` / `application` | `standards_selection.select_profiles`, `standards_selection.ingest_catalogs`, `applicability.build_matrix`, `join.deterministic_join`, `publication.publish_indexes`, `batching.build_packages`, `verification.independent_review`, `validation.cell_01`, `validation.cell_02`, `validation.cell_03`, `validation.cell_04` | In-process / undeclared (`T-147`) · [`job.py#L2361`](../../../src/appsec_review/jobs/job_owasp_control_assessment/job.py#L2361) |
 
 ---
 

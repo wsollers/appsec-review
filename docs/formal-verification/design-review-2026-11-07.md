@@ -4,13 +4,23 @@ kind: "history"
 subsystem: "review inference and guidance"
 status: "historical"
 jobs: ["job_cpp_compiled_analysis", "job_review_data_indexing", "job_tree_sitter_ast"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 # Design Review: Formal Verification Docs (2026-11-07)
 
 **Status:** Review of [`sast-to-lean-and-proof-directed-fuzzing.md`](sast-to-lean-and-proof-directed-fuzzing.md)
 and [`buildout-plan.md`](buildout-plan.md) at revision `42dee4d3`. Findings here are inputs to B0; none
 is implemented by this document.
+
+**Current implemented Lean pipeline:** Baseline target formalization verification
+([`job_lean_formalization`](../operations/job_lean_formalization.md)) and forked candidate finding
+verification ([`job_lean_finding_verification`](../operations/job_lean_finding_verification.md)) are
+now implemented in the production `wave1_review` graph; see
+[Lean formalization verification](../architecture/lean-formalization-verification.md) and the
+[Lean operations runbook](../operations/lean-formalization-verification.md). This 2026-11-07 design
+review remains a preserved historical record of earlier multi-language IR and fuzz-lab proposals
+(note that kernel-only replay through `leanchecker` and rejection of `bv_decide` / `native_decide`
+on safety proofs carry forward into the implemented jobs).
 
 **Reviewer decisions already agreed:** remove `bv_decide`/`native_decide` and the `approved_native`
 profile; drop CBMC/JBMC; the project IR is the multilingual contract; add a semantic-authority matrix

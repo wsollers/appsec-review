@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "reporting and metrics"
 status: "current"
 jobs: ["job_dossier_publication"]
-last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
+last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 
 # job_dossier_publication — Visual Architecture & Dataflow Dossier
@@ -19,7 +19,7 @@ last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 | **Stage / Subsystem** | Stage 6 (Validate & Report) / `reporting and metrics` |
 | **Execution Mode** | Deterministic |
 | **Steps / Tasks** | 3 steps / 3 tasks (max workers: `1`) |
-| **Accepted Inputs** | 110 artifacts (67 required, 43 optional) from 32 upstream producer(s) |
+| **Accepted Inputs** | 113 artifacts (67 required, 46 optional) from 33 upstream producer(s) |
 | **Published Datasets** | 1 datasets (0 indexed, 1 artifact-only) |
 | **Downstream Consumers** | 1 job(s) consume sealed `current/out/` artifacts |
 | **Retrieval Indexes / MCP** | None / `coverage`, `query_dataset_inventory` |
@@ -61,7 +61,7 @@ flowchart LR
     UP9["job_codeql_analysis<br/>4 artifacts (2 req / 2 opt)<br/>codeql_predecessor_import, codeql_graph_export +2"]:::up
     UP10["job_binary_evidence_indexing<br/>3 artifacts (2 req / 1 opt)<br/>binary_functions, binary_pseudo_c +1"]:::up
     UP11["job_change_context_analysis<br/>3 artifacts (2 req / 1 opt)<br/>change_context, change_context_documents +1"]:::up
-    UP_MORE["+20 more upstream jobs<br/>(46 additional artifacts)"]:::up
+    UP_MORE["+21 more upstream jobs<br/>(49 additional artifacts)"]:::up
   end
 
   subgraph JOB["job_dossier_publication (3 steps · 3 tasks)"]
@@ -164,7 +164,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W0 | `load.verify_inputs` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L198`](../../../src/appsec_review/jobs/job_dossier_publication/job.py#L198) |
+| W0 | `load.verify_inputs` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L269`](../../../src/appsec_review/jobs/job_dossier_publication/job.py#L269) |
 
 ### Step 2: `dossiers` (1 task)
 
@@ -201,7 +201,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W1 | `dossiers.create` | **DET** | `1` / `application` | `load.verify_inputs` | In-process / undeclared (`T-147`) · [`job.py#L508`](../../../src/appsec_review/jobs/job_dossier_publication/job.py#L508) |
+| W1 | `dossiers.create` | **DET** | `1` / `application` | `load.verify_inputs` | In-process / undeclared (`T-147`) · [`job.py#L603`](../../../src/appsec_review/jobs/job_dossier_publication/job.py#L603) |
 
 ### Step 3: `acceptance` (1 task)
 
@@ -222,7 +222,7 @@ is discovered from a guessed path. See [private format custody](../../operations
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W2 | `acceptance.publish_handoff` | **SEAL** | `1` / `lifecycle` | `load.verify_inputs`, `dossiers.create` | In-process / undeclared (`T-147`) · [`job.py#L515`](../../../src/appsec_review/jobs/job_dossier_publication/job.py#L515) |
+| W2 | `acceptance.publish_handoff` | **SEAL** | `1` / `lifecycle` | `load.verify_inputs`, `dossiers.create` | In-process / undeclared (`T-147`) · [`job.py#L610`](../../../src/appsec_review/jobs/job_dossier_publication/job.py#L610) |
 
 ---
 
@@ -342,6 +342,9 @@ is discovered from a guessed path. See [private format custody](../../operations
 | `job_remediation_planning` | `remediation_proposals` | `appsec-review/remediation-plan/1` | `optional` | `gap` |
 | `job_remediation_validation` | `remediation_validation_summary` | `appsec-review/remediation-validations/1` | `required` | `reject` |
 | `job_remediation_validation` | `remediation_validation_receipts` | `appsec-review/remediation-validation/1` | `optional` | `gap` |
+| `job_lean_finding_verification` | `lean_finding_verification_summary` | `appsec-review/lean-finding-verification-summary/1` | `optional` | `gap` |
+| `job_lean_finding_verification` | `lean_finding_results` | `appsec-review/lean-finding-result/1` | `optional` | `gap` |
+| `job_lean_finding_verification` | `lean_finding_witnesses` | `appsec-review/lean-counterexample-witness/1` | `optional` | `gap` |
 
 ### Published Datasets & Retrieval Routes
 

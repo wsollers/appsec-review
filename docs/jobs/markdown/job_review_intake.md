@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "target acquisition and build"
 status: "current"
 jobs: ["job_review_intake"]
-last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
+last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 
 # job_review_intake — Visual Architecture & Dataflow Dossier
@@ -21,7 +21,7 @@ last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 | **Steps / Tasks** | 5 steps / 10 tasks (max workers: `1`) |
 | **Accepted Inputs** | 0 artifacts (0 required, 0 optional) from 0 upstream producer(s) |
 | **Published Datasets** | 3 datasets (0 indexed, 3 artifact-only) |
-| **Downstream Consumers** | 13 job(s) consume sealed `current/out/` artifacts |
+| **Downstream Consumers** | 14 job(s) consume sealed `current/out/` artifacts |
 | **Retrieval Indexes / MCP** | None / `coverage`, `query_dataset_inventory` |
 | **Bound Tools** | Container: None · Internal: None |
 | **Model / Guidance** | None (deterministic / non-LLM) |
@@ -65,14 +65,14 @@ flowchart LR
     DN2["job_codeql_analysis<br/>3 artifact(s)"]:::down
     DN3["job_evidence_collection<br/>1 artifact(s)"]:::down
     DN4["job_language_build<br/>3 artifact(s)"]:::down
-    DN5["job_openvex_export<br/>1 artifact(s)"]:::down
-    DN6["job_project_build<br/>3 artifact(s)"]:::down
-    DN7["job_review_data_indexing<br/>3 artifact(s)"]:::down
-    DN8["job_review_prioritization<br/>3 artifact(s)"]:::down
-    DN9["job_source_history_analysis<br/>3 artifact(s)"]:::down
-    DN10["job_target_analysis_plan<br/>3 artifact(s)"]:::down
-    DN11["job_target_catalog<br/>3 artifact(s)"]:::down
-    DN_MORE["+1 more downstream jobs"]:::down
+    DN5["job_lean_formalization<br/>1 artifact(s)"]:::down
+    DN6["job_openvex_export<br/>1 artifact(s)"]:::down
+    DN7["job_project_build<br/>3 artifact(s)"]:::down
+    DN8["job_review_data_indexing<br/>3 artifact(s)"]:::down
+    DN9["job_review_prioritization<br/>3 artifact(s)"]:::down
+    DN10["job_source_history_analysis<br/>3 artifact(s)"]:::down
+    DN11["job_target_analysis_plan<br/>3 artifact(s)"]:::down
+    DN_MORE["+2 more downstream jobs"]:::down
   end
   UP0 --> ENGINE
   SEAL --> DN0

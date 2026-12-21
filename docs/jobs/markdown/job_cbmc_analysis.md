@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_cbmc_analysis"]
-last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
+last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 
 # job_cbmc_analysis — Visual Architecture & Dataflow Dossier
@@ -21,7 +21,7 @@ last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 | **Steps / Tasks** | 3 steps / 3 tasks (max workers: `1`) |
 | **Accepted Inputs** | 6 artifacts (5 required, 1 optional) from 5 upstream producer(s) |
 | **Published Datasets** | 5 datasets (2 indexed, 3 artifact-only) |
-| **Downstream Consumers** | 7 job(s) consume sealed `current/out/` artifacts |
+| **Downstream Consumers** | 8 job(s) consume sealed `current/out/` artifacts |
 | **Retrieval Indexes / MCP** | `observations` / `coverage`, `find`, `query_dataset_inventory`, `search` |
 | **Bound Tools** | Container: None · Internal: None |
 | **Model / Guidance** | None (deterministic / non-LLM) |
@@ -67,10 +67,11 @@ flowchart LR
     DN0["job_document_issue_analysis<br/>5 artifact(s)"]:::down
     DN1["job_dossier_publication<br/>5 artifact(s)"]:::down
     DN2["job_inference_security_review<br/>5 artifact(s)"]:::down
-    DN3["job_poc_generation<br/>5 artifact(s)"]:::down
-    DN4["job_remediation_planning<br/>5 artifact(s)"]:::down
-    DN5["job_review_data_indexing<br/>5 artifact(s)"]:::down
-    DN6["job_review_package_assembly<br/>5 artifact(s)"]:::down
+    DN3["job_lean_finding_verification<br/>5 artifact(s)"]:::down
+    DN4["job_poc_generation<br/>5 artifact(s)"]:::down
+    DN5["job_remediation_planning<br/>5 artifact(s)"]:::down
+    DN6["job_review_data_indexing<br/>5 artifact(s)"]:::down
+    DN7["job_review_package_assembly<br/>5 artifact(s)"]:::down
   end
   UP0 --> ENGINE
   UP1 --> ENGINE
@@ -84,6 +85,7 @@ flowchart LR
   SEAL --> DN4
   SEAL --> DN5
   SEAL --> DN6
+  SEAL --> DN7
 ```
 
 ---
@@ -296,7 +298,7 @@ all selected harnesses in a fresh `attempt_<NNNN>/` directory, seals `out/` read
 and atomically flips `current -> attempt_<NNNN>`. Missing or changed source copies, GOTO,
 discovery/solver output or receipts invalidate reuse even when summary bytes remain unchanged.
 [T-5263](../../TODO.md) tracks native rollout/acceptance. See
-[job-local operational tuning](../../operations/job-tuning.md) and [job_cbmc_analysis](#tuning-and-whole-job-recovery-job_cbmc_analysis).
+[job-local operational tuning](../../operations/job-tuning.md) and [job_cbmc_analysis](../../operations/job_cbmc_analysis.md#tuning-and-whole-job-recovery-job_cbmc_analysis).
 
 ### Verification Test Selectors
 

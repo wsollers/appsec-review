@@ -4,7 +4,7 @@ kind: "generated"
 subsystem: "testing and operations"
 status: "current"
 jobs: []
-last reconciled: "11685311656313210b15a1d591dfa6f4de61a96b"
+last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 
 <!-- generated from: document frontmatter by scripts/generate-docs.py; do not edit -->
@@ -26,4 +26,4 @@ last reconciled: "11685311656313210b15a1d591dfa6f4de61a96b"
 | [Test-tier walk: the per-job session brief (T-113)](test-tier-walk-prompt.md) | testing and operations | current |
 | [Job-by-job walk charter](walk-charter.md) | testing and operations | current |
 | [Prompt: start a fresh walk run from the top](walk-fresh-run-prompt.md) | testing and operations | current |
-| [Standard Per-Job, Per-Step, and Per-Task Documentation Template](../samples/job-documentation/TEMPLATE.md) | documentation | current |
+| [Standard Per-Job, Per-Step, and Per-Task Documentation Template](../samples/job-documentation/TEMPLATE.md) | testing and operations | current |

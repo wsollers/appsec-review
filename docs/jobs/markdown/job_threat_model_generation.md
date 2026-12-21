@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: ["job_threat_model_generation"]
-last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
+last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 
 # job_threat_model_generation — Visual Architecture & Dataflow Dossier
@@ -21,7 +21,7 @@ last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 | **Steps / Tasks** | 6 steps / 10 tasks (max workers: `2`) |
 | **Accepted Inputs** | 26 artifacts (22 required, 4 optional) from 17 upstream producer(s) |
 | **Published Datasets** | 9 datasets (1 indexed, 8 artifact-only) |
-| **Downstream Consumers** | 11 job(s) consume sealed `current/out/` artifacts |
+| **Downstream Consumers** | 12 job(s) consume sealed `current/out/` artifacts |
 | **Retrieval Indexes / MCP** | `observations` / `coverage`, `find`, `query_dataset_inventory`, `query_observations`, `query_precomputed`, `search` |
 | **Bound Tools** | Container: None · Internal: None |
 | **Model / Guidance** | None (deterministic / non-LLM) |
@@ -84,12 +84,13 @@ flowchart LR
     DN2["job_final_publication_gate<br/>1 artifact(s)"]:::down
     DN3["job_independent_review_club<br/>5 artifact(s)"]:::down
     DN4["job_inference_security_review<br/>9 artifact(s)"]:::down
-    DN5["job_openvex_export<br/>1 artifact(s)"]:::down
-    DN6["job_poc_generation<br/>9 artifact(s)"]:::down
-    DN7["job_remediation_planning<br/>9 artifact(s)"]:::down
-    DN8["job_review_data_indexing<br/>9 artifact(s)"]:::down
-    DN9["job_review_package_assembly<br/>9 artifact(s)"]:::down
-    DN10["job_threat_model_report<br/>5 artifact(s)"]:::down
+    DN5["job_lean_finding_verification<br/>9 artifact(s)"]:::down
+    DN6["job_openvex_export<br/>1 artifact(s)"]:::down
+    DN7["job_poc_generation<br/>9 artifact(s)"]:::down
+    DN8["job_remediation_planning<br/>9 artifact(s)"]:::down
+    DN9["job_review_data_indexing<br/>9 artifact(s)"]:::down
+    DN10["job_review_package_assembly<br/>9 artifact(s)"]:::down
+    DN11["job_threat_model_report<br/>5 artifact(s)"]:::down
   end
   UP0 --> ENGINE
   UP1 --> ENGINE
@@ -115,6 +116,7 @@ flowchart LR
   SEAL --> DN8
   SEAL --> DN9
   SEAL --> DN10
+  SEAL --> DN11
 ```
 
 ---

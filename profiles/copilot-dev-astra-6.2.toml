@@ -169,3 +169,13 @@ max_queries = 40
 max_turns = 8
 timeout_seconds = 900
 thinking_min_output_tokens = 4096
+
+[jobs.job_lean_finding_verification.settings.models.default]
+provider = "copilot-sdk"
+model = "gpt-6.2-astra"
+reasoning = "high"
+max_input_tokens = 800000
+max_output_tokens = 256000
+max_queries = 0
+max_turns = 2
+timeout_seconds = 900

@@ -4,7 +4,7 @@ kind: "generated"
 subsystem: "testing and operations"
 status: "current"
 jobs: []
-last reconciled: "11685311656313210b15a1d591dfa6f4de61a96b"
+last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 
 <!-- generated from: document frontmatter by scripts/generate-docs.py; do not edit -->
@@ -47,6 +47,7 @@ last reconciled: "11685311656313210b15a1d591dfa6f4de61a96b"
 | [hadolint tool image](../../containers/tools/hadolint/README.md) | images and deployment | current |
 | [infer tool image](../../containers/tools/infer/README.md) | images and deployment | current |
 | [tool-joern: pinned Joern/c2cpg runtime closure](../../containers/tools/joern/README.md) | images and deployment | current |
+| [Reusable Lean 4 formalization and proof-checking image](../../containers/tools/lean/README.md) | images and deployment | current |
 | [mobsfscan tool image](../../containers/tools/mobsfscan/README.md) | images and deployment | current |
 | [native-cpp tool image](../../containers/tools/native-cpp/README.md) | images and deployment | current |
 | [opengrep tool image](../../containers/tools/opengrep/README.md) | images and deployment | current |
@@ -118,6 +119,8 @@ last reconciled: "11685311656313210b15a1d591dfa6f4de61a96b"
 | [Independent Review Club](job_independent_review_club.md) | review inference and guidance | current |
 | [inference_security_review](job_inference_security_review.md) | review inference and guidance | current |
 | [language_build](job_language_build.md) | target acquisition and build | current |
+| [Forked Lean finding verification](job_lean_finding_verification.md) | review inference and guidance | current |
+| [Lean formalization baseline verification](job_lean_formalization.md) | scanners and evidence collection | current |
 | [model_connectivity](job_model_connectivity.md) | review inference and guidance | current |
 | [openvex_export](job_openvex_export.md) | reporting and metrics | current |
 | [owasp_control_assessment](job_owasp_control_assessment.md) | review inference and guidance | current |
@@ -145,6 +148,7 @@ last reconciled: "11685311656313210b15a1d591dfa6f4de61a96b"
 | [tree_sitter_ast](job_tree_sitter_ast.md) | code intelligence | current |
 | [Generic language-build operations](language-build.md) | target acquisition and build | current |
 | [Lead severity triage](lead-severity-triage.md) | review inference and guidance | current |
+| [Lean formalization verification operations](lean-formalization-verification.md) | scanners and evidence collection | current |
 | [Review metrics](metrics.md) | reporting and metrics | current |
 | [Model-vs-model comparison report (JSON, Markdown, LaTeX/PDF)](model-comparison-report.md) | reporting and metrics | current |
 | [Runtime model profiles](model-profiles.md) | review inference and guidance | current |

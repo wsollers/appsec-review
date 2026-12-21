@@ -649,6 +649,92 @@ def _decision_basis(audit: AcceptedAudit, finding: Mapping[str, Any], relations:
         "notice": "Judge dissent is nondeciding. Opposing, qualifying and noncounted citations are not new support."}
 
 
+def _project_lean_verification(
+    lean_verification: Mapping[str, Any] | None,
+    project: _Projection,
+) -> tuple[dict[str, Any] | None, str | None]:
+    if not isinstance(lean_verification, Mapping):
+        return None, None
+    raw_res = (
+        lean_verification.get("result")
+        if isinstance(lean_verification.get("result"), Mapping)
+        else lean_verification
+    )
+    if not isinstance(raw_res, Mapping) or not raw_res.get("verdict"):
+        return None, None
+    raw_wit = (
+        lean_verification.get("witness")
+        if isinstance(lean_verification.get("witness"), Mapping)
+        else (raw_res.get("witness") if isinstance(raw_res.get("witness"), Mapping) else None)
+    )
+    verdict = project.text(raw_res.get("verdict"), "lean.verdict", identity=True)
+    proof_strength = project.text(raw_res.get("proof_strength") or "NONE", "lean.proof_strength", identity=True)
+    correspondence_status = project.text(
+        raw_res.get("correspondence_status") or "UNMODELED",
+        "lean.correspondence_status",
+        identity=True,
+    )
+    decl_raw = raw_res.get("declaration_name") or (raw_wit.get("declaration_name") if raw_wit else None)
+    declaration_name = project.text(decl_raw, "lean.declaration_name", identity=True) if decl_raw else None
+    axioms_used = [
+        project.text(ax, "lean.axiom", identity=True)
+        for ax in project.rows(raw_res.get("axioms_used") or (), "lean.axioms_used", limit=16, preserve_order=True)
+        if str(ax).strip()
+    ]
+    lean_modules = [
+        project.text(mod, "lean.module", identity=True)
+        for mod in project.rows(raw_res.get("lean_modules") or (), "lean.lean_modules", limit=16, preserve_order=True)
+        if str(mod).strip()
+    ]
+    witness_summary: str | None = None
+    if raw_wit is not None:
+        binding_parts: list[str] = []
+        raw_bindings = raw_wit.get("witness_bindings")
+        if isinstance(raw_bindings, Sequence) and not isinstance(raw_bindings, (str, bytes)):
+            for b in raw_bindings[:8]:
+                if not isinstance(b, Mapping):
+                    continue
+                p_txt = project.text(b.get("parameter"), "lean.witness.parameter", identity=True)
+                v_txt = project.text(b.get("lean_value"), "lean.witness.lean_value")
+                c_txt = project.text(b.get("concrete_summary"), "lean.witness.concrete_summary")
+                if p_txt:
+                    binding_parts.append(f"{p_txt}={v_txt}" + (f" ({c_txt})" if c_txt else ""))
+        exp_txt = project.text(raw_wit.get("expected_violation"), "lean.witness.expected_violation")
+        combined_wit = "; ".join(binding_parts)
+        if exp_txt:
+            combined_wit = f"{combined_wit} -> {exp_txt}" if combined_wit else exp_txt
+        if combined_wit:
+            witness_summary = project.text(combined_wit, "lean.witness_summary")
+    elif isinstance(raw_res.get("witness_summary"), str) and raw_res["witness_summary"].strip():
+        witness_summary = project.text(raw_res["witness_summary"], "lean.witness_summary")
+
+    summary_txt = project.text(raw_res.get("summary") or "", "lean.summary")
+    record: dict[str, Any] = {
+        "kind": "lean_formal_verification",
+        "verdict": verdict,
+        "proof_strength": proof_strength,
+        "correspondence_status": correspondence_status,
+        "declaration_name": declaration_name,
+        "lean_modules": lean_modules,
+        "kernel_checked": bool(raw_res.get("kernel_checked") is True),
+        "leanchecker_verified": bool(raw_res.get("leanchecker_verified") is True),
+        "axioms_used": axioms_used,
+        "witness_summary": witness_summary,
+        "summary": summary_txt,
+    }
+    if verdict == "model_proven_correspondence_assumed":
+        notice = (
+            "Lean 4 model theorem verified under assumed source-to-model correspondence; "
+            "native source equivalence is not excerpt-proven."
+        )
+    else:
+        notice = (
+            "Lean 4 kernel verification attached in evidence register; formal obligations check modeled "
+            "properties only and are not runtime execution."
+        )
+    return record, notice
+
+
 def build_dossier(*, run_id: str, kind: DossierKind | str, finding: Mapping[str, Any],
                   claim: Mapping[str, Any], relations: Sequence[Mapping[str, Any]],
                   excerpts: Sequence[Mapping[str, Any]] = (), poc: Mapping[str, Any] | None = None,
@@ -660,7 +746,8 @@ def build_dossier(*, run_id: str, kind: DossierKind | str, finding: Mapping[str,
                   decision_audit: AcceptedAudit | None = None,
                   judge_verdicts: Sequence[Mapping[str, Any]] = (),
                   adjudications: Sequence[Mapping[str, Any]] = (),
-                  remediate_missing_relations: bool = False) -> dict[str, Any]:
+                  remediate_missing_relations: bool = False,
+                  lean_verification: Mapping[str, Any] | None = None) -> dict[str, Any]:
     """Build a closed, deterministic model from already verified accepted records."""
     kind = DossierKind(kind)
     binding = FindingBinding.from_mapping({key: finding[key] for key in (
@@ -1083,6 +1170,9 @@ def build_dossier(*, run_id: str, kind: DossierKind | str, finding: Mapping[str,
     audit_view = None if decision_audit is None else _decision_basis(
         decision_audit, finding, by_id, provenance, project,
         judge_verdicts=judge_verdicts, adjudications=adjudications)
+    lean_ev_record, lean_notice = _project_lean_verification(lean_verification, project)
+    all_evidence = [*evidence, lean_ev_record] if lean_ev_record is not None else evidence
+    dossier_notices = [*NOTICES, lean_notice] if lean_notice is not None else list(NOTICES)
     return {
         "schema": DOSSIER_SCHEMA,
         "dossier_id": "dossier-" + hashlib.sha256(canonical_json(identity)).hexdigest(),
@@ -1101,10 +1191,10 @@ def build_dossier(*, run_id: str, kind: DossierKind | str, finding: Mapping[str,
         "adjudication_summary": adjudication_summary,
         "poc_harness_summary": poc_harness_summary,
         "remediation_guide": remediation_guide,
-        "evidence": evidence, "sources": sources, "scores": scores, "chains": chain_views,
+        "evidence": all_evidence, "sources": sources, "scores": scores, "chains": chain_views,
         "poc": poc_view, "remediation": remedies,
         **({} if audit_view is None else {"decision_basis": audit_view}),
-        "notices": list(NOTICES), "gaps": gaps_proj,
+        "notices": dossier_notices, "gaps": gaps_proj,
         "truncations": project.cuts,
         "provenance": {key: value for key, value in sorted(provenance.items()) if key in {
             "review_handoff", "poc_handoff", "remediation_planning_handoff", "remediation_validation_handoff",
@@ -1191,10 +1281,19 @@ def dossier_document(dossier: Mapping[str, Any], *, source_date_epoch: int = 0) 
         sec += 1
         return Heading(1, f"{sec}. {title}", anchor)
 
+    citation_evidence = [
+        row for row in dossier["evidence"]
+        if isinstance(row, Mapping) and row.get("kind") != "lean_formal_verification"
+    ]
+    lean_evidence = [
+        row for row in dossier["evidence"]
+        if isinstance(row, Mapping) and row.get("kind") == "lean_formal_verification"
+    ]
+
     blocks: list[Any] = [
         Stats((Stat("Finding", dossier["state"].upper(), dossier["state"]),
                Stat("Technical severity", sev_stat_label),
-               Stat("Evidence citations", str(len(dossier["evidence"]))),
+               Stat("Evidence citations", str(len(citation_evidence))),
                Stat("Runtime proof", "NOT RUN", "insufficient_evidence"))),
     ]
     if dossier.get("notices"):
@@ -1230,9 +1329,10 @@ def dossier_document(dossier: Mapping[str, Any], *, source_date_epoch: int = 0) 
         _next_sec("Source-to-Sink Flow and Reachability", "taint-timeline"),
     ])
     has_structured_path = bool(dossier.get("finding_path_rows") or dossier.get("taint_path_timeline"))
-    if has_structured_path and (flow_diagram := build_dossier_flow_diagram(dossier)) is not None:
+    dossier_for_citations = {**dossier, "evidence": citation_evidence} if lean_evidence else dossier
+    if has_structured_path and (flow_diagram := build_dossier_flow_diagram(dossier_for_citations)) is not None:
         blocks.append(flow_diagram)
-    path_rows = attack_path(dossier, citations(dossier))
+    path_rows = attack_path(dossier_for_citations, citations(dossier_for_citations))
     path_intro = (
         "Static evidence only; source excerpts and unordered citations do not establish a runtime path."
         if dossier.get("finding_path_rows")
@@ -1274,7 +1374,7 @@ def dossier_document(dossier: Mapping[str, Any], *, source_date_epoch: int = 0) 
                 "confirmation state alone does not establish independent verification.",
                 muted=True,
             ))
-        if adj.get("resolving_citations") and not dossier.get("evidence"):
+        if adj.get("resolving_citations") and not citation_evidence:
             adj_items.append(table(
                 ("Relation", "Locator", "Line Span", "Content SHA-256"),
                 [(c["relation_id"], c["locator"], c["line_span"], c["content_sha256"][:16])
@@ -1310,7 +1410,7 @@ def dossier_document(dossier: Mapping[str, Any], *, source_date_epoch: int = 0) 
 
     blocks.append(_next_sec("Evidence Register and Resolving Source", "evidence"))
     ev_items: list[Any] = []
-    if dossier["evidence"]:
+    if citation_evidence:
         ev_rows = [
             (
                 f"E{idx}",
@@ -1321,7 +1421,7 @@ def dossier_document(dossier: Mapping[str, Any], *, source_date_epoch: int = 0) 
                 row["locator"] or row["entity_id"],
                 (row["content_sha256"] or "")[:16],
             )
-            for idx, row in enumerate(dossier["evidence"], start=1)
+            for idx, row in enumerate(citation_evidence, start=1)
         ]
         ev_items.append(table(
             ("Ref", "Predicate", "Weight", "Admissibility", "Relation ID", "Locator / Entity", "SHA-256"),
@@ -1341,12 +1441,49 @@ def dossier_document(dossier: Mapping[str, Any], *, source_date_epoch: int = 0) 
         ev_items.append(Para("Missing proof predicates: none recorded in the accepted finding.", muted=True))
     blocks.append(Box(
         BoxKind.GAP if dossier["missing_predicates"] else BoxKind.EVIDENCE,
-        f"Evidence register ({len(dossier['evidence'])} citation(s))",
+        f"Evidence register ({len(citation_evidence)} citation(s))",
         items=tuple(ev_items),
     ))
+    if lean_evidence:
+        blocks.append(_next_sec("Lean 4 Formal Verification", "lean-verification"))
+        for lrow in lean_evidence:
+            lverdict = str(lrow.get("verdict") or "inconclusive")
+            lbox_kind = (
+                BoxKind.VERIFICATION
+                if lverdict in {"corroborated_by_counterexample", "refuted_by_proof"}
+                else BoxKind.EVIDENCE
+            )
+            lfields: list[Any] = [
+                field("Verdict", lverdict, limits, mono=True),
+                field("Proof strength", str(lrow.get("proof_strength") or "NONE"), limits, mono=True),
+                field("Source correspondence", str(lrow.get("correspondence_status") or "UNMODELED"), limits, mono=True),
+            ]
+            if lrow.get("declaration_name"):
+                lfields.append(field("Declaration", str(lrow["declaration_name"]), limits, mono=True))
+            if lrow.get("lean_modules"):
+                lfields.append(
+                    field("Lean modules", ", ".join(str(m) for m in lrow["lean_modules"]), limits, mono=True)
+                )
+            lfields.append(
+                field(
+                    "Kernel / leanchecker",
+                    f"kernel={'yes' if lrow.get('kernel_checked') else 'no'}, "
+                    f"leanchecker={'yes' if lrow.get('leanchecker_verified') else 'no'}",
+                    limits,
+                    mono=True,
+                )
+            )
+            axioms_str = ", ".join(str(a) for a in (lrow.get("axioms_used") or ())) or "none"
+            lfields.append(field("Axioms used", axioms_str, limits, mono=True))
+            litems: list[Any] = [Fields(tuple(lfields))]
+            if lrow.get("summary"):
+                litems.append(Para(str(lrow["summary"])))
+            if lrow.get("witness_summary"):
+                litems.append(Para("Counterexample witness: " + str(lrow["witness_summary"]), muted=True))
+            blocks.append(Box(lbox_kind, "Lean 4 kernel obligation outcome", chip="LEAN 4", items=tuple(litems)))
 
     # Deduplicate identical (path, start_line, end_line, excerpt) blocks while retaining every resolving entity.
-    cited_entities = {row["entity_id"] for row in dossier["evidence"] if row.get("entity_id")}
+    cited_entities = {row["entity_id"] for row in citation_evidence if row.get("entity_id")}
     grouped_sources: list[dict[str, Any]] = []
     seen_excerpts: dict[tuple[Any, ...], dict[str, Any]] = {}
     for row in dossier["sources"]:

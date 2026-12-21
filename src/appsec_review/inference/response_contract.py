@@ -994,6 +994,90 @@ def compile_request_response_contract(request: Any) -> dict[str, Any]:
         )
         return ResponseContract(schema, None, role, expected_format, enums, invariants).to_dict()
 
+    # 12. Lean 4 mathematical specification obligation proposal
+    if schema == "appsec-review/lean-obligation-proposal/1":
+        enums = _load_schema_enums("lean/lean-obligation-proposal.schema.json")
+        if "disposition" not in enums:
+            enums["disposition"] = _enum_spec(
+                ("formulated", "unmodeled_scope", "insufficient_specification"),
+                field_path="disposition",
+                schema_id="lean-obligation-proposal",
+            )
+        if "obligation_kind" not in enums:
+            enums["obligation_kind"] = _enum_spec(
+                ("counterexample_witness", "safety_theorem", "none"),
+                field_path="obligation_kind",
+                schema_id="lean-obligation-proposal",
+            )
+        expected_format = {
+            "required": [
+                "schema",
+                "disposition",
+                "obligation_kind",
+                "lean_imports",
+                "declaration_name",
+                "lean_source",
+                "modeled_symbols",
+                "witness_bindings",
+                "rationale",
+            ],
+            "additionalProperties": False,
+            "variants": {
+                "formulated_counterexample": {
+                    "skeleton": {
+                        "schema": schema,
+                        "disposition": "formulated",
+                        "obligation_kind": "counterexample_witness",
+                        "lean_imports": ["<ModeledModule>"],
+                        "declaration_name": "appsec_witness_example",
+                        "lean_source": "theorem appsec_witness_example : ∃ x, Admitted x ∧ ¬Meets x (f x) := by\n  decide",
+                        "modeled_symbols": ["<ModeledNamespace.f>"],
+                        "witness_bindings": [
+                            {
+                                "parameter": "x",
+                                "lean_value": "<concrete Lean term>",
+                                "concrete_summary": "<admitted input value violating specification predicate>",
+                            }
+                        ],
+                        "rationale": "<concise mathematical specification consistency explanation>",
+                    },
+                },
+                "formulated_safety_theorem": {
+                    "skeleton": {
+                        "schema": schema,
+                        "disposition": "formulated",
+                        "obligation_kind": "safety_theorem",
+                        "lean_imports": ["<ModeledModule>"],
+                        "declaration_name": "appsec_safety_example",
+                        "lean_source": "theorem appsec_safety_example : ∀ x, Admitted x → Meets x (f x) := by\n  intro x hx\n  exact ...",
+                        "modeled_symbols": ["<ModeledNamespace.f>"],
+                        "witness_bindings": [],
+                        "rationale": "<concise mathematical specification invariant explanation>",
+                    },
+                },
+                "non_formulated": {
+                    "skeleton": {
+                        "schema": schema,
+                        "disposition": "insufficient_specification",
+                        "obligation_kind": "none",
+                        "lean_imports": [],
+                        "declaration_name": None,
+                        "lean_source": None,
+                        "modeled_symbols": [],
+                        "witness_bindings": [],
+                        "rationale": "<why available Lean definitions do not express the property>",
+                    },
+                },
+            },
+        }
+        invariants = (
+            "Top-level JSON object obeys `additionalProperties: false` and MUST carry exact keys `{schema, disposition, obligation_kind, lean_imports, declaration_name, lean_source, modeled_symbols, witness_bindings, rationale}` with `\"schema\": \"appsec-review/lean-obligation-proposal/1\"`.",
+            "When `disposition == \"formulated\"`: `obligation_kind` MUST be `\"counterexample_witness\"` or `\"safety_theorem\"`, `declaration_name` MUST be a non-null Lean identifier (`^[A-Za-z_][A-Za-z0-9_.]*$`) declared in `lean_source`, `lean_source` MUST be non-null Lean 4 declaration text (`<= 16384` chars) without `import` lines (list imports in `lean_imports`), and `lean_imports` MUST reference only available formalization modules.",
+            "When `disposition != \"formulated\"` (`\"unmodeled_scope\"` or `\"insufficient_specification\"`): `obligation_kind` MUST be `\"none\"`, `declaration_name` MUST be `null`, `lean_source` MUST be `null`, and `witness_bindings` MUST be `[]`.",
+            "Soundness & metaprogramming ban: `lean_source` MUST NEVER contain `sorry`, `admit`, `axiom`, `native_decide`, `bv_decide`, `#eval`, `System.FilePath`, or `IO.`; when `obligation_kind == \"counterexample_witness\"`, populate `witness_bindings` (`[{parameter, lean_value, concrete_summary}]`) when concrete inputs exist.",
+        )
+        return ResponseContract(schema, None, role, expected_format, enums, invariants).to_dict()
+
     # Fallback generic structured JSON contract for synthetic test schemas
     return ResponseContract(
         schema=schema or "json-object",
@@ -1009,3 +1093,30 @@ def compile_request_response_contract(request: Any) -> dict[str, Any]:
             f"Return exactly one finite JSON object{f' with `\"schema\": \"{schema}\"`' if schema else ''} and no extra wrapper prose.",
         ),
     ).to_dict()
+
+
+@dataclass(frozen=True, slots=True)
+class _ContractSchemaProbe:
+    schema: str
+    role: str = ""
+    summary: Mapping[str, Any] | None = None
+    task_input: Mapping[str, Any] | None = None
+
+
+def compile_response_contract(
+    request_or_schema: Any,
+    *,
+    role: str = "",
+    summary: Mapping[str, Any] | None = None,
+    task_input: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Compile a deterministic `ResponseContract` dict from either a request object or a schema ID string."""
+    if isinstance(request_or_schema, str):
+        probe = _ContractSchemaProbe(
+            schema=request_or_schema,
+            role=role,
+            summary=summary,
+            task_input=task_input,
+        )
+        return compile_request_response_contract(probe)
+    return compile_request_response_contract(request_or_schema)

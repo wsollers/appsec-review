@@ -564,6 +564,26 @@
         "tests/acceptance/job_language_build/test_live_gradle_provenance.py"
       ]
     },
+    "job_lean_finding_verification": {
+      "unit": [
+        "tests/unit/job_lean_finding_verification/test_lean_finding_verification.py",
+        "tests/unit/job_lean_finding_verification/test_fault_containment.py",
+        "tests/unit/lean_consumers/test_downstream_lean_join.py"
+      ],
+      "integration": [],
+      "acceptance": [],
+      "live": []
+    },
+    "job_lean_formalization": {
+      "unit": [
+        "tests/unit/job_lean_formalization/test_lean_formalization.py",
+        "tests/unit/job_lean_formalization/test_fault_containment.py",
+        "tests/unit/lean/test_lean_container_contract.py"
+      ],
+      "integration": [],
+      "acceptance": [],
+      "live": []
+    },
     "job_model_connectivity": {
       "unit": [
         "tests/unit/job_model_connectivity/test_contract.py",

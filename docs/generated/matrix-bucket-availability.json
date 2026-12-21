@@ -119,6 +119,7 @@
           "iteration_records",
           "jvm_build_actions",
           "language_build_receipts",
+          "lean_build_cache",
           "planning_feedback_cache",
           "probe_workspaces",
           "project_build_dispatch",
@@ -181,6 +182,7 @@
           "job_cpp_compiled_analysis",
           "job_image_pin_verification",
           "job_language_build",
+          "job_lean_formalization",
           "job_post_build_security_assessment",
           "job_project_build",
           "job_sanitizer_build",
@@ -750,6 +752,10 @@
           "generated_tm7",
           "independent_club_verification",
           "lead_triage",
+          "lean_finding_results",
+          "lean_finding_verification_summary",
+          "lean_finding_witnesses",
+          "lean_verification_cells",
           "openvex_dependency_accounting",
           "openvex_dependency_documents",
           "openvex_documents",
@@ -826,6 +832,7 @@
           "job_final_report_publication",
           "job_independent_review_club",
           "job_inference_security_review",
+          "job_lean_finding_verification",
           "job_openvex_export",
           "job_owasp_control_assessment",
           "job_poc_generation",
@@ -915,6 +922,9 @@
           "codeql_predecessor_import",
           "corroborated_sast_evidence",
           "infer_observations",
+          "lean_formalization_coverage",
+          "lean_formalization_summary",
+          "lean_formalization_tool_io",
           "static_tool_evidence",
           "static_tool_io",
           "static_tool_observations",
@@ -976,6 +986,7 @@
           "job_codeql_analysis",
           "job_cpp_compiled_analysis",
           "job_evidence_collection",
+          "job_lean_formalization",
           "job_threat_model_generation"
         ]
       },
@@ -2589,6 +2600,60 @@
       "schema": "appsec-review/build-topology-refinement/1",
       "sensitivity": "sensitive",
       "source": "docs/generated/inventory.json: jobs.job_language_build.datasets",
+      "stage": "protected",
+      "store": "retrieval",
+      "target_access": "checkout"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "producer_evidence",
+      "bucket": "build_and_deployment",
+      "dataset": "lean_build_cache",
+      "description": "Sealed target Lean .lake/build compiled .olean/.ilean module cache for fast offline obligation checking.",
+      "family": "formal_verification",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": true,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_lean_formalization",
+      "producer_languages": {
+        "basis": "job_lean_formalization: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=protected; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "application/octet-stream",
+      "sensitivity": "sensitive",
+      "source": "docs/generated/inventory.json: jobs.job_lean_formalization.datasets",
       "stage": "protected",
       "store": "retrieval",
       "target_access": "checkout"
@@ -8295,6 +8360,222 @@
       "access": "sanitized_metadata_only",
       "authority": "producer_evidence",
       "bucket": "review_products",
+      "dataset": "lean_finding_results",
+      "description": "Per-finding Lean kernel verification verdicts, axiom audits, and source correspondence classifications.",
+      "family": "inference_review",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": true,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_lean_finding_verification",
+      "producer_languages": {
+        "basis": "job_lean_finding_verification: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=artifact_only; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/lean-finding-result/1",
+      "sensitivity": "internal",
+      "source": "docs/generated/inventory.json: jobs.job_lean_finding_verification.datasets",
+      "stage": "artifact_only",
+      "store": "retrieval",
+      "target_access": "accepted_evidence"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "producer_evidence",
+      "bucket": "review_products",
+      "dataset": "lean_finding_verification_summary",
+      "description": "Forked Lean 4 finding verification summary across corroborated counterexamples and safety refutation proofs.",
+      "family": "inference_review",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": true,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_lean_finding_verification",
+      "producer_languages": {
+        "basis": "job_lean_finding_verification: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=artifact_only; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/lean-finding-verification-summary/1",
+      "sensitivity": "internal",
+      "source": "docs/generated/inventory.json: jobs.job_lean_finding_verification.datasets",
+      "stage": "artifact_only",
+      "store": "retrieval",
+      "target_access": "accepted_evidence"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "producer_evidence",
+      "bucket": "review_products",
+      "dataset": "lean_finding_witnesses",
+      "description": "Kernel-checked Lean counterexample witnesses and concrete input bindings reusable by PoC synthesis.",
+      "family": "inference_review",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": true,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_lean_finding_verification",
+      "producer_languages": {
+        "basis": "job_lean_finding_verification: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=protected; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/lean-counterexample-witness/1",
+      "sensitivity": "sensitive",
+      "source": "docs/generated/inventory.json: jobs.job_lean_finding_verification.datasets",
+      "stage": "protected",
+      "store": "retrieval",
+      "target_access": "accepted_evidence"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "producer_evidence",
+      "bucket": "review_products",
+      "dataset": "lean_verification_cells",
+      "description": "Obligation formulation transcripts, candidate .lean files, and tool-lean kernel check receipts.",
+      "family": "inference_review",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": true,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_lean_finding_verification",
+      "producer_languages": {
+        "basis": "job_lean_finding_verification: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=protected; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/lean-verification-receipt/1",
+      "sensitivity": "sensitive",
+      "source": "docs/generated/inventory.json: jobs.job_lean_finding_verification.datasets",
+      "stage": "protected",
+      "store": "retrieval",
+      "target_access": "accepted_evidence"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "producer_evidence",
+      "bucket": "review_products",
       "dataset": "openvex_dependency_accounting",
       "description": "Dependency VEX statement accounting.",
       "family": "inference_review",
@@ -11467,6 +11748,168 @@
       "sensitivity": "internal",
       "source": "docs/generated/inventory.json: jobs.job_evidence_collection.datasets",
       "stage": "indexed",
+      "store": "retrieval",
+      "target_access": "checkout"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "producer_evidence",
+      "bucket": "scanner_observations",
+      "dataset": "lean_formalization_coverage",
+      "description": "Structured per-file Lean formalization coverage (Partial/Excluded/Unsupported), modeled line spans, and laws.",
+      "family": "formal_verification",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": true,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_lean_formalization",
+      "producer_languages": {
+        "basis": "job_lean_formalization: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=artifact_only; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/lean-formalization-coverage/1",
+      "sensitivity": "internal",
+      "source": "docs/generated/inventory.json: jobs.job_lean_formalization.datasets",
+      "stage": "artifact_only",
+      "store": "retrieval",
+      "target_access": "checkout"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "producer_evidence",
+      "bucket": "scanner_observations",
+      "dataset": "lean_formalization_summary",
+      "description": "Baseline Lean 4 formalization build, leanchecker replay, axiom audit, and excerpt SHA-256 verification summary.",
+      "family": "formal_verification",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": true,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_lean_formalization",
+      "producer_languages": {
+        "basis": "job_lean_formalization: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=artifact_only; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/lean-formalization-summary/1",
+      "sensitivity": "internal",
+      "source": "docs/generated/inventory.json: jobs.job_lean_formalization.datasets",
+      "stage": "artifact_only",
+      "store": "retrieval",
+      "target_access": "checkout"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "producer_evidence",
+      "bucket": "scanner_observations",
+      "dataset": "lean_formalization_tool_io",
+      "description": "Offline tool-lean container execution receipts and replay logs.",
+      "family": "formal_verification",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": true,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_lean_formalization",
+      "producer_languages": {
+        "basis": "job_lean_formalization: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=protected; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/container-execution/1",
+      "sensitivity": "sensitive",
+      "source": "docs/generated/inventory.json: jobs.job_lean_formalization.datasets",
+      "stage": "protected",
       "store": "retrieval",
       "target_access": "checkout"
     },
@@ -14969,6 +15412,7 @@
         "job_language_build/jvm_build_actions",
         "job_language_build/language_build_receipts",
         "job_language_build/topology_refinement_inputs",
+        "job_lean_formalization/lean_build_cache",
         "job_post_build_security_assessment/build_security",
         "job_post_build_security_assessment/build_security_documents",
         "job_project_build/image_build_streams",
@@ -14988,6 +15432,7 @@
         "job_build_iteration",
         "job_cpp_compiled_analysis",
         "job_language_build",
+        "job_lean_formalization",
         "job_post_build_security_assessment",
         "job_project_build",
         "job_sanitizer_build",
@@ -15074,6 +15519,7 @@
         "job_language_build/jvm_build_actions",
         "job_language_build/language_build_receipts",
         "job_language_build/topology_refinement_inputs",
+        "job_lean_formalization/lean_build_cache",
         "job_post_build_security_assessment/build_security",
         "job_post_build_security_assessment/build_security_documents",
         "job_project_build/image_build_streams",
@@ -15093,6 +15539,7 @@
         "job_build_iteration",
         "job_cpp_compiled_analysis",
         "job_language_build",
+        "job_lean_formalization",
         "job_post_build_security_assessment",
         "job_project_build",
         "job_sanitizer_build",
@@ -15179,6 +15626,7 @@
         "job_language_build/jvm_build_actions",
         "job_language_build/language_build_receipts",
         "job_language_build/topology_refinement_inputs",
+        "job_lean_formalization/lean_build_cache",
         "job_post_build_security_assessment/build_security",
         "job_post_build_security_assessment/build_security_documents",
         "job_project_build/image_build_streams",
@@ -15198,6 +15646,7 @@
         "job_build_iteration",
         "job_cpp_compiled_analysis",
         "job_language_build",
+        "job_lean_formalization",
         "job_post_build_security_assessment",
         "job_project_build",
         "job_sanitizer_build",
@@ -15284,6 +15733,7 @@
         "job_language_build/jvm_build_actions",
         "job_language_build/language_build_receipts",
         "job_language_build/topology_refinement_inputs",
+        "job_lean_formalization/lean_build_cache",
         "job_post_build_security_assessment/build_security",
         "job_post_build_security_assessment/build_security_documents",
         "job_project_build/image_build_streams",
@@ -15303,6 +15753,7 @@
         "job_build_iteration",
         "job_cpp_compiled_analysis",
         "job_language_build",
+        "job_lean_formalization",
         "job_post_build_security_assessment",
         "job_project_build",
         "job_sanitizer_build",
@@ -15389,6 +15840,7 @@
         "job_language_build/jvm_build_actions",
         "job_language_build/language_build_receipts",
         "job_language_build/topology_refinement_inputs",
+        "job_lean_formalization/lean_build_cache",
         "job_post_build_security_assessment/build_security",
         "job_post_build_security_assessment/build_security_documents",
         "job_project_build/image_build_streams",
@@ -15408,6 +15860,7 @@
         "job_build_iteration",
         "job_cpp_compiled_analysis",
         "job_language_build",
+        "job_lean_formalization",
         "job_post_build_security_assessment",
         "job_project_build",
         "job_sanitizer_build",
@@ -15494,6 +15947,7 @@
         "job_language_build/jvm_build_actions",
         "job_language_build/language_build_receipts",
         "job_language_build/topology_refinement_inputs",
+        "job_lean_formalization/lean_build_cache",
         "job_post_build_security_assessment/build_security",
         "job_post_build_security_assessment/build_security_documents",
         "job_project_build/image_build_streams",
@@ -15513,6 +15967,7 @@
         "job_build_iteration",
         "job_cpp_compiled_analysis",
         "job_language_build",
+        "job_lean_formalization",
         "job_post_build_security_assessment",
         "job_project_build",
         "job_sanitizer_build",
@@ -15599,6 +16054,7 @@
         "job_language_build/jvm_build_actions",
         "job_language_build/language_build_receipts",
         "job_language_build/topology_refinement_inputs",
+        "job_lean_formalization/lean_build_cache",
         "job_post_build_security_assessment/build_security",
         "job_post_build_security_assessment/build_security_documents",
         "job_project_build/image_build_streams",
@@ -15618,6 +16074,7 @@
         "job_build_iteration",
         "job_cpp_compiled_analysis",
         "job_language_build",
+        "job_lean_formalization",
         "job_post_build_security_assessment",
         "job_project_build",
         "job_sanitizer_build",
@@ -15704,6 +16161,7 @@
         "job_language_build/jvm_build_actions",
         "job_language_build/language_build_receipts",
         "job_language_build/topology_refinement_inputs",
+        "job_lean_formalization/lean_build_cache",
         "job_post_build_security_assessment/build_security",
         "job_post_build_security_assessment/build_security_documents",
         "job_project_build/image_build_streams",
@@ -15723,6 +16181,7 @@
         "job_build_iteration",
         "job_cpp_compiled_analysis",
         "job_language_build",
+        "job_lean_formalization",
         "job_post_build_security_assessment",
         "job_project_build",
         "job_sanitizer_build",
@@ -15809,6 +16268,7 @@
         "job_language_build/jvm_build_actions",
         "job_language_build/language_build_receipts",
         "job_language_build/topology_refinement_inputs",
+        "job_lean_formalization/lean_build_cache",
         "job_post_build_security_assessment/build_security",
         "job_post_build_security_assessment/build_security_documents",
         "job_project_build/image_build_streams",
@@ -15828,6 +16288,7 @@
         "job_build_iteration",
         "job_cpp_compiled_analysis",
         "job_language_build",
+        "job_lean_formalization",
         "job_post_build_security_assessment",
         "job_project_build",
         "job_sanitizer_build",
@@ -15912,6 +16373,7 @@
         "job_language_build/jvm_build_actions",
         "job_language_build/language_build_receipts",
         "job_language_build/topology_refinement_inputs",
+        "job_lean_formalization/lean_build_cache",
         "job_post_build_security_assessment/build_security",
         "job_post_build_security_assessment/build_security_documents",
         "job_project_build/image_build_streams",
@@ -15931,6 +16393,7 @@
         "job_build_iteration",
         "job_cpp_compiled_analysis",
         "job_language_build",
+        "job_lean_formalization",
         "job_post_build_security_assessment",
         "job_project_build",
         "job_sanitizer_build",
@@ -16015,6 +16478,7 @@
         "job_language_build/jvm_build_actions",
         "job_language_build/language_build_receipts",
         "job_language_build/topology_refinement_inputs",
+        "job_lean_formalization/lean_build_cache",
         "job_post_build_security_assessment/build_security",
         "job_post_build_security_assessment/build_security_documents",
         "job_project_build/image_build_streams",
@@ -16034,6 +16498,7 @@
         "job_build_iteration",
         "job_cpp_compiled_analysis",
         "job_language_build",
+        "job_lean_formalization",
         "job_post_build_security_assessment",
         "job_project_build",
         "job_sanitizer_build",
@@ -16120,6 +16585,7 @@
         "job_language_build/jvm_build_actions",
         "job_language_build/language_build_receipts",
         "job_language_build/topology_refinement_inputs",
+        "job_lean_formalization/lean_build_cache",
         "job_post_build_security_assessment/build_security",
         "job_post_build_security_assessment/build_security_documents",
         "job_project_build/image_build_streams",
@@ -16139,6 +16605,7 @@
         "job_build_iteration",
         "job_cpp_compiled_analysis",
         "job_language_build",
+        "job_lean_formalization",
         "job_post_build_security_assessment",
         "job_project_build",
         "job_sanitizer_build",
@@ -16225,6 +16692,7 @@
         "job_language_build/jvm_build_actions",
         "job_language_build/language_build_receipts",
         "job_language_build/topology_refinement_inputs",
+        "job_lean_formalization/lean_build_cache",
         "job_post_build_security_assessment/build_security",
         "job_post_build_security_assessment/build_security_documents",
         "job_project_build/image_build_streams",
@@ -16244,6 +16712,7 @@
         "job_build_iteration",
         "job_cpp_compiled_analysis",
         "job_language_build",
+        "job_lean_formalization",
         "job_post_build_security_assessment",
         "job_project_build",
         "job_sanitizer_build",
@@ -16330,6 +16799,7 @@
         "job_language_build/jvm_build_actions",
         "job_language_build/language_build_receipts",
         "job_language_build/topology_refinement_inputs",
+        "job_lean_formalization/lean_build_cache",
         "job_post_build_security_assessment/build_security",
         "job_post_build_security_assessment/build_security_documents",
         "job_project_build/image_build_streams",
@@ -16349,6 +16819,7 @@
         "job_build_iteration",
         "job_cpp_compiled_analysis",
         "job_language_build",
+        "job_lean_formalization",
         "job_post_build_security_assessment",
         "job_project_build",
         "job_sanitizer_build",
@@ -16433,6 +16904,7 @@
         "job_language_build/jvm_build_actions",
         "job_language_build/language_build_receipts",
         "job_language_build/topology_refinement_inputs",
+        "job_lean_formalization/lean_build_cache",
         "job_post_build_security_assessment/build_security",
         "job_post_build_security_assessment/build_security_documents",
         "job_project_build/image_build_streams",
@@ -16452,6 +16924,7 @@
         "job_build_iteration",
         "job_cpp_compiled_analysis",
         "job_language_build",
+        "job_lean_formalization",
         "job_post_build_security_assessment",
         "job_project_build",
         "job_sanitizer_build",
@@ -16536,6 +17009,7 @@
         "job_language_build/jvm_build_actions",
         "job_language_build/language_build_receipts",
         "job_language_build/topology_refinement_inputs",
+        "job_lean_formalization/lean_build_cache",
         "job_post_build_security_assessment/build_security",
         "job_post_build_security_assessment/build_security_documents",
         "job_project_build/image_build_streams",
@@ -16555,6 +17029,7 @@
         "job_build_iteration",
         "job_cpp_compiled_analysis",
         "job_language_build",
+        "job_lean_formalization",
         "job_post_build_security_assessment",
         "job_project_build",
         "job_sanitizer_build",
@@ -16641,6 +17116,7 @@
         "job_language_build/jvm_build_actions",
         "job_language_build/language_build_receipts",
         "job_language_build/topology_refinement_inputs",
+        "job_lean_formalization/lean_build_cache",
         "job_post_build_security_assessment/build_security",
         "job_post_build_security_assessment/build_security_documents",
         "job_project_build/image_build_streams",
@@ -16660,6 +17136,7 @@
         "job_build_iteration",
         "job_cpp_compiled_analysis",
         "job_language_build",
+        "job_lean_formalization",
         "job_post_build_security_assessment",
         "job_project_build",
         "job_sanitizer_build",
@@ -23473,6 +23950,10 @@
         "job_inference_security_review/review_packages",
         "job_inference_security_review/review_verification_coverage",
         "job_inference_security_review/scores_and_findings",
+        "job_lean_finding_verification/lean_finding_results",
+        "job_lean_finding_verification/lean_finding_verification_summary",
+        "job_lean_finding_verification/lean_finding_witnesses",
+        "job_lean_finding_verification/lean_verification_cells",
         "job_openvex_export/openvex_dependency_accounting",
         "job_openvex_export/openvex_dependency_documents",
         "job_openvex_export/openvex_documents",
@@ -23513,6 +23994,7 @@
         "job_final_report_publication",
         "job_independent_review_club",
         "job_inference_security_review",
+        "job_lean_finding_verification",
         "job_openvex_export",
         "job_owasp_control_assessment",
         "job_poc_generation",
@@ -23610,6 +24092,10 @@
         "job_inference_security_review/review_packages",
         "job_inference_security_review/review_verification_coverage",
         "job_inference_security_review/scores_and_findings",
+        "job_lean_finding_verification/lean_finding_results",
+        "job_lean_finding_verification/lean_finding_verification_summary",
+        "job_lean_finding_verification/lean_finding_witnesses",
+        "job_lean_finding_verification/lean_verification_cells",
         "job_openvex_export/openvex_dependency_accounting",
         "job_openvex_export/openvex_dependency_documents",
         "job_openvex_export/openvex_documents",
@@ -23650,6 +24136,7 @@
         "job_final_report_publication",
         "job_independent_review_club",
         "job_inference_security_review",
+        "job_lean_finding_verification",
         "job_openvex_export",
         "job_owasp_control_assessment",
         "job_poc_generation",
@@ -23747,6 +24234,10 @@
         "job_inference_security_review/review_packages",
         "job_inference_security_review/review_verification_coverage",
         "job_inference_security_review/scores_and_findings",
+        "job_lean_finding_verification/lean_finding_results",
+        "job_lean_finding_verification/lean_finding_verification_summary",
+        "job_lean_finding_verification/lean_finding_witnesses",
+        "job_lean_finding_verification/lean_verification_cells",
         "job_openvex_export/openvex_dependency_accounting",
         "job_openvex_export/openvex_dependency_documents",
         "job_openvex_export/openvex_documents",
@@ -23787,6 +24278,7 @@
         "job_final_report_publication",
         "job_independent_review_club",
         "job_inference_security_review",
+        "job_lean_finding_verification",
         "job_openvex_export",
         "job_owasp_control_assessment",
         "job_poc_generation",
@@ -23884,6 +24376,10 @@
         "job_inference_security_review/review_packages",
         "job_inference_security_review/review_verification_coverage",
         "job_inference_security_review/scores_and_findings",
+        "job_lean_finding_verification/lean_finding_results",
+        "job_lean_finding_verification/lean_finding_verification_summary",
+        "job_lean_finding_verification/lean_finding_witnesses",
+        "job_lean_finding_verification/lean_verification_cells",
         "job_openvex_export/openvex_dependency_accounting",
         "job_openvex_export/openvex_dependency_documents",
         "job_openvex_export/openvex_documents",
@@ -23924,6 +24420,7 @@
         "job_final_report_publication",
         "job_independent_review_club",
         "job_inference_security_review",
+        "job_lean_finding_verification",
         "job_openvex_export",
         "job_owasp_control_assessment",
         "job_poc_generation",
@@ -24021,6 +24518,10 @@
         "job_inference_security_review/review_packages",
         "job_inference_security_review/review_verification_coverage",
         "job_inference_security_review/scores_and_findings",
+        "job_lean_finding_verification/lean_finding_results",
+        "job_lean_finding_verification/lean_finding_verification_summary",
+        "job_lean_finding_verification/lean_finding_witnesses",
+        "job_lean_finding_verification/lean_verification_cells",
         "job_openvex_export/openvex_dependency_accounting",
         "job_openvex_export/openvex_dependency_documents",
         "job_openvex_export/openvex_documents",
@@ -24061,6 +24562,7 @@
         "job_final_report_publication",
         "job_independent_review_club",
         "job_inference_security_review",
+        "job_lean_finding_verification",
         "job_openvex_export",
         "job_owasp_control_assessment",
         "job_poc_generation",
@@ -24158,6 +24660,10 @@
         "job_inference_security_review/review_packages",
         "job_inference_security_review/review_verification_coverage",
         "job_inference_security_review/scores_and_findings",
+        "job_lean_finding_verification/lean_finding_results",
+        "job_lean_finding_verification/lean_finding_verification_summary",
+        "job_lean_finding_verification/lean_finding_witnesses",
+        "job_lean_finding_verification/lean_verification_cells",
         "job_openvex_export/openvex_dependency_accounting",
         "job_openvex_export/openvex_dependency_documents",
         "job_openvex_export/openvex_documents",
@@ -24198,6 +24704,7 @@
         "job_final_report_publication",
         "job_independent_review_club",
         "job_inference_security_review",
+        "job_lean_finding_verification",
         "job_openvex_export",
         "job_owasp_control_assessment",
         "job_poc_generation",
@@ -24295,6 +24802,10 @@
         "job_inference_security_review/review_packages",
         "job_inference_security_review/review_verification_coverage",
         "job_inference_security_review/scores_and_findings",
+        "job_lean_finding_verification/lean_finding_results",
+        "job_lean_finding_verification/lean_finding_verification_summary",
+        "job_lean_finding_verification/lean_finding_witnesses",
+        "job_lean_finding_verification/lean_verification_cells",
         "job_openvex_export/openvex_dependency_accounting",
         "job_openvex_export/openvex_dependency_documents",
         "job_openvex_export/openvex_documents",
@@ -24335,6 +24846,7 @@
         "job_final_report_publication",
         "job_independent_review_club",
         "job_inference_security_review",
+        "job_lean_finding_verification",
         "job_openvex_export",
         "job_owasp_control_assessment",
         "job_poc_generation",
@@ -24432,6 +24944,10 @@
         "job_inference_security_review/review_packages",
         "job_inference_security_review/review_verification_coverage",
         "job_inference_security_review/scores_and_findings",
+        "job_lean_finding_verification/lean_finding_results",
+        "job_lean_finding_verification/lean_finding_verification_summary",
+        "job_lean_finding_verification/lean_finding_witnesses",
+        "job_lean_finding_verification/lean_verification_cells",
         "job_openvex_export/openvex_dependency_accounting",
         "job_openvex_export/openvex_dependency_documents",
         "job_openvex_export/openvex_documents",
@@ -24472,6 +24988,7 @@
         "job_final_report_publication",
         "job_independent_review_club",
         "job_inference_security_review",
+        "job_lean_finding_verification",
         "job_openvex_export",
         "job_owasp_control_assessment",
         "job_poc_generation",
@@ -24569,6 +25086,10 @@
         "job_inference_security_review/review_packages",
         "job_inference_security_review/review_verification_coverage",
         "job_inference_security_review/scores_and_findings",
+        "job_lean_finding_verification/lean_finding_results",
+        "job_lean_finding_verification/lean_finding_verification_summary",
+        "job_lean_finding_verification/lean_finding_witnesses",
+        "job_lean_finding_verification/lean_verification_cells",
         "job_openvex_export/openvex_dependency_accounting",
         "job_openvex_export/openvex_dependency_documents",
         "job_openvex_export/openvex_documents",
@@ -24609,6 +25130,7 @@
         "job_final_report_publication",
         "job_independent_review_club",
         "job_inference_security_review",
+        "job_lean_finding_verification",
         "job_openvex_export",
         "job_owasp_control_assessment",
         "job_poc_generation",
@@ -24706,6 +25228,10 @@
         "job_inference_security_review/review_packages",
         "job_inference_security_review/review_verification_coverage",
         "job_inference_security_review/scores_and_findings",
+        "job_lean_finding_verification/lean_finding_results",
+        "job_lean_finding_verification/lean_finding_verification_summary",
+        "job_lean_finding_verification/lean_finding_witnesses",
+        "job_lean_finding_verification/lean_verification_cells",
         "job_openvex_export/openvex_dependency_accounting",
         "job_openvex_export/openvex_dependency_documents",
         "job_openvex_export/openvex_documents",
@@ -24746,6 +25272,7 @@
         "job_final_report_publication",
         "job_independent_review_club",
         "job_inference_security_review",
+        "job_lean_finding_verification",
         "job_openvex_export",
         "job_owasp_control_assessment",
         "job_poc_generation",
@@ -24843,6 +25370,10 @@
         "job_inference_security_review/review_packages",
         "job_inference_security_review/review_verification_coverage",
         "job_inference_security_review/scores_and_findings",
+        "job_lean_finding_verification/lean_finding_results",
+        "job_lean_finding_verification/lean_finding_verification_summary",
+        "job_lean_finding_verification/lean_finding_witnesses",
+        "job_lean_finding_verification/lean_verification_cells",
         "job_openvex_export/openvex_dependency_accounting",
         "job_openvex_export/openvex_dependency_documents",
         "job_openvex_export/openvex_documents",
@@ -24883,6 +25414,7 @@
         "job_final_report_publication",
         "job_independent_review_club",
         "job_inference_security_review",
+        "job_lean_finding_verification",
         "job_openvex_export",
         "job_owasp_control_assessment",
         "job_poc_generation",
@@ -24980,6 +25512,10 @@
         "job_inference_security_review/review_packages",
         "job_inference_security_review/review_verification_coverage",
         "job_inference_security_review/scores_and_findings",
+        "job_lean_finding_verification/lean_finding_results",
+        "job_lean_finding_verification/lean_finding_verification_summary",
+        "job_lean_finding_verification/lean_finding_witnesses",
+        "job_lean_finding_verification/lean_verification_cells",
         "job_openvex_export/openvex_dependency_accounting",
         "job_openvex_export/openvex_dependency_documents",
         "job_openvex_export/openvex_documents",
@@ -25020,6 +25556,7 @@
         "job_final_report_publication",
         "job_independent_review_club",
         "job_inference_security_review",
+        "job_lean_finding_verification",
         "job_openvex_export",
         "job_owasp_control_assessment",
         "job_poc_generation",
@@ -25117,6 +25654,10 @@
         "job_inference_security_review/review_packages",
         "job_inference_security_review/review_verification_coverage",
         "job_inference_security_review/scores_and_findings",
+        "job_lean_finding_verification/lean_finding_results",
+        "job_lean_finding_verification/lean_finding_verification_summary",
+        "job_lean_finding_verification/lean_finding_witnesses",
+        "job_lean_finding_verification/lean_verification_cells",
         "job_openvex_export/openvex_dependency_accounting",
         "job_openvex_export/openvex_dependency_documents",
         "job_openvex_export/openvex_documents",
@@ -25157,6 +25698,7 @@
         "job_final_report_publication",
         "job_independent_review_club",
         "job_inference_security_review",
+        "job_lean_finding_verification",
         "job_openvex_export",
         "job_owasp_control_assessment",
         "job_poc_generation",
@@ -25254,6 +25796,10 @@
         "job_inference_security_review/review_packages",
         "job_inference_security_review/review_verification_coverage",
         "job_inference_security_review/scores_and_findings",
+        "job_lean_finding_verification/lean_finding_results",
+        "job_lean_finding_verification/lean_finding_verification_summary",
+        "job_lean_finding_verification/lean_finding_witnesses",
+        "job_lean_finding_verification/lean_verification_cells",
         "job_openvex_export/openvex_dependency_accounting",
         "job_openvex_export/openvex_dependency_documents",
         "job_openvex_export/openvex_documents",
@@ -25294,6 +25840,7 @@
         "job_final_report_publication",
         "job_independent_review_club",
         "job_inference_security_review",
+        "job_lean_finding_verification",
         "job_openvex_export",
         "job_owasp_control_assessment",
         "job_poc_generation",
@@ -25391,6 +25938,10 @@
         "job_inference_security_review/review_packages",
         "job_inference_security_review/review_verification_coverage",
         "job_inference_security_review/scores_and_findings",
+        "job_lean_finding_verification/lean_finding_results",
+        "job_lean_finding_verification/lean_finding_verification_summary",
+        "job_lean_finding_verification/lean_finding_witnesses",
+        "job_lean_finding_verification/lean_verification_cells",
         "job_openvex_export/openvex_dependency_accounting",
         "job_openvex_export/openvex_dependency_documents",
         "job_openvex_export/openvex_documents",
@@ -25431,6 +25982,7 @@
         "job_final_report_publication",
         "job_independent_review_club",
         "job_inference_security_review",
+        "job_lean_finding_verification",
         "job_openvex_export",
         "job_owasp_control_assessment",
         "job_poc_generation",
@@ -25528,6 +26080,10 @@
         "job_inference_security_review/review_packages",
         "job_inference_security_review/review_verification_coverage",
         "job_inference_security_review/scores_and_findings",
+        "job_lean_finding_verification/lean_finding_results",
+        "job_lean_finding_verification/lean_finding_verification_summary",
+        "job_lean_finding_verification/lean_finding_witnesses",
+        "job_lean_finding_verification/lean_verification_cells",
         "job_openvex_export/openvex_dependency_accounting",
         "job_openvex_export/openvex_dependency_documents",
         "job_openvex_export/openvex_documents",
@@ -25568,6 +26124,7 @@
         "job_final_report_publication",
         "job_independent_review_club",
         "job_inference_security_review",
+        "job_lean_finding_verification",
         "job_openvex_export",
         "job_owasp_control_assessment",
         "job_poc_generation",
@@ -25665,6 +26222,10 @@
         "job_inference_security_review/review_packages",
         "job_inference_security_review/review_verification_coverage",
         "job_inference_security_review/scores_and_findings",
+        "job_lean_finding_verification/lean_finding_results",
+        "job_lean_finding_verification/lean_finding_verification_summary",
+        "job_lean_finding_verification/lean_finding_witnesses",
+        "job_lean_finding_verification/lean_verification_cells",
         "job_openvex_export/openvex_dependency_accounting",
         "job_openvex_export/openvex_dependency_documents",
         "job_openvex_export/openvex_documents",
@@ -25705,6 +26266,7 @@
         "job_final_report_publication",
         "job_independent_review_club",
         "job_inference_security_review",
+        "job_lean_finding_verification",
         "job_openvex_export",
         "job_owasp_control_assessment",
         "job_poc_generation",
@@ -25823,6 +26385,9 @@
         "job_evidence_collection/static_tool_evidence",
         "job_evidence_collection/static_tool_io",
         "job_evidence_collection/static_tool_observations",
+        "job_lean_formalization/lean_formalization_coverage",
+        "job_lean_formalization/lean_formalization_summary",
+        "job_lean_formalization/lean_formalization_tool_io",
         "job_threat_model_generation/threat_model_observations"
       ],
       "unbound_producers": [
@@ -25831,6 +26396,7 @@
         "job_clang_static_analysis",
         "job_cpp_compiled_analysis",
         "job_evidence_collection",
+        "job_lean_formalization",
         "job_threat_model_generation"
       ]
     },
@@ -25940,6 +26506,9 @@
         "job_evidence_collection/static_tool_evidence",
         "job_evidence_collection/static_tool_io",
         "job_evidence_collection/static_tool_observations",
+        "job_lean_formalization/lean_formalization_coverage",
+        "job_lean_formalization/lean_formalization_summary",
+        "job_lean_formalization/lean_formalization_tool_io",
         "job_threat_model_generation/threat_model_observations"
       ],
       "unbound_producers": [
@@ -25948,6 +26517,7 @@
         "job_clang_static_analysis",
         "job_cpp_compiled_analysis",
         "job_evidence_collection",
+        "job_lean_formalization",
         "job_threat_model_generation"
       ]
     },
@@ -26057,6 +26627,9 @@
         "job_evidence_collection/static_tool_evidence",
         "job_evidence_collection/static_tool_io",
         "job_evidence_collection/static_tool_observations",
+        "job_lean_formalization/lean_formalization_coverage",
+        "job_lean_formalization/lean_formalization_summary",
+        "job_lean_formalization/lean_formalization_tool_io",
         "job_threat_model_generation/threat_model_observations"
       ],
       "unbound_producers": [
@@ -26065,6 +26638,7 @@
         "job_clang_static_analysis",
         "job_cpp_compiled_analysis",
         "job_evidence_collection",
+        "job_lean_formalization",
         "job_threat_model_generation"
       ]
     },
@@ -26174,6 +26748,9 @@
         "job_evidence_collection/static_tool_evidence",
         "job_evidence_collection/static_tool_io",
         "job_evidence_collection/static_tool_observations",
+        "job_lean_formalization/lean_formalization_coverage",
+        "job_lean_formalization/lean_formalization_summary",
+        "job_lean_formalization/lean_formalization_tool_io",
         "job_threat_model_generation/threat_model_observations"
       ],
       "unbound_producers": [
@@ -26182,6 +26759,7 @@
         "job_clang_static_analysis",
         "job_cpp_compiled_analysis",
         "job_evidence_collection",
+        "job_lean_formalization",
         "job_threat_model_generation"
       ]
     },
@@ -26291,6 +26869,9 @@
         "job_evidence_collection/static_tool_evidence",
         "job_evidence_collection/static_tool_io",
         "job_evidence_collection/static_tool_observations",
+        "job_lean_formalization/lean_formalization_coverage",
+        "job_lean_formalization/lean_formalization_summary",
+        "job_lean_formalization/lean_formalization_tool_io",
         "job_threat_model_generation/threat_model_observations"
       ],
       "unbound_producers": [
@@ -26299,6 +26880,7 @@
         "job_clang_static_analysis",
         "job_cpp_compiled_analysis",
         "job_evidence_collection",
+        "job_lean_formalization",
         "job_threat_model_generation"
       ]
     },
@@ -26408,6 +26990,9 @@
         "job_evidence_collection/static_tool_evidence",
         "job_evidence_collection/static_tool_io",
         "job_evidence_collection/static_tool_observations",
+        "job_lean_formalization/lean_formalization_coverage",
+        "job_lean_formalization/lean_formalization_summary",
+        "job_lean_formalization/lean_formalization_tool_io",
         "job_threat_model_generation/threat_model_observations"
       ],
       "unbound_producers": [
@@ -26416,6 +27001,7 @@
         "job_clang_static_analysis",
         "job_cpp_compiled_analysis",
         "job_evidence_collection",
+        "job_lean_formalization",
         "job_threat_model_generation"
       ]
     },
@@ -26525,6 +27111,9 @@
         "job_evidence_collection/static_tool_evidence",
         "job_evidence_collection/static_tool_io",
         "job_evidence_collection/static_tool_observations",
+        "job_lean_formalization/lean_formalization_coverage",
+        "job_lean_formalization/lean_formalization_summary",
+        "job_lean_formalization/lean_formalization_tool_io",
         "job_threat_model_generation/threat_model_observations"
       ],
       "unbound_producers": [
@@ -26533,6 +27122,7 @@
         "job_clang_static_analysis",
         "job_cpp_compiled_analysis",
         "job_evidence_collection",
+        "job_lean_formalization",
         "job_threat_model_generation"
       ]
     },
@@ -26642,6 +27232,9 @@
         "job_evidence_collection/static_tool_evidence",
         "job_evidence_collection/static_tool_io",
         "job_evidence_collection/static_tool_observations",
+        "job_lean_formalization/lean_formalization_coverage",
+        "job_lean_formalization/lean_formalization_summary",
+        "job_lean_formalization/lean_formalization_tool_io",
         "job_threat_model_generation/threat_model_observations"
       ],
       "unbound_producers": [
@@ -26650,6 +27243,7 @@
         "job_clang_static_analysis",
         "job_cpp_compiled_analysis",
         "job_evidence_collection",
+        "job_lean_formalization",
         "job_threat_model_generation"
       ]
     },
@@ -26759,6 +27353,9 @@
         "job_evidence_collection/static_tool_evidence",
         "job_evidence_collection/static_tool_io",
         "job_evidence_collection/static_tool_observations",
+        "job_lean_formalization/lean_formalization_coverage",
+        "job_lean_formalization/lean_formalization_summary",
+        "job_lean_formalization/lean_formalization_tool_io",
         "job_threat_model_generation/threat_model_observations"
       ],
       "unbound_producers": [
@@ -26767,6 +27364,7 @@
         "job_clang_static_analysis",
         "job_cpp_compiled_analysis",
         "job_evidence_collection",
+        "job_lean_formalization",
         "job_threat_model_generation"
       ]
     },
@@ -26869,6 +27467,9 @@
         "job_evidence_collection/static_tool_evidence",
         "job_evidence_collection/static_tool_io",
         "job_evidence_collection/static_tool_observations",
+        "job_lean_formalization/lean_formalization_coverage",
+        "job_lean_formalization/lean_formalization_summary",
+        "job_lean_formalization/lean_formalization_tool_io",
         "job_threat_model_generation/threat_model_observations"
       ],
       "unbound_producers": [
@@ -26877,6 +27478,7 @@
         "job_clang_static_analysis",
         "job_cpp_compiled_analysis",
         "job_evidence_collection",
+        "job_lean_formalization",
         "job_threat_model_generation"
       ]
     },
@@ -26979,6 +27581,9 @@
         "job_evidence_collection/static_tool_evidence",
         "job_evidence_collection/static_tool_io",
         "job_evidence_collection/static_tool_observations",
+        "job_lean_formalization/lean_formalization_coverage",
+        "job_lean_formalization/lean_formalization_summary",
+        "job_lean_formalization/lean_formalization_tool_io",
         "job_threat_model_generation/threat_model_observations"
       ],
       "unbound_producers": [
@@ -26987,6 +27592,7 @@
         "job_clang_static_analysis",
         "job_cpp_compiled_analysis",
         "job_evidence_collection",
+        "job_lean_formalization",
         "job_threat_model_generation"
       ]
     },
@@ -27096,6 +27702,9 @@
         "job_evidence_collection/static_tool_evidence",
         "job_evidence_collection/static_tool_io",
         "job_evidence_collection/static_tool_observations",
+        "job_lean_formalization/lean_formalization_coverage",
+        "job_lean_formalization/lean_formalization_summary",
+        "job_lean_formalization/lean_formalization_tool_io",
         "job_threat_model_generation/threat_model_observations"
       ],
       "unbound_producers": [
@@ -27104,6 +27713,7 @@
         "job_clang_static_analysis",
         "job_cpp_compiled_analysis",
         "job_evidence_collection",
+        "job_lean_formalization",
         "job_threat_model_generation"
       ]
     },
@@ -27213,6 +27823,9 @@
         "job_evidence_collection/static_tool_evidence",
         "job_evidence_collection/static_tool_io",
         "job_evidence_collection/static_tool_observations",
+        "job_lean_formalization/lean_formalization_coverage",
+        "job_lean_formalization/lean_formalization_summary",
+        "job_lean_formalization/lean_formalization_tool_io",
         "job_threat_model_generation/threat_model_observations"
       ],
       "unbound_producers": [
@@ -27221,6 +27834,7 @@
         "job_clang_static_analysis",
         "job_cpp_compiled_analysis",
         "job_evidence_collection",
+        "job_lean_formalization",
         "job_threat_model_generation"
       ]
     },
@@ -27330,6 +27944,9 @@
         "job_evidence_collection/static_tool_evidence",
         "job_evidence_collection/static_tool_io",
         "job_evidence_collection/static_tool_observations",
+        "job_lean_formalization/lean_formalization_coverage",
+        "job_lean_formalization/lean_formalization_summary",
+        "job_lean_formalization/lean_formalization_tool_io",
         "job_threat_model_generation/threat_model_observations"
       ],
       "unbound_producers": [
@@ -27338,6 +27955,7 @@
         "job_clang_static_analysis",
         "job_cpp_compiled_analysis",
         "job_evidence_collection",
+        "job_lean_formalization",
         "job_threat_model_generation"
       ]
     },
@@ -27440,6 +28058,9 @@
         "job_evidence_collection/static_tool_evidence",
         "job_evidence_collection/static_tool_io",
         "job_evidence_collection/static_tool_observations",
+        "job_lean_formalization/lean_formalization_coverage",
+        "job_lean_formalization/lean_formalization_summary",
+        "job_lean_formalization/lean_formalization_tool_io",
         "job_threat_model_generation/threat_model_observations"
       ],
       "unbound_producers": [
@@ -27448,6 +28069,7 @@
         "job_clang_static_analysis",
         "job_cpp_compiled_analysis",
         "job_evidence_collection",
+        "job_lean_formalization",
         "job_threat_model_generation"
       ]
     },
@@ -27550,6 +28172,9 @@
         "job_evidence_collection/static_tool_evidence",
         "job_evidence_collection/static_tool_io",
         "job_evidence_collection/static_tool_observations",
+        "job_lean_formalization/lean_formalization_coverage",
+        "job_lean_formalization/lean_formalization_summary",
+        "job_lean_formalization/lean_formalization_tool_io",
         "job_threat_model_generation/threat_model_observations"
       ],
       "unbound_producers": [
@@ -27558,6 +28183,7 @@
         "job_clang_static_analysis",
         "job_cpp_compiled_analysis",
         "job_evidence_collection",
+        "job_lean_formalization",
         "job_threat_model_generation"
       ]
     },
@@ -27667,6 +28293,9 @@
         "job_evidence_collection/static_tool_evidence",
         "job_evidence_collection/static_tool_io",
         "job_evidence_collection/static_tool_observations",
+        "job_lean_formalization/lean_formalization_coverage",
+        "job_lean_formalization/lean_formalization_summary",
+        "job_lean_formalization/lean_formalization_tool_io",
         "job_threat_model_generation/threat_model_observations"
       ],
       "unbound_producers": [
@@ -27675,6 +28304,7 @@
         "job_clang_static_analysis",
         "job_cpp_compiled_analysis",
         "job_evidence_collection",
+        "job_lean_formalization",
         "job_threat_model_generation"
       ]
     },

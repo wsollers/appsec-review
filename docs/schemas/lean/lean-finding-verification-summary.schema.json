@@ -1,0 +1,270 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://appsec-review.local/schemas/lean/lean-finding-verification-summary.schema.json",
+  "title": "Forked Lean Finding Verification Job Summary",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "run_id",
+    "status",
+    "formalization_status",
+    "upstream_review_handoff",
+    "upstream_formalization_summary",
+    "counts",
+    "items",
+    "gaps"
+  ],
+  "properties": {
+    "schema": {
+      "const": "appsec-review/lean-finding-verification-summary/1"
+    },
+    "run_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "status": {
+      "enum": [
+        "completed",
+        "not_applicable",
+        "degraded"
+      ],
+      "x_enum_descriptions": {
+        "completed": "Forked finding verification completed across all eligible candidates.",
+        "not_applicable": "Target has no Lean formalization package; forked verification skipped cleanly.",
+        "degraded": "Verification completed with one or more recorded producer gaps (such as unavailable tool-lean image, timeout, or partial errors)."
+      }
+    },
+    "formalization_status": {
+      "enum": [
+        "verified",
+        "not_applicable",
+        "degraded",
+        "unavailable"
+      ]
+    },
+    "upstream_review_handoff": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "path",
+            "sha256"
+          ],
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          }
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "upstream_formalization_summary": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "path",
+            "sha256"
+          ],
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          }
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "total_candidates",
+        "modeled_candidates",
+        "corroborated_count",
+        "refuted_source_proven_count",
+        "model_proven_assumed_count",
+        "unmodeled_count",
+        "inconclusive_count",
+        "witnesses_count",
+        "gaps_count"
+      ],
+      "properties": {
+        "total_candidates": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "modeled_candidates": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "corroborated_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "refuted_source_proven_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "model_proven_assumed_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unmodeled_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "inconclusive_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "witnesses_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "gaps_count": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "items": {
+      "type": "array",
+      "maxItems": 10000,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "claim_id",
+          "finding_package_id",
+          "finding_package_sha256",
+          "verdict",
+          "proof_strength",
+          "correspondence_status",
+          "result_ref",
+          "witness_ref"
+        ],
+        "properties": {
+          "claim_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200
+          },
+          "finding_package_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "maxLength": 200
+          },
+          "finding_package_sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "verdict": {
+            "enum": [
+              "corroborated_by_counterexample",
+              "refuted_by_proof",
+              "model_proven_correspondence_assumed",
+              "unmodeled_scope",
+              "inconclusive"
+            ]
+          },
+          "proof_strength": {
+            "enum": [
+              "COUNTEREXAMPLE_CHECKED",
+              "SOURCE_PROPERTY_PROVEN",
+              "MODEL_PROVEN",
+              "NONE"
+            ]
+          },
+          "correspondence_status": {
+            "enum": [
+              "EXCERPT_SHA256_VERIFIED",
+              "SOURCE_CORRESPONDENCE_ASSUMED",
+              "EXCERPT_MISMATCH",
+              "UNMODELED"
+            ]
+          },
+          "result_ref": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "path",
+              "sha256"
+            ],
+            "properties": {
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512
+              },
+              "sha256": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{64}$"
+              }
+            }
+          },
+          "witness_ref": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "path",
+                  "sha256"
+                ],
+                "properties": {
+                  "path": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 512
+                  },
+                  "sha256": {
+                    "type": "string",
+                    "pattern": "^[0-9a-f]{64}$"
+                  }
+                }
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      }
+    },
+    "gaps": {
+      "type": "array",
+      "maxItems": 256,
+      "items": {
+        "type": "string",
+        "maxLength": 512
+      }
+    }
+  }
+}

@@ -67,6 +67,7 @@ from appsec_review.jobs.job_final_report_publication.pdf import (
     valid_pdf,
 )
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
+from appsec_review.lean.consumer import load_lean_verification_context
 from appsec_review.reporting.detailed_finding_report import (
     CpgSliceIndex,
     _extract_primary_location,
@@ -863,6 +864,12 @@ def _load_verified_upstream(run_root: Path, gate_schemas: SchemaSet) -> dict[str
         _verify_package_accounting(gate)
         _verify_bindings(run_root, gate)
         bound_dossiers = _bind_gate_dossiers(run_root, gate)
+        gate_bound_set = {
+            (str(row["path"]), str(row["sha256"]))
+            for row in (gate.get("bindings") or ())
+            if isinstance(row, Mapping) and isinstance(row.get("path"), str) and isinstance(row.get("sha256"), str)
+        }
+        lean_view = load_lean_verification_context(run_root, bound_set=gate_bound_set)
 
         gate_snap = str(gate_up.handoff.get("target_snapshot") or "none")
         cg_info = _resolve_optional_code_graph(
@@ -880,6 +887,8 @@ def _load_verified_upstream(run_root: Path, gate_schemas: SchemaSet) -> dict[str
         "gate": gate,
         "bound_dossiers": bound_dossiers,
         "build_binaries": build_binaries,
+        "lean_verification_status": lean_view.verification_status,
+        "lean_verified_count": len(lean_view.items),
         **cg_info,
     }
 
@@ -1136,6 +1145,8 @@ def build_job(
             "cpg_edges_ref": verified["cpg_edges_ref"],
             "code_graph_gap_reason": cg_reason,
             "build_binaries": verified["build_binaries"],
+            "lean_verification_status": verified["lean_verification_status"],
+            "lean_verified_count": verified["lean_verified_count"],
         }
         manifest_path = unit.unit_root / VERIFIED_INPUTS_JSON
         atomic_json(manifest_path, manifest)
@@ -1232,6 +1243,8 @@ def build_job(
                 cpg_fanout_resolved=counts["cpg_fanout_resolved_count"],
                 cpg_cfg_resolved=counts["cpg_cfg_resolved_count"],
                 code_graph_status=loaded["code_graph_status"],
+                lean_verification_status=loaded.get("lean_verification_status", "unavailable"),
+                lean_verified_count=int(loaded.get("lean_verified_count", 0)),
                 duration_ms=max(0, round((time.monotonic() - started) * 1000)),
             )
             return {

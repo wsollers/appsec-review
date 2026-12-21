@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_codeql_analysis"]
-last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
+last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 
 # job_codeql_analysis — Visual Architecture & Dataflow Dossier
@@ -21,7 +21,7 @@ last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 | **Steps / Tasks** | 3 steps / 3 tasks (max workers: `2`) |
 | **Accepted Inputs** | 50 artifacts (26 required, 24 optional) from 10 upstream producer(s) |
 | **Published Datasets** | 6 datasets (1 indexed, 5 artifact-only) |
-| **Downstream Consumers** | 15 job(s) consume sealed `current/out/` artifacts |
+| **Downstream Consumers** | 16 job(s) consume sealed `current/out/` artifacts |
 | **Retrieval Indexes / MCP** | `observations` / `coverage`, `query_codeql`, `query_dataset_inventory`, `query_hotspots` |
 | **Bound Tools** | Container: None · Internal: None |
 | **Model / Guidance** | None (deterministic / non-LLM) |
@@ -77,13 +77,13 @@ flowchart LR
     DN3["job_dossier_publication<br/>4 artifact(s)"]:::down
     DN4["job_final_publication_gate<br/>1 artifact(s)"]:::down
     DN5["job_inference_security_review<br/>4 artifact(s)"]:::down
-    DN6["job_openvex_export<br/>1 artifact(s)"]:::down
-    DN7["job_owasp_control_assessment<br/>1 artifact(s)"]:::down
-    DN8["job_poc_generation<br/>4 artifact(s)"]:::down
-    DN9["job_remediation_planning<br/>4 artifact(s)"]:::down
-    DN10["job_review_data_indexing<br/>6 artifact(s)"]:::down
-    DN11["job_review_package_assembly<br/>4 artifact(s)"]:::down
-    DN_MORE["+3 more downstream jobs"]:::down
+    DN6["job_lean_finding_verification<br/>4 artifact(s)"]:::down
+    DN7["job_openvex_export<br/>1 artifact(s)"]:::down
+    DN8["job_owasp_control_assessment<br/>1 artifact(s)"]:::down
+    DN9["job_poc_generation<br/>4 artifact(s)"]:::down
+    DN10["job_remediation_planning<br/>4 artifact(s)"]:::down
+    DN11["job_review_data_indexing<br/>6 artifact(s)"]:::down
+    DN_MORE["+4 more downstream jobs"]:::down
   end
   UP0 --> ENGINE
   UP1 --> ENGINE

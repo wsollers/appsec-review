@@ -1,0 +1,140 @@
+<svg xmlns="http://www.w3.org/2000/svg" role="img" fill="#162b3a" aria-labelledby="title desc" font-family="sans-serif" viewBox="0 0 1711 1792">
+  <title id="title">Lean 4 baseline formalization verification, forked finding verification, and 3-layer fault barrier</title>
+  <desc id="desc">Three panels illustrate baseline target formalization verification in job_lean_formalization, forked candidate finding verification and epistemic verdicts in job_lean_finding_verification, and the 3-layer non-halting fault barrier with 2 CPU / 4 GiB offline tool-lean caps.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="10" refY="5" markerWidth="5" markerHeight="5" orient="auto">
+      <path d="M0 0 L10 5 L0 10 z" fill="#334155" />
+    </marker>
+  </defs>
+  <rect width="100%" height="100%" fill="white" />
+  <text x="28" y="39" font-size="24" font-weight="bold">Lean 4 Formalization &amp; Forked Finding Verification Architecture</text>
+  <text x="28" y="66" font-size="14">Operator &amp; epistemic map  /  offline tool-lean (2 CPU, 4 GiB)  /  layout computed via layout_dfd</text>
+  <g transform="translate(0 96)">
+    <text x="28" y="22" font-size="20" fill="#186456" font-weight="bold">01   Baseline formalization verification (job_lean_formalization)</text>
+    <text x="28" y="45" font-size="13.5">Python verifies check-sources.sh SHA-256 excerpts without executing shell code; tool-lean replays Lake + leanchecker offline.</text>
+    <g transform="translate(0 -42)">
+      <rect x="470" y="110" width="1132" height="332" rx="10" fill="#f8fafc" stroke="#186456" stroke-width="1.5" stroke-dasharray="6 4" fill-opacity="0.55" />
+      <text x="482.0" y="125.0" font-size="12" fill="#186456" font-weight="bold">Async baseline formalization (job_lean_formalization, workers = 2)</text>
+      <polyline points="712,387 817,387 817,84 1255,84 1255,348 1360,348" fill="none" stroke="#186456" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="1150,227 1330,227 1330,195 1360,195" fill="none" stroke="#186456" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="712,284 817,284 817,468 1255,468 1255,298 1360,298" fill="none" stroke="#186456" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="712,234 742,234 742,227 922,227" fill="none" stroke="#186456" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="260,348 280,348 280,387 484,387" fill="none" stroke="#186456" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="260,298 320,298 320,259 484,259" fill="none" stroke="#186456" stroke-width="2" marker-end="url(#arrow)" />
+      <rect x="32" y="276" width="228" height="94" rx="8" fill="#ffffff" stroke="#186456" stroke-width="2" />
+      <text x="146.0" y="308.0" font-size="14" text-anchor="middle" font-weight="bold">Target formalization/</text>
+      <text x="146.0" y="327.0" font-size="11.5" text-anchor="middle">Lake package, coverage.md,</text>
+      <text x="146.0" y="344.0" font-size="11" fill="#334155" text-anchor="middle">&amp; check-sources.sh digests</text>
+      <rect x="484" y="212" width="228" height="94" rx="8" fill="#f7fafc" stroke="#186456" stroke-width="2" />
+      <text x="598.0" y="244.0" font-size="14" text-anchor="middle" font-weight="bold">Python SHA-256 check</text>
+      <text x="598.0" y="263.0" font-size="11.5" text-anchor="middle">Parses check-sources.sh;</text>
+      <text x="598.0" y="280.0" font-size="11" fill="#334155" text-anchor="middle">never runs target shell</text>
+      <rect x="484" y="344" width="228" height="86" rx="8" fill="#f7fafc" stroke="#186456" stroke-width="2" />
+      <text x="598.0" y="372.0" font-size="14" text-anchor="middle" font-weight="bold">Coverage &amp; law parser</text>
+      <text x="598.0" y="391.0" font-size="11.5" text-anchor="middle">Partial / Excluded / Unsupported</text>
+      <text x="598.0" y="408.0" font-size="11" fill="#334155" text-anchor="middle">Whole-Value vs Projection</text>
+      <rect x="922" y="184" width="228" height="86" rx="8" fill="#f7fafc" stroke="#186456" stroke-width="2" />
+      <text x="1036.0" y="212.0" font-size="14" text-anchor="middle" font-weight="bold">Offline tool-lean replay</text>
+      <text x="1036.0" y="231.0" font-size="11.5" text-anchor="middle">lake build + leanchecker</text>
+      <text x="1036.0" y="248.0" font-size="11" fill="#334155" text-anchor="middle">+ #print axioms &amp; neg ctrl</text>
+      <rect x="1360" y="152" width="228" height="86" rx="4" fill="#f7fafc" stroke="#186456" stroke-width="2" />
+      <text x="1474.0" y="180.0" font-size="14" text-anchor="middle" font-weight="bold">Sealed .olean cache</text>
+      <text x="1474.0" y="199.0" font-size="11.5" text-anchor="middle">lean_build_cache (dir) +</text>
+      <text x="1474.0" y="216.0" font-size="11" fill="#334155" text-anchor="middle">lean-formalization-summary/1</text>
+      <rect x="1360" y="276" width="228" height="94" rx="4" fill="#f7fafc" stroke="#186456" stroke-width="2" />
+      <text x="1474.0" y="308.0" font-size="14" text-anchor="middle" font-weight="bold">Coverage &amp; scope map</text>
+      <text x="1474.0" y="327.0" font-size="11.5" text-anchor="middle">lean_formalization_coverage</text>
+      <text x="1474.0" y="344.0" font-size="11" fill="#334155" text-anchor="middle">lean-formalization-coverage/1</text>
+    </g>
+  </g>
+  <g transform="translate(0 534)">
+    <text x="28" y="22" font-size="20" fill="#285888" font-weight="bold">02   Forked finding verification &amp; epistemic verdicts (job_lean_finding_verification)</text>
+    <text x="28" y="45" font-size="13.5">Candidate findings fork alongside LLM lanes; only excerpt-verified whole-value theorems earn SOURCE_PROPERTY_PROVEN.</text>
+    <g transform="translate(0 -42.4167)">
+      <rect x="470.05" y="110.417" width="1208.9" height="496.167" rx="10" fill="#f8fafc" stroke="#285888" stroke-width="1.5" stroke-dasharray="6 4" fill-opacity="0.55" />
+      <text x="482.05" y="125.42" font-size="12" fill="#285888" font-weight="bold">Forked Lean verifier (job_lean_finding_verification, workers = 2)</text>
+      <rect x="470.05" y="612.58" width="694" height="156" rx="10" fill="#f8fafc" stroke="#285888" stroke-width="1.5" stroke-dasharray="6 4" fill-opacity="0.55" />
+      <text x="482.05" y="627.58" font-size="12" fill="#285888" font-weight="bold">Parallel LLM &amp; publication join</text>
+      <polyline points="260.05,294.417 280.05,294.417 280.05,677.583 484.05,677.583" fill="none" stroke="#285888" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="260.05,244.417 320.05,244.417 320.05,199.417 484.05,199.417" fill="none" stroke="#285888" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="1150.05,214.417 1320.95,214.417 1320.95,390.583 1436.95,390.583" fill="none" stroke="#285888" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="1150.05,174.417 1344.95,174.417 1344.95,268.583 1436.95,268.583" fill="none" stroke="#285888" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="1150.05,254.417 1296.95,254.417 1296.95,522.583 1436.95,522.583" fill="none" stroke="#285888" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="712.05,677.583 772.05,677.583 772.05,696.583 922.05,696.583" fill="none" stroke="#285888" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="712.05,174.417 732.05,174.417 732.05,214.417 922.05,214.417" fill="none" stroke="#285888" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="712.05,224.417 817.05,224.417 817.05,84.4167 1293.5,84.4167 1293.5,228.583 1436.95,228.583" fill="none" stroke="#285888" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="1436.95,440.583 1392.95,440.583 1392.95,696.583 1150.05,696.583" fill="none" stroke="#285888" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="1436.95,308.583 1368.95,308.583 1368.95,656.583 1150.05,656.583" fill="none" stroke="#285888" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="1436.95,572.583 1416.95,572.583 1416.95,736.583 1150.05,736.583" fill="none" stroke="#285888" stroke-width="2" marker-end="url(#arrow)" />
+      <rect x="32.05" y="222.417" width="228" height="94" rx="8" fill="#ffffff" stroke="#285888" stroke-width="2" />
+      <text x="146.05" y="254.42" font-size="14" text-anchor="middle" font-weight="bold">Inference review fork</text>
+      <text x="146.05" y="273.42" font-size="11.5" text-anchor="middle">job_inference_security_review</text>
+      <text x="146.05" y="290.42" font-size="11" fill="#334155" text-anchor="middle">scores_and_findings + ledger</text>
+      <rect x="484.05" y="152.417" width="228" height="94" rx="8" fill="#f7fafc" stroke="#285888" stroke-width="2" />
+      <text x="598.05" y="184.42" font-size="14" text-anchor="middle" font-weight="bold">lean_obligation_writer</text>
+      <text x="598.05" y="203.42" font-size="11.5" text-anchor="middle">3-retry ResponseContract;</text>
+      <text x="598.05" y="220.42" font-size="11" fill="#334155" text-anchor="middle">coverage.md scope intersect</text>
+      <rect x="484.05" y="634.583" width="228" height="86" rx="8" fill="#f7fafc" stroke="#285888" stroke-width="2" />
+      <text x="598.05" y="662.58" font-size="14" text-anchor="middle" font-weight="bold">Parallel LLM lanes</text>
+      <text x="598.05" y="681.58" font-size="11.5" text-anchor="middle">Adjudicated findings ||</text>
+      <text x="598.05" y="698.58" font-size="11" fill="#334155" text-anchor="middle">job_remediation_planning</text>
+      <rect x="922.05" y="152.417" width="228" height="124" rx="8" fill="#f7fafc" stroke="#285888" stroke-width="2" />
+      <text x="1036.05" y="199.42" font-size="14" text-anchor="middle" font-weight="bold">tool-lean kernel check</text>
+      <text x="1036.05" y="218.42" font-size="11.5" text-anchor="middle">Cached .olean + Mathlib;</text>
+      <text x="1036.05" y="235.42" font-size="11" fill="#334155" text-anchor="middle">-DwarningAsError + leanchecker</text>
+      <rect x="922.05" y="634.583" width="228" height="124" rx="8" fill="#f7fafc" stroke="#285888" stroke-width="2" />
+      <text x="1036.05" y="681.58" font-size="14" text-anchor="middle" font-weight="bold">Downstream join &amp; gate</text>
+      <text x="1036.05" y="700.58" font-size="11.5" text-anchor="middle">job_poc_generation, dossiers,</text>
+      <text x="1036.05" y="717.58" font-size="11" fill="#334155" text-anchor="middle">gate, final &amp; detailed report</text>
+      <rect x="1436.95" y="206.583" width="228" height="124" rx="4" fill="#f7fafc" stroke="#285888" stroke-width="2" />
+      <text x="1550.95" y="253.58" font-size="14" text-anchor="middle" font-weight="bold">Pass-through scope</text>
+      <text x="1550.95" y="272.58" font-size="11.5" text-anchor="middle">unmodeled_scope / inconclusive</text>
+      <text x="1550.95" y="289.58" font-size="11" fill="#334155" text-anchor="middle">Zero false refutations</text>
+      <rect x="1436.95" y="368.583" width="228" height="94" rx="4" fill="#f7fafc" stroke="#285888" stroke-width="2" />
+      <text x="1550.95" y="400.58" font-size="14" text-anchor="middle" font-weight="bold">Corroborated witness</text>
+      <text x="1550.95" y="419.58" font-size="11.5" text-anchor="middle">corroborated_by_counterexample</text>
+      <text x="1550.95" y="436.58" font-size="11" fill="#334155" text-anchor="middle">COUNTEREXAMPLE_CHECKED</text>
+      <rect x="1436.95" y="500.583" width="228" height="94" rx="4" fill="#f7fafc" stroke="#285888" stroke-width="2" />
+      <text x="1550.95" y="532.58" font-size="14" text-anchor="middle" font-weight="bold">Safety proof verdicts</text>
+      <text x="1550.95" y="551.58" font-size="11.5" text-anchor="middle">SOURCE_PROPERTY_PROVEN vs</text>
+      <text x="1550.95" y="568.58" font-size="11" fill="#334155" text-anchor="middle">MODEL_PROVEN (assumed)</text>
+    </g>
+  </g>
+  <g transform="translate(0 1298.16)">
+    <text x="28" y="22" font-size="20" fill="#5b3e82" font-weight="bold">03   3-layer non-halting fault barrier &amp; hard resource caps</text>
+    <text x="28" y="45" font-size="13.5">Container caps isolate OOM/CPU; unit/job wrappers convert faults to COMPLETED_WITH_GAPS; optional=True joins never halt.</text>
+    <g transform="translate(0 -4)">
+      <rect x="470.1" y="72" width="1136.8" height="274" rx="10" fill="#f8fafc" stroke="#5b3e82" stroke-width="1.5" stroke-dasharray="6 4" fill-opacity="0.55" />
+      <text x="482.1" y="87.0" font-size="12" fill="#5b3e82" font-weight="bold">3-layer containment (runner.py + fault_barrier.py + consumer.py)</text>
+      <polyline points="712.1,158 922.1,158" fill="none" stroke="#5b3e82" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="1150.1,159 1314.9,159 1314.9,136 1364.9,136" fill="none" stroke="#5b3e82" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="1150.1,312 1284.9,312 1284.9,417 1364.9,417" fill="none" stroke="#5b3e82" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="260.1,158 484.1,158" fill="none" stroke="#5b3e82" stroke-width="2" marker-end="url(#arrow)" />
+      <polyline points="1364.9,186 1344.9,186 1344.9,262 1150.1,262" fill="none" stroke="#5b3e82" stroke-width="2" marker-end="url(#arrow)" />
+      <rect x="32.1" y="115" width="228" height="86" rx="8" fill="#ffffff" stroke="#5b3e82" stroke-width="2" />
+      <text x="146.1" y="143.0" font-size="14" text-anchor="middle" font-weight="bold">Offline Lean invocation</text>
+      <text x="146.1" y="162.0" font-size="11.5" text-anchor="middle">tool-lean:4.37.1 (--network none)</text>
+      <text x="146.1" y="179.0" font-size="11" fill="#334155" text-anchor="middle">-M 3072 -T 200000 threads=2</text>
+      <rect x="484.1" y="115" width="228" height="86" rx="8" fill="#f7fafc" stroke="#5b3e82" stroke-width="2" />
+      <text x="598.1" y="143.0" font-size="14" text-anchor="middle" font-weight="bold">Layer 1: Container caps</text>
+      <text x="598.1" y="162.0" font-size="11.5" text-anchor="middle">docker run --rm --cpus 2</text>
+      <text x="598.1" y="179.0" font-size="11" fill="#334155" text-anchor="middle">--memory 4g --memory-swap 4g</text>
+      <rect x="922.1" y="116" width="228" height="86" rx="8" fill="#f7fafc" stroke="#5b3e82" stroke-width="2" />
+      <text x="1036.1" y="144.0" font-size="14" text-anchor="middle" font-weight="bold">Layer 2: Fault barrier</text>
+      <text x="1036.1" y="163.0" font-size="11.5" text-anchor="middle">wrap_non_halting_{unit,job}</text>
+      <text x="1036.1" y="180.0" font-size="11" fill="#334155" text-anchor="middle">record_gap + fallback JSON</text>
+      <rect x="922.1" y="240" width="228" height="94" rx="8" fill="#f7fafc" stroke="#5b3e82" stroke-width="2" />
+      <text x="1036.1" y="272.0" font-size="14" text-anchor="middle" font-weight="bold">Layer 3: Optional join</text>
+      <text x="1036.1" y="291.0" font-size="11.5" text-anchor="middle">All 8 Artifacts optional=True</text>
+      <text x="1036.1" y="308.0" font-size="11" fill="#334155" text-anchor="middle">Pinned gate/report schemas</text>
+      <rect x="1364.9" y="114" width="228" height="94" rx="4" fill="#f7fafc" stroke="#5b3e82" stroke-width="2" />
+      <text x="1478.9" y="146.0" font-size="14" text-anchor="middle" font-weight="bold">Sealed degraded / N/A</text>
+      <text x="1478.9" y="165.0" font-size="11.5" text-anchor="middle">COMPLETED_WITH_GAPS or</text>
+      <text x="1478.9" y="182.0" font-size="11" fill="#334155" text-anchor="middle">NOT_APPLICABLE + gaps.jsonl</text>
+      <rect x="1364.9" y="374" width="228" height="86" rx="4" fill="#f7fafc" stroke="#5b3e82" stroke-width="2" />
+      <text x="1478.9" y="402.0" font-size="14" text-anchor="middle" font-weight="bold">Non-halting review run</text>
+      <text x="1478.9" y="421.0" font-size="11.5" text-anchor="middle">Pipeline completes cleanly;</text>
+      <text x="1478.9" y="438.0" font-size="11" fill="#334155" text-anchor="middle">producer-gap/1 stays visible</text>
+    </g>
+  </g>
+</svg>

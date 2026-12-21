@@ -58,6 +58,9 @@ SPECIALIZED_WORKERS = {
     "remediation_reviewer": Worker("job_remediation_validation", "remediation_reviewer",
         "remediation_assessment", "appsec-review/worker-turn/1", "relation_id",
         skill="stateful-invariant-analysis"),
+    "lean_obligation": Worker("job_lean_finding_verification", "lean_obligation_writer",
+        "formulate_lean_obligation", "appsec-review/lean-obligation-proposal/1", "modeled_symbol",
+        skill="lean-finding-verification"),
 }
 BUILD_FAMILIES = ("native", "rust", "go", "java", "node", "dotnet", "python", "php", "wasm")
 REVIEW_DISPATCHED = frozenset({
@@ -123,7 +126,7 @@ def worker_bundle(repository_root: Path, worker_id: str, *, family: str | None =
         role_text = (role_record["responsibility"] if worker_id == "post_build" else
                      _read(root, role_path, role))
     _validate_selected(role_text, owner=role, tools=tools)
-    if worker_id.startswith("native_") or worker_id.startswith("remediation_"):
+    if worker_id.startswith(("native_", "remediation_", "lean_")):
         validate_procedure_text(role, role_text, tools)
     sections = [{"name": "role", "id": role, "text": role_text,
                  "record": role_record, "source_sha256": text_sha256(role_text)}]
@@ -156,7 +159,7 @@ def worker_bundle(repository_root: Path, worker_id: str, *, family: str | None =
         if "procedure" in supplied and supplied["procedure"] != procedure.text:
             raise GuidanceError("selected procedure differs from its registered runtime skill")
         _validate_selected(procedure.body, owner=procedure.name, tools=tools)
-        if worker_id.startswith(("native_", "remediation_")):
+        if worker_id.startswith(("native_", "remediation_", "lean_")):
             validate_procedure_text(worker.task, task_text, tools)
             validate_procedure_text(worker.skill, procedure.body, tools)
         sections.append({"name": "procedures", "items": [{

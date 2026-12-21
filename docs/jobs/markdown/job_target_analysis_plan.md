@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "target acquisition and build"
 status: "current"
 jobs: ["job_target_analysis_plan"]
-last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
+last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 
 # job_target_analysis_plan — Visual Architecture & Dataflow Dossier
@@ -21,7 +21,7 @@ last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 | **Steps / Tasks** | 3 steps / 7 tasks (max workers: `1`) |
 | **Accepted Inputs** | 12 artifacts (11 required, 1 optional) from 4 upstream producer(s) |
 | **Published Datasets** | 3 datasets (1 indexed, 2 artifact-only) |
-| **Downstream Consumers** | 17 job(s) consume sealed `current/out/` artifacts |
+| **Downstream Consumers** | 18 job(s) consume sealed `current/out/` artifacts |
 | **Retrieval Indexes / MCP** | `analysis` / `coverage`, `find`, `query_dataset_inventory`, `search`, `trace` |
 | **Bound Tools** | Container: None · Internal: None |
 | **Model / Guidance** | Providers: `claude-cli` · Models: `claude-haiku-5-5` · Specialized workers: 1 |
@@ -77,10 +77,10 @@ flowchart LR
     DN6["job_independent_review_club<br/>2 artifact(s)"]:::down
     DN7["job_inference_security_review<br/>3 artifact(s)"]:::down
     DN8["job_language_build<br/>3 artifact(s)"]:::down
-    DN9["job_owasp_control_assessment<br/>1 artifact(s)"]:::down
-    DN10["job_poc_generation<br/>3 artifact(s)"]:::down
-    DN11["job_post_build_security_assessment<br/>3 artifact(s)"]:::down
-    DN_MORE["+5 more downstream jobs"]:::down
+    DN9["job_lean_finding_verification<br/>3 artifact(s)"]:::down
+    DN10["job_owasp_control_assessment<br/>1 artifact(s)"]:::down
+    DN11["job_poc_generation<br/>3 artifact(s)"]:::down
+    DN_MORE["+6 more downstream jobs"]:::down
   end
   UP0 --> ENGINE
   UP1 --> ENGINE

@@ -326,13 +326,17 @@ def test_the_job_reads_no_target_tree_so_it_is_not_a_target_job() -> None:
 
 
 def test_poc_precedes_the_gate_and_the_report_reads_only_the_gate() -> None:
+    from appsec_review.orchestration.topology import upstream_closure
+
     config = load_config(ROOT / "appsec-review.toml")
     registry = builtin_registry()
     enabled = {job for job in registry.job_ids() if job_is_enabled(config, job)}
     off = wave1_dependencies(enabled - {JOB_ID})
     on = wave1_dependencies(enabled | {JOB_ID})
     assert JOB_ID not in off and off["job_final_report_publication"] == ("job_final_publication_gate",)
-    assert "job_inference_security_review" in on[JOB_ID] and "job_final_publication_gate" not in on[JOB_ID]
+    ancestors = upstream_closure(JOB_ID, on, set(on))
+    assert "job_inference_security_review" in ancestors and "job_final_publication_gate" not in ancestors
+    assert "job_lean_finding_verification" in on[JOB_ID]
     assert on["job_final_report_publication"] == ("job_final_publication_gate",)
     order = list(on)
     assert order.index(JOB_ID) < order.index("job_final_publication_gate") < order.index("job_final_report_publication")
@@ -383,6 +387,7 @@ def test_the_dataset_declarations_are_valid_and_name_the_real_steps_and_consumer
     expected_consumes = {
         *(art.job for art in SOURCE_CONTEXT_ARTIFACTS),
         "job_inference_security_review",
+        "job_lean_finding_verification",
         "job_language_build",
     }
     assert {art.job for art in CONSUMES} == expected_consumes

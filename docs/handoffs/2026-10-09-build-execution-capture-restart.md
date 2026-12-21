@@ -4,7 +4,7 @@ kind: "history"
 subsystem: "target acquisition and build"
 status: "historical"
 jobs: ["job_language_build", "job_project_build"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 # Build execution capture restart handoff — 2026-10-09
 

@@ -449,8 +449,120 @@ def _effectiveness_funnel_lines(funnel: Mapping[str, Any]) -> list[str]:
     return lines
 
 
+def _lean_verification_lines(lean_context: Any) -> list[str]:
+    if lean_context is None:
+        return []
+    if isinstance(lean_context, Mapping):
+        available = bool(lean_context.get("available", False))
+        form_status = str(lean_context.get("formalization_status") or "unavailable")
+        verif_status = str(lean_context.get("verification_status") or "unavailable")
+        form_summary = lean_context.get("formalization_summary")
+        verif_summary = lean_context.get("verification_summary")
+        raw_items = lean_context.get("items") or ()
+        raw_gaps = lean_context.get("gaps") or ()
+    else:
+        available = bool(getattr(lean_context, "available", False))
+        form_status = str(getattr(lean_context, "formalization_status", "unavailable") or "unavailable")
+        verif_status = str(getattr(lean_context, "verification_status", "unavailable") or "unavailable")
+        form_summary = getattr(lean_context, "formalization_summary", None)
+        verif_summary = getattr(lean_context, "verification_summary", None)
+        raw_items = getattr(lean_context, "items", ()) or ()
+        raw_gaps = getattr(lean_context, "gaps", ()) or ()
+
+    items_list = list(raw_items) if isinstance(raw_items, Sequence) and not isinstance(raw_items, (str, bytes)) else []
+    gaps_list = [str(g) for g in raw_gaps if isinstance(g, str) and g.strip()] if isinstance(raw_gaps, Sequence) and not isinstance(raw_gaps, (str, bytes)) else []
+
+    if (
+        not available
+        and not items_list
+        and form_status in {"unavailable", "not_applicable"}
+        and verif_status in {"unavailable", "not_applicable"}
+        and not gaps_list
+    ):
+        return []
+
+    lines: list[str] = ["### Lean 4 Formalization & Forked Finding Verification", ""]
+    if isinstance(form_summary, Mapping):
+        axiom_audit = form_summary.get("axiom_audit") if isinstance(form_summary.get("axiom_audit"), Mapping) else {}
+        f_counts = form_summary.get("counts") if isinstance(form_summary.get("counts"), Mapping) else {}
+        lines.append(
+            f"- baseline formalization status: {code(form_status)}; "
+            f"build verified {code('yes' if form_summary.get('build_verified') else 'no')}, "
+            f"leanchecker verified {code('yes' if form_summary.get('leanchecker_verified') else 'no')}, "
+            f"axiom audit passed {code('yes' if axiom_audit.get('passed') else 'no')}; "
+            f"modeled files {_fmt_funnel_int(f_counts.get('modeled_files_count'))}, "
+            f"laws {_fmt_funnel_int(f_counts.get('laws_count'))}"
+        )
+    else:
+        lines.append(f"- baseline formalization status: {code(form_status)}")
+
+    v_counts = (
+        verif_summary.get("counts")
+        if isinstance(verif_summary, Mapping) and isinstance(verif_summary.get("counts"), Mapping)
+        else None
+    )
+    if v_counts is not None:
+        lines.append(
+            f"- forked finding verification status: {code(verif_status)}; "
+            f"corroborated counterexamples {_fmt_funnel_int(v_counts.get('corroborated_count'))}, "
+            f"source-property refutations {_fmt_funnel_int(v_counts.get('refuted_source_proven_count'))}, "
+            f"model-only proofs (correspondence assumed) {_fmt_funnel_int(v_counts.get('model_proven_assumed_count'))}, "
+            f"unmodeled {_fmt_funnel_int(v_counts.get('unmodeled_count'))}, "
+            f"inconclusive {_fmt_funnel_int(v_counts.get('inconclusive_count'))}"
+        )
+    else:
+        lines.append(
+            f"- forked finding verification status: {code(verif_status)}; "
+            f"verified finding entries {len(items_list)}"
+        )
+
+    for raw_item in items_list[:64]:
+        res = raw_item.result if hasattr(raw_item, "result") else (raw_item.get("result") if isinstance(raw_item, Mapping) and isinstance(raw_item.get("result"), Mapping) else raw_item)
+        wit = raw_item.witness if hasattr(raw_item, "witness") else (raw_item.get("witness") if isinstance(raw_item, Mapping) and isinstance(raw_item.get("witness"), Mapping) else None)
+        if not isinstance(res, Mapping):
+            continue
+        claim_id = str(res.get("claim_id") or getattr(raw_item, "claim_id", "") or "unknown")
+        pkg_id = res.get("finding_package_id") if isinstance(res.get("finding_package_id"), str) and res.get("finding_package_id") else getattr(raw_item, "finding_package_id", None)
+        ident_txt = f"{code(pkg_id)} (claim {code(claim_id)})" if pkg_id else f"claim {code(claim_id)}"
+        verdict = str(res.get("verdict") or "inconclusive")
+        strength = str(res.get("proof_strength") or "NONE")
+        corr = str(res.get("correspondence_status") or "UNMODELED")
+        decl = res.get("declaration_name")
+        axioms = res.get("axioms_used")
+        decl_part = f", declaration {code(decl)}" if isinstance(decl, str) and decl.strip() else ""
+        ax_part = (
+            f", axioms {code(','.join(str(a) for a in axioms) or 'none')}"
+            if isinstance(axioms, Sequence) and not isinstance(axioms, (str, bytes))
+            else ""
+        )
+        lines.append(
+            f"- {ident_txt}: verdict {code(verdict)}, proof strength {code(strength)}, "
+            f"correspondence {code(corr)}{decl_part}{ax_part}"
+        )
+        if isinstance(wit, Mapping) and isinstance(wit.get("expected_violation"), str) and wit["expected_violation"].strip():
+            lines.append(f"  - counterexample witness: {plain(wit['expected_violation'][:240])}")
+        elif isinstance(res.get("summary"), str) and res["summary"].strip():
+            lines.append(f"  - summary: {plain(res['summary'][:240])}")
+
+    if gaps_list:
+        lines.append(
+            f"- recorded Lean verification gaps ({len(gaps_list)}): "
+            + ", ".join(code(g[:180]) for g in gaps_list[:8])
+        )
+
+    lines.extend([
+        "",
+        "Formal proofs establish properties only over SHA-256-verified whole-value source excerpts "
+        f"({code('SOURCE_PROPERTY_PROVEN')}); model-only projections ({code('MODEL_PROVEN')}) retain "
+        "source-to-model correspondence as an explicit assumption and never silently refute native code findings.",
+        "",
+    ])
+    return lines
+
+
 def render_markdown(report: Mapping[str, Any], *, evidence_ids: int, gap_ids: int,
-                    dossier_formats: Mapping[str, Mapping[str, Mapping[str, str]] | None] | None = None) -> str:
+                    dossier_formats: Mapping[str, Mapping[str, Mapping[str, str]] | None] | None = None,
+                    lean_context: Any | None = None) -> str:
     settings = {"evidence": evidence_ids, "gaps": gap_ids}
     status, summary = report["status"], report["summary"]
     counts, accounting = summary["package_counts"], summary["accounting"]
@@ -537,6 +649,7 @@ def render_markdown(report: Mapping[str, Any], *, evidence_ids: int, gap_ids: in
                     "source", "compile", "readme", "provenance")))
     lines += [""]
     lines += ["Execution and negative controls: **not performed by policy**. Compilation is not runtime proof.", ""]
+    lines += _lean_verification_lines(lean_context)
     for key, title, artifact_key in (("remediation_planning", "Remediation proposals", "plan"),
                                      ("remediation_validation", "Remediation validation", "validation")):
         section = report[key]

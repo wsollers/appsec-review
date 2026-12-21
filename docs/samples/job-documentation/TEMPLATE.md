@@ -1,10 +1,10 @@
 ---
 title: "Standard Per-Job, Per-Step, and Per-Task Documentation Template"
 kind: "process"
-subsystem: "documentation"
+subsystem: "testing and operations"
 status: "current"
 jobs: []
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 
 # Standard Job / Step / Task Documentation Template

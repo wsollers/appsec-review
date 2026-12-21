@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_cbmc_analysis"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 # CBMC bounded analysis
 
@@ -209,7 +209,7 @@ all selected harnesses in a fresh `attempt_<NNNN>/` directory, seals `out/` read
 and atomically flips `current -> attempt_<NNNN>`. Missing or changed source copies, GOTO,
 discovery/solver output or receipts invalidate reuse even when summary bytes remain unchanged.
 [T-5263](../TODO.md) tracks native rollout/acceptance. See
-[job-local operational tuning](job-tuning.md) and [job_cbmc_analysis](#tuning-and-whole-job-recovery-job_cbmc_analysis).
+[job-local operational tuning](job-tuning.md) and [job_cbmc_analysis](job_cbmc_analysis.md#tuning-and-whole-job-recovery-job_cbmc_analysis).
 ## Manual validation boundary
 
 Focused units fake only external container/upstream service boundaries and exercise parsing,

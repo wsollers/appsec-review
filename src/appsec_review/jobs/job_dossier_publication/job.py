@@ -18,6 +18,9 @@ from appsec_review.jobs.artifacts import (
     DOSSIER_PUBLICATIONS,
     INFERENCE_REVIEW_PACKAGES,
     LEAD_TRIAGE,
+    LEAN_FINDING_RESULTS,
+    LEAN_FINDING_VERIFICATION_SUMMARY,
+    LEAN_FINDING_WITNESSES,
     POC_GENERATION_SUMMARY,
     POC_REPRODUCERS,
     POC_WRITER_CELLS,
@@ -40,6 +43,7 @@ from appsec_review.jobs.completion_contracts import (
     DOSSIER_PUBLICATION_HANDOFF_SCHEMA, DOSSIER_PUBLICATION_JOB, DOSSIER_PUBLICATION_SCHEMA, DossierKind,
 )
 from appsec_review.jobs.job_inference_security_review.schemas import SCHEMA_DIRECTORY, SchemaSet
+from appsec_review.lean.consumer import load_lean_verification_context
 from appsec_review.reporting.dossiers import DossierLimits, audit_relation_ids, build_dossier
 from appsec_review.reporting.dossier_render import render_dossier
 from appsec_review.reporting.dossier_receipts import verify_additional_formats
@@ -76,6 +80,9 @@ CONSUMES = dedup_artifacts(
     REMEDIATION_PROPOSALS,
     REMEDIATION_VALIDATION_SUMMARY,
     REMEDIATION_VALIDATION_RECEIPTS,
+    LEAN_FINDING_VERIFICATION_SUMMARY,
+    LEAN_FINDING_RESULTS,
+    LEAN_FINDING_WITNESSES,
 )
 TOPOLOGY = {"load": ("verify_inputs",), "dossiers": ("create",), "acceptance": ("publish_handoff",)}
 
@@ -350,6 +357,7 @@ def build_job(*, repository_root: Path | None = None, review_loader: Callable[..
         unit.job.events.write("DOSSIER_BATCH_PLANNED", admitted=len(admitted), selected=len(selected),
                               omitted=len(capped), max_dossiers=settings.max_dossiers)
         core = core_factory(root, document["source_manifest"]) if selected else None
+        lean_view = load_lean_verification_context(root) if selected else None
         limits = DossierLimits(settings.max_text_chars, settings.max_code_lines, settings.max_code_chars,
                                settings.max_evidence_rows, settings.max_source_excerpts)
         repo_root = repo(unit)
@@ -403,6 +411,16 @@ def build_job(*, repository_root: Path | None = None, review_loader: Callable[..
                             and "synthetic_fixture_only" in (claim_row.get("preconditions") or ())
                         )
                     )
+                    matched_lean = (
+                        lean_view.match_finding(
+                            finding_package_id=key,
+                            finding_package_sha256=str(finding.get("sha256") or ""),
+                            claim_id=finding["claim_id"],
+                        )
+                        if lean_view is not None
+                        else None
+                    )
+                    lean_kwargs = {"lean_verification": matched_lean.as_dict()} if matched_lean is not None else {}
                     model = build_dossier(
                         run_id=root.name, kind=kind, finding=finding, claim=claim_row,
                         relations=relations, excerpts=sources, poc=poc, poc_source=poc_source,
@@ -423,7 +441,8 @@ def build_job(*, repository_root: Path | None = None, review_loader: Callable[..
                                     "settings_sha256": settings.settings_sha256(),
                                     "source_manifest": document["source_manifest"],
                                     "attack_chain_manifest": document["attack_chain_manifest"]},
-                        remediate_missing_relations=should_remediate_relations)
+                        remediate_missing_relations=should_remediate_relations,
+                        **lean_kwargs)
                     for mgap in model.get("gaps") or ():
                         if isinstance(mgap, str) and mgap.startswith("dossier_missing_projection_relations:"):
                             from appsec_review.inference.input_verification import emit_input_remediation_event

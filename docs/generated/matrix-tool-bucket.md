@@ -4,7 +4,7 @@ kind: "generated"
 subsystem: "runtime interchange"
 status: "current"
 jobs: []
-last reconciled: "11685311656313210b15a1d591dfa6f4de61a96b"
+last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 
 <!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py, docs/intelligence-buckets.json, src/appsec_review/tool_inputs.py, src/appsec_review/jobs/cataloging.py, src/appsec_review/review/capability.py by scripts/generate-docs.py; do not edit -->
@@ -34,6 +34,7 @@ Bindings are source declarations, not observed launches. Input compatibility is 
 | `tool-hadolint` | `scanner_observations` | `job_evidence_collection`<br>`job_evidence_collection.configuration.hadolint_scan` | Undeclared; see gap | enabled | [T-157](../TODO.md) |
 | `tool-infer` | `scanner_observations` | Undeclared; see gap<br>Undeclared; see gap | Undeclared; see gap | enabled | [T-147](../TODO.md), [T-157](../TODO.md) |
 | `tool-joern` | `dataflow` | Undeclared; see gap<br>Undeclared; see gap | Undeclared; see gap | enabled | [T-147](../TODO.md), [T-157](../TODO.md) |
+| `tool-lean` | `review_products` | Undeclared; see gap<br>Undeclared; see gap | Undeclared; see gap | enabled | [T-147](../TODO.md), [T-157](../TODO.md) |
 | `tool-mobsfscan` | `scanner_observations` | `job_evidence_collection`<br>`job_evidence_collection.source_sast.mobsfscan_scan` | `Java`, `Kotlin`, `Swift` | enabled | None |
 | `tool-native-cpp` | `build_and_deployment` | Undeclared; see gap<br>Undeclared; see gap | Undeclared; see gap | enabled | [T-147](../TODO.md), [T-157](../TODO.md) |
 | `tool-opengrep` | `scanner_observations` | `job_evidence_collection`<br>`job_evidence_collection.source_sast.opengrep_scan` | `C`, `C++`, `C/C++` (+1 in JSON) | enabled | None |

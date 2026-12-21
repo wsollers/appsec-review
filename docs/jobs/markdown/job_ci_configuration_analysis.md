@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: ["job_ci_configuration_analysis"]
-last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
+last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 
 # job_ci_configuration_analysis — Visual Architecture & Dataflow Dossier
@@ -21,7 +21,7 @@ last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 | **Steps / Tasks** | 7 steps / 51 tasks (max workers: `8`) |
 | **Accepted Inputs** | 7 artifacts (7 required, 0 optional) from 1 upstream producer(s) |
 | **Published Datasets** | 4 datasets (2 indexed, 2 artifact-only) |
-| **Downstream Consumers** | 14 job(s) consume sealed `current/out/` artifacts |
+| **Downstream Consumers** | 15 job(s) consume sealed `current/out/` artifacts |
 | **Retrieval Indexes / MCP** | `evidence`, `observations` / `coverage`, `query_ci_configuration`, `query_dataset_inventory`, `query_precomputed` |
 | **Bound Tools** | Container: `tool-actionlint`, `tool-checkov`, `tool-zizmor` · Internal: `ci-jenkins-structural`, `ci-schema`, `ci-teamcity-structural`, `supported_discovery_without_linter` |
 | **Model / Guidance** | None (deterministic / non-LLM) |
@@ -72,14 +72,14 @@ flowchart LR
     DN2["job_final_publication_gate<br/>1 artifact(s)"]:::down
     DN3["job_independent_review_club<br/>3 artifact(s)"]:::down
     DN4["job_inference_security_review<br/>3 artifact(s)"]:::down
-    DN5["job_openvex_export<br/>1 artifact(s)"]:::down
-    DN6["job_owasp_control_assessment<br/>2 artifact(s)"]:::down
-    DN7["job_poc_generation<br/>3 artifact(s)"]:::down
-    DN8["job_remediation_planning<br/>3 artifact(s)"]:::down
-    DN9["job_review_data_indexing<br/>4 artifact(s)"]:::down
-    DN10["job_review_package_assembly<br/>3 artifact(s)"]:::down
-    DN11["job_review_prioritization<br/>3 artifact(s)"]:::down
-    DN_MORE["+2 more downstream jobs"]:::down
+    DN5["job_lean_finding_verification<br/>3 artifact(s)"]:::down
+    DN6["job_openvex_export<br/>1 artifact(s)"]:::down
+    DN7["job_owasp_control_assessment<br/>2 artifact(s)"]:::down
+    DN8["job_poc_generation<br/>3 artifact(s)"]:::down
+    DN9["job_remediation_planning<br/>3 artifact(s)"]:::down
+    DN10["job_review_data_indexing<br/>4 artifact(s)"]:::down
+    DN11["job_review_package_assembly<br/>3 artifact(s)"]:::down
+    DN_MORE["+3 more downstream jobs"]:::down
   end
   UP0 --> ENGINE
   SEAL --> DN0
@@ -183,8 +183,8 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W0 | `ci_discovery.discover_definitions` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L1052`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1052) |
-| W1 | `ci_discovery.classify_providers` | **DET** | `1` / `application` | `ci_discovery.discover_definitions` | In-process / undeclared (`T-147`) · [`job.py#L1069`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1069) |
+| W0 | `ci_discovery.discover_definitions` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L1099`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1099) |
+| W1 | `ci_discovery.classify_providers` | **DET** | `1` / `application` | `ci_discovery.discover_definitions` | In-process / undeclared (`T-147`) · [`job.py#L1116`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1116) |
 
 ### Step 2: `ci_analysis` (15 tasks)
 
@@ -210,21 +210,21 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W2 | `ci_analysis.azure_checkov_scan` | **CONTAINER** | `1` / `ci_linter` | `ci_discovery.classify_providers` | `tool-checkov` · [`job.py#L1095`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1095) |
-| W2 | `ci_analysis.azure_schema_scan` | **CONTAINER** | `1` / `ci_linter` | `ci_discovery.classify_providers` | `ci-schema` (internal) · [`job.py#L1095`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1095) |
-| W2 | `ci_analysis.bitbucket_checkov_scan` | **CONTAINER** | `1` / `ci_linter` | `ci_discovery.classify_providers` | `tool-checkov` · [`job.py#L1095`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1095) |
-| W2 | `ci_analysis.bitbucket_schema_scan` | **CONTAINER** | `1` / `ci_linter` | `ci_discovery.classify_providers` | `ci-schema` (internal) · [`job.py#L1095`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1095) |
-| W2 | `ci_analysis.circleci_checkov_scan` | **CONTAINER** | `1` / `ci_linter` | `ci_discovery.classify_providers` | `tool-checkov` · [`job.py#L1095`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1095) |
-| W2 | `ci_analysis.circleci_schema_scan` | **CONTAINER** | `1` / `ci_linter` | `ci_discovery.classify_providers` | `ci-schema` (internal) · [`job.py#L1095`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1095) |
-| W2 | `ci_analysis.github_actionlint_scan` | **CONTAINER** | `1` / `ci_linter` | `ci_discovery.classify_providers` | `tool-actionlint` · [`job.py#L1095`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1095) |
-| W2 | `ci_analysis.github_checkov_scan` | **CONTAINER** | `1` / `ci_linter` | `ci_discovery.classify_providers` | `tool-checkov` · [`job.py#L1095`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1095) |
-| W2 | `ci_analysis.github_schema_scan` | **CONTAINER** | `1` / `ci_linter` | `ci_discovery.classify_providers` | `ci-schema` (internal) · [`job.py#L1095`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1095) |
-| W2 | `ci_analysis.github_zizmor_scan` | **CONTAINER** | `1` / `ci_linter` | `ci_discovery.classify_providers` | `tool-zizmor` · [`job.py#L1095`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1095) |
-| W2 | `ci_analysis.gitlab_checkov_scan` | **CONTAINER** | `1` / `ci_linter` | `ci_discovery.classify_providers` | `tool-checkov` · [`job.py#L1095`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1095) |
-| W2 | `ci_analysis.gitlab_schema_scan` | **CONTAINER** | `1` / `ci_linter` | `ci_discovery.classify_providers` | `ci-schema` (internal) · [`job.py#L1095`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1095) |
-| W2 | `ci_analysis.jenkins_structural_scan` | **CONTAINER** | `1` / `ci_linter` | `ci_discovery.classify_providers` | `ci-jenkins-structural` (internal) · [`job.py#L1095`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1095) |
-| W2 | `ci_analysis.other_discovery_scan` | **CONTAINER** | `1` / `ci_linter` | `ci_discovery.classify_providers` | `supported_discovery_without_linter` (internal) · [`job.py#L1095`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1095) |
-| W2 | `ci_analysis.teamcity_structural_scan` | **CONTAINER** | `1` / `ci_linter` | `ci_discovery.classify_providers` | `ci-teamcity-structural` (internal) · [`job.py#L1095`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1095) |
+| W2 | `ci_analysis.azure_checkov_scan` | **CONTAINER** | `1` / `ci_linter` | `ci_discovery.classify_providers` | `tool-checkov` · [`job.py#L1160`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1160) |
+| W2 | `ci_analysis.azure_schema_scan` | **CONTAINER** | `1` / `ci_linter` | `ci_discovery.classify_providers` | `ci-schema` (internal) · [`job.py#L1160`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1160) |
+| W2 | `ci_analysis.bitbucket_checkov_scan` | **CONTAINER** | `1` / `ci_linter` | `ci_discovery.classify_providers` | `tool-checkov` · [`job.py#L1160`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1160) |
+| W2 | `ci_analysis.bitbucket_schema_scan` | **CONTAINER** | `1` / `ci_linter` | `ci_discovery.classify_providers` | `ci-schema` (internal) · [`job.py#L1160`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1160) |
+| W2 | `ci_analysis.circleci_checkov_scan` | **CONTAINER** | `1` / `ci_linter` | `ci_discovery.classify_providers` | `tool-checkov` · [`job.py#L1160`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1160) |
+| W2 | `ci_analysis.circleci_schema_scan` | **CONTAINER** | `1` / `ci_linter` | `ci_discovery.classify_providers` | `ci-schema` (internal) · [`job.py#L1160`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1160) |
+| W2 | `ci_analysis.github_actionlint_scan` | **CONTAINER** | `1` / `ci_linter` | `ci_discovery.classify_providers` | `tool-actionlint` · [`job.py#L1160`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1160) |
+| W2 | `ci_analysis.github_checkov_scan` | **CONTAINER** | `1` / `ci_linter` | `ci_discovery.classify_providers` | `tool-checkov` · [`job.py#L1160`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1160) |
+| W2 | `ci_analysis.github_schema_scan` | **CONTAINER** | `1` / `ci_linter` | `ci_discovery.classify_providers` | `ci-schema` (internal) · [`job.py#L1160`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1160) |
+| W2 | `ci_analysis.github_zizmor_scan` | **CONTAINER** | `1` / `ci_linter` | `ci_discovery.classify_providers` | `tool-zizmor` · [`job.py#L1160`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1160) |
+| W2 | `ci_analysis.gitlab_checkov_scan` | **CONTAINER** | `1` / `ci_linter` | `ci_discovery.classify_providers` | `tool-checkov` · [`job.py#L1160`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1160) |
+| W2 | `ci_analysis.gitlab_schema_scan` | **CONTAINER** | `1` / `ci_linter` | `ci_discovery.classify_providers` | `ci-schema` (internal) · [`job.py#L1160`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1160) |
+| W2 | `ci_analysis.jenkins_structural_scan` | **CONTAINER** | `1` / `ci_linter` | `ci_discovery.classify_providers` | `ci-jenkins-structural` (internal) · [`job.py#L1160`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1160) |
+| W2 | `ci_analysis.other_discovery_scan` | **CONTAINER** | `1` / `ci_linter` | `ci_discovery.classify_providers` | `supported_discovery_without_linter` (internal) · [`job.py#L1160`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1160) |
+| W2 | `ci_analysis.teamcity_structural_scan` | **CONTAINER** | `1` / `ci_linter` | `ci_discovery.classify_providers` | `ci-teamcity-structural` (internal) · [`job.py#L1160`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1160) |
 
 ### Step 3: `ci_normalization` (15 tasks)
 
@@ -235,21 +235,21 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W3 | `ci_normalization.azure_checkov_normalize` | **CONTAINER** | `1` / `application` | `ci_analysis.azure_checkov_scan` | In-process / undeclared (`T-147`) · [`job.py#L1097`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1097) |
-| W3 | `ci_normalization.azure_schema_normalize` | **DET** | `1` / `application` | `ci_analysis.azure_schema_scan` | In-process / undeclared (`T-147`) · [`job.py#L1097`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1097) |
-| W3 | `ci_normalization.bitbucket_checkov_normalize` | **CONTAINER** | `1` / `application` | `ci_analysis.bitbucket_checkov_scan` | In-process / undeclared (`T-147`) · [`job.py#L1097`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1097) |
-| W3 | `ci_normalization.bitbucket_schema_normalize` | **DET** | `1` / `application` | `ci_analysis.bitbucket_schema_scan` | In-process / undeclared (`T-147`) · [`job.py#L1097`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1097) |
-| W3 | `ci_normalization.circleci_checkov_normalize` | **CONTAINER** | `1` / `application` | `ci_analysis.circleci_checkov_scan` | In-process / undeclared (`T-147`) · [`job.py#L1097`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1097) |
-| W3 | `ci_normalization.circleci_schema_normalize` | **DET** | `1` / `application` | `ci_analysis.circleci_schema_scan` | In-process / undeclared (`T-147`) · [`job.py#L1097`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1097) |
-| W3 | `ci_normalization.github_actionlint_normalize` | **CONTAINER** | `1` / `application` | `ci_analysis.github_actionlint_scan` | In-process / undeclared (`T-147`) · [`job.py#L1097`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1097) |
-| W3 | `ci_normalization.github_checkov_normalize` | **CONTAINER** | `1` / `application` | `ci_analysis.github_checkov_scan` | In-process / undeclared (`T-147`) · [`job.py#L1097`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1097) |
-| W3 | `ci_normalization.github_schema_normalize` | **DET** | `1` / `application` | `ci_analysis.github_schema_scan` | In-process / undeclared (`T-147`) · [`job.py#L1097`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1097) |
-| W3 | `ci_normalization.github_zizmor_normalize` | **CONTAINER** | `1` / `application` | `ci_analysis.github_zizmor_scan` | In-process / undeclared (`T-147`) · [`job.py#L1097`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1097) |
-| W3 | `ci_normalization.gitlab_checkov_normalize` | **CONTAINER** | `1` / `application` | `ci_analysis.gitlab_checkov_scan` | In-process / undeclared (`T-147`) · [`job.py#L1097`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1097) |
-| W3 | `ci_normalization.gitlab_schema_normalize` | **DET** | `1` / `application` | `ci_analysis.gitlab_schema_scan` | In-process / undeclared (`T-147`) · [`job.py#L1097`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1097) |
-| W3 | `ci_normalization.jenkins_structural_normalize` | **DET** | `1` / `application` | `ci_analysis.jenkins_structural_scan` | In-process / undeclared (`T-147`) · [`job.py#L1097`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1097) |
-| W3 | `ci_normalization.other_discovery_normalize` | **DET** | `1` / `application` | `ci_analysis.other_discovery_scan` | In-process / undeclared (`T-147`) · [`job.py#L1097`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1097) |
-| W3 | `ci_normalization.teamcity_structural_normalize` | **DET** | `1` / `application` | `ci_analysis.teamcity_structural_scan` | In-process / undeclared (`T-147`) · [`job.py#L1097`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1097) |
+| W3 | `ci_normalization.azure_checkov_normalize` | **CONTAINER** | `1` / `application` | `ci_analysis.azure_checkov_scan` | In-process / undeclared (`T-147`) · [`job.py#L1162`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1162) |
+| W3 | `ci_normalization.azure_schema_normalize` | **DET** | `1` / `application` | `ci_analysis.azure_schema_scan` | In-process / undeclared (`T-147`) · [`job.py#L1162`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1162) |
+| W3 | `ci_normalization.bitbucket_checkov_normalize` | **CONTAINER** | `1` / `application` | `ci_analysis.bitbucket_checkov_scan` | In-process / undeclared (`T-147`) · [`job.py#L1162`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1162) |
+| W3 | `ci_normalization.bitbucket_schema_normalize` | **DET** | `1` / `application` | `ci_analysis.bitbucket_schema_scan` | In-process / undeclared (`T-147`) · [`job.py#L1162`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1162) |
+| W3 | `ci_normalization.circleci_checkov_normalize` | **CONTAINER** | `1` / `application` | `ci_analysis.circleci_checkov_scan` | In-process / undeclared (`T-147`) · [`job.py#L1162`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1162) |
+| W3 | `ci_normalization.circleci_schema_normalize` | **DET** | `1` / `application` | `ci_analysis.circleci_schema_scan` | In-process / undeclared (`T-147`) · [`job.py#L1162`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1162) |
+| W3 | `ci_normalization.github_actionlint_normalize` | **CONTAINER** | `1` / `application` | `ci_analysis.github_actionlint_scan` | In-process / undeclared (`T-147`) · [`job.py#L1162`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1162) |
+| W3 | `ci_normalization.github_checkov_normalize` | **CONTAINER** | `1` / `application` | `ci_analysis.github_checkov_scan` | In-process / undeclared (`T-147`) · [`job.py#L1162`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1162) |
+| W3 | `ci_normalization.github_schema_normalize` | **DET** | `1` / `application` | `ci_analysis.github_schema_scan` | In-process / undeclared (`T-147`) · [`job.py#L1162`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1162) |
+| W3 | `ci_normalization.github_zizmor_normalize` | **CONTAINER** | `1` / `application` | `ci_analysis.github_zizmor_scan` | In-process / undeclared (`T-147`) · [`job.py#L1162`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1162) |
+| W3 | `ci_normalization.gitlab_checkov_normalize` | **CONTAINER** | `1` / `application` | `ci_analysis.gitlab_checkov_scan` | In-process / undeclared (`T-147`) · [`job.py#L1162`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1162) |
+| W3 | `ci_normalization.gitlab_schema_normalize` | **DET** | `1` / `application` | `ci_analysis.gitlab_schema_scan` | In-process / undeclared (`T-147`) · [`job.py#L1162`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1162) |
+| W3 | `ci_normalization.jenkins_structural_normalize` | **DET** | `1` / `application` | `ci_analysis.jenkins_structural_scan` | In-process / undeclared (`T-147`) · [`job.py#L1162`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1162) |
+| W3 | `ci_normalization.other_discovery_normalize` | **DET** | `1` / `application` | `ci_analysis.other_discovery_scan` | In-process / undeclared (`T-147`) · [`job.py#L1162`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1162) |
+| W3 | `ci_normalization.teamcity_structural_normalize` | **DET** | `1` / `application` | `ci_analysis.teamcity_structural_scan` | In-process / undeclared (`T-147`) · [`job.py#L1162`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1162) |
 
 ### Step 4: `ci_enrichment` (1 task)
 
@@ -265,7 +265,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W4 | `ci_enrichment.build_hierarchy` | **DET** | `1` / `application` | `ci_discovery.classify_providers`, `ci_normalization.github_zizmor_normalize`, `ci_normalization.github_checkov_normalize`, `ci_normalization.github_actionlint_normalize`, `ci_normalization.github_schema_normalize`, `ci_normalization.azure_checkov_normalize`, `ci_normalization.azure_schema_normalize`, `ci_normalization.gitlab_checkov_normalize`, `ci_normalization.gitlab_schema_normalize`, `ci_normalization.circleci_checkov_normalize`, `ci_normalization.circleci_schema_normalize`, `ci_normalization.bitbucket_checkov_normalize`, `ci_normalization.bitbucket_schema_normalize`, `ci_normalization.jenkins_structural_normalize`, `ci_normalization.teamcity_structural_normalize`, `ci_normalization.other_discovery_normalize` | In-process / undeclared (`T-147`) · [`job.py#L803`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L803) |
+| W4 | `ci_enrichment.build_hierarchy` | **DET** | `1` / `application` | `ci_discovery.classify_providers`, `ci_normalization.github_zizmor_normalize`, `ci_normalization.github_checkov_normalize`, `ci_normalization.github_actionlint_normalize`, `ci_normalization.github_schema_normalize`, `ci_normalization.azure_checkov_normalize`, `ci_normalization.azure_schema_normalize`, `ci_normalization.gitlab_checkov_normalize`, `ci_normalization.gitlab_schema_normalize`, `ci_normalization.circleci_checkov_normalize`, `ci_normalization.circleci_schema_normalize`, `ci_normalization.bitbucket_checkov_normalize`, `ci_normalization.bitbucket_schema_normalize`, `ci_normalization.jenkins_structural_normalize`, `ci_normalization.teamcity_structural_normalize`, `ci_normalization.other_discovery_normalize` | In-process / undeclared (`T-147`) · [`job.py#L850`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L850) |
 
 ### Step 5: `ci_observation_publication` (15 tasks)
 
@@ -278,21 +278,21 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W5 | `ci_observation_publication.azure_checkov_index` | **INDEX** | `1` / `index` | `ci_normalization.azure_checkov_normalize`, `ci_enrichment.build_hierarchy` | In-process / undeclared (`T-147`) · [`job.py#L1103`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1103) |
-| W5 | `ci_observation_publication.azure_schema_index` | **INDEX** | `1` / `index` | `ci_normalization.azure_schema_normalize`, `ci_enrichment.build_hierarchy` | In-process / undeclared (`T-147`) · [`job.py#L1103`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1103) |
-| W5 | `ci_observation_publication.bitbucket_checkov_index` | **INDEX** | `1` / `index` | `ci_normalization.bitbucket_checkov_normalize`, `ci_enrichment.build_hierarchy` | In-process / undeclared (`T-147`) · [`job.py#L1103`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1103) |
-| W5 | `ci_observation_publication.bitbucket_schema_index` | **INDEX** | `1` / `index` | `ci_normalization.bitbucket_schema_normalize`, `ci_enrichment.build_hierarchy` | In-process / undeclared (`T-147`) · [`job.py#L1103`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1103) |
-| W5 | `ci_observation_publication.circleci_checkov_index` | **INDEX** | `1` / `index` | `ci_normalization.circleci_checkov_normalize`, `ci_enrichment.build_hierarchy` | In-process / undeclared (`T-147`) · [`job.py#L1103`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1103) |
-| W5 | `ci_observation_publication.circleci_schema_index` | **INDEX** | `1` / `index` | `ci_normalization.circleci_schema_normalize`, `ci_enrichment.build_hierarchy` | In-process / undeclared (`T-147`) · [`job.py#L1103`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1103) |
-| W5 | `ci_observation_publication.github_actionlint_index` | **INDEX** | `1` / `index` | `ci_normalization.github_actionlint_normalize`, `ci_enrichment.build_hierarchy` | In-process / undeclared (`T-147`) · [`job.py#L1103`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1103) |
-| W5 | `ci_observation_publication.github_checkov_index` | **INDEX** | `1` / `index` | `ci_normalization.github_checkov_normalize`, `ci_enrichment.build_hierarchy` | In-process / undeclared (`T-147`) · [`job.py#L1103`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1103) |
-| W5 | `ci_observation_publication.github_schema_index` | **INDEX** | `1` / `index` | `ci_normalization.github_schema_normalize`, `ci_enrichment.build_hierarchy` | In-process / undeclared (`T-147`) · [`job.py#L1103`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1103) |
-| W5 | `ci_observation_publication.github_zizmor_index` | **INDEX** | `1` / `index` | `ci_normalization.github_zizmor_normalize`, `ci_enrichment.build_hierarchy` | In-process / undeclared (`T-147`) · [`job.py#L1103`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1103) |
-| W5 | `ci_observation_publication.gitlab_checkov_index` | **INDEX** | `1` / `index` | `ci_normalization.gitlab_checkov_normalize`, `ci_enrichment.build_hierarchy` | In-process / undeclared (`T-147`) · [`job.py#L1103`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1103) |
-| W5 | `ci_observation_publication.gitlab_schema_index` | **INDEX** | `1` / `index` | `ci_normalization.gitlab_schema_normalize`, `ci_enrichment.build_hierarchy` | In-process / undeclared (`T-147`) · [`job.py#L1103`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1103) |
-| W5 | `ci_observation_publication.jenkins_structural_index` | **INDEX** | `1` / `index` | `ci_normalization.jenkins_structural_normalize`, `ci_enrichment.build_hierarchy` | In-process / undeclared (`T-147`) · [`job.py#L1103`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1103) |
-| W5 | `ci_observation_publication.other_discovery_index` | **INDEX** | `1` / `index` | `ci_normalization.other_discovery_normalize`, `ci_enrichment.build_hierarchy` | In-process / undeclared (`T-147`) · [`job.py#L1103`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1103) |
-| W5 | `ci_observation_publication.teamcity_structural_index` | **INDEX** | `1` / `index` | `ci_normalization.teamcity_structural_normalize`, `ci_enrichment.build_hierarchy` | In-process / undeclared (`T-147`) · [`job.py#L1103`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1103) |
+| W5 | `ci_observation_publication.azure_checkov_index` | **INDEX** | `1` / `index` | `ci_normalization.azure_checkov_normalize`, `ci_enrichment.build_hierarchy` | In-process / undeclared (`T-147`) · [`job.py#L1168`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1168) |
+| W5 | `ci_observation_publication.azure_schema_index` | **INDEX** | `1` / `index` | `ci_normalization.azure_schema_normalize`, `ci_enrichment.build_hierarchy` | In-process / undeclared (`T-147`) · [`job.py#L1168`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1168) |
+| W5 | `ci_observation_publication.bitbucket_checkov_index` | **INDEX** | `1` / `index` | `ci_normalization.bitbucket_checkov_normalize`, `ci_enrichment.build_hierarchy` | In-process / undeclared (`T-147`) · [`job.py#L1168`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1168) |
+| W5 | `ci_observation_publication.bitbucket_schema_index` | **INDEX** | `1` / `index` | `ci_normalization.bitbucket_schema_normalize`, `ci_enrichment.build_hierarchy` | In-process / undeclared (`T-147`) · [`job.py#L1168`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1168) |
+| W5 | `ci_observation_publication.circleci_checkov_index` | **INDEX** | `1` / `index` | `ci_normalization.circleci_checkov_normalize`, `ci_enrichment.build_hierarchy` | In-process / undeclared (`T-147`) · [`job.py#L1168`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1168) |
+| W5 | `ci_observation_publication.circleci_schema_index` | **INDEX** | `1` / `index` | `ci_normalization.circleci_schema_normalize`, `ci_enrichment.build_hierarchy` | In-process / undeclared (`T-147`) · [`job.py#L1168`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1168) |
+| W5 | `ci_observation_publication.github_actionlint_index` | **INDEX** | `1` / `index` | `ci_normalization.github_actionlint_normalize`, `ci_enrichment.build_hierarchy` | In-process / undeclared (`T-147`) · [`job.py#L1168`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1168) |
+| W5 | `ci_observation_publication.github_checkov_index` | **INDEX** | `1` / `index` | `ci_normalization.github_checkov_normalize`, `ci_enrichment.build_hierarchy` | In-process / undeclared (`T-147`) · [`job.py#L1168`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1168) |
+| W5 | `ci_observation_publication.github_schema_index` | **INDEX** | `1` / `index` | `ci_normalization.github_schema_normalize`, `ci_enrichment.build_hierarchy` | In-process / undeclared (`T-147`) · [`job.py#L1168`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1168) |
+| W5 | `ci_observation_publication.github_zizmor_index` | **INDEX** | `1` / `index` | `ci_normalization.github_zizmor_normalize`, `ci_enrichment.build_hierarchy` | In-process / undeclared (`T-147`) · [`job.py#L1168`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1168) |
+| W5 | `ci_observation_publication.gitlab_checkov_index` | **INDEX** | `1` / `index` | `ci_normalization.gitlab_checkov_normalize`, `ci_enrichment.build_hierarchy` | In-process / undeclared (`T-147`) · [`job.py#L1168`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1168) |
+| W5 | `ci_observation_publication.gitlab_schema_index` | **INDEX** | `1` / `index` | `ci_normalization.gitlab_schema_normalize`, `ci_enrichment.build_hierarchy` | In-process / undeclared (`T-147`) · [`job.py#L1168`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1168) |
+| W5 | `ci_observation_publication.jenkins_structural_index` | **INDEX** | `1` / `index` | `ci_normalization.jenkins_structural_normalize`, `ci_enrichment.build_hierarchy` | In-process / undeclared (`T-147`) · [`job.py#L1168`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1168) |
+| W5 | `ci_observation_publication.other_discovery_index` | **INDEX** | `1` / `index` | `ci_normalization.other_discovery_normalize`, `ci_enrichment.build_hierarchy` | In-process / undeclared (`T-147`) · [`job.py#L1168`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1168) |
+| W5 | `ci_observation_publication.teamcity_structural_index` | **INDEX** | `1` / `index` | `ci_normalization.teamcity_structural_normalize`, `ci_enrichment.build_hierarchy` | In-process / undeclared (`T-147`) · [`job.py#L1168`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1168) |
 
 ### Step 6: `ci_correlation` (1 task)
 
@@ -308,7 +308,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W6 | `ci_correlation.correlate_findings` | **DET** | `1` / `application` | `ci_observation_publication.github_zizmor_index`, `ci_observation_publication.github_checkov_index`, `ci_observation_publication.github_actionlint_index`, `ci_observation_publication.github_schema_index`, `ci_observation_publication.azure_checkov_index`, `ci_observation_publication.azure_schema_index`, `ci_observation_publication.gitlab_checkov_index`, `ci_observation_publication.gitlab_schema_index`, `ci_observation_publication.circleci_checkov_index`, `ci_observation_publication.circleci_schema_index`, `ci_observation_publication.bitbucket_checkov_index`, `ci_observation_publication.bitbucket_schema_index`, `ci_observation_publication.jenkins_structural_index`, `ci_observation_publication.teamcity_structural_index`, `ci_observation_publication.other_discovery_index` | In-process / undeclared (`T-147`) · [`job.py#L1105`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1105) |
+| W6 | `ci_correlation.correlate_findings` | **DET** | `1` / `application` | `ci_observation_publication.github_zizmor_index`, `ci_observation_publication.github_checkov_index`, `ci_observation_publication.github_actionlint_index`, `ci_observation_publication.github_schema_index`, `ci_observation_publication.azure_checkov_index`, `ci_observation_publication.azure_schema_index`, `ci_observation_publication.gitlab_checkov_index`, `ci_observation_publication.gitlab_schema_index`, `ci_observation_publication.circleci_checkov_index`, `ci_observation_publication.circleci_schema_index`, `ci_observation_publication.bitbucket_checkov_index`, `ci_observation_publication.bitbucket_schema_index`, `ci_observation_publication.jenkins_structural_index`, `ci_observation_publication.teamcity_structural_index`, `ci_observation_publication.other_discovery_index` | In-process / undeclared (`T-147`) · [`job.py#L1170`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1170) |
 
 ### Step 7: `ci_coverage` (2 tasks)
 
@@ -327,8 +327,8 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W7 | `ci_coverage.join_coverage` | **DET** | `1` / `application` | `ci_correlation.correlate_findings`, `ci_enrichment.build_hierarchy`, `ci_observation_publication.github_zizmor_index`, `ci_observation_publication.github_checkov_index`, `ci_observation_publication.github_actionlint_index`, `ci_observation_publication.github_schema_index`, `ci_observation_publication.azure_checkov_index`, `ci_observation_publication.azure_schema_index`, `ci_observation_publication.gitlab_checkov_index`, `ci_observation_publication.gitlab_schema_index`, `ci_observation_publication.circleci_checkov_index`, `ci_observation_publication.circleci_schema_index`, `ci_observation_publication.bitbucket_checkov_index`, `ci_observation_publication.bitbucket_schema_index`, `ci_observation_publication.jenkins_structural_index`, `ci_observation_publication.teamcity_structural_index`, `ci_observation_publication.other_discovery_index` | In-process / undeclared (`T-147`) · [`job.py#L1107`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1107) |
-| W8 | `ci_coverage.publish_handoff` | **SEAL** | `1` / `application` | `ci_coverage.join_coverage`, `ci_correlation.correlate_findings`, `ci_observation_publication.github_zizmor_index`, `ci_observation_publication.github_checkov_index`, `ci_observation_publication.github_actionlint_index`, `ci_observation_publication.github_schema_index`, `ci_observation_publication.azure_checkov_index`, `ci_observation_publication.azure_schema_index`, `ci_observation_publication.gitlab_checkov_index`, `ci_observation_publication.gitlab_schema_index`, `ci_observation_publication.circleci_checkov_index`, `ci_observation_publication.circleci_schema_index`, `ci_observation_publication.bitbucket_checkov_index`, `ci_observation_publication.bitbucket_schema_index`, `ci_observation_publication.jenkins_structural_index`, `ci_observation_publication.teamcity_structural_index`, `ci_observation_publication.other_discovery_index` | In-process / undeclared (`T-147`) · [`job.py#L1110`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1110) |
+| W7 | `ci_coverage.join_coverage` | **DET** | `1` / `application` | `ci_correlation.correlate_findings`, `ci_enrichment.build_hierarchy`, `ci_observation_publication.github_zizmor_index`, `ci_observation_publication.github_checkov_index`, `ci_observation_publication.github_actionlint_index`, `ci_observation_publication.github_schema_index`, `ci_observation_publication.azure_checkov_index`, `ci_observation_publication.azure_schema_index`, `ci_observation_publication.gitlab_checkov_index`, `ci_observation_publication.gitlab_schema_index`, `ci_observation_publication.circleci_checkov_index`, `ci_observation_publication.circleci_schema_index`, `ci_observation_publication.bitbucket_checkov_index`, `ci_observation_publication.bitbucket_schema_index`, `ci_observation_publication.jenkins_structural_index`, `ci_observation_publication.teamcity_structural_index`, `ci_observation_publication.other_discovery_index` | In-process / undeclared (`T-147`) · [`job.py#L1172`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1172) |
+| W8 | `ci_coverage.publish_handoff` | **SEAL** | `1` / `application` | `ci_coverage.join_coverage`, `ci_correlation.correlate_findings`, `ci_observation_publication.github_zizmor_index`, `ci_observation_publication.github_checkov_index`, `ci_observation_publication.github_actionlint_index`, `ci_observation_publication.github_schema_index`, `ci_observation_publication.azure_checkov_index`, `ci_observation_publication.azure_schema_index`, `ci_observation_publication.gitlab_checkov_index`, `ci_observation_publication.gitlab_schema_index`, `ci_observation_publication.circleci_checkov_index`, `ci_observation_publication.circleci_schema_index`, `ci_observation_publication.bitbucket_checkov_index`, `ci_observation_publication.bitbucket_schema_index`, `ci_observation_publication.jenkins_structural_index`, `ci_observation_publication.teamcity_structural_index`, `ci_observation_publication.other_discovery_index` | In-process / undeclared (`T-147`) · [`job.py#L1175`](../../../src/appsec_review/jobs/job_ci_configuration_analysis/job.py#L1175) |
 
 ---
 

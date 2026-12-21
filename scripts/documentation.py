@@ -297,7 +297,7 @@ def source_identifiers(root: Path) -> tuple[set[str], set[str]]:
     result, named_fields = set(), set()
     pattern = re.compile(r"""["']((?:appsec-review/)?[a-z][a-z0-9_/-]*/[1-9]\d*)(?:\+)?["']""")
     tracked = subprocess.run(
-        ["git", "ls-files", "-z", "--", "src", "containers", "deploy", "scripts", "tools",
+        ["git", "ls-files", "-z", "--", "appsec-review.toml", "src", "containers", "deploy", "scripts", "tools",
          "docs/schemas", "docs/docs-ledger.json", "docs/docs-sync.json"],
         cwd=root, capture_output=True, text=True, check=True, timeout=5,
     ).stdout.split("\0")

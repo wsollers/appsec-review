@@ -292,6 +292,14 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "operations",
+      "path": "containers/tools/lean/README.md",
+      "reason": "Offline tool-lean container recipe, pre-compiled Lean/Mathlib cache, and 2-CPU/4-GiB runtime limits.",
+      "subsystem": "images and deployment"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
       "path": "containers/tools/mobsfscan/README.md",
       "reason": "Retain the source-reconciled current documentation at the docs/docs-sync.json boundary; historical decisions and validation limits remain unchanged.",
       "subsystem": "images and deployment"
@@ -748,9 +756,17 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "architecture",
+      "path": "docs/architecture/lean-formalization-verification.md",
+      "reason": "Lean 4 baseline formalization verification, forked finding verification, epistemic verdicts, and 3-layer fault barrier.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "architecture",
       "path": "docs/architecture/llm-response-remediation.md",
       "reason": "Global LLM structured-response contracts, enum meanings, input verification, and tunable 3-retry response remediation.",
-      "subsystem": "review"
+      "subsystem": "review inference and guidance"
     },
     {
       "decision_record": true,
@@ -1092,9 +1108,17 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "architecture",
+      "path": "docs/assets/lean-verification-flow.svg",
+      "reason": "Generated layout_dfd SVG diagram of Lean formalization and forked finding verification.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "architecture",
       "path": "docs/assets/llm-response-remediation-flow.svg",
       "reason": "Compound Sugiyama layout_dfd flow diagram for global LLM response remediation.",
-      "subsystem": "review"
+      "subsystem": "review inference and guidance"
     },
     {
       "decision_record": false,
@@ -1508,6 +1532,22 @@
       "decision_record": false,
       "disposition": "generated",
       "kind": "generated",
+      "path": "docs/jobs/markdown/job_lean_finding_verification.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_cbmc_analysis produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/markdown/job_lean_formalization.md",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_cbmc_analysis produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
       "path": "docs/jobs/markdown/job_model_connectivity.md",
       "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_model_connectivity produced by scripts/generate-job-dossiers.py.",
       "subsystem": "review inference and guidance"
@@ -1911,6 +1951,22 @@
       "path": "docs/jobs/pdf/job_language_build.pdf",
       "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_language_build produced by scripts/generate-job-dossiers.py.",
       "subsystem": "target acquisition and build"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/pdf/job_lean_finding_verification.pdf",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_cbmc_analysis produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/pdf/job_lean_formalization.pdf",
+      "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_cbmc_analysis produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "scanners and evidence collection"
     },
     {
       "decision_record": false,
@@ -2564,6 +2620,22 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "operations",
+      "path": "docs/operations/job_lean_finding_verification.md",
+      "reason": "Canonical operational job contract for job_lean_finding_verification.",
+      "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
+      "path": "docs/operations/job_lean_formalization.md",
+      "reason": "Canonical operational job contract for job_lean_formalization.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
       "path": "docs/operations/job_model_connectivity.md",
       "reason": "Retain the authored T-130 job process and acceptance around its regenerated contract.",
       "subsystem": "review inference and guidance"
@@ -2775,6 +2847,14 @@
       "path": "docs/operations/lead-severity-triage.md",
       "reason": "Retain the source-reconciled current documentation at the docs/docs-sync.json boundary; historical decisions and validation limits remain unchanged.",
       "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
+      "path": "docs/operations/lean-formalization-verification.md",
+      "reason": "Operator runbook for tool-lean provisioning, configuration, and troubleshooting.",
+      "subsystem": "scanners and evidence collection"
     },
     {
       "decision_record": false,
@@ -4287,6 +4367,54 @@
       "path": "docs/schemas/job-interchange.schema.json",
       "reason": "Keep job-interchange.schema.json as a machine-readable contract consumed by code and linked rather than restated in prose.",
       "subsystem": "runtime interchange"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
+      "path": "docs/schemas/lean/lean-counterexample-witness.schema.json",
+      "reason": "Closed JSON Schema contract (lean-counterexample-witness.schema.json) for Lean formalization and finding verification.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
+      "path": "docs/schemas/lean/lean-finding-result.schema.json",
+      "reason": "Closed JSON Schema contract (lean-finding-result.schema.json) for Lean formalization and finding verification.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
+      "path": "docs/schemas/lean/lean-finding-verification-summary.schema.json",
+      "reason": "Closed JSON Schema contract (lean-finding-verification-summary.schema.json) for Lean formalization and finding verification.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
+      "path": "docs/schemas/lean/lean-formalization-coverage.schema.json",
+      "reason": "Closed JSON Schema contract (lean-formalization-coverage.schema.json) for Lean formalization and finding verification.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
+      "path": "docs/schemas/lean/lean-formalization-summary.schema.json",
+      "reason": "Closed JSON Schema contract (lean-formalization-summary.schema.json) for Lean formalization and finding verification.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
+      "path": "docs/schemas/lean/lean-obligation-proposal.schema.json",
+      "reason": "Closed JSON Schema contract (lean-obligation-proposal.schema.json) for Lean formalization and finding verification.",
+      "subsystem": "scanners and evidence collection"
     },
     {
       "decision_record": false,

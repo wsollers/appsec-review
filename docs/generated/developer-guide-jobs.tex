@@ -3,7 +3,7 @@
 \section{Per-Job Visual Architecture and Dataflow Dossiers}
 \label{sec:job-dossiers}
 
-This section collects the complete \textbf{Style 03 (Visual Architecture \& Dataflow Dossier)} for every registered semantic job in \code{appsec-review} (51 jobs total), ordered by pipeline stage. Each dossier is projected directly from \code{docs/generated/inventory.json} and its authored contract under \code{docs/operations/job\_*.md}, and is also available individually as Markdown (\code{docs/jobs/markdown/<job\_id>.md}) and Letter Landscape PDF (\code{docs/jobs/pdf/<job\_id>.pdf}).
+This section collects the complete \textbf{Style 03 (Visual Architecture \& Dataflow Dossier)} for every registered semantic job in \code{appsec-review} (53 jobs total), ordered by pipeline stage. Each dossier is projected directly from \code{docs/generated/inventory.json} and its authored contract under \code{docs/operations/job\_*.md}, and is also available individually as Markdown (\code{docs/jobs/markdown/<job\_id>.md}) and Letter Landscape PDF (\code{docs/jobs/pdf/<job\_id>.pdf}).
 
 {\fontsize{7.4}{9.3}\selectfont
 \setlength{\tabcolsep}{3.5pt}
@@ -47,6 +47,7 @@ This section collects the complete \textbf{Style 03 (Visual Architecture \& Data
   Stage 3 & \hyperref[job:job_cpp_compiled_analysis]{\code{job\_cpp\_compiled\_analysis}} & 9/9 & 18/8 & Container + Deterministic & yes & \pageref{job:job_cpp_compiled_analysis} \\
   Stage 3 & \hyperref[job:job_clang_static_analysis]{\code{job\_clang\_static\_analysis}} & 3/3 & 18/4 & Deterministic & yes & \pageref{job:job_clang_static_analysis} \\
   Stage 3 & \hyperref[job:job_cbmc_analysis]{\code{job\_cbmc\_analysis}} & 3/3 & 6/5 & Deterministic & opt-in & \pageref{job:job_cbmc_analysis} \\
+  Stage 3 & \hyperref[job:job_lean_formalization]{\code{job\_lean\_formalization}} & 4/4 & 5/4 & Deterministic & yes & \pageref{job:job_lean_formalization} \\
   Stage 3 & \hyperref[job:job_sanitizer_build]{\code{job\_sanitizer\_build}} & 3/3 & 5/3 & Deterministic & yes & \pageref{job:job_sanitizer_build} \\
   Stage 3 & \hyperref[job:job_cpp_symbol_index]{\code{job\_cpp\_symbol\_index}} & 3/3 & 18/4 & Index + Deterministic & yes & \pageref{job:job_cpp_symbol_index} \\
   Stage 3 & \hyperref[job:job_binary_evidence_indexing]{\code{job\_binary\_evidence\_indexing}} & 3/3 & 7/3 & Index + Deterministic & yes & \pageref{job:job_binary_evidence_indexing} \\
@@ -64,11 +65,12 @@ This section collects the complete \textbf{Style 03 (Visual Architecture \& Data
   Stage 4 & \hyperref[job:job_document_issue_analysis]{\code{job\_document\_issue\_analysis}} & 1/1 & 91/4 & Deterministic & yes & \pageref{job:job_document_issue_analysis} \\
   Stage 5 & \hyperref[job:job_independent_review_club]{\code{job\_independent\_review\_club}} & 3/4 & 81/8 & LLM + Deterministic & yes & \pageref{job:job_independent_review_club} \\
   Stage 5 & \hyperref[job:job_inference_security_review]{\code{job\_inference\_security\_review}} & 12/19 & 102/16 & LLM + Deterministic & yes & \pageref{job:job_inference_security_review} \\
-  Stage 6 & \hyperref[job:job_poc_generation]{\code{job\_poc\_generation}} & 7/7 & 97/3 & Container + LLM + Deterministic & yes & \pageref{job:job_poc_generation} \\
+  Stage 6 & \hyperref[job:job_lean_finding_verification]{\code{job\_lean\_finding\_verification}} & 4/4 & 97/4 & LLM + Deterministic & yes & \pageref{job:job_lean_finding_verification} \\
+  Stage 6 & \hyperref[job:job_poc_generation]{\code{job\_poc\_generation}} & 7/7 & 99/3 & Container + LLM + Deterministic & yes & \pageref{job:job_poc_generation} \\
   Stage 6 & \hyperref[job:job_remediation_planning]{\code{job\_remediation\_planning}} & 3/3 & 97/2 & LLM & yes & \pageref{job:job_remediation_planning} \\
   Stage 6 & \hyperref[job:job_remediation_validation]{\code{job\_remediation\_validation}} & 3/3 & 16/2 & LLM & yes & \pageref{job:job_remediation_validation} \\
-  Stage 6 & \hyperref[job:job_dossier_publication]{\code{job\_dossier\_publication}} & 3/3 & 110/1 & Deterministic & yes & \pageref{job:job_dossier_publication} \\
-  Stage 6 & \hyperref[job:job_final_publication_gate]{\code{job\_final\_publication\_gate}} & 3/3 & 38/1 & Deterministic & yes & \pageref{job:job_final_publication_gate} \\
+  Stage 6 & \hyperref[job:job_dossier_publication]{\code{job\_dossier\_publication}} & 3/3 & 113/1 & Deterministic & yes & \pageref{job:job_dossier_publication} \\
+  Stage 6 & \hyperref[job:job_final_publication_gate]{\code{job\_final\_publication\_gate}} & 3/3 & 42/1 & Deterministic & yes & \pageref{job:job_final_publication_gate} \\
   Stage 6 & \hyperref[job:job_final_report_publication]{\code{job\_final\_report\_publication}} & 3/5 & 1/3 & Deterministic & yes & \pageref{job:job_final_report_publication} \\
   Stage 6 & \hyperref[job:job_detailed_finding_report]{\code{job\_detailed\_finding\_report}} & 3/5 & 4/1 & Deterministic & yes & \pageref{job:job_detailed_finding_report} \\
   Stage 6 & \hyperref[job:job_openvex_export]{\code{job\_openvex\_export}} & 3/3 & 29/5 & Deterministic & yes & \pageref{job:job_openvex_export} \\
@@ -104,6 +106,7 @@ This section collects the complete \textbf{Style 03 (Visual Architecture \& Data
 \includepdf[pages=-, fitpaper=true, pagecommand={\thispagestyle{empty}}, addtotoc={1,subsection,2,{\code{job\_cpp\_compiled\_analysis}},job:job_cpp_compiled_analysis}]{/dossiers/job_cpp_compiled_analysis.pdf}
 \includepdf[pages=-, fitpaper=true, pagecommand={\thispagestyle{empty}}, addtotoc={1,subsection,2,{\code{job\_clang\_static\_analysis}},job:job_clang_static_analysis}]{/dossiers/job_clang_static_analysis.pdf}
 \includepdf[pages=-, fitpaper=true, pagecommand={\thispagestyle{empty}}, addtotoc={1,subsection,2,{\code{job\_cbmc\_analysis}},job:job_cbmc_analysis}]{/dossiers/job_cbmc_analysis.pdf}
+\includepdf[pages=-, fitpaper=true, pagecommand={\thispagestyle{empty}}, addtotoc={1,subsection,2,{\code{job\_lean\_formalization}},job:job_lean_formalization}]{/dossiers/job_lean_formalization.pdf}
 \includepdf[pages=-, fitpaper=true, pagecommand={\thispagestyle{empty}}, addtotoc={1,subsection,2,{\code{job\_sanitizer\_build}},job:job_sanitizer_build}]{/dossiers/job_sanitizer_build.pdf}
 \includepdf[pages=-, fitpaper=true, pagecommand={\thispagestyle{empty}}, addtotoc={1,subsection,2,{\code{job\_cpp\_symbol\_index}},job:job_cpp_symbol_index}]{/dossiers/job_cpp_symbol_index.pdf}
 \includepdf[pages=-, fitpaper=true, pagecommand={\thispagestyle{empty}}, addtotoc={1,subsection,2,{\code{job\_binary\_evidence\_indexing}},job:job_binary_evidence_indexing}]{/dossiers/job_binary_evidence_indexing.pdf}
@@ -121,6 +124,7 @@ This section collects the complete \textbf{Style 03 (Visual Architecture \& Data
 \includepdf[pages=-, fitpaper=true, pagecommand={\thispagestyle{empty}}, addtotoc={1,subsection,2,{\code{job\_document\_issue\_analysis}},job:job_document_issue_analysis}]{/dossiers/job_document_issue_analysis.pdf}
 \includepdf[pages=-, fitpaper=true, pagecommand={\thispagestyle{empty}}, addtotoc={1,subsection,2,{\code{job\_independent\_review\_club}},job:job_independent_review_club}]{/dossiers/job_independent_review_club.pdf}
 \includepdf[pages=-, fitpaper=true, pagecommand={\thispagestyle{empty}}, addtotoc={1,subsection,2,{\code{job\_inference\_security\_review}},job:job_inference_security_review}]{/dossiers/job_inference_security_review.pdf}
+\includepdf[pages=-, fitpaper=true, pagecommand={\thispagestyle{empty}}, addtotoc={1,subsection,2,{\code{job\_lean\_finding\_verification}},job:job_lean_finding_verification}]{/dossiers/job_lean_finding_verification.pdf}
 \includepdf[pages=-, fitpaper=true, pagecommand={\thispagestyle{empty}}, addtotoc={1,subsection,2,{\code{job\_poc\_generation}},job:job_poc_generation}]{/dossiers/job_poc_generation.pdf}
 \includepdf[pages=-, fitpaper=true, pagecommand={\thispagestyle{empty}}, addtotoc={1,subsection,2,{\code{job\_remediation\_planning}},job:job_remediation_planning}]{/dossiers/job_remediation_planning.pdf}
 \includepdf[pages=-, fitpaper=true, pagecommand={\thispagestyle{empty}}, addtotoc={1,subsection,2,{\code{job\_remediation\_validation}},job:job_remediation_validation}]{/dossiers/job_remediation_validation.pdf}

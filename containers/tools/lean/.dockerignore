@@ -1,0 +1,11 @@
+*
+!Dockerfile
+!downloads/
+!downloads/lean-4.37.1-linux.tar.zst
+!downloads/LICENSE-LEAN4
+!downloads/zstd.deb
+!downloads/git.deb
+!downloads/ca-certificates.deb
+!downloads/lean-debs.tar
+!downloads/lean4checker-bin.tar
+!downloads/mathlib4-cache.tar.zst

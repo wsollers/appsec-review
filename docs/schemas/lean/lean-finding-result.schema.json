@@ -1,0 +1,192 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://appsec-review.local/schemas/lean/lean-finding-result.schema.json",
+  "title": "Forked Lean Finding Verification Result",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "run_id",
+    "claim_id",
+    "finding_package_id",
+    "finding_package_sha256",
+    "verdict",
+    "proof_strength",
+    "correspondence_status",
+    "obligation_kind",
+    "declaration_name",
+    "lean_modules",
+    "affected_files",
+    "kernel_checked",
+    "leanchecker_verified",
+    "axioms_used",
+    "forbidden_axioms",
+    "witness_ref",
+    "summary",
+    "gaps"
+  ],
+  "properties": {
+    "schema": {
+      "const": "appsec-review/lean-finding-result/1"
+    },
+    "run_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "claim_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "finding_package_id": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 200
+    },
+    "finding_package_sha256": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "verdict": {
+      "enum": [
+        "corroborated_by_counterexample",
+        "refuted_by_proof",
+        "model_proven_correspondence_assumed",
+        "unmodeled_scope",
+        "inconclusive"
+      ],
+      "x_enum_descriptions": {
+        "corroborated_by_counterexample": "Lean kernel verified a concrete specification-negation counterexample witness with zero sorryAx, strongly corroborating the finding.",
+        "refuted_by_proof": "Lean kernel and leanchecker verified a safety theorem over a SHA-256-verified whole-value model excerpt with zero sorryAx and no native_decide/bv_decide.",
+        "model_proven_correspondence_assumed": "Lean kernel verified a safety theorem over an abstract projection or unverified excerpt where source-to-model correspondence remains an assumption.",
+        "unmodeled_scope": "Finding lies outside modeled files/excerpts in coverage.md (Excluded or Unsupported); passed through without refutation.",
+        "inconclusive": "Obligation could not be kernel-verified within resource/timeout bounds or tool-lean was unavailable; passed through without refutation."
+      }
+    },
+    "proof_strength": {
+      "enum": [
+        "COUNTEREXAMPLE_CHECKED",
+        "SOURCE_PROPERTY_PROVEN",
+        "MODEL_PROVEN",
+        "NONE"
+      ],
+      "x_enum_descriptions": {
+        "COUNTEREXAMPLE_CHECKED": "Kernel-checked existential/decidable counterexample witness against the formal specification.",
+        "SOURCE_PROPERTY_PROVEN": "Kernel-checked safety theorem backed by verified SHA-256 source excerpt correspondence on a whole-value model.",
+        "MODEL_PROVEN": "Kernel-checked safety theorem on an abstract model whose native source correspondence is assumed rather than excerpt-complete.",
+        "NONE": "No kernel-verified proof or counterexample was established."
+      }
+    },
+    "correspondence_status": {
+      "enum": [
+        "EXCERPT_SHA256_VERIFIED",
+        "SOURCE_CORRESPONDENCE_ASSUMED",
+        "EXCERPT_MISMATCH",
+        "UNMODELED"
+      ],
+      "x_enum_descriptions": {
+        "EXCERPT_SHA256_VERIFIED": "check-sources.sh SHA-256 excerpt digest matched the immutable target snapshot and covers the affected construct.",
+        "SOURCE_CORRESPONDENCE_ASSUMED": "Formal model is a partial projection or omits native effects, so C++/source equivalence is an explicit assumption.",
+        "EXCERPT_MISMATCH": "check-sources.sh digest differed from the target file; model proofs cannot refute source findings.",
+        "UNMODELED": "Affected construct is outside formalization coverage."
+      }
+    },
+    "obligation_kind": {
+      "enum": [
+        "counterexample_witness",
+        "safety_theorem",
+        "none"
+      ]
+    },
+    "declaration_name": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 128
+    },
+    "lean_modules": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "type": "string",
+        "maxLength": 128
+      }
+    },
+    "affected_files": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "type": "string",
+        "maxLength": 512
+      }
+    },
+    "kernel_checked": {
+      "type": "boolean"
+    },
+    "leanchecker_verified": {
+      "type": "boolean"
+    },
+    "axioms_used": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "type": "string",
+        "maxLength": 128
+      }
+    },
+    "forbidden_axioms": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "type": "string",
+        "maxLength": 128
+      }
+    },
+    "witness_ref": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "path",
+            "sha256"
+          ],
+          "properties": {
+            "path": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 512
+            },
+            "sha256": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{64}$"
+            }
+          }
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "summary": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000
+    },
+    "gaps": {
+      "type": "array",
+      "maxItems": 32,
+      "items": {
+        "type": "string",
+        "maxLength": 512
+      }
+    }
+  }
+}

@@ -1947,6 +1947,46 @@ workers = 1
 workers = 1
 [jobs.job_cbmc_analysis.steps.acceptance.tasks.publish_handoff]
 
+# Baseline Lean 4 formalization verification and .olean cache producer. When no formalization/
+# Lake package exists in the target snapshot, publishes NOT_APPLICABLE with zero container calls.
+# Any runtime, image, or Lean fault degrades cleanly to COMPLETED_WITH_GAPS without halting the run.
+[jobs.job_lean_formalization]
+name = "lean_formalization"
+description = "Verify target Lean 4 formalization source excerpts, kernel replay, and axiom safety under offline 2-CPU / 4 GiB caps."
+workers = 2
+
+[jobs.job_lean_formalization.settings]
+enabled = true
+tool_id = "tool-lean"
+formalization_subdir = "formalization"
+lake_subdir = "LEAN"
+workers = 2
+memory = "4g"
+memory_swap = "4g"
+lean_num_threads = 2
+lean_memory_mb = 3072
+lean_max_heartbeats = 200000
+command_timeout_seconds = 300
+max_source_excerpt_files = 512
+max_negative_controls = 32
+require_leanchecker = true
+
+[jobs.job_lean_formalization.steps.discover]
+workers = 1
+[jobs.job_lean_formalization.steps.discover.tasks.formalization_package]
+
+[jobs.job_lean_formalization.steps.verify]
+workers = 1
+[jobs.job_lean_formalization.steps.verify.tasks.source_excerpts]
+
+[jobs.job_lean_formalization.steps.build]
+workers = 1
+[jobs.job_lean_formalization.steps.build.tasks.replay_and_audit]
+
+[jobs.job_lean_formalization.steps.acceptance]
+workers = 1
+[jobs.job_lean_formalization.steps.acceptance.tasks.publish_handoff]
+
 # SVF points-to cross-check producer (docs/architecture/svf-alias-producer.md). Opt-in: its records
 # only add doubt to graph facts, and large C++ modules may exceed the central 1 GiB/600 s tool policy,
 # which is then reported as a module gap.
@@ -3974,6 +4014,63 @@ workers = 1
 [jobs.job_poc_generation.steps.publish]
 workers = 1
 [jobs.job_poc_generation.steps.publish.tasks.publish_handoff]
+
+# Forked Lean 4 finding verification: checks a forked copy of candidate findings intersecting modeled
+# target components for kernel-verified counterexample witnesses (corroboration) or safety theorems
+# (refutation with explicit SOURCE_PROPERTY_PROVEN vs MODEL_PROVEN provenance). Non-halting on fault.
+[jobs.job_lean_finding_verification]
+name = "lean_finding_verification"
+description = "Fork candidate findings into bounded offline Lean 4 proof and counterexample checking."
+workers = 2
+
+[jobs.job_lean_finding_verification.settings]
+enabled = true
+tool_id = "tool-lean"
+workers = 2
+max_candidates = 64
+max_excerpt_lines = 120
+max_lean_module_bytes = 65536
+memory = "4g"
+memory_swap = "4g"
+lean_num_threads = 2
+lean_memory_mb = 3072
+lean_max_heartbeats = 200000
+command_timeout_seconds = 180
+require_leanchecker = true
+enable_model_formulation = true
+
+[jobs.job_lean_finding_verification.settings.models.default]
+provider = "claude-cli"
+model = "claude-sonnet-4-6"
+reasoning = "high"
+max_input_tokens = 128000
+max_output_tokens = 16384
+max_queries = 0
+max_turns = 2
+timeout_seconds = 240
+thinking_min_output_tokens = 2048
+
+[jobs.job_lean_finding_verification.settings.retry]
+max_attempts = 3
+retry_on_timeout = true
+retry_on_provider_error = true
+retry_on_invalid_output = true
+
+[jobs.job_lean_finding_verification.steps.load]
+workers = 1
+[jobs.job_lean_finding_verification.steps.load.tasks.select_candidates]
+
+[jobs.job_lean_finding_verification.steps.formulate]
+workers = 2
+[jobs.job_lean_finding_verification.steps.formulate.tasks.lean_obligations]
+
+[jobs.job_lean_finding_verification.steps.check]
+workers = 2
+[jobs.job_lean_finding_verification.steps.check.tasks.kernel_verify]
+
+[jobs.job_lean_finding_verification.steps.acceptance]
+workers = 1
+[jobs.job_lean_finding_verification.steps.acceptance.tasks.publish_handoff]
 
 # Confirmed-only remediation proposes inert exact-byte patches and never changes the target. Validation
 # replays only the bounded native syntax adapter; build_checked never means runtime-fixed.

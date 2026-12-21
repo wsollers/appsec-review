@@ -4,7 +4,7 @@ kind: "architecture"
 subsystem: "overview"
 status: "current"
 jobs: []
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 
 # How an appsec-review run works
@@ -16,13 +16,13 @@ decisions, citations, named coverage gaps, and execution receipts. These make th
 they do not prove every claim is correct or every relevant behavior was checked.
 
 For the complete operator and engineering manual—covering host setup, container provisioning,
-all 51 semantic jobs, analyzer and language support matrices, the 17 runtime model profiles
+all 53 semantic jobs, analyzer and language support matrices, the 17 runtime model profiles
 (including `copilot-prod-neon`, `copilot-prod-neon-hydrogen`, `copilot-prod-neon-no-build`,
 `copilot-prod-hybrid`, `fast-triage`, and `copilot-fast-triage`),
-Day-2 monitoring/recovery, and deliverable triage?read the
+Day-2 monitoring/recovery, and deliverable triage—read the
 [**User guide**](user-guide.md).
 
-![How an appsec-review run works: a pinned target is acquired or re-verified, then six conceptual stages cover acquisition, build, analysis, indexing, review and reporting, retaining evidence and receipts.](assets/review-pipeline.svg)
+![How an appsec-review run works: a pinned target is acquired or re-verified, then six conceptual stages cover acquisition, build, analysis and formalization, indexing, AI review and forked Lean verification, and reporting, retaining evidence and receipts.](assets/review-pipeline.svg)
 
 ## The six stages
 
@@ -30,19 +30,20 @@ Day-2 monitoring/recovery, and deliverable triage?read the
 |---|---|---|---|
 | 1 Acquire | A configured system's pinned components are acquired or existing components are re-verified. A supplied checkout can also be reviewed without acquisition. Intake records the bounded source snapshot; image readiness verifies declared identities. | Retained source/provenance identities and explicit acquisition limits. | [Target acquisition](operations/job_target_acquisition.md), [Image-pin verification](operations/job_image_pin_verification.md) |
 | 2 Understand and build | The code is catalogued by language, component and build system. An analysis plan selects build/analysis work. Isolated build lanes capture compiler invocations, link graphs, sanitizer builds and debug symbols under declared container/host policies. | A code map, build/capture receipts, DWARF/PDB symbols and named unavailable or incomplete work; not an unconditional reproducibility guarantee. | [Target analysis planning](operations/job_target_analysis_plan.md), [Acquisition and build architecture](architecture/target-acquisition-and-build.md) |
-| 3 Analyze | Declared producers analyze source, compiled C/C++ AST/IR, formal CBMC seeds, decompiled and `peelf_viewer`-dissected binaries (`peelf_dissection/1`), dependencies, history, CI configuration and produced artifacts. Applicable CodeQL and Tree-sitter branches add relational, AST and CFG facts. | Normalized observations, binary function/guard facts, SBOM/reachability context and graph facts with source or artifact references where available. A scanner lead is not yet a finding. | [CodeQL analysis](operations/job_codeql_analysis.md), [Scanner architecture](architecture/scanners-and-evidence-collection.md), [Dependency intelligence](operations/job_dependency_intelligence.md) |
+| 3 Analyze and formalize | Declared producers analyze source, compiled C/C++ AST/IR, asynchronous Lean 4 `formalization/` packages (`job_lean_formalization`: Python SHA-256 excerpt check, `coverage.md` scope/fidelity map, offline `tool-lean` `lake build` + `leanchecker` + `#print axioms`), opt-in CBMC seeds, decompiled and `peelf_viewer`-dissected binaries (`peelf_dissection/1`), dependencies, history, CI configuration and produced artifacts. Applicable CodeQL and Tree-sitter branches add relational, AST and CFG facts. | Normalized observations, sealed `.olean` formalization cache & coverage map, binary function/guard facts, SBOM/reachability context and graph facts with source or artifact references where available. A scanner lead is not yet a finding. | [CodeQL analysis](operations/job_codeql_analysis.md), [Lean formalization](architecture/lean-formalization-verification.md), [Scanner architecture](architecture/scanners-and-evidence-collection.md), [Dependency intelligence](operations/job_dependency_intelligence.md) |
 | 4 Index & posture | Supported outputs are linked into unified code-graph/Alternate-CPG slices, security tags, the OWASP ASVS 5.0.0 control workbench (`FM-*` -> MITRE crosswalk), automated DFD/STRIDE threat models and `RetrievalCore` SQLite/FTS5 shards. | Accepted searchable evidence, threat boundaries and control-gap records with producer and coverage identities, while keeping protected raw artifacts isolated. | [Review data indexing](operations/job_review_data_indexing.md), [OWASP workbench](architecture/owasp-control-workbench.md), [DFD & threat model](architecture/dfd-and-threat-model-generation.md) |
-| 5 AI review | Three discovery cohorts—the SAST-blind Independent Hunt Club (`job_independent_review_club`), SAST/tool-seeded Lane A (`lead_review`), and threat/control-gap Lane B (`hunt_review`)—stream through `CooperatingStagePipeline` and lock-free `AtomicMaildirSpool` (`max_reanalysis_bounces = 2` in `copilot-prod-hybrid`), overlapping `club_verification` concurrently with `lead_review` + `hunt_review` before deterministic R5 adjudication (`adjudication-rules/1` + opt-in `r3-verifier-judge-tiebreak/1`), novel Club finding promotion, and multi-finding attack-chain composition (`chain_composer` -> `chain_refuter` -> `chain_weakest_link_verifier`). | Structured predicate decisions, citations, falsified/unreachable dispositions, coverage limitations and model receipts. | [Independent Review Club](architecture/independent-review-club.md), [Inference security review](operations/job_inference_security_review.md), [Review architecture](architecture/review-inference-and-guidance.md) |
-| 6 Validate & report | Decoupled parallel `PoC || Remediation` lanes—multi-language AST/policy-checked PoC unit-test generation (`compile_check = true` native object/sanitizer replay) and `4x` parallel `WireCodec`-canonicalized exact byte-offset remediation planning/validation—feed `4x` parallel protected developer dossiers before one deterministic final publication gate, which feeds `4x` parallel executive report PDFs, detailed `3a`/`3b`/`3c` finding reports, SARIF and `1x` single-load OpenVEX exports. | Certified executive reports, developer dossiers, code-flow visuals, SARIF 2.1.0 and OpenVEX documents with explicit evidence and availability boundaries. | [Final report](operations/job_final_report_publication.md), [Dossier publication](operations/job_dossier_publication.md), [Reporting architecture](architecture/reporting-and-metrics.md) |
+| 5 AI review & forked Lean check | Three discovery cohorts—the SAST-blind Independent Hunt Club (`job_independent_review_club`), SAST/tool-seeded Lane A (`lead_review`), and multi-area threat/control-gap Lane B (`hunt_review`)—stream through `CooperatingStagePipeline` and lock-free `AtomicMaildirSpool` (`max_reanalysis_bounces = 2` in `copilot-prod-hybrid`) under the global 3-retry [LLM response contract](architecture/llm-response-remediation.md), overlapping `club_verification` concurrently with `lead_review` + `hunt_review` before deterministic R5 adjudication (`adjudication-rules/1` + opt-in `r3-verifier-judge-tiebreak/1`), novel Club finding promotion, and multi-finding attack-chain composition. Candidate/adjudicated findings fork into `job_lean_finding_verification` (`tool-lean` 2 CPU / 4 GiB, 3-layer `COMPLETED_WITH_GAPS` fault barrier) to produce `COUNTEREXAMPLE_CHECKED` witnesses and `SOURCE_PROPERTY_PROVEN` vs `MODEL_PROVEN` verdicts. | Structured predicate decisions, kernel-checked Lean witnesses and qualified safety proofs, citations, falsified/unreachable dispositions, coverage limitations and model receipts. | [Independent Review Club](architecture/independent-review-club.md), [Inference security review](operations/job_inference_security_review.md), [Forked Lean check](operations/job_lean_finding_verification.md), [Review architecture](architecture/review-inference-and-guidance.md) |
+| 6 Validate & report | Decoupled parallel `PoC || Remediation` lanes—multi-language AST/policy-checked PoC unit-test generation (`compile_check = true` native object/sanitizer replay, enriched with Lean counterexample witnesses) and `4x` parallel `WireCodec`-canonicalized exact byte-offset remediation planning/validation—feed `4x` parallel protected developer dossiers before one deterministic final publication gate, which feeds `4x` parallel executive report PDFs, workbench/suite HTML verified by `truth_audit.py` for zero placeholder/redaction drift and exact metrics parity, detailed `3a`/`3b`/`3c` finding reports, SARIF and `1x` single-load OpenVEX exports. | Certified executive reports, truth-audited HTML deliverables, developer dossiers, code-flow visuals, SARIF 2.1.0 and OpenVEX documents with explicit evidence and availability boundaries. | [Final report](operations/job_final_report_publication.md), [Dossier publication](operations/job_dossier_publication.md), [Reporting architecture](architecture/reporting-and-metrics.md) |
 
 ## End-to-end architecture dataflow
 
 This is a conceptual evidence flow, not the complete scheduling graph or a grant to consume
 every predecessor. Typed `Artifact` `PRODUCES`/`CONSUMES` contracts (`src/appsec_review/jobs/artifacts.py`)
-govern consumption. The checked-in recipe registers **51 jobs**: **49 `review_graph` declarations**,
-of which **47 are enabled** by default (`job_cpg_analysis` and `job_svf_alias_analysis` remain
-disabled by default for manual opt-in); standalone maintenance sync (`job_third_party_data_sync`)
-and internal build iteration (`job_build_iteration`) have separate dispatch boundaries.
+govern consumption. The checked-in recipe registers **53 jobs**: **51 `review_graph` declarations**,
+of which **49 are enabled** by default (`job_cpg_analysis` and `job_svf_alias_analysis` remain
+disabled by default for manual opt-in, and `job_cbmc_analysis` opts in via `--cbmc`); standalone
+maintenance sync (`job_third_party_data_sync`) and internal build iteration (`job_build_iteration`)
+have separate dispatch boundaries.
 
 ```mermaid
 flowchart TB
@@ -59,6 +60,7 @@ flowchart TB
     ts --> cgi["job_code_graph_index: appsec-review/alternate-cpg/1"]
     cql --> cgi
     cpp --> cgi
+    cat --> leanf["job_lean_formalization: SHA-256 excerpt check + coverage.md + offline tool-lean .olean cache"]
     cpp --> cbmc["job_cbmc_analysis: bounded original-source function-entry checks"]
     cql --> cbmc
     cat --> ev["job_evidence_collection: corroborated SAST + OSV index"]
@@ -86,27 +88,34 @@ flowchart TB
     pbs --> idx
     tm --> idx
   end
-  subgraph S5["Stage 5: Three-Cohort AI Review, Chains & Static Validation"]
+  subgraph S5["Stage 5: Three-Cohort AI Review, Forked Lean Check & Static Validation"]
     idx --> pkg["job_review_package_assembly"]
     pkg --> doc["job_document_issue_analysis: spec/doc drift ledger"]
     doc --> club["job_independent_review_club: SAST-blind Turn-0/1 -> seal -> streaming Blue & reanalysis -> verifier handoffs"]
     doc --> inf["job_inference_security_review: streaming Lane A + Lane B || club_verification -> R5/R3 adjudication, novel promotion & chains"]
     club --> inf
+    inf --> leanv["job_lean_finding_verification: forked lean_obligation_writer + tool-lean witnesses & SOURCE_PROPERTY_PROVEN / MODEL_PROVEN"]
+    leanf --> leanv
     inf --> poc["job_poc_generation: 9-lang AST/policy checks + compile_check=true replay (parallel with remediation)"]
+    leanv --> poc
     inf --> rem["job_remediation_planning / job_remediation_validation: 4x parallel WireCodec exact patches & syntax checks"]
   end
   subgraph S6["Stage 6: Gate, Executive Report, Dossiers & Exports"]
     inf --> dos["job_dossier_publication: appsec-review/dossier/1"]
     poc --> dos
     rem --> dos
+    leanv --> dos
     dos --> gate["job_final_publication_gate"]
     inf --> gate
     poc --> gate
     rem --> gate
     club --> gate
-    gate --> rep["job_final_report_publication: appsec-review/final-report/4 + Candidate A/B/C + SARIF 2.1.0"]
+    leanv --> gate
+    gate --> rep["job_final_report_publication: appsec-review/final-report/4 + Candidate A/B/C + truth_audit HTML + SARIF 2.1.0"]
+    leanv --> rep
     gate --> vex["job_openvex_export: confirmed affected-only export + optional dependency companion"]
     gate --> dfr["job_detailed_finding_report: appsec-review/detailed-finding-report/1 + 3a/3b/3c slices (alternate_cpg + exe_viewer)"]
+    leanv --> dfr
   end
 ```
 

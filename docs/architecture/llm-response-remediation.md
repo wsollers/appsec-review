@@ -3,8 +3,8 @@ title: "LLM response contracts, input verification, and 3-attempt remediation"
 kind: "architecture"
 subsystem: "review inference and guidance"
 status: "current"
-jobs: ["job_dependency_intelligence", "job_dossier_publication", "job_independent_review_club", "job_inference_security_review", "job_owasp_control_assessment", "job_poc_generation", "job_post_build_security_assessment", "job_project_build", "job_remediation_planning", "job_remediation_validation", "job_security_tagging", "job_target_analysis_plan"]
-last reconciled: "17c3f375ee0b9f656f8b0ade4d170890bd084f54"
+jobs: ["job_dependency_intelligence", "job_dossier_publication", "job_independent_review_club", "job_inference_security_review", "job_lean_finding_verification", "job_owasp_control_assessment", "job_poc_generation", "job_post_build_security_assessment", "job_project_build", "job_remediation_planning", "job_remediation_validation", "job_security_tagging", "job_target_analysis_plan"]
+last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 # LLM response contracts, input verification, and 3-attempt remediation
 
@@ -145,7 +145,8 @@ input verifier, and 3-attempt remediation engine:
 | Job / Subsystem | Module(s) | Response Schema(s) | Up-Front Contract & Enum Meanings | 3-Attempt Remediation Scope |
 | --- | --- | --- | --- | --- |
 | `job_target_analysis_plan` | `jobs/job_target_analysis_plan/job.py`, `planning.py` | `target-analysis-proposal/2` (`need_evidence` & `propose`), `build-recipe/1` | Yes (`plan_prompt`) | JSON parse, `need_evidence` inventory scope/hash, proposal & recipe validation |
-| `job_project_build` | `jobs/job_project_build/job.py` (`_infer_repair`) | `build-image-repair/1`..`/3` | Yes (`plan_prompt`) | JSON parse, `outcome` enum, allowed `repair_options` & bounds |
+| `job_project_build` | `jobs/job_project_build/job.py` (`_infer_repair`) | `build-image-repair/3` | Yes (`plan_prompt`) | JSON parse, `outcome` enum, allowed `repair_options` & bounds |
+| `job_lean_finding_verification` | `jobs/job_lean_finding_verification/obligations.py` | `lean-obligation-proposal/1` | Yes (`plan_prompt`) | JSON parse, `disposition`/`obligation_kind` enums, Lean module/tactic invariants |
 | `job_post_build_security_assessment` | `jobs/job_post_build_security_assessment/job.py`, `assessment.py` | `build-security-inference-proposal/1` | Yes (`plan_prompt` + `WireCodec`) | JSON parse, closed keys, `check_id` & `evidence_ids` / scope resolution |
 | `job_dependency_intelligence` | `inference.py`, `native_inference_runtime.py`, `curation.py`, `investigation.py` | `native-dependency-resolution-proposal/1`, `native-component-curation/1`, `native-metadata-plan/1`, `native-metadata-proposal/1` | Yes (`plan_prompt`) | JSON parse, host/evidence allowlists, curation partition/sort rules, metadata line-span quote citations |
 | `job_security_tagging` | `jobs/job_security_tagging/model_pass.py` | `unit-purpose-proposal/1` | Yes (`plan_prompt` with taxonomy terms) | JSON parse, closed keys, controlled `role`/`asset` vocabulary, `(path, line)` / `assignment_id` citations |

@@ -41,6 +41,8 @@ from appsec_review.jobs.artifacts import (
     LANGUAGE_BUILD_RECEIPTS,
     LANGUAGE_TOPOLOGY_REFINEMENT_INPUTS,
     LEAD_TRIAGE,
+    LEAN_FINDING_VERIFICATION_SUMMARY,
+    LEAN_FINDING_WITNESSES,
     POC_GENERATION_SUMMARY,
     POC_REPRODUCERS,
     POC_WRITER_CELLS,
@@ -52,6 +54,7 @@ from appsec_review.jobs.bound_artifacts import artifact_ref, read_bound_json, re
 from appsec_review.jobs.completion_contracts import nonexecution_assurance
 from appsec_review.jobs.engineering_contracts import POC_GENERATION_HANDOFF_SCHEMA, POC_GENERATION_SCHEMA
 from appsec_review.jobs.job_inference_security_review.schemas import SCHEMA_DIRECTORY, SchemaSet
+from appsec_review.lean.consumer import load_lean_verification_context
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.packages import load_unit_context, merge_unit_context
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
@@ -93,6 +96,8 @@ CONSUMES = dedup_artifacts(
     JVM_BUILD_ACTIONS,
     LANGUAGE_BUILD_RECEIPTS,
     BUILD_WORKSPACES,
+    LEAN_FINDING_VERIFICATION_SUMMARY,
+    LEAN_FINDING_WITNESSES,
 )
 SCHEMA_ROOT = Path("docs") / "schemas" / "poc-generation"
 TOPOLOGY = {"load": ("verify_inputs",), "plan": ("briefs",), "write": ("poc_writer",), "validate": ("policy",),
@@ -377,6 +382,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, executor_factory: Exec
         with (validation_scope(resolved_root) if resolved_root.is_dir() else nullcontext()):
             document = inputs_document(unit)
             builds = services.builds_factory(run_root)
+            lean_view = load_lean_verification_context(run_root)
             held: list[Any] = []
 
             def core() -> Any:
@@ -388,7 +394,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, executor_factory: Exec
                 for item in document["planned"]:
                     candidate = parse_candidates([item["candidate"]])[0]
                     entries[candidate.claim_id] = _plan_candidate(unit, settings, item, candidate, builds, limits, services,
-                                                                  core, build_view)
+                                                                  core, build_view, lean_view=lean_view)
             finally:
                 if held and hasattr(held[0], "close"):
                     held[0].close()
@@ -633,8 +639,8 @@ def _core(services: Services, run_root: Path, document: Mapping[str, Any]) -> An
 
 def _plan_candidate(unit: UnitContext, settings: PocGenerationSettings,
                     item: Mapping[str, Any], candidate: PocCandidate, builds: AcceptedBuilds, limits: Any,
-                    services: Services, core_getter: Callable[[], Any], build_view: Callable[..., Any]
-                    ) -> dict[str, Any]:
+                    services: Services, core_getter: Callable[[], Any], build_view: Callable[..., Any],
+                    *, lean_view: Any = None) -> dict[str, Any]:
     run_root = unit.job.run_root
     entry: dict[str, Any] = {"terminal": None, "brief": None, "sink": None, "build": None}
     if candidate.judge_verdict not in settings.accepted_judge_verdicts:
@@ -678,14 +684,28 @@ def _plan_candidate(unit: UnitContext, settings: PocGenerationSettings,
         return entry
     entry["build"] = located.unit.identity() if located.unit is not None else ws_file.identity()
     view = (services.view_factory or build_view)(package, core_getter(), limits)
+    lean_kwargs: dict[str, Any] = {}
+    if lean_view is not None and hasattr(lean_view, "match_finding"):
+        matched_lean = lean_view.match_finding(
+            finding_package_id=candidate.finding_package_id,
+            finding_package_sha256=candidate.finding_package_sha256,
+            claim_id=candidate.claim_id,
+        )
+        if matched_lean is not None:
+            lean_kwargs = {
+                "lean_witness": matched_lean.witness,
+                "lean_result": matched_lean.result,
+            }
     try:
         if located.unit is not None:
             headers = Headers(located.unit)
             brief = build_brief(candidate, finding=item["finding"], package=package, view=view, sink=sink,
-                                unit=located.unit, headers=headers, settings=settings, core=core_getter())
+                                unit=located.unit, headers=headers, settings=settings, core=core_getter(),
+                                **lean_kwargs)
         else:
             brief = build_non_native_brief(candidate, finding=item["finding"], package=package, view=view, sink=sink,
-                                           ws_file=ws_file, settings=settings, core=core_getter())
+                                           ws_file=ws_file, settings=settings, core=core_getter(),
+                                           **lean_kwargs)
     except BriefTooLarge as exc:
         entry["terminal"] = _terminal(INSUFFICIENT_EVIDENCE, str(exc))
         entry["brief_gaps"] = [str(exc)]

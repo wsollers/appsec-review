@@ -1,0 +1,241 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://appsec-review.local/schemas/lean/lean-formalization-coverage.schema.json",
+  "title": "Lean Formalization Source Correspondence and Coverage Map",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "run_id",
+    "status",
+    "files",
+    "laws",
+    "whole_value_models",
+    "projections"
+  ],
+  "properties": {
+    "schema": {
+      "const": "appsec-review/lean-formalization-coverage/1"
+    },
+    "run_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "status": {
+      "enum": [
+        "available",
+        "not_applicable",
+        "degraded"
+      ],
+      "x_enum_descriptions": {
+        "available": "Structured per-file Lean coverage and source-excerpt correspondence map was parsed and verified.",
+        "not_applicable": "Target contains no Lean formalization package.",
+        "degraded": "Coverage map is empty or partial after a non-halting formalization fault."
+      }
+    },
+    "files": {
+      "type": "array",
+      "maxItems": 5000,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "path",
+          "coverage_status",
+          "model_fidelity",
+          "excerpt_verified",
+          "expected_sha256",
+          "observed_sha256",
+          "modeled_line_ranges",
+          "laws",
+          "lean_modules",
+          "notes"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "coverage_status": {
+            "enum": [
+              "Partial",
+              "Excluded",
+              "Unsupported"
+            ],
+            "x_enum_descriptions": {
+              "Partial": "Selected observations or functions in this file have Lean models or projections.",
+              "Excluded": "File is explicitly excluded from the formalization study.",
+              "Unsupported": "File or interface has no behavioral Lean model."
+            }
+          },
+          "model_fidelity": {
+            "enum": [
+              "whole_value_model",
+              "projection",
+              "unmodeled"
+            ],
+            "x_enum_descriptions": {
+              "whole_value_model": "Every branch of the function's ordinary value transformation is modeled at the specified interface.",
+              "projection": "Deliberately omits branches, side effects, or fields outside the studied observation.",
+              "unmodeled": "No behavioral Lean model covers this file."
+            }
+          },
+          "excerpt_verified": {
+            "type": "boolean"
+          },
+          "expected_sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "observed_sha256": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^[0-9a-f]{64}$"
+          },
+          "modeled_line_ranges": {
+            "type": "array",
+            "maxItems": 256,
+            "items": {
+              "type": "array",
+              "minItems": 2,
+              "maxItems": 2,
+              "items": {
+                "type": "integer",
+                "minimum": 1
+              }
+            }
+          },
+          "laws": {
+            "type": "array",
+            "maxItems": 64,
+            "items": {
+              "type": "string",
+              "maxLength": 64
+            }
+          },
+          "lean_modules": {
+            "type": "array",
+            "maxItems": 64,
+            "items": {
+              "type": "string",
+              "maxLength": 128
+            }
+          },
+          "notes": {
+            "type": "string",
+            "maxLength": 1000
+          }
+        }
+      }
+    },
+    "laws": {
+      "type": "array",
+      "maxItems": 256,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "law_id",
+          "lean_modules",
+          "summary"
+        ],
+        "properties": {
+          "law_id": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 64
+          },
+          "lean_modules": {
+            "type": "array",
+            "maxItems": 32,
+            "items": {
+              "type": "string",
+              "maxLength": 128
+            }
+          },
+          "summary": {
+            "type": "string",
+            "maxLength": 2000
+          }
+        }
+      }
+    },
+    "whole_value_models": {
+      "type": "array",
+      "maxItems": 256,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "symbols",
+          "lean_modules",
+          "assumptions"
+        ],
+        "properties": {
+          "symbols": {
+            "type": "array",
+            "maxItems": 32,
+            "items": {
+              "type": "string",
+              "maxLength": 200
+            }
+          },
+          "lean_modules": {
+            "type": "array",
+            "maxItems": 32,
+            "items": {
+              "type": "string",
+              "maxLength": 128
+            }
+          },
+          "assumptions": {
+            "type": "string",
+            "maxLength": 2000
+          }
+        }
+      }
+    },
+    "projections": {
+      "type": "array",
+      "maxItems": 256,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "symbols",
+          "lean_modules",
+          "assumptions"
+        ],
+        "properties": {
+          "symbols": {
+            "type": "array",
+            "maxItems": 32,
+            "items": {
+              "type": "string",
+              "maxLength": 200
+            }
+          },
+          "lean_modules": {
+            "type": "array",
+            "maxItems": 32,
+            "items": {
+              "type": "string",
+              "maxLength": 128
+            }
+          },
+          "assumptions": {
+            "type": "string",
+            "maxLength": 2000
+          }
+        }
+      }
+    }
+  }
+}

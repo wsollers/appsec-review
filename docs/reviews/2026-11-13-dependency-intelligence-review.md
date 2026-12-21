@@ -4,7 +4,7 @@ kind: "review"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: ["job_artifact_security_analysis", "job_dependency_intelligence", "job_evidence_collection", "job_inference_security_review", "job_review_data_indexing", "job_review_package_assembly", "job_target_catalog", "job_third_party_data_sync"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 # Dependency and supply-chain intelligence subsystem review
 

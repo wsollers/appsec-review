@@ -29,6 +29,8 @@ _MAX_COMPILED_FUNCTIONS = 8
 _MAX_COMPILED_BUFFERS = 8
 _MAX_COMPILED_GUARDS = 6
 _MAX_COMPILED_SUMMARY_CHARS = 180
+_MAX_LEAN_WITNESS_BINDINGS = 8
+_MAX_LEAN_MODULES = 8
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(?:::[A-Za-z_~][A-Za-z0-9_]*)*")
 _WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _ASR_ID_RE = re.compile(r"\basr:[A-Za-z0-9_]+:[0-9a-fA-F]+\b")
@@ -410,10 +412,87 @@ def _compiled_binary_facts(
 
 
 
+def _format_lean_counterexample(
+    lean_witness: Mapping[str, Any] | None,
+    lean_result: Mapping[str, Any] | None,
+) -> dict[str, Any] | None:
+    if not isinstance(lean_witness, Mapping):
+        return None
+    if isinstance(lean_result, Mapping):
+        verdict = str(lean_result.get("verdict") or "").strip()
+        if verdict and verdict != "corroborated_by_counterexample":
+            return None
+    decl_raw = str(lean_witness.get("declaration_name") or (lean_result or {}).get("declaration_name") or "").strip()
+    decl_name = redact_source_line(decl_raw, assignments=False).strip()[:128]
+    expected_raw = str(lean_witness.get("expected_violation") or "").strip()
+    expected_violation = " ".join(redact_source_line(expected_raw).split())[:400]
+    raw_bindings = lean_witness.get("witness_bindings")
+    bindings: list[dict[str, str]] = []
+    if isinstance(raw_bindings, Sequence) and not isinstance(raw_bindings, (str, bytes, bytearray)):
+        for item in raw_bindings[:_MAX_LEAN_WITNESS_BINDINGS]:
+            if not isinstance(item, Mapping):
+                continue
+            param = redact_source_line(str(item.get("parameter") or "").strip(), assignments=False).strip()[:80]
+            lval = redact_source_line(str(item.get("lean_value") or "").strip(), assignments=False).strip()[:200]
+            csum = " ".join(redact_source_line(str(item.get("concrete_summary") or "").strip()).split())[:240]
+            if param and (lval or csum):
+                bindings.append({
+                    "parameter": param,
+                    "lean_value": lval,
+                    "concrete_summary": csum,
+                })
+    if not decl_name and not expected_violation and not bindings:
+        return None
+    raw_modules = lean_witness.get("lean_modules") or (lean_result or {}).get("lean_modules") or ()
+    modules: list[str] = []
+    if isinstance(raw_modules, Sequence) and not isinstance(raw_modules, (str, bytes, bytearray)):
+        for mod in raw_modules[:_MAX_LEAN_MODULES]:
+            mtext = redact_source_line(str(mod or "").strip(), assignments=False).strip()[:128]
+            if mtext:
+                modules.append(mtext)
+    proof_strength = str((lean_result or {}).get("proof_strength") or "COUNTEREXAMPLE_CHECKED").strip()[:64]
+    entry: dict[str, Any] = {
+        "verdict": "corroborated_by_counterexample",
+        "proof_strength": proof_strength,
+        "declaration_name": decl_name,
+        "witness_bindings": bindings,
+        "expected_violation": expected_violation,
+    }
+    if modules:
+        entry["lean_modules"] = modules
+    return entry
+
+
+def _attach_lean_counterexample(
+    document: dict[str, Any],
+    lean_entry: Mapping[str, Any] | None,
+    byte_limit: int,
+) -> dict[str, Any]:
+    if lean_entry is None:
+        return document
+    candidate_doc = {**document, "lean_counterexample": dict(lean_entry)}
+    if len(canonical_json(candidate_doc)) <= byte_limit:
+        return candidate_doc
+    bindings = list(lean_entry.get("witness_bindings") or ())
+    for count in range(len(bindings) - 1, -1, -1):
+        trimmed_entry = {
+            "verdict": lean_entry["verdict"],
+            "proof_strength": lean_entry["proof_strength"],
+            "declaration_name": lean_entry["declaration_name"],
+            "witness_bindings": bindings[:count],
+            "expected_violation": str(lean_entry.get("expected_violation") or "")[:200],
+        }
+        candidate_doc = {**document, "lean_counterexample": trimmed_entry}
+        if len(canonical_json(candidate_doc)) <= byte_limit:
+            return candidate_doc
+    return document
+
+
 def build_brief(candidate: PocCandidate, *, finding: Mapping[str, Any], package: Mapping[str, Any],
                 view: Any, sink: Mapping[str, Any] | None, unit: BuildUnit | None, headers: Headers | None,
                 settings: PocGenerationSettings, answer_example: Mapping[str, Any] | None = None,
-                core: Any = None) -> Brief:
+                core: Any = None, lean_witness: Mapping[str, Any] | None = None,
+                lean_result: Mapping[str, Any] | None = None) -> Brief:
     """Assemble the brief; ``gaps`` names everything the writer was not given."""
     gaps: list[str] = []
     labels = rows_by_label(view.document) if view is not None else {}
@@ -522,6 +601,11 @@ def build_brief(candidate: PocCandidate, *, finding: Mapping[str, Any], package:
             candidate_doc = {**document, "compiled_functions": [compact_entry]}
             if len(canonical_json(candidate_doc)) <= settings.brief.max_brief_bytes:
                 document = candidate_doc
+    document = _attach_lean_counterexample(
+        document,
+        _format_lean_counterexample(lean_witness, lean_result),
+        settings.brief.max_brief_bytes,
+    )
     return Brief(document, {"triggers": [dict(row) for row in basis.trigger], "path_calls": sorted(path_calls)},
                  sink_names, tuple(gaps), synthesized_header=synth_hdr)
 
@@ -542,7 +626,9 @@ def limits(settings: PocGenerationSettings) -> dict[str, Any]:
 
 def build_non_native_brief(candidate: PocCandidate, *, finding: Mapping[str, Any], package: Mapping[str, Any],
                            view: Any, sink: Mapping[str, Any] | None, ws_file: Any,
-                           settings: PocGenerationSettings, core: Any = None) -> Brief:
+                           settings: PocGenerationSettings, core: Any = None,
+                           lean_witness: Mapping[str, Any] | None = None,
+                           lean_result: Mapping[str, Any] | None = None) -> Brief:
     """Assemble a language-aware PoC brief for Python, Java, JS, Go, Rust, C#, Ruby, or PHP."""
     from .buildctx import workspace_bytes
     gaps: list[str] = []
@@ -605,6 +691,11 @@ def build_non_native_brief(candidate: PocCandidate, *, finding: Mapping[str, Any
         "gaps": gaps,
     }
     check_brief_size(document, settings.brief.max_brief_bytes)
+    document = _attach_lean_counterexample(
+        document,
+        _format_lean_counterexample(lean_witness, lean_result),
+        settings.brief.max_brief_bytes,
+    )
     return Brief(document, {"triggers": [dict(r) for r in basis.trigger], "path_calls": sorted(path_calls)},
                  sink_names, tuple(gaps))
 

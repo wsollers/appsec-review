@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "reporting and metrics"
 status: "current"
 jobs: ["job_dossier_publication"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 
 # dossier_publication
@@ -29,9 +29,9 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_dossier_publication/job.py#L591) |
-| `dossiers` | `dossiers.create` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_dossier_publication/job.py#L584) |
-| `load` | `load.verify_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_dossier_publication/job.py#L262) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `lifecycle` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_dossier_publication/job.py#L610) |
+| `dossiers` | `dossiers.create` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_dossier_publication/job.py#L603) |
+| `load` | `load.verify_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_dossier_publication/job.py#L269) |
 
 ### Accepted input declarations
 
@@ -147,6 +147,9 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_remediation_planning` | `remediation_proposals` | `appsec-review/remediation-plan/1` | current_out | optional | gap |
 | `job_remediation_validation` | `remediation_validation_summary` | `appsec-review/remediation-validations/1` | current_out | required | reject |
 | `job_remediation_validation` | `remediation_validation_receipts` | `appsec-review/remediation-validation/1` | current_out | optional | gap |
+| `job_lean_finding_verification` | `lean_finding_verification_summary` | `appsec-review/lean-finding-verification-summary/1` | current_out | optional | gap |
+| `job_lean_finding_verification` | `lean_finding_results` | `appsec-review/lean-finding-result/1` | current_out | optional | gap |
+| `job_lean_finding_verification` | `lean_finding_witnesses` | `appsec-review/lean-counterexample-witness/1` | current_out | optional | gap |
 
 ### Published dataset declarations
 
@@ -730,6 +733,21 @@ flowchart LR
   input_schema109["appsec-review/remediation-validation/1"]
   producer109 --> input109 --> job
   input109 -. schema .-> input_schema109
+  producer110["job_lean_finding_verification"]
+  input110["lean_finding_verification_summary"]
+  input_schema110["appsec-review/lean-finding-verification-summary/1"]
+  producer110 --> input110 --> job
+  input110 -. schema .-> input_schema110
+  producer111["job_lean_finding_verification"]
+  input111["lean_finding_results"]
+  input_schema111["appsec-review/lean-finding-result/1"]
+  producer111 --> input111 --> job
+  input111 -. schema .-> input_schema111
+  producer112["job_lean_finding_verification"]
+  input112["lean_finding_witnesses"]
+  input_schema112["appsec-review/lean-counterexample-witness/1"]
+  producer112 --> input112 --> job
+  input112 -. schema .-> input_schema112
   output0["dossier_publications"]
   output_schema0["appsec-review/dossier-publication/1"]
   job --> output0

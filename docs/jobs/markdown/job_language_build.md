@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "target acquisition and build"
 status: "current"
 jobs: ["job_language_build"]
-last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
+last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 
 # job_language_build — Visual Architecture & Dataflow Dossier
@@ -21,7 +21,7 @@ last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 | **Steps / Tasks** | 4 steps / 20 tasks (max workers: `8`) |
 | **Accepted Inputs** | 18 artifacts (14 required, 4 optional) from 5 upstream producer(s) |
 | **Published Datasets** | 5 datasets (2 indexed, 3 artifact-only) |
-| **Downstream Consumers** | 25 job(s) consume sealed `current/out/` artifacts |
+| **Downstream Consumers** | 26 job(s) consume sealed `current/out/` artifacts |
 | **Retrieval Indexes / MCP** | `build` / `coverage`, `find`, `query_dataset_inventory`, `query_precomputed`, `trace` |
 | **Bound Tools** | Container: None · Internal: None |
 | **Model / Guidance** | None (deterministic / non-LLM) |
@@ -76,7 +76,7 @@ flowchart LR
     DN9["job_final_publication_gate<br/>1 artifact(s)"]:::down
     DN10["job_independent_review_club<br/>4 artifact(s)"]:::down
     DN11["job_inference_security_review<br/>5 artifact(s)"]:::down
-    DN_MORE["+13 more downstream jobs"]:::down
+    DN_MORE["+14 more downstream jobs"]:::down
   end
   UP0 --> ENGINE
   UP1 --> ENGINE

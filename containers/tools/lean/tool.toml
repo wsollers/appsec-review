@@ -1,0 +1,31 @@
+schema = "appsec-review/tool/1"
+id = "tool-lean"
+name = "lean"
+version = "4.37.1"
+license = "Apache-2.0"
+project = "https://github.com/leanprover/lean4"
+purpose = "Offline Lean 4 formalization build, kernel environment replay (leanchecker), axiom audit, and bounded finding-obligation verification."
+architecture = "linux/amd64"
+network = "none"
+user = "10001:10001"
+root_filesystem = "read-only"
+target_mount = "read-only"
+scratch_mount = "read-write"
+capabilities = "drop-all"
+security_opt = "no-new-privileges"
+# Central packaging baseline values below match containers/runtime-policy.toml as enforced by
+# catalog validation. At job runtime, LeanContainerRunner overrides per-invocation memory via
+# ExecutionRequest(memory="4g", memory_swap="4g") alongside --cpus 2, LEAN_NUM_THREADS=2,
+# -M 3072, and -T 200000.
+memory = "1g"
+cpus = "2"
+pids_limit = 256
+timeout_seconds = 600
+output_bytes = 16777216
+executable = "/opt/lean/bin/lake"
+additional_executables = ["/opt/lean/bin/lean", "/opt/lean/bin/leanchecker", "/usr/bin/timeout"]
+version_argv = ["/opt/lean/bin/lean", "--version"]
+version_expect = "{version}"
+dependency = "ubuntu:24.04@sha256:008173c23f95b170204355c12626cb5a965d779a7e1283b09e9cffbb1bf33ca3"
+static_adapter = false
+update = "Select an upstream Lean 4 Linux amd64 release, refresh the release/license/package locks in assets.lock.json, optionally stage offline lean4checker and Mathlib4 caches via acquire_assets.sh, then validate, build, smoke, and run update-image-pins --include-manual --write."

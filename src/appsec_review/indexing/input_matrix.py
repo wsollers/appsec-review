@@ -20,7 +20,10 @@ from typing import Any, Iterable, Mapping
 # Standalone visual reporting jobs that depend only on pre-indexing producers and run
 # asynchronously alongside midstream indexing, package assembly, and Hunt Club without blocking
 # ``job_review_data_indexing`` (rejoining downstream at reporting).
-ASYNC_NON_INDEXED_JOBS: frozenset[str] = frozenset({"job_threat_model_report"})
+ASYNC_NON_INDEXED_JOBS: frozenset[str] = frozenset({
+    "job_threat_model_report",
+    "job_lean_formalization",
+})
 
 
 def internal_producers() -> frozenset[str]:
@@ -157,6 +160,8 @@ INPUT_SOURCES: tuple[tuple[str, tuple[str, ...], str, tuple[str, ...], tuple[str
     # Proof-of-concept unit-test functions for the claims the judge agreed with: developer-facing files, hash-bound
     # by the handoff and shown by the final report; compile-checked, never linked or run.
     ("poc_generation", ("job_poc_generation",), "artifact_only", (), ("coverage",)),
+    ("lean_formalization", ("job_lean_formalization",), "artifact_only", (), ("coverage",)),
+    ("lean_finding_verification", ("job_lean_finding_verification",), "artifact_only", (), ("coverage",)),
 )
 
 def downstream_consumers(producer: str = "job_inference_security_review") -> tuple[tuple[str, tuple[str, ...]], ...]:

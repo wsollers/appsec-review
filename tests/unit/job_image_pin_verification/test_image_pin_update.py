@@ -47,7 +47,11 @@ def linux_bindings():
 
 def active_bindings():
     images = linux_bindings()
-    for tag in ("appsec-review/tool-svf:3.3.0", "appsec-review/tool-joern:4.0.630"):
+    for tag in (
+        "appsec-review/tool-svf:3.3.0",
+        "appsec-review/tool-joern:4.0.630",
+        "appsec-review/tool-lean:4.37.1",
+    ):
         del images[tag]
     return images
 
@@ -176,6 +180,6 @@ def test_cli_explicit_manual_images_still_require_inspection_before_publication(
     report = json.loads(capsys.readouterr().out)
     assert status == (0 if available else 1)
     assert report["written"] is available
-    assert len(report["failures"]) == (0 if available else 2)
+    assert len(report["failures"]) == (0 if available else 3)
     assert {argv[3] for argv in docker.calls} == set(expected)
     assert host.read_bytes() == before

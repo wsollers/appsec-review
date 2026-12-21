@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: ["job_dependency_intelligence"]
-last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
+last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 
 # job_dependency_intelligence — Visual Architecture & Dataflow Dossier
@@ -21,7 +21,7 @@ last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 | **Steps / Tasks** | 6 steps / 11 tasks (max workers: `4`) |
 | **Accepted Inputs** | 28 artifacts (16 required, 12 optional) from 5 upstream producer(s) |
 | **Published Datasets** | 14 datasets (2 indexed, 12 artifact-only) |
-| **Downstream Consumers** | 13 job(s) consume sealed `current/out/` artifacts |
+| **Downstream Consumers** | 14 job(s) consume sealed `current/out/` artifacts |
 | **Retrieval Indexes / MCP** | `inventory`, `observations` / `coverage`, `find`, `query_dataset_inventory`, `query_observations`, `query_precomputed`, `search` |
 | **Bound Tools** | Container: None · Internal: None |
 | **Model / Guidance** | Providers: `claude-cli` · Models: `claude-haiku-5-5` · Specialized workers: 4 |
@@ -70,15 +70,15 @@ flowchart LR
     DN1["job_dossier_publication<br/>3 artifact(s)"]:::down
     DN2["job_final_publication_gate<br/>1 artifact(s)"]:::down
     DN3["job_inference_security_review<br/>3 artifact(s)"]:::down
-    DN4["job_openvex_export<br/>3 artifact(s)"]:::down
-    DN5["job_owasp_control_assessment<br/>2 artifact(s)"]:::down
-    DN6["job_poc_generation<br/>3 artifact(s)"]:::down
-    DN7["job_remediation_planning<br/>3 artifact(s)"]:::down
-    DN8["job_review_data_indexing<br/>14 artifact(s)"]:::down
-    DN9["job_review_package_assembly<br/>3 artifact(s)"]:::down
-    DN10["job_review_prioritization<br/>3 artifact(s)"]:::down
-    DN11["job_security_tagging<br/>12 artifact(s)"]:::down
-    DN_MORE["+1 more downstream jobs"]:::down
+    DN4["job_lean_finding_verification<br/>3 artifact(s)"]:::down
+    DN5["job_openvex_export<br/>3 artifact(s)"]:::down
+    DN6["job_owasp_control_assessment<br/>2 artifact(s)"]:::down
+    DN7["job_poc_generation<br/>3 artifact(s)"]:::down
+    DN8["job_remediation_planning<br/>3 artifact(s)"]:::down
+    DN9["job_review_data_indexing<br/>14 artifact(s)"]:::down
+    DN10["job_review_package_assembly<br/>3 artifact(s)"]:::down
+    DN11["job_review_prioritization<br/>3 artifact(s)"]:::down
+    DN_MORE["+2 more downstream jobs"]:::down
   end
   UP0 --> ENGINE
   UP1 --> ENGINE

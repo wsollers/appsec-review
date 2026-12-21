@@ -1,0 +1,231 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://appsec-review.local/schemas/lean/lean-formalization-summary.schema.json",
+  "title": "Lean Formalization Baseline Verification Summary",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "run_id",
+    "status",
+    "formalization_present",
+    "formalization_root",
+    "lake_package_dir",
+    "toolchain",
+    "package_name",
+    "roots",
+    "excerpt_checks",
+    "build_verified",
+    "leanchecker_verified",
+    "axiom_audit",
+    "negative_controls",
+    "cache_published",
+    "counts",
+    "gaps"
+  ],
+  "properties": {
+    "schema": {
+      "const": "appsec-review/lean-formalization-summary/1"
+    },
+    "run_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200
+    },
+    "status": {
+      "enum": [
+        "verified",
+        "not_applicable",
+        "degraded"
+      ],
+      "x_enum_descriptions": {
+        "verified": "Baseline target Lean formalization built cleanly, passed leanchecker kernel replay, passed axiom audit, and verified source excerpt digests.",
+        "not_applicable": "Target repository contains no formalization/ Lean Lake package; job completed cleanly with zero overhead.",
+        "degraded": "Formalization verification encountered an excerpt mismatch, missing tool-lean image, build/replay failure, or runtime fault; recorded as COMPLETED_WITH_GAPS."
+      }
+    },
+    "formalization_present": {
+      "type": "boolean"
+    },
+    "formalization_root": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 512
+    },
+    "lake_package_dir": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 512
+    },
+    "toolchain": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 200
+    },
+    "package_name": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 200
+    },
+    "roots": {
+      "type": "array",
+      "maxItems": 512,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 200
+      }
+    },
+    "excerpt_checks": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "script_present",
+        "total",
+        "matched",
+        "mismatched",
+        "missing_files"
+      ],
+      "properties": {
+        "script_present": {
+          "type": "boolean"
+        },
+        "total": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "matched": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "mismatched": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "missing_files": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "build_verified": {
+      "type": "boolean"
+    },
+    "leanchecker_verified": {
+      "type": "boolean"
+    },
+    "axiom_audit": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "checked",
+        "passed",
+        "forbidden_axioms_found",
+        "declarations_audited"
+      ],
+      "properties": {
+        "checked": {
+          "type": "boolean"
+        },
+        "passed": {
+          "type": "boolean"
+        },
+        "forbidden_axioms_found": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "type": "string",
+            "maxLength": 256
+          }
+        },
+        "declarations_audited": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "negative_controls": {
+      "type": "array",
+      "maxItems": 128,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "path",
+          "passed",
+          "forbidden_axioms"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "passed": {
+            "type": "boolean"
+          },
+          "forbidden_axioms": {
+            "type": "array",
+            "maxItems": 32,
+            "items": {
+              "type": "string",
+              "maxLength": 128
+            }
+          }
+        }
+      }
+    },
+    "cache_published": {
+      "type": "boolean"
+    },
+    "counts": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "modeled_files_count",
+        "excluded_files_count",
+        "unsupported_files_count",
+        "laws_count",
+        "gaps_count"
+      ],
+      "properties": {
+        "modeled_files_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "excluded_files_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unsupported_files_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "laws_count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "gaps_count": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "gaps": {
+      "type": "array",
+      "maxItems": 256,
+      "items": {
+        "type": "string",
+        "maxLength": 512
+      }
+    }
+  }
+}

@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: ["job_evidence_collection"]
-last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
+last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 
 # job_evidence_collection — Visual Architecture & Dataflow Dossier
@@ -21,7 +21,7 @@ last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 | **Steps / Tasks** | 7 steps / 62 tasks (max workers: `8`) |
 | **Accepted Inputs** | 10 artifacts (10 required, 0 optional) from 3 upstream producer(s) |
 | **Published Datasets** | 4 datasets (1 indexed, 3 artifact-only) |
-| **Downstream Consumers** | 21 job(s) consume sealed `current/out/` artifacts |
+| **Downstream Consumers** | 22 job(s) consume sealed `current/out/` artifacts |
 | **Retrieval Indexes / MCP** | `observations` / `coverage`, `find`, `query_dataset_inventory`, `query_precomputed`, `search` |
 | **Bound Tools** | Container: `tool-blint`, `tool-checkov`, `tool-cppcheck`, `tool-gitleaks`, `tool-gosec`, `tool-grype`, `tool-hadolint`, `tool-mobsfscan`, `tool-opengrep`, `tool-osv-scanner`, `tool-phpcs`, `tool-phpstan`, `tool-pmd`, `tool-psalm`, `tool-semgrep`, `tool-shellcheck`, `tool-spotbugs`, `tool-syft`, `tool-trivy`, `tool-zizmor` · Internal: None |
 | **Model / Guidance** | None (deterministic / non-LLM) |
@@ -79,8 +79,8 @@ flowchart LR
     DN8["job_dossier_publication<br/>1 artifact(s)"]:::down
     DN9["job_final_publication_gate<br/>1 artifact(s)"]:::down
     DN10["job_inference_security_review<br/>1 artifact(s)"]:::down
-    DN11["job_openvex_export<br/>1 artifact(s)"]:::down
-    DN_MORE["+9 more downstream jobs"]:::down
+    DN11["job_lean_finding_verification<br/>1 artifact(s)"]:::down
+    DN_MORE["+10 more downstream jobs"]:::down
   end
   UP0 --> ENGINE
   UP1 --> ENGINE

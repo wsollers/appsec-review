@@ -4,11 +4,12 @@ kind: "history"
 subsystem: "review inference and guidance"
 status: "historical"
 jobs: ["job_poc_generation", "job_sanitizer_build"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 # Design: SAST-to-Lean Verification and Proof-Directed Fuzzing
 
-**Status:** Proposed design; not implemented by this document  
+**Status:** Historical design exploration (2026-11-07); superseded for live pipeline behavior by
+[Lean formalization verification](../architecture/lean-formalization-verification.md)<br>
 **Scope:** Milestone 1 (Lean-assisted SAST finding adjudication) and Milestone 2 (proof-directed fuzzing with reusable verified contracts)  
 **Repository:** `wsollers/appsec-review`  
 **Document role:** Engineering specification and phased implementation plan, not a runtime skill or authorization to execute targets  
@@ -16,10 +17,17 @@ last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
 
 **Revision:** Design-review corrections; assurance gates G0-G4 below govern rollout
 
-**Current implementation boundary:** This remains a proposed Lean/fuzzing system. The separate
-[CBMC bounded-analysis producer](../architecture/cbmc-bounded-analysis.md) is implemented as
-conditional review context; its bounded judgments implement neither this proof pipeline nor
-its dynamic lab.
+**Current implementation boundary:** Production Lean 4 verification is implemented through
+[`job_lean_formalization`](../operations/job_lean_formalization.md) (baseline target `formalization/`
+build, pure-Python `check-sources.sh` SHA-256 excerpt verification, `coverage.md` scope/fidelity
+parsing, and `leanchecker` + `#print axioms` audit) and
+[`job_lean_finding_verification`](../operations/job_lean_finding_verification.md) (forked candidate
+obligation checking in offline `tool-lean` producing `COUNTEREXAMPLE_CHECKED`,
+`SOURCE_PROPERTY_PROVEN`, and `MODEL_PROVEN` verdicts under a 3-layer non-halting fault barrier);
+see [Lean formalization verification](../architecture/lean-formalization-verification.md). The M2
+dynamic `formal-fuzz-lab` and generic AST-to-IR lowering explored below remain historical design
+proposals, and the separate [CBMC bounded-analysis producer](../architecture/cbmc-bounded-analysis.md)
+remains opt-in conditional review context.
 
 The file-level implementation sequence, job contracts, run-owned paths, container definitions,
 MCP tools, and runtime-guidance changes are specified in the companion

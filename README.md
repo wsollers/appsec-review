@@ -1,20 +1,24 @@
 # appsec-review
 
 Evidence-backed, multi-language application-security review platform. `appsec-review` executes a
-deterministic graph of **51 registered semantic jobs** (`49` `review_graph` declarations—`47`
+deterministic graph of **53 registered semantic jobs** (`51` `review_graph` declarations—`49`
 enabled by default and `2` manual opt-in—plus internal build iteration and standalone threat-feed
 synchronization) against a pinned local checkout or composed multi-repository system.
 
 Rather than returning unfiltered scanner output or ungrounded LLM chat, `appsec-review` grounds discovery in
 isolated container builds, compiler AST/IR/symbol capture, CodeQL relational exports, universal
-Tree-sitter AST/CFG + Alternate CPG slices, CBMC bounded model checking, Ghidra binary
+Tree-sitter AST/CFG + Alternate CPG slices, Lean 4 formalization & forked finding verification,
+CBMC bounded model checking, Ghidra binary
 decompilation, SPDX 2.3 + vendored native SBOM reachability, OWASP ASVS 5.0.0 control assessment
 (`FM-*` → MITRE CWE/CAPEC/ATT&CK), and automated DFD & STRIDE threat modeling. Three discovery
 cohorts—the **SAST-blind Independent Hunt Club** ([`job_independent_review_club`](docs/architecture/independent-review-club.md)),
-**SAST-seeded Lane A** (`lead_review`), and **threat/control-gap Lane B** (`hunt_review`)—feed
+**SAST-seeded Lane A** (`lead_review`), and **threat/control-gap Lane B** (`hunt_review`)—stream
+through `CooperatingStagePipeline` and lock-free `AtomicMaildirSpool` into
 adversarial Blue falsification (`blue_control`, `blue_reachability`), session-isolated R6 blind
 predicate verification (`independent_verifier`), and pure deterministic R5 adjudication
-([`job_inference_security_review`](docs/architecture/inference-security-review.md)). Every job seals
+([`job_inference_security_review`](docs/architecture/inference-security-review.md)), while forked
+[`job_lean_finding_verification`](docs/architecture/lean-formalization-verification.md) checks
+candidate obligations in offline `tool-lean`. Every job seals
 immutable outputs under `runs/<run-id>/jobs/<job_id>/<instance>/attempt_<NNNN>/` and flips an
 atomic `current -> attempt_<NNNN>` symlink on completion ([job interchange](docs/architecture/job-interchange.md)).
 Missing, skipped, or failed coverage is recorded as a named gap in `gaps.jsonl`, never as a clean result.
@@ -27,12 +31,16 @@ Missing, skipped, or failed coverage is recorded as a named gap in `gaps.jsonl`,
   `copilot-prod-neon-no-build`, `copilot-prod-hybrid`, `fast-triage`, and
   `copilot-fast-triage`), Day-1 host setup, Day-2 operations/monitoring/recovery, and deliverable
   triage.
-- **[Developer Guide PDF (`docs/developer-guide.pdf`)](docs/developer-guide.pdf)** ? architecture,
+- **[Developer Guide PDF (`docs/developer-guide.pdf`)](docs/developer-guide.pdf)** — architecture,
   job contracts, runtime guidance, container packaging, quality gates, testing tiers, and
   development workflow (LaTeX source: [`docs/developer-guide.tex`](docs/developer-guide.tex);
   rebuild via [`scripts/build-developer-guide.sh`](scripts/build-developer-guide.sh)).
-- **[Executive Overview (`docs/overview.md`)](docs/overview.md)** ? one-page summary of how a
+- **[Executive Overview (`docs/overview.md`)](docs/overview.md)** — one-page summary of how a
   review run works and what its trust boundaries enforce.
+- **[Lean 4 Formalization & Forked Verification (`docs/architecture/lean-formalization-verification.md`)](docs/architecture/lean-formalization-verification.md)**
+  and **[Lean Operations Runbook (`docs/operations/lean-formalization-verification.md`)](docs/operations/lean-formalization-verification.md)**
+  — baseline `formalization/` verification, forked finding verification, epistemic verdicts, and
+  offline `tool-lean` provisioning.
 - **[Review Startup & Flags (`docs/operations/review-startup.md`)](docs/operations/review-startup.md)**
   and **[Operator Scripts (`docs/operations/operator-scripts.md`)](docs/operations/operator-scripts.md)**
   — launch flags, TOML feature gates, and `scripts/` stack/review wrappers.
@@ -44,18 +52,37 @@ Missing, skipped, or failed coverage is recorded as a named gap in `gaps.jsonl`,
 
 ### Key Capabilities at a Glance
 
+- **Lean 4 formalization & forked finding verification:** [`job_lean_formalization`](docs/operations/job_lean_formalization.md)
+  verifies target `formalization/` Lake packages asynchronously off the indexing critical path
+  (pure-Python `check-sources.sh` SHA-256 excerpt verification, `coverage.md` `Partial`/`Excluded`/`Unsupported`
+  & Whole-Value vs. Projection scope parsing, offline `lake build` + `leanchecker` + `#print axioms`
+  replay, and sealed `lean_build_cache` `.olean` publication), while
+  [`job_lean_finding_verification`](docs/operations/job_lean_finding_verification.md) forks
+  candidate/adjudicated findings through `lean_obligation_writer` and offline `tool-lean`
+  (pre-compiled stdlib + Mathlib `.olean` cache, hard `2 CPU / 4 GiB` caps, `-M 3072`, `-T 200000`,
+  3-layer non-halting `COMPLETED_WITH_GAPS` fault barrier) to emit `COUNTEREXAMPLE_CHECKED`
+  witnesses and distinguish `SOURCE_PROPERTY_PROVEN` (`EXCERPT_SHA256_VERIFIED` whole-value models)
+  from `MODEL_PROVEN` (`SOURCE_CORRESPONDENCE_ASSUMED`) projections
+  ([architecture](docs/architecture/lean-formalization-verification.md)).
+- **Streaming 3-cohort inference, multi-area Hunt & warm SDK execution:** `CooperatingStagePipeline`
+  and lock-free `AtomicMaildirSpool` stream claims across SAST-blind Independent Hunt Club
+  ([`job_independent_review_club`](docs/architecture/independent-review-club.md)), Lane A, multi-area
+  Lane B Hunt units, Blue falsification, and R6 blind verification, paired with dynamic OWASP
+  worker batching, verifier-distinct `copilot-prod-hybrid` / `copilot-prod-neon` / `fast-triage` /
+  `copilot-fast-triage` profiles, and per-thread warm `CopilotClient` SDK daemons (`worker_scope()`).
 - **Global LLM structured-response contracts, input verification & 3-retry remediation:** Every
-  structured LLM request across all 11 model-calling jobs embeds an up-front
-  `appsec-review/llm-response-contract/1` specification (closed JSON shape, allowed enum values
-  with per-token semantic meanings, and cross-field/citation relational invariants), verifies and
-  deterministically normalizes input/handoff shapes (`LLM_INPUT_SHAPE_REMEDIATED`), and transitions
-  into an in-place `[turn_limits].response_remediation_attempts = 3` loop
+  structured LLM request across all 12 model-calling jobs embeds an up-front
+  `appsec-review/llm-response-contract/1` specification compiled by `response_contract.py` (closed
+  JSON skeletons, allowed enum values with per-token semantic definitions from `enum_meanings.py`,
+  and cross-field/citation relational invariants), verifies and deterministically normalizes
+  input/handoff shapes (`LLM_INPUT_SHAPE_REMEDIATED`), and transitions into an in-place
+  `[turn_limits].response_remediation_attempts = 3` validation-feedback loop
   ([`docs/architecture/llm-response-remediation.md`](docs/architecture/llm-response-remediation.md))
   providing the model its offending output, exact JSONPath/line fault diagnostics, and full
   contract before faulting or degrading.
 - **Non-executing PoC, opt-in sandbox & validated exact-patch remediation:** [`job_poc_generation`](docs/operations/poc-generation.md)
-  authors in-memory unit-test fixtures paired with safe negative controls and slim reproducers
-  (`appsec-review/poc-slim-reproducer/1`) across nine languages (`cpp`, `java`, `javascript`,
+  authors in-memory unit-test fixtures paired with safe negative controls, Lean counterexample
+  witnesses, and slim reproducers (`appsec-review/poc-slim-reproducer/1`) across nine languages (`cpp`, `java`, `javascript`,
   `python`, `ruby`, `go`, `csharp`, `rust`, `php`), verified by deterministic lexical/Python-AST/Clang-AST
   policy checks and default-enabled offline C/C++ object and sanitizer compile replay
   (`build.compile_check = true`, enriched with `peelf_dissection/1` `compiled_functions`; never
@@ -65,14 +92,17 @@ Missing, skipped, or failed coverage is recorded as a named gap in `gaps.jsonl`,
   use `WireCodec` canonicalization and `compiled_binary_facts` to produce inert byte-offset patches
   (`appsec-review/remediation-exact-patch/1`), blinded unified-diff semantic reviews, multi-language
   static checks, and offline `-fsyntax-only` baseline-versus-patched compiler checks.
-- **Interactive workbench, executive reports, GitHub exports, dossiers & OpenVEX:** Behind one
+- **Interactive workbench, HTML suite truth-audit gate, executive reports, dossiers & OpenVEX:** Behind one
   deterministic [`job_final_publication_gate`](docs/operations/final-report.md),
   `job_final_report_publication` renders technical report `/4` (ranked by severity, ship-block
   status, chain membership, verified PoC tier, and validated fix tier, with SAST-blind Club
   statistics and a 10-stage `appsec-review/effectiveness-funnel/1` header), interactive single-file
   developer workbench HTML (`final-report.html`, CSP-locked), radar `/2` (`null` → **N/A**, never
   fake zero), compact visual `Candidate A`, `Candidate B`, and `Candidate C` executive reports, and
-  SARIF 2.1.0; `appsec-review export-github` packages PR review comments, GitHub Issues, and Code
+  SARIF 2.1.0, while [`truth_audit.py`](src/appsec_review/reporting/suite/truth_audit.py) enforces
+  read-only ground-truth metrics parity and zero placeholder, `NaN`/`undefined`, or
+  redaction-corruption drift across generated executive, candidate, detailed-finding, threat-model,
+  and suite HTML deliverables; `appsec-review export-github` packages PR review comments, GitHub Issues, and Code
   Scanning SARIF (`appsec-review/github-export-bundle/1`);
   [`job_detailed_finding_report`](docs/operations/job_detailed_finding_report.md) pairs each
   confirmed defect with `3a` (taint/invariant), `3b` (call-fanout from `alternate_cpg` or headless
@@ -529,12 +559,17 @@ a named gap, and live enrichment still requires the configured credentials and e
 
 ## Build the tool container images
 
-[`containers/catalog.toml`](containers/catalog.toml) is the inventory of every image: tool images,
-shared runtime bases, and the language build environments under `containers/buildenv/` (built on a
-shared native toolchain image). The Bash and PowerShell launchers call the same engine,
+[`containers/catalog.toml`](containers/catalog.toml) is the inventory of every image (`68` catalog
+entries; `51` enabled runtime images: `36` tool images including manual `tool-lean`, `4` shared
+runtime bases, and `11` language build environments under `containers/buildenv/` built on a shared
+native toolchain image). The Bash and PowerShell launchers call the same engine,
 [`containers/build.py`](containers/build.py). Downloads are checked against `assets.lock.json`
 before each build, and Docker build steps run without network access. Results go to
-`runs/container-builds/<run-id>/`. See [`containers/README.md`](containers/README.md) for details.
+`runs/container-builds/<run-id>/`. To provision the manual Lean 4 + Mathlib `.olean` image on a
+review host, run `python3 containers/build.py build tool-lean` followed by
+`appsec-review update-image-pins --include-manual --write` (see
+[`docs/operations/lean-formalization-verification.md`](docs/operations/lean-formalization-verification.md)
+and [`containers/README.md`](containers/README.md)).
 
 Image-specific acquisition helpers and required local assets are documented in
 [container operations](containers/README.md) and each image's README. Acquisition can require
@@ -1185,7 +1220,7 @@ After a batch of merged pull requests, reconcile the docs with the code delta re
 | --- | --- |
 | `appsec-review.toml` | Central typed configuration: jobs, steps, tasks, models, schedules, limits. |
 | `profiles/` | Closed-allowlist runtime model profile overlays (`prod`, `copilot-prod-neon`, `copilot-prod-hybrid`, `copilot-carbon-prod`, `copilot-prod-*`, `copilot-dev-*`, `wsollers1-dev`). |
-| `src/appsec_review/` | The package: CLI, immutable artifact runtime, 51 semantic jobs, `RetrievalCore`, MCP server, Dagster adapter. |
+| `src/appsec_review/` | The package: CLI, immutable artifact runtime, 53 semantic jobs, `RetrievalCore`, MCP server, Dagster adapter. |
 | `scripts/` | Paired Bash/PowerShell operator wrappers (`stack-*`, `review-*`, `run-readiness`, `render-report`, `run-tests`) plus `live-run-report.py`, `smoke-score.py`, and `cell-outcomes.py`. |
 | `containers/` | Base, build-environment, and tool image definitions (`catalog.toml`), pinned asset locks, build launchers, and `containers/tools/codeql/`. |
 | `deploy/dagster/` | Compose stack (`compose.yaml`, `compose.claude.yaml`, `compose.copilot.yaml`, `compose.msvc.yaml`), bootstrap, lifecycle, and verification scripts. |

@@ -1,4 +1,4 @@
-"""Cycle-free Python ``Artifact`` catalog for all 51 pipeline jobs.
+"""Cycle-free Python ``Artifact`` catalog for all 53 pipeline jobs.
 
 Each producer job re-exports its own ``Artifact`` constants and declares ``PRODUCES``.
 Consumer jobs import the exact ``Artifact`` objects from the upstream job module or from
@@ -1869,6 +1869,72 @@ CBMC_RAW = Artifact(
     description='Raw CBMC XML/JSON traces.',
 )
 
+# 28b. job_lean_formalization
+LEAN_FORMALIZATION_SUMMARY = Artifact(
+    job='job_lean_formalization',
+    name='lean_formalization_summary',
+    pattern='*.json',
+    kind='json',
+    optional=True,
+    schema='appsec-review/lean-formalization-summary/1',
+    step='acceptance',
+    family='formal_verification',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='Baseline Lean 4 formalization build, leanchecker replay, axiom audit, and excerpt SHA-256 verification summary.',
+)
+LEAN_FORMALIZATION_COVERAGE = Artifact(
+    job='job_lean_formalization',
+    name='lean_formalization_coverage',
+    pattern='*.json',
+    kind='json',
+    optional=True,
+    schema='appsec-review/lean-formalization-coverage/1',
+    step='verify',
+    family='formal_verification',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='Structured per-file Lean formalization coverage (Partial/Excluded/Unsupported), modeled line spans, and laws.',
+)
+LEAN_BUILD_CACHE = Artifact(
+    job='job_lean_formalization',
+    name='lean_build_cache',
+    pattern='.',
+    kind='dir',
+    optional=True,
+    schema='application/octet-stream',
+    step='build',
+    family='formal_verification',
+    disposition='protected',
+    authority='producer_evidence',
+    sensitivity='sensitive',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='Sealed target Lean .lake/build compiled .olean/.ilean module cache for fast offline obligation checking.',
+)
+LEAN_FORMALIZATION_TOOL_IO = Artifact(
+    job='job_lean_formalization',
+    name='lean_formalization_tool_io',
+    pattern='**/*',
+    kind='file',
+    optional=True,
+    schema='appsec-review/container-execution/1',
+    step='build',
+    family='formal_verification',
+    disposition='protected',
+    authority='producer_evidence',
+    sensitivity='sensitive',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='Offline tool-lean container execution receipts and replay logs.',
+)
+
 # 29. job_cpg_analysis
 CPG_GRAPH_COVERAGE = Artifact(
     job='job_cpg_analysis',
@@ -3211,6 +3277,72 @@ SCORES_AND_FINDINGS = Artifact(
     description='Confirmed and corroborated security findings with CVSS/severity scores.',
 )
 
+# 43b. job_lean_finding_verification
+LEAN_FINDING_VERIFICATION_SUMMARY = Artifact(
+    job='job_lean_finding_verification',
+    name='lean_finding_verification_summary',
+    pattern='*.json',
+    kind='json',
+    optional=True,
+    schema='appsec-review/lean-finding-verification-summary/1',
+    step='acceptance',
+    family='inference_review',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='Forked Lean 4 finding verification summary across corroborated counterexamples and safety refutation proofs.',
+)
+LEAN_FINDING_RESULTS = Artifact(
+    job='job_lean_finding_verification',
+    name='lean_finding_results',
+    pattern='*.json*',
+    kind='json',
+    optional=True,
+    schema='appsec-review/lean-finding-result/1',
+    step='check',
+    family='inference_review',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='Per-finding Lean kernel verification verdicts, axiom audits, and source correspondence classifications.',
+)
+LEAN_FINDING_WITNESSES = Artifact(
+    job='job_lean_finding_verification',
+    name='lean_finding_witnesses',
+    pattern='*.json*',
+    kind='json',
+    optional=True,
+    schema='appsec-review/lean-counterexample-witness/1',
+    step='check',
+    family='inference_review',
+    disposition='protected',
+    authority='producer_evidence',
+    sensitivity='sensitive',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='Kernel-checked Lean counterexample witnesses and concrete input bindings reusable by PoC synthesis.',
+)
+LEAN_VERIFICATION_CELLS = Artifact(
+    job='job_lean_finding_verification',
+    name='lean_verification_cells',
+    pattern='**/*',
+    kind='file',
+    optional=True,
+    schema='appsec-review/lean-verification-receipt/1',
+    step='formulate',
+    family='inference_review',
+    disposition='protected',
+    authority='producer_evidence',
+    sensitivity='sensitive',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='Obligation formulation transcripts, candidate .lean files, and tool-lean kernel check receipts.',
+)
+
 # 44. job_poc_generation
 POC_GENERATION_SUMMARY = Artifact(
     job='job_poc_generation',
@@ -3673,6 +3805,12 @@ ARTIFACTS_BY_JOB: Mapping[str, tuple[Artifact, ...]] = MappingProxyType({
         CBMC_SUMMARY,
         CBMC_RAW,
     ),
+    "job_lean_formalization": (
+        LEAN_FORMALIZATION_SUMMARY,
+        LEAN_FORMALIZATION_COVERAGE,
+        LEAN_BUILD_CACHE,
+        LEAN_FORMALIZATION_TOOL_IO,
+    ),
     "job_cpg_analysis": (
         CPG_GRAPH_COVERAGE,
         CPG_SCOPE_COVERAGE,
@@ -3781,6 +3919,12 @@ ARTIFACTS_BY_JOB: Mapping[str, tuple[Artifact, ...]] = MappingProxyType({
         REVIEW_DECISION_BASES,
         REVIEW_AUDIT_CONTINUATIONS,
         SCORES_AND_FINDINGS,
+    ),
+    "job_lean_finding_verification": (
+        LEAN_FINDING_VERIFICATION_SUMMARY,
+        LEAN_FINDING_RESULTS,
+        LEAN_FINDING_WITNESSES,
+        LEAN_VERIFICATION_CELLS,
     ),
     "job_poc_generation": (
         POC_GENERATION_SUMMARY,

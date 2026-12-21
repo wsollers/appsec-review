@@ -3,8 +3,8 @@ title: "Agent navigation"
 kind: "process"
 subsystem: "testing and operations"
 status: "current"
-jobs: ["job_binary_evidence_indexing", "job_code_graph_index", "job_final_publication_gate", "job_final_report_publication", "job_independent_review_club", "job_poc_generation", "job_sanitizer_build", "job_svf_alias_analysis", "job_target_acquisition"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+jobs: ["job_binary_evidence_indexing", "job_code_graph_index", "job_final_publication_gate", "job_final_report_publication", "job_independent_review_club", "job_lean_finding_verification", "job_lean_formalization", "job_poc_generation", "job_sanitizer_build", "job_svf_alias_analysis", "job_target_acquisition"]
+last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 # Agent navigation
 
@@ -61,9 +61,17 @@ Relevant bounded procedures and design references:
 - [`operations/ssh.md`](operations/ssh.md) — SSH from Windows into the WSL checkout: server, key, named connection, the connectivity check the testing protocol runs first, and the desktop-app registration.
 - [`operations/image-pin-verification.md`](operations/image-pin-verification.md) — mandatory pre-intake verification that local images match their pins, its failure report, and the host rebuild/re-pin/reload procedure.
 - [`operations/signing.md`](operations/signing.md) — Ed25519 container-image and `appsec_review` module signing: threat model, key custody, `[signing]`, enforcement points, operator runbook, tests and named gaps.
-- [`operations/model-profiles.md`](operations/model-profiles.md) — the fifteen shipped runtime profiles (including `copilot-prod-neon`, `copilot-prod-hybrid`, `fast-triage`, and `copilot-fast-triage`),
+- [`operations/model-profiles.md`](operations/model-profiles.md) — the seventeen shipped runtime profiles (including `copilot-prod-neon`, `copilot-prod-neon-hydrogen`, `copilot-prod-neon-no-build`, `copilot-prod-hybrid`, `fast-triage`, and `copilot-fast-triage`),
   selection with `APPSEC_REVIEW_PROFILE` or `--profile`, resolved models and limits, verifier
   policy and inherited planner bindings, and profile fingerprints.
+- [`architecture/lean-formalization-verification.md`](architecture/lean-formalization-verification.md) —
+  baseline Lean 4 `formalization/` verification (`job_lean_formalization`), forked candidate finding
+  verification (`job_lean_finding_verification`), `SOURCE_PROPERTY_PROVEN` vs `MODEL_PROVEN` vs
+  `COUNTEREXAMPLE_CHECKED` epistemic rules, offline `tool-lean` (`2 CPU / 4 GiB`), and the 3-layer
+  non-halting `COMPLETED_WITH_GAPS` fault barrier; operator runbook in
+  [`operations/lean-formalization-verification.md`](operations/lean-formalization-verification.md)
+  and canonical job contracts in [`operations/job_lean_formalization.md`](operations/job_lean_formalization.md)
+  and [`operations/job_lean_finding_verification.md`](operations/job_lean_finding_verification.md).
 - [`operations/independent-review-club.md`](operations/independent-review-club.md) — `job_independent_review_club` configuration, profile parity, read-only CLI inspection and telemetry; design in [`architecture/independent-review-club.md`](architecture/independent-review-club.md).
 - [`operations/inference-security-review.md`](operations/inference-security-review.md) — model selection and upgrade, local capacity overlay, and outcomes for the inference security review; design in [`architecture/inference-security-review.md`](architecture/inference-security-review.md).
 - [`operations/lead-severity-triage.md`](operations/lead-severity-triage.md) — deterministic-first severity ordering for scanner leads that reported no severity, its bounded Haiku fallback, audit artifact, and recovery.

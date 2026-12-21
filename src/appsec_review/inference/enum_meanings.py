@@ -72,6 +72,11 @@ FIELD_SCOPED_ENUM_MEANINGS: Mapping[str, Mapping[str, str]] = {
         "license_declared": "SPDX license expression or declared license identifier in component files.",
         "upstream": "Canonical upstream source repository URL.",
     },
+    "obligation_kind": {
+        "counterexample_witness": "Existential or concrete witness proving that an admitted input violates a specification predicate (corroborating the defect).",
+        "safety_theorem": "Universal theorem proving that the specification invariant holds across all admitted inputs in the modeled domain (refuting the defect within the model).",
+        "none": "No Lean declaration is emitted because disposition is unmodeled_scope or insufficient_specification.",
+    },
 }
 
 
@@ -222,6 +227,35 @@ CANONICAL_ENUM_MEANINGS: Mapping[str, str] = {
     # Bounded comparison vocabularies
     "mismatch_supported": "Cited excerpts establish a concrete mismatch/violation answering the approved security question.",
     "consistent_with_control": "Cited excerpts show implementation behavior satisfies the expected security invariant.",
+
+    # Lean 4 formalization & finding verification vocabularies
+    "formulated": "Candidate claim maps cleanly onto modeled Lean 4 definitions; a self-contained theorem or counterexample witness declaration is supplied.",
+    "unmodeled_scope": "Claimed defect concerns source or system behavior outside the formalization's modeled functions, excerpts, or abstraction domain.",
+    "insufficient_specification": "Modeled Lean modules touch the file, but available definitions do not express the claimed invariant without inventing new axioms.",
+    "counterexample_witness": "Existential or concrete witness proving that an admitted input violates a specification predicate (corroborating the defect).",
+    "safety_theorem": "Universal theorem proving that the specification invariant holds across all admitted inputs in the modeled domain (refuting the defect within the model).",
+    "corroborated_by_counterexample": "Lean kernel verified a concrete specification-negation counterexample witness with zero sorryAx, strongly corroborating the finding.",
+    "refuted_by_proof": "Lean kernel and leanchecker verified a safety theorem over a SHA-256-verified whole-value model excerpt with zero sorryAx and no native_decide/bv_decide.",
+    "model_proven_correspondence_assumed": "Lean kernel verified a safety theorem over an abstract projection or unverified excerpt where source-to-model correspondence remains an assumption.",
+    "COUNTEREXAMPLE_CHECKED": "Kernel-checked existential or decidable counterexample witness against the formal specification.",
+    "SOURCE_PROPERTY_PROVEN": "Kernel-checked safety theorem backed by verified SHA-256 source excerpt correspondence on a whole-value model.",
+    "MODEL_PROVEN": "Kernel-checked safety theorem on an abstract model whose native source correspondence is assumed rather than excerpt-complete.",
+    "NONE": "No kernel-verified Lean proof or counterexample witness was established.",
+    "EXCERPT_SHA256_VERIFIED": "check-sources.sh SHA-256 excerpt digest matched the immutable target snapshot and covers the affected construct.",
+    "SOURCE_CORRESPONDENCE_ASSUMED": "Formal model is a partial projection or omits native effects, so native source equivalence is an explicit assumption.",
+    "EXCERPT_MISMATCH": "check-sources.sh digest differed from the target file; model proofs cannot refute source findings.",
+    "UNMODELED": "Affected construct is outside Lean formalization coverage.",
+    "whole_value_model": "Every branch of the function's ordinary value transformation is modeled at the specified Lean interface.",
+    "projection": "Formal model deliberately projects selected observations while omitting branches, side effects, or fields outside study scope.",
+    "unmodeled": "No behavioral Lean 4 model covers this source file or interface.",
+    "Partial": "Selected observations or functions in this file have Lean 4 models or projections.",
+    "Excluded": "File is explicitly excluded from the Lean formalization study.",
+    "Unsupported": "File or interface has no behavioral Lean 4 model.",
+    "verified": "Baseline Lean 4 formalization built cleanly, passed leanchecker replay, passed axiom audit, and verified source excerpt digests.",
+    "degraded": "Execution completed with one or more recorded producer gaps after a non-halting tool, model, or correspondence fault.",
+    "completed": "Execution completed across all eligible candidates.",
+    "available": "Structured resource or coverage map was parsed and verified.",
+    "unavailable": "Upstream resource or formalization summary was unavailable.",
 
     # Build recipe & build repair vocabularies
     "IMAGE_REPAIR": "Build failure is caused by a missing container package, environment variable, or dependency restore repairable in the build image.",

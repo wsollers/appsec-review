@@ -1,0 +1,86 @@
+{
+  "schema": "appsec-review/assets-lock/1",
+  "image_id": "tool-lean",
+  "tool_version": "4.37.1",
+  "project": "https://github.com/leanprover/lean4",
+  "license": "Apache-2.0",
+  "architecture": "linux/amd64",
+  "generated_from": "Lean 4 v4.37.1 Linux amd64 release and Ubuntu 24.04 snapshot 20261015T070000Z",
+  "artifacts": [
+    {
+      "name": "lean-4.37.1-linux.tar.zst",
+      "url": "https://github.com/leanprover/lean4/releases/download/v4.37.1/lean-4.37.1-linux.tar.zst",
+      "path": "downloads/lean-4.37.1-linux.tar.zst",
+      "sha256": "dd354d8f12414de3ca9c53290c70c38f4272bd6d6c9b659da24fd3438873bea1",
+      "bytes": 661235214,
+      "version": "4.37.1",
+      "license": "Apache-2.0",
+      "license_source": "https://github.com/leanprover/lean4/blob/v4.37.1/LICENSE",
+      "provenance": "Official leanprover/lean4 v4.37.1 Linux amd64 release archive; SHA-256 and byte size match the GitHub release asset.",
+      "signature_verification": {
+        "status": "not-published",
+        "reason": "No detached signature is published; HTTPS, exact byte size and GitHub release asset SHA-256 are verified."
+      }
+    },
+    {
+      "name": "LICENSE-LEAN4",
+      "url": "https://raw.githubusercontent.com/leanprover/lean4/v4.37.1/LICENSE",
+      "path": "downloads/LICENSE-LEAN4",
+      "sha256": "8b28515ffffc5c0fe2807d8ae3735b00b324d9b7ce807dd63ff6ac8922fbce7e",
+      "bytes": 9160,
+      "version": "4.37.1",
+      "license": "Apache-2.0",
+      "license_source": "https://github.com/leanprover/lean4/blob/v4.37.1/LICENSE",
+      "provenance": "Unmodified Apache-2.0 license from the exact leanprover/lean4 v4.37.1 release tag, retained at /usr/share/doc/lean4/LICENSE.",
+      "signature_verification": {
+        "status": "not-performed",
+        "reason": "Retrieved over HTTPS; exact byte size and SHA-256 are enforced."
+      }
+    },
+    {
+      "name": "zstd.deb",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261015T070000Z/pool/main/libz/libzstd/zstd_1.5.5+dfsg2-2build1.1_amd64.deb",
+      "path": "downloads/zstd.deb",
+      "sha256": "d7667f83e3a2caeaaecaca464d542ee6ccf537259a479622796c84afc96d6032",
+      "bytes": 644020,
+      "version": "1.5.5+dfsg2-2build1.1",
+      "license": "BSD-3-Clause AND GPL-2.0-only",
+      "license_source": "https://packages.ubuntu.com/noble/zstd",
+      "provenance": "Ubuntu 24.04 noble snapshot 20261015T070000Z zstd binary package used to unpack the zstd-compressed Lean 4 archive offline.",
+      "signature_verification": {
+        "status": "not-performed",
+        "reason": "Immutable Ubuntu snapshot HTTPS URL; exact byte size and SHA-256 from the signed Packages index are enforced."
+      }
+    },
+    {
+      "name": "git.deb",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20260101T000000Z/pool/main/g/git/git_2.43.0-1ubuntu7.3_amd64.deb",
+      "path": "downloads/git.deb",
+      "sha256": "099bb129f543adc4c14203334b0fa0a909f8bf038c4d56bc9cc7c774ebf78f87",
+      "bytes": 3679758,
+      "version": "1:2.43.0-1ubuntu7.3",
+      "license": "GPL-2.0-only",
+      "license_source": "https://packages.ubuntu.com/noble/git",
+      "provenance": "Ubuntu 24.04 noble-updates snapshot git package for local Lake workspace manifest resolution without network access.",
+      "signature_verification": {
+        "status": "not-performed",
+        "reason": "Immutable Ubuntu snapshot HTTPS URL; exact byte size and SHA-256 from the signed Packages index are enforced."
+      }
+    },
+    {
+      "name": "ca-certificates.deb",
+      "url": "https://snapshot.ubuntu.com/ubuntu/20261015T070000Z/pool/main/c/ca-certificates/ca-certificates_20260601~24.04.1_all.deb",
+      "path": "downloads/ca-certificates.deb",
+      "sha256": "6bac2a01979e210d9eac1d4d56747ec709ea60654744d66705dc3c36e7629e50",
+      "bytes": 139430,
+      "version": "20260601~24.04.1",
+      "license": "MPL-2.0 AND GPL-2.0-or-later",
+      "license_source": "https://packages.ubuntu.com/noble/ca-certificates",
+      "provenance": "Ubuntu 24.04 noble snapshot CA trust bundle retained in the image; runtime containers still execute with --network=none.",
+      "signature_verification": {
+        "status": "not-performed",
+        "reason": "Immutable Ubuntu snapshot HTTPS URL; exact byte size and SHA-256 from the signed Packages index are enforced."
+      }
+    }
+  ]
+}

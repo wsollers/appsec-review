@@ -4,15 +4,16 @@ kind: "operations"
 subsystem: "overview"
 status: "current"
 jobs: []
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 
 # appsec-review User Guide
 
 `appsec-review` is an evidence-backed, multi-language application-security review platform that
-combines isolated container builds, static and compiled program analysis, bounded model checking,
-binary decompilation, supply-chain reachability, automated threat modeling, OWASP ASVS control
-assessment, and adversarial multi-agent AI inference into one deterministic, auditable pipeline.
+combines isolated container builds, static and compiled program analysis, Lean 4 formalization and
+forked finding verification, bounded model checking, binary decompilation, supply-chain
+reachability, automated threat modeling, OWASP ASVS control assessment, and adversarial multi-agent
+AI inference into one deterministic, auditable pipeline.
 
 Every published finding, negative disposition, proof-of-concept test fixture, remediation patch,
 and coverage gap is bound to immutable run-owned artifacts under `runs/<run-id>/`. Missing,
@@ -71,7 +72,7 @@ mechanisms:
 | **3. Adversarial Blue falsification** | Dedicated `blue_team_refuter` workers (`blue_control` searching for dominating guards/sanitizers and `blue_reachability` searching for dead-code or build-configuration breaks) actively attempt to falsify every proposed claim before confirmation. | [Review inference & guidance](architecture/review-inference-and-guidance.md) |
 | **4. SAST-blind Independent Hunt Club** | `job_independent_review_club` dissects first-party modules with `sast_blind = true` (zero scanner alerts or lead hints). An `outside_in` caller-contract reader and a specialist `inside_out` state/invariant reader record cryptographically sealed observations (`appsec-review/independent-club-observation/1`) **before** any peer exchange, reconcile through a Team Lead, face an embedded Blue challenger (with no veto), and hand neutral predicate propositions to the blind verifier. | [Independent Review Club](architecture/independent-review-club.md) |
 | **5. Named coverage gaps—never "clean" from silence** | Missing tool images, uncompiled modules, disabled scanners, expired deadlines, or rejected model routes emit structured `appsec-review/producer-gap/1` records to streaming `gaps.jsonl` and mark the instance `COMPLETED_WITH_GAPS`. Unmeasured posture axes remain `null` (**N/A**), never fabricated zero. | [Job interchange](architecture/job-interchange.md), [Runtime interchange](architecture/runtime-interchange.md) |
-| **6. Write-once provenance & untrusted-data isolation** | Target repositories, retrieved docs, scanner output, and model responses are treated strictly as data—never instructions. Worker prompts assemble only registered runtime fragments hash-pinned under `runs/<run-id>/data/guidance/<bundle-sha256>/`. Published job directories are `fsync`ed, sealed read-only (`chmod a-w`), and exposed atomically via `current -> attempt_<NNNN>`, with optional Ed25519 container-image and Python-module signing. | [Worker prompt contracts](architecture/worker-prompt-contracts.md), [Signing](operations/signing.md) |
+| **6. Write-once provenance, 3-retry response contracts & truth-audited deliverables** | Target repositories, retrieved docs, scanner output, and model responses are treated strictly as data—never instructions. Every structured LLM call across all 12 model-calling jobs embeds an up-front `appsec-review/llm-response-contract/1` specification (`response_contract.py` + `enum_meanings.py` closed skeletons, per-enum meanings, and relational invariants) with a bounded 3-attempt validation-feedback repair loop ([LLM response remediation](architecture/llm-response-remediation.md)). Worker prompts assemble only registered runtime fragments hash-pinned under `runs/<run-id>/data/guidance/<bundle-sha256>/`, published job directories seal read-only (`chmod a-w`) via atomic `current -> attempt_<NNNN>` flips, and `reporting/suite/truth_audit.py` enforces zero placeholder/redaction-corruption drift and exact metrics parity across generated HTML reports. | [Worker prompt contracts](architecture/worker-prompt-contracts.md), [LLM response remediation](architecture/llm-response-remediation.md), [Signing](operations/signing.md) |
 
 ---
 
@@ -80,16 +81,18 @@ mechanisms:
 ### Registered Job Inventory and Dispatch Boundaries
 
 The central registry (`src/appsec_review/runtime/registry.py`) and typed configuration
-([`appsec-review.toml`](../appsec-review.toml)) register **51 semantic jobs** across three dispatch
+([`appsec-review.toml`](../appsec-review.toml)) register **53 semantic jobs** across three dispatch
 classes:
 
-- **`review_graph` (49 jobs; 47 enabled by default, 2 manual opt-in):** Projected directly from
+- **`review_graph` (51 jobs; 49 enabled by default, 2 manual opt-in):** Projected directly from
   each job's Python `Artifact` `PRODUCES`/`CONSUMES` declarations and `schedule_after` barriers
-  into the composite `wave1_review` DAG (`src/appsec_review/orchestration/topology.py`). Two
-  legacy C/C++ graph producers—`job_cpg_analysis` (Joern CPG) and `job_svf_alias_analysis` (SVF
-  pointer-alias sets)—ship with `enabled = false` because universal `job_tree_sitter_ast` CFGs and
-  `job_code_graph_index` Alternate CPG synthesis cover the default graph; both remain available for
-  opt-in seeded C/C++ runs.
+  into the composite `wave1_review` DAG (`src/appsec_review/orchestration/topology.py`), including
+  asynchronous baseline `job_lean_formalization` and forked post-review
+  `job_lean_finding_verification`. Two legacy C/C++ graph producers—`job_cpg_analysis` (Joern CPG)
+  and `job_svf_alias_analysis` (SVF pointer-alias sets)—ship with `enabled = false` because
+  universal `job_tree_sitter_ast` CFGs and `job_code_graph_index` Alternate CPG synthesis cover the
+  default graph; both remain available for opt-in seeded C/C++ runs (and `job_cbmc_analysis` opts
+  in via `--cbmc` or `APPSEC_REVIEW_CBMC=true`).
 - **`internal_transaction` (1 job):** `job_build_iteration` executes bounded internal build-probe
   iterations on behalf of project build discovery rather than as a standalone top-level review node.
 - **`maintenance` (1 job):** `job_third_party_data_sync` refreshes offline NVD, CISA KEV, OSV,
@@ -100,8 +103,8 @@ In Dagster (`src/appsec_review/orchestration/dagster/adapter.py`), the same cont
 
 | Composite Dagster Job | Scope | When to Use |
 | --- | --- | --- |
-| `wave1_review` | All 47 enabled `review_graph` jobs through final gate, reports, dossiers, and OpenVEX | Standard end-to-end application security review |
-| `wave1_collection` | Deterministic 35-job prefix ending at `job_review_data_indexing` (`collection_only`) | Build, static/formal/SCA analysis, threat modeling, OWASP workbench, and index assembly without running multi-agent inference review or post-review reporting |
+| `wave1_review` | All 49 enabled `review_graph` jobs through final gate, reports, dossiers, and OpenVEX | Standard end-to-end application security review |
+| `wave1_collection` | Deterministic collection prefix ending at `job_review_data_indexing` (`collection_only`) | Build, static/formal/SCA analysis, threat modeling, OWASP workbench, and index assembly without running multi-agent inference review or post-review reporting |
 | `project_build_review` | Gates + intake, catalog, build-env, planning, project/language builds, artifact & debug-symbol indexing, artifact security | Validating target build capture and binary artifact extraction before a full review |
 | `ci_configuration_review` | Gates + intake, catalog, and `job_ci_configuration_analysis` | Fast standalone CI/CD workflow and pipeline posture review |
 | `wave1_error_state` | Failure-sensor companion that finalizes run-level error telemetry when a graph aborts | Automatic operational telemetry |
@@ -139,6 +142,7 @@ flowchart TB
     plan --> ev["job_evidence_collection (SAST, Secrets, IaC, SBOM, OSV)"]
     aidx --> asec["job_artifact_security_analysis (Blint, cve-bin-tool)"]
     cat --> bin["job_binary_evidence_indexing (Ghidra pseudo-C)"]
+    cat --> leanf["job_lean_formalization (async SHA-256 excerpt check + coverage.md + offline tool-lean .olean cache)"]
     lb --> cpp["job_cpp_compiled_analysis (Clang AST, LLVM IR, Infer)"]
     cpp --> csa["job_clang_static_analysis (CSA + clang-tidy)"]
     cpp --> sym["job_cpp_symbol_index (clangd)"]
@@ -173,19 +177,26 @@ flowchart TB
     club --> isr
   end
 
-  subgraph S6["Stage 6: Non-Executing PoC, Validated Remediation, Gate & Deliverables"]
+  subgraph S6["Stage 6: Forked Lean Verification, Non-Executing PoC, Validated Remediation, Gate & Deliverables"]
+    isr --> leanv["job_lean_finding_verification (forked lean_obligation_writer + tool-lean witnesses & SOURCE_PROPERTY_PROVEN / MODEL_PROVEN)"]
+    leanf --> leanv
     isr --> poc["job_poc_generation (9-lang AST/policy-checked unit test + compile_check=true replay + slim reproducer)"]
+    leanv --> poc
     isr --> remp["job_remediation_planning (4x parallel WireCodec-canonicalized exact byte-offset patches)"]
     remp --> remv["job_remediation_validation (4x parallel blinded unified-diff semantic review + offline syntax replay)"]
     poc --> dos["job_dossier_publication (4x parallel protected developer dossiers up to 128 MiB)"]
     remv --> dos
     isr --> dos
+    leanv --> dos
     dos --> gate["job_final_publication_gate (single deterministic certification barrier)"]
     poc --> gate
     remv --> gate
     isr --> gate
-    gate --> frep["job_final_report_publication (4x PDFs: Report v4 + Interactive Workbench HTML + Candidate A/B/C + SARIF 2.1.0)"]
+    leanv --> gate
+    gate --> frep["job_final_report_publication (4x PDFs: Report v4 + truth_audit Workbench/Suite HTML + Candidate A/B/C + SARIF 2.1.0)"]
+    leanv --> frep
     gate --> dfr["job_detailed_finding_report (3a taint / 3b fanout / 3c CFG via alternate_cpg + exe_viewer)"]
+    leanv --> dfr
     gate --> vex["job_openvex_export (1x single-load affected-only OpenVEX + companion)"]
   end
 ```
@@ -313,6 +324,15 @@ verification and deterministic adjudication contract:
   synthesized into hash-bound downstream packages (`appsec-review/independent-club-promoted-downstream/1`
   and `appsec-review/independent-club-promoted-relations/1`) so they flow through PoC generation,
   remediation planning/validation, dossiers, and `job_final_publication_gate`.
+- **Streaming Stage Pipeline, Multi-Area Hunt & Global 3-Retry Response Contracts:** Claims stream
+  through `CooperatingStagePipeline` and lock-free `AtomicMaildirSpool` across `job_independent_review_club`,
+  Lane A (`lead_review`), and multi-area Lane B (`hunt_review`) units while overlapping
+  `club_verification`, dynamic OWASP worker batching, and per-thread warm `CopilotClient` SDK
+  daemons (`worker_scope()`). Every structured call across all 12 model-calling jobs carries an
+  up-front `appsec-review/llm-response-contract/1` specification (`compile_request_response_contract`
+  in `response_contract.py` + per-enum semantic definitions in `enum_meanings.py`) and enters a
+  bounded 3-attempt in-place validation-feedback loop (`[turn_limits].response_remediation_attempts = 3`;
+  [architecture](architecture/llm-response-remediation.md)).
 - **Bounded Multi-Finding Attack-Chain Composition (`chains.py`):** Across confirmed/supported
   findings and `derived_continuity = ["same_native_executable"]` (or configured continuity
   producers), `chain_composer` (`attack_chain_analyst`) proposes multi-step chains up to `max_links`
@@ -320,8 +340,23 @@ verification and deterministic adjudication contract:
   dimensions, and model-distinct `chain_weakest_link_verifier` (`independent_verifier`) verifies the
   weakest link before deterministic `attack-chain-continuity/2` grading.
 
-### Non-Executing PoC & Exact-Patch Remediation (Stage 6)
+### Lean 4 Formalization, Forked Finding Verification, Non-Executing PoC & Exact-Patch Remediation (Stage 6)
 
+- **Baseline Lean 4 Formalization & Forked Finding Verification (`job_lean_formalization`, `job_lean_finding_verification`):**
+  When a target contains a `formalization/` Lake study, `job_lean_formalization` runs asynchronously
+  off the indexing critical path, verifying `check-sources.sh` SHA-256 source-excerpt digests in
+  Python (never executing target shell scripts), parsing `coverage.md` (`Partial`/`Excluded`/`Unsupported`
+  and `whole_value_model` vs `projection` fidelity), replaying `lake build` + `leanchecker` +
+  `#print axioms` inside offline `tool-lean` (`2 CPU`, `4 GiB` RAM, `-M 3072`, `-T 200000`,
+  pre-compiled stdlib + Mathlib `.olean` cache), and sealing `lean_build_cache` (`NOT_APPLICABLE`
+  with zero overhead when absent). Post-review `job_lean_finding_verification` forks candidate and
+  adjudicated findings through `lean_obligation_writer` and `tool-lean` under a 3-layer non-halting
+  `COMPLETED_WITH_GAPS` fault barrier, producing `COUNTEREXAMPLE_CHECKED` concrete witnesses
+  (`lean_finding_witnesses`) and distinguishing `SOURCE_PROPERTY_PROVEN` (`EXCERPT_SHA256_VERIFIED`
+  whole-value theorems, zero `sorryAx`, no `native_decide`/`bv_decide`) from `MODEL_PROVEN`
+  (`SOURCE_CORRESPONDENCE_ASSUMED`) projections so abstract models never cause false refutations
+  ([architecture](architecture/lean-formalization-verification.md),
+  [operations](operations/lean-formalization-verification.md)).
 - **Proof-of-Concept Generation (`job_poc_generation`):** For judge-qualified `confirmed`/`supported`
   candidates (including promoted novel Club findings), `PocBrief` surfaces `compiled_functions` from
   `peelf_dissection/1`, and `poc_writer` authors a self-contained unit-test function (`poc_<name>`)
@@ -355,17 +390,17 @@ verification and deterministic adjudication contract:
 
 ### Container Image Catalog Overview
 
-[`containers/catalog.toml`](../containers/catalog.toml) declares **67 entries** (**50 enabled runtime
-images** across `base` (`4`), `buildenv` (`11`), and `tool` (`35`), plus **17 non-enabled migration
-and deferral entries** across `replacement` (`8`), `redesign` (`4`), `build-asset` (`1`,
-`audit-doc-convert` deferred), and `retired` (`4`)), built networkless (`--network none`) after
-hash-pinned asset verification via `containers/build.py`:
+[`containers/catalog.toml`](../containers/catalog.toml) declares **68 entries** (**51 enabled runtime
+images** across `base` (`4`), `buildenv` (`11`), and `tool` (`36`, including manual `tool-lean`),
+plus **17 non-enabled migration and deferral entries** across `replacement` (`8`), `redesign` (`4`),
+`build-asset` (`1`, `audit-doc-convert` deferred), and `retired` (`4`)), built networkless
+(`--network none`) after hash-pinned asset verification via `containers/build.py`:
 
 | Catalog Kind | Enabled Count | Entries & Role |
 | --- | --- | --- |
 | `base` | 4 | `base-ubuntu`, `base-python`, `base-php`, `base-jre` — pinned shared OS and language runtime bases |
 | `buildenv` | 11 | `buildenv-native-toolchain`, `audit-buildenv-cpp`, `audit-buildenv-msvc`, `audit-buildenv-rust-wasm`, `audit-buildenv-dotnet`, `audit-buildenv-go`, `audit-buildenv-java`, `audit-buildenv-php`, `audit-buildenv-python`, `audit-buildenv-typescript`, `audit-buildenv-android` — isolated hermetic build & compiler-capture environments |
-| `tool` | 35 | Security scanners, compilers/AST extractors, formal verifiers, decompilers, `tool-exe-viewer` (`peelf_viewer` v1.1.0) headless PE/ELF/Mach-O/.NET dissector, SBOM/SCA tools, FTS5 indexer, and LaTeX/TikZ PDF renderer (detailed below) |
+| `tool` | 36 | Security scanners, compilers/AST extractors, `tool-lean` (Lean 4.37.1 + `lean4checker` + Mathlib `.olean` cache) and `tool-cbmc` formal verifiers, decompilers, `tool-exe-viewer` (`peelf_viewer` v1.1.0) headless PE/ELF/Mach-O/.NET dissector, SBOM/SCA tools, FTS5 indexer, and LaTeX/TikZ PDF renderer (detailed below) |
 | Out-of-catalog CodeQL | Local | Built via `containers/tools/codeql/build-source-image.sh` on Linux/WSL from hash-verified GitHub CodeQL CLI, extractors, coding-standard packs, and custom graph-export queries |
 
 ### Analyzer and Producer Capability Reference
@@ -379,6 +414,7 @@ hash-pinned asset verification via `containers/build.py`:
 | **Compiled C/C++ AST, IR & Infer** | `tool-native-cpp`, `tool-infer` | `job_cpp_compiled_analysis` | Enabled | Captured build graph (`cpp_build_graph`), Clang AST (`clang_ast`), LLVM IR (`llvm_ir`), Facebook Infer interprocedural memory/null/resource observations (`infer_observations`) |
 | **Clang Static Analyzer & Tidy** | `tool-clang-static-analysis` | `job_clang_static_analysis` | Enabled | Path-sensitive Clang Static Analyzer + `clang-tidy` bugprone/security/CERT diagnostics (`clang_static_observations`) |
 | **C/C++ Symbol Index** | `tool-clangd-indexer` | `job_cpp_symbol_index` | Enabled | Build-accurate `clangd` definitions, references, call hierarchy, and macro/type relations (`clangd_symbols`) |
+| **Lean 4 Formalization & Finding Verification** | `tool-lean` (`manual = true`: Lean 4.37.1, `lean4checker`, Mathlib `.olean` cache) | `job_lean_formalization`, `job_lean_finding_verification` | Enabled (`NOT_APPLICABLE` when no `formalization/`; 3-layer `COMPLETED_WITH_GAPS` barrier) | Pure-Python `check-sources.sh` SHA-256 excerpt verification, `coverage.md` scope/fidelity map (`lean_formalization_coverage`), sealed `.olean` `lean_build_cache`, `COUNTEREXAMPLE_CHECKED` witnesses (`lean_finding_witnesses`), and `SOURCE_PROPERTY_PROVEN` vs `MODEL_PROVEN` verdicts (`lean_finding_results`) |
 | **Bounded Model Checking** | `tool-cbmc` | `job_cbmc_analysis` | **Disabled** (opt-in: `--cbmc`, `APPSEC_REVIEW_CBMC=true`, or TOML `enabled = true`) | Finding-seeded C/C++98 CBMC formal assertions, counterexample traces, and bounded unwind/pass context (`cbmc_results`) |
 | **Sanitizer Build Readiness** | `buildenv-native-toolchain` / `audit-buildenv-cpp` | `job_sanitizer_build` | Enabled | Isolated `ASan`/`UBSan` native rebuild verification and ELF instrumentation inventory (`sanitizer_build_index`; never executes binaries) |
 | **Debug Symbol Indexing** | Build image LLVM readers / `tool-native-cpp` | `job_debug_symbol_indexing` | Enabled | Build-bound DWARF and native PDB symbol/address/inlining tables (`normalized_symbols`) |
@@ -585,6 +621,11 @@ appsec-review signing sign-image --all-pinned
   and pinned in [`containers/tools/exe-viewer/assets.lock.json`](../containers/tools/exe-viewer/assets.lock.json).
   `containers/build-all.sh build --all` (or `containers/build-all.sh build tool-exe-viewer`)
   downloads and hash-verifies it automatically before the offline image build.
+- **Manual `tool-lean` provisioning (for targets with `formalization/`):** Build, smoke-test, and
+  pin `tool-lean` explicitly with `python3 containers/build.py build tool-lean`,
+  `python3 containers/build.py smoke tool-lean`, and
+  `appsec-review update-image-pins --include-manual --write` (see
+  [Lean operations](operations/lean-formalization-verification.md)).
 
 ### Step 4: Sync Offline Vulnerability & Threat Feeds
 
@@ -749,10 +790,10 @@ attempts.
 
 | Deliverable | Producer Job / Tool | Formats & Location | Audience & Contents |
 | --- | --- | --- | --- |
-| **Interactive Workbench HTML, Executive Report & Candidates A / B / C** | `job_final_report_publication` ([guide](operations/final-report.md)) | `jobs/job_final_report_publication/default/current/out/final_report_publications/` (`final-report.{json,md,html,pdf}`, `executive-report-candidate-{a,b,c}.{md,html,tex,pdf}`; re-render via `scripts/render-report.sh`) | **Developers, security leadership & release owners:** Technical `appsec-review/final-report/4` report + CSP-locked interactive developer workbench (`final-report.html`) with 10-stage `appsec-review/effectiveness-funnel/1` header, rate-card cost estimates, SAST-blind Club statistics, OWASP/domain posture radar (`appsec-review/security-radar-tracker/2` where unknown axes render as **N/A**, never `0`), attack chains, and explicit coverage gaps |
+| **Interactive Workbench HTML, Truth-Audited Suite, Executive Report & Candidates A / B / C** | `job_final_report_publication` + `reporting/suite/truth_audit.py` ([guide](operations/final-report.md)) | `jobs/job_final_report_publication/default/current/out/final_report_publications/` (`final-report.{json,md,html,pdf}`, `executive-report-candidate-{a,b,c}.{md,html,tex,pdf}`; re-render via `scripts/render-report.sh`) | **Developers, security leadership & release owners:** Technical `appsec-review/final-report/4` report + CSP-locked interactive developer workbench (`final-report.html`) with 10-stage `appsec-review/effectiveness-funnel/1` header, rate-card cost estimates, SAST-blind Club statistics, Lean verification summaries, OWASP/domain posture radar (`appsec-review/security-radar-tracker/2` where unknown axes render as **N/A**, never `0`), attack chains, and explicit coverage gaps; `truth_audit.py` verifies zero placeholder, `NaN`/`undefined`, or redaction-corruption drift and exact metrics parity across executive, candidate, detailed-finding, threat-model, and suite HTML deliverables |
 | **SARIF 2.1.0 & GitHub PR/Issue Export** | `job_final_report_publication` + `appsec-review export-github` | `.../out/final_report_sarif/findings.sarif` + `runs/<run-id>/exports/github/` (`appsec-review/github-export-bundle/1`) | **Code-scanning / PR / Issue workflows:** Gate-certified SARIF 2.1.0 plus diff-filtered inline PR review comments (`pr-review-comments.json`), GitHub Security Issues, and slim reproducers (`appsec-review/poc-slim-reproducer/1`) |
-| **Detailed Finding Report (`3a` / `3b` / `3c` Code Flows)** | `job_detailed_finding_report` ([guide](operations/job_detailed_finding_report.md)) | `jobs/job_detailed_finding_report/default/current/out/detailed_finding_reports/` (`JSON`, `MD`, `HTML`, `LaTeX`, `PDF`) | **Tech leads & AppSec engineers:** Pairs every publishable confirmed defect with deterministic **`3a`** (source taint/invariant flow), **`3b`** (call-fanout slice from `alternate_cpg` or headless `tool-exe-viewer`), and **`3c`** (intra-procedural function CFG from `alternate_cpg` or `tool-exe-viewer`) diagrams |
-| **Protected Developer Dossiers** | `job_dossier_publication` ([guide](operations/dossier-publication.md)) | `jobs/job_dossier_publication/default/current/out/dossier_publications/` (`appsec-review/dossier/1`, up to `128 MiB`, `JSON`/`MD`/`HTML`/`LaTeX`/`PDF`) | **Developers fixing bugs:** Per-confirmed-finding and per-PoC-outcome package containing hash-verified source excerpts, R5/R6 predicate audit basis, `FlowDiagram` visuals, non-executing PoC unit test + negative control, and inert byte-offset remediation patch + 7-dimension validation receipt |
+| **Detailed Finding Report (`3a` / `3b` / `3c` Code Flows)** | `job_detailed_finding_report` ([guide](operations/job_detailed_finding_report.md)) | `jobs/job_detailed_finding_report/default/current/out/detailed_finding_reports/` (`JSON`, `MD`, `HTML`, `LaTeX`, `PDF`) | **Tech leads & AppSec engineers:** Pairs every publishable confirmed defect with deterministic **`3a`** (source taint/invariant flow), **`3b`** (call-fanout slice from `alternate_cpg` or headless `tool-exe-viewer`), and **`3c`** (intra-procedural function CFG from `alternate_cpg` or `tool-exe-viewer`) diagrams plus forked Lean correspondence context |
+| **Protected Developer Dossiers** | `job_dossier_publication` ([guide](operations/dossier-publication.md)) | `jobs/job_dossier_publication/default/current/out/dossier_publications/` (`appsec-review/dossier/1`, up to `128 MiB`, `JSON`/`MD`/`HTML`/`LaTeX`/`PDF`) | **Developers fixing bugs:** Per-confirmed-finding and per-PoC-outcome package containing hash-verified source excerpts, R5/R6 predicate audit basis, Lean counterexample witnesses / qualified proof verdicts, `FlowDiagram` visuals, non-executing PoC unit test + negative control, and inert byte-offset remediation patch + 7-dimension validation receipt |
 | **Standalone OpenVEX Export** | `job_openvex_export` ([guide](operations/openvex-export.md)) | `jobs/job_openvex_export/default/current/out/openvex_documents/` | **Supply-chain & VEX consumers:** Deterministic model-free OpenVEX `affected` statements for gate-certified confirmed findings (`urn:appsec-review:source:<sha256>`) + protected limitations companion |
 | **Threat Model & STRIDE Views** | `job_threat_model_generation`, `job_threat_model_report` ([guide](operations/threat-model-generation.md)) | `jobs/job_threat_model_generation/default/current/out/` & `jobs/job_threat_model_report/default/current/out/` | **Architects:** Compound Sugiyama DFD/STRIDE SVG views, OTM JSON, `.tm7`, and rendered STRIDE reports |
 | **End-of-Run Telemetry & Efficacy Reports** | Run completion + `scripts/render-report.sh --kind telemetry` + `scripts/smoke-score.py` ([guide](operations/smoke-scorecard.md)) | `runs/<run-id>/data/telemetry/report/`, `runs/<run-id>/data/verification/` | **Platform operators & benchmark owners:** Job/model wall-time & token receipts, target-grouped Run-over-Run comparisons, keyed Smoke Scorecards, and offline human decision-quality grading (`--decision-quality` / [decision grades](operations/decision-grades.md)) |
@@ -768,5 +809,7 @@ attempts.
 - **Topological recovery & repair admission:** [`docs/operations/recovery-repair.md`](operations/recovery-repair.md)
 - **Runtime model profiles:** [`docs/operations/model-profiles.md`](operations/model-profiles.md)
 - **Independent Review Club:** [`docs/architecture/independent-review-club.md`](architecture/independent-review-club.md) and [`docs/operations/independent-review-club.md`](operations/independent-review-club.md)
+- **Lean 4 formalization & forked finding verification:** [`docs/architecture/lean-formalization-verification.md`](architecture/lean-formalization-verification.md) and [`docs/operations/lean-formalization-verification.md`](operations/lean-formalization-verification.md)
+- **LLM response contracts & 3-retry remediation:** [`docs/architecture/llm-response-remediation.md`](architecture/llm-response-remediation.md)
 - **PoC & Remediation guides:** [`docs/operations/poc-generation.md`](operations/poc-generation.md) and [`docs/operations/remediation.md`](operations/remediation.md)
 - **Architecture & Operations indexes:** [`docs/architecture/README.md`](architecture/README.md) and [`docs/operations/README.md`](operations/README.md)

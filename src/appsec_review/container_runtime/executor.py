@@ -59,6 +59,7 @@ class ExecutionRequest:
     # for a tool whose data set (osv-scanner's offline databases) needs more than the uniform
     # scanner limit. Isolation settings are never overridable.
     memory: str | None = None
+    memory_swap: str | None = None
     accepted_exit_codes: frozenset[int] = frozenset({0})
     expected_nonzero: Callable[[int | None, bytes, bytes], bool] | None = None
     measurement: TreeSitterInvocation | None = None
@@ -490,6 +491,9 @@ class ContainerExecutor:
         if request.memory is not None and (not isinstance(request.memory, str)
                                            or not _MEMORY_LIMIT.fullmatch(request.memory)):
             raise ValueError("memory override must look like 512m or 3g")
+        if request.memory_swap is not None and (not isinstance(request.memory_swap, str)
+                                                or not _MEMORY_LIMIT.fullmatch(request.memory_swap)):
+            raise ValueError("memory_swap override must look like 512m or 3g")
         mounts = (Mount(target, "/target", True), Mount(scratch, "/scratch", False), *request.extra_mounts)
         seen: set[str] = set()
         for mount in mounts:
@@ -576,6 +580,7 @@ class ContainerExecutor:
             "--network", "none", "--read-only", "--user", runtime_user,
             "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
             "--cpus", tool.cpus, "--memory", memory,
+            *(("--memory-swap", request.memory_swap) if request.memory_swap is not None else ()),
             "--pids-limit", str(tool.pids_limit),
             "--tmpfs", str(self.catalog.policy["tmpfs"][0]),
             "--workdir", request.working_directory,
@@ -601,6 +606,7 @@ class ContainerExecutor:
             "network": "none", "user": runtime_user, "root_filesystem": "read-only",
             "cap_drop": ["ALL"], "no_new_privileges": True, "cpus": tool.cpus,
             "memory": memory, "memory_source": "request" if request.memory else "catalog",
+            **({"memory_swap": request.memory_swap} if request.memory_swap is not None else {}),
             "pids": tool.pids_limit,
             "tmpfs": list(self.catalog.policy["tmpfs"]),
             "timeout_seconds": tool.timeout_seconds,

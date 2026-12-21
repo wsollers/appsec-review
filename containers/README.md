@@ -4,13 +4,13 @@ kind: "operations"
 subsystem: "images and deployment"
 status: "current"
 jobs: ["job_image_pin_verification"]
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 # Container packaging
 
 `catalog.toml` is the inventory for every image built by `build.py`. For the legacy audit it
-accounts for all 42 audited legacy image variants. The current enabled inventory contains 50
-images: 35 tool images, four shared runtime bases, and eleven build environments including the
+accounts for all 42 audited legacy image variants. The current enabled inventory contains 51
+images: 36 tool images, four shared runtime bases, and eleven build environments including the
 [manual Windows MSVC build environment](buildenv/msvc/README.md). An
 entry is always `enabled`, `deferred`, `replaced`, or `retired`; absence is not a decision.
 
@@ -32,6 +32,14 @@ consumer is enabled or provides complete coverage. For example, `tool-report-lat
 [`tool-cbmc`](tools/cbmc/README.md) is a reusable C/C++ bounded model-checking image.
 [`job_cbmc_analysis`](../docs/operations/job_cbmc_analysis.md) consumes it for automatic,
 bounded analysis of eligible accepted scanner seeds; this does not change the Lean proof lane.
+
+[`tool-lean`](tools/lean/README.md) packages Lean 4 (`v4.37.1`, `lake`, `lean`, `leanchecker`,
+and the read-only `/opt/lean-cache/mathlib4` `.olean` cache) for offline formalization build
+replay, axiom auditing, and bounded finding-obligation verification. It is marked `manual = true`
+so unprovisioned hosts are not blocked by `job_image_pin_verification` (`containers/build.py build tool-lean`
+and `appsec-review update-image-pins --include-manual --write` provision and pin it on a host),
+and `LeanContainerRunner` overrides per-invocation memory to `4g` (`--memory-swap 4g`) alongside
+`--cpus 2`, `LEAN_NUM_THREADS=2`, `-M 3072`, and `-T 200000`.
 
 [`tool-exe-viewer`](tools/exe-viewer/README.md) packages `peelf_viewer` v1.1.0 from
 `https://github.com/wsollers/exe_viewer` (release archive pinned in

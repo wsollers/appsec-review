@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "reporting and metrics"
 status: "current"
 jobs: ["job_detailed_finding_report"]
-last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
+last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 
 # job_detailed_finding_report — Visual Architecture & Dataflow Dossier
@@ -146,7 +146,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W0 | `load.accepted_inputs` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L1087`](../../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1087) |
+| W0 | `load.accepted_inputs` | **DET** | `1` / `application` | _none (entry)_ | In-process / undeclared (`T-147`) · [`job.py#L1103`](../../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1103) |
 
 ### Step 2: `report` (3 tasks)
 
@@ -167,9 +167,9 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W1 | `report.assemble` | **DET** | `1` / `application` | `load.accepted_inputs` | In-process / undeclared (`T-147`) · [`job.py#L1146`](../../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1146) |
-| W2 | `report.render` | **DET** | `1` / `application` | `load.accepted_inputs`, `report.assemble` | In-process / undeclared (`T-147`) · [`job.py#L1241`](../../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1241) |
-| W2 | `report.render_pdf` | **DET** | `1` / `application` | `load.accepted_inputs`, `report.assemble` | In-process / undeclared (`T-147`) · [`job.py#L1292`](../../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1292) |
+| W1 | `report.assemble` | **DET** | `1` / `application` | `load.accepted_inputs` | In-process / undeclared (`T-147`) · [`job.py#L1164`](../../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1164) |
+| W2 | `report.render` | **DET** | `1` / `application` | `load.accepted_inputs`, `report.assemble` | In-process / undeclared (`T-147`) · [`job.py#L1262`](../../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1262) |
+| W2 | `report.render_pdf` | **DET** | `1` / `application` | `load.accepted_inputs`, `report.assemble` | In-process / undeclared (`T-147`) · [`job.py#L1323`](../../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1323) |
 
 ### Step 3: `acceptance` (1 task)
 
@@ -183,7 +183,7 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W3 | `acceptance.publish_handoff` | **SEAL** | `1` / `application` | `load.accepted_inputs`, `report.assemble`, `report.render`, `report.render_pdf` | In-process / undeclared (`T-147`) · [`job.py#L1360`](../../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1360) |
+| W3 | `acceptance.publish_handoff` | **SEAL** | `1` / `application` | `load.accepted_inputs`, `report.assemble`, `report.render`, `report.render_pdf` | In-process / undeclared (`T-147`) · [`job.py#L1391`](../../../src/appsec_review/jobs/job_detailed_finding_report/job.py#L1391) |
 
 ---
 

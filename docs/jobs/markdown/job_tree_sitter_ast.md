@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "code intelligence"
 status: "current"
 jobs: ["job_tree_sitter_ast"]
-last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
+last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 
 # job_tree_sitter_ast — Visual Architecture & Dataflow Dossier
@@ -21,7 +21,7 @@ last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 | **Steps / Tasks** | 4 steps / 4 tasks (max workers: `8`) |
 | **Accepted Inputs** | 13 artifacts (11 required, 2 optional) from 3 upstream producer(s) |
 | **Published Datasets** | 8 datasets (2 indexed, 6 artifact-only) |
-| **Downstream Consumers** | 15 job(s) consume sealed `current/out/` artifacts |
+| **Downstream Consumers** | 16 job(s) consume sealed `current/out/` artifacts |
 | **Retrieval Indexes / MCP** | `analysis` / `coverage`, `find`, `query_dataset_inventory`, `query_syntax`, `search`, `trace` |
 | **Bound Tools** | Container: None · Internal: None |
 | **Model / Guidance** | None (deterministic / non-LLM) |
@@ -75,12 +75,12 @@ flowchart LR
     DN4["job_dossier_publication<br/>4 artifact(s)"]:::down
     DN5["job_independent_review_club<br/>5 artifact(s)"]:::down
     DN6["job_inference_security_review<br/>4 artifact(s)"]:::down
-    DN7["job_owasp_control_assessment<br/>3 artifact(s)"]:::down
-    DN8["job_poc_generation<br/>4 artifact(s)"]:::down
-    DN9["job_remediation_planning<br/>4 artifact(s)"]:::down
-    DN10["job_review_data_indexing<br/>8 artifact(s)"]:::down
-    DN11["job_review_package_assembly<br/>4 artifact(s)"]:::down
-    DN_MORE["+3 more downstream jobs"]:::down
+    DN7["job_lean_finding_verification<br/>4 artifact(s)"]:::down
+    DN8["job_owasp_control_assessment<br/>3 artifact(s)"]:::down
+    DN9["job_poc_generation<br/>4 artifact(s)"]:::down
+    DN10["job_remediation_planning<br/>4 artifact(s)"]:::down
+    DN11["job_review_data_indexing<br/>8 artifact(s)"]:::down
+    DN_MORE["+4 more downstream jobs"]:::down
   end
   UP0 --> ENGINE
   UP1 --> ENGINE

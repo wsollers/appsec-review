@@ -4,11 +4,11 @@ kind: "history"
 subsystem: "review inference and guidance"
 status: "historical"
 jobs: []
-last reconciled: "eb86ab6a86a3b519f8cff0c724a450545ecc7aa0"
+last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 # Conversation Transcript: Lean-Guided Formal Verification for Application Security
 
-> **Archive status:** Discussion transcript for the `appsec-review` project. This is a conversation record, not an approved architecture, implementation claim, validated proof, or authorization to run security tests.
+> **Archive status:** Discussion transcript for the `appsec-review` project. This is a conversation record, not an approved architecture, implementation claim, validated proof, or authorization to run security tests. For the implemented Lean 4 pipeline jobs, read [Lean formalization verification](../architecture/lean-formalization-verification.md), [`job_lean_formalization`](../operations/job_lean_formalization.md), and [`job_lean_finding_verification`](../operations/job_lean_finding_verification.md).
 >
 > **Scope:** The substantive discussion through the request to update the design and transcript (2026-11-07). Original user prompts are preserved; assistant responses are rendered in portable Markdown, with earlier material lightly normalized and Turns 8–13 marked as archival renderings/condensations. Rich UI diagrams are translated to text/tables. This is not a byte-for-byte ChatGPT message export; the original conversation remains authoritative.
 >

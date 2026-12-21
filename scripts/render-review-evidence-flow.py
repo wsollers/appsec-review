@@ -3,10 +3,12 @@
 from pathlib import Path
 from xml.etree import ElementTree as ET
 
+from appsec_review.threat_model.contract import Limits
 from appsec_review.threat_model.layout import layout_dfd
 
 
 ROOT = Path(__file__).resolve().parents[1]
+LIMITS = Limits(svg_canvas_max_width=2400, svg_canvas_max_height=1600, max_svg_nodes=32, max_svg_edges=48)
 PANELS = (
     (
         "01   Evidence and lookup",
@@ -23,15 +25,18 @@ PANELS = (
     ),
     (
         "02   Review and verification",
-        "Lane and club origins survive deduplication. A proposed claim is not a published finding.",
+        "Lane and club origins survive deduplication; forked Lean checks add kernel-verified witnesses and proofs.",
         (
             ("leads", "external_entity", "Scanner leads", "Eligible vs admitted"),
             ("scope", "external_entity", "Scoped review", "Assigned units"),
             ("dissect", "external_entity", "Dissection board", "SAST-blind components"),
+            ("lean_base", "external_entity", "Lean formalization", "job_lean_formalization"),
             ("cells", "process", "Review packages", "Granted evidence only"),
             ("irc", "process", "Independent Club", "job_independent_review_club"),
             ("policy", "process", "Verify and decide", "Blue, verifier, policy"),
             ("ledger", "data_store", "Claim ledger", "Origins and outcomes"),
+            ("lean_ver", "process", "Forked Lean check", "job_lean_finding_verification"),
+            ("lean_out", "data_store", "Lean witnesses", "PoC, dossiers & gate"),
         ),
         (
             ("leads", "cells"),
@@ -40,6 +45,9 @@ PANELS = (
             ("cells", "policy"),
             ("irc", "policy"),
             ("policy", "ledger"),
+            ("lean_base", "lean_ver"),
+            ("ledger", "lean_ver"),
+            ("lean_ver", "lean_out"),
         ),
         "#285888",
     ),
@@ -70,8 +78,9 @@ def render():
     ET.SubElement(doc, "title", id="title").text = "Review evidence and publication flow"
     ET.SubElement(doc, "desc", id="desc").text = (
         "Three panels show evidence lookup, scoped and SAST-blind Independent Review Club claim "
-        "verification, and the optional Bounded Hunt Club referral and operator activity records. "
-        "Panels are supported data paths, not a complete job DAG or live execution receipt.")
+        "verification with forked Lean formalization and finding verification, and the optional "
+        "Bounded Hunt Club referral and operator activity records. Panels are supported data "
+        "paths, not a complete job DAG or live execution receipt.")
     arrow = ET.SubElement(ET.SubElement(doc, "defs"), "marker", id="arrow", viewBox="0 0 10 10",
                           refX="10", refY="5", markerWidth="5", markerHeight="5", orient="auto")
     ET.SubElement(arrow, "path", d="M0 0 L10 5 L0 10 z", fill="#334155")
@@ -83,7 +92,7 @@ def render():
         graph = layout_dfd({
             "elements": [{"id": key, "kind": kind, "name": label} for key, kind, label, _ in nodes],
             "flows": [{"id": f"{a}:{b}", "source": a, "target": b} for a, b in edges],
-        })
+        }, limits=LIMITS)
         if graph.truncated_nodes or graph.truncated_edges or len(graph.edges) != len(edges):
             raise ValueError(f"Documentation layout incomplete: {title}")
         panel = ET.SubElement(doc, "g", transform=f"translate(0 {top})")

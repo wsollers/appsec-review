@@ -4,7 +4,7 @@ kind: "generated"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: []
-last reconciled: "11685311656313210b15a1d591dfa6f4de61a96b"
+last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 <!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
 # Model guidance registry
@@ -824,6 +824,16 @@ Jobs: `job_inference_security_review`.
 }
 ```
 
+## roles lean_obligation_writer
+
+Jobs: `job_lean_finding_verification`.
+
+```json
+{
+  "responsibility": "Translate one candidate finding intersecting a modeled Lean 4 component into a bounded mathematical specification theorem or counterexample witness obligation without widening model authority."
+}
+```
+
 ## roles native_dependency_resolver
 
 Jobs: `job_dependency_intelligence`.
@@ -1466,6 +1476,19 @@ Jobs: `job_independent_review_club`.
     "job_independent_review_club"
   ],
   "path": "pipeline/skills/independent-club-workflow/SKILL.md"
+}
+```
+
+## runtime_skills lean-finding-verification
+
+Jobs: `job_lean_finding_verification`.
+
+```json
+{
+  "jobs": [
+    "job_lean_finding_verification"
+  ],
+  "path": "pipeline/skills/lean-finding-verification/SKILL.md"
 }
 ```
 

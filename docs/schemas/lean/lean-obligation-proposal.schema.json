@@ -1,0 +1,115 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://appsec-review.local/schemas/lean/lean-obligation-proposal.schema.json",
+  "title": "Lean Mathematical Specification Obligation Proposal",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "disposition",
+    "obligation_kind",
+    "lean_imports",
+    "declaration_name",
+    "lean_source",
+    "modeled_symbols",
+    "witness_bindings",
+    "rationale"
+  ],
+  "properties": {
+    "schema": {
+      "const": "appsec-review/lean-obligation-proposal/1"
+    },
+    "disposition": {
+      "enum": [
+        "formulated",
+        "unmodeled_scope",
+        "insufficient_specification"
+      ],
+      "x_enum_descriptions": {
+        "formulated": "Candidate claim maps cleanly onto modeled Lean definitions; a self-contained theorem or counterexample witness declaration is supplied.",
+        "unmodeled_scope": "Claimed defect concerns C++/system behavior outside the formalization's modeled functions, excerpts, or abstraction domain.",
+        "insufficient_specification": "Modeled Lean modules touch the file, but available definitions do not express the claimed invariant without inventing new axioms."
+      }
+    },
+    "obligation_kind": {
+      "enum": [
+        "counterexample_witness",
+        "safety_theorem",
+        "none"
+      ],
+      "x_enum_descriptions": {
+        "counterexample_witness": "Existential or concrete witness proving that an admitted input violates a specification predicate (corroborating the defect).",
+        "safety_theorem": "Universal theorem proving that the specification invariant holds across all admitted inputs in the modeled domain (refuting the defect within the model).",
+        "none": "No Lean declaration is emitted because disposition is unmodeled_scope or insufficient_specification."
+      }
+    },
+    "lean_imports": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z_][A-Za-z0-9_.]*$",
+        "maxLength": 128
+      }
+    },
+    "declaration_name": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[A-Za-z_][A-Za-z0-9_.]*$",
+      "maxLength": 128
+    },
+    "lean_source": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "maxLength": 16384
+    },
+    "modeled_symbols": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 200
+      }
+    },
+    "witness_bindings": {
+      "type": "array",
+      "maxItems": 16,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "parameter",
+          "lean_value",
+          "concrete_summary"
+        ],
+        "properties": {
+          "parameter": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128
+          },
+          "lean_value": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          },
+          "concrete_summary": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512
+          }
+        }
+      }
+    },
+    "rationale": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000
+    }
+  }
+}

@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "target acquisition and build"
 status: "current"
 jobs: ["job_target_catalog"]
-last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
+last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 
 # job_target_catalog — Visual Architecture & Dataflow Dossier
@@ -21,7 +21,7 @@ last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 | **Steps / Tasks** | 5 steps / 14 tasks (max workers: `1`) |
 | **Accepted Inputs** | 3 artifacts (2 required, 1 optional) from 1 upstream producer(s) |
 | **Published Datasets** | 7 datasets (5 indexed, 2 artifact-only) |
-| **Downstream Consumers** | 38 job(s) consume sealed `current/out/` artifacts |
+| **Downstream Consumers** | 40 job(s) consume sealed `current/out/` artifacts |
 | **Retrieval Indexes / MCP** | `analysis`, `build`, `components`, `documents`, `source` / `coverage`, `find`, `query_dataset_inventory`, `read_excerpt`, `search`, `trace` |
 | **Bound Tools** | Container: None · Internal: None |
 | **Model / Guidance** | None (deterministic / non-LLM) |
@@ -73,7 +73,7 @@ flowchart LR
     DN9["job_code_graph_index<br/>7 artifact(s)"]:::down
     DN10["job_codeql_analysis<br/>7 artifact(s)"]:::down
     DN11["job_cpg_analysis<br/>7 artifact(s)"]:::down
-    DN_MORE["+26 more downstream jobs"]:::down
+    DN_MORE["+28 more downstream jobs"]:::down
   end
   UP0 --> ENGINE
   SEAL --> DN0
@@ -281,9 +281,9 @@ flowchart LR
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
 | W1 | `retrieval_indexes.build_path_index` | **INDEX** | `1` / `index` | `repository_discovery.partition_repository` | In-process / undeclared (`T-147`) · [`job.py#L593`](../../../src/appsec_review/jobs/job_target_catalog/job.py#L593) |
-| W1 | `retrieval_indexes.build_symbol_index` | **INDEX** | `1` / `index` | `repository_discovery.partition_repository` | In-process / undeclared (`T-147`) · [`job.py#L646`](../../../src/appsec_review/jobs/job_target_catalog/job.py#L646) |
-| W1 | `retrieval_indexes.build_target_documents` | **DET** | `1` / `application` | `repository_discovery.partition_repository` | In-process / undeclared (`T-147`) · [`job.py#L800`](../../../src/appsec_review/jobs/job_target_catalog/job.py#L800) |
-| W4 | `retrieval_indexes.build_component_index` | **INDEX** | `1` / `index` | `component_discovery.catalog_components` | In-process / undeclared (`T-147`) · [`job.py#L778`](../../../src/appsec_review/jobs/job_target_catalog/job.py#L778) |
+| W1 | `retrieval_indexes.build_symbol_index` | **INDEX** | `1` / `index` | `repository_discovery.partition_repository` | In-process / undeclared (`T-147`) · [`job.py#L659`](../../../src/appsec_review/jobs/job_target_catalog/job.py#L659) |
+| W1 | `retrieval_indexes.build_target_documents` | **DET** | `1` / `application` | `repository_discovery.partition_repository` | In-process / undeclared (`T-147`) · [`job.py#L813`](../../../src/appsec_review/jobs/job_target_catalog/job.py#L813) |
+| W4 | `retrieval_indexes.build_component_index` | **INDEX** | `1` / `index` | `component_discovery.catalog_components` | In-process / undeclared (`T-147`) · [`job.py#L791`](../../../src/appsec_review/jobs/job_target_catalog/job.py#L791) |
 
 ### Step 4: `component_discovery` (2 tasks)
 
@@ -319,8 +319,8 @@ flowchart LR
 
 | Wave | Task ID | Mode | Workers / Pool | Dependencies | Bound Tool / Handler |
 | --- | --- | --- | --- | --- | --- |
-| W5 | `publish_catalog.validate_catalog` | **DET** | `1` / `application` | `retrieval_indexes.build_path_index`, `retrieval_indexes.build_symbol_index`, `retrieval_indexes.build_component_index`, `retrieval_indexes.build_target_documents` | In-process / undeclared (`T-147`) · [`job.py#L964`](../../../src/appsec_review/jobs/job_target_catalog/job.py#L964) |
-| W6 | `publish_catalog.publish_handoff` | **SEAL** | `1` / `application` | `publish_catalog.validate_catalog`, `build_discovery.catalog_build_targets`, `component_discovery.catalog_dependencies`, `repository_discovery.census_languages` | In-process / undeclared (`T-147`) · [`job.py#L997`](../../../src/appsec_review/jobs/job_target_catalog/job.py#L997) |
+| W5 | `publish_catalog.validate_catalog` | **DET** | `1` / `application` | `retrieval_indexes.build_path_index`, `retrieval_indexes.build_symbol_index`, `retrieval_indexes.build_component_index`, `retrieval_indexes.build_target_documents` | In-process / undeclared (`T-147`) · [`job.py#L977`](../../../src/appsec_review/jobs/job_target_catalog/job.py#L977) |
+| W6 | `publish_catalog.publish_handoff` | **SEAL** | `1` / `application` | `publish_catalog.validate_catalog`, `build_discovery.catalog_build_targets`, `component_discovery.catalog_dependencies`, `repository_discovery.census_languages` | In-process / undeclared (`T-147`) · [`job.py#L1010`](../../../src/appsec_review/jobs/job_target_catalog/job.py#L1010) |
 
 ---
 

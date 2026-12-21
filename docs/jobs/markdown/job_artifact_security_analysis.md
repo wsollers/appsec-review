@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: ["job_artifact_security_analysis"]
-last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
+last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 
 # job_artifact_security_analysis — Visual Architecture & Dataflow Dossier
@@ -21,7 +21,7 @@ last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
 | **Steps / Tasks** | 4 steps / 14 tasks (max workers: `8`) |
 | **Accepted Inputs** | 10 artifacts (6 required, 4 optional) from 3 upstream producer(s) |
 | **Published Datasets** | 4 datasets (1 indexed, 3 artifact-only) |
-| **Downstream Consumers** | 12 job(s) consume sealed `current/out/` artifacts |
+| **Downstream Consumers** | 13 job(s) consume sealed `current/out/` artifacts |
 | **Retrieval Indexes / MCP** | `observations` / `coverage`, `query_artifacts`, `query_dataset_inventory`, `query_precomputed` |
 | **Bound Tools** | Container: None · Internal: None |
 | **Model / Guidance** | None (deterministic / non-LLM) |
@@ -103,14 +103,15 @@ flowchart LR
     DN1["job_dossier_publication<br/>1 artifact(s)"]:::down
     DN2["job_final_publication_gate<br/>1 artifact(s)"]:::down
     DN3["job_inference_security_review<br/>1 artifact(s)"]:::down
-    DN4["job_openvex_export<br/>1 artifact(s)"]:::down
-    DN5["job_owasp_control_assessment<br/>1 artifact(s)"]:::down
-    DN6["job_poc_generation<br/>1 artifact(s)"]:::down
-    DN7["job_remediation_planning<br/>1 artifact(s)"]:::down
-    DN8["job_review_data_indexing<br/>4 artifact(s)"]:::down
-    DN9["job_review_package_assembly<br/>1 artifact(s)"]:::down
-    DN10["job_review_prioritization<br/>3 artifact(s)"]:::down
-    DN11["job_security_tagging<br/>4 artifact(s)"]:::down
+    DN4["job_lean_finding_verification<br/>1 artifact(s)"]:::down
+    DN5["job_openvex_export<br/>1 artifact(s)"]:::down
+    DN6["job_owasp_control_assessment<br/>1 artifact(s)"]:::down
+    DN7["job_poc_generation<br/>1 artifact(s)"]:::down
+    DN8["job_remediation_planning<br/>1 artifact(s)"]:::down
+    DN9["job_review_data_indexing<br/>4 artifact(s)"]:::down
+    DN10["job_review_package_assembly<br/>1 artifact(s)"]:::down
+    DN11["job_review_prioritization<br/>3 artifact(s)"]:::down
+    DN_MORE["+1 more downstream jobs"]:::down
   end
   UP0 --> ENGINE
   UP1 --> ENGINE
@@ -127,6 +128,7 @@ flowchart LR
   SEAL --> DN9
   SEAL --> DN10
   SEAL --> DN11
+  SEAL --> DN_MORE
 ```
 
 ---
