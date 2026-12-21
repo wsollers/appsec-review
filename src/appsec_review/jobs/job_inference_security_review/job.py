@@ -968,33 +968,48 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                 else EVIDENCE_RULES
             )
             records = []
+            per_pkg_gaps: list[str] = []
             for package in mine:
-                document = package.document()
-                if lane is Lane.LEAD:
-                    # lane A order uses the effective severity (reported if known, else assessed by triage)
-                    rank = lead_package_rank(document)
-                else:
-                    base_unit_key = str(package.unit_key or "").split("@area:", 1)[0]
-                    rank = (int(shared.positions[base_unit_key]), package.package_id)
-                sanitized = {key: value for key, value in document.items()
-                             if key not in {"package_id", "manifest_sha256", "input_fingerprint", "run_id"}}
-                pkg_entities = shared.entities_by_package[package.package_id]
-                shards = sorted({label for identity in pkg_entities
-                                 for label in shared.membership.get(identity, ())})
-                basis = sha256_hex({"package": sanitized, "shards": shards, "assembly": ASSEMBLY_RULE,
-                                    **evidence_rules})
-                sca_lens = resolve_sca_review_lens(document.get("lead_family"))
-                pkg_record: dict[str, Any] = {
-                    "package_id": package.package_id, "kind": package.kind, "lane": lane.value,
-                    "sha256": package.sha256, "unit_key": package.unit_key, "rank": list(rank),
-                    "basis": basis, "dependency_shards": shards,
-                    "entities": list(pkg_entities),
-                    "path": (manifest_path.parent / "packages" / f"{package.package_id}.json")
-                    .resolve().relative_to(unit.job.run_root.resolve()).as_posix(),
-                }
-                if sca_lens is not None:
-                    pkg_record["review_lens"] = sca_lens
-                records.append(pkg_record)
+                try:
+                    document = package.document()
+                    if lane is Lane.LEAD:
+                        # lane A order uses the effective severity (reported if known, else assessed by triage)
+                        rank = lead_package_rank(document)
+                    else:
+                        base_unit_key = str(package.unit_key or "").split("@area:", 1)[0]
+                        pos = shared.positions.get(package.unit_key)
+                        if pos is None:
+                            pos = shared.positions.get(base_unit_key)
+                        if pos is None:
+                            pos = len(shared.positions)
+                            per_pkg_gaps.append(
+                                f"{lane.value}: fallback rank for unmapped unit_key {package.unit_key}"
+                            )
+                        rank = (int(pos), package.package_id)
+                    sanitized = {key: value for key, value in document.items()
+                                 if key not in {"package_id", "manifest_sha256", "input_fingerprint", "run_id"}}
+                    pkg_entities = shared.entities_by_package.get(package.package_id, ())
+                    shards = sorted({label for identity in pkg_entities
+                                     for label in shared.membership.get(identity, ())})
+                    basis = sha256_hex({"package": sanitized, "shards": shards, "assembly": ASSEMBLY_RULE,
+                                        **evidence_rules})
+                    sca_lens = resolve_sca_review_lens(document.get("lead_family"))
+                    pkg_record: dict[str, Any] = {
+                        "package_id": package.package_id, "kind": package.kind, "lane": lane.value,
+                        "sha256": package.sha256, "unit_key": package.unit_key, "rank": list(rank),
+                        "basis": basis, "dependency_shards": shards,
+                        "entities": list(pkg_entities),
+                        "path": (manifest_path.parent / "packages" / f"{package.package_id}.json")
+                        .resolve().relative_to(unit.job.run_root.resolve()).as_posix(),
+                    }
+                    if sca_lens is not None:
+                        pkg_record["review_lens"] = sca_lens
+                    records.append(pkg_record)
+                except Exception as exc:  # noqa: BLE001
+                    per_pkg_gaps.append(
+                        f"{lane.value}: skipped malformed package {getattr(package, 'package_id', '<unknown>')}: "
+                        f"{type(exc).__name__}: {str(exc)[:140]}"
+                    )
             document = {
                 "schema": "appsec-review/inference-review-lane-packages/1", "lane": lane.value,
                 "package_manifest": _artifact(unit.job.run_root, manifest_path),
@@ -1013,7 +1028,7 @@ def build_job(*, infer: Callable[..., Any] | None = None, repository_root: Path 
                 # The campaign plan this lane's hunt selection followed: id, status, counts and the gap (T-5030).
                 "hunt_plan": hunt_plan.handoff_summary(shared.plan_doc),
             }
-            gaps = _lane_assembly_gaps(lane, assembly.gaps, shared.reference, len(shared.cwe_ids))
+            gaps = [*_lane_assembly_gaps(lane, assembly.gaps, shared.reference, len(shared.cwe_ids)), *per_pkg_gaps]
             unit.job.events.write("INFERENCE_REVIEW_PACKAGES_ASSEMBLED", lane=lane.value, package_count=len(records))
             result = {"artifact": _write(unit, f"{lane.value}-packages.json", document,
                                          artifact=INFERENCE_REVIEW_PACKAGES),

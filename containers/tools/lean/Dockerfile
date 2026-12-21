@@ -36,46 +36,52 @@ RUN --mount=type=bind,source=downloads,target=/assets \
               ln -s lean4checker /opt/lean/bin/leanchecker; \
             fi; \
        fi \
-    && if [[ ! -x /opt/lean/bin/leanchecker ]]; then \
-         printf '%s\n' \
-           '#!/usr/bin/env bash' \
-           'set -euo pipefail' \
-           'if [[ "${1:-}" == "--version" ]]; then' \
-           '  exec /opt/lean/bin/lean --version' \
-           'fi' \
-           'if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then' \
-           '  echo "Usage: leanchecker [--fresh] [MODULE ...]"' \
-           '  exit 0' \
-           'fi' \
-           'mods=()' \
-           'for arg in "$@"; do' \
-           '  case "$arg" in' \
-           '    --fresh|-v|--verbose) ;;' \
-           '    -*) echo "leanchecker: unsupported option: $arg" >&2; exit 2 ;;' \
-           '    *) mods+=("$arg") ;;' \
-           '  esac' \
-           'done' \
-           'if [[ "${#mods[@]}" -eq 0 && -d .lake/build/lib/lean ]]; then' \
-           '  while IFS= read -r -d "" olean; do' \
-           '    rel="${olean#.lake/build/lib/lean/}"' \
-           '    rel="${rel%.olean}"' \
-           '    mods+=("${rel//\//.}")' \
-           '  done < <(find .lake/build/lib/lean -type f -name "*.olean" -print0 | LC_ALL=C sort -z)' \
-           'fi' \
-           'if [[ "${#mods[@]}" -eq 0 ]]; then' \
-           '  echo "leanchecker: no modules found to replay" >&2' \
-           '  exit 1' \
-           'fi' \
-           'replay_file="${TMPDIR:-/tmp}/leanchecker-$$.lean"' \
-           'trap "rm -f \"$replay_file\"" EXIT' \
-           ': > "$replay_file"' \
-           'for mod in "${mods[@]}"; do' \
-           '  printf "import %s\n" "$mod" >> "$replay_file"' \
-           'done' \
-           'exec /opt/lean/bin/lean -DwarningAsError=true -M "${LEAN_MEMORY_MB:-3072}" -T "${LEAN_MAX_HEARTBEATS:-200000}" "$replay_file"' \
-           > /opt/lean/bin/leanchecker \
-         && chmod 0555 /opt/lean/bin/leanchecker; \
+    && if [[ -x /opt/lean/bin/leanchecker && ! -e /opt/lean/bin/leanchecker.real ]]; then \
+         mv /opt/lean/bin/leanchecker /opt/lean/bin/leanchecker.real; \
        fi \
+    && printf '%s\n' \
+         '#!/usr/bin/env bash' \
+         'set -euo pipefail' \
+         'export PATH="/opt/lean/bin:${PATH:-/usr/bin:/bin}"' \
+         'if [[ "${1:-}" == "--version" ]]; then' \
+         '  exec /opt/lean/bin/lean --version' \
+         'fi' \
+         'if [[ "${1:-}" == "--help" || "${1:-}" == "-h" ]]; then' \
+         '  echo "Usage: leanchecker [--fresh] [-v] [MODULE ...]"' \
+         '  exit 0' \
+         'fi' \
+         'flags=()' \
+         'mods=()' \
+         'for arg in "$@"; do' \
+         '  case "$arg" in' \
+         '    --fresh|-v|--verbose) flags+=("$arg") ;;' \
+         '    -*) echo "leanchecker: unsupported option: $arg" >&2; exit 2 ;;' \
+         '    *) mods+=("$arg") ;;' \
+         '  esac' \
+         'done' \
+         'if [[ "${#mods[@]}" -eq 0 && -d .lake/build/lib/lean ]]; then' \
+         '  while IFS= read -r -d "" olean; do' \
+         '    rel="${olean#.lake/build/lib/lean/}"' \
+         '    rel="${rel%.olean}"' \
+         '    mods+=("${rel//\//.}")' \
+         '  done < <(find .lake/build/lib/lean -type f -name "*.olean" -print0 | LC_ALL=C sort -z)' \
+         'fi' \
+         'if [[ "${#mods[@]}" -eq 0 ]]; then' \
+         '  echo "leanchecker: no modules found to replay" >&2' \
+         '  exit 1' \
+         'fi' \
+         'if [[ -x /opt/lean/bin/leanchecker.real ]]; then' \
+         '  exec /opt/lean/bin/leanchecker.real "${flags[@]}" "${mods[@]}"' \
+         'fi' \
+         'replay_file="${TMPDIR:-/tmp}/leanchecker-$$.lean"' \
+         'trap "rm -f \"$replay_file\"" EXIT' \
+         ': > "$replay_file"' \
+         'for mod in "${mods[@]}"; do' \
+         '  printf "import %s\n" "$mod" >> "$replay_file"' \
+         'done' \
+         'exec /opt/lean/bin/lean -DwarningAsError=true -M "${LEAN_MEMORY_MB:-3072}" -T "${LEAN_MAX_HEARTBEATS:-200000}" "$replay_file"' \
+         > /opt/lean/bin/leanchecker \
+    && chmod 0555 /opt/lean/bin/leanchecker \
     && if [[ -f /assets/mathlib4-cache.tar.zst ]]; then \
          tar --zstd -xf /assets/mathlib4-cache.tar.zst -C /opt/lean-cache/mathlib4; \
        fi \
