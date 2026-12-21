@@ -24,7 +24,14 @@ from appsec_review.runtime import execution_safety as safety
 from appsec_review.storage import canonical_json
 from appsec_review.storage.shared import current, immutable_bytes
 
-from .cyber_filter import ActiveDispatch, active_dispatch_scope, build_policy_detail, is_cyber_refusal_exception
+from ._copilot_worker import last_queue_delay_ms, reset_last_queue_delay_ms
+from .cyber_filter import (
+    ActiveDispatch,
+    active_dispatch_scope,
+    build_policy_detail,
+    is_cyber_refusal_exception,
+    observe_inference_exception,
+)
 from .errors import (
     CopilotRoutingError, ExecutionContractError, ExecutionLimit, FailureCategory, ModelOutputError,
     ModelTimeout, ModelTokenCapExceeded, ProviderError, failure_category,
@@ -508,6 +515,7 @@ class Execution:
                 dispatched = True
                 self.calls += 1
                 call_started = self.deadline.clock()
+                reset_last_queue_delay_ms()
                 try:
                     with active_dispatch_scope(
                         ActiveDispatch(
@@ -522,10 +530,23 @@ class Execution:
                         )
                     ):
                         dispatch_phase = "model.replay" if usage.source == "replay" else "model.dispatch"
-                        with model_activity(model_root, dispatch_phase, fields):
-                            result = infer(request, timeout_seconds=timeout)
+                        try:
+                            with model_activity(model_root, dispatch_phase, fields):
+                                result = infer(request, timeout_seconds=timeout)
+                        except BaseException as dispatch_exc:
+                            if _is_cyber_refusal_error(dispatch_exc):
+                                observe_inference_exception(request, dispatch_exc)
+                            raise
                 finally:
                     call_latency_ms = max(0, int((self.deadline.clock() - call_started) * 1000))
+                    if usage.source != "replay":
+                        worker_queue_ms = last_queue_delay_ms()
+                        if worker_queue_ms is not None and type(worker_queue_ms) is int and worker_queue_ms >= 0:
+                            queue_delay_ms = (
+                                worker_queue_ms
+                                if queue_delay_ms is None
+                                else queue_delay_ms + worker_queue_ms
+                            )
             usage = Usage.from_result(result)
             result = usage.normalize(result)
             payload = _json(result.proposal, response=True)

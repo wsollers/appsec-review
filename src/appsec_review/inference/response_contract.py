@@ -172,37 +172,58 @@ def _inner_worker_turn_contract(
         final_shape = {
             "oneOf": [
                 {
-                    "variant": "harness_answer",
-                    "required": ["schema", "language", "functions", "call_sequence", "expected_observation"],
-                    "optional": ["includes", "declarations_used", "assumptions", "limitations"],
+                    "variant": "functions",
+                    "additionalProperties": False,
+                    "required": [
+                        "test_function",
+                        "negative_control",
+                        "setup",
+                        "expected_observation",
+                        "breakpoints",
+                    ],
+                    "optional": ["claim", "notes"],
                     "skeleton": {
-                        "schema": "appsec-review/poc-writer-answer/1",
-                        "language": "<brief language>",
-                        "includes": [],
-                        "functions": [{"name": "poc_trigger", "source": "void poc_trigger(void) { ... }"}],
-                        "call_sequence": ["poc_trigger"],
-                        "expected_observation": "<bounded observable outcome>",
+                        "test_function": {
+                            "name": "poc_trigger_case",
+                            "includes": ["<target_header.h>"],
+                            "source": "void poc_trigger_case(void) { ... }",
+                        },
+                        "negative_control": {
+                            "name": "poc_benign_control",
+                            "source": "void poc_benign_control(void) { ... }",
+                        },
+                        "setup": ["<deterministic local fixture step>"],
+                        "expected_observation": "<bounded observable outcome distinguishing test_function from negative_control>",
+                        "breakpoints": [
+                            {"function": "<target_symbol>", "line": 1, "why": "<state to inspect>"}
+                        ],
                     },
                 },
                 {
-                    "variant": "decline_answer",
-                    "required": ["schema", "decline"],
+                    "variant": "decline",
+                    "additionalProperties": False,
+                    "required": ["decline"],
+                    "optional": ["claim"],
                     "skeleton": {
-                        "schema": "appsec-review/poc-writer-answer/1",
-                        "decline": {"reason": "insufficient_evidence", "detail": "<specific missing fact>"},
+                        "decline": {
+                            "status": "insufficient_evidence",
+                            "why": "<specific missing fact>",
+                        },
                     },
                 },
             ]
         }
-        enums["result.decline.reason"] = _enum_spec(_POC_DECLINES, field_path="decline.reason", schema_id="poc-writer-answer")
+        enums["result.decline.status"] = _enum_spec(
+            _POC_DECLINES, field_path="decline.status", schema_id="poc-writer-answer"
+        )
         enums.update(
             {f"result.{k}": v for k, v in _load_schema_enums("poc-generation/writer-answer.schema.json").items()}
         )
         invariants.extend([
             "Escape all embedded C/C++/Python/Java/JS quotes (`\\\"`), backslashes (`\\\\`), and newlines (`\\n`) inside JSON strings so the outer `worker-turn/1` parses as strict RFC 8259 JSON.",
-            "Either provide a complete `functions` harness answer OR a `decline` object, never both.",
-            "Every function named in `call_sequence` must be defined in `functions[*].source` with matching signature (`poc_*` / `test_*`) and must reference the target symbol/route from the brief.",
-            "Never emit prohibited live-exploit/network/process primitives or decline with `unsafe_to_attempt` on static AST/compile-only checks when benign local inputs suffice.",
+            "Inside `result`, obey `additionalProperties: false` (omit inner `schema` inside `result`): emit EITHER `{test_function, negative_control, setup, expected_observation, breakpoints, claim?, notes?}` OR `{decline: {status, why}, claim?}`, never both.",
+            "`test_function` (`{name, includes, source}`) and `negative_control` (`{name, source}`) must define `poc_*` functions referencing retrieved declarations and the brief's target symbol/route, and each `breakpoints[*]` item must carry `{function, line, why}`.",
+            "Never emit prohibited live-exploit/network/process primitives or decline with `decline.status == \"unsafe_to_attempt\"` on static AST/compile-only checks when benign local inputs suffice.",
         ])
         return final_shape, enums, invariants
 
@@ -466,16 +487,44 @@ def _inner_worker_turn_contract(
 
     # Default ISR Red discovery / hypothesis hunter / exploit analyst compact & direct contracts
     final_shape = {
+        "additionalProperties": False,
         "compact_required": ["claims"],
         "compact_optional": ["schema", "chain_seeds", "no_claim", "blocked"],
-        "claim_fields": [
-            "cwe", "security_predicate", "statement", "anchors", "obligations",
-            "poc_basis", "preconditions", "evidence_requests",
+        "claim_required": [
+            "id",
+            "leads",
+            "security_predicate",
+            "statement",
+            "support",
+        ],
+        "claim_optional": [
+            "cwe",
+            "mechanism",
+            "entry",
+            "trigger",
+            "consequence",
+            "preconditions",
+            "affected",
+            "counter",
+            "obligations",
+            "taint_paths",
+            "evidence_requests",
+            "missing",
+            "poc_basis",
         ],
         "skeleton": {
             "schema": "appsec-review/red-compact/1",
-            "claims": [],
-            "no_claim": "<bounded explanation when claims is empty>",
+            "claims": [
+                {
+                    "id": "claim-1",
+                    "leads": ["L1"],
+                    "cwe": "CWE-125",
+                    "security_predicate": "out_of_bounds_read",
+                    "statement": "<bounded claim statement>",
+                    "support": {"affected_construct": ["S1"]},
+                }
+            ],
+            "no_claim": [],
             "blocked": [],
         },
     }
@@ -489,17 +538,40 @@ def _inner_worker_turn_contract(
         _COMPACT_STANCES, field_path="compact_stance", schema_id="red-compact"
     )
     invariants.extend([
-        "Every cited label (`L1`, `S1`, `K1`, `G1`, ...) or `asr:<kind>:<sha256>` identity in `anchors`, `obligations`, `poc_basis`, or `evidence_refs` MUST exist in this cell's supplied package view or prior retrieval turns; never invent labels or raw file paths.",
-        "`weakness_cwe` / `cwe` must match `^CWE-[1-9][0-9]{0,4}$` and `security_predicate` must be one of the 20 closed `security-predicates/1` tokens.",
-        "Respect configured list ceilings (`evidence_refs <= 192`, `labels <= 32`, `poc_basis.entry <= 8`, `poc_basis.path <= 16`, `poc_basis.trigger <= 8` with non-empty `<=240`-char text fields).",
+        "Every `claims[*]` object obeys `additionalProperties: false` and MUST carry `{id, leads, security_predicate, statement, support}` (`id` matching `^[a-z][a-z0-9_-]{0,63}$`).",
+        "Every cited label (`L1`, `S1`, `K1`, `G1`, ...) or `asr:<kind>:<sha256>` identity in `leads`, `support`, `counter`, `affected`, `obligations`, `taint_paths`, `poc_basis`, `no_claim`, or `blocked` MUST exist in this cell's supplied package view or prior retrieval turns; never invent labels or raw file paths.",
+        "`cwe` must match `^CWE-[1-9][0-9]{0,4}$` (or `null`), `security_predicate` must be one of the 20 closed `security-predicates/1` tokens, and `no_claim` / `blocked` must be JSON arrays of labels or `{lead, why?}` objects.",
+        "Respect configured list ceilings (`claims <= 32`, `labels <= 32`, `poc_basis.entry <= 8`, `poc_basis.path <= 16`, `poc_basis.trigger <= 8` with non-empty `<=240`-char text fields).",
     ])
     return final_shape, enums, invariants
+
+
+def _compact_contract_role(raw_role: str, schema: str) -> str:
+    cleaned = str(raw_role or "").strip()
+    if not cleaned:
+        return ""
+    if "\n" not in cleaned and len(cleaned) <= 80 and not cleaned.startswith("#"):
+        return cleaned
+    if schema.startswith("appsec-review/target-analysis-proposal/"):
+        return "target_analysis_planner"
+    first_line = cleaned.splitlines()[0].strip()
+    if first_line.lower().startswith("# role:"):
+        heading = first_line[7:].strip()
+        for sep in ("\u2014", " - ", ":"):
+            if sep in heading:
+                heading = heading.split(sep, 1)[0].strip()
+        slug = "".join(ch if ch.isalnum() else "_" for ch in heading.lower()).strip("_")
+        while "__" in slug:
+            slug = slug.replace("__", "_")
+        if slug:
+            return slug[:64]
+    return "model_worker"
 
 
 def compile_request_response_contract(request: Any) -> dict[str, Any]:
     """Compile the deterministic up-front & remediation `ResponseContract` dictionary for `request`."""
     schema = str(getattr(request, "schema", "") or "")
-    role = str(getattr(request, "role", "") or "")
+    role = _compact_contract_role(str(getattr(request, "role", "") or ""), schema)
     task_input = getattr(request, "task_input", None)
     summary = getattr(request, "summary", None)
 
@@ -639,34 +711,49 @@ def compile_request_response_contract(request: Any) -> dict[str, Any]:
     # 4. Hunt campaign plan
     if schema in {"appsec-review/hunt-plan/1", "appsec-review/hunting-campaign-plan/1"}:
         enums = _load_schema_enums("inference-security-review/hunting-campaign-plan.schema.json")
-        if not enums:
-            enums = {
-                "areas[].strategy": _enum_spec(
-                    ("entry_down", "sink_up", "invariant_first", "control_gap", "boundary_crossing"),
-                    field_path="strategy",
-                    schema_id=schema,
-                )
-            }
+        enums["areas[].weakness_classes[]"] = _enum_spec(
+            _SECURITY_PREDICATES,
+            field_path="security_predicate",
+            schema_id="hunting-campaign-plan",
+        )
         expected_format = {
             "required": ["schema", "areas", "unassigned", "gaps"],
+            "area_required": [
+                "area_id",
+                "title",
+                "mission",
+                "weakness_classes",
+                "priority",
+                "agents",
+                "files",
+                "functions",
+                "entry_points",
+                "rationale",
+            ],
+            "unassigned_required": ["id", "reason"],
             "additionalProperties": False,
             "skeleton": {
                 "schema": schema,
                 "areas": [{
                     "area_id": "area-1",
-                    "strategy": "entry_down",
+                    "title": "<concise area title>",
                     "mission": "<bounded hunting question>",
+                    "weakness_classes": ["memory_corruption"],
+                    "priority": 1,
+                    "agents": 1,
                     "files": ["F1"],
                     "functions": ["N1"],
                     "entry_points": ["E1"],
+                    "rationale": "<why these brief IDs form one hunting area>",
                 }],
-                "unassigned": [],
+                "unassigned": [{"id": "N2", "reason": "<why set aside>"}],
                 "gaps": [],
             },
         }
         invariants = (
-            "Reference files, functions, and entry points ONLY by the exact `F*`, `N*`, and `E*` short IDs supplied in the brief; any unlisted ID is rejected.",
-            "Respect area count, per-area item bounds, and `max_mission_chars` / `max_text_chars` limits.",
+            "Every `areas[*]` object obeys `additionalProperties: false` and MUST carry `{area_id, title, mission, weakness_classes, priority, agents, files, functions, entry_points, rationale}` (`area_id` matching `^[a-z][a-z0-9_-]{0,47}$`, `weakness_classes` 1..8 unique `security_predicate` tokens).",
+            "Reference `files` (`^F[1-9][0-9]{0,5}$`), `functions` (`^N[1-9][0-9]{0,5}$`), `entry_points` (`^E[1-9][0-9]{0,5}$`), and `unassigned[*].id` (`^[FNE][1-9][0-9]{0,5}$`) ONLY by the exact short IDs supplied in the brief ? NEVER emit file path strings; every brief `N*` and `E*` ID must appear in exactly one area or in `unassigned` (`{id, reason}`).",
+            "Respect area count (`<=64`), priority (`1..64`), agents (`0..64`), and text length bounds (`title <= 120`, `mission <= 2000`, `rationale <= 2400`, `unassigned[*].reason <= 300`, `gaps[*] <= 500`).",
         )
         return ResponseContract(schema, None, role, expected_format, enums, invariants).to_dict()
 
@@ -698,37 +785,41 @@ def compile_request_response_contract(request: Any) -> dict[str, Any]:
     if schema in {"appsec-review/target-analysis-proposal/2", "appsec-review/target-analysis-proposal/3"}:
         allowed_profiles = list(getattr(request, "allowed_image_profiles", ()) or _IMAGE_PROFILES)
         enums = {
-            "action": _enum_spec(("need_evidence", "propose"), field_path="action", schema_id=schema),
+            "action": _enum_spec(("need_evidence", "final"), field_path="action", schema_id=schema),
             "build_recipes[].image_profile": _enum_spec(allowed_profiles, field_path="image_profile", schema_id="build-recipe"),
             "build_recipes[].image_repairs.dependency_restores[].manager": _enum_spec(
                 _BUILD_MANAGERS, field_path="manager", schema_id="build-recipe"
             ),
         }
         expected_format = {
+            "additionalProperties": False,
             "variants": {
                 "need_evidence": {
                     "required": ["schema", "action", "requests"],
+                    "forbidden": ["component_proposals", "build_recipes", "hints", "abstentions"],
                     "skeleton": {
                         "schema": schema,
                         "action": "need_evidence",
                         "requests": [{"path": "<path from evidence_inventory>", "sha256": "<exact 64-hex sha256>", "reason": "<why needed>"}],
                     },
                 },
-                "propose": {
-                    "required": ["schema", "component_proposals", "build_recipes"],
-                    "optional": ["action", "hints", "abstentions"],
+                "final": {
+                    "required": ["schema", "action", "component_proposals", "build_recipes", "hints", "abstentions"],
+                    "forbidden": ["requests"],
                     "skeleton": {
                         "schema": schema,
-                        "action": "propose",
+                        "action": "final",
                         "component_proposals": [],
                         "build_recipes": [],
+                        "hints": [],
                         "abstentions": [],
                     },
                 },
-            }
+            },
         }
         invariants = (
-            "When `action == \"need_evidence\"`, include ONLY `{schema, action, requests}` where every `{path, sha256}` pair matches an entry in `evidence_inventory` and `allowed_paths`.",
+            "`action` MUST be one of `{\"need_evidence\", \"final\"}` with `additionalProperties: false`.",
+            "When `action == \"need_evidence\"`, include ONLY `{schema, action, requests}` where every `{path, sha256}` pair matches an entry in `evidence_inventory` and `allowed_paths`; when `action == \"final\"`, include `{schema, action, component_proposals, build_recipes, hints, abstentions}` and omit `requests`.",
             "Every `build_recipes[*].build_unit_id` must be in `allowed_build_units`, `image_profile` in `allowed_image_profiles`, and `dependency_files` in `allowed_paths`.",
         )
         return ResponseContract(schema, None, role, expected_format, enums, invariants).to_dict()

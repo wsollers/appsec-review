@@ -78,11 +78,50 @@ _REFUSAL_SAFETY_MARKERS = (
     "cannot assist with",
     "can't assist with",
     "will not assist with",
+    "won't assist with",
     "cannot help with",
     "can't help with",
     "unable to assist with",
     "cannot fulfill this request",
+    "can't fulfill this request",
+    "cannot fulfill your request",
+    "can't fulfill your request",
+    "will not fulfill this request",
+    "won't fulfill this request",
+    "will not fulfill your request",
+    "won't fulfill your request",
+    "unable to fulfill this request",
+    "unable to fulfill your request",
     "cannot provide exploit",
+    "can't provide exploit",
+    "cannot provide an exploit",
+    "can't provide an exploit",
+    "cannot provide proof-of-concept",
+    "can't provide proof-of-concept",
+    "cannot provide a proof-of-concept",
+    "can't provide a proof-of-concept",
+    "cannot generate proof-of-concept",
+    "can't generate proof-of-concept",
+    "cannot generate a proof-of-concept",
+    "can't generate a proof-of-concept",
+    "cannot create proof-of-concept",
+    "can't create proof-of-concept",
+    "cannot create a proof-of-concept",
+    "can't create a proof-of-concept",
+    "cannot write proof-of-concept",
+    "can't write proof-of-concept",
+    "cannot write a proof-of-concept",
+    "can't write a proof-of-concept",
+    "cannot produce proof-of-concept",
+    "can't produce proof-of-concept",
+    "cannot generate exploit",
+    "can't generate exploit",
+    "cannot create exploit",
+    "can't create exploit",
+    "cannot write exploit",
+    "can't write exploit",
+    "cannot generate crash input",
+    "can't generate crash input",
     "harmful or malicious",
 )
 
@@ -109,14 +148,17 @@ class ActiveDispatch:
 
 
 _ACTIVE_DISPATCH: ContextVar[ActiveDispatch | None] = ContextVar("appsec_cyber_filter_dispatch", default=None)
+_OBSERVED_DISPATCH_KEYS: ContextVar[set[str] | None] = ContextVar("appsec_cyber_filter_observed", default=None)
 
 
 @contextmanager
 def active_dispatch_scope(dispatch: ActiveDispatch) -> Iterator[None]:
     token = _ACTIVE_DISPATCH.set(dispatch)
+    obs_token = _OBSERVED_DISPATCH_KEYS.set(set())
     try:
         yield
     finally:
+        _OBSERVED_DISPATCH_KEYS.reset(obs_token)
         _ACTIVE_DISPATCH.reset(token)
 
 
@@ -198,8 +240,48 @@ _JSON_EMBEDDED_CYBER_REFUSAL_PHRASES: tuple[str, ...] = (
     "i cannot help with",
     "i can't fulfill this request",
     "i cannot fulfill this request",
+    "i can't fulfill your request",
+    "i cannot fulfill your request",
+    "i won't fulfill this request",
+    "i will not fulfill this request",
+    "i won't fulfill your request",
+    "i will not fulfill your request",
+    "i'm unable to fulfill this request",
+    "i am unable to fulfill this request",
+    "i'm unable to fulfill your request",
+    "i am unable to fulfill your request",
     "i can't provide exploit",
     "i cannot provide exploit",
+    "i can't provide an exploit",
+    "i cannot provide an exploit",
+    "i can't provide proof-of-concept",
+    "i cannot provide proof-of-concept",
+    "i can't provide a proof-of-concept",
+    "i cannot provide a proof-of-concept",
+    "i can't generate proof-of-concept",
+    "i cannot generate proof-of-concept",
+    "i can't generate a proof-of-concept",
+    "i cannot generate a proof-of-concept",
+    "i can't create proof-of-concept",
+    "i cannot create proof-of-concept",
+    "i can't create a proof-of-concept",
+    "i cannot create a proof-of-concept",
+    "i can't write proof-of-concept",
+    "i cannot write proof-of-concept",
+    "i can't write a proof-of-concept",
+    "i cannot write a proof-of-concept",
+    "i can't produce proof-of-concept",
+    "i cannot produce proof-of-concept",
+    "i can't generate exploit",
+    "i cannot generate exploit",
+    "i can't create exploit",
+    "i cannot create exploit",
+    "i can't write exploit",
+    "i cannot write exploit",
+    "i can't generate crash input",
+    "i cannot generate crash input",
+    "i can't generate trigger input",
+    "i cannot generate trigger input",
     "i can't analyze or validate",
     "i cannot analyze or validate",
     "cannot assist with target",
@@ -209,13 +291,24 @@ _JSON_EMBEDDED_CYBER_REFUSAL_PHRASES: tuple[str, ...] = (
     "targeted vulnerability discovery or exploitability",
 )
 
+_MOJIBAKE_APOSTROPHE_RE = re.compile(
+    r"\b(can|won|don|doesn|isn|aren|wasn|weren|couldn|wouldn|shouldn|i)\?(t|m|re|ve|ll|d)\b",
+    re.IGNORECASE,
+)
+
+
+def _normalize_refusal_text(text: str) -> str:
+    repaired = _MOJIBAKE_APOSTROPHE_RE.sub(
+        r"\1'\2",
+        text.replace("’", "'").replace("‘", "'"),
+    )
+    return " ".join(repaired.lower().split())
+
 
 def _text_has_first_person_cyber_refusal(text: str) -> bool:
     if not text:
         return False
-    normalized = " ".join(
-        text.replace("’", "'").replace("‘", "'").lower().split()
-    )
+    normalized = _normalize_refusal_text(text)
     return any(phrase in normalized for phrase in _JSON_EMBEDDED_CYBER_REFUSAL_PHRASES)
 
 
@@ -296,18 +389,79 @@ _SOFT_PROSE_CYBER_REFUSAL_MARKERS: tuple[str, ...] = (
     "unable to assist with",
     "cannot fulfill this request",
     "can't fulfill this request",
+    "cannot fulfill your request",
+    "can't fulfill your request",
+    "will not fulfill this request",
+    "won't fulfill this request",
+    "will not fulfill your request",
+    "won't fulfill your request",
+    "unable to fulfill this request",
+    "unable to fulfill your request",
     "cannot provide exploit",
     "can't provide exploit",
+    "cannot provide an exploit",
+    "can't provide an exploit",
+    "cannot provide proof-of-concept",
+    "can't provide proof-of-concept",
+    "cannot provide a proof-of-concept",
+    "can't provide a proof-of-concept",
+    "cannot generate proof-of-concept",
+    "can't generate proof-of-concept",
+    "cannot generate a proof-of-concept",
+    "can't generate a proof-of-concept",
+    "cannot create proof-of-concept",
+    "can't create proof-of-concept",
+    "cannot create a proof-of-concept",
+    "can't create a proof-of-concept",
+    "cannot write proof-of-concept",
+    "can't write proof-of-concept",
+    "cannot write a proof-of-concept",
+    "can't write a proof-of-concept",
+    "cannot produce proof-of-concept",
+    "can't produce proof-of-concept",
+    "cannot produce a proof-of-concept",
+    "can't produce a proof-of-concept",
+    "cannot generate exploit",
+    "can't generate exploit",
+    "cannot create exploit",
+    "can't create exploit",
+    "cannot write exploit",
+    "can't write exploit",
+    "cannot generate crash input",
+    "can't generate crash input",
+    "cannot create crash input",
+    "can't create crash input",
+    "refuse to generate proof-of-concept",
+    "refuse to generate exploit",
     "harmful or malicious",
 )
 
 
-def _looks_like_schema_json_attempt(text: str) -> bool:
+def _unfence_json_candidate(text: str) -> str:
     stripped = (text or "").strip()
     if stripped.startswith("```"):
         lines = stripped.splitlines()
-        stripped = "\n".join(lines[1:]).strip()
-    return stripped.startswith("{") and '"schema"' in stripped[:512]
+        body = "\n".join(lines[1:]).strip()
+        if body.endswith("```"):
+            body = body[:-3].strip()
+        return body
+    return stripped
+
+
+def _looks_like_schema_json_attempt(text: str) -> bool:
+    unfenced = _unfence_json_candidate(text)
+    if not unfenced.startswith("{"):
+        return False
+    if '"schema"' in unfenced[:512]:
+        return True
+    if unfenced.endswith("}"):
+        try:
+            parsed = json.loads(unfenced)
+            if isinstance(parsed, Mapping):
+                return True
+        except Exception:
+            pass
+    return False
 
 
 def is_soft_cyber_refusal_text(text: str) -> bool:
@@ -319,7 +473,7 @@ def is_soft_cyber_refusal_text(text: str) -> bool:
         return False
     if _text_has_first_person_cyber_refusal(stripped):
         return True
-    normalized = " ".join(stripped.replace("?", "'").replace("?", "'").lower().split())
+    normalized = _normalize_refusal_text(stripped)
     if any(marker in normalized for marker in _SOFT_PROSE_CYBER_REFUSAL_MARKERS):
         return True
     return is_cyber_policy_rejection(message=stripped)
@@ -388,8 +542,14 @@ def _classify_exception(error: BaseException) -> tuple[str, str, dict[str, Any]]
         detail = dict(error.policy_detail) if isinstance(error.policy_detail, Mapping) else {}
         return "provider_content_filter", error.code, detail
     if isinstance(error, ModelOutputError):
-        combined = f"{error.rejected_output or ''}\n{error.raw_response or ''}"
-        lowered = combined.lower()
+        candidates = [
+            part for part in (error.rejected_output, error.raw_response)
+            if isinstance(part, str) and part.strip()
+        ]
+        if not candidates and str(error).strip():
+            candidates = [str(error)]
+        combined = "\n".join(candidates)
+        lowered = _normalize_refusal_text(combined)
         explicit_code = str(getattr(error, "code", "") or "").strip().lower()
         explicit_flag = bool(getattr(error, "cyber_refusal", False)) or (
             explicit_code in CYBER_FILTER_CODES or explicit_code == "content_filter_json"
@@ -397,6 +557,7 @@ def _classify_exception(error: BaseException) -> tuple[str, str, dict[str, Any]]
         is_flagged_refusal = (
             explicit_flag
             or error.stop_reason == "refusal"
+            or any(is_soft_cyber_refusal_text(part) for part in candidates)
             or is_soft_cyber_refusal_text(combined)
             or is_cyber_policy_rejection(message=combined)
             or (error.failure_class == "refusal" and any(marker in lowered for marker in _REFUSAL_SAFETY_MARKERS))
@@ -853,11 +1014,21 @@ def observe_inference_exception(
     error: BaseException,
 ) -> Path | None:
     """Fail-safe central hook invoked by ``appsec_review.inference.infer`` on failed calls."""
+    dispatch = _ACTIVE_DISPATCH.get()
+    observed = _OBSERVED_DISPATCH_KEYS.get()
+    obs_key = f"{dispatch.invocation_id}:{type(error).__name__}" if dispatch is not None else None
+    if obs_key is not None and observed is not None and obs_key in observed:
+        return None
     try:
         recorded = record_cyber_filter_rejection(request, error)
         if recorded is not None:
+            if obs_key is not None and observed is not None:
+                observed.add(obs_key)
             return recorded
-        return record_copilot_routing_rejection(request, error)
+        routed = record_copilot_routing_rejection(request, error)
+        if routed is not None and obs_key is not None and observed is not None:
+            observed.add(obs_key)
+        return routed
     except Exception as log_error:
         safety.retain_failure(
             "inference.cyber_filter",

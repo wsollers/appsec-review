@@ -13,6 +13,7 @@ faulting or degrading. Each remediation turn provides the model:
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass
 import json
 from pathlib import Path
@@ -22,8 +23,14 @@ from typing import Any
 from appsec_review.config.turn_limits import DEFAULT_RESPONSE_REMEDIATION_ATTEMPTS
 from appsec_review.runtime import execution_safety as safety
 
-from .cyber_filter import is_cyber_refusal_exception
-from .errors import CopilotRoutingError, ExecutionContractError, ModelOutputError
+from .cyber_filter import (
+    is_cyber_refusal_exception,
+    is_json_embedded_cyber_refusal,
+    is_soft_cyber_refusal_text,
+    scrub_provider_text,
+    soft_cyber_refusal_provider_error,
+)
+from .errors import CopilotRoutingError, ExecutionContractError, ModelOutputError, ProviderError
 from .response_contract import compile_request_response_contract
 
 REMEDIATION_STARTED_EVENT = "LLM_RESPONSE_REMEDIATION_STARTED"
@@ -33,6 +40,14 @@ REMEDIATION_EXHAUSTED_EVENT = "LLM_RESPONSE_REMEDIATION_EXHAUSTED"
 MAX_PREVIOUS_RESPONSE_CHARS = 8_192
 MAX_FAULT_REASONS = 20
 MAX_REASON_CHARS = 360
+MAX_FIRST_ERROR_CHARS = 240
+
+_LAST_DIAGNOSTIC_FIRST_ERROR: ContextVar[str | None] = ContextVar(
+    "appsec_remediation_last_first_error",
+    default=None,
+)
+_SHORT_ROLE_RE = re.compile(r"[A-Za-z0-9_.:/@+-]{1,80}\Z")
+_NON_IDENT_RE = re.compile(r"[^a-z0-9_]+")
 
 
 @dataclass(frozen=True, slots=True)
@@ -101,11 +116,109 @@ def resolve_response_remediation_attempts(
     return DEFAULT_RESPONSE_REMEDIATION_ATTEMPTS
 
 
-def is_remediable_output_failure(exc: BaseException) -> bool:
+def _short_role_identifier(role: str) -> str:
+    raw = str(role or "").strip()
+    if not raw:
+        return ""
+    if _SHORT_ROLE_RE.fullmatch(raw):
+        return raw
+    first_line = raw.splitlines()[0].strip()
+    if first_line.lower().startswith("# role:"):
+        heading = first_line[7:].strip()
+        for sep in ("\u2014", " - ", ":"):
+            if sep in heading:
+                heading = heading.split(sep, 1)[0].strip()
+        slug = _NON_IDENT_RE.sub("_", heading.lower()).strip("_")
+        if slug:
+            return slug[:64]
+    return "model_worker"
+
+
+def _bounded_first_error(text: str | None) -> str:
+    if not text:
+        return ""
+    scrubbed = scrub_provider_text(str(text), max_chars=512)
+    return " ".join(scrubbed.split())[:MAX_FIRST_ERROR_CHARS]
+
+
+def _extract_soft_refusal_text(
+    error_or_errors: BaseException | Sequence[str] | str | None,
+    *,
+    raw_output: str | None = None,
+) -> str | None:
+    if isinstance(raw_output, str) and is_soft_cyber_refusal_text(raw_output):
+        return raw_output
+    if isinstance(error_or_errors, BaseException):
+        for candidate in (
+            getattr(error_or_errors, "rejected_output", None),
+            getattr(error_or_errors, "raw_response", None),
+        ):
+            if isinstance(candidate, str) and is_soft_cyber_refusal_text(candidate):
+                return candidate
+        for note in getattr(error_or_errors, "__notes__", ()) or ():
+            if isinstance(note, str):
+                stripped_note = note.removeprefix("offending_snippet:").strip()
+                if is_soft_cyber_refusal_text(stripped_note):
+                    return stripped_note
+        msg = str(error_or_errors)
+        if is_soft_cyber_refusal_text(msg):
+            return msg
+    elif isinstance(error_or_errors, str):
+        stripped = error_or_errors.removeprefix("offending_snippet:").strip()
+        if is_soft_cyber_refusal_text(stripped):
+            return stripped
+    elif isinstance(error_or_errors, Sequence):
+        for item in error_or_errors:
+            stripped = str(item).removeprefix("offending_snippet:").strip()
+            if is_soft_cyber_refusal_text(stripped):
+                return stripped
+    return None
+
+
+def classify_soft_cyber_refusal(
+    error_or_errors: BaseException | Sequence[str] | str | None = None,
+    *,
+    raw_output: str | None = None,
+    parsed_proposal: Any = None,
+    provider: str = "copilot-sdk",
+) -> ProviderError | None:
+    """Classify a soft prose or JSON-embedded refusal as a retryable content_filter ProviderError."""
+    refusal_text = _extract_soft_refusal_text(error_or_errors, raw_output=raw_output)
+    if refusal_text is not None:
+        return soft_cyber_refusal_provider_error(refusal_text, provider=provider)
+    if parsed_proposal is not None and is_json_embedded_cyber_refusal(parsed_proposal):
+        return ProviderError(
+            "Model emitted JSON-embedded cyber policy refusal",
+            retryable=True,
+            code="content_filter_json",
+        )
+    if isinstance(error_or_errors, BaseException) and is_cyber_refusal_exception(error_or_errors):
+        if isinstance(error_or_errors, ProviderError):
+            return error_or_errors
+        raw_msg = (
+            f"{getattr(error_or_errors, 'rejected_output', '') or ''}\n"
+            f"{getattr(error_or_errors, 'raw_response', '') or ''}"
+        ).strip() or str(error_or_errors)
+        return soft_cyber_refusal_provider_error(raw_msg, provider=provider) or ProviderError(
+            "Model returned a content-policy refusal",
+            retryable=True,
+            code="content_filter",
+        )
+    return None
+
+
+def is_remediable_output_failure(
+    exc: BaseException,
+    *,
+    raw_output: str | None = None,
+    parsed_proposal: Any = None,
+) -> bool:
     """Return True when `exc` is a malformed/schema/output error eligible for Response Remediation."""
     if isinstance(exc, (safety.ReviewStopped, CopilotRoutingError, ExecutionContractError)):
         return False
     if is_cyber_refusal_exception(exc):
+        return False
+    if classify_soft_cyber_refusal(exc, raw_output=raw_output, parsed_proposal=parsed_proposal) is not None:
         return False
     if isinstance(exc, ModelOutputError):
         if exc.failure_class == "refusal" or exc.stop_reason == "refusal":
@@ -249,9 +362,12 @@ def extract_output_fault_diagnostics(
                 clean_note = " ".join(note.split())[:MAX_REASON_CHARS]
                 if clean_note and clean_note not in reasons:
                     reasons.append(clean_note)
+        is_soft_refusal = (
+            classify_soft_cyber_refusal(exc, raw_output=raw_output, parsed_proposal=parsed_proposal) is not None
+        )
         if fc == "truncated_output" or sr == "max_tokens":
             reasons.append("Output hit max_output_tokens before closing the JSON object; make rationales concise and close all JSON braces.")
-        elif decode_msg:
+        elif decode_msg and not is_soft_refusal:
             reasons.append("Ensure all embedded quotes (\\\"), backslashes (\\\\), and newlines (\\n) inside string values are valid JSON escapes, with no markdown prose outside the single JSON object.")
     elif isinstance(error_or_errors, str):
         if error_or_errors.strip():
@@ -270,7 +386,15 @@ def extract_output_fault_diagnostics(
         )
 
     bounded_reasons = tuple(reasons[:MAX_FAULT_REASONS])
-    fault_cause = _classify_fault_cause(exc, bounded_reasons)
+    if classify_soft_cyber_refusal(
+        exc if exc is not None else bounded_reasons,
+        raw_output=raw_output,
+        parsed_proposal=parsed_proposal,
+    ) is not None:
+        fault_cause = "cyber_policy_refusal"
+    else:
+        fault_cause = _classify_fault_cause(exc, bounded_reasons)
+    _LAST_DIAGNOSTIC_FIRST_ERROR.set(_bounded_first_error(bounded_reasons[0]))
     prev = _bound_previous_response(raw_output if raw_output is not None else parsed_proposal)
     return FaultDiagnostics(
         fault_cause=fault_cause,
@@ -354,6 +478,7 @@ def emit_remediation_started(
     fault_cause: str,
     error_count: int,
     schema: str,
+    first_error: str | None = None,
     role: str = "",
     cell_id: str = "",
     provider: str = "",
@@ -362,6 +487,10 @@ def emit_remediation_started(
     context: Any = None,
     job_id: str | None = None,
 ) -> None:
+    cached_first = _LAST_DIAGNOSTIC_FIRST_ERROR.get()
+    if first_error is None:
+        _LAST_DIAGNOSTIC_FIRST_ERROR.set(None)
+    resolved_first_error = _bounded_first_error(first_error if first_error is not None else cached_first)
     target_root, run_id, ctx_job, attempt_id = _resolve_log_target(run_root, context)
     if target_root is None:
         return
@@ -377,8 +506,9 @@ def emit_remediation_started(
                 "max_remediation_attempts": int(max_attempts),
                 "fault_cause": str(fault_cause)[:128],
                 "error_count": int(error_count),
+                "first_error": resolved_first_error,
                 "schema": str(schema)[:128],
-                "role": str(role)[:128],
+                "role": _short_role_identifier(role)[:128],
                 "cell_id": str(cell_id)[:128],
                 "provider": str(provider)[:64],
                 "model": str(model)[:128],
@@ -417,7 +547,7 @@ def emit_remediation_succeeded(
                 "max_remediation_attempts": int(max_attempts),
                 "fault_cause_resolved": str(fault_cause_resolved)[:128],
                 "schema": str(schema)[:128],
-                "role": str(role)[:128],
+                "role": _short_role_identifier(role)[:128],
                 "cell_id": str(cell_id)[:128],
                 "provider": str(provider)[:64],
                 "model": str(model)[:128],
@@ -455,7 +585,7 @@ def emit_remediation_exhausted(
                 "remediation_attempts_tried": int(attempts_tried),
                 "last_fault_cause": str(last_fault_cause)[:128],
                 "schema": str(schema)[:128],
-                "role": str(role)[:128],
+                "role": _short_role_identifier(role)[:128],
                 "cell_id": str(cell_id)[:128],
                 "provider": str(provider)[:64],
                 "model": str(model)[:128],
