@@ -696,16 +696,16 @@
       },
       "review_roles": {
         "basis": "union of detailed declaration rows",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "partial",
+        "gaps": [],
+        "state": "declared",
         "values": [
           "club_blue_challenger",
           "club_inside_out_reviewer",
           "club_outside_in_reviewer",
           "club_team_lead",
-          "completeness_reviewer"
+          "completeness_reviewer",
+          "hypothesis_hunter",
+          "red_team_analyst"
         ]
       },
       "stages": {
@@ -5598,11 +5598,15 @@
         "gaps": [],
         "state": "declared",
         "values": [
+          "adjudication_judge",
+          "attack_chain_analyst",
+          "blue_team_refuter",
           "club_blue_challenger",
           "club_inside_out_reviewer",
           "club_outside_in_reviewer",
           "club_team_lead",
           "hypothesis_hunter",
+          "independent_verifier",
           "red_team_analyst"
         ]
       },
@@ -5776,6 +5780,10 @@
         "values": [
           "adjudication_judge",
           "blue_team_refuter",
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
           "hypothesis_hunter",
           "independent_verifier",
           "red_team_analyst"
@@ -6481,11 +6489,16 @@
       },
       "review_roles": {
         "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "hypothesis_hunter",
+          "red_team_analyst"
+        ]
       },
       "schema": "appsec-review/retrieval-index/2",
       "sensitivity": "internal",
@@ -6640,11 +6653,16 @@
       },
       "review_roles": {
         "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
-        "gaps": [
-          "T-157"
-        ],
-        "state": "gap",
-        "values": []
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "hypothesis_hunter",
+          "red_team_analyst"
+        ]
       },
       "schema": "appsec-review/retrieval-index/2",
       "sensitivity": "internal",

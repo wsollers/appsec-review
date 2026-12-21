@@ -314,11 +314,7 @@ def test_guidance_registry_isr_and_club_tool_grants_and_bundle_composition() -> 
 
 def test_retrieval_core_debug_symbols_index_and_owasp_gaps_sealed_fallback(tmp_path: Path) -> None:
     try:
-        assert RetrievalCore._TOOL_INDEXES["query_debug_symbols"] == (
-            "debug_symbols",
-            "compiled",
-            "graph",
-        )
+        assert RetrievalCore._TOOL_INDEXES["query_debug_symbols"] == ('debug_symbols',)
 
         runs_dir = tmp_path / "runs"
         run_id = "2026-12-17-0001"

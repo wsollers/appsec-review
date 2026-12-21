@@ -330,8 +330,8 @@ def test_poc_writer_replays_2026_12_18_cpp_json_decode_and_final_rejected_recove
     assert any("JSONDecodeError:" in item and "line " in item and "column " in item for item in repair_1["validation_errors"])
     contract = repair_1["expected_response_contract"]
     assert contract["final_result_schema"] == "appsec-review/poc-writer-answer/1"
-    assert "result.decline.reason" in contract["enumerated_fields"]
-    assert set(contract["enumerated_fields"]["result.decline.reason"]["meanings"]) == {
+    assert "result.decline.status" in contract["enumerated_fields"]
+    assert set(contract["enumerated_fields"]["result.decline.status"]["meanings"]) == {
         "insufficient_evidence",
         "not_applicable",
         "unsafe_to_attempt",

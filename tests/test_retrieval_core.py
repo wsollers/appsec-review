@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from appsec_review.retrieval import core as core_mod
+
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
@@ -482,8 +484,9 @@ def test_batch_routes_only_hits_but_preserves_all_gaps_and_read_receipts(tmp_pat
     assert all((a["parent_tool"], a["parent_query_sha256"]) == ("resolve_identities", batch["query_sha256"])
                and not any(a[key] for key in ("shards_candidate", "shards_opened", "snapshot_cache_hits",
                                               "snapshot_cache_misses")) and a["route_cache_hit"] is None for a in audits)
-    assert [item["filters"]["identity"] for item in audits] == [ast, miss, symbol]
-    assert [item["result_count"] for item in audits] == [1, 0, 1]
+    assert len(audits) == 1
+    assert audits[0]["filters"] == {"identities": [ast, miss, symbol], "count": 3}
+    assert audits[0]["result_count"] == 2
     assert {k: v for k, v in responses[symbol].items() if k != "duration_ms"} == {
         k: v for k, v in first.items() if k != "duration_ms"}
     assert first["results"][0]["shard_id"] == "default"
@@ -1135,7 +1138,11 @@ def test_nested_lookup_counters_match_closed_connections(tmp_path, monkeypatch, 
     assert all((c["parent_tool"], c["parent_query_sha256"]) == (tool, parent["query_sha256"]) for c in children)
     assert parent["mcp_tool"] == tool and parent["gaps_truncated"] is response["gaps_truncated"]
     assert parent["shards_opened"] == len(connections) == sum(c["shards_opened"] for c in children)
-    candidates = sum(map(len, core.indexes.values()))
+    candidates = (
+        sum(len(core.indexes.get(idx, ())) for idx in core_mod._EXCERPT_INDEX_HINTS['symbol'])
+        if tool == "read_excerpt"
+        else sum(map(len, core.indexes.values()))
+    )
     assert parent["shards_candidate"] == candidates * len(children)
     assert parent["snapshot_cache_misses"] == candidates and parent["route_cache_hit"] is False
     if len(children) > 1:
@@ -1207,7 +1214,9 @@ def test_inner_lookup_timeout_is_not_absence_and_is_not_cached(tmp_path):
     child, parent = _retrieval_log(core)[-2:]
     assert child["event_type"] == "RETRIEVAL_SUBOP_COMPLETED" and parent["event_type"] == "RETRIEVAL_QUERY"
     assert child["details"]["status"] == parent["details"]["status"] == "timeout"
-    assert parent["details"]["shards_candidate"] == sum(map(len, core.indexes.values()))
+    assert parent["details"]["shards_candidate"] == sum(
+        len(core.indexes.get(idx, ())) for idx in core_mod._EXCERPT_INDEX_HINTS["source_file"]
+    )
 
     ticks = iter((0.0, 3.0))
     ctx = SimpleNamespace(core=core, _lock=threading.Lock(), _resolves={})

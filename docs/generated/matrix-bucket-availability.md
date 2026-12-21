@@ -4,7 +4,7 @@ kind: "generated"
 subsystem: "runtime interchange"
 status: "current"
 jobs: []
-last reconciled: "6ac17153496cd9541e10b40804bc2f3f25a17d62"
+last reconciled: "11685311656313210b15a1d591dfa6f4de61a96b"
 ---
 
 <!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py, docs/intelligence-buckets.json, src/appsec_review/tool_inputs.py, src/appsec_review/jobs/cataloging.py, src/appsec_review/review/capability.py by scripts/generate-docs.py; do not edit -->
@@ -25,7 +25,7 @@ Eligible roles are the registry allowlist intersected with in-process tool/index
 | `dependencies_and_advisories` | Undeclared; see gap | 2 producers / 13 dataset IDs | `artifact_only`, `indexed`, `protected` | `inventory`, `observations`<br>`coverage`, `find`, `query_dataset_inventory` (+3 in JSON) | `adjudication_judge`, `attack_chain_analyst`, `blue_team_refuter` (+9 in JSON) | [T-157](../TODO.md) |
 | `documents_and_retrieval` | Undeclared; see gap | 3 producers / 13 dataset IDs | `artifact_only`, `indexed` | `documents`, `inventory`, `links` (+1 in JSON)<br>`coverage`, `find`, `query_dataset_inventory` (+6 in JSON) | `adjudication_judge`, `attack_chain_analyst`, `blue_team_refuter` (+10 in JSON) | [T-157](../TODO.md) |
 | `history` | Undeclared; see gap | 2 producers / 8 dataset IDs | `artifact_only`, `indexed`, `protected` | `history`<br>`coverage`, `find`, `query_change_context` (+4 in JSON) | `adjudication_judge`, `attack_chain_analyst`, `blue_team_refuter` (+9 in JSON) | [T-157](../TODO.md) |
-| `metrics` | Undeclared; see gap | 6 producers / 10 dataset IDs | `artifact_only`, `indexed`, `protected` | `analysis`<br>`coverage`, `query_dataset_inventory`, `query_engineering_signals` | `club_blue_challenger`, `club_inside_out_reviewer`, `club_outside_in_reviewer` (+2 in JSON); incomplete declarations | [T-157](../TODO.md) |
+| `metrics` | Undeclared; see gap | 6 producers / 10 dataset IDs | `artifact_only`, `indexed`, `protected` | `analysis`<br>`coverage`, `query_dataset_inventory`, `query_engineering_signals` | `club_blue_challenger`, `club_inside_out_reviewer`, `club_outside_in_reviewer` (+4 in JSON) | [T-157](../TODO.md) |
 | `review_products` | Undeclared; see gap | 17 producers / 59 dataset IDs | `artifact_only`, `indexed`, `protected` | `applicability`, `component-classification`, `control-result` (+5 in JSON)<br>`coverage`, `find`, `query_dataset_inventory` (+5 in JSON) | `adjudication_judge`, `attack_chain_analyst`, `blue_team_refuter` (+9 in JSON); incomplete declarations | [T-157](../TODO.md) |
 | `scanner_observations` | `C`, `C#`, `C++` (+10 in JSON); incomplete declarations | 8 producers / 27 dataset IDs | `artifact_only`, `indexed`, `protected` | `evidence`, `observations`<br>`coverage`, `find`, `query_artifacts` (+7 in JSON) | `adjudication_judge`, `attack_chain_analyst`, `blue_team_refuter` (+10 in JSON) | [T-157](../TODO.md) |
 | `source_snapshot` | Undeclared; see gap | 3 producers / 8 dataset IDs | `artifact_only`, `indexed` | `components`, `source`<br>`coverage`, `find`, `query_dataset_inventory` (+2 in JSON) | `adjudication_judge`, `attack_chain_analyst`, `blue_team_refuter` (+10 in JSON) | [T-157](../TODO.md) |

@@ -218,7 +218,7 @@ def test_parse_model_payload_retains_rejected_output_and_json_decode_line_col() 
     assert repair["max_attempts"] == 3
     assert repair["fault_cause"] == "json_parse_error"
     assert repair["previous_response"] == malformed_cpp
-    assert "result.decline.reason" in repair["expected_response_contract"]["enumerated_fields"]
+    assert "result.decline.status" in repair["expected_response_contract"]["enumerated_fields"]
 
 
 def test_resolve_response_remediation_attempts_honors_toml_custom_values_and_safety_scope(tmp_path: Path) -> None:

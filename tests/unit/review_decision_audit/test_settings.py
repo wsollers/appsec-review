@@ -19,7 +19,7 @@ from appsec_review.config.inference_review import (
 ROOT = Path(__file__).resolve().parents[3]
 FIELD = "jobs.job_inference_security_review.settings.decision_audit"
 BOUNDS = (
-    ("max_input_bytes", 4096, 64 * 1024 * 1024),
+    ("max_input_bytes", 4096, 512 * 1024 * 1024),
     ("max_records", 1, 1_000_000),
     ("shard_records", 1, 5000),
     ("shard_bytes", 4096, 8 * 1024 * 1024),

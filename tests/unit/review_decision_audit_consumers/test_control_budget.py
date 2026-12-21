@@ -158,7 +158,7 @@ def test_unavailable_control_retains_symlink_custody_and_runtime_permissions(tmp
 
 def test_unavailable_bootstrap_keeps_the_fixed_default_hard_limit(tmp_path, monkeypatch):
     hard_limit = DecisionAuditSettings().max_input_bytes
-    assert hard_limit == 64 * 1024 * 1024
+    assert hard_limit == 256 * 1024 * 1024
     fixture = Fixture(tmp_path, settings=DecisionAuditSettings(
         enabled=True, max_input_bytes=4096, shard_bytes=4096), config_padding_bytes=hard_limit)
     fixture.publish(reason="capacity_exceeded")

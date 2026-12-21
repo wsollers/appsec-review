@@ -112,9 +112,12 @@ def test_copilot_prod_neon_hydrogen_profile_sizing_preflight_and_operator_parity
     assert {m["model"] for m in models} == {"gemini-4-neon", "gemini-4-hydrogen"}
     assert {m["model"] for m in req_models} == {"gemini-4-neon", "gemini-4-hydrogen"}
     assert all(m["model"] != "gpt-6.3-astra" for m in models)
-    assert [
+    assert sorted(
         (m["job_id"], m["setting"]) for m in models if m["model"] == "gemini-4-hydrogen"
-    ] == [("job_inference_security_review", "settings.models.fallback")]
+    ) == [
+        ("job_inference_security_review", "settings.models.fallback"),
+        ("job_inference_security_review", "settings.models.verifier"),
+    ]
 
     # All 5 single-model jobs use gemini-4-neon <=200K/32768 with retries=2 (3 attempts -> Hydrogen failover).
     for job_id, expected_reasoning in (
@@ -141,15 +144,16 @@ def test_copilot_prod_neon_hydrogen_profile_sizing_preflight_and_operator_parity
     owasp_rev = cfg.job("job_owasp_control_assessment").settings["models"]["reviewer"]
     assert (owasp_rev["model"], owasp_rev["reasoning"], owasp_rev["retries"]) == ("gemini-4-neon", "high", 2)
 
-    # ISR settings: max_attempts == 3, require_distinct_model_for_ship_blocking == False, SHIP_BLOCKING eligible.
+    # ISR settings: max_attempts == 3, distinct gemini-4-hydrogen verifier, SHIP_BLOCKING eligible.
     isr = cfg.job("job_inference_security_review").typed_settings
     assert isinstance(isr, InferenceSecurityReviewSettings)
     assert isr.retry.max_attempts == 3
-    assert isr.verification.require_distinct_model_for_ship_blocking is False
-    assert isr.verifier_distinctness()["distinct"] is False
+    assert isr.verification.require_distinct_model_for_ship_blocking is True
+    assert isr.verifier_distinctness()["distinct"] is True
     assert isr.verifier_distinctness()["warning"] is None
     assert (isr.models["triage"].model, isr.models["triage"].reasoning) == ("gemini-4-neon", "medium")
     assert (isr.models["planner"].model, isr.models["planner"].reasoning) == ("gemini-4-neon", "medium")
+    assert (isr.models["verifier"].model, isr.models["verifier"].reasoning) == ("gemini-4-hydrogen", "high")
     assert (isr.models["fallback"].model, isr.models["fallback"].reasoning) == ("gemini-4-hydrogen", "high")
     for role in Role:
         if role in {
@@ -160,9 +164,10 @@ def test_copilot_prod_neon_hydrogen_profile_sizing_preflight_and_operator_parity
         }:
             continue
         prof = isr.profile_for(role)
+        expected_model = "gemini-4-hydrogen" if role is Role.INDEPENDENT_VERIFIER else "gemini-4-neon"
         assert (prof.provider, prof.model, prof.max_input_tokens, prof.max_output_tokens) == (
             "copilot-sdk",
-            "gemini-4-neon",
+            expected_model,
             200_000,
             32_768,
         )

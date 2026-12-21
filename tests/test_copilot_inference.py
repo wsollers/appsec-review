@@ -892,8 +892,8 @@ def test_scoped_turns_share_only_healthy_transport_and_bounded_catalog(sdk, monk
         now[0] += _copilot_worker._CATALOG_TTL_SECONDS
         sdk.policy = "disabled"
         assert not copilot_sdk.models([model], timeout_seconds=5)["models"][model]["available"]
-        assert (sdk.starts, sdk.listings, sdk.stops) == (2, 2, 1)
-    assert sdk.stops == 2 and all(loop.is_closed() for loop in sdk.loops)
+        assert (sdk.starts, sdk.listings, sdk.stops) == (1, 2, 0)
+    assert sdk.stops == 1 and all(loop.is_closed() for loop in sdk.loops)
 
 
 def test_failed_reused_transport_is_closed_without_resending(sdk):
