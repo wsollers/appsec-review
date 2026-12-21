@@ -124,7 +124,7 @@ def _summary_blocks(inputs: TelemetryInputs) -> tuple[Block, ...]:
     tool_calls = _mapping(summary, "tool_calls")
     tool_total = sum(int(v) for v in tool_calls.values() if _number(v) is not None)
     findings = _mapping(summary, "finding_states")
-    finding_total = sum(int(v) for v in findings.values() if _number(v) is not None)
+    finding_total = sum(int(v) for v in findings.values() if _number(v) is not None) if findings else None
     if counts["failed"]:
         job_tone = "contradicted"
     elif counts["running"]:
@@ -142,7 +142,7 @@ def _summary_blocks(inputs: TelemetryInputs) -> tuple[Block, ...]:
         Stat("Model calls", fmt.count(len(calls)) if calls is not None else fmt.UNAVAILABLE),
         Stat("Tokens (in + out)", total_tokens, "insufficient_evidence" if missing_usage else "neutral"),
         Stat("Tool calls", fmt.count(tool_total) if "tool_calls" in summary else fmt.UNAVAILABLE),
-        Stat("Finding transitions", fmt.count(finding_total) if "finding_states" in summary else fmt.UNAVAILABLE),
+        Stat("Finding transitions", fmt.count(finding_total) if finding_total is not None else fmt.UNAVAILABLE),
         Stat("Named gaps", fmt.count(gap_count), "coverage_gap" if gap_count else "neutral"),
     ))
     if counts["attempts"]:

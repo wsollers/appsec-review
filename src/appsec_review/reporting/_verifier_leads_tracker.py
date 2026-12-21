@@ -20,12 +20,19 @@ from ._tracker_common import (
     AsvsCrosswalk,
     DownstreamDecisionSnapshot,
     RunMetadata,
+    clean_tracker_str,
     cwe_numeric_key,
     esc,
     find_job_attempt,
+    is_epoch_placeholder,
+    normalize_redacted_text,
     open_sqlite_readonly,
     render_asvs_select_options,
     render_bar_column,
+    render_dossier_sources_html,
+    render_poc_details_html,
+    render_remediation_details_html,
+    render_status_chips_html,
     render_status_pill,
     safe_read_json,
     sha256_file_safe,
@@ -407,7 +414,7 @@ def build_verifier_leads_tracker(
             if blue_disp_raw == "contradicts"
             else "Unresolved"
         )
-        neutral_stmt = str(prop.get("neutral_predicate") or "").strip()
+        neutral_stmt = clean_tracker_str(prop.get("neutral_predicate") or "").strip()
 
         # Match originating team reconciliation proposition
         proposing_team = "unknown"
@@ -518,8 +525,32 @@ def build_verifier_leads_tracker(
 
         finding_id = claim_dec.finding_package_id if claim_dec is not None else None
         severity = claim_dec.severity if claim_dec is not None else None
-        poc_status = claim_dec.poc_status if claim_dec is not None else None
+        severity_floor = claim_dec.severity_floor if claim_dec is not None else None
         judge_verdict = claim_dec.judge_verdict if claim_dec is not None else None
+        judge_rationale = claim_dec.judge_rationale if claim_dec is not None else None
+        b_info = downstream.club_blue_by_prop.get(prop_id) or {}
+        blue_rationale = (
+            b_info.get("rationale")
+            or (club_ver.blue_rationale if club_ver is not None else None)
+            or (claim_dec.blue_rationale if claim_dec is not None else None)
+        )
+        bounces_executed = int(club_ver.bounces_executed) if club_ver is not None else 0
+
+        cids_for_join = [claim_id] if claim_id else []
+        fids_for_join = [finding_id] if finding_id else []
+        poc_detail = downstream.resolve_poc_detail(
+            claim_ids=cids_for_join,
+            finding_ids=fids_for_join,
+            fallback_status=claim_dec.poc_status if (claim_dec is not None and not claim_dec.poc_omitted_by_budget) else None,
+        )
+        poc_omitted_by_budget = bool(poc_detail.get("omitted_by_budget")) if isinstance(poc_detail, Mapping) else False
+        poc_status = (
+            str(poc_detail["status"])
+            if isinstance(poc_detail, Mapping) and poc_detail.get("status")
+            else None
+        )
+        remediation = downstream.resolve_remediation(claim_ids=cids_for_join, finding_ids=fids_for_join)
+        dossier_sources = downstream.resolve_dossier_sources(claim_ids=cids_for_join, finding_ids=fids_for_join)
 
         primary_symbol = next(
             (s for s in affected_symbols if not s.startswith("<anonymous")),
@@ -564,6 +595,7 @@ def build_verifier_leads_tracker(
             "question": question,
             "neutral_predicate": neutral_stmt,
             "club_challenge": challenge_label,
+            "blue_rationale": blue_rationale,
             "proposing_team": proposing_team,
             "reconciliation_id": rec_id,
             "cited_labels": sorted(team_label_counts),
@@ -578,13 +610,20 @@ def build_verifier_leads_tracker(
             "asvs_sections": [] if asvs_attr in ("no-link", "no-cwe") else asvs_attr.split("|"),
             "verifier_stance": verifier_stance,
             "verifier_independent": verifier_indep,
+            "bounces_executed": bounces_executed,
             "judge_verdict": judge_verdict,
+            "judge_rationale": judge_rationale,
             "adjudicated_state": adj_state,
             "deciding_row": dec_row,
             "severity": severity,
+            "severity_floor": severity_floor,
             "poc_status": poc_status,
-            "rationale": rationale,
-            "gaps": gaps,
+            "poc_omitted_by_budget": poc_omitted_by_budget,
+            "poc_detail": poc_detail,
+            "remediation": remediation,
+            "dossier_sources": dossier_sources,
+            "rationale": normalize_redacted_text(rationale),
+            "gaps": [clean_tracker_str(g) for g in gaps if g],
         })
 
     # Sort identically to reference-87-verifier-leads.html: topic (A-Z), then numeric CWE (unassigned last), then lead_number
@@ -607,9 +646,11 @@ def build_verifier_leads_tracker(
     total_leads = len(lead_rows)
 
     club_digests: dict[str, str] = {}
+    bc_path = club_att.out_dir / "embedded_blue_challenges" / "blue-challenges.json"
     for rel_name, p_obj in (
         ("club_accounting_and_metrics/accounting.json", acc_path),
         ("club_board_and_coverage/board.json", board_path),
+        ("embedded_blue_challenges/blue-challenges.json", bc_path),
         ("verifier_handoffs/verifier-handoffs.json", vh_path),
         ("sealed_observations/reconciliations.json", rec_path),
     ):
@@ -694,8 +735,11 @@ def _render_record_details(row: Mapping[str, Any]) -> str:
             else "pending"
         )
         live_bits.append(f"Verifier stance: <code>{esc(row['verifier_stance'])}</code> ({esc(ind_tag)})")
+    if row.get("bounces_executed"):
+        live_bits.append(f"Verifier bounces: <b>{int(row['bounces_executed'])}</b>")
     if row.get("judge_verdict"):
-        live_bits.append(f"Judge: <code>{esc(row['judge_verdict'])}</code>")
+        j_suf = f" &mdash; {esc(row['judge_rationale'])}" if row.get("judge_rationale") else ""
+        live_bits.append(f"Judge: <code>{esc(row['judge_verdict'])}</code>{j_suf}")
     if row.get("adjudicated_state"):
         dec_suffix = f" / {row['deciding_row']}" if row.get("deciding_row") else ""
         live_bits.append(f"Adjudication: <code>{esc(row['adjudicated_state'])}{esc(dec_suffix)}</code>")
@@ -703,9 +747,16 @@ def _render_record_details(row: Mapping[str, Any]) -> str:
         live_bits.append(f"Severity: <code>{esc(str(row['severity']).upper())}</code>")
     if row.get("poc_status"):
         live_bits.append(f"PoC: <code>{esc(row['poc_status'])}</code>")
+    if row.get("remediation"):
+        rem_st = row["remediation"].get("validation_status") or row["remediation"].get("plan_status")
+        if rem_st:
+            live_bits.append(f"Remediation: <code>{esc(rem_st)}</code>")
     if row.get("finding_package_id"):
         live_bits.append(f"Finding: <code>{esc(row['finding_package_id'])}</code>")
 
+    blue_html = ""
+    if row.get("blue_rationale"):
+        blue_html = f"<p><strong>Embedded Blue critique ({esc(row['club_challenge'])}):</strong> {esc(row['blue_rationale'])}</p>"
     rationale_html = ""
     if row.get("rationale"):
         rationale_html = f"<br><strong>Verifier / adjudication summary:</strong> {esc(row['rationale'])}"
@@ -713,10 +764,16 @@ def _render_record_details(row: Mapping[str, Any]) -> str:
     if row.get("gaps"):
         gaps_html = f"<br><strong>Recorded gaps:</strong> {esc('; '.join(row['gaps'][:3]))}"
 
+    poc_html = render_poc_details_html(row.get("poc_detail"))
+    rem_html = render_remediation_details_html(row.get("remediation"))
+    src_html = render_dossier_sources_html(row.get("dossier_sources"))
+
     return (
         "<details><summary>Record</summary>"
         f"<p><strong>Club proposition:</strong> {esc(row['neutral_predicate'])}{aff_line}</p>"
+        f"{blue_html}"
         f"<p>{'<br>'.join(live_bits)}{rationale_html}{gaps_html}</p>"
+        f"{poc_html}{rem_html}{src_html}"
         f"<p><strong>Proposing team:</strong> <code>{esc(row['proposing_team'])}</code><br>"
         f"Team reconciliation: <code>{esc(row['reconciliation_id'])}</code><br>"
         f"<strong>Cited by the proposing team:</strong> {esc(row['cited_summary'])}<br>"
@@ -756,8 +813,14 @@ def _render_verifier_leads_html(
     stage = str(json_doc.get("stage") or "initialized")
     observed_at = str(json_doc.get("observed_at") or "")
 
+    obs_prefix = (
+        f"Stage: {stage.replace('_', ' ')}. "
+        if is_epoch_placeholder(observed_at)
+        else f"Observed at {observed_at} (stage: {stage.replace('_', ' ')}). "
+    )
     stage_note = (
-        f"Observed at {observed_at} (stage: {stage.replace('_', ' ')}). "
+        obs_prefix
+        +
         f"Live verification status tracks each Club handoff proposition across independent blind verification, "
         f"R5 evidence-qualified adjudication, PoC generation, and final report publication: "
         f"✅ Real issue ({real_cnt}), ❌ Not an issue ({no_cnt}), and ❓ Unclear / undetermined ({unk_cnt})."
@@ -804,7 +867,7 @@ def _render_verifier_leads_html(
             f'data-area="{esc(row["review_area"])}" data-topic="{esc(row["topic"])}" '
             f'data-challenge="{esc(row["club_challenge"])}">'
             f'<td class="num"><a href="#lead-{lid}">{lid}</a></td>'
-            f"<td>{render_status_pill(str(row['status']))}</td>"
+            f"<td>{render_status_pill(str(row['status']))}{render_status_chips_html(row.get('poc_status'), row.get('remediation'))}</td>"
             f'<td class="area">{esc(row["review_area"])}</td>'
             f'<td class="lead-source">{esc(row["lead_source"])}</td>'
             f"<td>{esc(row['question'])}{_render_record_details(row)}</td>"
@@ -836,7 +899,7 @@ def _render_verifier_leads_html(
     dagster_str = str(json_doc.get("dagster_run_id") or "unavailable")
     club_att_id = str(json_doc.get("club_attempt_id") or "attempt_0001")
     club_term = str(json_doc.get("club_terminal_status") or "SUCCEEDED")
-    club_pub = str(json_doc.get("club_completed_at") or observed_at)
+    club_pub = str(json_doc.get("club_completed_at") or ("sealed" if is_epoch_placeholder(observed_at) else observed_at))
 
     return "\n".join([
         '<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">',

@@ -14,6 +14,7 @@ from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
+import re
 import sys
 from typing import Any, Mapping, Sequence
 from urllib.parse import parse_qs, urlparse
@@ -62,6 +63,19 @@ SHIP_BLOCK_RANK = {
 }
 CONFIDENCE_RANK = {"high": 3, "medium": 2, "low": 1}
 TERMINAL_RUN_STATUSES = frozenset({"SUCCEEDED", "COMPLETED_WITH_GAPS", "FAILED", "CANCELLED", "TIMED_OUT"})
+_REDACT_MARKER_RE = re.compile(
+    r"(?:<redacted:(?:\d+\s*chars?>|[^>\n\"']*?(?:>|\.{3}|$))|&lt;redacted:(?:\d+\s*chars?&gt;|[^&\n\"']*?(?:&gt;|\.{3}|$)))",
+    re.IGNORECASE,
+)
+
+
+def _scrub(value: Any) -> str:
+    text = "" if value is None else str(value)
+    return _REDACT_MARKER_RE.sub("[REDACTED]", text)
+
+
+def _clean_live(value: Any) -> str:
+    return clean(_scrub(value))
 
 
 @dataclass(frozen=True, slots=True)
@@ -393,18 +407,6 @@ def _build_wave_rows(
                 accepted_across_run=acc is not None,
                 detail=detail,
             )
-        elif job_id in blocked_by_job:
-            blk = blocked_by_job[job_id]
-            row = JobRow(
-                job_id=job_id,
-                wave=wave_map[job_id],
-                status=str(blk.get("status") or "FAILED"),
-                attempt_id=str(blk.get("attempt") or "-"),
-                duration_ms=None,
-                in_current_epoch=in_epoch,
-                accepted_across_run=acc is not None,
-                detail=clean(blk.get("reason") or blk.get("error_code") or "") or None,
-            )
         elif acc is not None:
             row = JobRow(
                 job_id=job_id,
@@ -415,6 +417,18 @@ def _build_wave_rows(
                 in_current_epoch=in_epoch,
                 accepted_across_run=True,
                 detail="prior epoch accepted" if current_epoch_jobs and not in_epoch else None,
+            )
+        elif job_id in blocked_by_job:
+            blk = blocked_by_job[job_id]
+            row = JobRow(
+                job_id=job_id,
+                wave=wave_map[job_id],
+                status=str(blk.get("status") or "FAILED"),
+                attempt_id=str(blk.get("attempt") or "-"),
+                duration_ms=None,
+                in_current_epoch=in_epoch,
+                accepted_across_run=False,
+                detail=_clean_live(blk.get("reason") or blk.get("error_code") or "") or None,
             )
         else:
             row = JobRow(
@@ -433,6 +447,24 @@ def _build_wave_rows(
 
 # --- Read-only findings discovery -------------------------------------------------------------
 
+def _register_published_dossier(by_key: dict[str, Mapping[str, Any]], doc: Mapping[str, Any]) -> None:
+    if doc.get("schema") != DOSSIER_SCHEMA:
+        return
+    d_id = str(doc.get("dossier_id") or "").strip()
+    if d_id:
+        by_key[d_id] = doc
+    finding = doc.get("finding") if isinstance(doc.get("finding"), Mapping) else {}
+    f_id = str(finding.get("finding_package_id") or doc.get("finding_package_id") or "").strip()
+    c_id = str(finding.get("claim_id") or doc.get("claim_id") or "").strip()
+    is_confirmed_kind = doc.get("kind") in ("confirmed_finding", "finding", None)
+    for key in (f_id, c_id):
+        if not key:
+            continue
+        existing = by_key.get(key)
+        if existing is None or (is_confirmed_kind and existing.get("kind") == "poc"):
+            by_key[key] = doc
+
+
 def _load_published_dossiers(run_dir: Path, accepted: Mapping[str, Mapping[str, Any]]) -> dict[str, Mapping[str, Any]]:
     """Map finding_package_id and claim_id to published dossier JSON documents if available."""
     by_key: dict[str, Mapping[str, Any]] = {}
@@ -446,10 +478,7 @@ def _load_published_dossiers(run_dir: Path, accepted: Mapping[str, Mapping[str, 
             if not isinstance(doc, Mapping):
                 continue
             if doc.get("schema") == DOSSIER_SCHEMA:
-                if doc.get("finding_package_id"):
-                    by_key[str(doc["finding_package_id"])] = doc
-                if doc.get("claim_id"):
-                    by_key[str(doc["claim_id"])] = doc
+                _register_published_dossier(by_key, doc)
             elif isinstance(doc.get("items"), list):
                 for item in doc["items"]:
                     if not isinstance(item, Mapping):
@@ -459,10 +488,7 @@ def _load_published_dossiers(run_dir: Path, accepted: Mapping[str, Mapping[str, 
                         continue
                     d_doc = _safe_json(run_dir, json_ref["path"])
                     if isinstance(d_doc, Mapping) and d_doc.get("schema") == DOSSIER_SCHEMA:
-                        if d_doc.get("finding_package_id"):
-                            by_key[str(d_doc["finding_package_id"])] = d_doc
-                        if d_doc.get("claim_id"):
-                            by_key[str(d_doc["claim_id"])] = d_doc
+                        _register_published_dossier(by_key, d_doc)
     if by_key:
         return by_key
     pub = accepted.get("job_dossier_publication")
@@ -480,10 +506,13 @@ def _load_published_dossiers(run_dir: Path, accepted: Mapping[str, Mapping[str, 
                         continue
                     doc = _safe_json(run_dir, json_ref["path"])
                     if isinstance(doc, Mapping) and doc.get("schema") == DOSSIER_SCHEMA:
-                        if doc.get("finding_package_id"):
-                            by_key[str(doc["finding_package_id"])] = doc
-                        if doc.get("claim_id"):
-                            by_key[str(doc["claim_id"])] = doc
+                        _register_published_dossier(by_key, doc)
+    for json_file in sorted((run_dir / "data" / "jobs" / "job_dossier_publication").glob("attempts/*/**/*.json")):
+        if not json_file.is_file():
+            continue
+        doc = _safe_json(run_dir, json_file.relative_to(run_dir).as_posix())
+        if isinstance(doc, Mapping) and doc.get("schema") == DOSSIER_SCHEMA:
+            _register_published_dossier(by_key, doc)
     return by_key
 
 
@@ -508,39 +537,70 @@ def _extract_scores(scores: Sequence[Mapping[str, Any]]) -> tuple[tuple[tuple[st
 
 def _finding_from_dossier(dossier: Mapping[str, Any], *, pkg_override: Mapping[str, Any] | None = None) -> LiveFinding:
     pkg = pkg_override or {}
+    cls_badge = dossier.get("classification_badge") if isinstance(dossier.get("classification_badge"), Mapping) else {}
     cls = dossier.get("classification") if isinstance(dossier.get("classification"), Mapping) else {}
+    d_finding = dossier.get("finding") if isinstance(dossier.get("finding"), Mapping) else {}
+    d_claim = dossier.get("claim") if isinstance(dossier.get("claim"), Mapping) else {}
     ship = (pkg.get("ship_block") if isinstance(pkg.get("ship_block"), Mapping) else None) or (
         dossier.get("ship_block") if isinstance(dossier.get("ship_block"), Mapping) else {}
     )
     scores_raw = pkg.get("scores") or dossier.get("scores") or ()
     score_rows, confidence = _extract_scores(scores_raw if isinstance(scores_raw, list) else ())
-    sev_raw = ship.get("technical_severity")
-    if isinstance(sev_raw, Mapping):
-        sev = clean(sev_raw.get("rating") or "") or None
-    else:
-        sev = clean(sev_raw or "") or None
+
+    def _norm_sev(val: Any) -> str | None:
+        if isinstance(val, Mapping):
+            val = val.get("rating")
+        txt = _clean_live(val or "")
+        return None if not txt or txt.lower() in {"unassessed", "unknown", "pending", "unspecified"} else txt
+
+    sev = _norm_sev(ship.get("technical_severity"))
     if not sev and isinstance(ship.get("inputs"), Mapping):
-        ts_in = ship["inputs"].get("technical_severity")
-        if isinstance(ts_in, Mapping) and ts_in.get("rating"):
-            sev = clean(ts_in["rating"])
-    state = clean(pkg.get("state") or dossier.get("state") or "supported")
-    bucket = clean(pkg.get("bucket") or ("publishable" if state == "confirmed" else "verification_backlog"))
-    owasp_list = tuple(clean(x) for x in (cls.get("owasp") or ()) if x)
-    cwe = clean(cls.get("cwe") or dossier.get("weakness_cwe") or "") or None
+        sev = _norm_sev(ship["inputs"].get("technical_severity"))
+    if not sev and isinstance(scores_raw, list) and scores_raw and isinstance(scores_raw[0], Mapping):
+        sev = _norm_sev(scores_raw[0].get("technical_severity"))
+    if not sev:
+        sev = _norm_sev(cls_badge.get("severity") or pkg.get("severity") or dossier.get("severity"))
+
+    state = _clean_live(pkg.get("state") or dossier.get("state") or d_claim.get("state") or "supported")
+    bucket = _clean_live(pkg.get("bucket") or ("publishable" if state == "confirmed" else "verification_backlog"))
+    raw_owasp = cls_badge.get("owasp_2025") or cls.get("owasp") or ()
+    if isinstance(raw_owasp, str):
+        owasp_list = (_clean_live(raw_owasp),) if _clean_live(raw_owasp) else ()
+    else:
+        owasp_list = tuple(_clean_live(x) for x in raw_owasp if x and _clean_live(x))
+    cwe = (
+        _clean_live(
+            cls_badge.get("weakness_cwe")
+            or cls.get("cwe")
+            or d_claim.get("weakness_cwe")
+            or dossier.get("weakness_cwe")
+            or pkg.get("weakness_cwe")
+            or pkg.get("cwe")
+            or ""
+        )
+        or None
+    )
 
     ev_rows: list[dict[str, str]] = []
     primary_loc: str | None = None
     for rel in dossier.get("evidence") or ():
         if not isinstance(rel, Mapping):
             continue
-        loc = clean(rel.get("locator") or "")
-        if loc and primary_loc is None:
-            primary_loc = loc
+        raw_loc = str(rel.get("locator") or "")
+        loc = _clean_live(raw_loc)
+        if (
+            loc
+            and primary_loc is None
+            and "[redacted]" not in loc.lower()
+            and ":asr:" not in loc.lower()
+            and not loc.lower().startswith("asr:")
+        ):
+            primary_loc = loc.split("@", 1)[0].split("#", 1)[0] or loc
         ev_rows.append({
-            "predicate": clean(rel.get("predicate") or "-").replace("_", " "),
-            "kind": clean(rel.get("kind") or "-"),
-            "admissibility": clean(rel.get("admissibility") or "-"),
-            "locator": loc or clean(rel.get("entity_id") or "-"),
+            "predicate": _clean_live(rel.get("predicate") or "-").replace("_", " "),
+            "kind": _clean_live(rel.get("kind") or "-"),
+            "admissibility": _clean_live(rel.get("admissibility") or "-"),
+            "locator": loc or _clean_live(rel.get("entity_id") or "-"),
         })
 
     excerpts: list[dict[str, str]] = []
@@ -548,39 +608,46 @@ def _finding_from_dossier(dossier: Mapping[str, Any], *, pkg_override: Mapping[s
         if not isinstance(src, Mapping):
             continue
         loc_info = src.get("location") if isinstance(src.get("location"), Mapping) else {}
-        path = clean(loc_info.get("path") or src.get("path") or "source")
+        path = _clean_live(src.get("path") or loc_info.get("path") or "source")
+        s_line = src.get("start_line") if src.get("start_line") is not None else loc_info.get("start_line")
+        e_line = src.get("end_line") if src.get("end_line") is not None else loc_info.get("end_line")
         lines = (
-            f":{loc_info['start_line']}-{loc_info['end_line']}"
-            if loc_info.get("start_line") is not None and loc_info.get("end_line") is not None
-            else ""
+            f":{s_line}-{e_line}"
+            if s_line is not None and e_line is not None
+            else (f":{s_line}" if s_line is not None else "")
         )
         header = f"{path}{lines}"
-        if primary_loc is None and path != "source":
+        if (primary_loc is None or ":" not in primary_loc) and path and path != "source":
             primary_loc = header
         if src.get("excerpt"):
-            text, _ = bound(src["excerpt"], 1600)
+            text, _ = bound(_scrub(src["excerpt"]), 1600, keep_newlines=True)
             excerpts.append({"caption": header, "text": text})
 
-    poc = dossier.get("poc") if isinstance(dossier.get("poc"), Mapping) else pkg.get("poc")
+    dossier_poc = dossier.get("poc") if isinstance(dossier.get("poc"), Mapping) and dossier["poc"].get("status") else None
+    poc = dossier_poc or (pkg.get("poc") if isinstance(pkg.get("poc"), Mapping) else None)
     poc_summary = None
     if isinstance(poc, Mapping) and poc.get("status"):
-        poc_summary = f"{clean(poc['status'])} (compile-only policy; never executed)"
+        poc_summary = f"{_clean_live(poc['status'])} (compile-only policy; never executed)"
 
     remediation_rows: list[str] = []
     for rem in dossier.get("remediation") or ():
         if isinstance(rem, Mapping):
-            stage = clean(rem.get("stage") or "Remediation")
-            st = clean(rem.get("status") or "recorded")
-            inv = clean(rem.get("corrected_invariant") or rem.get("reason") or "")
-            remediation_rows.append(f"{stage}: {st}" + (f" ? {inv}" if inv else ""))
+            stage = _clean_live(rem.get("stage") or "Remediation")
+            st = _clean_live(rem.get("status") or "recorded")
+            inv = _clean_live(rem.get("corrected_invariant") or rem.get("reason") or "")
+            remediation_rows.append(f"{stage}: {st}" + (f" — {inv}" if inv else ""))
 
+    raw_chains = dossier.get("chains") if dossier.get("chains") is not None else dossier.get("attack_chains")
     chains: list[str] = []
-    for ch in dossier.get("attack_chains") or ():
+    for ch in raw_chains or ():
         if isinstance(ch, Mapping):
-            chains.append(f"{clean(ch.get('chain_id'))} ({clean(ch.get('status'))})"
-                          + (f": {clean(ch.get('objective'))}" if ch.get("objective") else ""))
+            obj = ch.get("objective") or ch.get("title") or ch.get("summary")
+            chains.append(
+                f"{_clean_live(ch.get('chain_id'))} ({_clean_live(ch.get('status'))})"
+                + (f": {_clean_live(obj)}" if obj else "")
+            )
         elif isinstance(ch, str):
-            chains.append(clean(ch))
+            chains.append(_clean_live(ch))
 
     indep = (pkg.get("independence") if isinstance(pkg.get("independence"), Mapping) else None) or (
         dossier.get("independence") if isinstance(dossier.get("independence"), Mapping) else {}
@@ -593,34 +660,42 @@ def _finding_from_dossier(dossier: Mapping[str, Any], *, pkg_override: Mapping[s
         indep_text = "Unknown / pending"
 
     limits = tuple(
-        clean(x)
+        _clean_live(x)
         for x in [*(pkg.get("missing_predicates") or ()), *(dossier.get("missing_predicates") or ()), *(dossier.get("gaps") or ())]
         if x
     )
     limits = tuple(dict.fromkeys(limits))
 
-    f_id = clean(pkg.get("finding_package_id") or dossier.get("finding_package_id") or "") or None
-    c_id = clean(pkg.get("claim_id") or dossier.get("claim_id") or "") or None
-    d_id = clean(dossier.get("dossier_id") or "") or None
+    f_id = _clean_live(pkg.get("finding_package_id") or d_finding.get("finding_package_id") or dossier.get("finding_package_id") or "") or None
+    c_id = _clean_live(pkg.get("claim_id") or d_finding.get("claim_id") or d_claim.get("claim_id") or dossier.get("claim_id") or "") or None
+    d_id = _clean_live(dossier.get("dossier_id") or "") or None
+    rem_guide = dossier.get("remediation_guide") if isinstance(dossier.get("remediation_guide"), Mapping) else {}
+    stmt = (
+        dossier.get("statement")
+        or d_claim.get("statement")
+        or rem_guide.get("violated_invariant")
+        or pkg.get("summary")
+        or "Narrative statement not available in this artifact."
+    )
     return LiveFinding(
         identifier=f_id or c_id or d_id or "finding",
         finding_package_id=f_id,
         claim_id=c_id,
         dossier_id=d_id,
-        title=clean(pkg.get("title") or dossier.get("title") or cwe or f_id or c_id or "Finding"),
+        title=_clean_live(pkg.get("title") or dossier.get("title") or cwe or f_id or c_id or "Finding"),
         state=state,
         bucket=bucket,
         technical_severity=sev,
-        ship_block_status=clean(ship.get("status") or "") or None,
+        ship_block_status=_clean_live(ship.get("status") or cls_badge.get("ship_block_status") or "") or None,
         exploitability_confidence=confidence,
         cwe=cwe,
         owasp=owasp_list,
-        security_predicate=clean(dossier.get("security_predicate") or "") or None,
-        lane=clean(pkg.get("lane") or dossier.get("lane") or "") or None,
+        security_predicate=_clean_live(dossier.get("security_predicate") or d_claim.get("security_predicate") or "") or None,
+        lane=_clean_live(pkg.get("lane") or dossier.get("lane") or d_claim.get("lane") or "") or None,
         primary_location=primary_loc,
-        statement=clean(dossier.get("statement") or "Narrative statement not available in this artifact."),
+        statement=_clean_live(stmt),
         independent_verification=indep_text,
-        preconditions=tuple(clean(x) for x in (dossier.get("preconditions") or ()) if x),
+        preconditions=tuple(_clean_live(x) for x in (dossier.get("preconditions") or d_claim.get("preconditions") or ()) if x),
         evidence_rows=tuple(ev_rows),
         excerpts=tuple(excerpts),
         score_rows=score_rows,
@@ -733,11 +808,72 @@ def _discover_findings(
     dossiers = _load_published_dossiers(run_dir, accepted)
     reader = RunReader(run_dir)
 
+    def _load_promoted_club_data() -> tuple[dict[str, Mapping[str, Any]], dict[str, list[Mapping[str, Any]]]]:
+        promoted_pkgs: dict[str, Mapping[str, Any]] = {}
+        promoted_rels: dict[str, list[Mapping[str, Any]]] = {}
+        club_roots: list[Path] = []
+        for _, attempt_dir, _ in completed_instances(run_dir, "job_inference_security_review"):
+            club_roots.append(attempt_dir / "out" / "independent_club_verification" / "promoted")
+        for p_root in club_roots:
+            if not p_root.is_dir():
+                continue
+            f_dir = p_root / "findings"
+            if f_dir.is_dir():
+                for fp in sorted(f_dir.glob("*.json")):
+                    fdoc = _safe_json(run_dir, fp.relative_to(run_dir).as_posix())
+                    if isinstance(fdoc, Mapping):
+                        pid = str(fdoc.get("finding_package_id") or "")
+                        cid = str(fdoc.get("claim_id") or "")
+                        if pid:
+                            promoted_pkgs[pid] = fdoc
+                        if cid and cid not in promoted_pkgs:
+                            promoted_pkgs[cid] = fdoc
+            r_dir = p_root / "relations"
+            if r_dir.is_dir():
+                for rp in sorted(r_dir.glob("*.json")):
+                    rdoc = _safe_json(run_dir, rp.relative_to(run_dir).as_posix())
+                    if isinstance(rdoc, Mapping) and isinstance(rdoc.get("relations"), list):
+                        rels = [r for r in rdoc["relations"] if isinstance(r, Mapping)]
+                        pid = str(rdoc.get("finding_package_id") or "")
+                        cid = str(rdoc.get("claim_id") or "")
+                        if pid:
+                            promoted_rels[pid] = rels
+                        if cid:
+                            promoted_rels[cid] = rels
+        return promoted_pkgs, promoted_rels
+
     # 1. Published final-report.json (enriched with published dossier or claim ledger if present)
     found_final = reader.final_report()
     if found_final is not None:
         _, final_report = found_final
-        ledger = reader.ledger() if not dossiers else None
+        raw_poc_outcomes = final_report.get("poc_outcomes")
+        poc_rows = (
+            raw_poc_outcomes.get("items")
+            if isinstance(raw_poc_outcomes, Mapping)
+            else (raw_poc_outcomes if isinstance(raw_poc_outcomes, list) else ())
+        )
+        poc_by_key: dict[str, Mapping[str, Any]] = {}
+        for prow in poc_rows or ():
+            if not isinstance(prow, Mapping):
+                continue
+            p_finding = prow.get("finding") if isinstance(prow.get("finding"), Mapping) else {}
+            for p_key in (
+                prow.get("finding_package_id"),
+                p_finding.get("finding_package_id"),
+                prow.get("claim_id"),
+                p_finding.get("claim_id"),
+            ):
+                if p_key:
+                    poc_by_key.setdefault(str(p_key), prow)
+
+        needs_fallback = any(
+            isinstance(row, Mapping)
+            and not (dossiers.get(str(row.get("finding_package_id") or "")) or dossiers.get(str(row.get("claim_id") or "")))
+            for b_key in ("findings", "verification_backlog", "withheld")
+            for row in (final_report.get(b_key) or ())
+        )
+        ledger = reader.ledger() if needs_fallback else None
+        promoted_pkgs, promoted_rels = _load_promoted_club_data() if needs_fallback else ({}, {})
         items: list[LiveFinding] = []
         for bucket_key, bucket_name in (("findings", "publishable"), ("verification_backlog", "verification_backlog"), ("withheld", "withheld")):
             for row in final_report.get(bucket_key) or ():
@@ -745,14 +881,25 @@ def _discover_findings(
                     continue
                 fid = str(row.get("finding_package_id") or "")
                 cid = str(row.get("claim_id") or "")
+                row_enriched = dict(row)
+                if row_enriched.get("poc") is None:
+                    poc_hit = poc_by_key.get(fid) or poc_by_key.get(cid)
+                    if poc_hit is not None:
+                        row_enriched["poc"] = poc_hit
                 dossier = dossiers.get(fid) or dossiers.get(cid)
                 if dossier is not None:
-                    items.append(_finding_from_dossier(dossier, pkg_override={**row, "bucket": bucket_name}))
+                    items.append(_finding_from_dossier(dossier, pkg_override={**row_enriched, "bucket": bucket_name}))
                 else:
+                    prom_pkg = promoted_pkgs.get(fid) or promoted_pkgs.get(cid) or {}
+                    merged_pkg = {**prom_pkg, **row_enriched}
                     claim_map = dict(ledger.claims[cid]) if ledger is not None and cid in ledger.claims else {}
-                    rel_maps = list(ledger.relations.get(cid, ())) if ledger is not None else []
-                    items.append(_finding_from_package(row, claim=claim_map, relations=rel_maps, bucket_default=bucket_name))
-        pub_status = clean((final_report.get("status") or {}).get("publication") or "published")
+                    rel_maps = list(
+                        promoted_rels.get(fid)
+                        or promoted_rels.get(cid)
+                        or (ledger.relations.get(cid, ()) if ledger is not None else ())
+                    )
+                    items.append(_finding_from_package(merged_pkg, claim=claim_map, relations=rel_maps, bucket_default=bucket_name))
+        pub_status = _clean_live((final_report.get("status") or {}).get("publication") or "published")
         note = (
             f"Source: published final report ({pub_status}). Confirmed publishable findings rank ahead of "
             "unconfirmed supported verification-backlog items."
@@ -764,9 +911,16 @@ def _discover_findings(
         seen_ids: set[str] = set()
         items = []
         for doc in dossiers.values():
-            if doc.get("kind") not in (None, "finding"):
+            if doc.get("kind") not in (None, "finding", "confirmed_finding"):
                 continue
-            key = str(doc.get("dossier_id") or doc.get("finding_package_id") or doc.get("claim_id"))
+            d_finding = doc.get("finding") if isinstance(doc.get("finding"), Mapping) else {}
+            key = str(
+                doc.get("dossier_id")
+                or d_finding.get("finding_package_id")
+                or doc.get("finding_package_id")
+                or d_finding.get("claim_id")
+                or doc.get("claim_id")
+            )
             if key in seen_ids:
                 continue
             seen_ids.add(key)
@@ -792,6 +946,10 @@ def _discover_findings(
                 for cl in proj.get("claims") or ():
                     if isinstance(cl, Mapping) and cl.get("claim_id"):
                         claims_by_id[str(cl["claim_id"])] = cl
+                if isinstance(proj.get("relations"), Mapping):
+                    for r_cid, r_list in proj["relations"].items():
+                        if isinstance(r_list, list):
+                            rels_by_claim.setdefault(str(r_cid), []).extend(r for r in r_list if isinstance(r, Mapping))
                 for rel in proj.get("evidence_relations") or ():
                     if isinstance(rel, Mapping) and rel.get("claim_id"):
                         rels_by_claim.setdefault(str(rel["claim_id"]), []).append(rel)
@@ -834,6 +992,10 @@ def _discover_findings(
                     for cl in proj.get("claims") or ():
                         if isinstance(cl, Mapping) and cl.get("claim_id"):
                             claims_by_id[str(cl["claim_id"])] = cl
+                    if isinstance(proj.get("relations"), Mapping):
+                        for r_cid, r_list in proj["relations"].items():
+                            if isinstance(r_list, list):
+                                rels_by_claim.setdefault(str(r_cid), []).extend(r for r in r_list if isinstance(r, Mapping))
                     for rel in proj.get("evidence_relations") or ():
                         if isinstance(rel, Mapping) and rel.get("claim_id"):
                             rels_by_claim.setdefault(str(rel["claim_id"]), []).append(rel)
@@ -883,15 +1045,18 @@ def _discover_findings(
                 list(deduped.values()),
             )
 
-    # 4. Mid-flight claim ledger shards (if job_inference_security_review is running/partial)
+    # 4. Mid-flight claim ledger shards + promoted Club findings (if job_inference_security_review is running/partial)
     ledger = reader.ledger()
-    if ledger.claims:
+    promoted_pkgs, promoted_rels = _load_promoted_club_data()
+    if ledger.claims or promoted_pkgs:
         items = []
+        seen_claims: set[str] = set()
         for claim_id in ledger.claim_order:
             claim = ledger.claims.get(claim_id) or {}
             state = ledger.claim_state(claim_id)
             if state not in {"confirmed", "supported"}:
                 continue
+            seen_claims.add(claim_id)
             rels = [
                 {
                     "predicate": clean(r.get("predicate") or "-").replace("_", " "),
@@ -933,6 +1098,24 @@ def _discover_findings(
                 limitations=("Mid-run ledger projection; final adjudication and scoring have not completed.",),
                 dossier=None,
             ))
+        seen_prom_pkgs: set[str] = set()
+        for prom_doc in promoted_pkgs.values():
+            pid = str(prom_doc.get("finding_package_id") or "")
+            cid = str(prom_doc.get("claim_id") or "")
+            if (pid and pid in seen_prom_pkgs) or (cid and cid in seen_claims):
+                continue
+            if pid:
+                seen_prom_pkgs.add(pid)
+            if cid:
+                seen_claims.add(cid)
+            items.append(
+                _finding_from_package(
+                    prom_doc,
+                    claim=ledger.claims.get(cid),
+                    relations=promoted_rels.get(pid) or promoted_rels.get(cid) or (),
+                    bucket_default="publishable" if prom_doc.get("state") == "confirmed" else "verification_backlog",
+                )
+            )
         if items:
             return (
                 "in_progress_ledger",
@@ -944,7 +1127,7 @@ def _discover_findings(
     if run_status not in TERMINAL_RUN_STATUSES:
         active_names = ", ".join(clean(j.get("job")) for j in active_jobs if j.get("job")) or "dispatching"
         note = (
-            f"No findings published yet ? review run is still active (current stage: {active_names}). "
+            f"No findings published yet — review run is still active (current stage: {active_names}). "
             "Absence of findings mid-run is never evidence that the target is clean."
         )
     else:
@@ -1129,7 +1312,7 @@ def _token_pair_stat(models: Mapping[str, Any]) -> tuple[str, str]:
         return fmt.UNAVAILABLE, "no measured token usage yet"
     total = int(in_k or 0) + int(out_k or 0)
     plus = "+" if (inp.get("lower_bound") or out.get("lower_bound") or in_k is None or out_k is None) else ""
-    sub = f"in {_usage_text(inp)} ? out {_usage_text(out)}"
+    sub = f"in {_usage_text(inp)} · out {_usage_text(out)}"
     return f"{fmt.compact(total)}{plus}", sub
 
 
@@ -1139,13 +1322,13 @@ def _latency_stat(models: Mapping[str, Any]) -> tuple[str, str]:
     p50, p95, mx = lat.get("p50_ms"), lat.get("p95_ms"), lat.get("max_ms")
     if p50 is None and p95 is None:
         return fmt.UNAVAILABLE, "no completed model calls"
-    return f"{fmt.duration(p50)} / {fmt.duration(p95)}", f"p50 / p95 ? max {fmt.duration(mx)}"
+    return f"{fmt.duration(p50)} / {fmt.duration(p95)}", f"p50 / p95 · max {fmt.duration(mx)}"
 
 
 def _short_sha(value: str | None) -> str:
     if not value:
         return fmt.UNAVAILABLE
-    return f"{value[:12]}?" if len(value) > 16 else value
+    return f"{value[:12]}…" if len(value) > 16 else value
 
 
 def _render_na_watermark(caption: str) -> str:
@@ -1153,7 +1336,7 @@ def _render_na_watermark(caption: str) -> str:
     return (
         '<div class="findings-empty-panel" data-empty-findings="true">'
         '<svg class="na-watermark-svg" viewBox="0 0 600 240" role="img" '
-        'aria-label="N/A ? No findings recorded">'
+        'aria-label="N/A — No findings recorded">'
         '<g transform="translate(300,120) rotate(-22)">'
         '<rect x="-220" y="-74" width="440" height="148" rx="14" ry="14" '
         'fill="none" stroke="currentColor" stroke-opacity="0.16" stroke-width="5"/>'
@@ -1213,10 +1396,11 @@ def _render_status_section(data: LiveReportData) -> str:
     e_comp = ej.get("completed", 0)
     e_run = ej.get("running", 0)
     e_rem = ej.get("remaining", 0)
+    denom_jobs = data.known_graph_job_count or data.configured_enabled_jobs
     epoch_badge = (
-        f"epoch {e_comp}/{e_total} done"
-        if isinstance(e_total, int)
-        else f"{data.accepted_job_count} accepted"
+        f"accepted {data.accepted_job_count}/{denom_jobs}"
+        if denom_jobs and (not isinstance(e_total, int) or data.accepted_job_count > e_total or denom_jobs > e_total)
+        else (f"epoch {e_comp}/{e_total} done" if isinstance(e_total, int) else f"{data.accepted_job_count} accepted")
     )
     head = (
         '<div class="bh">'
@@ -1265,7 +1449,7 @@ def _render_status_section(data: LiveReportData) -> str:
             open_attr = " open" if (running_here or failed_here) else ""
             pills = []
             for r in rows:
-                dur = f" ? {fmt.duration(r.duration_ms)}" if r.duration_ms is not None else ""
+                dur = f" · {fmt.duration(r.duration_ms)}" if r.duration_ms is not None else ""
                 det = f" ({r.detail})" if r.detail else ""
                 pills.append(
                     f'<span class="job-pill">{_status_badge(r.status)} '
@@ -1274,7 +1458,7 @@ def _render_status_section(data: LiveReportData) -> str:
                 )
             wave_blocks.append(
                 f'<details class="inner"{open_attr}><summary>'
-                f"Wave {wave_num} ? {done_here}/{len(rows)} completed"
+                f"Wave {wave_num} — {done_here}/{len(rows)} completed"
                 + (f" ({sum(1 for r in rows if r.status == 'RUNNING')} running)" if running_here else "")
                 + f'</summary><div class="job-pills">{"".join(pills)}</div></details>'
             )
@@ -1362,15 +1546,15 @@ def _render_finding_dossier(rank: int, finding: LiveFinding) -> str:
         badges.append(f'<span class="meta-chip">{esc_line(finding.cwe)}</span>')
     if finding.primary_location:
         loc_short, cut = bound(finding.primary_location, 48)
-        badges.append(f'<span class="meta-chip">{esc_line(loc_short + ("?" if cut else ""))}</span>')
+        badges.append(f'<span class="meta-chip">{esc_line(loc_short + ("…" if cut else ""))}</span>')
 
     title_text, cut = bound(finding.title, 140)
     if cut:
-        title_text += "?"
+        title_text += "…"
     head = (
         '<div class="bh">'
         f'<span class="chip" data-kind="{kind.value}">{esc_line(style.chip)}</span>'
-        f"<h4>#{rank} ? {esc_line(title_text)}</h4>"
+        f"<h4>#{rank} — {esc_line(title_text)}</h4>"
         f'{"".join(badges)}'
         "</div>"
     )
@@ -1419,7 +1603,7 @@ def _render_finding_dossier(rank: int, finding: LiveFinding) -> str:
         )
     for ex in finding.excerpts[:4]:
         ev_parts.append(
-            f'<details class="inner"><summary>Source excerpt ? {esc_line(ex["caption"])}</summary>'
+            f'<details class="inner"><summary>Source excerpt — {esc_line(ex["caption"])}</summary>'
             f'<pre class="code">{esc(ex["text"])}</pre></details>'
         )
     if ev_parts:
@@ -1515,19 +1699,30 @@ def render_live_report_html(
     fresh_calls = totals.get("fresh_calls")
     retry_calls = totals.get("retry_calls", 0)
     ej = data.epoch_jobs
-    if isinstance(ej.get("total"), int):
+    denom = data.known_graph_job_count or data.configured_enabled_jobs
+    if denom and (
+        not isinstance(ej.get("total"), int)
+        or data.accepted_job_count > ej.get("total", 0)
+        or denom > ej.get("total", 0)
+    ):
+        jobs_val = f"{data.accepted_job_count} / {denom}"
+        jobs_sub = (
+            f"accepted across run (latest epoch {ej.get('completed', 0)}/{ej['total']})"
+            if isinstance(ej.get("total"), int)
+            else "accepted job handoffs"
+        )
+    elif isinstance(ej.get("total"), int):
         jobs_val = f"{ej.get('completed', 0)} / {ej['total']}"
         jobs_sub = f"epoch ({data.accepted_job_count} accepted across run)"
     else:
-        denom = data.known_graph_job_count or data.configured_enabled_jobs
-        jobs_val = f"{data.accepted_job_count}" + (f" / {denom}" if denom else "")
+        jobs_val = f"{data.accepted_job_count}"
         jobs_sub = "accepted job handoffs"
 
     if data.total_findings == 0:
         findings_sub = "none recorded yet" if data.run_status not in TERMINAL_RUN_STATUSES else "0 published"
         findings_tone = "unresolved"
     else:
-        findings_sub = f"{data.confirmed_findings} confirmed ? {data.supported_findings} supported"
+        findings_sub = f"{data.confirmed_findings} confirmed · {data.supported_findings} supported"
         findings_tone = "contradicted" if data.confirmed_findings else "insufficient_evidence"
 
     stat_cards = [
@@ -1575,7 +1770,7 @@ def render_live_report_html(
         omitted_note = ""
         if data.total_findings > shown:
             omitted_count = data.total_findings - shown
-            sha_text = f", sha256 <code>{esc_line(data.omitted_findings_sha256[:16])}?</code>" if data.omitted_findings_sha256 else ""
+            sha_text = f", sha256 <code>{esc_line(data.omitted_findings_sha256[:16])}…</code>" if data.omitted_findings_sha256 else ""
             omitted_note = (
                 f'<p class="cut">Bounded to top {shown} of {data.total_findings} ranked findings '
                 f"({omitted_count} omitted; increase --top-n or ?top_n= to view more){sha_text}</p>"
@@ -1585,20 +1780,20 @@ def render_live_report_html(
     subtitle_active = ""
     if data.active_jobs:
         names = ", ".join(clean(j.get("job")) for j in data.active_jobs if j.get("job"))
-        subtitle_active = f" ? Active: {names}"
+        subtitle_active = f" · Active: {names}"
 
-    return "\n".join([
+    rendered_html = "\n".join([
         "<!doctype html>",
         '<html lang="en"><head><meta charset="utf-8">',
         '<meta name="viewport" content="width=device-width, initial-scale=1">',
         refresh_meta,
         "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; img-src data:\">",
-        f"<title>{esc_line(f'Live Run Dossier ? {data.run_id}')}</title>",
+        f"<title>{esc_line(f'Live Run Dossier — {data.run_id}')}</title>",
         f"<style>{_live_css()}</style></head><body><div class=\"page\">",
         '<header class="cover">',
         '<div class="live-banner">',
-        '<div class="eyebrow">appsec-review ? Read-only live dossier</div>',
-        f'<div class="refresh-pill"><span>{esc_line(refresh_label)}</span> ? <a href="">Refresh now</a></div>',
+        '<div class="eyebrow">appsec-review · Read-only live dossier</div>',
+        f'<div class="refresh-pill"><span>{esc_line(refresh_label)}</span> · <a href="">Refresh now</a></div>',
         "</div>",
         f"<h1>Run {esc_line(data.run_id)} {_status_badge(data.run_status)}</h1>",
         f'<div class="sub">Status: {esc_line(data.run_status.replace("_", " ").lower())}{esc_line(subtitle_active)}</div>',
@@ -1612,6 +1807,7 @@ def render_live_report_html(
         f'<section id="findings-section">{findings_body}</section>',
         "</main></div></body></html>",
     ]) + "\n"
+    return _scrub(rendered_html)
 
 
 # --- Stdlib read-only HTTP server -------------------------------------------------------------

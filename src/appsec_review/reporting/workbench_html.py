@@ -40,14 +40,20 @@ from .executive_candidates import (
     _SHIP_BLOCK_RANK,
     _classify_poc,
 )
+from appsec_review.review.secret_redaction import redact_code_secrets
 from .executive_posture import build_attack_chain_cards, build_executive_posture
-from .html import _badge, _block, csp_header_for_script, css as base_css
+from .html import _badge, _block, _radar_chart, csp_header_for_script, css as base_css
+from .model import Box, Para, RadarAxis, RadarChart, RadarLegendRow, RadarSeries
 from .technical_evidence import Citation, PathRow, attack_path, citations, provider_scores, source_location, standards
 from .text import clean, esc, esc_line, metric_text
+from .tokens import VERDICT_COLOR
 
 WORKBENCH_RENDERER = "appsec-review/executive-report/1"
 FAST_TRIAGE_PROFILES = frozenset({"fast-triage", "copilot-fast-triage"})
 _CWE_RE = re.compile(r"CWE-[1-9][0-9]*", re.IGNORECASE)
+_REDACTED_MARKER_RE = re.compile(r"<redacted:\d+\s*chars?>", re.IGNORECASE)
+_ESCAPED_REDACTED_MARKER_RE = re.compile(r"&lt;redacted:\d+\s*chars?&gt;", re.IGNORECASE)
+_LOCATOR_SPAN_RE = re.compile(r"^([A-Za-z0-9_./-]+):(\d+)(?:-(\d+))?(?:#.*)?$")
 _DIM_BY_KEY = {dim.key: dim for dim in DIMENSIONS}
 _VALIDATED_FIX_RAW = frozenset({
     "build_checked",
@@ -156,6 +162,10 @@ details.provenance-details>summary{cursor:pointer;font:600 .72rem/1.35 var(--mon
   text-transform:uppercase;letter-spacing:.04em}
 details.provenance-details>summary:hover{color:var(--brand)}
 .wb-prov-body{margin-top:.4rem;padding:.45rem .55rem;background:var(--panel);border:1px solid var(--rule)}
+.wb-nav-links{display:flex;flex-wrap:wrap;gap:.32rem .48rem;margin-top:.55rem;padding-top:.45rem;border-top:1px solid var(--rule)}
+.wb-nav-link{display:inline-block;padding:.14rem .45rem;border:1px solid var(--rule);background:#fff;
+  font:600 .68rem/1.3 var(--mono);text-decoration:none;color:var(--brand)}
+.wb-nav-link:hover{background:var(--brand);color:#fff;border-color:var(--brand)}
 @media (max-width:42rem){
   .wb-stage-bar{grid-template-columns:1fr}
   .wb-stage-cnt,.wb-stage-ret{text-align:left}
@@ -305,6 +315,9 @@ class _CardModel:
     dossier_standards: tuple[tuple[str, str], ...]
     provider_score_lines: tuple[str, ...]
     decision_basis_lines: tuple[str, ...]
+    severity_floor: str = ""
+    is_slim_reproducer: bool = False
+    dossier_html_href: str = ""
 
 
 def _words(value: Any) -> str:
@@ -341,9 +354,44 @@ def _fmt_usd(value: Any) -> str:
     return f"${float(value):.4f}"
 
 
+def _wb_clean(value: Any, *, keep_newlines: bool = False, code: bool = False) -> str:
+    return _REDACTED_MARKER_RE.sub("[REDACTED]", clean(value, keep_newlines=keep_newlines, code=code))
+
+
+def _scrub_html_redactions(html_fragment: str) -> str:
+    return _ESCAPED_REDACTED_MARKER_RE.sub(
+        "[REDACTED]",
+        _REDACTED_MARKER_RE.sub("[REDACTED]", html_fragment),
+    )
+
+
+def _redact_exact_patch(patch: Mapping[str, Any]) -> dict[str, Any]:
+    files_out: list[dict[str, Any]] = []
+    for f_entry in patch.get("files") or ():
+        if not isinstance(f_entry, Mapping):
+            continue
+        edits_out: list[dict[str, Any]] = []
+        for ed in f_entry.get("edits") or ():
+            if not isinstance(ed, Mapping):
+                continue
+            old_txt = str(ed.get("old") or "")
+            new_txt = str(ed.get("new") or "")
+            old_red = "\n".join(
+                _REDACTED_MARKER_RE.sub("[REDACTED]", redact_code_secrets(ln))
+                for ln in old_txt.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+            )
+            new_red = "\n".join(
+                _REDACTED_MARKER_RE.sub("[REDACTED]", redact_code_secrets(ln))
+                for ln in new_txt.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+            )
+            edits_out.append({**dict(ed), "old": old_red, "new": new_red})
+        files_out.append({**dict(f_entry), "edits": edits_out})
+    return {**dict(patch), "files": files_out}
+
+
 def _esc_code(value: Any) -> str:
     """HTML-escape code/diff text while preserving indentation spaces."""
-    return _stdlib_html.escape(clean(value, keep_newlines=True, code=True), quote=True)
+    return _stdlib_html.escape(_wb_clean(value, keep_newlines=True, code=True), quote=True)
 
 
 def _esc_csp_attr(value: str) -> str:
@@ -452,28 +500,84 @@ def _derive_component(file_path: str, item: Mapping[str, Any], dossier: Mapping[
     return domain_id if domain_id and domain_id != "unclassified" else "unmapped"
 
 
+def _parse_relation_locator(raw_loc: Any) -> tuple[str, str, bool] | None:
+    if not isinstance(raw_loc, str) or not raw_loc.strip():
+        return None
+    cleaned = _REDACTED_MARKER_RE.sub("", raw_loc).strip().lstrip(":")
+    if not cleaned:
+        return None
+    if ":asr:" in cleaned:
+        prefix = cleaned.split(":asr:", 1)[0].strip().lstrip("./")
+        if prefix and not prefix.startswith("["):
+            return prefix, prefix, False
+        return None
+    head = cleaned.split("#", 1)[0].split("@", 1)[0].strip().lstrip("./")
+    m = _LOCATOR_SPAN_RE.match(head)
+    if m:
+        p = m.group(1)
+        s_ln = int(m.group(2))
+        e_ln = int(m.group(3)) if m.group(3) else s_ln
+        if s_ln > 0:
+            span = f"{p}:{s_ln}" if e_ln <= s_ln else f"{p}:{s_ln}-{e_ln}"
+            return p, span, True
+        return p, p, True
+    if "/" in head or "." in head:
+        return head, head, True
+    return None
+
+
 def _extract_primary_location(
     item: Mapping[str, Any],
     sources: Sequence[Mapping[str, Any]],
     path_rows: Sequence[PathRow],
+    *,
+    evidence: Sequence[Mapping[str, Any]] = (),
+    patch_obj: Mapping[str, Any] | None = None,
+    claim_meta: Mapping[str, Any] | None = None,
 ) -> tuple[str, str]:
     for src in sources:
-        p = clean(src.get("path"))
+        p = _wb_clean(src.get("path"))
         if p:
             s_ln, e_ln = src.get("start_line"), src.get("end_line")
             if type(s_ln) is int and type(e_ln) is int and 0 < s_ln <= e_ln:
                 span = f"{p}:{s_ln}" if s_ln == e_ln else f"{p}:{s_ln}-{e_ln}"
                 return p, span
             return p, p
-    prim = item.get("primary_location")
-    if isinstance(prim, Mapping) and clean(prim.get("path")):
-        p = clean(prim["path"])
-        s_ln, e_ln = prim.get("start_line"), prim.get("end_line")
-        if type(s_ln) is int and s_ln > 0:
-            span = f"{p}:{s_ln}" if not (type(e_ln) is int and e_ln > s_ln) else f"{p}:{s_ln}-{e_ln}"
-            return p, span
-        return p, p
-    loc_str = clean(item.get("location"))
+    for cand_prim in (item.get("primary_location"), (claim_meta or {}).get("primary_location")):
+        if isinstance(cand_prim, Mapping) and _wb_clean(cand_prim.get("path")):
+            p = _wb_clean(cand_prim["path"])
+            s_ln, e_ln = cand_prim.get("start_line"), cand_prim.get("end_line")
+            if type(s_ln) is int and s_ln > 0:
+                span = f"{p}:{s_ln}" if not (type(e_ln) is int and e_ln > s_ln) else f"{p}:{s_ln}-{e_ln}"
+                return p, span
+            return p, p
+    file_Fallback: tuple[str, str] | None = None
+    art_fallback: tuple[str, str] | None = None
+    for ev_seq in (evidence, (claim_meta or {}).get("relations") or ()):
+        for ev in ev_seq:
+            if not isinstance(ev, Mapping):
+                continue
+            parsed = _parse_relation_locator(ev.get("locator"))
+            if parsed is None:
+                continue
+            p_val, span_val, is_source_file = parsed
+            if is_source_file:
+                if ":" in span_val:
+                    return p_val, span_val
+                if file_Fallback is None:
+                    file_Fallback = (p_val, span_val)
+            elif art_fallback is None:
+                art_fallback = (p_val, span_val)
+    if file_Fallback is not None:
+        return file_Fallback
+    if isinstance(patch_obj, Mapping):
+        for pfile in patch_obj.get("files") or ():
+            if isinstance(pfile, Mapping) and _wb_clean(pfile.get("path")):
+                pp = _wb_clean(pfile["path"]).lstrip("/")
+                return pp, pp
+    if art_fallback is not None:
+        return art_fallback
+    loc_str = _wb_clean(item.get("location"))
     if loc_str:
         file_part = loc_str.split(":", 1)[0].strip() or "unmapped"
         return file_part, loc_str
@@ -495,6 +599,8 @@ def _build_card_models(
     fix_interp_fn: Any,
     poc_metadata: Mapping[str, Mapping[str, Any]] | None = None,
     remediation_metadata: Mapping[str, Mapping[str, Any]] | None = None,
+    claim_metadata: Mapping[str, Mapping[str, Any]] | None = None,
+    dossier_links: Mapping[str, str] | None = None,
 ) -> list[_CardModel]:
     confirmed_by_claim = {
         row.finding["claim_id"]: row
@@ -582,6 +688,8 @@ def _build_card_models(
 
     poc_meta_map = poc_metadata or {}
     rem_meta_map = remediation_metadata or {}
+    claim_meta_map = claim_metadata or {}
+    dossier_link_map = dossier_links or {}
 
     def _lookup_meta(meta: Mapping[str, Mapping[str, Any]], f_id: str, c_id: str) -> Mapping[str, Any]:
         if f_id and isinstance(meta.get(f_id), Mapping):
@@ -614,12 +722,24 @@ def _build_card_models(
             or item.get("severity")
             or score_sev
         )
-        sb_status = clean(sb.get("status") or roadmap.get("ship_block_status") or "not_ship_blocking") or "not_ship_blocking"
-        lane = clean(item.get("lane")) or "unknown"
-        title = clean(item.get("title") or dossier.get("title") or poc_ddoc.get("title") or f_id or c_id or rank_id)
+        cmeta = _lookup_meta(claim_meta_map, f_id, c_id)
+        rmeta = _lookup_meta(rem_meta_map, f_id, c_id)
+        sev_floor = _wb_clean(sb.get("technical_severity_floor")).lower()
+        sb_status = _wb_clean(sb.get("status") or roadmap.get("ship_block_status") or "not_ship_blocking") or "not_ship_blocking"
+        lane = _wb_clean(item.get("lane")) or "unknown"
+        title = _wb_clean(item.get("title") or dossier.get("title") or poc_ddoc.get("title") or f_id or c_id or rank_id)
 
-        cwes = _extract_cwes(item, dossier, poc_ddoc)
-        sec_pred = clean(dossier.get("security_predicate") or poc_ddoc.get("security_predicate") or item.get("security_predicate"))
+        cwes = _extract_cwes(
+            {**dict(cmeta), **dict(item)} if cmeta else item,
+            dossier,
+            poc_ddoc,
+        )
+        sec_pred = _wb_clean(
+            dossier.get("security_predicate")
+            or poc_ddoc.get("security_predicate")
+            or item.get("security_predicate")
+            or cmeta.get("security_predicate")
+        )
         badge_info = dossier.get("classification_badge") if isinstance(dossier.get("classification_badge"), Mapping) else {}
         dim_key = dimension_of_package(
             {"title": title, "security_predicate": sec_pred},
@@ -649,7 +769,22 @@ def _build_card_models(
             for src in (dossier.get("sources") or ())
             if isinstance(src, Mapping) and src.get("entity_id") not in cited_entities
         )
-        primary_file, primary_line_label = _extract_primary_location(item, raw_sources, path_rows)
+        combined_evidence = tuple(
+            ev
+            for seq in (dossier.get("evidence"), poc_ddoc.get("evidence"))
+            if isinstance(seq, Sequence) and not isinstance(seq, (str, bytes))
+            for ev in seq
+            if isinstance(ev, Mapping)
+        )
+        early_patch = rmeta.get("exact_patch") if isinstance(rmeta.get("exact_patch"), Mapping) else None
+        primary_file, primary_line_label = _extract_primary_location(
+            item,
+            raw_sources,
+            path_rows,
+            evidence=combined_evidence,
+            patch_obj=early_patch,
+            claim_meta=cmeta,
+        )
         component = _derive_component(primary_file, item, dossier, domain_id)
 
         # Root cause statement (preserving exact unloaded/unavailable dossier phrasing)
@@ -662,11 +797,23 @@ def _build_card_models(
                 else "The finding's dossier was not available to this report. Its narrative is unavailable, not evidence against the accepted finding."
             )
         )
-        statement = clean(dossier.get("statement") or poc_ddoc.get("statement") or item.get("statement")) or missing_dossier_msg
+        raw_stmt = (
+            dossier.get("statement")
+            or poc_ddoc.get("statement")
+            or item.get("statement")
+            or cmeta.get("statement")
+        )
+        statement = _wb_clean(raw_stmt) or missing_dossier_msg
         preconditions = tuple(
-            clean(p)
-            for p in (dossier.get("preconditions") or poc_ddoc.get("preconditions") or item.get("preconditions") or ())
-            if clean(p)
+            _wb_clean(p)
+            for p in (
+                dossier.get("preconditions")
+                or poc_ddoc.get("preconditions")
+                or item.get("preconditions")
+                or cmeta.get("preconditions")
+                or ()
+            )
+            if _wb_clean(p)
         )
         missing_factors = tuple(clean(mf) for mf in (sb.get("missing_factors") or ()) if clean(mf))
         sev_bounds = ""
@@ -727,22 +874,25 @@ def _build_card_models(
             or doc_poc.get("one_line_command")
             or inline_poc.get("one_line_command")
         )
-        repro_file_name = clean(slim_obj.get("file_name") or pmeta.get("file_name"))
-        raw_repro_preview = (
+        repro_file_name = _wb_clean(slim_obj.get("file_name") or pmeta.get("file_name"))
+        slim_preview_raw = (
             slim_obj.get("preview_excerpt")
             or slim_obj.get("source_text")
             or pmeta.get("preview_excerpt")
+        )
+        is_slim_reproducer = bool(slim_preview_raw)
+        raw_repro_preview = (
+            slim_preview_raw
             or doc_poc.get("source")
             or inline_poc.get("source")
             or ""
         )
-        repro_preview = clean(raw_repro_preview, keep_newlines=True, code=True) if raw_repro_preview else ""
+        repro_preview = _wb_clean(raw_repro_preview, keep_newlines=True, code=True) if raw_repro_preview else ""
         poc_reproduced = bool(sbx_obj.get("crash_reproduced") is True)
-        sandbox_status = clean(sbx_obj.get("status"))
+        sandbox_status = _wb_clean(sbx_obj.get("status"))
         sandbox_neg_ctrl = sbx_obj.get("negative_control_passed") if isinstance(sbx_obj.get("negative_control_passed"), bool) else None
 
         # Remediation, Patch Diff & Validation Status resolution
-        rmeta = _lookup_meta(rem_meta_map, f_id, c_id)
         val_row = val_by_key.get(f_id) or val_by_key.get(c_id) or {}
         plan_row = plan_by_key.get(f_id) or plan_by_key.get(c_id) or {}
         inline_rem = item.get("remediation") if isinstance(item.get("remediation"), Mapping) else {}
@@ -792,44 +942,63 @@ def _build_card_models(
             )
         )
 
-        patch_obj: Mapping[str, Any] | None = None
-        for cand_patch in (
-            *(r_entry.get("patch") for r_entry in reversed(remedies)),
-            rmeta.get("exact_patch"),
-            val_row.get("patch"),
-            plan_row.get("patch"),
-            inline_rem.get("patch"),
-        ):
-            if isinstance(cand_patch, Mapping) and isinstance(cand_patch.get("files"), Sequence):
-                patch_obj = cand_patch
-                break
+        exact_patch_obj = (
+            _redact_exact_patch(rmeta["exact_patch"])
+            if isinstance(rmeta.get("exact_patch"), Mapping) and isinstance(rmeta["exact_patch"].get("files"), Sequence)
+            else None
+        )
+        patch_obj: Mapping[str, Any] | None = exact_patch_obj
+        if patch_obj is None:
+            for cand_patch in (
+                *(r_entry.get("patch") for r_entry in reversed(remedies)),
+                val_row.get("patch"),
+                plan_row.get("patch"),
+                inline_rem.get("patch"),
+            ):
+                if isinstance(cand_patch, Mapping) and isinstance(cand_patch.get("files"), Sequence):
+                    patch_obj = cand_patch
+                    break
 
+        has_truncated_dossier_patch = any(
+            isinstance(c, Mapping) and str(c.get("field") or "").startswith("remediation.patch.")
+            for c in (dossier.get("truncations") or ())
+        )
+        exact_full_diff = (
+            _format_unified_patch_diff(exact_patch_obj, raw_sources)
+            if exact_patch_obj is not None
+            else None
+        )
         raw_diff = (
-            rem_guide.get("proposed_diff")
+            exact_full_diff
+            or rem_guide.get("proposed_diff")
             or rmeta.get("proposed_diff")
             or val_row.get("proposed_diff")
             or plan_row.get("proposed_diff")
             or inline_rem.get("proposed_diff")
-            or (_format_unified_patch_diff(patch_obj, raw_sources) if patch_obj is not None else None)
+            or (
+                _format_unified_patch_diff(patch_obj, raw_sources)
+                if patch_obj is not None and not has_truncated_dossier_patch
+                else None
+            )
             or ""
         )
-        proposed_diff = clean(raw_diff, keep_newlines=True, code=True) if raw_diff else ""
+        proposed_diff = _wb_clean(raw_diff, keep_newlines=True, code=True) if raw_diff else ""
 
-        violated_inv = clean(
-            next((r_entry.get("violated_invariant") for r_entry in remedies if clean(r_entry.get("violated_invariant"))), "")
+        violated_inv = _wb_clean(
+            next((r_entry.get("violated_invariant") for r_entry in remedies if _wb_clean(r_entry.get("violated_invariant"))), "")
             or rem_guide.get("violated_invariant")
             or rmeta.get("violated_invariant")
             or inline_rem.get("violated_invariant")
         )
-        corrected_inv = clean(
-            next((r_entry.get("corrected_invariant") for r_entry in remedies if clean(r_entry.get("corrected_invariant"))), "")
+        corrected_inv = _wb_clean(
+            next((r_entry.get("corrected_invariant") for r_entry in remedies if _wb_clean(r_entry.get("corrected_invariant"))), "")
             or rem_guide.get("corrected_invariant")
             or rmeta.get("corrected_invariant")
             or inline_rem.get("corrected_invariant")
         )
 
         fix_details_list: list[tuple[str, tuple[str, ...]]] = []
-        fix_checks_list: list[tuple[str, str, str]] = []
+        seen_detail_labels: set[str] = set()
         for r_entry in remedies:
             for d_name in (
                 "affected_interfaces",
@@ -839,15 +1008,90 @@ def _build_card_models(
                 "residual_risks",
                 "scope_limitations",
             ):
-                vals = tuple(clean(x) for x in (r_entry.get(d_name) or ()) if clean(x))
-                if vals:
-                    fix_details_list.append((_words(d_name).capitalize(), vals))
+                lbl_d = _words(d_name).capitalize()
+                vals = tuple(_wb_clean(x) for x in (r_entry.get(d_name) or ()) if _wb_clean(x))
+                if vals and lbl_d not in seen_detail_labels:
+                    seen_detail_labels.add(lbl_d)
+                    fix_details_list.append((lbl_d, vals))
+        rmeta_plan_details = rmeta.get("plan_details") if isinstance(rmeta.get("plan_details"), Mapping) else {}
+        for d_name in (
+            "affected_interfaces",
+            "compatibility_effects",
+            "deployment_prerequisites",
+            "validation_checks",
+            "residual_risks",
+            "scope_limitations",
+        ):
+            lbl_d = _words(d_name).capitalize()
+            if lbl_d in seen_detail_labels:
+                continue
+            vals = tuple(_wb_clean(x) for x in (rmeta_plan_details.get(d_name) or ()) if _wb_clean(x))
+            if vals:
+                seen_detail_labels.add(lbl_d)
+                fix_details_list.append((lbl_d, vals))
+
+        def _format_check_sidecar_note(dim_key: str, details: Mapping[str, Any] | None) -> str:
+            if not isinstance(details, Mapping) or not details:
+                return ""
+            if dim_key == "build":
+                comp = _wb_clean(details.get("compiler"))
+                b_rc = details.get("baseline_exit_code")
+                p_rc = details.get("patched_exit_code")
+                bits = []
+                if comp:
+                    bits.append(f"compiler={comp}")
+                if isinstance(b_rc, int):
+                    bits.append(f"baseline_rc={b_rc}")
+                if isinstance(p_rc, int):
+                    bits.append(f"patched_rc={p_rc}")
+                return f" [{', '.join(bits)}]" if bits else ""
+            if dim_key == "static_checks":
+                spv = details.get("static_patch_validation") if isinstance(details.get("static_patch_validation"), Mapping) else details
+                bits = []
+                if spv.get("validation_tier"):
+                    bits.append(f"tier={_wb_clean(spv.get('validation_tier'))}")
+                if isinstance(spv.get("lexical_checks_passed"), bool):
+                    bits.append(f"lexical={spv['lexical_checks_passed']}")
+                if isinstance(spv.get("guard_pattern_detected"), bool):
+                    bits.append(f"guard_pattern={spv['guard_pattern_detected']}")
+                if isinstance(spv.get("function_names_preserved"), bool):
+                    bits.append(f"fn_names={spv['function_names_preserved']}")
+                return f" [{', '.join(bits)}]" if bits else ""
+            if dim_key == "semantic_review":
+                dec = _wb_clean(details.get("decision"))
+                return f" [decision={dec}]" if dec else ""
+            return ""
+
+        rmeta_checks_by_dim: dict[str, Mapping[str, Any]] = {}
+        for rchk in (rmeta.get("checks") or ()):
+            if isinstance(rchk, Mapping) and isinstance(rchk.get("dimension"), str):
+                rmeta_checks_by_dim[rchk["dimension"]] = rchk
+
+        fix_checks_list: list[tuple[str, str, str]] = []
+        for r_entry in remedies:
             for chk in r_entry.get("checks") or ():
                 if isinstance(chk, Mapping):
+                    raw_dim = str(chk.get("dimension") or "")
+                    rm_match = rmeta_checks_by_dim.get(raw_dim) or {}
+                    base_rsn = _wb_clean(chk.get("reason") or rm_match.get("reason"))
+                    sidecar_det = chk.get("details") if isinstance(chk.get("details"), Mapping) else rm_match.get("details")
+                    extra_note = _format_check_sidecar_note(raw_dim, sidecar_det if isinstance(sidecar_det, Mapping) else None)
                     fix_checks_list.append((
-                        _words(chk.get("dimension")),
+                        _words(raw_dim),
                         _words(chk.get("status")),
-                        clean(chk.get("reason")),
+                        f"{base_rsn}{extra_note}".strip(),
+                    ))
+        if not fix_checks_list and rmeta.get("checks"):
+            for rchk in (rmeta.get("checks") or ()):
+                if isinstance(rchk, Mapping):
+                    raw_dim = str(rchk.get("dimension") or "")
+                    base_rsn = _wb_clean(rchk.get("reason"))
+                    sidecar_det = rchk.get("details") if isinstance(rchk.get("details"), Mapping) else None
+                    extra_note = _format_check_sidecar_note(raw_dim, sidecar_det)
+                    fix_checks_list.append((
+                        _words(raw_dim),
+                        _words(rchk.get("status")),
+                        f"{base_rsn}{extra_note}".strip(),
                     ))
 
         # Fix / PoC filter tokens
@@ -872,13 +1116,17 @@ def _build_card_models(
         if not tokens:
             tokens.append("needs_attention")
 
-        # Limits & gaps
+        # Limits & gaps (skip bare legacy <redacted:NN chars> placeholders when item.gap_ids already records real gap IDs)
         lim_list: list[str] = [
-            *(clean(mp) for mp in (item.get("missing_predicates") or ()) if clean(mp)),
-            *(clean(g) for g in (dossier.get("gaps") or ()) if clean(g)),
+            *(_wb_clean(mp) for mp in (item.get("missing_predicates") or ()) if _wb_clean(mp)),
+            *(
+                _wb_clean(g)
+                for g in (dossier.get("gaps") or ())
+                if isinstance(g, str) and not _REDACTED_MARKER_RE.fullmatch(g.strip()) and _wb_clean(g)
+            ),
         ]
         if bound and bound.gap:
-            lim_list.append(clean(bound.gap))
+            lim_list.append(_wb_clean(bound.gap))
         for cut in dossier.get("truncations") or ():
             if isinstance(cut, Mapping):
                 lim_list.append(
@@ -992,8 +1240,11 @@ def _build_card_models(
             finding_sha256=clean(item.get("sha256")) or "unavailable",
             dossier_id=clean(resolved_dossier_id) or "unavailable",
             dossier_standards=standards(dossier) if dossier else standards({"weakness_cwe": cwes[0] if cwes else ""}),
-            provider_score_lines=provider_scores(dossier) if dossier else (),
-            decision_basis_lines=tuple(basis_lines),
+            provider_score_lines=tuple(_wb_clean(ln) for ln in provider_scores(dossier)) if dossier else (),
+            decision_basis_lines=tuple(_wb_clean(ln) for ln in basis_lines),
+            severity_floor=sev_floor,
+            is_slim_reproducer=is_slim_reproducer,
+            dossier_html_href=dossier_link_map.get(resolved_dossier_id, ""),
         )
 
     cards: list[_CardModel] = []
@@ -1383,6 +1634,18 @@ def _render_card_html(card: _CardModel) -> str:
     )
 
     # 1. Header
+    sev_pill_cls = f"sev-{card.severity_floor}" if card.severity == "unrated" and card.severity_floor else f"sev-{card.severity}"
+    sev_pill_txt = (
+        f"Severity: UNRATED (floor: {card.severity_floor.upper()})"
+        if card.severity == "unrated" and card.severity_floor
+        else f"Severity: {card.severity.upper()}"
+    )
+    badge_state_tok = card.state if card.state in VERDICT_COLOR else "unresolved"
+    dossier_pill = (
+        f'<a class="fc-pill wb-nav-link" href="{esc_line(card.dossier_html_href)}">Open Dossier HTML</a>'
+        if card.dossier_html_href
+        else ""
+    )
     header_html = (
         f'<header class="fc-header">'
         f'<div class="fc-title-row">'
@@ -1390,18 +1653,28 @@ def _render_card_html(card: _CardModel) -> str:
         f'<h3 class="fc-title" id="{esc_line(card.rank_id)}">{esc_line(card.rank_id)} &mdash; {esc_line(card.title)}</h3>'
         "</div>"
         '<div class="fc-badges">'
-        f'<span class="fc-pill sev-{esc_line(card.severity)}">Severity: {esc_line(card.severity.upper())}</span>'
-        f'{_badge(card.state, card.state if card.state == "confirmed" else "supported (unconfirmed)")}'
+        f'<span class="fc-pill {esc_line(sev_pill_cls)}">{esc_line(sev_pill_txt)}</span>'
+        f'{_badge(badge_state_tok, card.state if card.state == "confirmed" else "supported (unconfirmed)")}'
         f'<span class="fc-pill">Ship-block: {esc_line(_words(card.ship_block_status))}</span>'
         f"{cwe_pills}"
         f'<span class="fc-pill {poc_cls}">{esc_line(poc_badge_txt)}</span>'
         f'<span class="fc-pill {fix_cls}">{esc_line(fix_badge_txt)}</span>'
         f'<span class="fc-pill"><code>{esc_line(card.primary_line_label)}</code></span>'
+        f"{dossier_pill}"
         "</div>"
         "</header>"
     )
 
     # 2. Root Cause & Impact
+    tech_sev_dd = (
+        card.severity
+        if card.severity != "unrated"
+        else (
+            f"N/A — not rated (accepted floor: {card.severity_floor}); scoring factors unavailable"
+            if card.severity_floor
+            else "N/A — not rated; scoring factors unavailable"
+        )
+    )
     rc_parts = [
         '<section class="fc-section fc-root-cause" data-section="root-cause">',
         "<h4>Root Cause &amp; Impact</h4>",
@@ -1412,7 +1685,7 @@ def _render_card_html(card: _CardModel) -> str:
         "a weakness category alone does not prove code execution, data loss or reachability.</p>",
         '<dl class="kv">'
         f"<dt>Accepted state</dt><dd>{esc_line(_words(card.state))}</dd>"
-        f"<dt>Technical severity</dt><dd>{esc_line(card.severity if card.severity != 'unrated' else 'N/A — not rated; scoring factors unavailable')}</dd>"
+        f"<dt>Technical severity</dt><dd>{esc_line(tech_sev_dd)}</dd>"
         f"<dt>Independently confirmed</dt><dd>{esc_line(card.verification_text)}</dd>"
         "</dl>",
     ]
@@ -1503,12 +1776,21 @@ def _render_card_html(card: _CardModel) -> str:
     if card.repro_preview:
         repro_pre = f'<pre class="code wb-repro"><code>{_esc_code(card.repro_preview)}</code></pre>'
         line_cnt = card.repro_preview.count("\n") + 1
+        if card.is_slim_reproducer:
+            repro_cap = "Slim standalone reproducer preview"
+            repro_sum = f"Show slim standalone reproducer ({line_cnt} lines)"
+        elif card.poc_raw_status in {"policy_denied", "compile_failed", "insufficient_evidence", "not_applicable", "unsafe_to_attempt"}:
+            repro_cap = f"Generated PoC harness ({card.poc_raw_status} — not standalone)"
+            repro_sum = f"Show generated PoC harness ({card.poc_raw_status} — not standalone, {line_cnt} lines)"
+        else:
+            repro_cap = "Generated PoC harness"
+            repro_sum = f"Show generated PoC harness ({line_cnt} lines)"
         if line_cnt > 32:
             rep_parts.append(
-                f'<details class="inner"><summary>Show slim standalone reproducer ({line_cnt} lines)</summary>{repro_pre}</details>'
+                f'<details class="inner"><summary>{esc_line(repro_sum)}</summary>{repro_pre}</details>'
             )
         else:
-            rep_parts.append('<div class="code-cap">Slim standalone reproducer preview</div>' + repro_pre)
+            rep_parts.append(f'<div class="code-cap">{esc_line(repro_cap)}</div>' + repro_pre)
     elif not card.one_line_command:
         rep_parts.append(
             '<p class="para muted">No standalone reproducer source or command is attached for this finding.</p>'
@@ -1591,8 +1873,12 @@ def _render_card_html(card: _CardModel) -> str:
         f"<dt>Claim ID</dt><dd><code>{esc_line(card.claim_id)}</code></dd>"
         f"<dt>Adjudication ID</dt><dd><code>{esc_line(card.adjudication_id)}</code></dd>"
         f"<dt>Finding SHA-256</dt><dd><code>{esc_line(card.finding_sha256)}</code></dd>"
-        f"<dt>Certified dossier</dt><dd><code>{esc_line(card.dossier_id)}</code></dd>"
-        f"<dt>Review lane</dt><dd><code>{esc_line(card.lane)}</code></dd>"
+        + (
+            f'<dt>Certified dossier</dt><dd><a href="{esc_line(card.dossier_html_href)}"><code>{esc_line(card.dossier_id)}</code></a></dd>'
+            if card.dossier_html_href
+            else f"<dt>Certified dossier</dt><dd><code>{esc_line(card.dossier_id)}</code></dd>"
+        )
+        + f"<dt>Review lane</dt><dd><code>{esc_line(card.lane)}</code></dd>"
         f"{std_rows}"
         "</dl>",
     ]
@@ -1636,6 +1922,179 @@ def _render_card_html(card: _CardModel) -> str:
     )
 
 
+def _render_radar_tracker_workbench_html(radar: Mapping[str, Any]) -> str:
+    raw_axes = radar.get("axes")
+    if not isinstance(raw_axes, Sequence) or isinstance(raw_axes, (str, bytes)) or len(raw_axes) < 3:
+        return ""
+    axes: list[RadarAxis] = []
+    vc_vals: list[float | None] = []
+    vc_disps: list[str] = []
+    conf_counts: list[int] = []
+    hc_counts: list[int] = []
+    legend: list[RadarLegendRow] = []
+    for idx, entry in enumerate(raw_axes[:12]):
+        if not isinstance(entry, Mapping):
+            continue
+        key = _wb_clean(entry.get("key") or f"D{idx + 1}")
+        lbl = _wb_clean(entry.get("label") or key)
+        axes.append(RadarAxis(label=lbl, key=key))
+        smap = entry.get("series") if isinstance(entry.get("series"), Mapping) else {}
+        vc = smap.get("verified_coverage") if isinstance(smap.get("verified_coverage"), Mapping) else {}
+        chc = smap.get("confirmed_high_critical") if isinstance(smap.get("confirmed_high_critical"), Mapping) else {}
+        vc_sc = vc.get("score")
+        if isinstance(vc_sc, (int, float)) and not isinstance(vc_sc, bool):
+            norm_vc = max(0.0, min(1.0, float(vc_sc) / 100.0 if float(vc_sc) > 1.0 else float(vc_sc)))
+            vc_vals.append(norm_vc)
+            vc_disps.append(f"{round(norm_vc * 100)}%")
+        else:
+            vc_vals.append(None)
+            vc_disps.append("N/A (unverified gap)")
+        all_c = chc.get("all_confirmed_count", 0)
+        hc_c = chc.get("raw_count", 0)
+        conf_counts.append(int(all_c) if isinstance(all_c, int) and not isinstance(all_c, bool) else 0)
+        hc_counts.append(int(hc_c) if isinstance(hc_c, int) and not isinstance(hc_c, bool) else 0)
+        legend.append(RadarLegendRow(
+            kind="axis",
+            key=key,
+            label=lbl,
+            meaning=_wb_clean(entry.get("coverage_status") or "unverified_gap"),
+        ))
+    if len(axes) < 3:
+        return ""
+    max_conf = max(conf_counts, default=0)
+    conf_vals = tuple(round(c / max_conf, 4) if max_conf > 0 else 0.0 for c in conf_counts)
+    conf_disps = tuple(f"{c} confirmed ({hc} H/C)" for c, hc in zip(conf_counts, hc_counts))
+    series_list = [
+        RadarSeries(
+            label="Confirmed Findings (Normalized)",
+            tone="contradicted" if max_conf > 0 else "insufficient_evidence",
+            values=conf_vals,
+            displays=conf_disps,
+        ),
+    ]
+    if any(v is not None for v in vc_vals):
+        series_list.insert(
+            0,
+            RadarSeries(
+                label="Verified Coverage",
+                tone="confirmed",
+                values=tuple(vc_vals),
+                displays=tuple(vc_disps),
+            ),
+        )
+    chart = RadarChart(
+        title="12-Axis Security Domain Radar Tracker",
+        axes=tuple(axes),
+        series=tuple(series_list),
+        scale_note="Normalized [0.0, 1.0] confirmed findings per security domain; unmeasured coverage remains N/A (Unverified Coverage Gap \u2014 zero findings never establish cleanliness).",
+        caption="Gate-certified 12-axis security domain distribution.",
+        legend=tuple(legend),
+    )
+    rendered_chart = _radar_chart(chart)
+    svg_match = re.search(r"<svg\b[^>]*>.*?</svg>", rendered_chart, flags=re.DOTALL)
+    if svg_match is None:
+        return ""
+    raw_svg = svg_match.group(0)
+    if 'xmlns=' not in raw_svg:
+        raw_svg = raw_svg.replace("<svg ", '<svg xmlns="http://www.w3.org/2000/svg" ', 1)
+    b64_svg = base64.b64encode(raw_svg.encode("utf-8")).decode("ascii")
+    img_tag = f'<img class="dfd-svg radar-img" src="data:image/svg+xml;base64,{b64_svg}" alt="{esc_line(chart.title)}"/>'
+    swatches_match = re.search(r'<div class="radar-series-key">.*?</div>', rendered_chart, flags=re.DOTALL)
+    swatches_html = swatches_match.group(0) if swatches_match else ""
+    return (
+        '<section class="chart-card" id="radar-tracker-chart">'
+        f'<div class="chart-head"><h4>{esc_line(chart.title)}</h4><span class="chart-unit">{len(axes)}-axis radar</span></div>'
+        f'<div class="radar-wrap"><div class="radar-svg-box">{img_tag}</div></div>'
+        f"{swatches_html}"
+        f'<p class="note">{esc_line(chart.scale_note)}</p>'
+        "</section>"
+    )
+
+
+def _render_coverage_blocks_html(coverage_blocks: Sequence[Any], radar: Mapping[str, Any]) -> str:
+    parts: list[str] = []
+    radar_img_html = _render_radar_tracker_workbench_html(radar)
+    inserted_radar = False
+    for b in coverage_blocks:
+        if isinstance(b, Box) and b.title == "Accepted coverage":
+            if radar_img_html and not inserted_radar:
+                parts.append(radar_img_html)
+                inserted_radar = True
+            rendered_box = _block(b)
+            gap_prefix = '<p class="para">Recorded gap identifiers: '
+            if gap_prefix in rendered_box:
+                before_p, rest_p = rendered_box.split(gap_prefix, 1)
+                if "</p>" in rest_p:
+                    gap_body, after_p = rest_p.split("</p>", 1)
+                    gap_tokens = [tok.strip() for tok in gap_body.split(",") if tok.strip()]
+                    if len(gap_tokens) > 8:
+                        rendered_box = (
+                            f"{before_p}"
+                            f'<details class="inner"><summary>Recorded gap identifiers ({len(gap_tokens)})</summary>'
+                            f"{gap_prefix}{gap_body}</p></details>"
+                            f"{after_p}"
+                        )
+            parts.append(rendered_box)
+        else:
+            rendered = _block(b)
+            if rendered:
+                parts.append(rendered)
+    return "\n".join(parts)
+
+
+def _render_reference_blocks_html(
+    reference_blocks: Sequence[Any],
+    dossier_links: Mapping[str, str],
+) -> str:
+    parts: list[str] = []
+    for b in reference_blocks:
+        if isinstance(b, Box) and b.title == "Accepted artifact bindings":
+            top_items = []
+            dossier_items: list[str] = []
+            current_dossier_href = ""
+            dossier_count = 0
+            for it in b.items:
+                if isinstance(it, Para) and it.text.startswith("Dossier "):
+                    dossier_count += 1
+                    did = it.text.split(":", 1)[0].removeprefix("Dossier ").strip()
+                    current_dossier_href = dossier_links.get(did, "")
+                    if current_dossier_href:
+                        dossier_items.append(
+                            f'<p class="para">Dossier <a href="{esc_line(current_dossier_href)}">'
+                            f'<code>{esc_line(did)}</code></a>:{esc(it.text.split(":", 1)[1])}</p>'
+                        )
+                    else:
+                        dossier_items.append(f'<p class="para">{esc(it.text)}</p>')
+                elif dossier_count > 0 and isinstance(it, Para) and not it.text.startswith(("Protected dossier references", "Renderer family:")):
+                    if it.text.startswith("html: ") and current_dossier_href:
+                        dossier_items.append(
+                            f'<p class="para"><a href="{esc_line(current_dossier_href)}">{esc(it.text)}</a></p>'
+                        )
+                    else:
+                        cls = "para muted" if it.muted else "para"
+                        dossier_items.append(f'<p class="{cls}">{esc(it.text)}</p>')
+                else:
+                    top_items.append(it)
+            rebuilt = Box(b.kind, b.title, meta=b.meta, badges=b.badges, items=tuple(top_items), chip=b.chip)
+            box_html = _block(rebuilt)
+            if dossier_items:
+                collapsed_dossiers = (
+                    f'<details class="inner"><summary>Certified dossier bindings ({dossier_count} dossiers)</summary>'
+                    + "".join(dossier_items)
+                    + "</details>"
+                )
+                if box_html.endswith("</div></section>"):
+                    box_html = box_html[:-len("</div></section>")] + collapsed_dossiers + "</div></section>"
+                else:
+                    box_html += collapsed_dossiers
+            parts.append(box_html)
+        else:
+            rendered = _block(b)
+            if rendered:
+                parts.append(rendered)
+    return "\n".join(parts)
+
+
 def render_workbench_html(
     report: Mapping[str, Any],
     dossiers: Sequence[Any] = (),
@@ -1657,6 +2116,9 @@ def render_workbench_html(
     status_tones: Mapping[str, str],
     poc_metadata: Mapping[str, Mapping[str, Any]] | None = None,
     remediation_metadata: Mapping[str, Mapping[str, Any]] | None = None,
+    claim_metadata: Mapping[str, Mapping[str, Any]] | None = None,
+    dossier_links: Mapping[str, str] | None = None,
+    companion_links: Mapping[str, str] | None = None,
 ) -> str:
     """Render the self-contained developer workbench HTML for ``final-report.json``."""
     for row in dossiers:
@@ -1676,13 +2138,16 @@ def render_workbench_html(
         fix_interp_fn=fix_interp_fn,
         poc_metadata=poc_metadata,
         remediation_metadata=remediation_metadata,
+        claim_metadata=claim_metadata,
+        dossier_links=dossier_links,
     )
 
     run_id = clean(report.get("run_id") or "unknown")
     status_obj = report.get("status") if isinstance(report.get("status"), Mapping) else {}
     rev_status = clean(status_obj.get("review") or "UNKNOWN")
     pub_status = clean(status_obj.get("publication") or "UNKNOWN")
-    status_tone = status_tones.get(rev_status, "unresolved")
+    raw_tone = status_tones.get(rev_status, "unresolved")
+    status_tone = raw_tone if raw_tone in VERDICT_COLOR else "unresolved"
     ledger_head = clean((report.get("provenance") or {}).get("ledger_head_sha256") or "unavailable")
     release_readiness = clean(posture.get("release_readiness") or "UNKNOWN")
     wb_build_mode = clean(funnel.get("build_mode") or "enabled")
@@ -1713,7 +2178,7 @@ def render_workbench_html(
     )
 
     cards_html = (
-        "\n".join(_render_card_html(c) for c in cards)
+        _scrub_html_redactions("\n".join(_render_card_html(c) for c in cards))
         if cards
         else (
             '<div class="wb-empty" data-empty-findings="true">'
@@ -1722,18 +2187,40 @@ def render_workbench_html(
         )
     )
 
-    tail_blocks_html = "\n".join(
+    pre_coverage_html = "\n".join(
         filter(
             None,
             (
                 _block(b)
-                for group in (backlog_blocks, attachment_blocks, coverage_blocks)
+                for group in (backlog_blocks, attachment_blocks)
                 for b in group
             ),
         )
     )
-    ref_blocks_html = "\n".join(filter(None, (_block(b) for b in reference_blocks)))
-    summary_blocks_html = "\n".join(filter(None, (_block(b) for b in summary_blocks)))
+    cov_blocks_html = _render_coverage_blocks_html(coverage_blocks, radar)
+    tail_blocks_html = _scrub_html_redactions("\n".join(filter(None, (pre_coverage_html, cov_blocks_html))))
+    ref_blocks_html = _scrub_html_redactions(_render_reference_blocks_html(reference_blocks, dossier_links or {}))
+    summary_blocks_html = _scrub_html_redactions("\n".join(filter(None, (_block(b) for b in summary_blocks))))
+
+    default_companions: dict[str, str] = {
+        "Candidate A (Brief)": "executive-report-candidate-a.html",
+        "Candidate B (Matrix)": "executive-report-candidate-b.html",
+        "Candidate C (Funnel)": "executive-report-candidate-c.html",
+        "Verifier Leads Tracker": "verifier-leads-tracker.html",
+        "Critical SAST Tracker": "critical-sast-tracker.html",
+        "Hunt & Blind Vulns Tracker": "hunt-and-blind-vulns-tracker.html",
+        "Markdown Report": "final-report.md",
+    }
+    if isinstance(companion_links, Mapping):
+        default_companions.update({str(k): str(v) for k, v in companion_links.items() if k and v})
+    nav_links_html = (
+        '<div class="wb-nav-links" aria-label="Companion reports and trackers">'
+        + "".join(
+            f'<a class="wb-nav-link" href="{esc_line(href)}">{esc_line(lbl)}</a>'
+            for lbl, href in default_companions.items()
+        )
+        + "</div>"
+    )
 
     full_css = base_css() + "\n" + WORKBENCH_CSS
     doc_title = f"{title} {run_id}"
@@ -1764,6 +2251,7 @@ def render_workbench_html(
         f"<code>{esc_line(ledger_head)}</code></details></dd>",
         "</dl>",
         f'<nav class="toc" aria-label="Contents"><div class="eyebrow">Contents</div><ol>{toc_html}</ol></nav>',
+        nav_links_html,
         "</header>",
         "<main>",
         _render_truncation_banner_html(funnel),

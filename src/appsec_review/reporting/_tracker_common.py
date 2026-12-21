@@ -6,6 +6,7 @@ from collections.abc import Iterable, Mapping, Sequence
 import csv
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+import difflib
 from functools import lru_cache
 import hashlib
 import html
@@ -73,9 +74,24 @@ _NEGATIVE_CLAIM_STATES: frozenset[str] = frozenset({
     "out_of_scope",
 })
 
+POC_STATUS_RANK_COMMON: Mapping[str, int] = {
+    "compile_verified": 7,
+    "artifact_generated": 6,
+    "compile_failed": 5,
+    "insufficient_evidence": 4,
+    "policy_denied": 3,
+    "unsafe_to_attempt": 2,
+    "not_applicable": 1,
+}
+
 _ASVS_ID_RE = re.compile(r"^V(\d+)\.(\d+)(?:\.(\d+))?$")
 _LOCATOR_PATH_LINE_RE = re.compile(r"^(?P<path>[^:#]+):(?P<start>\d+)(?:-(?P<end>\d+))?")
+_REDACTED_MARKER_RE = re.compile(r"<redacted:\d+\s*chars?>", re.IGNORECASE)
+_DIFF_HUNK_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$")
 _MAX_JSON_BYTES = 128 * 1024 * 1024
+_MAX_POC_SOURCE_CHARS = 8000
+_MAX_DIFF_CHARS = 16000
+_MAX_EXCERPT_CHARS = 1600
 
 
 def default_repo_root() -> Path:
@@ -86,8 +102,41 @@ def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def normalize_redacted_text(value: str | None) -> str | None:
+    if value is None:
+        return None
+    return _REDACTED_MARKER_RE.sub("[REDACTED]", str(value))
+
+
+def clean_tracker_str(value: Any) -> str:
+    if value is None:
+        return ""
+    return _REDACTED_MARKER_RE.sub("[REDACTED]", str(value))
+
+
+def is_epoch_placeholder(timestamp: str | None) -> bool:
+    if not timestamp:
+        return True
+    s = str(timestamp).strip()
+    return not s or s.startswith("1970-01-01")
+
+
 def esc(value: Any) -> str:
-    return html.escape(str(value if value is not None else ""), quote=True)
+    return html.escape(clean_tracker_str(value), quote=True)
+
+
+def safe_read_text_bounded(path: Path | None, *, max_chars: int = _MAX_POC_SOURCE_CHARS) -> str | None:
+    if path is None:
+        return None
+    try:
+        if not path.is_file() or path.stat().st_size > 4 * 1024 * 1024:
+            return None
+        raw = clean_tracker_str(path.read_text(encoding="utf-8", errors="replace"))
+        if len(raw) > max_chars:
+            raw = raw[:max_chars] + "\n/* ... truncated ... */"
+        return raw
+    except OSError:
+        return None
 
 
 def safe_read_json(path: Path | None, *, max_bytes: int = _MAX_JSON_BYTES) -> Any | None:
@@ -430,12 +479,15 @@ class ClaimDecisionRecord:
     deciding_row: str | None = None
     finding_package_id: str | None = None
     severity: str | None = None
+    severity_floor: str | None = None
     verifier_stance: str | None = None
     verifier_independent: bool | None = None
     blue_stance: str | None = None
+    blue_classification: str | None = None
     judge_verdict: str | None = None
     poc_status: str | None = None
     poc_summary: str | None = None
+    poc_omitted_by_budget: bool = False
     rationale: str | None = None
     blue_rationale: str | None = None
     judge_rationale: str | None = None
@@ -458,6 +510,8 @@ class ClubPreverifiedInfo:
     rationale: str | None
     primary_locator: str | None
     gaps: list[str] = field(default_factory=list)
+    blue_disposition: str | None = None
+    blue_rationale: str | None = None
 
 
 @dataclass(slots=True)
@@ -483,11 +537,170 @@ class DownstreamDecisionSnapshot:
     stage: str
     claims: dict[str, ClaimDecisionRecord] = field(default_factory=dict)
     club_by_prop: dict[str, ClubPreverifiedInfo] = field(default_factory=dict)
+    club_blue_by_prop: dict[str, dict[str, Any]] = field(default_factory=dict)
     obs_status: dict[str, ObservationReviewStatus] = field(default_factory=dict)
     source_digests: dict[str, str] = field(default_factory=dict)
+    claim_aliases: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
+    claim_to_findings: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
+    finding_to_claim: dict[str, str] = field(default_factory=dict)
+    poc_omitted_claims: set[str] = field(default_factory=set)
+    poc_by_claim: dict[str, dict[str, Any]] = field(default_factory=dict)
+    poc_by_finding: dict[str, dict[str, Any]] = field(default_factory=dict)
+    poc_execution: str = "not_performed_by_policy"
+    poc_execution_policy: str | None = None
+    poc_runtime_verified: bool = False
+    remediation_by_claim: dict[str, dict[str, Any]] = field(default_factory=dict)
+    remediation_by_finding: dict[str, dict[str, Any]] = field(default_factory=dict)
+    dossier_sources_by_claim: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
+    dossier_sources_by_finding: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
     isr_attempt: JobAttemptRef | None = None
     poc_attempt: JobAttemptRef | None = None
     final_attempt: JobAttemptRef | None = None
+
+    def link_claims(self, cid_a: str | None, cid_b: str | None) -> None:
+        if cid_a and cid_b and cid_a != cid_b:
+            self.claim_aliases[cid_a].add(cid_b)
+            self.claim_aliases[cid_b].add(cid_a)
+
+    def link_claim_finding(self, cid: str | None, fid: str | None) -> None:
+        if cid and fid:
+            self.claim_to_findings[cid].add(fid)
+            self.finding_to_claim.setdefault(fid, cid)
+
+    def expand_claims_and_findings(
+        self,
+        claim_ids: Sequence[str] = (),
+        finding_ids: Sequence[str] = (),
+    ) -> tuple[set[str], set[str]]:
+        seed_cids = [str(c) for c in claim_ids if c]
+        clean_fids = {str(f) for f in finding_ids if f}
+        for f in sorted(clean_fids):
+            fc = self.finding_to_claim.get(f)
+            if fc and fc not in seed_cids:
+                seed_cids.append(fc)
+        visited_cids: set[str] = set(seed_cids)
+        queue = list(seed_cids)
+        while queue:
+            cur = queue.pop()
+            for nxt in self.claim_aliases.get(cur, ()):
+                if nxt not in visited_cids:
+                    visited_cids.add(nxt)
+                    queue.append(nxt)
+        expanded_fids = set(clean_fids)
+        for ec in visited_cids:
+            expanded_fids.update(self.claim_to_findings.get(ec, ()))
+        return visited_cids, expanded_fids
+
+    def make_omitted_poc_detail(self) -> dict[str, Any]:
+        return {
+            "status": None,
+            "omitted_by_budget": True,
+            "execution": self.poc_execution or "not_performed_by_policy",
+            "execution_policy": self.poc_execution_policy,
+            "runtime_verified": False,
+            "reason": "PoC generation omitted by budget cap",
+            "one_line_command": None,
+            "entrypoint": None,
+            "control_entrypoint": None,
+            "source_file": None,
+            "source_code": None,
+            "standalone_file": None,
+            "standalone_code": None,
+        }
+
+    def resolve_poc_detail(
+        self,
+        *,
+        claim_ids: Sequence[str] = (),
+        finding_ids: Sequence[str] = (),
+        fallback_status: str | None = None,
+    ) -> dict[str, Any] | None:
+        clean_cids = [str(c) for c in claim_ids if c]
+        clean_fids = [str(f) for f in finding_ids if f]
+
+        def _pick_best(cands: Sequence[dict[str, Any]]) -> dict[str, Any]:
+            return max(
+                cands,
+                key=lambda d: (POC_STATUS_RANK_COMMON.get(str(d.get("status") or ""), 0), str(d.get("status") or "")),
+            )
+
+        direct_hits = [self.poc_by_claim[c] for c in clean_cids if c in self.poc_by_claim]
+        if direct_hits:
+            return dict(_pick_best(direct_hits))
+
+        direct_f_hits = [self.poc_by_finding[f] for f in clean_fids if f in self.poc_by_finding]
+        if direct_f_hits:
+            return dict(_pick_best(direct_f_hits))
+
+        exp_cids, exp_fids = self.expand_claims_and_findings(clean_cids, clean_fids)
+        alias_hits = [self.poc_by_claim[c] for c in sorted(exp_cids) if c in self.poc_by_claim] + [
+            self.poc_by_finding[f] for f in sorted(exp_fids) if f in self.poc_by_finding
+        ]
+        if alias_hits:
+            return dict(_pick_best(alias_hits))
+
+        if exp_cids & self.poc_omitted_claims:
+            return self.make_omitted_poc_detail()
+
+        if fallback_status:
+            return {
+                "status": fallback_status,
+                "omitted_by_budget": False,
+                "execution": self.poc_execution or "not_performed_by_policy",
+                "execution_policy": self.poc_execution_policy,
+                "runtime_verified": False,
+                "reason": None,
+                "one_line_command": None,
+                "entrypoint": None,
+                "control_entrypoint": None,
+                "source_file": None,
+                "source_code": None,
+                "standalone_file": None,
+                "standalone_code": None,
+            }
+        return None
+
+    def resolve_remediation(
+        self,
+        *,
+        claim_ids: Sequence[str] = (),
+        finding_ids: Sequence[str] = (),
+    ) -> dict[str, Any] | None:
+        for c in claim_ids:
+            if c and str(c) in self.remediation_by_claim:
+                return dict(self.remediation_by_claim[str(c)])
+        for f in finding_ids:
+            if f and str(f) in self.remediation_by_finding:
+                return dict(self.remediation_by_finding[str(f)])
+        exp_cids, exp_fids = self.expand_claims_and_findings(claim_ids, finding_ids)
+        for c in sorted(exp_cids):
+            if c in self.remediation_by_claim:
+                return dict(self.remediation_by_claim[c])
+        for f in sorted(exp_fids):
+            if f in self.remediation_by_finding:
+                return dict(self.remediation_by_finding[f])
+        return None
+
+    def resolve_dossier_sources(
+        self,
+        *,
+        claim_ids: Sequence[str] = (),
+        finding_ids: Sequence[str] = (),
+    ) -> list[dict[str, Any]]:
+        for c in claim_ids:
+            if c and str(c) in self.dossier_sources_by_claim:
+                return list(self.dossier_sources_by_claim[str(c)])
+        for f in finding_ids:
+            if f and str(f) in self.dossier_sources_by_finding:
+                return list(self.dossier_sources_by_finding[str(f)])
+        exp_cids, exp_fids = self.expand_claims_and_findings(claim_ids, finding_ids)
+        for c in sorted(exp_cids):
+            if c in self.dossier_sources_by_claim:
+                return list(self.dossier_sources_by_claim[c])
+        for f in sorted(exp_fids):
+            if f in self.dossier_sources_by_finding:
+                return list(self.dossier_sources_by_finding[f])
+        return []
 
 
 def _status_from_claim_state(state: str | None, *, bucket: str | None = None) -> str:
@@ -542,10 +755,59 @@ def _extract_verifier_rationale(receipt_doc: Mapping[str, Any] | None) -> tuple[
         reqs = [r for r in cr["evidence_requests"] if isinstance(r, Mapping) and r.get("question")]
         if reqs:
             rationale_parts.append(f"Open verification question: {reqs[0]['question']}")
-    summary = " ".join(rationale_parts).strip() or None
+    summary = normalize_redacted_text(" ".join(rationale_parts).strip()) or None
     if summary and len(summary) > 460:
         summary = summary[:457].rstrip() + "..."
     return disp, summary
+
+
+def _extract_finding_severity(fdoc: Mapping[str, Any]) -> tuple[str | None, str | None]:
+    rating: str | None = None
+    floor: str | None = None
+    sb = fdoc.get("ship_block")
+    if isinstance(sb, Mapping):
+        ts = sb.get("technical_severity")
+        if isinstance(ts, Mapping):
+            if isinstance(ts.get("rating"), str) and ts["rating"].strip():
+                rating = ts["rating"].strip()
+            if isinstance(ts.get("severity_floor"), str) and ts["severity_floor"].strip():
+                floor = ts["severity_floor"].strip()
+        elif isinstance(ts, str) and ts.strip():
+            rating = ts.strip()
+        if floor is None and isinstance(sb.get("technical_severity_floor"), str) and sb["technical_severity_floor"].strip():
+            floor = sb["technical_severity_floor"].strip()
+        inp = sb.get("inputs")
+        if isinstance(inp, Mapping) and isinstance(inp.get("technical_severity"), Mapping):
+            its = inp["technical_severity"]
+            if rating is None and isinstance(its.get("rating"), str) and its["rating"].strip():
+                rating = its["rating"].strip()
+            if floor is None and isinstance(its.get("severity_floor"), str) and its["severity_floor"].strip():
+                floor = its["severity_floor"].strip()
+    if rating is None and isinstance(fdoc.get("technical_severity"), str) and fdoc["technical_severity"].strip():
+        rating = fdoc["technical_severity"].strip()
+    if floor is None and isinstance(fdoc.get("technical_severity_floor"), str) and fdoc["technical_severity_floor"].strip():
+        floor = fdoc["technical_severity_floor"].strip()
+    return rating, floor
+
+
+def _normalize_judge_verdict(raw_jv: Any) -> tuple[str | None, str | None]:
+    if isinstance(raw_jv, Mapping):
+        verd = str(raw_jv.get("verdict") or "").strip() or None
+        rat: str | None = None
+        for j_entry in raw_jv.get("judges") or ():
+            if isinstance(j_entry, Mapping) and isinstance(j_entry.get("reason"), str) and j_entry["reason"].strip():
+                rat = normalize_redacted_text(j_entry["reason"].strip())
+                if rat and len(rat) > 420:
+                    rat = rat[:417].rstrip() + "..."
+                break
+        if rat is None and isinstance(raw_jv.get("reason"), str) and raw_jv["reason"].strip():
+            rat = normalize_redacted_text(raw_jv["reason"].strip())
+            if rat and len(rat) > 420:
+                rat = rat[:417].rstrip() + "..."
+        return verd, rat
+    if isinstance(raw_jv, str) and raw_jv.strip():
+        return raw_jv.strip(), None
+    return None, None
 
 
 def _preverified_item_to_info(
@@ -556,6 +818,7 @@ def _preverified_item_to_info(
     warrants_enabled: bool,
     seen_claim_ids: set[str],
     stage_label: str,
+    club_blue_by_prop: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> ClubPreverifiedInfo | None:
     try:
         prop_map = raw_item["proposition"]
@@ -609,12 +872,13 @@ def _preverified_item_to_info(
     for g_list_key in ("ind_gaps", "outcome_gaps", "rel_gaps"):
         for g in raw_item.get(g_list_key, ()):
             if isinstance(g, Mapping) and g.get("reason"):
-                reason = str(g["reason"])
-                if reason not in gaps:
+                reason = clean_tracker_str(g["reason"])
+                if reason and reason not in gaps:
                     gaps.append(reason)
     for g in adj.gaps:
-        if g.reason not in gaps:
-            gaps.append(g.reason)
+        reason = clean_tracker_str(g.reason)
+        if reason and reason not in gaps:
+            gaps.append(reason)
 
     adj_state = adj.state.value
     v_disp_norm = (v_disp or "").strip().lower()
@@ -635,6 +899,7 @@ def _preverified_item_to_info(
     else:
         tri_status = STATUS_UNDETERMINED
 
+    b_info = (club_blue_by_prop or {}).get(prop_id) or {}
     return ClubPreverifiedInfo(
         proposition_id=prop_id,
         claim_id=claim.claim_id,
@@ -649,7 +914,491 @@ def _preverified_item_to_info(
         rationale=rationale,
         primary_locator=primary_loc,
         gaps=gaps,
+        blue_disposition=str(b_info.get("disposition") or prop_map.get("blue_disposition") or "") or None,
+        blue_rationale=b_info.get("rationale"),
     )
+
+
+def _split_lines_with_nl(text: str) -> list[str]:
+    if not text:
+        return []
+    lines = text.splitlines(keepends=True)
+    if lines and not lines[-1].endswith("\n"):
+        lines[-1] = lines[-1] + "\n"
+    return lines
+
+
+def _shift_diff_hunk_lines(diff_lines: Sequence[str], start_line: int) -> list[str]:
+    if start_line <= 1:
+        return list(diff_lines)
+    offset = start_line - 1
+    out: list[str] = []
+    for ln in diff_lines:
+        m = _DIFF_HUNK_RE.match(ln.rstrip("\r\n"))
+        if m:
+            a_start = int(m.group(1)) + offset
+            a_cnt = f",{m.group(2)}" if m.group(2) is not None else ""
+            b_start = int(m.group(3)) + offset
+            b_cnt = f",{m.group(4)}" if m.group(4) is not None else ""
+            tail = m.group(5) or ""
+            nl = "\n" if ln.endswith("\n") else ""
+            out.append(f"@@ -{a_start}{a_cnt} +{b_start}{b_cnt} @@{tail}{nl}")
+        else:
+            out.append(ln)
+    return out
+
+
+def _build_remediation_unified_diff(
+    patch_doc: Mapping[str, Any] | None,
+    source_context_doc: Mapping[str, Any] | None,
+) -> str | None:
+    if not isinstance(patch_doc, Mapping) or not isinstance(patch_doc.get("files"), list):
+        return None
+
+    sc_by_path: dict[str, str] = {}
+    fallback_line_by_path: dict[str, int] = {}
+    if isinstance(source_context_doc, Mapping):
+        for sf in source_context_doc.get("files") or ():
+            if isinstance(sf, Mapping) and isinstance(sf.get("path"), str) and isinstance(sf.get("text"), str):
+                p_raw = sf["path"]
+                sc_by_path[p_raw] = sf["text"]
+                p_norm = p_raw.replace("\\", "/").removeprefix("/target/source/").lstrip("./")
+                sc_by_path.setdefault(p_norm, sf["text"])
+        for rel in source_context_doc.get("relations") or ():
+            if isinstance(rel, Mapping) and isinstance(rel.get("locator"), str):
+                rp, rln = parse_locator_path_line(rel["locator"])
+                if rp and isinstance(rln, int) and rln > 0:
+                    rp_norm = rp.replace("\\", "/").removeprefix("/target/source/").lstrip("./")
+                    if rp_norm not in fallback_line_by_path or rln < fallback_line_by_path[rp_norm]:
+                        fallback_line_by_path[rp_norm] = rln
+
+    chunks: list[str] = []
+    for f_entry in patch_doc["files"]:
+        if not isinstance(f_entry, Mapping):
+            continue
+        fpath = str(f_entry.get("path") or "source")
+        fpath_norm = fpath.replace("\\", "/").removeprefix("/target/source/").lstrip("./")
+        edits = [e for e in (f_entry.get("edits") or ()) if isinstance(e, Mapping)]
+        if not edits:
+            continue
+
+        src_text = sc_by_path.get(fpath)
+        if src_text is None:
+            src_text = sc_by_path.get(fpath_norm)
+
+        patched_text: str | None = None
+        if src_text is not None:
+            src_bytes = src_text.encode("utf-8")
+            valid_edits: list[tuple[int, int, bytes]] = []
+            byte_ok = True
+            for ed in edits:
+                st = ed.get("start")
+                en = ed.get("end")
+                old_raw = ed.get("old")
+                new_s = str(ed.get("new") if ed.get("new") is not None else "")
+                if (
+                    not isinstance(st, int)
+                    or isinstance(st, bool)
+                    or not isinstance(en, int)
+                    or isinstance(en, bool)
+                    or st < 0
+                    or en < st
+                    or en > len(src_bytes)
+                ):
+                    byte_ok = False
+                    break
+                if isinstance(old_raw, str) and src_bytes[st:en] != old_raw.encode("utf-8"):
+                    byte_ok = False
+                    break
+                valid_edits.append((st, en, new_s.encode("utf-8")))
+            if byte_ok and valid_edits:
+                valid_edits.sort(key=lambda item: (item[0], item[1]), reverse=True)
+                prev_start = len(src_bytes)
+                buf = src_bytes
+                for st, en, new_b in valid_edits:
+                    if en > prev_start:
+                        byte_ok = False
+                        break
+                    buf = buf[:st] + new_b + buf[en:]
+                    prev_start = st
+                if byte_ok:
+                    try:
+                        patched_text = buf.decode("utf-8")
+                    except UnicodeDecodeError:
+                        patched_text = None
+
+        if src_text is not None and patched_text is not None:
+            diff_iter = list(
+                difflib.unified_diff(
+                    _split_lines_with_nl(src_text),
+                    _split_lines_with_nl(patched_text),
+                    fromfile=f"a/{fpath_norm}",
+                    tofile=f"b/{fpath_norm}",
+                    n=3,
+                )
+            )
+            if diff_iter:
+                chunks.append("".join(diff_iter).rstrip("\n"))
+        else:
+            for ed in edits:
+                old_s = str(ed.get("old") if ed.get("old") is not None else "")
+                new_s = str(ed.get("new") if ed.get("new") is not None else "")
+                start_ln = (
+                    int(ed["start_line"])
+                    if isinstance(ed.get("start_line"), int) and ed["start_line"] > 0
+                    else (
+                        int(f_entry["start_line"])
+                        if isinstance(f_entry.get("start_line"), int) and f_entry["start_line"] > 0
+                        else fallback_line_by_path.get(fpath_norm, 1)
+                    )
+                )
+                raw_diff = list(
+                    difflib.unified_diff(
+                        _split_lines_with_nl(old_s),
+                        _split_lines_with_nl(new_s),
+                        fromfile=f"a/{fpath_norm}",
+                        tofile=f"b/{fpath_norm}",
+                        n=3,
+                    )
+                )
+                if raw_diff:
+                    shifted = _shift_diff_hunk_lines(raw_diff, start_ln)
+                    chunks.append("".join(shifted).rstrip("\n"))
+
+    if not chunks:
+        return None
+    joined = clean_tracker_str("\n".join(chunks))
+    if len(joined) > _MAX_DIFF_CHARS:
+        joined = joined[:_MAX_DIFF_CHARS].rstrip() + "\n# ... diff truncated ..."
+    return joined
+
+
+def _ingest_poc_candidate_detail(
+    run_root: Path,
+    poc_att: JobAttemptRef,
+    cand: Mapping[str, Any],
+    *,
+    top_execution: str,
+    top_execution_policy: str | None,
+    top_runtime_verified: bool,
+) -> dict[str, Any]:
+    cid = str(cand.get("claim_id") or "").strip()
+    p_status = str(cand.get("status") or cand.get("poc_status") or "").strip()
+    files_map = cand.get("files") if isinstance(cand.get("files"), Mapping) else {}
+
+    cand_dir: Path | None = None
+    if cid:
+        d_nested = poc_att.out_dir / "poc_reproducers" / "candidates" / cid
+        d_flat = poc_att.out_dir / "poc_reproducers" / cid
+        if d_nested.is_dir():
+            cand_dir = d_nested
+        elif d_flat.is_dir():
+            cand_dir = d_flat
+
+    def _ref_path(key: str, fallback_name: str | None = None) -> Path | None:
+        entry = files_map.get(key)
+        if isinstance(entry, Mapping) and isinstance(entry.get("path"), str) and entry["path"]:
+            rp = run_root / entry["path"]
+            if rp.is_file():
+                return rp
+        if cand_dir is not None and fallback_name:
+            fp = cand_dir / fallback_name
+            if fp.is_file():
+                return fp
+        return None
+
+    compile_doc = safe_read_json(_ref_path("compile", "compile.json"))
+    if not isinstance(compile_doc, Mapping):
+        compile_doc = {}
+    slim_doc = safe_read_json(cand_dir / "slim_reproducer.json") if cand_dir is not None else None
+    if not isinstance(slim_doc, Mapping):
+        slim_doc = {}
+
+    src_path = _ref_path("source")
+    if src_path is None and cand_dir is not None:
+        for fcand in sorted(cand_dir.glob("poc_*")):
+            if fcand.is_file() and fcand.suffix.lower() not in {".json", ".md", ".o", ".obj", ".out", ".exe", ".bin"}:
+                src_path = fcand
+                break
+    source_file = src_path.name if src_path is not None else None
+    source_code = safe_read_text_bounded(src_path, max_chars=_MAX_POC_SOURCE_CHARS)
+
+    standalone_path: Path | None = None
+    if isinstance(slim_doc.get("source"), Mapping) and isinstance(slim_doc["source"].get("path"), str):
+        sp = run_root / slim_doc["source"]["path"]
+        if sp.is_file():
+            standalone_path = sp
+    if standalone_path is None and cand_dir is not None:
+        if isinstance(slim_doc.get("file_name"), str) and slim_doc["file_name"]:
+            sp2 = cand_dir / slim_doc["file_name"]
+            if sp2.is_file():
+                standalone_path = sp2
+        if standalone_path is None:
+            for fcand in sorted(cand_dir.glob("repro_standalone.*")):
+                if fcand.is_file() and fcand.suffix.lower() not in {".json", ".o", ".obj", ".out", ".exe", ".bin"}:
+                    standalone_path = fcand
+                    break
+    standalone_file = standalone_path.name if standalone_path is not None else None
+    standalone_code = safe_read_text_bounded(standalone_path, max_chars=_MAX_POC_SOURCE_CHARS)
+
+    funcs = cand.get("functions") if isinstance(cand.get("functions"), Mapping) else {}
+    entrypoint = str(slim_doc.get("entrypoint") or funcs.get("test_function") or "").strip() or None
+    control_entrypoint = str(slim_doc.get("control_entrypoint") or funcs.get("negative_control") or "").strip() or None
+    one_line_cmd = clean_tracker_str(slim_doc.get("one_line_command")).strip() or None
+
+    reason = normalize_redacted_text(
+        str(compile_doc.get("reason") or cand.get("reason") or "").strip() or None
+    )
+    exec_val = str(cand.get("execution") or top_execution or "not_performed_by_policy")
+    exec_pol = str(compile_doc.get("execution_policy") or top_execution_policy or "").strip() or None
+    rt_ver = bool(cand.get("runtime_verified", top_runtime_verified))
+
+    pol_block = compile_doc.get("policy") if isinstance(compile_doc.get("policy"), Mapping) else None
+    sc_block = compile_doc.get("static_check") if isinstance(compile_doc.get("static_check"), Mapping) else None
+    sym_block = compile_doc.get("symbol_check")
+
+    policy_summary: dict[str, Any] | None = None
+    if isinstance(pol_block, Mapping):
+        viols = [
+            clean_tracker_str(v.get("message") or v.get("rule") or "")
+            for v in (pol_block.get("violations") or ())
+            if isinstance(v, Mapping) and (v.get("message") or v.get("rule"))
+        ]
+        policy_summary = {
+            "verdict": str(pol_block.get("verdict") or "") or None,
+            "violations": viols[:4],
+        }
+
+    static_summary: dict[str, Any] | None = None
+    if isinstance(sc_block, Mapping):
+        static_summary = {
+            "status": str(sc_block.get("status") or "") or None,
+            "compiler_verified": bool(sc_block.get("compiler_verified", False)),
+            "language": str(sc_block.get("language") or "") or None,
+            "matched_target_symbols": [str(s) for s in (sc_block.get("matched_target_symbols") or ())[:4]],
+        }
+
+    return {
+        "status": p_status or None,
+        "omitted_by_budget": False,
+        "execution": exec_val,
+        "execution_policy": exec_pol,
+        "runtime_verified": rt_ver,
+        "reason": reason,
+        "one_line_command": one_line_cmd,
+        "entrypoint": entrypoint,
+        "control_entrypoint": control_entrypoint,
+        "source_file": source_file,
+        "source_code": source_code,
+        "standalone_file": standalone_file,
+        "standalone_code": standalone_code,
+        "policy": policy_summary,
+        "static_check": static_summary,
+        "symbol_check": sym_block if isinstance(sym_block, (Mapping, str, bool)) else None,
+    }
+
+
+
+def _collect_remediation_and_dossiers(
+    run_root: Path,
+    snap: DownstreamDecisionSnapshot,
+    *,
+    include_inflight: bool,
+    record_digest,
+) -> None:
+    rem_plan_att = find_job_attempt(run_root, "job_remediation_planning", include_inflight=include_inflight)
+    rem_val_att = find_job_attempt(run_root, "job_remediation_validation", include_inflight=include_inflight)
+    dos_att = find_job_attempt(run_root, "job_dossier_publication", include_inflight=include_inflight)
+
+    def _upsert_rem(cid: str, fid: str, payload: Mapping[str, Any]) -> None:
+        base: dict[str, Any] = {}
+        if cid and cid in snap.remediation_by_claim:
+            base.update(snap.remediation_by_claim[cid])
+        elif fid and fid in snap.remediation_by_finding:
+            base.update(snap.remediation_by_finding[fid])
+        for k, v in payload.items():
+            if v is not None or k not in base:
+                base[k] = v
+        if cid and fid:
+            snap.link_claim_finding(cid, fid)
+        if cid:
+            snap.remediation_by_claim[cid] = base
+        if fid:
+            snap.remediation_by_finding[fid] = base
+
+    if rem_plan_att is not None:
+        rp_path = rem_plan_att.out_dir / "remediation_planning_summary" / "remediation-planning.json"
+        rp_doc = safe_read_json(rp_path)
+        if isinstance(rp_doc, Mapping) and isinstance(rp_doc.get("items"), list):
+            record_digest(rp_path)
+            for idx, item in enumerate(rp_doc["items"]):
+                if not isinstance(item, Mapping):
+                    continue
+                f_blk = item.get("finding") if isinstance(item.get("finding"), Mapping) else {}
+                cid = str(f_blk.get("claim_id") or item.get("claim_id") or "").strip()
+                fid = str(f_blk.get("finding_package_id") or item.get("finding_package_id") or "").strip()
+                if not cid and not fid:
+                    continue
+                plan_ref = item.get("plan") if isinstance(item.get("plan"), Mapping) else {}
+                plan_path = (
+                    (run_root / str(plan_ref["path"]))
+                    if isinstance(plan_ref.get("path"), str) and plan_ref["path"]
+                    else (rem_plan_att.out_dir / "remediation_proposals" / str(idx) / "plan.json")
+                )
+                prop_dir = plan_path.parent
+                plan_doc = safe_read_json(plan_path)
+                if not isinstance(plan_doc, Mapping):
+                    plan_doc = {}
+                patch_ref = plan_doc.get("patch") if isinstance(plan_doc.get("patch"), Mapping) else {}
+                patch_path = (
+                    (run_root / str(patch_ref["path"]))
+                    if isinstance(patch_ref.get("path"), str) and patch_ref["path"]
+                    else (prop_dir / "patch.json")
+                )
+                patch_doc = safe_read_json(patch_path)
+                sc_doc = safe_read_json(prop_dir / "source-context.json")
+                unified_diff = _build_remediation_unified_diff(
+                    patch_doc if isinstance(patch_doc, Mapping) else None,
+                    sc_doc if isinstance(sc_doc, Mapping) else None,
+                )
+                _upsert_rem(
+                    cid,
+                    fid,
+                    {
+                        "plan_status": str(item.get("status") or plan_doc.get("status") or "").strip() or None,
+                        "plan_reason": normalize_redacted_text(str(item.get("reason") or plan_doc.get("reason") or "").strip() or None),
+                        "validation_status": None,
+                        "validation_reason": None,
+                        "violated_invariant": normalize_redacted_text(str(plan_doc.get("violated_invariant") or "").strip() or None),
+                        "corrected_invariant": normalize_redacted_text(str(plan_doc.get("corrected_invariant") or "").strip() or None),
+                        "unified_diff": unified_diff,
+                        "build_comparison": None,
+                        "static_checks": None,
+                        "semantic_review": None,
+                    },
+                )
+
+    if rem_val_att is not None:
+        rv_path = rem_val_att.out_dir / "remediation_validation_summary" / "remediation-validations.json"
+        rv_doc = safe_read_json(rv_path)
+        if isinstance(rv_doc, Mapping) and isinstance(rv_doc.get("items"), list):
+            record_digest(rv_path)
+            for idx, item in enumerate(rv_doc["items"]):
+                if not isinstance(item, Mapping):
+                    continue
+                f_blk = item.get("finding") if isinstance(item.get("finding"), Mapping) else {}
+                cid = str(f_blk.get("claim_id") or item.get("claim_id") or "").strip()
+                fid = str(f_blk.get("finding_package_id") or item.get("finding_package_id") or "").strip()
+                if not cid and not fid:
+                    continue
+                val_ref = item.get("validation") if isinstance(item.get("validation"), Mapping) else {}
+                val_path = (
+                    (run_root / str(val_ref["path"]))
+                    if isinstance(val_ref.get("path"), str) and val_ref["path"]
+                    else (rem_val_att.out_dir / "remediation_validation_receipts" / str(idx) / "validation.json")
+                )
+                rec_dir = val_path.parent
+                val_doc = safe_read_json(val_path)
+                if not isinstance(val_doc, Mapping):
+                    val_doc = {}
+                checks = val_doc.get("checks") if isinstance(val_doc.get("checks"), Mapping) else {}
+                bc_doc = safe_read_json(rec_dir / "build-comparison.json")
+                sc_doc = safe_read_json(rec_dir / "static-checks.json")
+                sr_doc = safe_read_json(rec_dir / "semantic-review.json")
+
+                bc_chk = checks.get("build") if isinstance(checks.get("build"), Mapping) else {}
+                build_summary = None
+                if isinstance(bc_doc, Mapping) or bc_chk:
+                    bcd = bc_doc if isinstance(bc_doc, Mapping) else {}
+                    build_summary = {
+                        "status": str(bcd.get("status") or bc_chk.get("status") or "") or None,
+                        "reason": normalize_redacted_text(str(bcd.get("reason") or bc_chk.get("reason") or "").strip() or None),
+                    }
+
+                sc_chk = checks.get("static_checks") if isinstance(checks.get("static_checks"), Mapping) else {}
+                static_summary = None
+                if isinstance(sc_doc, Mapping) or sc_chk:
+                    scd = sc_doc if isinstance(sc_doc, Mapping) else {}
+                    spv = scd.get("static_patch_validation") if isinstance(scd.get("static_patch_validation"), Mapping) else {}
+                    static_summary = {
+                        "status": str(scd.get("patched") or sc_chk.get("status") or "") or None,
+                        "reason": normalize_redacted_text(str(sc_chk.get("reason") or "").strip() or None),
+                        "guard_pattern_detected": spv.get("guard_pattern_detected"),
+                        "function_names_preserved": spv.get("function_names_preserved"),
+                        "lexical_checks_passed": spv.get("lexical_checks_passed"),
+                    }
+
+                sr_chk = checks.get("semantic_review") if isinstance(checks.get("semantic_review"), Mapping) else {}
+                semantic_summary = None
+                if isinstance(sr_doc, Mapping) or sr_chk:
+                    srd = sr_doc if isinstance(sr_doc, Mapping) else {}
+                    ass = srd.get("assessment") if isinstance(srd.get("assessment"), Mapping) else {}
+                    sem_rsn = normalize_redacted_text(str(ass.get("reason") or sr_chk.get("reason") or "").strip() or None)
+                    if sem_rsn and len(sem_rsn) > 460:
+                        sem_rsn = sem_rsn[:457].rstrip() + "..."
+                    semantic_summary = {
+                        "status": str(sr_chk.get("status") or "") or None,
+                        "decision": str(ass.get("decision") or sr_chk.get("status") or "") or None,
+                        "reason": sem_rsn,
+                    }
+
+                _upsert_rem(
+                    cid,
+                    fid,
+                    {
+                        "validation_status": str(item.get("status") or val_doc.get("status") or "").strip() or None,
+                        "validation_reason": normalize_redacted_text(str(item.get("reason") or val_doc.get("reason") or "").strip() or None),
+                        "build_comparison": build_summary,
+                        "static_checks": static_summary,
+                        "semantic_review": semantic_summary,
+                    },
+                )
+
+    if dos_att is not None:
+        dos_path = dos_att.out_dir / "dossier_publications" / "dossiers.json"
+        dos_doc = safe_read_json(dos_path)
+        if isinstance(dos_doc, Mapping) and isinstance(dos_doc.get("items"), list):
+            record_digest(dos_path)
+            sorted_dos = sorted(
+                (it for it in dos_doc["items"] if isinstance(it, Mapping)),
+                key=lambda it: 0 if it.get("kind") == "confirmed_finding" else 1,
+            )
+            for item in sorted_dos:
+                f_blk = item.get("finding") if isinstance(item.get("finding"), Mapping) else {}
+                cid = str(f_blk.get("claim_id") or "").strip()
+                fid = str(f_blk.get("finding_package_id") or "").strip()
+                if (not cid and not fid) or (cid and cid in snap.dossier_sources_by_claim):
+                    continue
+                files_blk = item.get("files") if isinstance(item.get("files"), Mapping) else {}
+                j_ref = files_blk.get("json") if isinstance(files_blk.get("json"), Mapping) else {}
+                if not isinstance(j_ref.get("path"), str) or not j_ref["path"]:
+                    continue
+                ddoc = safe_read_json(run_root / j_ref["path"])
+                if not isinstance(ddoc, Mapping) or not isinstance(ddoc.get("sources"), list):
+                    continue
+                excerpts: list[dict[str, Any]] = []
+                for src in ddoc["sources"][:4]:
+                    if not isinstance(src, Mapping):
+                        continue
+                    exc_txt = clean_tracker_str(src.get("excerpt") or "").rstrip()
+                    if not exc_txt:
+                        continue
+                    if len(exc_txt) > _MAX_EXCERPT_CHARS:
+                        exc_txt = exc_txt[:_MAX_EXCERPT_CHARS].rstrip() + "\n/* ... truncated ... */"
+                    p_str = clean_tracker_str(src.get("path") or "").replace("\\", "/").removeprefix("/target/source/").lstrip("./")
+                    excerpts.append({
+                        "path": p_str or None,
+                        "start_line": int(src["start_line"]) if isinstance(src.get("start_line"), int) else None,
+                        "end_line": int(src["end_line"]) if isinstance(src.get("end_line"), int) else None,
+                        "excerpt": exc_txt,
+                    })
+                if excerpts:
+                    if cid and fid:
+                        snap.link_claim_finding(cid, fid)
+                    if cid:
+                        snap.dossier_sources_by_claim[cid] = excerpts
+                    if fid and fid not in snap.dossier_sources_by_finding:
+                        snap.dossier_sources_by_finding[fid] = excerpts
 
 
 def collect_downstream_decisions(
@@ -697,6 +1446,33 @@ def collect_downstream_decisions(
             if digest:
                 snap.source_digests[rel] = digest
 
+    # 0. Embedded Club Blue challenges (scope_critique & alternative_explanation)
+    if club_att is not None:
+        bc_path = club_att.out_dir / "embedded_blue_challenges" / "blue-challenges.json"
+        bc_doc = safe_read_json(bc_path)
+        if isinstance(bc_doc, Mapping) and isinstance(bc_doc.get("challenges"), list):
+            _record_digest(bc_path)
+            for ch in bc_doc["challenges"]:
+                if not isinstance(ch, Mapping) or not ch.get("proposition_id"):
+                    continue
+                pid_b = str(ch["proposition_id"])
+                sc_crit = normalize_redacted_text(str(ch.get("scope_critique") or "").strip()) or None
+                alt_exp = normalize_redacted_text(str(ch.get("alternative_explanation") or "").strip()) or None
+                parts_b: list[str] = []
+                if sc_crit:
+                    parts_b.append(sc_crit)
+                if alt_exp and alt_exp != sc_crit:
+                    parts_b.append(f"Alternative explanation: {alt_exp}")
+                rat_b = " ".join(parts_b).strip() or None
+                if rat_b and len(rat_b) > 520:
+                    rat_b = rat_b[:517].rstrip() + "..."
+                snap.club_blue_by_prop[pid_b] = {
+                    "disposition": str(ch.get("disposition") or "").strip() or None,
+                    "scope_critique": sc_crit,
+                    "alternative_explanation": alt_exp,
+                    "rationale": rat_b,
+                }
+
     # 1. Pre-verified & in-flight Club verification items (ISR)
     if isr_att is not None:
         pv_path = isr_att.out_dir / "independent_club_verification" / "preverified-propositions.json"
@@ -716,6 +1492,7 @@ def collect_downstream_decisions(
                     warrants_enabled=warrants_en,
                     seen_claim_ids=seen_cids,
                     stage_label="club_verification_preverified",
+                    club_blue_by_prop=snap.club_blue_by_prop,
                 )
                 if info is not None:
                     snap.club_by_prop[info.proposition_id] = info
@@ -727,6 +1504,8 @@ def collect_downstream_decisions(
                         deciding_row=info.deciding_row,
                         verifier_stance=info.verifier_disposition,
                         verifier_independent=info.verifier_independent,
+                        blue_stance=info.blue_disposition,
+                        blue_rationale=info.blue_rationale,
                         rationale=info.rationale,
                         primary_locator=info.primary_locator,
                         gaps=list(info.gaps),
@@ -747,6 +1526,7 @@ def collect_downstream_decisions(
                         warrants_enabled=False,
                         seen_claim_ids=seen_cids,
                         stage_label="club_verification_inflight",
+                        club_blue_by_prop=snap.club_blue_by_prop,
                     )
                     if info is not None:
                         snap.club_by_prop[info.proposition_id] = info
@@ -758,6 +1538,8 @@ def collect_downstream_decisions(
                             deciding_row=info.deciding_row,
                             verifier_stance=info.verifier_disposition,
                             verifier_independent=info.verifier_independent,
+                            blue_stance=info.blue_disposition,
+                            blue_rationale=info.blue_rationale,
                             rationale=info.rationale,
                             primary_locator=info.primary_locator,
                             gaps=list(info.gaps),
@@ -776,6 +1558,8 @@ def collect_downstream_decisions(
                 state_val = str(row.get("state") or "")
                 dec_row = str(row.get("deciding_row") or "")
                 f_id = str(row["promoted_finding_package_id"]) if row.get("promoted_finding_package_id") else None
+                if cid and f_id:
+                    snap.link_claim_finding(cid, f_id)
                 tri = _status_from_claim_state(state_val)
                 prev = snap.club_by_prop.get(pid)
                 rec_ref = row.get("verifier_receipt")
@@ -798,10 +1582,18 @@ def collect_downstream_decisions(
                                 loc = f"{p}:{ln}" if ln else p
                                 break
                 gap_list = [
-                    str(g.get("reason") if isinstance(g, Mapping) else g)
+                    clean_tracker_str(g.get("reason") if isinstance(g, Mapping) else g)
                     for g in (row.get("gaps") or ())
                     if (g.get("reason") if isinstance(g, Mapping) else g)
                 ]
+                b_info = snap.club_blue_by_prop.get(pid) or {}
+                b_disp = str(row.get("blue_disposition") or b_info.get("disposition") or (prev.blue_disposition if prev else "") or "") or None
+                b_rat = b_info.get("rationale") or (prev.blue_rationale if prev else None)
+                bounces = (
+                    int(row["bounces_executed"])
+                    if row.get("bounces_executed") is not None
+                    else (prev.bounces_executed if prev is not None else 0)
+                )
                 snap.club_by_prop[pid] = ClubPreverifiedInfo(
                     proposition_id=pid,
                     claim_id=cid,
@@ -812,10 +1604,12 @@ def collect_downstream_decisions(
                     verifier_disposition=v_disp,
                     verifier_independent=bool(row.get("verifier_independent", False)),
                     verifier_cell_id=str(row.get("verifier_cell_id") or "") or None,
-                    bounces_executed=prev.bounces_executed if prev is not None else 0,
+                    bounces_executed=bounces,
                     rationale=rationale,
                     primary_locator=loc,
                     gaps=gap_list,
+                    blue_disposition=b_disp,
+                    blue_rationale=b_rat,
                 )
                 crec = snap.claims.setdefault(cid, ClaimDecisionRecord(claim_id=cid))
                 crec.status = tri
@@ -827,6 +1621,10 @@ def collect_downstream_decisions(
                 if v_disp:
                     crec.verifier_stance = v_disp
                 crec.verifier_independent = bool(row.get("verifier_independent", False))
+                if b_disp and not crec.blue_stance:
+                    crec.blue_stance = b_disp
+                if b_rat and not crec.blue_rationale:
+                    crec.blue_rationale = b_rat
                 if rationale:
                     crec.rationale = rationale
                 if loc:
@@ -834,12 +1632,55 @@ def collect_downstream_decisions(
                 if gap_list:
                     crec.gaps = gap_list
 
-        # 3. ISR cells + lead_review/hunt_review spool (in-flight, unsealed, or degraded ledger)
+        # 3. ISR cells + lead_review/hunt_review spool (sealed OR in-flight)
         adj_present = (isr_att.out_dir / "review_decisions" / "adjudications.json").is_file()
-        if include_inflight or not isr_att.is_sealed or not adj_present:
+        if isr_att.is_sealed or include_inflight or not adj_present:
             _collect_inflight_isr_cells(isr_att, snap)
 
-        # 4. ISR claim_ledger / adjudications / scores_and_findings / sast-alert-accounting.json
+        # 4. ISR claim_ledger aliases / adjudications / blue-adjudication-summary / findings / sast-alert-accounting
+        proj_doc = safe_read_json(isr_att.out_dir / "claim_ledger" / "projection.json")
+        if isinstance(proj_doc, Mapping):
+            raw_p_claims = proj_doc.get("claims")
+            p_iter = raw_p_claims.values() if isinstance(raw_p_claims, Mapping) else (raw_p_claims or ())
+            for crow in p_iter:
+                if not isinstance(crow, Mapping) or not crow.get("claim_id"):
+                    continue
+                cid_p = str(crow["claim_id"])
+                for dk in ("duplicate_of", "canonical_claim_id"):
+                    if isinstance(crow.get(dk), str) and crow[dk]:
+                        snap.link_claims(cid_p, str(crow[dk]))
+                for lk in ("source_claim_ids", "merged_claim_ids"):
+                    for sc in crow.get(lk) or ():
+                        if sc:
+                            snap.link_claims(cid_p, str(sc))
+        for m_rel in ("claim_ledger/merge.json", "claim_ledger/merged_claims.json"):
+            m_doc = safe_read_json(isr_att.out_dir / m_rel)
+            if not isinstance(m_doc, Mapping):
+                continue
+            for list_key in ("claims", "merged_claims", "items"):
+                raw_mc = m_doc.get(list_key)
+                if isinstance(raw_mc, list):
+                    for mc in raw_mc:
+                        if isinstance(mc, Mapping) and mc.get("claim_id"):
+                            mc_id = str(mc["claim_id"])
+                            for lk in ("source_claim_ids", "merged_claim_ids", "raw_claim_ids"):
+                                for sc in mc.get(lk) or ():
+                                    if sc:
+                                        snap.link_claims(mc_id, str(sc))
+                            if isinstance(mc.get("duplicate_of"), str) and mc["duplicate_of"]:
+                                snap.link_claims(mc_id, str(mc["duplicate_of"]))
+                elif isinstance(raw_mc, Mapping):
+                    for mc_id, mc_val in raw_mc.items():
+                        if isinstance(mc_val, Mapping):
+                            for lk in ("source_claim_ids", "merged_claim_ids", "raw_claim_ids"):
+                                for sc in mc_val.get(lk) or ():
+                                    if sc:
+                                        snap.link_claims(str(mc_id), str(sc))
+                        elif isinstance(mc_val, list):
+                            for sc in mc_val:
+                                if isinstance(sc, str) and sc:
+                                    snap.link_claims(str(mc_id), sc)
+
         adj_path = isr_att.out_dir / "review_decisions" / "adjudications.json"
         adj_doc = safe_read_json(adj_path)
         if isinstance(adj_doc, Mapping):
@@ -855,6 +1696,29 @@ def collect_downstream_decisions(
                 crec.status = _status_from_claim_state(st)
                 crec.stage = "isr_adjudicated"
 
+        bas_path = isr_att.out_dir / "review_decisions" / "blue-adjudication-summary.json"
+        bas_doc = safe_read_json(bas_path)
+        if isinstance(bas_doc, Mapping) and isinstance(bas_doc.get("claims"), list):
+            _record_digest(bas_path)
+            for brow in bas_doc["claims"]:
+                if not isinstance(brow, Mapping) or not brow.get("claim_id"):
+                    continue
+                cid = str(brow["claim_id"])
+                cls_str = str(brow.get("classification") or "").strip() or None
+                crec = snap.claims.setdefault(cid, ClaimDecisionRecord(claim_id=cid))
+                crec.blue_classification = cls_str
+                if not crec.blue_stance and cls_str:
+                    if cls_str == "decisive_refutation" or brow.get("decisive_refutation"):
+                        crec.blue_stance = "contradicts"
+                    elif cls_str == "overridden_challenge" or brow.get("direct_challenge"):
+                        crec.blue_stance = "challenged_overridden"
+                    elif cls_str == "retained_unchallenged":
+                        crec.blue_stance = "retained_unchallenged"
+                    elif cls_str == "not_referred":
+                        crec.blue_stance = "not_referred"
+                    elif cls_str == "dismissed_non_blue":
+                        crec.blue_stance = "dismissed_non_blue"
+
         scores_path = isr_att.out_dir / "scores_and_findings" / "scores.json"
         scores_doc = safe_read_json(scores_path)
         if isinstance(scores_doc, Mapping) and isinstance(scores_doc.get("scores"), list):
@@ -866,8 +1730,12 @@ def collect_downstream_decisions(
                     if srow.get("band"):
                         crec.severity = str(srow["band"])
 
-        findings_dir = isr_att.out_dir / "scores_and_findings" / "findings"
-        if findings_dir.is_dir():
+        for findings_dir in (
+            isr_att.out_dir / "scores_and_findings" / "findings",
+            isr_att.out_dir / "independent_club_verification" / "promoted" / "findings",
+        ):
+            if not findings_dir.is_dir():
+                continue
             for ff in sorted(findings_dir.glob("*.json")):
                 fdoc = safe_read_json(ff)
                 if not isinstance(fdoc, Mapping) or not fdoc.get("claim_id"):
@@ -875,18 +1743,34 @@ def collect_downstream_decisions(
                 cid = str(fdoc["claim_id"])
                 crec = snap.claims.setdefault(cid, ClaimDecisionRecord(claim_id=cid))
                 if fdoc.get("finding_package_id"):
-                    crec.finding_package_id = str(fdoc["finding_package_id"])
+                    fid_s = str(fdoc["finding_package_id"])
+                    crec.finding_package_id = fid_s
+                    snap.link_claim_finding(cid, fid_s)
+                for lk in ("source_claim_ids", "merged_claim_ids", "raw_claim_ids"):
+                    for sc in fdoc.get(lk) or ():
+                        if sc:
+                            snap.link_claims(cid, str(sc))
+                            if crec.finding_package_id:
+                                snap.link_claim_finding(str(sc), crec.finding_package_id)
                 if fdoc.get("state"):
                     crec.state = str(fdoc["state"])
                     crec.status = _status_from_claim_state(crec.state, bucket=str(fdoc.get("bucket") or ""))
                     crec.stage = "scores_and_findings"
-                sb = fdoc.get("ship_block")
-                if isinstance(sb, Mapping):
-                    ts = sb.get("technical_severity")
-                    if isinstance(ts, Mapping) and ts.get("rating"):
-                        crec.severity = str(ts["rating"])
-                    elif isinstance(ts, str) and ts:
-                        crec.severity = ts
+                ind_blk = fdoc.get("independence")
+                if isinstance(ind_blk, Mapping) and "independent" in ind_blk and crec.verifier_independent is None:
+                    crec.verifier_independent = bool(ind_blk["independent"])
+                jv_norm, jv_rat = _normalize_judge_verdict(fdoc.get("judge_verdict"))
+                if jv_norm:
+                    crec.judge_verdict = jv_norm
+                if jv_rat and not crec.judge_rationale:
+                    crec.judge_rationale = jv_rat
+                rating, floor = _extract_finding_severity(fdoc)
+                if floor:
+                    crec.severity_floor = floor
+                if rating:
+                    crec.severity = rating
+                elif floor and not crec.severity:
+                    crec.severity = f"{floor} (floor)"
 
         for saa_rel in (
             "scores_and_findings/sast-alert-accounting.json",
@@ -896,23 +1780,42 @@ def collect_downstream_decisions(
             saa_final = safe_read_json(saa_final_path)
             if isinstance(saa_final, Mapping) and isinstance(saa_final.get("alerts"), list):
                 _record_digest(saa_final_path)
-                for a in saa_final["alerts"]:
-                    if not isinstance(a, Mapping) or not a.get("observation_id"):
-                        continue
+                alerts_list = [a for a in saa_final["alerts"] if isinstance(a, Mapping) and a.get("observation_id")]
+                is_final_saa = saa_rel.startswith("scores_and_findings/")
+                for a in alerts_list:
                     oid = str(a["observation_id"])
                     ost = snap.obs_status.setdefault(oid, ObservationReviewStatus(observation_id=oid))
                     if a.get("package_id"):
                         ost.package_id = str(a["package_id"])
                     cids = [str(c) for c in (a.get("claim_ids") or ()) if c]
-                    for cid in cids:
-                        if cid not in ost.claim_ids:
-                            ost.claim_ids.append(cid)
-                        f_id = snap.claims.get(cid).finding_package_id if cid in snap.claims else None
-                        if f_id and f_id not in ost.finding_ids:
-                            ost.finding_ids.append(f_id)
+                    if is_final_saa or cids:
+                        ost.claim_ids = list(dict.fromkeys(cids))
+                        ost.finding_ids = list(
+                            dict.fromkeys(
+                                snap.claims[cid].finding_package_id
+                                for cid in ost.claim_ids
+                                if cid in snap.claims and snap.claims[cid].finding_package_id
+                            )
+                        )
+                    c_recs = [snap.claims[c] for c in ost.claim_ids if c in snap.claims]
+                    if c_recs:
+                        best_c = next((cr for cr in c_recs if cr.status == STATUS_REAL_ISSUE), c_recs[0])
+                        ost.verifier_stance = best_c.verifier_stance or ost.verifier_stance
+                        ost.blue_stance = best_c.blue_stance or ost.blue_stance
+                        ost.judge_verdict = best_c.judge_verdict or ost.judge_verdict
+                        ost.rationale = best_c.rationale or ost.rationale
+                    elif is_final_saa:
+                        ost.verifier_stance = None
+                        ost.blue_stance = None
+                        ost.judge_verdict = None
+
                     fstates = [str(s) for s in (a.get("final_claim_states") or ()) if s]
                     disp_str = str(a.get("disposition") or "")
-                    rationale_str = str(a.get("suppression_or_rationale") or "") or None
+                    rationale_str = normalize_redacted_text(str(a.get("suppression_or_rationale") or "") or None)
+                    cell_kept_undetermined = ost.stage in {
+                        "lead_review_lens_unassigned",
+                        "lead_review_blocked",
+                    }
                     if any(s in _POSITIVE_CLAIM_STATES for s in fstates):
                         ost.status = STATUS_REAL_ISSUE
                         ost.stage = "isr_adjudicated"
@@ -921,32 +1824,140 @@ def collect_downstream_decisions(
                         ost.status = STATUS_NOT_AN_ISSUE
                         ost.stage = "isr_adjudicated"
                         ost.adjudicated_state = fstates[0]
+                    elif fstates:
+                        ost.status = STATUS_UNDETERMINED
+                        ost.stage = "isr_adjudicated"
+                        ost.adjudicated_state = fstates[0]
                     elif disp_str.startswith("complete:") and "no_proposal" in disp_str:
-                        if _is_substantive_red_refutation(rationale_str) or rationale_str in ("no_proposal", None):
+                        if not cell_kept_undetermined and (
+                            _is_substantive_red_refutation(rationale_str) or rationale_str in ("no_proposal", None)
+                        ):
                             ost.status = STATUS_NOT_AN_ISSUE
-                            ost.stage = "isr_completed_no_claim"
+                            if ost.stage != "lead_review_refuted":
+                                ost.stage = "isr_completed_no_claim"
+                    elif disp_str == "reviewed_no_claim":
+                        if not cell_kept_undetermined and (
+                            _is_substantive_red_refutation(rationale_str)
+                            or rationale_str in ("reviewed_by_red_cells_no_claim", "no_proposal", None)
+                        ):
+                            ost.status = STATUS_NOT_AN_ISSUE
+                            if ost.stage != "lead_review_refuted":
+                                ost.stage = "isr_completed_no_claim"
+                    elif disp_str.startswith("incomplete:") and is_final_saa:
+                        ost.status = STATUS_UNDETERMINED
+                        if not cell_kept_undetermined:
+                            ost.stage = disp_str
                     if rationale_str and not ost.rationale:
                         ost.rationale = rationale_str
+
+                for a in alerts_list:
+                    if str(a.get("disposition") or "") != "linked_duplicate":
+                        continue
+                    oid = str(a["observation_id"])
+                    fstates_dup = [str(s) for s in (a.get("final_claim_states") or ()) if s]
+                    if fstates_dup:
+                        continue
+                    ost = snap.obs_status.setdefault(oid, ObservationReviewStatus(observation_id=oid))
+                    if ost.stage != "queued":
+                        continue
+                    canon_oid = str(a.get("canonical_observation_id") or "").strip()
+                    canon_ost = snap.obs_status.get(canon_oid) if canon_oid else None
+                    rationale_str = normalize_redacted_text(str(a.get("suppression_or_rationale") or "") or None)
+                    if rationale_str == "clustered_with_reviewed_no_claim":
+                        if canon_ost is not None and canon_ost.stage in {
+                            "lead_review_lens_unassigned",
+                            "lead_review_blocked",
+                        }:
+                            ost.status = canon_ost.status
+                            ost.stage = canon_ost.stage
+                            ost.red_outcome = canon_ost.red_outcome
+                            ost.rationale = canon_ost.rationale or ost.rationale
+                        else:
+                            ost.status = STATUS_NOT_AN_ISSUE
+                            ost.stage = (
+                                canon_ost.stage
+                                if (canon_ost is not None and canon_ost.status == STATUS_NOT_AN_ISSUE)
+                                else "isr_completed_no_claim"
+                            )
+                            if canon_ost is not None and canon_ost.status == STATUS_NOT_AN_ISSUE and canon_ost.rationale:
+                                ost.rationale = canon_ost.rationale
+                            elif not ost.rationale:
+                                ost.rationale = rationale_str
+                    elif canon_ost is not None and canon_ost.stage != "queued":
+                        ost.status = canon_ost.status
+                        ost.stage = canon_ost.stage
+                        ost.adjudicated_state = canon_ost.adjudicated_state
+                        ost.red_outcome = canon_ost.red_outcome
+                        ost.verifier_stance = ost.verifier_stance or canon_ost.verifier_stance
+                        ost.blue_stance = ost.blue_stance or canon_ost.blue_stance
+                        ost.judge_verdict = ost.judge_verdict or canon_ost.judge_verdict
+                        ost.poc_status = ost.poc_status or canon_ost.poc_status
+                        ost.rationale = canon_ost.rationale or ost.rationale
+                        for cid in canon_ost.claim_ids:
+                            if cid not in ost.claim_ids:
+                                ost.claim_ids.append(cid)
+                        for fid in canon_ost.finding_ids:
+                            if fid not in ost.finding_ids:
+                                ost.finding_ids.append(fid)
                 break
 
-    # 5. PoC generation enrichment
+    # 5. PoC generation enrichment (source, slim_reproducer.json, compile.json, omitted_claims)
     if poc_att is not None:
         poc_path = poc_att.out_dir / "poc_generation_summary" / "poc-generation.json"
         poc_doc = safe_read_json(poc_path)
-        if isinstance(poc_doc, Mapping) and isinstance(poc_doc.get("candidates"), list):
+        if isinstance(poc_doc, Mapping):
             _record_digest(poc_path)
-            for cand in poc_doc["candidates"]:
-                if not isinstance(cand, Mapping) or not cand.get("claim_id"):
-                    continue
-                cid = str(cand["claim_id"])
-                p_status = str(cand.get("status") or "")
-                p_desc = str(cand.get("description") or p_status)
-                crec = snap.claims.setdefault(cid, ClaimDecisionRecord(claim_id=cid))
-                crec.poc_status = p_status
-                crec.poc_summary = p_desc
-                for ost in snap.obs_status.values():
-                    if cid in ost.claim_ids:
-                        ost.poc_status = p_status
+            snap.poc_execution = str(poc_doc.get("execution") or "not_performed_by_policy")
+            snap.poc_execution_policy = str(poc_doc.get("execution_policy") or "").strip() or None
+            snap.poc_runtime_verified = bool(poc_doc.get("runtime_verified", False))
+            for ocid in poc_doc.get("omitted_claims") or ():
+                if ocid:
+                    ocid_s = str(ocid).strip()
+                    if ocid_s:
+                        snap.poc_omitted_claims.add(ocid_s)
+                        crec = snap.claims.setdefault(ocid_s, ClaimDecisionRecord(claim_id=ocid_s))
+                        crec.poc_omitted_by_budget = True
+
+            if isinstance(poc_doc.get("candidates"), list):
+                for cand in poc_doc["candidates"]:
+                    if not isinstance(cand, Mapping):
+                        continue
+                    cid = str(cand.get("claim_id") or "").strip()
+                    fp_blk = cand.get("finding_package") if isinstance(cand.get("finding_package"), Mapping) else {}
+                    fid = str(fp_blk.get("finding_package_id") or cand.get("finding_package_id") or "").strip()
+                    if not cid and not fid:
+                        continue
+                    p_status = str(cand.get("status") or "")
+                    p_desc = clean_tracker_str(cand.get("description") or p_status)
+                    detail = _ingest_poc_candidate_detail(
+                        run_root,
+                        poc_att,
+                        cand,
+                        top_execution=snap.poc_execution,
+                        top_execution_policy=snap.poc_execution_policy,
+                        top_runtime_verified=snap.poc_runtime_verified,
+                    )
+                    if cid and fid:
+                        snap.link_claim_finding(cid, fid)
+                    if cid:
+                        snap.poc_by_claim[cid] = detail
+                        crec = snap.claims.setdefault(cid, ClaimDecisionRecord(claim_id=cid))
+                        crec.poc_status = p_status
+                        crec.poc_summary = p_desc
+                        crec.poc_omitted_by_budget = False
+                        for ost in snap.obs_status.values():
+                            if cid in ost.claim_ids:
+                                ost.poc_status = p_status
+                    if fid:
+                        snap.poc_by_finding[fid] = detail
+
+    # 5b. Remediation planning + validation + Dossier resolving source excerpts
+    _collect_remediation_and_dossiers(
+        run_root,
+        snap,
+        include_inflight=include_inflight,
+        record_digest=_record_digest,
+    )
 
     # 6. Final Report publication (highest authority)
     fr_doc: Mapping[str, Any] | None = final_report_doc
@@ -975,6 +1986,8 @@ def collect_downstream_decisions(
                 fid = str(item.get("finding_package_id") or "") or None
                 if not cid:
                     continue
+                if fid:
+                    snap.link_claim_finding(cid, fid)
                 st = str(item.get("state") or ("confirmed" if bucket_label == "publishable" else ""))
                 tri = _status_from_claim_state(st, bucket=bucket_label if bucket_label == "publishable" else None)
                 crec = snap.claims.setdefault(cid, ClaimDecisionRecord(claim_id=cid))
@@ -984,13 +1997,13 @@ def collect_downstream_decisions(
                     crec.state = st
                 if fid:
                     crec.finding_package_id = fid
-                sb = item.get("ship_block")
-                if isinstance(sb, Mapping):
-                    ts = sb.get("technical_severity")
-                    if isinstance(ts, Mapping) and ts.get("rating"):
-                        crec.severity = str(ts["rating"])
-                    elif isinstance(ts, str) and ts:
-                        crec.severity = ts
+                rating, floor = _extract_finding_severity(item)
+                if floor:
+                    crec.severity_floor = floor
+                if rating:
+                    crec.severity = rating
+                elif floor and not crec.severity:
+                    crec.severity = f"{floor} (floor)"
                 for pid, cinfo in list(snap.club_by_prop.items()):
                     if cinfo.claim_id == cid:
                         cinfo.status = tri
@@ -1043,48 +2056,44 @@ def _collect_inflight_isr_cells(isr_att: JobAttemptRef, snap: DownstreamDecision
                 pkg_spool_claims[pkg_id].add(cid)
 
     cells_dir = isr_att.attempt_dir / "cells"
-    if not cells_dir.is_dir():
-        return
-
     verifier_by_claim: dict[str, list[tuple[str, str | None]]] = defaultdict(list)
     blue_by_claim: dict[str, list[tuple[str, str | None]]] = defaultdict(list)
     judge_by_claim: dict[str, list[tuple[str, str | None]]] = defaultdict(list)
     red_cells: list[tuple[str | None, Mapping[str, Any]]] = []
 
-    for cf in sorted(cells_dir.glob("cell-*/attempt-*.json")):
-        cdoc = safe_read_json(cf)
-        if not isinstance(cdoc, Mapping) or cdoc.get("status") != "succeeded":
-            continue
-        res = cdoc.get("result")
-        if not isinstance(res, Mapping):
-            continue
-        rschema = str(res.get("schema") or "")
-        if rschema == "appsec-review/red-discovery-result/1":
-            basis = (res.get("package") or {}).get("basis_sha256") if isinstance(res.get("package"), Mapping) else None
-            pkg_id = basis_to_pkg.get(str(basis or "")) or (
-                str(res["package"]) if isinstance(res.get("package"), str) else None
-            )
-            red_cells.append((pkg_id, res))
-        elif rschema == "appsec-review/verifier-result/1" and res.get("claim_id"):
-            cid = str(res["claim_id"])
-            disp, rat = _extract_verifier_rationale(cdoc)
-            verifier_by_claim[cid].append((str(disp or res.get("proposed_disposition") or ""), rat))
-        elif rschema == "appsec-review/blue-result/1" and res.get("claim_id"):
-            cid = str(res["claim_id"])
-            b_disp = str(res.get("disposition") or "")
-            b_rat = str(res.get("rationale") or "").strip() or None
-            blue_by_claim[cid].append((b_disp, b_rat))
-        elif rschema == "appsec-review/judge-result/1" and res.get("claim_id"):
-            cid = str(res["claim_id"])
-            j_verd = str(res.get("verdict") or "")
-            j_rat = str(res.get("reason") or "").strip() or None
-            judge_by_claim[cid].append((j_verd, j_rat))
+    if cells_dir.is_dir():
+        for cf in sorted(cells_dir.glob("cell-*/attempt-*.json")):
+            cdoc = safe_read_json(cf)
+            if not isinstance(cdoc, Mapping) or cdoc.get("status") != "succeeded":
+                continue
+            res = cdoc.get("result")
+            if not isinstance(res, Mapping):
+                continue
+            rschema = str(res.get("schema") or "")
+            if rschema == "appsec-review/red-discovery-result/1":
+                basis = (res.get("package") or {}).get("basis_sha256") if isinstance(res.get("package"), Mapping) else None
+                pkg_id = basis_to_pkg.get(str(basis or "")) or (
+                    str(res["package"]) if isinstance(res.get("package"), str) else None
+                )
+                red_cells.append((pkg_id, res))
+            elif rschema == "appsec-review/verifier-result/1" and res.get("claim_id"):
+                cid = str(res["claim_id"])
+                disp, rat = _extract_verifier_rationale(cdoc)
+                verifier_by_claim[cid].append((str(disp or res.get("proposed_disposition") or ""), rat))
+            elif rschema == "appsec-review/blue-result/1" and res.get("claim_id"):
+                cid = str(res["claim_id"])
+                b_disp = str(res.get("disposition") or "")
+                b_rat = normalize_redacted_text(str(res.get("rationale") or "").strip()) or None
+                blue_by_claim[cid].append((b_disp, b_rat))
+            elif rschema == "appsec-review/judge-result/1" and res.get("claim_id"):
+                cid = str(res["claim_id"])
+                j_verd = str(res.get("verdict") or "")
+                j_rat = normalize_redacted_text(str(res.get("reason") or "").strip()) or None
+                judge_by_claim[cid].append((j_verd, j_rat))
 
     all_cell_claims = set(verifier_by_claim) | set(blue_by_claim) | set(judge_by_claim)
     for cid in sorted(all_cell_claims):
         existing = snap.claims.get(cid)
-        if existing is not None and existing.stage not in ("pending", "cells_inflight"):
-            continue
         v_list = verifier_by_claim.get(cid, [])
         b_list = blue_by_claim.get(cid, [])
         j_list = judge_by_claim.get(cid, [])
@@ -1094,6 +2103,27 @@ def _collect_inflight_isr_cells(isr_att: JobAttemptRef, snap: DownstreamDecision
         b_rat = b_list[-1][1] if b_list else None
         j_verd = j_list[-1][0] if j_list else None
         j_rat = j_list[-1][1] if j_list else None
+
+        b_rat_trim = (b_rat[:417].rstrip() + "...") if b_rat and len(b_rat) > 420 else b_rat
+        j_rat_trim = (j_rat[:417].rstrip() + "...") if j_rat and len(j_rat) > 420 else j_rat
+        rat = j_rat or v_rat or b_rat
+        if rat and len(rat) > 420:
+            rat = rat[:417].rstrip() + "..."
+
+        if existing is not None and existing.stage not in ("pending", "cells_inflight"):
+            if v_stance and not existing.verifier_stance:
+                existing.verifier_stance = v_stance
+            if b_stance and not existing.blue_stance:
+                existing.blue_stance = b_stance
+            if j_verd and not existing.judge_verdict:
+                existing.judge_verdict = j_verd
+            if rat and not existing.rationale:
+                existing.rationale = rat
+            if b_rat_trim and not existing.blue_rationale:
+                existing.blue_rationale = b_rat_trim
+            if j_rat_trim and not existing.judge_rationale:
+                existing.judge_rationale = j_rat_trim
+            continue
 
         v_norm = (v_stance or "").lower()
         b_norm = (b_stance or "").lower()
@@ -1112,11 +2142,6 @@ def _collect_inflight_isr_cells(isr_att: JobAttemptRef, snap: DownstreamDecision
         else:
             c_status = STATUS_UNDETERMINED
 
-        rat = j_rat or v_rat or b_rat
-        if rat and len(rat) > 420:
-            rat = rat[:417].rstrip() + "..."
-        b_rat_trim = (b_rat[:417].rstrip() + "...") if b_rat and len(b_rat) > 420 else b_rat
-        j_rat_trim = (j_rat[:417].rstrip() + "...") if j_rat and len(j_rat) > 420 else j_rat
         snap.claims[cid] = ClaimDecisionRecord(
             claim_id=cid,
             status=c_status,
@@ -1143,7 +2168,7 @@ def _collect_inflight_isr_cells(isr_att: JobAttemptRef, snap: DownstreamDecision
                 continue
             oid = str(la["observation_id"])
             outcome = str(la.get("outcome") or "")
-            reason = str(la.get("reason") or "").strip() or None
+            reason = normalize_redacted_text(str(la.get("reason") or "").strip()) or None
             linked_cids: list[str] = []
             if outcome in {"proposal", "proposed"}:
                 linked_cids = list(spool_cids)
@@ -1153,9 +2178,22 @@ def _collect_inflight_isr_cells(isr_att: JobAttemptRef, snap: DownstreamDecision
                         if prop_obj["claim_id"] not in linked_cids:
                             linked_cids.append(prop_obj["claim_id"])
                     if prop_obj and not reason and prop_obj.get("statement"):
-                        reason = str(prop_obj["statement"])
+                        reason = normalize_redacted_text(str(prop_obj["statement"]))
             if is_lead_pkg or outcome in {"proposal", "proposed"}:
                 obs_entries[oid].append((pkg_id, outcome, reason, linked_cids))
+
+    if not red_cells:
+        ll_doc = safe_read_json(isr_att.out_dir / "review_cells" / "lead-lane.json")
+        if isinstance(ll_doc, Mapping) and isinstance(ll_doc.get("lead_accounting"), Mapping):
+            for pkg_id_k, obs_map in ll_doc["lead_accounting"].items():
+                if not isinstance(obs_map, Mapping):
+                    continue
+                for oid_k, entry_v in obs_map.items():
+                    if not isinstance(entry_v, Mapping):
+                        continue
+                    outcome = str(entry_v.get("outcome") or "")
+                    rsn = normalize_redacted_text(str(entry_v.get("reason") or "").strip()) or None
+                    obs_entries[str(oid_k)].append((str(pkg_id_k), outcome, rsn, []))
 
     for oid, entries in obs_entries.items():
         ost = snap.obs_status.setdefault(oid, ObservationReviewStatus(observation_id=oid))
@@ -1212,6 +2250,10 @@ def _collect_inflight_isr_cells(isr_att: JobAttemptRef, snap: DownstreamDecision
                 ost.status = STATUS_NOT_AN_ISSUE
                 ost.stage = "lead_review_refuted"
                 ost.rationale = reasons[0][:420]
+            elif not reasons and not red_cells:
+                ost.red_outcome = "no_proposal"
+                ost.status = STATUS_NOT_AN_ISSUE
+                ost.stage = "lead_review_refuted"
             else:
                 ost.red_outcome = "no_proposal_lens_skip"
                 ost.status = STATUS_UNDETERMINED
@@ -1251,6 +2293,8 @@ def tracker_stylesheet() -> str:
         ".scorecard td.num,.scorecard th.num{text-align:right}.scorecard tr.lane-highlight{background:var(--tint)}",
         "label{display:grid;gap:.2rem;font-size:.88rem;font-weight:650}input,select,button{font:inherit;padding:.45rem;border:1px solid var(--line);border-radius:.35rem;color:var(--ink);background:var(--card);max-width:100%}button,summary{cursor:pointer}button{align-self:end}",
         ".scroll{overflow-x:auto}table{border-collapse:collapse;width:100%;background:var(--card);font-size:.92rem}th,td{text-align:left;padding:.6rem;vertical-align:top;border-bottom:1px solid var(--line)}th{background:var(--tint)}.area{overflow-wrap:anywhere}.num{white-space:nowrap}code{overflow-wrap:anywhere}summary{font-size:.85rem}details>p{margin:.4rem 0}",
+        "details>details{margin:.45rem 0;padding:.35rem .6rem;border-left:3px solid var(--line);background:var(--paper);border-radius:0 .3rem .3rem 0}",
+        "pre{margin:.4rem 0;padding:.55rem .7rem;background:var(--paper);border:1px solid var(--line);border-radius:.35rem;overflow-x:auto;font:.8rem/1.4 ui-monospace,SFMono-Regular,Consolas,monospace;max-height:22rem}pre code{overflow-wrap:normal;white-space:pre}",
         "footer{border-top:1px solid var(--line);margin-top:2rem}a:focus-visible,summary:focus-visible,select:focus-visible,input:focus-visible,button:focus-visible{outline:3px solid var(--accent)}",
         "@media print{body{background:white;color:black}main{max-width:none;padding:0}.filters,#shown,nav{display:none!important}.scroll{overflow:visible}tr,.barrow{break-inside:avoid}thead{display:table-header-group}td,th{font-size:8pt}a{color:inherit}}",
     ])
@@ -1261,9 +2305,157 @@ def render_status_pill(status: str) -> str:
     return f'<span class="{STATUS_CSS_CLASS[norm]}">{esc(STATUS_LABELS[norm])}</span>'
 
 
+def render_status_chips_html(
+    poc_status: str | None,
+    remediation: Mapping[str, Any] | None,
+) -> str:
+    parts: list[str] = []
+    if poc_status:
+        parts.append(f'<br><small><span class="tool-chip">PoC: <code>{esc(poc_status)}</code></span></small>')
+    if isinstance(remediation, Mapping):
+        rem_st = remediation.get("validation_status") or remediation.get("plan_status")
+        if rem_st:
+            parts.append(f'<br><small><span class="tool-chip">Rem: <code>{esc(rem_st)}</code></span></small>')
+    return "".join(parts)
+
+
+def render_poc_details_html(poc_detail: Mapping[str, Any] | None) -> str:
+    if not isinstance(poc_detail, Mapping):
+        return ""
+    if poc_detail.get("omitted_by_budget") and not poc_detail.get("status"):
+        return '<p class="muted"><small>PoC generation omitted by budget cap</small></p>'
+    status = str(poc_detail.get("status") or "recorded")
+    meta_bits: list[str] = [
+        f"<strong>Execution:</strong> <code>{esc(poc_detail.get('execution') or 'not_performed_by_policy')}</code> "
+        f"(runtime_verified=<code>{esc(str(bool(poc_detail.get('runtime_verified', False))).lower())}</code>)"
+    ]
+    if poc_detail.get("execution_policy"):
+        meta_bits.append(f"<strong>Policy:</strong> {esc(poc_detail['execution_policy'])}")
+    if poc_detail.get("entrypoint"):
+        ctrl = f" (negative control: <code>{esc(poc_detail['control_entrypoint'])}</code>)" if poc_detail.get("control_entrypoint") else ""
+        meta_bits.append(f"<strong>Entrypoint:</strong> <code>{esc(poc_detail['entrypoint'])}</code>{ctrl}")
+    pol_blk = poc_detail.get("policy")
+    if isinstance(pol_blk, Mapping) and pol_blk.get("verdict"):
+        viols = "; ".join(str(x) for x in (pol_blk.get("violations") or ()))
+        v_suf = f" &mdash; {esc(viols)}" if viols else ""
+        meta_bits.append(f"<strong>Policy gate:</strong> <code>{esc(pol_blk['verdict'])}</code>{v_suf}")
+    sc_blk = poc_detail.get("static_check")
+    if isinstance(sc_blk, Mapping) and sc_blk.get("status"):
+        meta_bits.append(
+            f"<strong>Static check:</strong> <code>{esc(sc_blk['status'])}</code> "
+            f"(compiler_verified=<code>{esc(str(bool(sc_blk.get('compiler_verified', False))).lower())}</code>)"
+        )
+    if poc_detail.get("reason"):
+        meta_bits.append(f"<strong>Compile / gate reason:</strong> {esc(poc_detail['reason'])}")
+
+    cmd_html = ""
+    if poc_detail.get("one_line_command"):
+        cmd_html = (
+            "<p><strong>One-line reproducer command (<code>slim_reproducer.json</code>):</strong></p>"
+            f"<pre><code>{esc(poc_detail['one_line_command'])}</code></pre>"
+        )
+
+    src_html = ""
+    if poc_detail.get("source_code"):
+        fname = poc_detail.get("source_file") or "poc_source"
+        src_html = (
+            f"<p><strong>Primary PoC harness (<code>{esc(fname)}</code>):</strong></p>"
+            f"<pre><code>{esc(poc_detail['source_code'])}</code></pre>"
+        )
+    elif poc_detail.get("standalone_code"):
+        fname = poc_detail.get("standalone_file") or "repro_standalone"
+        src_html = (
+            f"<p><strong>Standalone reproducer (<code>{esc(fname)}</code>):</strong></p>"
+            f"<pre><code>{esc(poc_detail['standalone_code'])}</code></pre>"
+        )
+
+    return (
+        f"<details><summary>PoC reproducer &amp; compile gate ({esc(status)})</summary>"
+        f"<p>{'<br>'.join(meta_bits)}</p>"
+        f"{cmd_html}{src_html}"
+        "</details>"
+    )
+
+
+def render_remediation_details_html(remediation: Mapping[str, Any] | None) -> str:
+    if not isinstance(remediation, Mapping):
+        return ""
+    status = str(remediation.get("validation_status") or remediation.get("plan_status") or "recorded")
+    bits: list[str] = []
+    if remediation.get("plan_status"):
+        bits.append(f"<strong>Plan status:</strong> <code>{esc(remediation['plan_status'])}</code>")
+    if remediation.get("validation_status"):
+        bits.append(f"<strong>Validation status:</strong> <code>{esc(remediation['validation_status'])}</code>")
+    rsn = remediation.get("validation_reason") or remediation.get("plan_reason")
+    if rsn:
+        bits.append(f"<strong>Summary:</strong> {esc(rsn)}")
+    if remediation.get("violated_invariant"):
+        bits.append(f"<strong>Violated invariant:</strong> {esc(remediation['violated_invariant'])}")
+    if remediation.get("corrected_invariant"):
+        bits.append(f"<strong>Corrected invariant:</strong> {esc(remediation['corrected_invariant'])}")
+
+    bc = remediation.get("build_comparison")
+    if isinstance(bc, Mapping) and (bc.get("status") or bc.get("reason")):
+        bc_r = f" &mdash; {esc(bc['reason'])}" if bc.get("reason") else ""
+        bits.append(f"<strong>Build comparison:</strong> <code>{esc(bc.get('status') or 'recorded')}</code>{bc_r}")
+
+    sc = remediation.get("static_checks")
+    if isinstance(sc, Mapping) and sc.get("status"):
+        flags = []
+        if sc.get("guard_pattern_detected") is not None:
+            flags.append(f"guard={str(bool(sc['guard_pattern_detected'])).lower()}")
+        if sc.get("function_names_preserved") is not None:
+            flags.append(f"fn_preserved={str(bool(sc['function_names_preserved'])).lower()}")
+        if sc.get("lexical_checks_passed") is not None:
+            flags.append(f"lexical={str(bool(sc['lexical_checks_passed'])).lower()}")
+        fl_s = f" ({', '.join(flags)})" if flags else ""
+        bits.append(f"<strong>Static checks:</strong> <code>{esc(sc['status'])}</code>{esc(fl_s)}")
+
+    sr = remediation.get("semantic_review")
+    if isinstance(sr, Mapping) and (sr.get("decision") or sr.get("status")):
+        dec_lbl = sr.get("decision") or sr.get("status")
+        sr_r = f" &mdash; {esc(sr['reason'])}" if sr.get("reason") else ""
+        bits.append(f"<strong>Semantic review:</strong> <code>{esc(dec_lbl)}</code>{sr_r}")
+
+    diff_html = ""
+    if remediation.get("unified_diff"):
+        diff_html = (
+            "<p><strong>Unified diff patch:</strong></p>"
+            f"<pre><code>{esc(remediation['unified_diff'])}</code></pre>"
+        )
+
+    return (
+        f"<details><summary>Remediation patch &amp; validation ({esc(status)})</summary>"
+        f"<p>{'<br>'.join(bits)}</p>"
+        f"{diff_html}"
+        "</details>"
+    )
+
+
+def render_dossier_sources_html(sources: Sequence[Mapping[str, Any]] | None) -> str:
+    if not sources:
+        return ""
+    valid = [s for s in sources if isinstance(s, Mapping) and s.get("excerpt")]
+    if not valid:
+        return ""
+    blocks: list[str] = []
+    for src in valid[:4]:
+        p = src.get("path") or "source"
+        sl = src.get("start_line")
+        el = src.get("end_line")
+        if sl and el and el != sl:
+            loc = f"{p}:{sl}-{el}"
+        elif sl:
+            loc = f"{p}:{sl}"
+        else:
+            loc = str(p)
+        blocks.append(f"<p><code>{esc(loc)}</code></p><pre><code>{esc(src['excerpt'])}</code></pre>")
+    return f"<details><summary>Resolving source excerpts ({len(valid[:4])})</summary>{''.join(blocks)}</details>"
+
+
 def render_sev_pill(severity: str) -> str:
     norm = (severity or "high").strip().lower()
-    cls = "sev-pill sev-critical" if norm == "critical" else "sev-pill sev-high"
+    cls = "sev-pill sev-critical" if norm.startswith("critical") else "sev-pill sev-high"
     return f'<span class="{cls}">{esc(norm.upper())}</span>'
 
 

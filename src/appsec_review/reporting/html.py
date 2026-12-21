@@ -610,11 +610,16 @@ def render_flow_svg(block: FlowDiagram, *, standalone: bool = False) -> str:
 
 
 def _flow_diagram(block: FlowDiagram) -> str:
-    badge_html = (
-        f'<span class="badge" data-state="confirmed">{esc_line(block.lane_badge)}</span>'
-        if block.lane_badge
-        else ""
-    )
+    if block.lane_badge:
+        badge_lower = block.lane_badge.lower()
+        badge_state = (
+            "insufficient_evidence"
+            if ("fallback" in badge_lower or "invariant" in badge_lower)
+            else "confirmed"
+        )
+        badge_html = f'<span class="badge" data-state="{badge_state}">{esc_line(block.lane_badge)}</span>'
+    else:
+        badge_html = ""
     cap_html = (
         f'<figcaption class="flow-cap">{esc_line(block.caption)}</figcaption>'
         if block.caption
@@ -687,8 +692,42 @@ def render_html(document: Document) -> str:
     for block in document.blocks:
         if isinstance(block, Heading) and block.level <= 2:
             toc.append(f'<li class="l{block.level}"><a href="#{esc_line(block.anchor)}">{esc_line(block.text)}</a></li>')
-    body = "\n".join(filter(None, (_block(block) for block in document.blocks)))
+    has_gap_section = any(
+        isinstance(b, Box)
+        and b.kind is BoxKind.GAP
+        and any(tok in b.title.lower() for tok in ("gap", "limitation", "could not read", "quality"))
+        for b in document.blocks
+    )
+    rendered_blocks: list[str] = []
+    if document.named_gaps and not has_gap_section:
+        gap_cut = (
+            Truncation(
+                omitted=len(document.named_gaps) - 32,
+                unit="gaps",
+                sha256=hashlib.sha256("\n".join(document.named_gaps).encode("utf-8")).hexdigest(),
+            )
+            if len(document.named_gaps) > 32
+            else None
+        )
+        rendered_blocks.append(
+            _box(
+                Box(
+                    kind=BoxKind.GAP,
+                    title="Named coverage gaps",
+                    meta=f"{len(document.named_gaps)} named gap(s)",
+                    badges=("coverage_gap",),
+                    items=(Bullets(items=tuple(document.named_gaps[:32]), omitted=gap_cut),),
+                )
+            )
+        )
+    rendered_blocks.extend(filter(None, (_block(block) for block in document.blocks)))
+    body = "\n".join(rendered_blocks)
     title = f"{document.title} {document.run_id}"
+    head_label = (
+        esc_line(document.head_label.strip().capitalize())
+        if document.head_label and document.head_label.strip()
+        else "Ledger head"
+    )
     csp_attr = _stdlib_html.escape(clean(csp_header_for_script(_OPEN_ON_PRINT)), quote=False).replace('"', "&quot;")
     return "\n".join([
         "<!doctype html>", '<html lang="en">', "<head>", '<meta charset="utf-8">',
@@ -700,7 +739,7 @@ def render_html(document: Document) -> str:
         f"<h1>{esc_line(document.title)}</h1>", f'<div class="sub">{esc_line(document.subtitle)}</div>',
         '<dl class="meta-grid">', f"<dt>Run</dt><dd><code>{esc_line(document.run_id)}</code></dd>",
         f"<dt>Status</dt><dd>{_badge(document.status_tone, document.status_badge.replace('_', ' '))}</dd>",
-        f"<dt>Ledger head</dt><dd><code>{esc_line(document.ledger_head)}</code></dd>",
+        f"<dt>{head_label}</dt><dd><code>{esc_line(document.ledger_head)}</code></dd>",
         f"<dt>Renderer</dt><dd><code>{esc_line(document.renderer)}</code></dd>", "</dl>",
         '<nav class="toc" aria-label="Contents"><div class="eyebrow">Contents</div><ol>' + "".join(toc) + "</ol></nav>",
         "</header>", "<main>", body, "</main>", "</div>", f"<script>{_OPEN_ON_PRINT}</script>", "</body>", "</html>", "",

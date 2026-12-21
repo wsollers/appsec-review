@@ -9,6 +9,7 @@ deterministic ``FlowDiagram`` projections:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import difflib
 import hashlib
 import html
 import json
@@ -33,6 +34,7 @@ from appsec_review.reporting.model import (
     Box,
     Bullets,
     Cell,
+    Code,
     Document,
     Field,
     Fields,
@@ -43,11 +45,13 @@ from appsec_review.reporting.model import (
     FlowNodeRole,
     FlowOrientation,
     Heading,
+    Item,
     PageBreak,
     Para,
     Stat,
     Stats,
     Table,
+    Truncation,
 )
 from appsec_review.reporting.tokens import BoxKind
 from appsec_review.review.models import IntegrityError
@@ -84,8 +88,16 @@ _SEVERITY_ORDER: dict[str, int] = {
     "UNSPECIFIED": 5,
 }
 _REDACT_MARKER_RE = re.compile(
-    r"(?:<redacted:(?:\d+\s+chars>|[^>\n\"']*?(?:>|\.{3}|$))|&lt;redacted:(?:\d+\s+chars&gt;|[^&\n\"']*?(?:&gt;|\.{3}|$)))",
+    r"(?:<redacted:(?:\d+\s*chars?>|[^>\n\"']*?(?:>|\.{3}|$))|&lt;redacted:(?:\d+\s*chars?&gt;|[^&\n\"']*?(?:&gt;|\.{3}|$)))",
     re.IGNORECASE,
+)
+_OWASP_GAP_RE = re.compile(r"\bowasp-gap:[0-9a-f]{16,64}\b", re.IGNORECASE)
+_EXPLICIT_PATH_RE = re.compile(
+    r"(?<![A-Za-z0-9_./:-])("
+    r"(?:[A-Za-z0-9_.-]+/)+[A-Za-z0-9_.-]+\.[A-Za-z0-9_+-]+"
+    r"|(?:(?:[A-Za-z0-9_.-]+/)*(?:CMakeLists\.txt|Makefile|Dockerfile|Cargo\.toml|go\.mod|package\.json|pyproject\.toml|pom\.xml))"
+    r"|[A-Za-z0-9_.-]+\.(?:c|cc|cpp|cxx|h|hh|hpp|py|rs|go|java|js|jsx|ts|tsx|cs|rb|swift|kt|php|scala|sh)"
+    r")(?::(\d+)(?:-(\d+))?)?"
 )
 _SLUG_INVALID_RE = re.compile(r"[^a-z0-9._-]+")
 _CWE_RE = re.compile(r"\bCWE-\d+\b", re.IGNORECASE)
@@ -116,9 +128,19 @@ def sanitize_report_text(value: Any, *, code: bool = False, single_line: bool = 
     text = "" if value is None else str(value)
     if not text:
         return ""
+    saved_gaps: list[str] = []
+
+    def _stash_gap(match: re.Match[str]) -> str:
+        idx = len(saved_gaps)
+        saved_gaps.append(match.group(0))
+        return f"__OWASP_GAP_TOK_{idx}__"
+
+    text = _OWASP_GAP_RE.sub(_stash_gap, text)
     if code:
         text = redact_code_secrets(text)
     text = redact_prose_secrets(text)
+    for idx, tok in enumerate(saved_gaps):
+        text = text.replace(f"__OWASP_GAP_TOK_{idx}__", tok)
     text = _REDACT_MARKER_RE.sub("[REDACTED]", text)
     if single_line:
         text = " ".join(text.replace("\r", " ").replace("\n", " ").split())
@@ -908,7 +930,19 @@ def _extract_severity(package: Mapping[str, Any], dossier: Mapping[str, Any]) ->
 
 
 def _extract_cwe(package: Mapping[str, Any], dossier: Mapping[str, Any], title: str) -> str:
-    for candidate in (dossier.get("weakness_cwe"), dossier.get("cwe"), package.get("cwe"), title):
+    claim = dossier.get("claim") if isinstance(dossier.get("claim"), Mapping) else {}
+    badge = dossier.get("classification_badge") if isinstance(dossier.get("classification_badge"), Mapping) else {}
+    cls = dossier.get("classification") if isinstance(dossier.get("classification"), Mapping) else {}
+    for candidate in (
+        dossier.get("weakness_cwe"),
+        claim.get("weakness_cwe"),
+        badge.get("weakness_cwe"),
+        cls.get("cwe"),
+        dossier.get("cwe"),
+        package.get("weakness_cwe"),
+        package.get("cwe"),
+        title,
+    ):
         if isinstance(candidate, str) and candidate.strip():
             match = _CWE_RE.search(candidate)
             if match:
@@ -952,56 +986,186 @@ def _infer_enclosing_symbol(dossier: Mapping[str, Any], path: str, start_line: i
     return ""
 
 
+def _is_valid_source_path(raw: str) -> bool:
+    if not raw or raw in {"-", "unspecified", "unknown", "none", "null"}:
+        return False
+    low = raw.lower()
+    if (
+        "<redacted:" in low
+        or "[redacted]" in low
+        or ":asr:" in low
+        or low.startswith(("asr:", "evrel-", "claim-", "finding-", "gap-", "owasp-gap:", "http://", "https://"))
+    ):
+        return False
+    if re.fullmatch(r"[0-9a-f]{32,64}", low):
+        return False
+    if any(ch.isspace() for ch in raw):
+        return False
+    return "/" in raw or "." in raw or raw in {"Makefile", "Dockerfile", "CMakeLists.txt"}
+
+
+def _parse_locator_string(raw_loc: str) -> tuple[str, int, int] | None:
+    txt = raw_loc.strip()
+    if not txt:
+        return None
+    low = txt.lower()
+    if "<redacted:" in low or "[redacted]" in low or ":asr:" in low or low.startswith(("asr:", "owasp-gap:")):
+        return None
+    head = txt.split("@", 1)[0].split("#", 1)[0].strip()
+    if not head:
+        return None
+    m = re.match(r"^(?P<path>.+?):(?P<sline>\d+)(?:-(?P<eline>\d+)|:\d+(?:-\d+)?)?$", head)
+    if m:
+        path = _norm_path(m.group("path"))
+        sline = max(0, int(m.group("sline")))
+        eline = max(sline, int(m.group("eline") or sline))
+    else:
+        path = _norm_path(head)
+        sline, eline = 0, 0
+    if not _is_valid_source_path(path):
+        return None
+    return path, sline, eline
+
+
 def _extract_primary_location(dossier: Mapping[str, Any]) -> tuple[str, int, int, str]:
     primary = dossier.get("primary_location")
     if isinstance(primary, Mapping) and primary.get("path"):
         path = _norm_path(primary.get("path"))
-        sline = max(0, int(primary.get("start_line") or primary.get("line") or 0))
-        eline = max(sline, int(primary.get("end_line") or sline))
-        sym = str(primary.get("symbol") or primary.get("function") or "")
-        if not sym:
-            sym = _infer_enclosing_symbol(dossier, path, sline)
-        return path or "unspecified", sline, eline, sym
+        if _is_valid_source_path(path):
+            sline = max(0, int(primary.get("start_line") or primary.get("line") or 0))
+            eline = max(sline, int(primary.get("end_line") or sline))
+            sym = str(primary.get("symbol") or primary.get("function") or "")
+            if not sym:
+                sym = _infer_enclosing_symbol(dossier, path, sline)
+            return path, sline, eline, sym
 
-    for list_key in ("finding_path_rows", "taint_path_timeline", "sources", "locations"):
+    for list_key in ("finding_path_rows", "taint_path_timeline", "sources", "excerpts", "locations"):
         rows = dossier.get(list_key)
         if not isinstance(rows, Sequence) or isinstance(rows, (str, bytes)) or not rows:
             continue
         selected_row: Mapping[str, Any] | None = None
         for row in rows:
-            if isinstance(row, Mapping) and str(row.get("role") or "").lower() == "sink" and row.get("path"):
+            if not isinstance(row, Mapping):
+                continue
+            r_path = row.get("path") or ((row.get("location") or {}).get("path") if isinstance(row.get("location"), Mapping) else None)
+            if str(row.get("role") or "").lower() == "sink" and r_path and _is_valid_source_path(_norm_path(r_path)):
                 selected_row = row
                 break
         if selected_row is None:
             for row in rows:
-                if isinstance(row, Mapping) and row.get("path"):
+                if not isinstance(row, Mapping):
+                    continue
+                r_path = row.get("path") or ((row.get("location") or {}).get("path") if isinstance(row.get("location"), Mapping) else None)
+                if r_path and _is_valid_source_path(_norm_path(r_path)):
                     selected_row = row
                     break
         if selected_row is not None:
-            path = _norm_path(selected_row.get("path"))
-            sline = max(0, int(selected_row.get("start_line") or selected_row.get("line") or 0))
-            eline = max(sline, int(selected_row.get("end_line") or sline))
+            loc_map = selected_row.get("location") if isinstance(selected_row.get("location"), Mapping) else {}
+            path = _norm_path(selected_row.get("path") or loc_map.get("path"))
+            sline = max(
+                0,
+                int(
+                    selected_row.get("start_line")
+                    or selected_row.get("excerpt_start_line")
+                    or selected_row.get("line")
+                    or loc_map.get("start_line")
+                    or 0
+                ),
+            )
+            eline = max(
+                sline,
+                int(
+                    selected_row.get("end_line")
+                    or selected_row.get("excerpt_end_line")
+                    or loc_map.get("end_line")
+                    or sline
+                ),
+            )
             sym = str(selected_row.get("symbol") or selected_row.get("function") or selected_row.get("operation") or "")
-            if path:
+            if _is_valid_source_path(path):
                 if not sym:
                     sym = _infer_enclosing_symbol(dossier, path, sline)
                 return path, sline, eline, sym
 
     evidence = dossier.get("evidence")
     if isinstance(evidence, Sequence) and not isinstance(evidence, (str, bytes)):
-        for row in evidence:
-            if not isinstance(row, Mapping):
-                continue
-            loc = row.get("locator") if isinstance(row.get("locator"), Mapping) else row
+        ordered_ev = sorted(
+            (r for r in evidence if isinstance(r, Mapping)),
+            key=lambda r: 0 if str(r.get("admissibility") or "").lower() == "direct" else 1,
+        )
+        for row in ordered_ev:
+            raw_loc = row.get("locator")
+            if isinstance(raw_loc, str):
+                parsed = _parse_locator_string(raw_loc)
+                if parsed is not None:
+                    path, sline, eline = parsed
+                    sym = str(row.get("symbol") or "") or _infer_enclosing_symbol(dossier, path, sline)
+                    return path, sline, eline, sym
+            loc = raw_loc if isinstance(raw_loc, Mapping) else row
             if isinstance(loc, Mapping) and loc.get("path"):
                 path = _norm_path(loc.get("path"))
-                sline = max(0, int(loc.get("start_line") or loc.get("line") or 0))
-                eline = max(sline, int(loc.get("end_line") or sline))
-                sym = str(loc.get("symbol") or "")
-                if path:
-                    if not sym:
-                        sym = _infer_enclosing_symbol(dossier, path, sline)
+                if _is_valid_source_path(path):
+                    sline = max(0, int(loc.get("start_line") or loc.get("line") or 0))
+                    eline = max(sline, int(loc.get("end_line") or sline))
+                    sym = str(loc.get("symbol") or "") or _infer_enclosing_symbol(dossier, path, sline)
                     return path, sline, eline, sym
+
+    rem = dossier.get("remediation")
+    rem_rows = (
+        [rem]
+        if isinstance(rem, Mapping)
+        else ([r for r in rem if isinstance(r, Mapping)] if isinstance(rem, Sequence) and not isinstance(rem, (str, bytes)) else [])
+    )
+    for r in rem_rows:
+        patch = r.get("patch")
+        if isinstance(patch, Mapping):
+            for f_entry in (patch.get("files") or ()):
+                if isinstance(f_entry, Mapping) and f_entry.get("path"):
+                    path = _norm_path(f_entry.get("path"))
+                    if _is_valid_source_path(path):
+                        sym = _infer_enclosing_symbol(dossier, path, 0)
+                        return path, 0, 0, sym
+
+    guide = dossier.get("remediation_guide") if isinstance(dossier.get("remediation_guide"), Mapping) else {}
+    diff_txt = str(guide.get("proposed_diff") or "")
+    for dline in diff_txt.splitlines():
+        if dline.startswith("+++ b/"):
+            cand_path = _norm_path(dline.removeprefix("+++ b/"))
+            if _is_valid_source_path(cand_path):
+                return cand_path, 0, 0, _infer_enclosing_symbol(dossier, cand_path, 0)
+
+    finding_map = dossier.get("finding") if isinstance(dossier.get("finding"), Mapping) else {}
+    claim_map = dossier.get("claim") if isinstance(dossier.get("claim"), Mapping) else {}
+    for direct_path in (finding_map.get("path"), dossier.get("path")):
+        if isinstance(direct_path, str):
+            parsed = _parse_locator_string(direct_path)
+            if parsed is not None:
+                p, sl, el = parsed
+                return p, sl, el, _infer_enclosing_symbol(dossier, p, sl)
+
+    prose_candidates: list[str] = []
+    for r in rem_rows:
+        for iface in (r.get("affected_interfaces") or ()):
+            if isinstance(iface, str):
+                prose_candidates.append(iface)
+    for field_val in (
+        claim_map.get("statement"),
+        dossier.get("statement"),
+        dossier.get("violated_invariant"),
+        guide.get("violated_invariant"),
+        dossier.get("title"),
+        finding_map.get("title"),
+    ):
+        if isinstance(field_val, str) and field_val:
+            prose_candidates.append(field_val)
+    for text_blob in prose_candidates:
+        m = _EXPLICIT_PATH_RE.search(text_blob)
+        if m:
+            cand_path = _norm_path(m.group(1))
+            if _is_valid_source_path(cand_path):
+                sl = int(m.group(2)) if m.group(2) else 0
+                el = max(sl, int(m.group(3)) if m.group(3) else sl)
+                return cand_path, sl, el, _infer_enclosing_symbol(dossier, cand_path, sl)
 
     return "unspecified", 0, 0, ""
 
@@ -1013,18 +1177,25 @@ def _format_location_display(path: str, start_line: int, end_line: int) -> str:
 
 
 def _extract_violated_invariant(dossier: Mapping[str, Any]) -> str:
-    for key in ("violated_invariant", "statement"):
-        val = dossier.get(key)
-        if isinstance(val, str) and val.strip():
-            return sanitize_report_text(val, code=True, max_len=600)
-    guide = dossier.get("remediation_guide")
-    if isinstance(guide, Mapping):
+    claim = dossier.get("claim") if isinstance(dossier.get("claim"), Mapping) else {}
+    guide = dossier.get("remediation_guide") if isinstance(dossier.get("remediation_guide"), Mapping) else {}
+    for candidate in (
+        dossier.get("violated_invariant"),
+        dossier.get("statement"),
+        claim.get("statement"),
+        guide.get("violated_invariant")
+        if guide.get("violated_invariant") != "Not recorded in upstream remediation plan."
+        else None,
+    ):
+        if isinstance(candidate, str) and candidate.strip():
+            return sanitize_report_text(candidate, code=True, max_len=600)
+    if guide:
         steps = guide.get("concrete_fix_steps")
         if isinstance(steps, Sequence) and not isinstance(steps, (str, bytes)) and steps:
             first = str(steps[0] or "").strip()
             if first:
                 return sanitize_report_text(first, code=True, max_len=600)
-    pred = dossier.get("security_predicate")
+    pred = dossier.get("security_predicate") or claim.get("security_predicate")
     if isinstance(pred, str) and pred.strip():
         return sanitize_report_text(f"Security predicate violated: {pred}", max_len=300)
     return "Unspecified security invariant violation"
@@ -1537,6 +1708,195 @@ def build_diagram_3c(
     )
     return fallback, "dossier_cfg_fallback", reason_note
 
+def _load_ledger_and_club_fallbacks(
+    gate: Mapping[str, Any],
+    run_root: Path | None,
+) -> tuple[dict[str, Mapping[str, Any]], dict[str, list[Mapping[str, Any]]], dict[str, Mapping[str, Any]], dict[str, list[Mapping[str, Any]]]]:
+    claims_by_id: dict[str, Mapping[str, Any]] = {}
+    rels_by_claim: dict[str, list[Mapping[str, Any]]] = {}
+    promoted_findings: dict[str, Mapping[str, Any]] = {}
+    promoted_rels: dict[str, list[Mapping[str, Any]]] = {}
+    if run_root is None:
+        return claims_by_id, rels_by_claim, promoted_findings, promoted_rels
+
+    from appsec_review.jobs.bound_artifacts import read_bound_json
+
+    bindings_by_path = {
+        str(b["path"]): {"path": str(b["path"]), "sha256": str(b["sha256"])}
+        for b in (gate.get("bindings") or ())
+        if isinstance(b, Mapping) and b.get("path") and b.get("sha256")
+    }
+
+    def _safe_bound_or_file_json(rel_path: str, ref: Mapping[str, Any] | None = None) -> Mapping[str, Any] | None:
+        eff_ref = ref if (isinstance(ref, Mapping) and ref.get("path") and ref.get("sha256")) else bindings_by_path.get(rel_path)
+        if eff_ref is None:
+            return None
+        try:
+            loaded = read_bound_json(run_root, {"path": str(eff_ref["path"]), "sha256": str(eff_ref["sha256"])})
+            return loaded if isinstance(loaded, Mapping) else None
+        except Exception:
+            return None
+
+    proj_doc: Mapping[str, Any] | None = None
+    gate_inputs = gate.get("inputs") if isinstance(gate.get("inputs"), Mapping) else {}
+    proj_ref = gate_inputs.get("projection")
+    if isinstance(proj_ref, Mapping) and isinstance(proj_ref.get("path"), str):
+        proj_doc = _safe_bound_or_file_json(str(proj_ref["path"]), proj_ref)
+    if proj_doc is None:
+        for b_path in sorted(bindings_by_path):
+            if b_path.endswith("/projection.json"):
+                proj_doc = _safe_bound_or_file_json(b_path)
+                if proj_doc is not None:
+                    break
+
+    if isinstance(proj_doc, Mapping):
+        for cl in (proj_doc.get("claims") or ()):
+            if isinstance(cl, Mapping) and cl.get("claim_id"):
+                claims_by_id[str(cl["claim_id"])] = cl
+        if isinstance(proj_doc.get("relations"), Mapping):
+            for cid, rlist in proj_doc["relations"].items():
+                if isinstance(rlist, Sequence) and not isinstance(rlist, (str, bytes)):
+                    rels_by_claim.setdefault(str(cid), []).extend(r for r in rlist if isinstance(r, Mapping))
+        for rel in (proj_doc.get("evidence_relations") or ()):
+            if isinstance(rel, Mapping) and rel.get("claim_id"):
+                rels_by_claim.setdefault(str(rel["claim_id"]), []).append(rel)
+
+    promoted_f_paths = sorted(p for p in bindings_by_path if "/independent_club_verification/promoted/findings/" in p and p.endswith(".json"))
+    promoted_r_paths = sorted(p for p in bindings_by_path if "/independent_club_verification/promoted/relations/" in p and p.endswith(".json"))
+
+    for rel_p in promoted_f_paths:
+        fdoc = _safe_bound_or_file_json(rel_p)
+        if isinstance(fdoc, Mapping):
+            pid = str(fdoc.get("finding_package_id") or "")
+            cid = str(fdoc.get("claim_id") or "")
+            if pid:
+                promoted_findings[pid] = fdoc
+            if cid and cid not in promoted_findings:
+                promoted_findings[cid] = fdoc
+
+    for rel_p in promoted_r_paths:
+        rdoc = _safe_bound_or_file_json(rel_p)
+        if isinstance(rdoc, Mapping) and isinstance(rdoc.get("relations"), Sequence) and not isinstance(rdoc.get("relations"), (str, bytes)):
+            rlist = [r for r in rdoc["relations"] if isinstance(r, Mapping)]
+            pid = str(rdoc.get("finding_package_id") or "")
+            cid = str(rdoc.get("claim_id") or "")
+            if pid:
+                promoted_rels[pid] = rlist
+            if cid and cid not in promoted_rels:
+                promoted_rels[cid] = rlist
+
+    return claims_by_id, rels_by_claim, promoted_findings, promoted_rels
+
+
+def _synthesize_fallback_dossier(
+    pkg_id: str,
+    pkg_row: Mapping[str, Any],
+    *,
+    section: str,
+    claims_by_id: Mapping[str, Mapping[str, Any]],
+    rels_by_claim: Mapping[str, Sequence[Mapping[str, Any]]],
+    promoted_findings: Mapping[str, Mapping[str, Any]],
+    promoted_rels: Mapping[str, Sequence[Mapping[str, Any]]],
+) -> dict[str, Any]:
+    raw_cid = str(pkg_row.get("claim_id") or "")
+    prom_f = promoted_findings.get(pkg_id) or (promoted_findings.get(raw_cid) if raw_cid else None) or {}
+    merged_pkg = {**prom_f, **pkg_row}
+    cid = str(merged_pkg.get("claim_id") or pkg_id)
+    claim_doc = claims_by_id.get(cid) or {}
+    ev_rows = list(
+        promoted_rels.get(pkg_id)
+        or (promoted_rels.get(cid) if cid else None)
+        or (rels_by_claim.get(cid) if cid else None)
+        or merged_pkg.get("evidence")
+        or ()
+    )
+    default_state = "confirmed" if section == "publishable" else "supported"
+    state_val = merged_pkg.get("state") or claim_doc.get("state") or default_state
+    stmt_val = (
+        claim_doc.get("statement")
+        or merged_pkg.get("summary")
+        or merged_pkg.get("title")
+        or "Gate-certified defect without bound dossier."
+    )
+    cwe_val = merged_pkg.get("weakness_cwe") or merged_pkg.get("cwe") or claim_doc.get("weakness_cwe")
+    pred_val = (
+        merged_pkg.get("security_predicate")
+        or claim_doc.get("security_predicate")
+        or merged_pkg.get("domain")
+        or "security_defect"
+    )
+    return {
+        "dossier_id": "dossier-00000000" + hashlib.sha256(pkg_id.encode("utf-8")).hexdigest()[:56],
+        "title": merged_pkg.get("title") or cwe_val or cid,
+        "state": state_val,
+        "lane": merged_pkg.get("lane") or claim_doc.get("lane"),
+        "weakness_cwe": cwe_val,
+        "security_predicate": pred_val,
+        "statement": stmt_val,
+        "finding": dict(merged_pkg),
+        "claim": {
+            "claim_id": cid,
+            "state": state_val,
+            "statement": stmt_val,
+            "weakness_cwe": cwe_val,
+            "security_predicate": pred_val,
+            "preconditions": list(claim_doc.get("preconditions") or ()),
+        },
+        "evidence": ev_rows,
+        "scores": list(merged_pkg.get("scores") or ()),
+        "ship_block": merged_pkg.get("ship_block"),
+        "excerpts": list(merged_pkg.get("excerpts") or ()),
+    }
+
+
+def collect_report_dossiers(
+    gate: Mapping[str, Any],
+    bound_dossiers: Mapping[str, tuple[Mapping[str, Any], Mapping[str, str]]],
+    *,
+    include_backlog: bool = True,
+    run_root: Path | None = None,
+) -> dict[str, Mapping[str, Any]]:
+    """Build a complete ``finding_package_id -> dossier`` mapping including synthesized ledger/Club fallbacks."""
+    out: dict[str, Mapping[str, Any]] = {
+        str(pid): (val[0] if isinstance(val, tuple) else val)
+        for pid, val in bound_dossiers.items()
+    }
+    packages_by_id = {
+        str(pkg["finding_package_id"]): pkg
+        for pkg in gate.get("packages", ())
+        if isinstance(pkg, Mapping) and pkg.get("finding_package_id")
+    }
+    buckets = gate.get("buckets") or {}
+    pub_ids = [
+        str(pid) for pid in (buckets.get("publishable") or [
+            p["finding_package_id"] for p in gate.get("packages", ())
+            if isinstance(p, Mapping) and p.get("bucket") == "publishable"
+        ])
+        if str(pid) in packages_by_id
+    ]
+    bkl_ids = [
+        str(pid) for pid in (buckets.get("verification_backlog") or [
+            p["finding_package_id"] for p in gate.get("packages", ())
+            if isinstance(p, Mapping) and p.get("bucket") == "verification_backlog"
+        ])
+        if include_backlog and str(pid) in packages_by_id
+    ]
+    missing = [(sec, pid) for sec, ids in (("publishable", pub_ids), ("backlog", bkl_ids)) for pid in ids if pid not in out]
+    if missing:
+        claims_by_id, rels_by_claim, prom_f, prom_r = _load_ledger_and_club_fallbacks(gate, run_root)
+        for sec, pid in missing:
+            out[pid] = _synthesize_fallback_dossier(
+                pid,
+                packages_by_id[pid],
+                section=sec,
+                claims_by_id=claims_by_id,
+                rels_by_claim=rels_by_claim,
+                promoted_findings=prom_f,
+                promoted_rels=prom_r,
+            )
+    return out
+
+
 def build_detailed_finding_report(
     gate: Mapping[str, Any],
     bound_dossiers: Mapping[str, tuple[Mapping[str, Any], Mapping[str, str]]],
@@ -1554,6 +1914,7 @@ def build_detailed_finding_report(
     max_cfg_nodes: int = 14,
     exe_viewer_graphs: Mapping[str, Mapping[str, Any]] | None = None,
     extra_limitations: Sequence[Mapping[str, str]] = (),
+    run_root: Path | None = None,
 ) -> tuple[dict[str, Any], dict[str, dict[str, FlowDiagram]]]:
     packages_by_id = {
         str(pkg["finding_package_id"]): pkg
@@ -1573,7 +1934,7 @@ def build_detailed_finding_report(
             p["finding_package_id"] for p in gate.get("packages", ())
             if isinstance(p, Mapping) and p.get("bucket") == "verification_backlog"
         ])
-        if include_backlog and str(pid) in packages_by_id and str(pid) in bound_dossiers
+        if include_backlog and str(pid) in packages_by_id
     ]
 
     attachments = gate.get("attachments") or {}
@@ -1587,43 +1948,52 @@ def build_detailed_finding_report(
         for row in (attachments.get("remediation_planning") or ())
         if isinstance(row, Mapping)
     }
-    poc_by_pkg = {
-        str(row.get("finding_package_id") or ""): row
-        for row in (attachments.get("poc_generation") or ())
-        if isinstance(row, Mapping) and row.get("finding_package_id")
-    }
-    poc_by_claim = {
-        str(row.get("claim_id") or ""): row
-        for row in (attachments.get("poc_generation") or ())
-        if isinstance(row, Mapping) and row.get("claim_id")
-    }
+    poc_by_pkg: dict[str, Mapping[str, Any]] = {}
+    poc_by_claim: dict[str, Mapping[str, Any]] = {}
+    for row in (attachments.get("poc_generation") or ()):
+        if not isinstance(row, Mapping):
+            continue
+        row_finding = row.get("finding") if isinstance(row.get("finding"), Mapping) else {}
+        pid_key = str(row_finding.get("finding_package_id") or row.get("finding_package_id") or "")
+        cid_key = str(row_finding.get("claim_id") or row.get("claim_id") or "")
+        if pid_key:
+            poc_by_pkg[pid_key] = row
+        if cid_key:
+            poc_by_claim[cid_key] = row
+
+    needs_synth = any(pid not in bound_dossiers for pid in (*publishable_ids, *backlog_ids))
+    claims_by_id, rels_by_claim, prom_findings, prom_rels = (
+        _load_ledger_and_club_fallbacks(gate, run_root) if needs_synth else ({}, {}, {}, {})
+    )
 
     synthesized_limitations: list[dict[str, str]] = []
     selected_rows: list[tuple[str, str, Mapping[str, Any], Mapping[str, Any], Mapping[str, str]]] = []
     for section, id_list in (("publishable", publishable_ids), ("backlog", backlog_ids)):
         for pkg_id in id_list:
             if pkg_id not in bound_dossiers:
-                if section != "publishable":
-                    continue
                 pkg_row = packages_by_id[pkg_id]
-                dossier_doc = {
-                    "dossier_id": "dossier-00000000" + hashlib.sha256(pkg_id.encode("utf-8")).hexdigest()[:56],
-                    "finding": dict(pkg_row),
-                    "claim": {
-                        "claim_id": pkg_row.get("claim_id") or pkg_id,
-                        "state": pkg_row.get("state") or "confirmed",
-                        "statement": pkg_row.get("summary") or pkg_row.get("title") or "Gate-certified defect without bound dossier.",
-                        "weakness_cwe": pkg_row.get("weakness_cwe") or pkg_row.get("cwe"),
-                        "security_predicate": pkg_row.get("security_predicate") or pkg_row.get("domain") or "security_defect",
-                    },
-                    "excerpts": list(pkg_row.get("excerpts") or ()),
-                }
+                dossier_doc = _synthesize_fallback_dossier(
+                    pkg_id,
+                    pkg_row,
+                    section=section,
+                    claims_by_id=claims_by_id,
+                    rels_by_claim=rels_by_claim,
+                    promoted_findings=prom_findings,
+                    promoted_rels=prom_rels,
+                )
+                eff_pkg = dossier_doc["finding"]
                 dossier_ref = {"path": str(gate_document["path"]), "sha256": str(gate_document["sha256"])}
-                synthesized_limitations.append({
-                    "code": "dossier_unavailable_for_publishable_defect",
-                    "reason": f"Publishable package {pkg_id} has no bound dossier in gate attachments; rendered from certified gate package metadata.",
-                })
-                selected_rows.append((section, pkg_id, pkg_row, dossier_doc, dossier_ref))
+                if section == "publishable":
+                    synthesized_limitations.append({
+                        "code": "dossier_unavailable_for_publishable_defect",
+                        "reason": f"Publishable package {pkg_id} has no bound dossier in gate attachments; rendered from certified gate package metadata.",
+                    })
+                else:
+                    synthesized_limitations.append({
+                        "code": "dossier_unavailable_for_backlog_defect",
+                        "reason": f"Backlog package {pkg_id} has no bound dossier in gate attachments; rendered from certified gate package and claim-ledger metadata.",
+                    })
+                selected_rows.append((section, pkg_id, eff_pkg, dossier_doc, dossier_ref))
                 continue
             dossier_doc, dossier_ref = bound_dossiers[pkg_id]
             selected_rows.append((section, pkg_id, packages_by_id[pkg_id], dossier_doc, dossier_ref))
@@ -2038,20 +2408,397 @@ def render_detailed_markdown(report: Mapping[str, Any]) -> str:
     return markdown
 
 
+def _severity_badge_tone(severity: str) -> str:
+    norm = severity.strip().upper()
+    if norm in {"CRITICAL", "HIGH"}:
+        return "contradicted"
+    if norm == "MEDIUM":
+        return "insufficient_evidence"
+    if norm in {"LOW", "INFO"}:
+        return "not_exploitable_in_observed_configuration"
+    return "unresolved"
+
+
+def _sanitize_code_block(
+    raw: Any,
+    *,
+    max_lines: int = 80,
+    max_chars: int = 8000,
+) -> tuple[str, Truncation | None]:
+    text = "" if raw is None else str(raw)
+    if not text:
+        return "", None
+    saved_gaps: list[str] = []
+
+    def _stash_gap(match: re.Match[str]) -> str:
+        idx = len(saved_gaps)
+        saved_gaps.append(match.group(0))
+        return f"__OWASP_GAP_TOK_{idx}__"
+
+    text = _OWASP_GAP_RE.sub(_stash_gap, text)
+    text = redact_code_secrets(text)
+    text = redact_prose_secrets(text)
+    for idx, tok in enumerate(saved_gaps):
+        text = text.replace(f"__OWASP_GAP_TOK_{idx}__", tok)
+    text = _REDACT_MARKER_RE.sub("[REDACTED]", text)
+    text = text.replace("\r\n", "\n").replace("\r", "\n").strip("\n")
+    all_lines = text.split("\n") if text else []
+    kept_lines = [ln[:320] for ln in all_lines[:max_lines]]
+    kept = "\n".join(kept_lines)
+    if len(kept) > max_chars:
+        kept = kept[:max_chars]
+    if kept == text:
+        return kept, None
+    omitted_lines = max(len(all_lines) - len(kept.split("\n")), 0)
+    if omitted_lines > 0:
+        return kept, Truncation(omitted=omitted_lines, unit="lines", sha256=hashlib.sha256(text.encode("utf-8")).hexdigest())
+    return kept, Truncation(
+        omitted=max(len(text) - len(kept), 1),
+        unit="chars",
+        sha256=hashlib.sha256(text.encode("utf-8")).hexdigest(),
+    )
+
+
+def _rebuild_unified_patch_diff(
+    patch_obj: Mapping[str, Any] | None,
+    sources: Sequence[Mapping[str, Any]],
+) -> str | None:
+    if not isinstance(patch_obj, Mapping):
+        return None
+    files = patch_obj.get("files")
+    if not isinstance(files, Sequence) or isinstance(files, (str, bytes)) or not files:
+        return None
+
+    line_maps: dict[str, dict[int, str]] = {}
+    for src in sources:
+        if not isinstance(src, Mapping):
+            continue
+        loc = src.get("location") if isinstance(src.get("location"), Mapping) else {}
+        src_path = _norm_path(src.get("path") or loc.get("path") or "")
+        sline = src.get("start_line") or src.get("excerpt_start_line") or loc.get("start_line")
+        excerpt = str(src.get("excerpt") or "")
+        if not src_path or not isinstance(sline, int) or isinstance(sline, bool) or sline < 1 or not excerpt:
+            continue
+        bucket = line_maps.setdefault(src_path, {})
+        for offset, ltxt in enumerate(excerpt.splitlines()):
+            bucket.setdefault(sline + offset, ltxt)
+
+    diff_lines: list[str] = []
+    for file_entry in files:
+        if not isinstance(file_entry, Mapping):
+            continue
+        rel_path = _norm_path(file_entry.get("path") or "unspecified") or "unspecified"
+        edits = file_entry.get("edits")
+        if not isinstance(edits, Sequence) or isinstance(edits, (str, bytes)) or not edits:
+            continue
+        is_new_file = bool(file_entry.get("absence_proof")) and not file_entry.get("before_sha256")
+        from_hdr = "/dev/null" if is_new_file else f"a/{rel_path}"
+        to_hdr = f"b/{rel_path}"
+        file_hunks: list[str] = []
+        known_lines = line_maps.get(rel_path, {})
+        sorted_line_nos = sorted(known_lines)
+
+        for edit in edits:
+            if not isinstance(edit, Mapping):
+                continue
+            old_raw = str(edit.get("old") or "")
+            new_raw = str(edit.get("new") or "")
+            if not old_raw and not new_raw:
+                continue
+            old_seq = old_raw.splitlines()
+            new_seq = new_raw.splitlines()
+            start_byte = edit.get("start")
+            end_byte = edit.get("end")
+            byte_tag = (
+                f"bytes [{start_byte}, {end_byte})"
+                if isinstance(start_byte, int) and isinstance(end_byte, int)
+                else ""
+            )
+
+            matched_start: int | None = None
+            if old_seq and sorted_line_nos:
+                n_old = len(old_seq)
+                for candidate_ln in sorted_line_nos:
+                    if all((candidate_ln + k) in known_lines for k in range(n_old)):
+                        if [known_lines[candidate_ln + k] for k in range(n_old)] == old_seq:
+                            matched_start = candidate_ln
+                            break
+
+            if matched_start is not None:
+                ctx_before: list[str] = []
+                ln = matched_start - 1
+                while len(ctx_before) < 3 and ln in known_lines:
+                    ctx_before.insert(0, known_lines[ln])
+                    ln -= 1
+                ctx_after: list[str] = []
+                ln = matched_start + len(old_seq)
+                while len(ctx_after) < 3 and ln in known_lines:
+                    ctx_after.append(known_lines[ln])
+                    ln += 1
+                win_start = matched_start - len(ctx_before)
+                before_win = [*ctx_before, *old_seq, *ctx_after]
+                after_win = [*ctx_before, *new_seq, *ctx_after]
+                raw_hunk = list(difflib.unified_diff(before_win, after_win, n=3, lineterm=""))
+                for hline in raw_hunk[2:]:
+                    if hline.startswith("@@ ") and win_start > 1:
+                        parts = hline.split(" ")
+                        if len(parts) >= 4 and parts[1].startswith("-") and parts[2].startswith("+"):
+                            def _shift_spec(spec: str, prefix: str) -> str:
+                                body = spec[1:]
+                                if "," in body:
+                                    s_ln, s_cnt = body.split(",", 1)
+                                    shifted = int(s_ln) + win_start - 1 if int(s_ln) > 0 else 0
+                                    return f"{prefix}{shifted},{s_cnt}"
+                                shifted = int(body) + win_start - 1 if int(body) > 0 else 0
+                                return f"{prefix}{shifted}"
+                            shifted_hdr = f"@@ {_shift_spec(parts[1], '-')} {_shift_spec(parts[2], '+')} @@"
+                            if byte_tag:
+                                shifted_hdr = f"{shifted_hdr} {byte_tag}"
+                            file_hunks.append(shifted_hdr)
+                            continue
+                    file_hunks.append(hline)
+            else:
+                raw_hunk = list(difflib.unified_diff(old_seq, new_seq, n=3, lineterm=""))
+                for hline in raw_hunk[2:]:
+                    if hline.startswith("@@ ") and byte_tag:
+                        file_hunks.append(f"{hline} {byte_tag}")
+                    else:
+                        file_hunks.append(hline)
+
+        if file_hunks:
+            diff_lines.append(f"--- {from_hdr}")
+            diff_lines.append(f"+++ {to_hdr}")
+            diff_lines.extend(file_hunks)
+
+    return "\n".join(diff_lines) if diff_lines else None
+
+
+def _resolve_dossier_lookup(
+    report: Mapping[str, Any],
+    dossiers_by_pkg: Mapping[str, Any] | None,
+    run_root: Path | None,
+) -> dict[str, Mapping[str, Any]]:
+    lookup: dict[str, Mapping[str, Any]] = {}
+    if dossiers_by_pkg:
+        for key, val in dossiers_by_pkg.items():
+            doc = val[0] if isinstance(val, tuple) and val else val
+            if isinstance(doc, Mapping):
+                lookup[str(key)] = doc
+                f_map = doc.get("finding") if isinstance(doc.get("finding"), Mapping) else {}
+                for alias in (
+                    f_map.get("finding_package_id"),
+                    doc.get("finding_package_id"),
+                    f_map.get("claim_id"),
+                    doc.get("claim_id"),
+                    doc.get("dossier_id"),
+                ):
+                    if alias:
+                        lookup.setdefault(str(alias), doc)
+
+    if run_root is not None:
+        from appsec_review.jobs.bound_artifacts import read_bound_json
+        from appsec_review.storage.shared import safe_path
+
+        for row in (*(report.get("defects") or ()), *(report.get("backlog_defects") or ())):
+            if not isinstance(row, Mapping):
+                continue
+            pkg_id = str(row.get("finding_package_id") or "")
+            if pkg_id in lookup:
+                continue
+            art = ((row.get("dossier") or {}).get("artifact")) if isinstance(row.get("dossier"), Mapping) else None
+            if not isinstance(art, Mapping) or not art.get("path"):
+                continue
+            rel_path = str(art["path"])
+            try:
+                if art.get("sha256"):
+                    doc = read_bound_json(run_root, {"path": rel_path, "sha256": str(art["sha256"])})
+                else:
+                    cand = safe_path(run_root, rel_path)
+                    doc = json.loads(cand.read_text(encoding="utf-8")) if cand.is_file() else None
+                if isinstance(doc, Mapping) and (doc.get("dossier_id") or doc.get("schema") == "appsec-review/dossier/1"):
+                    lookup[pkg_id] = doc
+            except Exception:
+                continue
+    return lookup
+
+
+def _dossier_enrichment_boxes(defect: Mapping[str, Any], dossier: Mapping[str, Any]) -> list[Box]:
+    boxes: list[Box] = []
+    raw_sources = dossier.get("sources") or dossier.get("excerpts") or ()
+    valid_sources: list[Mapping[str, Any]] = [
+        s for s in raw_sources
+        if isinstance(s, Mapping) and isinstance(s.get("excerpt"), str) and s["excerpt"].strip()
+    ]
+    if valid_sources:
+        src_items: list[Item] = []
+        for src in valid_sources[:3]:
+            loc = src.get("location") if isinstance(src.get("location"), Mapping) else {}
+            s_path = sanitize_report_text(src.get("path") or loc.get("path") or "source", code=True, max_len=240)
+            s_start = src.get("start_line") or src.get("excerpt_start_line") or loc.get("start_line")
+            s_end = src.get("end_line") or src.get("excerpt_end_line") or loc.get("end_line")
+            line_sfx = (
+                f":{s_start}-{s_end}"
+                if s_start is not None and s_end is not None
+                else (f":{s_start}" if s_start is not None else "")
+            )
+            code_txt, code_cut = _sanitize_code_block(src["excerpt"], max_lines=40, max_chars=4000)
+            if code_txt:
+                src_items.append(Code(text=code_txt, truncation=code_cut, caption=f"{s_path}{line_sfx}"))
+        if len(valid_sources) > 3:
+            omitted_srcs = valid_sources[3:]
+            src_items.append(
+                Para(
+                    f"{len(omitted_srcs)} additional source excerpt(s) omitted.",
+                    truncation=Truncation(
+                        omitted=len(omitted_srcs),
+                        unit="excerpts",
+                        sha256=hashlib.sha256(json.dumps(omitted_srcs, sort_keys=True, default=str).encode("utf-8")).hexdigest(),
+                    ),
+                    muted=True,
+                )
+            )
+        if src_items:
+            boxes.append(
+                Box(
+                    kind=BoxKind.EVIDENCE,
+                    chip="SOURCE",
+                    title="Resolving Source Code Excerpts",
+                    meta=f"{min(len(valid_sources), 3)} of {len(valid_sources)} excerpt(s)",
+                    items=tuple(src_items),
+                )
+            )
+
+    poc = dossier.get("poc") if isinstance(dossier.get("poc"), Mapping) else {}
+    poc_status = sanitize_report_text(poc.get("status") or defect.get("poc_status") or "", max_len=80)
+    if poc:
+        if poc_status.lower() == "policy_denied":
+            reason_txt = sanitize_report_text(
+                poc.get("reason")
+                or poc.get("notice")
+                or poc.get("description")
+                or "PoC generation or harness retention denied by security policy; nothing was executed.",
+                max_len=480,
+            )
+            boxes.append(
+                Box(
+                    kind=BoxKind.FEEDBACK,
+                    chip="POC DENIED",
+                    title="Proof-of-Concept Reproducer (policy_denied)",
+                    badges=("not_reachable",),
+                    items=(Para(f"PoC Status: policy_denied — {reason_txt}"),),
+                )
+            )
+        else:
+            poc_items: list[Item] = []
+            slim = poc.get("slim_reproducer") if isinstance(poc.get("slim_reproducer"), Mapping) else {}
+            one_liner = slim.get("one_line_command")
+            if isinstance(one_liner, str) and one_liner.strip():
+                cmd_txt, cmd_cut = _sanitize_code_block(one_liner, max_lines=12, max_chars=1600)
+                if cmd_txt:
+                    poc_items.append(
+                        Code(
+                            text=cmd_txt,
+                            truncation=cmd_cut,
+                            caption="One-line reproducer command (compile-only policy; never executed)",
+                        )
+                    )
+            poc_src = poc.get("source")
+            if isinstance(poc_src, str) and poc_src.strip():
+                psrc_txt, psrc_cut = _sanitize_code_block(poc_src, max_lines=80, max_chars=8000)
+                if psrc_txt:
+                    poc_items.append(
+                        Code(
+                            text=psrc_txt,
+                            truncation=psrc_cut,
+                            caption=f"PoC harness source ({poc_status or 'static'}; never executed)",
+                        )
+                    )
+            if poc_items:
+                boxes.append(
+                    Box(
+                        kind=BoxKind.VERIFICATION,
+                        chip="POC",
+                        title=f"Proof-of-Concept Reproducer ({poc_status or 'recorded'})",
+                        items=tuple(poc_items),
+                    )
+                )
+
+    rem_guide = dossier.get("remediation_guide") if isinstance(dossier.get("remediation_guide"), Mapping) else {}
+    raw_rem = dossier.get("remediation")
+    rem_rows = (
+        [raw_rem]
+        if isinstance(raw_rem, Mapping)
+        else ([r for r in raw_rem if isinstance(r, Mapping)] if isinstance(raw_rem, Sequence) and not isinstance(raw_rem, (str, bytes)) else [])
+    )
+    canonical_patch: Mapping[str, Any] | None = None
+    for r in rem_rows:
+        if isinstance(r.get("patch"), Mapping):
+            canonical_patch = r["patch"]
+            if str(r.get("stage") or "") == "Validation":
+                break
+
+    raw_steps = [
+        sanitize_report_text(step, code=True, max_len=360)
+        for step in (rem_guide.get("concrete_fix_steps") or ())
+        if isinstance(step, str) and step.strip()
+    ]
+    rebuilt_diff = _rebuild_unified_patch_diff(
+        canonical_patch,
+        [s for s in (dossier.get("sources") or ()) if isinstance(s, Mapping)],
+    )
+    raw_diff = rebuilt_diff or (str(rem_guide.get("proposed_diff") or "") if rem_guide.get("proposed_diff") else "")
+
+    rem_items: list[Item] = []
+    if raw_steps:
+        steps_cut = (
+            Truncation(
+                omitted=len(raw_steps) - 12,
+                unit="steps",
+                sha256=hashlib.sha256("\n".join(raw_steps).encode("utf-8")).hexdigest(),
+            )
+            if len(raw_steps) > 12
+            else None
+        )
+        rem_items.append(Bullets(items=tuple(raw_steps[:12]), omitted=steps_cut))
+    if raw_diff.strip():
+        diff_txt, diff_cut = _sanitize_code_block(raw_diff, max_lines=200, max_chars=16000)
+        if diff_txt:
+            rem_items.append(
+                Code(
+                    text=diff_txt,
+                    truncation=diff_cut,
+                    caption="Proposed unified diff (inert, secret-redacted)",
+                )
+            )
+    if rem_items:
+        boxes.append(
+            Box(
+                kind=BoxKind.VERIFICATION,
+                chip="REMEDIATION",
+                title=f"Remediation Guidance & Proposed Diff ({defect['remediation_validation_status']})",
+                items=tuple(rem_items),
+            )
+        )
+    return boxes
+
+
 def build_report_document(
     report: Mapping[str, Any],
     *,
     diagrams_by_slug: Mapping[str, Mapping[str, FlowDiagram]] | None = None,
+    dossiers_by_pkg: Mapping[str, Any] | None = None,
+    run_root: Path | None = None,
 ) -> Document:
     """Build a renderer-neutral :class:`Document` for HTML (inline SVG) and LaTeX/PDF (vector TikZ)."""
     resolved = diagrams_by_slug if diagrams_by_slug is not None else diagrams_from_report(report)
+    dossier_lookup = _resolve_dossier_lookup(report, dossiers_by_pkg, run_root)
     summary = report["summary"]
     status = report["status"]
     prov = report["provenance"]
 
     gate_status = str(status["gate_status"])
     status_badge = "COMPLETE" if gate_status == "PASS" and not report.get("limitations") else "DEGRADED"
-    status_tone = "confirmed" if status_badge == "COMPLETE" else "gap"
+    status_tone = "confirmed" if status_badge == "COMPLETE" else "insufficient_evidence"
 
     blocks: list[Block] = [
         Heading(
@@ -2075,7 +2822,11 @@ def build_report_document(
     if all_defects:
         table_rows = tuple(
             (
-                Cell(str(defect["severity"]), badge=str(defect["disposition"]), badge_label=str(defect["severity"])),
+                Cell(
+                    str(defect["severity"]),
+                    badge=_severity_badge_tone(str(defect["severity"])),
+                    badge_label=str(defect["severity"]),
+                ),
                 Cell(str(defect["cwe"]), mono=True),
                 Cell(str(defect["title"])),
                 Cell(str(defect["primary_location"]["display"]), mono=True),
@@ -2106,14 +2857,24 @@ def build_report_document(
             )
         )
 
-    limitations = report.get("limitations") or ()
+    limitations = list(report.get("limitations") or ())
     if limitations:
+        all_lim_lines = [f"[{lim['code']}] {lim['reason']}" for lim in limitations]
+        lim_cut = (
+            Truncation(
+                omitted=len(all_lim_lines) - 32,
+                unit="limitations",
+                sha256=hashlib.sha256("\n".join(all_lim_lines).encode("utf-8")).hexdigest(),
+            )
+            if len(all_lim_lines) > 32
+            else None
+        )
         blocks.append(
             Box(
                 kind=BoxKind.GAP,
                 title="Coverage Gaps & Provenance Limitations",
                 meta=f"{len(limitations)} item(s)",
-                items=(Bullets(items=tuple(f"[{lim['code']}] {lim['reason']}" for lim in limitations[:32])),),
+                items=(Bullets(items=tuple(all_lim_lines[:32]), omitted=lim_cut),),
             )
         )
 
@@ -2127,6 +2888,14 @@ def build_report_document(
         doc_sec += 1
         for idx, defect in enumerate(items, start=1):
             slug = str(defect["defect_slug"])
+            pkg_id = str(defect["finding_package_id"])
+            finding_id = str(defect["finding_id"])
+            dossier_id = str((defect.get("dossier") or {}).get("dossier_id") or "")
+            dossier_doc = (
+                dossier_lookup.get(pkg_id)
+                or dossier_lookup.get(finding_id)
+                or (dossier_lookup.get(dossier_id) if dossier_id else None)
+            )
             dprov = defect["diagram_provenance"]
             if idx > 1:
                 blocks.append(PageBreak())
@@ -2138,22 +2907,46 @@ def build_report_document(
                     subtitle=f"{defect['cwe']} — {defect['primary_location']['display']} ({defect['enclosing_symbol']})",
                 )
             )
-            meta_items: list[Any] = [
-                Fields(
-                    rows=(
-                        Field("Finding ID", str(defect["finding_id"]), mono=True),
-                        Field("Package ID", str(defect["finding_package_id"]), mono=True),
-                        Field("Disposition", str(defect["disposition"]), badge=str(defect["disposition"])),
-                        Field("Severity", str(defect["severity"])),
-                        Field("CWE", str(defect["cwe"]), mono=True),
-                        Field("Domain", str(defect["domain"])),
-                        Field("Primary Location", str(defect["primary_location"]["display"]), mono=True),
-                        Field("Enclosing Symbol", str(defect["enclosing_symbol"]), mono=True),
-                        Field("Remediation Validation", str(defect["remediation_validation_status"]), mono=True),
-                        Field("PoC Status", str(defect["poc_status"]), mono=True),
-                        Field("Diagram Provenance", f"3a={dprov['3a']}, 3b={dprov['3b']}, 3c={dprov['3c']}", mono=True),
-                    )
+            field_rows: list[Field] = [
+                Field("Finding ID", finding_id, mono=True),
+                Field("Package ID", pkg_id, mono=True),
+                Field("Disposition", str(defect["disposition"]), badge=str(defect["disposition"])),
+                Field(
+                    "Severity",
+                    str(defect["severity"]),
+                    badge=_severity_badge_tone(str(defect["severity"])),
+                    badge_label=str(defect["severity"]),
                 ),
+                Field("CWE", str(defect["cwe"]), mono=True),
+                Field("Domain", str(defect["domain"])),
+                Field("Primary Location", str(defect["primary_location"]["display"]), mono=True),
+                Field("Enclosing Symbol", str(defect["enclosing_symbol"]), mono=True),
+                Field("Remediation Validation", str(defect["remediation_validation_status"]), mono=True),
+                Field("PoC Status", str(defect["poc_status"]), mono=True),
+                Field("Diagram Provenance", f"3a={dprov['3a']}, 3b={dprov['3b']}, 3c={dprov['3c']}", mono=True),
+            ]
+            if isinstance(dossier_doc, Mapping):
+                ev_seq = dossier_doc.get("evidence")
+                f_inner = dossier_doc.get("finding") if isinstance(dossier_doc.get("finding"), Mapping) else {}
+                if isinstance(ev_seq, Sequence) and not isinstance(ev_seq, (str, bytes)) and ev_seq:
+                    direct_cnt = sum(
+                        1 for r in ev_seq if isinstance(r, Mapping) and str(r.get("admissibility") or "").lower() == "direct"
+                    )
+                    analyst_cnt = sum(
+                        1
+                        for r in ev_seq
+                        if isinstance(r, Mapping) and str(r.get("admissibility") or "").lower() == "analyst_assessed"
+                    )
+                else:
+                    direct_cnt = len(f_inner.get("direct_evidence") or dossier_doc.get("direct_evidence") or ())
+                    analyst_cnt = len(
+                        f_inner.get("analyst_assessed_evidence") or dossier_doc.get("analyst_assessed_evidence") or ()
+                    )
+                field_rows.append(Field("Direct Evidence", str(direct_cnt), mono=True))
+                field_rows.append(Field("Analyst-Assessed Evidence", str(analyst_cnt), mono=True))
+
+            meta_items: list[Item] = [
+                Fields(rows=tuple(field_rows)),
                 Para(f"Violated Invariant: {defect['violated_invariant']}"),
             ]
             if dprov.get("notes"):
@@ -2166,6 +2959,8 @@ def build_report_document(
                     items=tuple(meta_items),
                 )
             )
+            if isinstance(dossier_doc, Mapping):
+                blocks.extend(_dossier_enrichment_boxes(defect, dossier_doc))
             for kind in ("3a", "3b", "3c"):
                 bundle = defect["diagrams"][kind]
                 blocks.append(
@@ -2177,6 +2972,32 @@ def build_report_document(
                     )
                 )
                 blocks.append(resolved[slug][kind])
+                node_rows = tuple(
+                    (
+                        Cell(sanitize_report_text(node.get("label"), max_len=240)),
+                        Cell(role_title(str(node.get("role") or "hop")), mono=True),
+                        Cell(sanitize_report_text(node.get("location") or "-", code=True, max_len=240), mono=True),
+                        Cell(sanitize_report_text(node.get("detail") or "-", max_len=320)),
+                    )
+                    for node in (bundle.get("nodes") or ())
+                    if isinstance(node, Mapping)
+                )
+                if node_rows:
+                    blocks.append(
+                        Box(
+                            kind=BoxKind.PROVENANCE,
+                            chip="NODES",
+                            title=f"{kind.upper()} Diagram Node Table",
+                            meta=f"{len(node_rows)} node(s)",
+                            items=(
+                                Table(
+                                    headers=("Node", "Role", "Location", "Detail"),
+                                    rows=node_rows,
+                                    widths=(0.24, 0.14, 0.28, 0.34),
+                                ),
+                            ),
+                        )
+                    )
 
     _append_defect_blocks("Publishable Confirmed Defects", "publishable", report.get("defects") or ())
     _append_defect_blocks("Verification Backlog Supported Defects", "backlog", report.get("backlog_defects") or ())
@@ -2200,9 +3021,18 @@ def render_detailed_html(
     report: Mapping[str, Any],
     *,
     diagrams_by_slug: Mapping[str, Mapping[str, FlowDiagram]] | None = None,
+    dossiers_by_pkg: Mapping[str, Any] | None = None,
+    run_root: Path | None = None,
 ) -> str:
     """Render self-contained ``detailed-finding-report.html`` with inline ``<svg>`` diagrams."""
-    html_text = render_html(build_report_document(report, diagrams_by_slug=diagrams_by_slug))
+    html_text = render_html(
+        build_report_document(
+            report,
+            diagrams_by_slug=diagrams_by_slug,
+            dossiers_by_pkg=dossiers_by_pkg,
+            run_root=run_root,
+        )
+    )
     assert_no_redaction_markers(html_text, artifact_name="detailed-finding-report.html")
     return html_text
 
@@ -2231,6 +3061,7 @@ __all__ = [
     "build_diagram_3b",
     "build_diagram_3c",
     "build_report_document",
+    "collect_report_dossiers",
     "diagram_from_bundle",
     "diagrams_from_report",
     "flow_diagram_from_exe_viewer_json",

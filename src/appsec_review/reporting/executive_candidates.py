@@ -7,8 +7,9 @@ or multi-page evidence/gap identifier dumps.
 """
 from __future__ import annotations
 
-from collections import Counter
+from collections import Counter, ChainMap
 from dataclasses import dataclass
+import hashlib
 from pathlib import Path
 import re
 from types import MappingProxyType
@@ -43,8 +44,9 @@ from .model import (
     Stat,
     Stats,
     Table,
+    Truncation,
 )
-from .tokens import STATUS_TONES, BoxKind
+from .tokens import STATUS_TONES, VERDICT_COLOR, BoxKind
 
 ReportDocument = Document
 
@@ -205,6 +207,38 @@ def _short_digest(value: Any) -> str:
     return text[:12] if len(text) >= 12 else text
 
 
+def _short_truncation(omitted_items: Sequence[Any], *, unit: str = "rows") -> Truncation | None:
+    if not omitted_items:
+        return None
+    digest12 = hashlib.sha256(
+        "\n".join(repr(item) for item in omitted_items).encode("utf-8")
+    ).hexdigest()[:12]
+    return Truncation(omitted=len(omitted_items), unit=unit, sha256=digest12)
+
+
+_LOCATOR_FILE_LINE_RE = re.compile(r"^([A-Za-z0-9_./-]+):(\d+)(?:-\d+)?(?:#.*)?$")
+
+
+def _parse_locator_path_line(locator: Any) -> tuple[str, int] | None:
+    if not isinstance(locator, str) or not locator.strip():
+        return None
+    raw = locator.strip()
+    if "<redacted:" in raw.lower():
+        raw = _REDACTED_MARKER_RE.sub("", raw).lstrip(":")
+    if ":asr:" in raw:
+        prefix = raw.split(":asr:", 1)[0].strip().lstrip("./")
+        if prefix and not prefix.startswith("["):
+            return (_scrub_text(prefix, max_len=76), 0)
+        return None
+    base = raw.split("#", 1)[0].split("@", 1)[0].strip().lstrip("./")
+    matched = _LOCATOR_FILE_LINE_RE.match(base)
+    if matched:
+        return (_scrub_text(matched.group(1), max_len=76), int(matched.group(2)))
+    if "/" in base or "." in base:
+        return (_scrub_text(base, max_len=76), 0)
+    return None
+
+
 def assert_candidate_output_clean(text: str, *, label: str = "executive candidate output") -> None:
     """Fail closed if a redaction-marker token, NUL byte, or raw 64-hex hash survives into rendered output."""
     if "\x00" in text:
@@ -259,6 +293,7 @@ class _FindingRow:
     qualification_summary: str
     chain_elevated: bool
     hops: tuple[_SanitizedHop, ...]
+    severity_floor: str = ""
 
 
 def _normalize_hop_role(raw_role: Any, index: int, total: int) -> FlowNodeRole:
@@ -307,7 +342,7 @@ def _extract_sanitized_dossiers(dossiers: Sequence[Any]) -> dict[str, _Sanitized
         cwe = _scrub_text(doc_finding.get("weakness_cwe") or doc.get("weakness_cwe") or "", max_len=32)
         predicate = _scrub_text(doc_finding.get("security_predicate") or doc.get("security_predicate") or "", max_len=120)
 
-        # Explicitly ignore "excerpt", "code", "snippet", and "locator" fields on dossier sources/evidence.
+        # Never read raw source code excerpts; fall back to structured path:line locators only when sources=[]
         locs: list[tuple[str, int]] = []
         raw_sources = doc.get("sources")
         if isinstance(raw_sources, Sequence) and not isinstance(raw_sources, (str, bytes)):
@@ -322,6 +357,41 @@ def _extract_sanitized_dossiers(dossiers: Sequence[Any]) -> dict[str, _Sanitized
                 pair = (src_path, line_num)
                 if pair not in locs:
                     locs.append(pair)
+        if not locs:
+            raw_rems = doc.get("remediation")
+            if isinstance(raw_rems, Sequence) and not isinstance(raw_rems, (str, bytes)):
+                for rem_entry in raw_rems:
+                    if not isinstance(rem_entry, Mapping) or not isinstance(rem_entry.get("patch"), Mapping):
+                        continue
+                    for pfile in rem_entry["patch"].get("files") or ():
+                        if isinstance(pfile, Mapping) and pfile.get("path"):
+                            p_clean = _scrub_text(pfile["path"], max_len=96)
+                            if p_clean and (p_clean, 0) not in locs:
+                                locs.append((p_clean, 0))
+            raw_evs = doc.get("evidence")
+            if isinstance(raw_evs, Sequence) and not isinstance(raw_evs, (str, bytes)):
+                file_ev_locs: list[tuple[str, int]] = []
+                art_ev_locs: list[tuple[str, int]] = []
+                for ev in raw_evs:
+                    if not isinstance(ev, Mapping):
+                        continue
+                    ekind = str(ev.get("entity_kind") or "")
+                    if ekind and ekind not in {
+                        "source_span", "sink_site", "call_site", "ast_node", "symbol",
+                        "source_file", "compile_unit", "executable", "build_action", "object_file",
+                    }:
+                        continue
+                    parsed = _parse_locator_path_line(ev.get("locator"))
+                    if parsed is None:
+                        continue
+                    if parsed[1] > 0 or "." in parsed[0].rsplit("/", 1)[-1]:
+                        if parsed not in file_ev_locs:
+                            file_ev_locs.append(parsed)
+                    elif parsed not in art_ev_locs:
+                        art_ev_locs.append(parsed)
+                for pair in (file_ev_locs or art_ev_locs):
+                    if pair not in locs:
+                        locs.append(pair)
 
         hops: list[_SanitizedHop] = []
         raw_hops = doc.get("finding_path_rows")
@@ -470,9 +540,17 @@ def _extract_finding_locations(
     return primary, tuple(files)
 
 
+def _sev_badge_label(row: _FindingRow) -> str:
+    if row.severity == "unrated" and row.severity_floor:
+        return f"UNRATED (floor: {row.severity_floor.upper()})"
+    return row.severity.upper()
+
+
 def _extract_findings(
     final_report: Mapping[str, Any],
     dossiers: Sequence[Any],
+    *,
+    claim_metadata: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> tuple[_FindingRow, ...]:
     dossier_map = _extract_sanitized_dossiers(dossiers)
 
@@ -575,7 +653,16 @@ def _extract_findings(
         sb_status = _scrub_text(raw_sb, max_len=44)
         lane = _scrub_text(item.get("lane") or "lead", max_len=16)
 
-        cwe_raw = item.get("cwe") or item.get("weakness_cwe") or (d_meta.cwe if d_meta else "")
+        cmeta_map = claim_metadata or {}
+        cmeta = cmeta_map.get(f_id) or cmeta_map.get(c_id) or {}
+        sev_floor_raw = ship_block.get("technical_severity_floor")
+        sev_floor = (
+            _scrub_text(sev_floor_raw, max_len=16).lower()
+            if isinstance(sev_floor_raw, str) and sev_floor_raw.strip()
+            else ""
+        )
+
+        cwe_raw = item.get("cwe") or item.get("weakness_cwe") or (d_meta.cwe if d_meta else "") or cmeta.get("weakness_cwe")
         cwe = _scrub_text(cwe_raw, max_len=28) or "CWE-unmapped"
 
         domain_raw = (
@@ -589,7 +676,17 @@ def _extract_findings(
         )
         domain = _scrub_text(domain_raw, max_len=36) or "general"
 
-        primary_loc, file_list = _extract_finding_locations(item, d_meta)
+        loc_item: Mapping[str, Any] = item
+        if not item.get("primary_location") and not item.get("locations") and (cmeta.get("primary_location") or cmeta.get("locations")):
+            loc_item = ChainMap(
+                {
+                    k: cmeta[k]
+                    for k in ("primary_location", "locations")
+                    if k in cmeta
+                },
+                item,
+            )
+        primary_loc, file_list = _extract_finding_locations(loc_item, d_meta)
 
         inline_rem = ""
         if isinstance(item.get("remediation"), Mapping):
@@ -681,6 +778,7 @@ def _extract_findings(
                 "qualification_summary": qual_summary,
                 "chain_elevated": chain_flag,
                 "hops": hops,
+                "severity_floor": sev_floor,
             },
         ))
 
@@ -806,6 +904,7 @@ def _domain_posture_chart(
     parsed_disp: list[str] = []
     legend_rows: list[RadarLegendRow] = []
 
+    rt_defect_counts: list[int] = []
     radar_tracker = final_report.get("radar_tracker")
     if isinstance(radar_tracker, Mapping) and not raw_domains:
         rt_axes = radar_tracker.get("axes")
@@ -821,6 +920,7 @@ def _domain_posture_chart(
                 seen_rt.add(key)
                 series_map = entry.get("series") if isinstance(entry.get("series"), Mapping) else {}
                 vc = series_map.get("verified_coverage") if isinstance(series_map.get("verified_coverage"), Mapping) else {}
+                chc = series_map.get("confirmed_high_critical") if isinstance(series_map.get("confirmed_high_critical"), Mapping) else {}
                 raw_score = vc.get("score")
                 if raw_score is None:
                     for flat_key in ("posture_score", "score", "verified_coverage"):
@@ -836,6 +936,9 @@ def _domain_posture_chart(
                 else:
                     parsed_vals.append(None)
                     parsed_disp.append("N/A")
+                def_cnt_raw = chc.get("all_confirmed_count", chc.get("raw_count", entry.get("confirmed_findings", 0)))
+                def_cnt = int(def_cnt_raw) if isinstance(def_cnt_raw, int) and not isinstance(def_cnt_raw, bool) and def_cnt_raw >= 0 else 0
+                rt_defect_counts.append(def_cnt)
                 parsed_axes.append(RadarAxis(label=label, key=key))
                 legend_rows.append(RadarLegendRow(
                     kind="axis",
@@ -887,38 +990,36 @@ def _domain_posture_chart(
             legend=tuple(legend_rows[:6]),
         )
 
+    if len(parsed_axes) >= 3 and len(rt_defect_counts) == len(parsed_axes):
+        max_rt_cnt = max(rt_defect_counts, default=0)
+        defect_vals = tuple(
+            round(cnt / max_rt_cnt, 4) if max_rt_cnt > 0 else 0.0
+            for cnt in rt_defect_counts
+        )
+        defect_disps = tuple(
+            f"{cnt} confirmed (Unverified Coverage)"
+            for cnt in rt_defect_counts
+        )
+        return RadarChart(
+            title="Confirmed Defects by Security Domain (Unverified Coverage)",
+            axes=tuple(parsed_axes),
+            series=(
+                RadarSeries(
+                    label="Confirmed Defects (Unverified Coverage)",
+                    tone="contradicted" if max_rt_cnt > 0 else "insufficient_evidence",
+                    values=defect_vals,
+                    displays=defect_disps,
+                ),
+            ),
+            scale_note="Normalized [0.0, 1.0] confirmed defect count; verified coverage is N/A (Unverified Coverage ? zero findings never establish cleanliness).",
+            caption="12-axis security domain defect distribution; unmeasured coverage remains an explicit coverage gap.",
+            legend=tuple(legend_rows[:6]),
+        )
+
     bucket_counts: Counter[str] = Counter()
     for r in rows:
         key_label = r.domain if r.domain != "general" else r.cwe
         bucket_counts[key_label] += 1
-
-    if len(bucket_counts) >= 3:
-        top_domains = sorted(bucket_counts.items(), key=lambda kv: (-kv[1], kv[0]))[:6]
-        max_cnt = max(cnt for _, cnt in top_domains) or 1
-        axes: list[RadarAxis] = []
-        vals: list[float | None] = []
-        disps: list[str] = []
-        for idx, (dom_label, cnt) in enumerate(top_domains):
-            clean_lbl = _scrub_text(dom_label, max_len=22)
-            axis_key = f"dom_{idx + 1}"
-            axes.append(RadarAxis(label=clean_lbl, key=axis_key))
-            ratio = round(max(0.0, min(1.0, 1.0 - (cnt / (max_cnt + 1)))), 2)
-            vals.append(ratio)
-            disps.append(f"{cnt} defect{'s' if cnt != 1 else ''}")
-        return RadarChart(
-            title="Weakness Domain Posture Index",
-            axes=tuple(axes),
-            series=(
-                RadarSeries(
-                    label="Relative Assurance",
-                    tone="insufficient_evidence",
-                    values=tuple(vals),
-                    displays=tuple(disps),
-                ),
-            ),
-            scale_note="Higher values indicate lower confirmed defect concentration on [0.0, 1.0].",
-            caption="Relative domain posture across the top weakness categories in this run.",
-        )
 
     bars = tuple(
         Bar(
@@ -1008,43 +1109,60 @@ def _extract_report_meta(
     )
 
 
-def _summarize_gaps(final_report: Mapping[str, Any]) -> tuple[int, tuple[tuple[str, str, int, str], ...]]:
-    """Group named gaps by (source, category) so 100+ raw gap records become a compact summary."""
+def _summarize_gaps_with_cut(
+    final_report: Mapping[str, Any],
+) -> tuple[int, tuple[tuple[str, str, int, str], ...], Truncation | None]:
+    """Group named gaps by (source, category), preserving limitation counts and prioritizing producer/ledger gaps."""
     raw_gaps = [g for g in (final_report.get("named_coverage_gaps") or ()) if isinstance(g, Mapping)]
-    grouped: dict[tuple[str, str], tuple[int, str]] = {}
+    lim_by_id: dict[str, Mapping[str, Any]] = {}
+    for row in (final_report.get("limitations") or ()):
+        if isinstance(row, Mapping) and row.get("kind") in ("gap", "not_run") and isinstance(row.get("limitation_id"), str):
+            lim_by_id[row["limitation_id"]] = row
+
+    grouped: dict[tuple[bool, str, str], tuple[int, str]] = {}
+    total_count = 0
     if raw_gaps:
         for gap in raw_gaps:
+            gid = str(gap.get("gap_id") or "")
+            is_radar = gid.startswith("radar_domain:")
             src = _scrub_text(gap.get("source") or gap.get("affected_scope") or "pipeline", max_len=36) or "pipeline"
             raw_cat = str(gap.get("category") or "")
             raw_text = str(gap.get("gap") or gap.get("statement") or raw_cat or "unspecified_gap")
             head = raw_cat or raw_text.split(":", 1)[0].strip()
             category = _scrub_text(head or "coverage_gap", max_len=44) or "coverage_gap"
             sample = _scrub_text(raw_text, max_len=84)
-            key = (src, category)
+            if gid in lim_by_id:
+                raw_lim_cnt = lim_by_id[gid].get("count")
+                item_cnt = max(int(raw_lim_cnt), 1) if isinstance(raw_lim_cnt, int) and not isinstance(raw_lim_cnt, bool) else 1
+            elif isinstance(gap.get("count"), int) and not isinstance(gap.get("count"), bool):
+                item_cnt = max(int(gap["count"]), 1)
+            else:
+                item_cnt = 1
+            total_count += item_cnt
+            key = (is_radar, src, category)
             prev_cnt, prev_sample = grouped.get(key, (0, sample))
-            grouped[key] = (prev_cnt + 1, prev_sample)
-        total_count = len(raw_gaps)
+            grouped[key] = (prev_cnt + item_cnt, prev_sample)
     else:
-        lims = [
-            row for row in (final_report.get("limitations") or ())
-            if isinstance(row, Mapping) and row.get("kind") in ("gap", "not_run")
-        ]
-        total_count = 0
-        for row in lims:
-            src = _scrub_text(row.get("source") or "pipeline", max_len=36) or "pipeline"
+        for row in lim_by_id.values():
+            src = _scrub_text(row.get("source") or row.get("limitation_id") or "pipeline", max_len=36) or "pipeline"
             cat = _scrub_text(row.get("limitation_id") or row.get("kind") or "coverage_gap", max_len=44) or "coverage_gap"
             cnt = max(int(row.get("count", 1) or 1), 1)
             sample = _scrub_text(row.get("statement") or cat, max_len=84)
             total_count += cnt
-            key = (src, cat)
+            key = (False, src, cat)
             prev_cnt, prev_sample = grouped.get(key, (0, sample))
             grouped[key] = (prev_cnt + cnt, prev_sample)
 
-    ordered = sorted(grouped.items(), key=lambda kv: (-kv[1][0], kv[0][0], kv[0][1]))
-    summary_rows = tuple(
+    ordered = sorted(grouped.items(), key=lambda kv: (1 if kv[0][0] else 0, -kv[1][0], kv[0][1], kv[0][2]))
+    all_rows = tuple(
         (src, cat, cnt, sample)
-        for (src, cat), (cnt, sample) in ordered[:10]
+        for (_is_radar, src, cat), (cnt, sample) in ordered
     )
+    return total_count, all_rows[:10], _short_truncation(all_rows[10:], unit="rows")
+
+
+def _summarize_gaps(final_report: Mapping[str, Any]) -> tuple[int, tuple[tuple[str, str, int, str], ...]]:
+    total_count, summary_rows, _cut = _summarize_gaps_with_cut(final_report)
     return total_count, summary_rows
 
 
@@ -1054,15 +1172,15 @@ def _gate_status_badge_and_tone(final_report: Mapping[str, Any], confirmed_count
     total_gaps, _ = _summarize_gaps(final_report)
     if confirmed_count > 0:
         badge = "CONFIRMED FINDINGS"
-        tone = "confirmed"
+        tone = STATUS_TONES.get(gate_status, "confirmed") if gate_status in ("EMPTY",) else "confirmed"
     elif gate_status in ("COMPLETED_WITH_GAPS", "DEGRADED") or total_gaps > 0:
         badge = "COMPLETED WITH GAPS"
         tone = "coverage_gap"
     else:
         badge = "GATE CERTIFIED"
         tone = "supported"
-    if tone not in STATUS_TONES:
-        tone = "neutral"
+    if tone not in VERDICT_COLOR:
+        tone = "unresolved"
     return badge, tone
 
 
@@ -1212,7 +1330,7 @@ def _build_candidate_a_blocks(
     high_crit_cnt = sum(1 for r in rows if r.severity in ("critical", "high"))
     build_checked, _static_checked, _unchecked = _count_fix_states(final_report, rows)
     poc_cnt = _count_pocs(final_report, rows)
-    total_gaps, gap_groups = _summarize_gaps(final_report)
+    total_gaps, gap_groups, gap_cut = _summarize_gaps_with_cut(final_report)
     gate_verdict = meta.gate_verdict
     backlog_cnt = meta.backlog_cnt
 
@@ -1267,28 +1385,35 @@ def _build_candidate_a_blocks(
     ]
 
     if rows:
+        cap_a = 25
         action_rows = tuple(
             (
                 Cell(str(r.rank), mono=True),
                 Cell(r.short_id, mono=True),
                 Cell(r.title),
-                Cell("", badge=_SEVERITY_TONE.get(r.severity), badge_label=r.severity.upper()),
+                Cell("", badge=_SEVERITY_TONE.get(r.severity), badge_label=_sev_badge_label(r)),
                 Cell(r.cwe, mono=True),
                 Cell(r.primary_location, mono=True),
                 Cell(f"{r.fix_label} | {r.poc_status}"),
                 Cell(r.ship_block_status.replace("_", " ")),
             )
-            for r in rows[:25]
+            for r in rows[:cap_a]
+        )
+        action_title = (
+            f"Top {cap_a} of {len(rows)} Confirmed Priority Actions"
+            if len(rows) > cap_a
+            else f"Priority Action Queue ({len(rows)} Confirmed)"
         )
         blocks.append(Box(
             kind=BoxKind.RESULT,
-            title=f"Priority Action Queue ({len(rows)} Confirmed)",
+            title=action_title,
             chip="ACTIONS",
             items=(
                 Table(
                     headers=("Rank", "Finding ID", "Title", "Severity", "CWE", "Primary Location", "Fix / PoC", "Disposition"),
                     rows=action_rows,
                     widths=(0.06, 0.13, 0.19, 0.09, 0.10, 0.17, 0.15, 0.11),
+                    omitted=_short_truncation(rows[cap_a:], unit="rows"),
                 ),
             ),
         ))
@@ -1334,6 +1459,7 @@ def _build_candidate_a_blocks(
                     headers=("Producer / Source", "Gap Category", "Count", "Representative Condition"),
                     rows=gap_table_rows,
                     widths=(0.24, 0.24, 0.10, 0.42),
+                    omitted=gap_cut,
                 ),
             ),
         ))
@@ -1363,14 +1489,15 @@ def _build_candidate_b_blocks(
     file_severities: dict[str, Counter[str]] = {}
     file_fixes: dict[str, int] = {}
     for r in rows:
-        targets = r.files if r.files else (r.primary_location.split(":", 1)[0],)
-        for path in targets:
-            if not path:
-                continue
-            file_counter[path] += 1
-            file_severities.setdefault(path, Counter())[r.severity] += 1
-            if r.fix_bucket == "build_checked":
-                file_fixes[path] = file_fixes.get(path, 0) + 1
+        primary_path = r.primary_location.split(":", 1)[0].strip()
+        if not primary_path and r.files:
+            primary_path = r.files[0].strip()
+        if not primary_path or primary_path == "gate-certified-package":
+            continue
+        file_counter[primary_path] += 1
+        file_severities.setdefault(primary_path, Counter())[r.severity] += 1
+        if r.fix_bucket == "build_checked":
+            file_fixes[primary_path] = file_fixes.get(primary_path, 0) + 1
 
     affected_file_cnt = len(file_counter)
 
@@ -1391,7 +1518,9 @@ def _build_candidate_b_blocks(
     if not fix_bars:
         fix_bars.append(Bar(label="All Severities (0)", value=0.0, display="0 findings", tone="supported"))
 
-    hotspot_items = sorted(file_counter.items(), key=lambda kv: (-kv[1], kv[0]))[:8]
+    all_hotspot_items = sorted(file_counter.items(), key=lambda kv: (-kv[1], kv[0]))
+    hotspot_items = all_hotspot_items[:8]
+    hotspot_cut = _short_truncation(all_hotspot_items[8:], unit="rows")
     hotspot_bars = tuple(
         Bar(
             label=_scrub_text(path, max_len=42),
@@ -1448,7 +1577,8 @@ def _build_candidate_b_blocks(
             title="Hotspot File Concentration",
             unit="defects per path",
             bars=hotspot_bars,
-            caption="Top source paths ranked by confirmed defect count.",
+            caption="Top primary source paths ranked by confirmed defect count (1 finding = 1 primary path).",
+            omitted=hotspot_cut,
         ),
         Heading(
             level=1,
@@ -1477,31 +1607,39 @@ def _build_candidate_b_blocks(
                     headers=("Source Path", "Confirmed Defects", "High / Critical", "Build-Checked Fixes"),
                     rows=hotspot_table_rows,
                     widths=(0.48, 0.18, 0.17, 0.17),
+                    omitted=hotspot_cut,
                 ),
             ),
         ))
 
     if rows:
+        cap_b = 30
         matrix_rows = tuple(
             (
-                Cell(r.short_id, mono=True, badge=_SEVERITY_TONE.get(r.severity), badge_label=r.severity.upper()),
+                Cell(r.short_id, mono=True, badge=_SEVERITY_TONE.get(r.severity), badge_label=_sev_badge_label(r)),
                 Cell(r.primary_location, mono=True),
                 Cell(f"{r.cwe} / {r.domain}", mono=True),
                 Cell(_scrub_text(r.violated_invariant, max_len=84)),
                 Cell(r.fix_label),
                 Cell(r.poc_status),
             )
-            for r in rows[:30]
+            for r in rows[:cap_b]
+        )
+        matrix_title = (
+            f"Top {cap_b} of {len(rows)} Confirmed Defects and Patches"
+            if len(rows) > cap_b
+            else f"Complete Confirmed Defect and Patch Matrix ({len(rows)} Item(s))"
         )
         blocks.append(Box(
             kind=BoxKind.RESULT,
-            title=f"Complete Confirmed Defect and Patch Matrix ({len(rows)} Item(s))",
+            title=matrix_title,
             chip="MATRIX",
             items=(
                 Table(
                     headers=("Finding (Sev)", "Primary Location", "CWE / Domain", "Violated Invariant Summary", "Remediation", "PoC"),
                     rows=matrix_rows,
                     widths=(0.15, 0.19, 0.14, 0.30, 0.12, 0.10),
+                    omitted=_short_truncation(rows[cap_b:], unit="rows"),
                 ),
             ),
         ))
@@ -1528,6 +1666,7 @@ def _build_candidate_b_blocks(
     ))
     raw_backlog = list(meta.backlog_items)
     if raw_backlog:
+        cap_bl = 15
         backlog_rows = tuple(
             (
                 Cell(_short_id(b.get("finding_package_id") or b.get("claim_id")), mono=True),
@@ -1535,17 +1674,23 @@ def _build_candidate_b_blocks(
                 Cell(_scrub_text(b.get("lane") or "lead", max_len=16), mono=True),
                 Cell(_scrub_text(", ".join(str(p) for p in (b.get("missing_predicates") or ())[:3]) or "verification_pending", max_len=64)),
             )
-            for b in raw_backlog[:15]
+            for b in raw_backlog[:cap_bl]
+        )
+        bl_title = (
+            f"Top {cap_bl} of {len(raw_backlog)} Supported Backlog Leads"
+            if len(raw_backlog) > cap_bl
+            else f"Supported Backlog Summary ({len(raw_backlog)} Total)"
         )
         blocks.append(Box(
             kind=BoxKind.FEEDBACK,
-            title=f"Supported Backlog Summary ({len(raw_backlog)} Total)",
+            title=bl_title,
             chip="BACKLOG",
             items=(
                 Table(
                     headers=("Lead ID", "Title", "Lane", "Remaining Verification Predicate(s)"),
                     rows=backlog_rows,
                     widths=(0.16, 0.38, 0.12, 0.34),
+                    omitted=_short_truncation(raw_backlog[cap_bl:], unit="rows"),
                 ),
             ),
         ))
@@ -1574,7 +1719,7 @@ def _build_candidate_c_blocks(
     build_checked, static_checked, _unchecked = _count_fix_states(final_report, rows)
     verified_remedies = build_checked + static_checked
     poc_cnt = _count_pocs(final_report, rows)
-    total_gaps, gap_groups = _summarize_gaps(final_report)
+    total_gaps, gap_groups, gap_cut = _summarize_gaps_with_cut(final_report)
     gate_verdict = meta.gate_verdict
     club_summary = _extract_independent_club_summary(final_report)
 
@@ -1604,13 +1749,13 @@ def _build_candidate_c_blocks(
         (
             Cell("Supported Backlog"),
             Cell(str(backlog_cnt), mono=True),
-            Cell("", badge="proposed" if backlog_cnt else "neutral", badge_label="Retained Lead"),
+            Cell("", badge="proposed" if backlog_cnt else "unresolved", badge_label="Retained Lead"),
             Cell("Credible leads awaiting distinct-verifier or predicate completion."),
         ),
         (
             Cell("Withheld Packages"),
             Cell(str(withheld_cnt), mono=True),
-            Cell("", badge="not_reachable" if withheld_cnt else "neutral", badge_label="Excluded"),
+            Cell("", badge="not_reachable" if withheld_cnt else "unresolved", badge_label="Excluded"),
             Cell("Contradicted, duplicate, out-of-scope, or unverified packages held at gate."),
         ),
         (
@@ -1626,7 +1771,7 @@ def _build_candidate_c_blocks(
             Cell(str(club_summary.evaluated), mono=True),
             Cell(
                 "",
-                badge="confirmed" if club_summary.confirmed else ("proposed" if club_summary.supported else "neutral"),
+                badge="confirmed" if club_summary.confirmed else ("proposed" if club_summary.supported else "unresolved"),
                 badge_label=f"{club_summary.confirmed} Confirmed",
             ),
             Cell(
@@ -1730,25 +1875,32 @@ def _build_candidate_c_blocks(
     ]
 
     if rows:
+        cap_c = 25
         ledger_rows = tuple(
             (
-                Cell("", badge=_SEVERITY_TONE.get(r.severity), badge_label=r.severity.upper()),
+                Cell("", badge=_SEVERITY_TONE.get(r.severity), badge_label=_sev_badge_label(r)),
                 Cell(f"{r.short_id}: {r.title}"),
                 Cell(r.primary_location, mono=True),
                 Cell(r.qualification_summary),
                 Cell(f"{r.fix_label} | PoC: {r.poc_status}"),
             )
-            for r in rows[:25]
+            for r in rows[:cap_c]
+        )
+        ledger_title = (
+            f"Top {cap_c} of {len(rows)} Confirmed Defect Qualifications"
+            if len(rows) > cap_c
+            else f"Confirmed Defect Qualification Ledger ({len(rows)} Confirmed)"
         )
         blocks.append(Box(
             kind=BoxKind.RESULT,
-            title=f"Confirmed Defect Qualification Ledger ({len(rows)} Confirmed)",
+            title=ledger_title,
             chip="LEDGER",
             items=(
                 Table(
                     headers=("Severity", "Finding", "Primary Location", "Evidence Qualification", "Remediation & PoC"),
                     rows=ledger_rows,
                     widths=(0.11, 0.27, 0.20, 0.22, 0.20),
+                    omitted=_short_truncation(rows[cap_c:], unit="rows"),
                 ),
             ),
         ))
@@ -1788,6 +1940,7 @@ def _build_candidate_c_blocks(
             unit="named gaps",
             bars=gap_bars,
             caption="Aggregated producer coverage gaps; missing coverage is never treated as proof of cleanliness.",
+            omitted=_short_truncation(gap_groups[8:], unit="groups"),
         ))
         gap_rows = tuple(
             (
@@ -1807,6 +1960,7 @@ def _build_candidate_c_blocks(
                     headers=("Producer", "Gap Category", "Count", "Representative Summary"),
                     rows=gap_rows,
                     widths=(0.24, 0.24, 0.10, 0.42),
+                    omitted=gap_cut,
                 ),
             ),
         ))
@@ -1828,13 +1982,17 @@ def build_executive_candidate_document(
     dossiers: Sequence[Any] = (),
     source_date_epoch: int = 0,
     ledger_head: str | None = None,
+    claim_metadata: Mapping[str, Mapping[str, Any]] | None = None,
+    independent_club_verification: Mapping[str, Any] | None = None,
 ) -> ReportDocument:
     """Build a deterministic :class:`ReportDocument` for Candidate A, B, or C."""
     cid = normalize_candidate_id(candidate_id)
     if not isinstance(final_report, Mapping):
         raise ValueError("final_report must be a mapping")
+    if isinstance(independent_club_verification, Mapping) and "independent_club_verification" not in final_report:
+        final_report = ChainMap({"independent_club_verification": independent_club_verification}, final_report)
 
-    rows = _extract_findings(final_report, dossiers)
+    rows = _extract_findings(final_report, dossiers, claim_metadata=claim_metadata)
     meta = _extract_report_meta(final_report, rows, ledger_head=ledger_head)
     run_id = meta.run_id
     snapshot_head = meta.snapshot_head
@@ -2023,6 +2181,8 @@ def render_executive_candidates(
     candidate_ids: Sequence[str] = CANDIDATE_IDS,
     source_date_epoch: int = 0,
     template_dir: Path | None = None,
+    claim_metadata: Mapping[str, Mapping[str, Any]] | None = None,
+    independent_club_verification: Mapping[str, Any] | None = None,
 ) -> dict[str, RenderedExecutiveCandidate]:
     """Build and render the requested executive report candidates (defaults to A, B, C)."""
     out: dict[str, RenderedExecutiveCandidate] = {}
@@ -2033,6 +2193,8 @@ def render_executive_candidates(
             final_report,
             dossiers=dossiers,
             source_date_epoch=source_date_epoch,
+            claim_metadata=claim_metadata,
+            independent_club_verification=independent_club_verification,
         )
         out[cid] = RenderedExecutiveCandidate(
             candidate_id=cid,

@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from datetime import datetime, timezone
 import math
+import re
 from typing import Any
 
 from ._common import (
@@ -221,15 +222,71 @@ def _status_dot_class(status: str | None) -> str:
     return "dot-miss"
 
 
+_REDACTED_RE = re.compile(r"<redacted:[^>]*>", re.IGNORECASE)
+
+
+def _scrub_redacted_any(obj: Any) -> Any:
+    if isinstance(obj, str):
+        return _REDACTED_RE.sub("[REDACTED]", obj)
+    if isinstance(obj, Mapping):
+        return {_scrub_redacted_any(k): _scrub_redacted_any(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_scrub_redacted_any(x) for x in obj]
+    if isinstance(obj, tuple):
+        return tuple(_scrub_redacted_any(x) for x in obj)
+    return obj
+
+
+def _parse_iso_epoch_ror(ts: Any) -> float | None:
+    if not ts or not isinstance(ts, str):
+        return None
+    s = ts.strip()
+    if not s:
+        return None
+    try:
+        return datetime.fromisoformat(s.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
 def _normalize_tracker_block(raw: Any) -> dict[str, int]:
-    """Normalize flat or nested tracker count structures into ``{total, real_issue, false_positive, ...}``."""
+    """Normalize flat, summary-wrapped, or nested tracker count structures."""
     m = _as_mapping(raw)
-    counts = _as_mapping(m.get("counts")) if isinstance(m.get("counts"), Mapping) else m
-    real_issue = _to_int(counts.get("real_issue") or counts.get("confirmed"), 0)
-    fp = _to_int(counts.get("false_positive"), 0)
-    unclear = _to_int(counts.get("unclear") or counts.get("inconclusive"), 0)
+    summary = _as_mapping(m.get("summary"))
+    raw_counts = _as_mapping(m.get("counts"))
+    counts = raw_counts if raw_counts else (summary if summary else m)
+
+    real_issue = _to_int(
+        counts.get("real_issue")
+        if counts.get("real_issue") is not None
+        else (counts.get("confirmed") if counts.get("confirmed") is not None else summary.get("real_issue")),
+        0,
+    )
+    fp = _to_int(
+        counts.get("false_positive")
+        if counts.get("false_positive") is not None
+        else (counts.get("not_an_issue") if counts.get("not_an_issue") is not None else summary.get("not_an_issue")),
+        0,
+    )
+    unclear = _to_int(
+        counts.get("unclear")
+        if counts.get("unclear") is not None
+        else (
+            counts.get("undetermined")
+            if counts.get("undetermined") is not None
+            else (counts.get("inconclusive") if counts.get("inconclusive") is not None else summary.get("undetermined"))
+        ),
+        0,
+    )
     unreviewed = _to_int(counts.get("unreviewed") or counts.get("pending"), 0)
-    total = _to_int(m.get("total"), 0)
+    total = _to_int(
+        m.get("total")
+        or summary.get("total_findings")
+        or summary.get("total_rows")
+        or summary.get("total_leads")
+        or summary.get("total"),
+        0,
+    )
     if total == 0:
         total = real_issue + fp + unclear + unreviewed
     return {
@@ -241,11 +298,36 @@ def _normalize_tracker_block(raw: Any) -> dict[str, int]:
     }
 
 
+def _pick_tracker_block(*candidates: Any) -> dict[str, int]:
+    parsed = [_normalize_tracker_block(c) for c in candidates if c is not None]
+    for b in parsed:
+        if (b["real_issue"] + b["false_positive"] + b["unclear"]) > 0:
+            return b
+    for b in parsed:
+        if b["total"] > 0:
+            return b
+    return {"total": 0, "real_issue": 0, "false_positive": 0, "unclear": 0, "unreviewed": 0}
+
+
 def _normalize_pocs(raw: Any) -> dict[str, int]:
-    """Normalize PoC counts with safe non-negative segment guarantees."""
+    """Normalize PoC counts unwrapping nested ``counts.by_status`` when present."""
     m = _as_mapping(raw)
-    by_st = _as_mapping(m.get("by_status") or m.get("statuses") or m.get("counts"))
-    total = _to_int(m.get("candidates_total") or m.get("total"), 0)
+    nested_counts = m.get("counts")
+    if isinstance(nested_counts, Mapping) and ("by_status" in nested_counts or "candidates" in nested_counts):
+        by_st = _as_mapping(nested_counts.get("by_status"))
+        total = _to_int(
+            nested_counts.get("candidates")
+            or m.get("candidates_total")
+            or m.get("candidates")
+            or m.get("total"),
+            0,
+        )
+        omitted = _to_int(nested_counts.get("omitted") or m.get("omitted"), 0)
+    else:
+        by_st = _as_mapping(m.get("by_status") or m.get("statuses") or m.get("counts"))
+        total = _to_int(m.get("candidates_total") or m.get("candidates") or m.get("total"), 0)
+        omitted = _to_int(m.get("omitted"), 0)
+
     comp = _to_int(
         m.get("compile_verified")
         if m.get("compile_verified") is not None
@@ -262,7 +344,7 @@ def _normalize_pocs(raw: Any) -> dict[str, int]:
         total = sum(_to_int(v, 0) for v in by_st.values())
     if total == 0:
         total = max(comp, art)
-    # In extractor schemas artifact_generated may be cumulative (>= comp) or disjoint.
+
     if art >= comp and (art + comp) > total and total > 0:
         built_only = max(0, art - comp)
     elif (comp + art) <= total:
@@ -273,29 +355,60 @@ def _normalize_pocs(raw: Any) -> dict[str, int]:
     return {
         "total": total,
         "compile_verified": comp,
-        "artifact_generated": max(art, comp + built_only),
+        "artifact_generated": art,
         "built_only": built_only,
         "unbuilt": unbuilt,
+        "omitted": omitted,
     }
 
 
-def _normalize_remediations(rem_raw: Any, val_raw: Any) -> dict[str, int]:
-    """Normalize remediation proposal & validation counts with safe non-negative segments."""
-    rm = _as_mapping(rem_raw)
-    vm = _as_mapping(val_raw)
-    r_st = _as_mapping(rm.get("by_status") or rm.get("statuses") or rm.get("counts"))
-    v_st = _as_mapping(vm.get("by_status") or vm.get("statuses") or vm.get("counts"))
+def _normalize_remediations(rem_raw: Any, val_raw: Any, jobs_raw: list[Mapping[str, Any]] | None = None) -> dict[str, int]:
+    """Normalize remediation proposal & validation counts across flat, nested, and item-list schemas."""
+    rm_outer = _as_mapping(rem_raw)
+    vm_outer = _as_mapping(val_raw)
+    rm = _as_mapping(rm_outer.get("counts")) if isinstance(rm_outer.get("counts"), Mapping) and "by_status" in rm_outer["counts"] else rm_outer
+    vm = _as_mapping(vm_outer.get("counts")) if isinstance(vm_outer.get("counts"), Mapping) and "by_status" in vm_outer["counts"] else vm_outer
 
-    admitted = _to_int(rm.get("admitted_total") or rm.get("total"), 0)
-    if admitted == 0 and r_st:
-        admitted = sum(_to_int(v, 0) for v in r_st.values())
-    proposed = _to_int(
-        rm.get("proposal_generated")
-        if rm.get("proposal_generated") is not None
-        else r_st.get("proposal_generated") or r_st.get("generated"),
+    r_st = dict(_as_mapping(rm.get("by_status") or rm.get("statuses") or (rm.get("counts") if not isinstance(_as_mapping(rm.get("counts")).get("by_status"), Mapping) else {})))
+    if not r_st and isinstance(rm_outer.get("items"), list):
+        for it in rm_outer["items"]:
+            if isinstance(it, Mapping) and it.get("status"):
+                st_k = str(it["status"])
+                r_st[st_k] = r_st.get(st_k, 0) + 1
+
+    v_st = dict(_as_mapping(vm.get("by_status") or vm.get("statuses") or (vm.get("counts") if not isinstance(_as_mapping(vm.get("counts")).get("by_status"), Mapping) else {})))
+    if not v_st and isinstance(vm_outer.get("items"), list):
+        for it in vm_outer["items"]:
+            if isinstance(it, Mapping) and it.get("status"):
+                st_k = str(it["status"])
+                v_st[st_k] = v_st.get(st_k, 0) + 1
+
+    admitted = _to_int(
+        rm.get("admitted_total") or rm.get("admitted") or rm.get("candidates") or rm.get("total") or rm_outer.get("total"),
         0,
     )
-    validated_total = _to_int(vm.get("validated_total") or vm.get("total"), 0)
+    if admitted == 0 and isinstance(rm_outer.get("items"), list):
+        admitted = len(rm_outer["items"])
+    if admitted == 0 and r_st:
+        admitted = sum(_to_int(v, 0) for v in r_st.values())
+
+    proposed = _to_int(
+        rm_outer.get("patches_with_diff")
+        or rm.get("patches_with_diff")
+        or rm_outer.get("proposed")
+        or (
+            rm.get("proposal_generated")
+            if rm.get("proposal_generated") is not None
+            else r_st.get("proposal_generated") or r_st.get("generated")
+        ),
+        0,
+    )
+    validated_total = _to_int(
+        vm.get("validated_total") or vm.get("candidates") or vm.get("total") or vm_outer.get("total"),
+        0,
+    )
+    if validated_total == 0 and isinstance(vm_outer.get("items"), list):
+        validated_total = len(vm_outer["items"])
     if validated_total == 0 and v_st:
         validated_total = sum(_to_int(v, 0) for v in v_st.values())
 
@@ -317,16 +430,31 @@ def _normalize_remediations(rem_raw: Any, val_raw: Any) -> dict[str, int]:
         vm.get("rejected") if vm.get("rejected") is not None else v_st.get("rejected"),
         0,
     )
+
+    if admitted == 0 and jobs_raw:
+        for jr in jobs_raw:
+            if str(jr.get("job_id") or "") == "job_remediation_planning":
+                jc = _as_mapping(jr.get("counts"))
+                admitted = _to_int(jc.get("acceptance.publish_handoff.item_count") or jc.get("load.verify_inputs.item_count"), 0)
+                break
+    if validated_total == 0 and jobs_raw:
+        for jr in jobs_raw:
+            if str(jr.get("job_id") or "") == "job_remediation_validation":
+                jc = _as_mapping(jr.get("counts"))
+                validated_total = _to_int(jc.get("acceptance.publish_handoff.item_count") or jc.get("load.verify_inputs.item_count"), 0)
+                break
+
     if admitted == 0:
         admitted = max(proposed, validated_total, build_checked + static_checked + manual + rejected)
-    if proposed == 0 and validated_total > 0:
-        proposed = validated_total
+    if proposed == 0 and (build_checked + static_checked) > 0:
+        proposed = build_checked + static_checked + manual + rejected
     denom = max(validated_total, build_checked + static_checked + manual + rejected, 0)
     other = max(0, denom - build_checked - static_checked - manual - rejected)
     return {
         "admitted": admitted,
         "proposed": proposed,
         "validated_total": denom,
+        "auto_validated": build_checked + static_checked,
         "build_checked": build_checked,
         "static_checked": static_checked,
         "manual": manual,
@@ -337,7 +465,7 @@ def _normalize_remediations(rem_raw: Any, val_raw: Any) -> dict[str, int]:
 
 def _normalize_bundle(bundle: Mapping[str, Any]) -> dict[str, Any]:
     """Normalize ``extract_multi_run_bundle(...)`` (or raw extracted data) into a rich report model."""
-    root = _as_mapping(bundle)
+    root = _as_mapping(_scrub_redacted_any(bundle))
     extracted = _as_mapping(root.get("extracted_data")) if isinstance(root.get("extracted_data"), Mapping) else root
 
     s1_raw = [r for r in _as_list(extracted.get("section_1_run_over_run_summary")) if isinstance(r, Mapping)]
@@ -434,14 +562,47 @@ def _normalize_bundle(bundle: Mapping[str, Any]) -> dict[str, Any]:
         total_jobs = _to_int(js.get("total"), 0)
         running = _to_int(js.get("running"), 0)
         remaining = _to_int(js.get("remaining"), 0)
-        if total_jobs == 0 and jobs_raw:
-            total_jobs = len(jobs_raw)
-            completed = sum(
-                1 for j in jobs_raw if str(j.get("terminal_status") or "").upper() not in _NON_TERMINAL_STATUSES
-            )
-            running = sum(
-                1 for j in jobs_raw if str(j.get("terminal_status") or "").upper() in _NON_TERMINAL_STATUSES
-            )
+        instances_total = _to_int(js.get("instances_total") or jfs.get("instances_total"), len(jobs_raw) or total_jobs)
+        retried_jobs_cnt = _to_int(js.get("retried_jobs"), 0)
+
+        if jobs_raw:
+            sem_by_jid: dict[str, list[Mapping[str, Any]]] = {}
+            for j in jobs_raw:
+                jk = str(j.get("job_id") or "").strip()
+                if jk:
+                    sem_by_jid.setdefault(jk, []).append(j)
+            sem_cnt = len(sem_by_jid)
+            if total_jobs == 0:
+                total_jobs = sem_cnt
+            elif sem_cnt > 0 and total_jobs > sem_cnt and total_jobs == len(jobs_raw):
+                # Normalize instance count (e.g. 51) to semantic job families (e.g. 46)
+                total_jobs = sem_cnt
+            sem_clean = sem_gaps = sem_fail = sem_run = 0
+            for grp in sem_by_jid.values():
+                sts = [str(x.get("terminal_status") or "").upper() for x in grp]
+                if any(s in _FAILED_STATUSES for s in sts):
+                    sem_fail += 1
+                elif any(s in _NON_TERMINAL_STATUSES for s in sts):
+                    sem_run += 1
+                elif any(s in _GAP_STATUSES or "GAP" in s for s in sts) or any(_to_int(x.get("gap_count"), 0) > 0 for x in grp):
+                    sem_gaps += 1
+                else:
+                    sem_clean += 1
+            if completed == 0 or completed > total_jobs:
+                completed = max(0, total_jobs - sem_fail - sem_run)
+            if retried_jobs_cnt == 0:
+                retried_jobs_cnt = sum(
+                    1
+                    for grp in sem_by_jid.values()
+                    if any(
+                        _to_int(x.get("attempt_count"), 1) > 1
+                        or (str(x.get("attempt") or "") not in ("", "attempt_0001"))
+                        for x in grp
+                    )
+                )
+        else:
+            sem_clean = sem_gaps = sem_fail = 0
+
         reach_pct = round(100.0 * completed / total_jobs, 1) if total_jobs > 0 else 0.0
 
         by_job_st = _as_mapping(jfs.get("by_job_status") or js.get("by_status"))
@@ -453,21 +614,47 @@ def _normalize_bundle(bundle: Mapping[str, Any]) -> dict[str, Any]:
             0,
         )
         failed_jobs = sum(_to_int(by_job_st.get(st), 0) for st in _FAILED_STATUSES)
-        if clean_ok == 0 and with_gaps == 0 and failed_jobs == 0 and jobs_raw:
-            for j in jobs_raw:
-                st = str(j.get("terminal_status") or "").upper()
-                if st in _CLEAN_STATUSES:
-                    clean_ok += 1
-                elif st in _GAP_STATUSES or "GAP" in st:
-                    with_gaps += 1
-                elif st in _FAILED_STATUSES:
-                    failed_jobs += 1
+        if jobs_raw and ((clean_ok == 0 and with_gaps == 0 and failed_jobs == 0) or (clean_ok + with_gaps + failed_jobs) > total_jobs):
+            clean_ok, with_gaps, failed_jobs = sem_clean, sem_gaps, sem_fail
 
-        wall_s = _to_float(s1.get("wall_clock_duration_s"))
-        if wall_s is None:
-            wall_s = _to_float(s1.get("run_duration_s"))
-        if wall_s is None:
-            wall_s = _to_float(par.get("wall_clock_s"))
+        cal_wall_s = (
+            _to_float(s1.get("wall_clock_s"))
+            or _to_float(s1.get("wall_clock_duration_s"))
+            or _to_float(s1.get("run_duration_s"))
+            or _to_float(par.get("wall_clock_s"))
+        )
+        active_wall_s = _to_float(s1.get("active_dispatch_wall_s") or par.get("active_dispatch_wall_s"))
+        idle_gap_s = _to_float(s1.get("inter_dispatch_idle_s") or par.get("inter_dispatch_idle_s"))
+        raw_disps = s1.get("dagster_dispatches")
+        disp_cnt = len(raw_disps) if isinstance(raw_disps, list) else _to_int(raw_disps, 0)
+        if (active_wall_s is None or idle_gap_s is None or disp_cnt == 0) and jobs_raw:
+            ivs_r: list[tuple[float, float]] = []
+            for j in jobs_raw:
+                st_e = _parse_iso_epoch_ror(j.get("started_at"))
+                ft_e = _parse_iso_epoch_ror(j.get("finished_at"))
+                if st_e is not None and ft_e is not None and ft_e >= st_e:
+                    ivs_r.append((st_e, ft_e))
+            if ivs_r:
+                ivs_r.sort()
+                cl_r: list[list[float]] = []
+                for st_e, ft_e in ivs_r:
+                    if not cl_r or (st_e - cl_r[-1][1]) > 300.0:
+                        cl_r.append([st_e, ft_e])
+                    else:
+                        cl_r[-1][1] = max(cl_r[-1][1], ft_e)
+                act_c = sum(c[1] - c[0] for c in cl_r)
+                span_c = cl_r[-1][1] - cl_r[0][0]
+                if cal_wall_s is None:
+                    cal_wall_s = span_c
+                if active_wall_s is None:
+                    active_wall_s = act_c
+                if idle_gap_s is None:
+                    idle_gap_s = max(0.0, (cal_wall_s or span_c) - act_c)
+                if disp_cnt == 0:
+                    disp_cnt = len(cl_r)
+
+        has_idle_gap = bool(idle_gap_s is not None and idle_gap_s > 900.0 and active_wall_s is not None and active_wall_s > 0)
+        wall_s = active_wall_s if has_idle_gap else (cal_wall_s if cal_wall_s is not None else active_wall_s)
 
         total_gaps = _to_int(
             gaps_obj.get("total_gaps")
@@ -545,36 +732,61 @@ def _normalize_bundle(bundle: Mapping[str, Any]) -> dict[str, Any]:
         cyber_rej = _to_int(llm.get("cyber_filter_rejections"), 0)
 
         # Trackers (per-run section_1.findings, section_3_lanes, or top-level fallback for primary)
-        t_sast = _normalize_tracker_block(
-            fnd.get("tracker_critical_sast")
-            or s3l.get("critical_sast")
-            or (top_trackers.get("critical_sast") if rid == primary_id else None)
+        top_sum_trks = _as_mapping(_as_mapping(top_trackers.get("summary")).get("trackers"))
+        t_sast = _pick_tracker_block(
+            fnd.get("tracker_critical_sast"),
+            s3l.get("critical_sast"),
+            top_sum_trks.get("critical_sast") if rid == primary_id else None,
+            top_trackers.get("critical_sast") if rid == primary_id else None,
         )
-        t_hunt = _normalize_tracker_block(
-            fnd.get("tracker_hunt_and_blind")
-            or s3l.get("hunt_and_blind_combined")
-            or (top_trackers.get("hunt_and_blind") if rid == primary_id else None)
+        t_hunt = _pick_tracker_block(
+            fnd.get("tracker_hunt_and_blind"),
+            s3l.get("hunt_and_blind_combined"),
+            top_sum_trks.get("hunt_and_blind") if rid == primary_id else None,
+            top_trackers.get("hunt_and_blind") if rid == primary_id else None,
         )
-        t_ver = _normalize_tracker_block(
-            fnd.get("tracker_verifier_leads")
-            or s3l.get("verifier_leads")
-            or (top_trackers.get("verifier_leads") if rid == primary_id else None)
+        t_ver = _pick_tracker_block(
+            fnd.get("tracker_verifier_leads"),
+            s3l.get("verifier_leads"),
+            top_sum_trks.get("verifier_leads") if rid == primary_id else None,
+            top_trackers.get("verifier_leads") if rid == primary_id else None,
         )
+
+        pocs = _normalize_pocs(fnd.get("pocs"))
+        rems = _normalize_remediations(fnd.get("remediations"), fnd.get("remediation_validations"), jobs_raw)
 
         isr_confirmed = _to_int(fnd.get("isr_confirmed"), 0)
         isr_supported = _to_int(fnd.get("isr_supported"), 0)
         isr_claims = _to_int(fnd.get("isr_claims_total"), 0)
         isr_packages = _to_int(fnd.get("isr_finding_packages"), 0)
         hunt_props = _to_int(fnd.get("hunt_club_propositions"), 0)
+        has_explicit_club_conf = "hunt_club_confirmed" in fnd and fnd.get("hunt_club_confirmed") is not None
         hunt_conf = _to_int(fnd.get("hunt_club_confirmed"), 0)
+        if not has_explicit_club_conf:
+            s3_club = _as_mapping(_as_mapping(s3l.get("lanes")).get("independent_hunt_club"))
+            hunt_conf = _to_int(s3_club.get("confirmed"), 0)
         hunt_unique = _to_int(fnd.get("hunt_club_promoted_unique") or fnd.get("blind_only_real_issues"), 0)
-        combined_confirmed = _to_int(fnd.get("total_combined_confirmed"), 0)
-        if combined_confirmed == 0:
-            combined_confirmed = max(isr_confirmed + hunt_conf, t_sast["real_issue"] + t_hunt["real_issue"])
-        attack_chains = _to_int(fnd.get("attack_chains"), 0)
 
-        pocs = _normalize_pocs(fnd.get("pocs"))
-        rems = _normalize_remediations(fnd.get("remediations"), fnd.get("remediation_validations"))
+        combined_confirmed = _to_int(
+            fnd.get("total_combined_confirmed") or fnd.get("final_report_confirmed"),
+            0,
+        )
+        if combined_confirmed == 0 and jobs_raw:
+            for jr in jobs_raw:
+                if str(jr.get("job_id") or "") == "job_dossier_publication":
+                    d_items = _to_int(_as_mapping(jr.get("counts")).get("dossiers.create.item_count"), 0)
+                    if d_items > pocs["total"] > 0:
+                        combined_confirmed = d_items - pocs["total"]
+                    break
+        if combined_confirmed == 0:
+            dedup_b = _to_int(fnd.get("deduplicated_blind_real_issues"), 0)
+            if dedup_b > 0:
+                combined_confirmed = dedup_b + t_sast["real_issue"]
+            else:
+                combined_confirmed = max(isr_confirmed + hunt_conf, t_sast["real_issue"] + t_hunt["real_issue"])
+
+        raw_ac = fnd.get("attack_chains")
+        attack_chains = len(raw_ac) if isinstance(raw_ac, list) else _to_int(raw_ac, 0)
 
         models_cfg = _as_list(s1.get("configured_models"))
         profile = str(s1.get("profile") or s3m.get("profile") or "default").strip()
@@ -600,7 +812,10 @@ def _normalize_bundle(bundle: Mapping[str, Any]) -> dict[str, Any]:
         # Build concise dynamic run note from observed telemetry
         note_parts = [f"{completed}/{total_jobs} jobs" if total_jobs else f"{len(jobs_raw)} jobs"]
         if wall_s is not None:
-            note_parts.append(fmt_dur(wall_s))
+            if has_idle_gap and cal_wall_s is not None:
+                note_parts.append(f"{fmt_dur(wall_s)} active ({fmt_dur(cal_wall_s)} E2E, {disp_cnt}d)")
+            else:
+                note_parts.append(fmt_dur(wall_s))
         note_parts.append(f"{fmt_int(total_gaps)} gaps")
         if isr_confirmed or combined_confirmed:
             note_parts.append(f"{fmt_int(combined_confirmed)} confirmed")
@@ -631,6 +846,12 @@ def _normalize_bundle(bundle: Mapping[str, Any]) -> dict[str, Any]:
             "created_at": str(s1.get("created_at") or s1.get("start_timestamp") or ""),
             "observed_at": str(s1.get("observed_at") or ""),
             "wall_clock_s": wall_s,
+            "calendar_wall_s": cal_wall_s,
+            "inter_dispatch_idle_s": idle_gap_s or 0.0,
+            "dispatch_count": disp_cnt,
+            "has_idle_gap": has_idle_gap,
+            "instances_total": instances_total,
+            "retried_jobs": retried_jobs_cnt,
             "wall_clock_hr": round(wall_s / 3600.0, 2) if wall_s is not None else None,
             "sum_job_dur_s": _to_float(par.get("sum_job_durations_s")),
             "parallelism_factor": _to_float(par.get("parallelism_factor")),
@@ -740,10 +961,31 @@ def _normalize_bundle(bundle: Mapping[str, Any]) -> dict[str, Any]:
                     per_run[rid] = None
                 continue
 
-            # Aggregate multiple instances of the same job_id within one run cleanly.
-            durs = [_to_float(m.get("duration_s")) for m in matches]
-            valid_durs = [d for d in durs if d is not None]
-            agg_dur = round(sum(valid_durs), 2) if valid_durs else None
+            # Aggregate multiple instances of the same job_id without multiplying shared family spans (e.g. default + unit-*).
+            fam_spans = [_to_float(m.get("job_family_wall_span_s")) for m in matches]
+            valid_fam_spans = [d for d in fam_spans if d is not None and d > 0]
+            agg_dur: float | None = None
+            if len(matches) == 1:
+                agg_dur = _to_float(matches[0].get("duration_s"))
+            else:
+                st_epochs = [_parse_iso_epoch_ror(m.get("started_at")) for m in matches]
+                ft_epochs = [_parse_iso_epoch_ror(m.get("finished_at")) for m in matches]
+                valid_st = [x for x in st_epochs if x is not None]
+                valid_ft = [x for x in ft_epochs if x is not None]
+                if valid_st and valid_ft and max(valid_ft) >= min(valid_st):
+                    agg_dur = round(max(valid_ft) - min(valid_st), 2)
+                elif valid_fam_spans:
+                    agg_dur = round(max(valid_fam_spans), 2)
+                else:
+                    durs = [_to_float(m.get("duration_s")) for m in matches]
+                    valid_durs = [d for d in durs if d is not None]
+                    has_default_and_unit = any(str(m.get("instance") or "default") == "default" for m in matches) and any(
+                        str(m.get("instance") or "default") != "default" for m in matches
+                    )
+                    if valid_durs:
+                        agg_dur = round(max(valid_durs) if has_default_and_unit else sum(valid_durs), 2)
+            if agg_dur is not None:
+                agg_dur = round(agg_dur, 2)
             agg_gaps = sum(_to_int(m.get("gap_count"), 0) for m in matches)
             agg_retry_gaps = sum(_to_int(m.get("retryable_gap_count"), 0) for m in matches)
 
@@ -766,15 +1008,27 @@ def _normalize_bundle(bundle: Mapping[str, Any]) -> dict[str, Any]:
             reasons_acc: dict[str, int] = {}
             err_msg: str | None = None
 
+            def _m_calls(row_m: Mapping[str, Any]) -> int:
+                jl = _as_mapping(row_m.get("llm"))
+                return _to_int(
+                    jl.get("calls_total")
+                    if jl.get("calls_total") is not None
+                    else (jl.get("total_calls") if jl.get("total_calls") is not None else jl.get("calls")),
+                    0,
+                )
+
+            def_calls = next(
+                (_m_calls(m) for m in matches if str(m.get("instance") or "default") == "default"),
+                -1,
+            )
             for m in matches:
                 jllm = _as_mapping(m.get("llm"))
-                if jllm:
-                    llm_calls += _to_int(
-                        jllm.get("calls_total")
-                        if jllm.get("calls_total") is not None
-                        else (jllm.get("total_calls") if jllm.get("total_calls") is not None else jllm.get("calls")),
-                        0,
-                    )
+                m_inst = str(m.get("instance") or "default")
+                m_shared = bool(m.get("llm_invocations_shared")) or (
+                    len(matches) > 1 and m_inst != "default" and _m_calls(m) > 0 and _m_calls(m) == def_calls
+                )
+                if jllm and not m_shared:
+                    llm_calls += _m_calls(m)
                     llm_to += _to_int(
                         jllm.get("timed_out") if jllm.get("timed_out") is not None else jllm.get("timeouts"),
                         0,
@@ -1751,14 +2005,25 @@ def _render_hero(model: dict[str, Any], verdict: dict[str, Any]) -> str:
         if prev
         else f"{fmt_int(prim['retryable_gaps'])} retryable · {len(prim['job_gaps'])} jobs"
     )
+    idle_note_hero = (
+        f" · E2E {fmt_dur(prim['calendar_wall_s'])} ({prim['dispatch_count']}d, {fmt_dur(prim['inter_dispatch_idle_s'])} idle)"
+        if prim.get("has_idle_gap") and prim.get("calendar_wall_s")
+        else ""
+    )
     dur_sub = (
-        f"vs {prev['short']}: {_fmt_signed_dur((prim['wall_clock_s'] - prev['wall_clock_s']) if (prim['wall_clock_s'] is not None and prev['wall_clock_s'] is not None) else None)}"
+        (
+            f"vs {prev['short']}: {_fmt_signed_dur((prim['wall_clock_s'] - prev['wall_clock_s']) if (prim['wall_clock_s'] is not None and prev['wall_clock_s'] is not None) else None)}"
+            + idle_note_hero
+        )
         if prev
-        else f"Parallelism {prim['parallelism_factor']:.2f}×" if prim["parallelism_factor"] is not None else "Wall-clock span"
+        else (f"Active runtime{idle_note_hero}" if idle_note_hero else "Single-run duration")
     )
-    reach_sub = (
-        f"{prim['jobs_clean']} clean · {prim['jobs_with_gaps']} w/ gaps · {prim['jobs_failed']} fail"
+    inst_extra = (
+        f" · {prim['instances_total']} inst" + (f" ({prim['retried_jobs']} retried)" if prim.get("retried_jobs") else "")
+        if prim.get("instances_total", 0) > prim["jobs_total"] or prim.get("retried_jobs", 0) > 0
+        else ""
     )
+    reach_sub = f"{prim['jobs_clean']} clean · {prim['jobs_with_gaps']} w/ gaps · {prim['jobs_failed']} fail{inst_extra}"
     yield_sub = (
         f"vs {prev['short']}: {_fmt_signed_int(prim['combined_confirmed'] - prev['combined_confirmed'])} · ISR {fmt_int(prim['isr_confirmed'])}"
         if prev
@@ -2255,7 +2520,7 @@ def _render_security_yield(model: dict[str, Any]) -> str:
         "</div>"
         '<div class="y-card">'
         f'<h3>6.4 · Remediation Planning &amp; Validation ({esc(prim["short"])})</h3>'
-        f'<p class="y-note">Proposed: <strong>{fmt_int(rems["proposed"])}/{fmt_int(rems["admitted"])}</strong> admitted · Validated: <strong>{fmt_int(rems["validated_total"])}</strong></p>'
+        f'<p class="y-note">Proposed: <strong>{fmt_int(rems["proposed"])}/{fmt_int(rems["admitted"])}</strong> · Auto-Validated: <strong>{fmt_int(rems["build_checked"] + rems["static_checked"])}/{fmt_int(rems["validated_total"])}</strong> ({fmt_int(rems["build_checked"])} build + {fmt_int(rems["static_checked"])} static)</p>'
         f"{rem_bar}"
         "</div>"
         "</div>"

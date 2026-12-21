@@ -51,9 +51,22 @@ def build_executive_posture(report: Mapping[str, Any], radar: Mapping[str, Any])
     status = report.get("status") or {}
     review_complete = bool(status.get("review_complete"))
     ship_by_status = (((report.get("summary") or {}).get("ship_block") or {}).get("by_status")) or {}
-
-    blocking = int(ship_by_status.get("ship_blocking", 0)) + int(
-        ship_by_status.get("ship_blocking_pending_distinct_verification", 0)
+    all_pkgs = (
+        *(report.get("findings") or ()),
+        *(report.get("verification_backlog") or ()),
+        *(report.get("withheld") or ()),
+    )
+    pkg_blocking = sum(
+        1
+        for pkg in all_pkgs
+        if isinstance(pkg, Mapping)
+        and str((pkg.get("ship_block") or {}).get("status") or "")
+        in {"ship_blocking", "ship_blocking_pending_distinct_verification"}
+    )
+    blocking = max(
+        int(ship_by_status.get("ship_blocking", 0))
+        + int(ship_by_status.get("ship_blocking_pending_distinct_verification", 0)),
+        pkg_blocking,
     )
     if blocking > 0:
         readiness = "BLOCK_RELEASE"
@@ -249,6 +262,19 @@ def build_named_coverage_gaps(
             "disposition": "UNVERIFIED_GAP",
             "statement": stmt,
         })
+    if isinstance(limitations_or_report, Mapping):
+        for card in limitations_or_report.get("attack_chain_cards") or ():
+            if card.get("severity_gap"):
+                cid_gap = f"chain_severity_unrated:{card['chain_id']}"
+                if cid_gap not in seen:
+                    seen.add(cid_gap)
+                    rows.append({
+                        "gap_id": cid_gap,
+                        "category": "producer_or_review_gap",
+                        "affected_scope": card["chain_id"],
+                        "disposition": "UNVERIFIED_GAP",
+                        "statement": "The certified chain manifest does not provide a composed severity rating.",
+                    })
     for axis in radar.get("axes") or ():
         if axis.get("coverage_status") in {"unverified_gap", "partial_coverage_gap"}:
             gid = f"radar_domain:{axis['domain_id']}"
@@ -267,16 +293,6 @@ def build_named_coverage_gaps(
                     "Missing or incomplete coverage is never evidence of cleanliness."
                 ),
             })
-    if isinstance(limitations_or_report, Mapping):
-        for card in limitations_or_report.get("attack_chain_cards") or ():
-            if card.get("severity_gap"):
-                rows.append({
-                    "gap_id": f"chain_severity_unrated:{card['chain_id']}",
-                    "category": "producer_or_review_gap",
-                    "affected_scope": card["chain_id"],
-                    "disposition": "UNVERIFIED_GAP",
-                    "statement": "The certified chain manifest does not provide a composed severity rating.",
-                })
     return rows
 
 

@@ -19,7 +19,7 @@ import re
 from typing import Any, Mapping, Sequence
 
 from appsec_review.jobs.engineering_contracts import THREAT_MODEL_REPORT_SCHEMA
-from appsec_review.reporting.detailed_finding_report import sanitize_report_text
+from appsec_review.reporting.detailed_finding_report import sanitize_report_text as _base_sanitize_report_text
 from appsec_review.reporting.html import render_html
 from appsec_review.reporting.latex import (
     DEFAULT_HEAD_LABEL,
@@ -137,6 +137,30 @@ MITIGATION_ORDER: Mapping[str, int] = {
 }
 
 _SLUG_UNSAFE_RE = re.compile(r"[^a-z0-9-]+")
+_OWASP_GAP_TOKEN_RE = re.compile(r"\bowasp-gap:[0-9a-f]{16,64}\b", re.IGNORECASE)
+_BARE_SHA256_RE = re.compile(r"^[0-9a-f]{64}$")
+
+
+def sanitize_report_text(value: Any, *, code: bool = False, single_line: bool = True, max_len: int = 512) -> str:
+    raw = "" if value is None else str(value)
+    if not raw:
+        return ""
+    saved: list[str] = []
+
+    def _stash(match: re.Match[str]) -> str:
+        idx = len(saved)
+        saved.append(match.group(0))
+        return f"__OWASP_GAP_REF_{idx}__"
+
+    shielded = _OWASP_GAP_TOKEN_RE.sub(_stash, raw)
+    cleaned = _base_sanitize_report_text(shielded, code=code, single_line=single_line, max_len=max_len + 64 * len(saved))
+    for idx, token_val in enumerate(saved):
+        cleaned = cleaned.replace(f"__OWASP_GAP_REF_{idx}__", token_val)
+    if len(cleaned) > max_len:
+        if max_len <= 3:
+            return cleaned[:max_len]
+        return cleaned[: max_len - 3].rstrip() + "..."
+    return cleaned
 
 
 @dataclass(frozen=True, slots=True)
@@ -264,9 +288,14 @@ def _evidence_locator_map(evidence_doc: Mapping[str, Any]) -> dict[str, str]:
             continue
         locator = item.get("locator")
         if isinstance(locator, str) and locator.strip():
-            locators[ref_id] = (sanitize_report_text(f"{item['entity_id']}#{locator}", code=True, max_len=512)
-                                if item.get("kind") == "run_artifact" and locator.startswith("/records/")
-                                else _clean_locator(locator))
+            loc_raw = locator.strip()
+            if item.get("kind") == "run_artifact" and loc_raw.startswith("/records/"):
+                locators[ref_id] = sanitize_report_text(f"{item['entity_id']}#{loc_raw}", code=True, max_len=512)
+            elif item.get("kind") == "run_artifact" and _BARE_SHA256_RE.fullmatch(loc_raw):
+                src = _text(item.get("entity_kind") or "artifact").strip() or "artifact"
+                locators[ref_id] = sanitize_report_text(f"{src}#{loc_raw[:16]}", code=True, max_len=120)
+            else:
+                locators[ref_id] = _clean_locator(loc_raw)
             continue
         if isinstance(locator, Mapping):
             path = _text(locator.get("path") or locator.get("file") or locator.get("uri"))
@@ -703,12 +732,21 @@ def _boundary_observations(dfd_doc: Mapping[str, Any]) -> list[dict[str, str]]:
         controls = _flow_boundary_controls_list(flow)
         crossing = {"flow_id": fid, "route": route, "boundary": sanitize_report_text(crosses, max_len=160)}
         for control in controls:
+            ev = control.get("evidence") if isinstance(control.get("evidence"), Mapping) else {}
+            raw_ctrl_loc = _text(control.get("locator")).strip() or _text(ev.get("locator")).strip()
+            if _BARE_SHA256_RE.fullmatch(raw_ctrl_loc):
+                src = _text(control.get("source") or ev.get("entity_kind") or "artifact").strip() or "artifact"
+                ev_ref = _text(ev.get("ref")).strip()
+                formatted_loc = f"{src}#{raw_ctrl_loc[:16]}" + (f" ({ev_ref})" if ev_ref else "")
+                ctrl_locator = sanitize_report_text(formatted_loc, code=True, max_len=120)
+            else:
+                ctrl_locator = _clean_locator(raw_ctrl_loc)
             observations.append({
                 **crossing,
                 "label": sanitize_report_text(control.get("control_id") or control.get("name"), max_len=120),
                 "state": sanitize_report_text(control.get("state") or control.get("status"), max_len=64),
                 "summary": sanitize_report_text(control.get("summary") or control.get("guard_fact"), max_len=320),
-                "locator": _clean_locator(control.get("locator")),
+                "locator": ctrl_locator,
             })
         attrs = flow.get("attributes") if isinstance(flow.get("attributes"), Mapping) else {}
         gs = attrs.get("guard_summary") if isinstance(attrs.get("guard_summary"), Mapping) else {}
@@ -801,71 +839,89 @@ def _boundary_controls_box(observations: Sequence[Mapping[str, str]], table_page
     ]
 
 
+def _sliced_bullets(lines: Sequence[str], cap: int, unit: str) -> Bullets:
+    shown = tuple(lines[:cap])
+    omitted = (
+        Truncation(
+            omitted=len(lines) - cap,
+            unit=unit,
+            sha256=hashlib.sha256("\n".join(lines).encode("utf-8")).hexdigest(),
+        )
+        if len(lines) > cap
+        else None
+    )
+    return Bullets(items=shown, omitted=omitted)
+
+
 def _roles_and_assumptions_boxes(tm_doc: Mapping[str, Any], result_doc: Mapping[str, Any]) -> list[Box]:
     boxes: list[Box] = []
     roles = [r for r in (tm_doc.get("roles") or ()) if isinstance(r, Mapping)]
     if roles:
-        bullets = tuple(
+        all_roles = [
             sanitize_report_text(
                 f"{r.get('name') or r.get('id')} [{r.get('trust_level') or r.get('privilege') or r.get('kind') or 'unspecified'}]: "
                 f"{r.get('description') or 'Observed principal/role'}",
                 max_len=220,
             )
-            for r in roles[:24]
-        )
+            for r in roles
+        ]
         boxes.append(
             Box(
                 kind=BoxKind.VERIFICATION,
                 chip="ROLES",
                 title=f"Documented Security Roles & Principals ({len(roles)})",
-                items=(Bullets(items=bullets),),
+                items=(_sliced_bullets(all_roles, 24, "roles"),),
             )
         )
 
     assumptions = [a for a in (tm_doc.get("assumptions") or ()) if isinstance(a, Mapping)]
     if assumptions:
-        bullets = tuple(
+        all_assumptions = [
             sanitize_report_text(
                 f"[{a.get('category') or 'scope'} | {a.get('state') or a.get('status') or 'unverified'}] "
                 f"{a.get('statement') or a.get('id')}",
                 max_len=240,
             )
-            for a in assumptions[:24]
-        )
+            for a in assumptions
+        ]
         boxes.append(
             Box(
                 kind=BoxKind.RESULT,
                 chip="ASSUMPTIONS",
                 title=f"STRIDE Scope & Trust Assumptions ({len(assumptions)})",
-                items=(Bullets(items=bullets),),
+                items=(_sliced_bullets(all_assumptions, 24, "assumptions"),),
             )
         )
 
     gaps = [g for g in (result_doc.get("gaps") or ()) if isinstance(g, Mapping)]
     unknowns = [u for u in (tm_doc.get("unknowns") or ()) if isinstance(u, Mapping)]
     if gaps or unknowns:
-        gap_lines: list[str] = []
-        for g in gaps[:16]:
-            gap_lines.append(
+        gap_box_items: list[Item] = []
+        if gaps:
+            all_gaps = [
                 sanitize_report_text(
                     f"[{g.get('code') or 'gap'}] {g.get('detail') or g.get('scope_id') or 'Upstream gap'}",
                     max_len=220,
                 )
-            )
-        for u in unknowns[:12]:
-            gap_lines.append(
+                for g in gaps
+            ]
+            gap_box_items.append(_sliced_bullets(all_gaps, 16, "gaps"))
+        if unknowns:
+            all_unknowns = [
                 sanitize_report_text(
                     f"[unknown:{u.get('kind') or u.get('scope') or 'model'}] "
                     f"{u.get('statement') or u.get('question') or u.get('reason') or u.get('id')}",
                     max_len=220,
                 )
-            )
+                for u in unknowns
+            ]
+            gap_box_items.append(_sliced_bullets(all_unknowns, 12, "unknowns"))
         boxes.append(
             Box(
                 kind=BoxKind.GAP,
                 title=f"Named Coverage Gaps & Model Unknowns ({len(gaps)} gaps, {len(unknowns)} unknowns)",
                 badges=("coverage_gap",),
-                items=(Bullets(items=tuple(gap_lines)),),
+                items=tuple(gap_box_items),
             )
         )
     return boxes
@@ -970,6 +1026,13 @@ def build_threat_model_report(
             new_page=True,
         )
     )
+    declared_sys_boundaries = len(system_dfd.get("boundaries") or system_dfd.get("trust_boundaries") or ())
+    sys_boundary_caption = (
+        f"{len(sys_graph.boundaries)} boundaries "
+        f"({len(sys_graph.boundaries)} active of {declared_sys_boundaries} declared boundaries)"
+        if declared_sys_boundaries > len(sys_graph.boundaries)
+        else f"{len(sys_graph.boundaries)} boundaries"
+    )
     blocks.append(
         _layout_to_dfd_diagram(
             title="Overall System Data-Flow & STRIDE Diagram",
@@ -977,7 +1040,7 @@ def build_threat_model_report(
             svg=system_svg,
             caption=(
                 f"System DFD: {len(sys_graph.nodes)} elements, {len(sys_graph.edges)} flows, "
-                f"{len(sys_graph.boundaries)} boundaries, {len(sys_threats)} candidate threats."
+                f"{sys_boundary_caption}, {len(sys_threats)} candidate threats."
             ),
             unit=f"{len(sys_graph.nodes)} nodes / {len(sys_graph.edges)} flows",
         )
@@ -1011,7 +1074,26 @@ def build_threat_model_report(
             if piece.svg.strip():
                 diagrams[piece_svg_rel] = piece.svg.encode("utf-8")
 
-            piece_graph = layout_dfd(piece.dfd, piece.threat_model, limits, piece_id=None)
+            has_piece_decl = any(
+                isinstance(p_rec, Mapping) and _text(p_rec.get("id")) in {piece.piece_id, piece.slug}
+                for p_rec in (piece.threat_model.get("pieces") or ())
+            )
+            piece_graph = layout_dfd(
+                piece.dfd,
+                piece.threat_model,
+                limits,
+                piece_id=piece.piece_id if has_piece_decl else None,
+            )
+            piece_node_count = (
+                len(piece_graph.nodes)
+                if (piece_graph.nodes or has_piece_decl)
+                else len(piece.dfd.get("elements") or ())
+            )
+            piece_flow_count = (
+                len(piece_graph.edges)
+                if (piece_graph.edges or has_piece_decl)
+                else len(piece.dfd.get("flows") or ())
+            )
             piece_threats = [t for t in (piece.threat_model.get("threats") or ()) if isinstance(t, Mapping)]
             piece_entries, piece_trunc, finding_ids = _build_issue_entries(
                 piece_threats,
@@ -1046,8 +1128,7 @@ def build_threat_model_report(
                                 Field("Category", piece.kind, mono=True),
                                 Field(
                                     "DFD Scope",
-                                    f"{len(piece.dfd.get('elements') or ())} elements, "
-                                    f"{len(piece.dfd.get('flows') or ())} flows, "
+                                    f"{piece_node_count} nodes / {piece_flow_count} flows, "
                                     f"{len(piece_threats)} candidate threats",
                                 ),
                             )
@@ -1087,8 +1168,8 @@ def build_threat_model_report(
                     "kind": piece.kind,
                     "summary": sanitize_report_text(piece.summary, max_len=280),
                     "diagram_svg_path": piece_svg_rel if piece_svg_rel in diagrams else None,
-                    "element_count": len(piece.dfd.get("elements") or ()),
-                    "flow_count": len(piece.dfd.get("flows") or ()),
+                    "element_count": piece_node_count,
+                    "flow_count": piece_flow_count,
                     "threat_count": len(piece_threats),
                     "truncated_threats": piece_trunc.omitted if piece_trunc else 0,
                     "model_schema": piece.threat_model["schema"],
@@ -1099,7 +1180,7 @@ def build_threat_model_report(
 
     has_gaps = bool(gaps) or sys_trunc is not None
     status_badge = "DEGRADED" if has_gaps else ("COMPLETE" if sys_threats or system_dfd.get("elements") else "EMPTY")
-    status_tone = "coverage_gap" if has_gaps else ("confirmed" if status_badge == "COMPLETE" else "unknown")
+    status_tone = "coverage_gap" if has_gaps else ("confirmed" if status_badge == "COMPLETE" else "unresolved")
     handoff_sha = str(upstream_handoff.get("handoff_sha256") or "")
 
     document = Document(

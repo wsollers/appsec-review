@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import asdict, dataclass
 import difflib
 import hashlib
+import re
 from typing import Any, Mapping, Sequence, cast
 
 from appsec_review.jobs.completion_contracts import (
@@ -20,15 +21,19 @@ from appsec_review.review.decision_audit.contracts import (
     MAX_EXPLANATION, DecisionRecord, Stage, VerificationRecord,
 )
 from appsec_review.review.decision_audit.reader import AcceptedAudit
-from appsec_review.review.secret_redaction import assignments_safe_prose_token, redact_prose_secrets
+from appsec_review.review.secret_redaction import (
+    assignments_safe_prose_token,
+    redact_code_secrets,
+    redact_prose_secrets,
+)
 from appsec_review.storage import canonical_json
 from .digest import bullets, code, field, table
 from .dimensions import DIMENSIONS, dimension_of_package, owasp_of_cwe_or_domain
 from .code_flow import build_dossier_flow_diagram
-from .model import Box, Document, Fields, Heading, Para, Stat, Stats
+from .model import Box, Code, Document, Fields, Heading, Para, Stat, Stats, Truncation
 from .technical_evidence import attack_path, citations, cited_path_rows
 from .text import bound, bound_lines, clean
-from .tokens import BoxKind, Limits
+from .tokens import BoxKind, Limits, VERDICT_COLOR
 
 RENDERER = "appsec-review/dossier-renderer/1"
 RISK_DIMENSIONS = ("technical_severity", "exploitability_confidence", "environmental_business_impact",
@@ -79,6 +84,40 @@ def _is_secret_finding(finding: Mapping[str, Any], claim: Mapping[str, Any] | No
     return False
 
 
+_REDACTED_MARKER_RE = re.compile(r"<redacted:\d+\s*chars?>", re.IGNORECASE)
+_STRUCTURED_ID_OR_LOCATOR_RE = re.compile(
+    r"^(?:"
+    r"(?:gap|claim|finding|finding_package|finding_lead|hunt|dossier|score|evrel|adjudication|decision|"
+    r"verdict|judge|chain|cell|pkg|unit|basis|verification)-[0-9a-f]{16,64}"
+    r"|[A-Za-z0-9_./:-]*asr:[a-z0-9_]+:[0-9a-f]{16,64}"
+    r"|[A-Za-z0-9_./-]+:[0-9]+(?:-[0-9]+)?(?:#b[0-9]+-[0-9]+@[0-9a-f]{64})?"
+    r"|(?:source_excerpt_unavailable|source_excerpt_truncated):\s*[A-Za-z0-9_./:-]*asr:[a-z0-9_]+:[0-9a-f]{16,64}"
+    r")$"
+)
+
+
+def _is_structured_locator_or_id(value: Any) -> bool:
+    if not isinstance(value, str) or not value:
+        return False
+    return bool(_STRUCTURED_ID_OR_LOCATOR_RE.fullmatch(value.strip()))
+
+
+def _redact_code_untruncated(text: str, *, secret_context: bool = False, exact_newlines: bool = False) -> str:
+    norm = text.replace("\r\n", "\n").replace("\r", "\n") if isinstance(text, str) else ""
+    if exact_newlines and norm and not norm.strip("\n"):
+        return norm
+    lead_nl = "\n" * (len(norm) - len(norm.lstrip("\n"))) if exact_newlines and norm else ""
+    trail_nl = "\n" * (len(norm) - len(norm.rstrip("\n"))) if exact_newlines and norm.strip("\n") else ""
+    cleaned = clean(text, keep_newlines=True, code=True)
+    redacted = "\n".join(
+        _REDACTED_MARKER_RE.sub("[redacted]", redact_code_secrets(line, secret_context=secret_context))
+        for line in cleaned.split("\n")
+    )
+    if exact_newlines:
+        return f"{lead_nl}{redacted}{trail_nl}"
+    return redacted
+
+
 class _Projection:
     def __init__(self, limits: DossierLimits, *, secret_context: bool = False):
         self.limits = limits
@@ -88,7 +127,8 @@ class _Projection:
     def text(self, value: Any, name: str, *, identity: bool = False) -> str:
         raw = clean(value, keep_newlines=True)
         redacted = raw if identity else redact_prose_secrets(raw, secret_context=self.secret_context)
-        text, cut = bound(redacted, self.limits.text_chars)
+        normalized = _REDACTED_MARKER_RE.sub("[redacted]", redacted)
+        text, cut = bound(normalized, self.limits.text_chars)
         if cut:
             self.cuts.append({"field": name, **asdict(cut)})
         return text
@@ -102,23 +142,28 @@ class _Projection:
                               "sha256": hashlib.sha256(canonical_json(ordered)).hexdigest()})
         return ordered[:maximum]
 
-    def source(self, text: str, name: str, *, exact_newlines: bool = False) -> str:
-        from appsec_review.review.secret_redaction import redact_code_secrets
+    def source_with_cut(self, text: str, name: str, *, exact_newlines: bool = False) -> tuple[str, Truncation | None]:
         norm = text.replace("\r\n", "\n").replace("\r", "\n") if isinstance(text, str) else ""
         if exact_newlines and norm and not norm.strip("\n"):
-            return norm[:self.limits.code_chars]
+            return norm[:self.limits.code_chars], None
         lead_nl = "\n" * (len(norm) - len(norm.lstrip("\n"))) if exact_newlines and norm else ""
         trail_nl = "\n" * (len(norm) - len(norm.rstrip("\n"))) if exact_newlines and norm.strip("\n") else ""
-        redacted = "\n".join(redact_code_secrets(line, secret_context=self.secret_context) for line in clean(
-            text, keep_newlines=True, code=True).split("\n"))
+        redacted = "\n".join(
+            _REDACTED_MARKER_RE.sub("[redacted]", redact_code_secrets(line, secret_context=self.secret_context))
+            for line in clean(text, keep_newlines=True, code=True).split("\n")
+        )
         out, cut = bound_lines(redacted, self.limits.code_lines, self.limits.code_chars)
         if cut:
             self.cuts.append({"field": name, **asdict(cut)})
-            return out
+            return out, cut
         if exact_newlines:
             candidate = f"{lead_nl}{out}{trail_nl}"
             if len(candidate) <= self.limits.code_chars and len(candidate.split("\n")) <= self.limits.code_lines + 1:
-                return candidate
+                return candidate, None
+        return out, None
+
+    def source(self, text: str, name: str, *, exact_newlines: bool = False) -> str:
+        out, _cut = self.source_with_cut(text, name, exact_newlines=exact_newlines)
         return out
 
 
@@ -126,6 +171,7 @@ def _safe_str(value: Any, max_chars: int = 600, *, identity: bool = False, secre
     raw = clean(value, keep_newlines=True)
     if not identity:
         raw = redact_prose_secrets(raw, secret_context=secret_context)
+    raw = _REDACTED_MARKER_RE.sub("[redacted]", raw)
     kept, _ = bound(raw, max_chars)
     return kept
 
@@ -169,8 +215,11 @@ def _build_classification_badge(
         else:
             tier = "not_recorded"
     reachability = _safe_str(claim.get("reachability"), 120, identity=True) or "unknown"
+    raw_sev = (ship_block.get("technical_severity") or "").strip().lower()
+    raw_floor = _safe_str(ship_block.get("technical_severity_floor"), 32, identity=True).lower()
+    badge_sev = raw_sev if raw_sev else (f"unrated (floor: {raw_floor})" if raw_floor else "unassessed")
     return {
-        "severity": (ship_block.get("technical_severity") or "unassessed").lower(),
+        "severity": badge_sev,
         "weakness_cwe": weakness_cwe or "not_recorded",
         "owasp_2025": owasp,
         "radar_domain_id": domain_id,
@@ -384,6 +433,7 @@ def _build_remediation_guide(
     remedies: Sequence[Mapping[str, Any]],
     outcomes: Mapping[str, str],
     sources: Sequence[Mapping[str, Any]] = (),
+    untruncated_patch: Mapping[str, Any] | None = None,
     project: _Projection | None = None,
 ) -> dict[str, Any]:
     tier = outcomes.get("Validation") or outcomes.get("Planning") or "not_available"
@@ -421,7 +471,8 @@ def _build_remediation_guide(
             "Verify fix compiles cleanly and passes existing unit/integration suites in CI "
             "(runtime regression is not_performed_by_policy during review)."
         )
-    proposed_diff = _format_unified_patch_diff(canonical_patch, sources)
+    diff_patch = untruncated_patch if untruncated_patch is not None else canonical_patch
+    proposed_diff = _format_unified_patch_diff(diff_patch, sources)
     if proposed_diff is not None and project is not None:
         proposed_diff, cut = bound_lines(proposed_diff, project.limits.code_lines, project.limits.code_chars)
         if cut:
@@ -556,7 +607,11 @@ def _decision_basis(audit: AcceptedAudit, finding: Mapping[str, Any], relations:
                                      "noncounted_reason")} | {
             "counted_by_existing_policy": relation["counted"],
             "entity_id": project.text(original["entity_id"], "decision_basis.entity_id", identity=True),
-            "locator": project.text(original.get("locator"), "decision_basis.locator"),
+            "locator": project.text(
+                original.get("locator"),
+                "decision_basis.locator",
+                identity=not project.secret_context and _is_structured_locator_or_id(original.get("locator")),
+            ),
             "source": relation["source"],
             "notice": "Original policy attribution, not added supporting evidence."})
     linked = {ref.record_id for ref in basis.decisions}
@@ -597,7 +652,8 @@ def _decision_basis(audit: AcceptedAudit, finding: Mapping[str, Any], relations:
 def build_dossier(*, run_id: str, kind: DossierKind | str, finding: Mapping[str, Any],
                   claim: Mapping[str, Any], relations: Sequence[Mapping[str, Any]],
                   excerpts: Sequence[Mapping[str, Any]] = (), poc: Mapping[str, Any] | None = None,
-                  poc_source: str | None = None, remediation: Sequence[Mapping[str, Any]] = (),
+                  poc_source: str | None = None, poc_compile: Mapping[str, Any] | None = None,
+                  remediation: Sequence[Mapping[str, Any]] = (),
                   chains: Sequence[Mapping[str, Any]] = (), finding_paths: Sequence[Mapping[str, Any]] = (),
                   provenance: Mapping[str, Any],
                   gaps: Sequence[str] = (), limits: DossierLimits = DossierLimits(),
@@ -650,19 +706,38 @@ def build_dossier(*, run_id: str, kind: DossierKind | str, finding: Mapping[str,
         else:
             raise IntegrityError("dossier finding cites relations absent from the accepted projection")
     for relation in project.rows([by_id[key] for key in sorted(cited)], "evidence"):
-        evidence.append({key: project.text(relation.get(key), "evidence." + key, identity=key in {
-            "relation_id", "entity_id", "content_sha256", "retrieval_receipt_sha256", "shard_id"})
-                         for key in ("relation_id", "predicate", "kind", "admissibility", "entity_id",
-                                     "entity_kind", "content_sha256", "locator", "shard_id",
-                                     "retrieval_receipt_sha256")} | {
+        evidence.append({
+            key: project.text(
+                relation.get(key),
+                "evidence." + key,
+                identity=(
+                    key in {"relation_id", "entity_id", "content_sha256", "retrieval_receipt_sha256", "shard_id"}
+                    or (key == "locator" and not project.secret_context and _is_structured_locator_or_id(relation.get(key)))
+                ),
+            )
+            for key in (
+                "relation_id", "predicate", "kind", "admissibility", "entity_id",
+                "entity_kind", "content_sha256", "locator", "shard_id",
+                "retrieval_receipt_sha256",
+            )
+        } | {
             "complete": relation.get("complete") is True,
             "strength": "counted_direct" if relation["relation_id"] in finding.get("direct_evidence", ())
                         else "analyst_assessed_not_counted"})
     sources = []
+    untruncated_sources: list[dict[str, Any]] = []
     for row in project.rows(excerpts, "sources", limit=limits.source_excerpts):
-        sources.append({
+        src_path = project.text((row.get("location") or {}).get("path"), "source.path", identity=True)
+        raw_excerpt_str = str(row.get("excerpt") or "")
+        untruncated_sources.append({
+            "path": src_path,
+            "start_line": row.get("excerpt_start_line"),
+            "excerpt": _redact_code_untruncated(raw_excerpt_str, secret_context=project.secret_context),
+        })
+        bounded_excerpt, src_cut = project.source_with_cut(raw_excerpt_str, "source.excerpt")
+        src_entry: dict[str, Any] = {
             "entity_id": project.text(row.get("identity"), "source.identity", identity=True),
-            "path": project.text((row.get("location") or {}).get("path"), "source.path", identity=True),
+            "path": src_path,
             "source_id": project.text((row.get("location") or {}).get("source_id"), "source.id", identity=True),
             "file_sha256": project.text((row.get("location") or {}).get("file_sha256"), "source.hash", identity=True),
             "mapping_method": project.text((row.get("location") or {}).get("mapping_method") or "not recorded",
@@ -672,9 +747,12 @@ def build_dossier(*, run_id: str, kind: DossierKind | str, finding: Mapping[str,
             "target_snapshot": project.text((row.get("location") or {}).get("target_snapshot"),
                                              "source.snapshot", identity=True),
             "start_line": row.get("excerpt_start_line"), "end_line": row.get("excerpt_end_line"),
-            "excerpt": project.source(str(row.get("excerpt") or ""), "source.excerpt"),
+            "excerpt": bounded_excerpt,
             "upstream_truncated": row.get("excerpt_truncated") is True,
-        })
+        }
+        if src_cut is not None:
+            src_entry["truncation"] = asdict(src_cut)
+        sources.append(src_entry)
     scores = []
     for score in project.rows(finding.get("scores", ()), "scores"):
         dimensions = {}
@@ -709,7 +787,76 @@ def build_dossier(*, run_id: str, kind: DossierKind | str, finding: Mapping[str,
         poc_view["source"] = None if poc_source is None else project.source(poc_source, "poc.source")
         poc_view["files"] = {key: dict(ref) for key, ref in sorted((poc.get("files") or {}).items())
                              if key in {"source", "compile", "provenance"}}
+        raw_comp = poc_compile if isinstance(poc_compile, Mapping) else {}
+        raw_slim = raw_comp.get("slim_reproducer") if isinstance(raw_comp.get("slim_reproducer"), Mapping) else (
+            poc.get("slim_reproducer") if isinstance(poc.get("slim_reproducer"), Mapping) else None
+        )
+        if isinstance(raw_slim, Mapping):
+            raw_cmd = clean(raw_slim.get("one_line_command"), keep_newlines=False)
+            redacted_cmd = _REDACTED_MARKER_RE.sub(
+                "[redacted]",
+                redact_code_secrets(raw_cmd, secret_context=project.secret_context),
+            )
+            bounded_cmd, cmd_cut = bound(redacted_cmd, project.limits.text_chars)
+            if cmd_cut:
+                project.cuts.append({"field": "poc.slim_reproducer.one_line_command", **asdict(cmd_cut)})
+            raw_prev = raw_slim.get("preview_excerpt")
+            poc_view["slim_reproducer"] = {
+                "one_line_command": bounded_cmd,
+                "file_name": project.text(raw_slim.get("file_name"), "poc.slim_reproducer.file_name", identity=True),
+                "entrypoint": project.text(raw_slim.get("entrypoint"), "poc.slim_reproducer.entrypoint", identity=True),
+                "control_entrypoint": project.text(
+                    raw_slim.get("control_entrypoint"), "poc.slim_reproducer.control_entrypoint", identity=True
+                ),
+                "preview_excerpt": (
+                    project.source(str(raw_prev), "poc.slim_reproducer.preview_excerpt")
+                    if isinstance(raw_prev, str) and raw_prev
+                    else None
+                ),
+            }
+        static_chk = raw_comp.get("static_check")
+        symbol_chk = raw_comp.get("symbol_check")
+        quals = raw_comp.get("qualifications")
+        if isinstance(static_chk, Mapping) or isinstance(symbol_chk, Mapping) or quals:
+            static_view = None
+            if isinstance(static_chk, Mapping):
+                static_view = {
+                    "status": project.text(static_chk.get("status"), "poc.compile_checks.static.status", identity=True),
+                    "language": project.text(static_chk.get("language"), "poc.compile_checks.static.language", identity=True),
+                    "compiler_verified": bool(static_chk.get("compiler_verified") is True),
+                    "harness_entrypoint_detected": bool(static_chk.get("harness_entrypoint_detected") is True),
+                    "oracle_or_control_pattern_detected": bool(static_chk.get("oracle_or_control_pattern_detected") is True),
+                    "lexical_check_passed": bool(static_chk.get("lexical_check_passed") is True),
+                    "stub_patterns_absent": bool(static_chk.get("stub_patterns_absent") is True),
+                    "matched_target_symbols": [
+                        project.text(sym, "poc.compile_checks.static.symbol", identity=True)
+                        for sym in project.rows(static_chk.get("matched_target_symbols") or (), "poc.compile_checks.static.symbols")
+                    ],
+                }
+            symbol_view = None
+            if isinstance(symbol_chk, Mapping):
+                symbol_view = {
+                    "project_symbol_count": symbol_chk.get("project_symbol_count") if isinstance(symbol_chk.get("project_symbol_count"), int) else None,
+                    "runtime_symbol_count": symbol_chk.get("runtime_symbol_count") if isinstance(symbol_chk.get("runtime_symbol_count"), int) else None,
+                    "resolved_by_project": [
+                        project.text(sym, "poc.compile_checks.symbol.resolved", identity=True)
+                        for sym in project.rows(symbol_chk.get("resolved_by_project") or (), "poc.compile_checks.symbol.resolved")
+                    ],
+                    "unresolved": [
+                        project.text(sym, "poc.compile_checks.symbol.unresolved", identity=True)
+                        for sym in project.rows(symbol_chk.get("unresolved") or (), "poc.compile_checks.symbol.unresolved")
+                    ],
+                }
+            poc_view["compile_checks"] = {
+                "static_check": static_view,
+                "symbol_check": symbol_view,
+                "qualifications": [
+                    project.text(q, "poc.compile_checks.qualifications")
+                    for q in project.rows(quals or (), "poc.compile_checks.qualifications", preserve_order=True)
+                ],
+            }
     remedies = []
+    untruncated_canonical_patch: dict[str, Any] | None = None
     for row in project.rows(remediation, "remediation"):
         details = {key: [project.text(item, "remediation." + key) for item in project.rows(
             row.get(key) or (), "remediation." + key)] for key in (
@@ -764,25 +911,84 @@ def build_dossier(*, run_id: str, kind: DossierKind | str, finding: Mapping[str,
                     "assertions": spec_assert,
                 }
         checks = row.get("checks") or {}
-        check_views = [{"dimension": name, "status": project.text(checks[name].get("status"), "validation.status"),
-                        "reason": project.text(checks[name].get("reason"), "validation.reason"),
-                        "artifact": checks[name].get("artifact")}
-                       for name in ("patch_applicability", "policy", "semantic_review", "static_checks", "build",
-                                    "regression_compile", "runtime_regression") if name in checks]
+        check_views = []
+        for name in (
+            "patch_applicability", "policy", "semantic_review", "static_checks", "build",
+            "regression_compile", "runtime_regression",
+        ):
+            if name not in checks or not isinstance(checks[name], Mapping):
+                continue
+            raw_chk = checks[name]
+            chk_reason = raw_chk.get("reason")
+            sidecar = raw_chk.get("sidecar") if isinstance(raw_chk.get("sidecar"), Mapping) else None
+            sidecar_summary: dict[str, Any] | None = None
+            if sidecar is not None:
+                if name == "build":
+                    tool_info = sidecar.get("tool") if isinstance(sidecar.get("tool"), Mapping) else {}
+                    base_info = sidecar.get("baseline") if isinstance(sidecar.get("baseline"), Mapping) else {}
+                    patch_info = sidecar.get("patched") if isinstance(sidecar.get("patched"), Mapping) else {}
+                    sidecar_summary = {
+                        "compiler": project.text(tool_info.get("compiler"), "validation.build.compiler", identity=True),
+                        "baseline_exit_code": base_info.get("exit_code") if isinstance(base_info.get("exit_code"), int) else None,
+                        "patched_exit_code": patch_info.get("exit_code") if isinstance(patch_info.get("exit_code"), int) else None,
+                    }
+                elif name == "static_checks" and isinstance(sidecar.get("static_patch_validation"), Mapping):
+                    spv = sidecar["static_patch_validation"]
+                    sidecar_summary = {
+                        "validation_tier": project.text(spv.get("validation_tier"), "validation.static.tier", identity=True),
+                        "lexical_checks_passed": spv.get("lexical_checks_passed") if isinstance(spv.get("lexical_checks_passed"), bool) else None,
+                        "guard_pattern_detected": spv.get("guard_pattern_detected") if isinstance(spv.get("guard_pattern_detected"), bool) else None,
+                        "function_names_preserved": spv.get("function_names_preserved") if isinstance(spv.get("function_names_preserved"), bool) else None,
+                    }
+                elif name == "semantic_review" and isinstance(sidecar.get("assessment"), Mapping):
+                    assess = sidecar["assessment"]
+                    if not chk_reason and isinstance(assess.get("reason"), str):
+                        chk_reason = assess["reason"]
+                    sidecar_summary = {
+                        "decision": project.text(assess.get("decision"), "validation.semantic.decision", identity=True),
+                        "reason": project.text(assess.get("reason"), "validation.semantic.reason"),
+                    }
+            chk_entry: dict[str, Any] = {
+                "dimension": name,
+                "status": project.text(raw_chk.get("status"), "validation.status"),
+                "reason": project.text(chk_reason, "validation.reason"),
+                "artifact": raw_chk.get("artifact"),
+            }
+            if sidecar_summary is not None:
+                chk_entry["details"] = sidecar_summary
+            check_views.append(chk_entry)
         patch_view = None
         if row.get("patch") is not None:
             patch = row["patch"]
             files = []
+            untruncated_files = []
             for file in project.rows(patch["files"], "remediation.patch.files"):
                 name = "remediation.patch." + file["path"]
+                selected_edits = project.rows(file["edits"], name + ".edits", preserve_order=True)
                 edits = [{"start": edit["start"], "end": edit["end"],
                           "old": project.source(edit["old"], name + f".edits[{index}].old", exact_newlines=True),
                           "new": project.source(edit["new"], name + f".edits[{index}].new", exact_newlines=True)}
-                         for index, edit in enumerate(project.rows(
-                             file["edits"], name + ".edits", preserve_order=True))]
+                         for index, edit in enumerate(selected_edits)]
+                untruncated_edits = [
+                    {
+                        "start": edit["start"],
+                        "end": edit["end"],
+                        "old": _redact_code_untruncated(edit["old"], secret_context=project.secret_context, exact_newlines=True),
+                        "new": _redact_code_untruncated(edit["new"], secret_context=project.secret_context, exact_newlines=True),
+                    }
+                    for edit in selected_edits
+                ]
                 files.append({"path": file["path"], "before_sha256": file["before_sha256"],
                               "absence_proof": file["absence_proof"], "edits": edits})
+                untruncated_files.append({"path": file["path"], "before_sha256": file["before_sha256"],
+                                          "absence_proof": file["absence_proof"], "edits": untruncated_edits})
             patch_view = {"artifact": dict(patch["artifact"]), "schema": patch["schema"], "files": files}
+            if untruncated_canonical_patch is None or row.get("stage") == "Validation":
+                untruncated_canonical_patch = {
+                    "artifact": dict(patch["artifact"]),
+                    "schema": patch["schema"],
+                    "files": untruncated_files,
+                }
         remedy_record = {key: project.text(row.get(key), "remediation." + key)
                          for key in ("stage", "status", "reason", "violated_invariant", "corrected_invariant",
                                      )} | details | {
@@ -812,17 +1018,21 @@ def build_dossier(*, run_id: str, kind: DossierKind | str, finding: Mapping[str,
     pred_proj = project.text(claim.get("security_predicate"), "security_predicate")
     precond_proj = [project.text(item, "precondition")
                     for item in project.rows(claim.get("preconditions", ()), "preconditions")]
-    ship_proj = {key: project.text((finding.get("ship_block") or {}).get(key), "shipment." + key,
+    raw_sb_map = finding.get("ship_block") or {}
+    ship_proj = {key: project.text(raw_sb_map.get(key), "shipment." + key,
                                    identity=key == "policy")
                  for key in ("policy", "status", "technical_severity")}
     missing_preds = sorted(finding.get("missing_predicates", ()))
-    gaps_proj = [project.text(item, "gap") for item in sorted(gap_list)]
+    gaps_proj = [
+        project.text(item, "gap", identity=not project.secret_context and _is_structured_locator_or_id(item))
+        for item in sorted(gap_list)
+    ]
 
     classification_badge = _build_classification_badge(
         title=title_proj,
         weakness_cwe=cwe_proj,
         security_predicate=pred_proj,
-        ship_block=ship_proj,
+        ship_block={**ship_proj, "technical_severity_floor": str(raw_sb_map.get("technical_severity_floor") or "")},
         sources=sources,
         claim=claim,
         evidence=evidence,
@@ -865,7 +1075,8 @@ def build_dossier(*, run_id: str, kind: DossierKind | str, finding: Mapping[str,
     remediation_guide = _build_remediation_guide(
         remedies=remedies,
         outcomes={row["stage"]: project.text(row.get("status"), "remediation.status") for row in remediation},
-        sources=sources,
+        sources=untruncated_sources,
+        untruncated_patch=untruncated_canonical_patch,
         project=project,
     )
 
@@ -903,22 +1114,75 @@ def build_dossier(*, run_id: str, kind: DossierKind | str, finding: Mapping[str,
 
 
 
+def _normalize_dossier_value(value: Any) -> Any:
+    if isinstance(value, str):
+        return _REDACTED_MARKER_RE.sub("[REDACTED]", value)
+    if isinstance(value, Mapping):
+        return {k: _normalize_dossier_value(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_normalize_dossier_value(v) for v in value]
+    if isinstance(value, tuple):
+        return tuple(_normalize_dossier_value(v) for v in value)
+    return value
+
+
+def _to_truncation(raw: Any) -> Truncation | None:
+    if isinstance(raw, Mapping):
+        omitted = raw.get("omitted")
+        unit = raw.get("unit")
+        sha = raw.get("sha256")
+        if isinstance(omitted, int) and not isinstance(omitted, bool) and omitted > 0 and isinstance(unit, str) and isinstance(sha, str):
+            return Truncation(omitted=omitted, unit=unit, sha256=sha)
+    return None
+
+
+def _code_with_cut(value: Any, limits: Limits, *, caption: str = "", upstream_cut: Truncation | None = None) -> Code:
+    built = code(value, limits, caption=caption)
+    if built.truncation is None and upstream_cut is not None:
+        return Code(built.text, upstream_cut, built.caption)
+    return built
+
+
 def dossier_document(dossier: Mapping[str, Any], *, source_date_epoch: int = 0) -> Document:
     """Technical dossier document over verified accepted records."""
     if dossier.get("schema") != DOSSIER_SCHEMA:
         raise IntegrityError("unsupported dossier model")
+    dossier = _normalize_dossier_value(dossier)
     limits = Limits(text_chars=16000, value_chars=1200, code_lines=200, code_chars=32000, rows=256, ids=32)
     badge = dossier.get("classification_badge") or {}
     adj = dossier.get("adjudication_summary") or {}
     poc_sum = dossier.get("poc_harness_summary") or {}
     rem_guide = dossier.get("remediation_guide") or {}
 
+    cuts_by_field: dict[str, list[Truncation]] = {}
+    for raw_cut in dossier.get("truncations") or ():
+        if isinstance(raw_cut, Mapping) and isinstance(raw_cut.get("field"), str):
+            parsed_cut = _to_truncation(raw_cut)
+            if parsed_cut is not None:
+                cuts_by_field.setdefault(raw_cut["field"], []).append(parsed_cut)
+
+    def _first_cut(field_name: str) -> Truncation | None:
+        entries = cuts_by_field.get(field_name)
+        return entries[0] if entries else None
+
     reachability = badge.get("reachability_badge") or "unknown"
+    reachability_display = "unresolved" if reachability == "unknown" else reachability
+    claim_badges: tuple[str, ...] = (
+        (dossier["state"], reachability)
+        if reachability not in {"unknown", "not_recorded", ""} and reachability in VERDICT_COLOR
+        else (dossier["state"],)
+    )
     owasp = badge.get("owasp_2025") or "unmapped"
     radar_label = badge.get("radar_domain_label") or "Unclassified"
     radar_id = badge.get("radar_domain_id") or "unclassified"
     res_tier = badge.get("resolution_tier") or "not_recorded"
     scanners = ", ".join(badge.get("corroborating_scanners") or ()) or "not recorded"
+
+    badge_sev_raw = str(badge.get("severity") or "").strip()
+    sev_stat_label = (
+        dossier["ship_block"]["technical_severity"]
+        or (badge_sev_raw.upper() if "floor:" in badge_sev_raw.lower() else "UNASSESSED")
+    )
 
     sec = 0
 
@@ -929,7 +1193,7 @@ def dossier_document(dossier: Mapping[str, Any], *, source_date_epoch: int = 0) 
 
     blocks: list[Any] = [
         Stats((Stat("Finding", dossier["state"].upper(), dossier["state"]),
-               Stat("Technical severity", dossier["ship_block"]["technical_severity"] or "UNASSESSED"),
+               Stat("Technical severity", sev_stat_label),
                Stat("Evidence citations", str(len(dossier["evidence"]))),
                Stat("Runtime proof", "NOT RUN", "insufficient_evidence"))),
     ]
@@ -939,7 +1203,7 @@ def dossier_document(dossier: Mapping[str, Any], *, source_date_epoch: int = 0) 
 
     blocks.extend([
         _next_sec("Classification and Scope", "classification"),
-        Box(BoxKind.CLAIM, dossier["title"] or "Title not supplied", badges=(dossier["state"], reachability),
+        Box(BoxKind.CLAIM, dossier["title"] or "Title not supplied", badges=claim_badges,
             items=(
                 Para(dossier["statement"] or "Claim statement not supplied in accepted projection."),
                 Fields((
@@ -954,7 +1218,7 @@ def dossier_document(dossier: Mapping[str, Any], *, source_date_epoch: int = 0) 
                     ),
                     field("OWASP Top 10 (2025)", owasp, limits, mono=True),
                     field("Security domain", f"{radar_label} ({radar_id})", limits),
-                    field("Reachability", reachability, limits, mono=True),
+                    field("Reachability", reachability_display, limits, mono=True),
                     field("Resolution tier", res_tier, limits, mono=True),
                     field("Corroborating scanners", scanners, limits, mono=True),
                     field("Shipment policy", dossier["ship_block"]["policy"] or "not supplied", limits),
@@ -1102,6 +1366,7 @@ def dossier_document(dossier: Mapping[str, Any], *, source_date_epoch: int = 0) 
             seen_excerpts[dedup_key] = entry
             grouped_sources.append(entry)
 
+    src_cut_queue = list(cuts_by_field.get("source.excerpt") or ())
     for entry in grouped_sources:
         row = entry["row"]
         line_label = (
@@ -1116,6 +1381,11 @@ def dossier_document(dossier: Mapping[str, Any], *, source_date_epoch: int = 0) 
             if is_cited_support
             else "Audited decision-basis context (not cited as supporting finding evidence)"
         )
+        row_cut = _to_truncation(row.get("truncation"))
+        if row_cut is None and src_cut_queue:
+            excerpt_txt = str(row.get("excerpt") or "")
+            if excerpt_txt.count("\n") + 1 >= 40 or len(excerpt_txt) >= 4000 or len(grouped_sources) == 1:
+                row_cut = src_cut_queue.pop(0)
         blocks.append(Box(BoxKind.EVIDENCE if is_cited_support else BoxKind.PROVENANCE, title_loc, items=(
             Fields((
                 field("Resolving entities", ", ".join(entry["entities"]) or "not recorded", limits, mono=True),
@@ -1123,7 +1393,12 @@ def dossier_document(dossier: Mapping[str, Any], *, source_date_epoch: int = 0) 
                 field("File SHA-256", row["file_sha256"], limits, mono=True),
                 field("Mapping", f"{', '.join(entry['methods'])} (confidence={row['mapping_confidence']}, ambiguous={row['mapping_ambiguous']})", limits),
             )),
-            code(row["excerpt"], limits, caption=f"Lines {line_label} | inert, secret-redacted source excerpt"),
+            _code_with_cut(
+                row["excerpt"],
+                limits,
+                caption=f"Lines {line_label} | inert, secret-redacted source excerpt",
+                upstream_cut=row_cut,
+            ),
         )))
 
     basis = dossier.get("decision_basis")
@@ -1215,15 +1490,73 @@ def dossier_document(dossier: Mapping[str, Any], *, source_date_epoch: int = 0) 
             poc_items.append(Para(poc["description"]))
         if poc.get("negative_control"):
             poc_items.append(Para(poc["negative_control"], muted=True))
+        comp_checks = poc.get("compile_checks") if isinstance(poc.get("compile_checks"), Mapping) else None
+        if comp_checks is not None:
+            sc_info = comp_checks.get("static_check") if isinstance(comp_checks.get("static_check"), Mapping) else None
+            sym_info = comp_checks.get("symbol_check") if isinstance(comp_checks.get("symbol_check"), Mapping) else None
+            chk_fields: list[Any] = []
+            if sc_info is not None:
+                chk_fields.append(
+                    field(
+                        "Static check",
+                        f"{sc_info.get('status') or 'n/a'} (lang={sc_info.get('language') or 'n/a'}, "
+                        f"entrypoint={sc_info.get('harness_entrypoint_detected')}, "
+                        f"oracle={sc_info.get('oracle_or_control_pattern_detected')})",
+                        limits,
+                        mono=True,
+                    )
+                )
+            if sym_info is not None:
+                resolved_syms = ", ".join(sym_info.get("resolved_by_project") or ()) or "none"
+                chk_fields.append(field("Project symbols resolved", resolved_syms, limits, mono=True))
+            if chk_fields:
+                poc_items.append(Fields(tuple(chk_fields)))
+            if comp_checks.get("qualifications"):
+                poc_items.extend([
+                    Para("Compile check qualifications", muted=True),
+                    bullets(comp_checks["qualifications"], limits, chars=limits.text_chars),
+                ])
         blocks.append(Box(
             BoxKind.VERIFICATION if poc["status"] == "compile_verified" else BoxKind.GAP,
             poc["notice"],
             chip="COMPILE ONLY",
             items=tuple(poc_items),
         ))
+        slim_rep = poc.get("slim_reproducer") if isinstance(poc.get("slim_reproducer"), Mapping) else None
+        if slim_rep is not None and (slim_rep.get("one_line_command") or slim_rep.get("preview_excerpt")):
+            slim_items: list[Any] = []
+            slim_fields: list[Any] = []
+            if slim_rep.get("file_name"):
+                slim_fields.append(field("Standalone file", slim_rep["file_name"], limits, mono=True))
+            if slim_rep.get("entrypoint"):
+                slim_fields.append(field("Trigger entrypoint", slim_rep["entrypoint"], limits, mono=True))
+            if slim_rep.get("control_entrypoint"):
+                slim_fields.append(field("Negative-control entrypoint", slim_rep["control_entrypoint"], limits, mono=True))
+            if slim_fields:
+                slim_items.append(Fields(tuple(slim_fields)))
+            if slim_rep.get("one_line_command"):
+                slim_items.append(_code_with_cut(
+                    slim_rep["one_line_command"],
+                    limits,
+                    caption="1-line standalone compile & reproducer command (not executed by policy)",
+                    upstream_cut=_first_cut("poc.slim_reproducer.one_line_command"),
+                ))
+            if slim_rep.get("preview_excerpt"):
+                slim_items.append(_code_with_cut(
+                    slim_rep["preview_excerpt"],
+                    limits,
+                    caption="Slim standalone reproducer preview (inert text; never executed)",
+                    upstream_cut=_first_cut("poc.slim_reproducer.preview_excerpt"),
+                ))
+            blocks.append(Box(BoxKind.EVIDENCE, "Slim standalone reproducer", items=tuple(slim_items)))
         if poc["source"] is not None:
             blocks.append(Box(BoxKind.EVIDENCE, "Generated harness source (inert text)", items=(
-                code(poc["source"], limits, caption="Untrusted generated source; compiled only, never linked or executed."),
+                _code_with_cut(
+                    poc["source"],
+                    limits,
+                    caption="Untrusted generated source; compiled only, never linked or executed.",
+                    upstream_cut=_first_cut("poc.source"),
+                ),
             )))
 
     blocks.append(_next_sec("Remediation Proposal, Diff, and Validation", "remediation"))
@@ -1258,7 +1591,13 @@ def dossier_document(dossier: Mapping[str, Any], *, source_date_epoch: int = 0) 
                 canonical_patch_obj = row["patch"]
                 if row.get("stage") == "Validation":
                     break
-        diff_text = rem_guide.get("proposed_diff") or _format_unified_patch_diff(canonical_patch_obj, dossier.get("sources") or ())
+        has_truncated_patch_edits = any(
+            isinstance(c, Mapping) and str(c.get("field") or "").startswith("remediation.patch.")
+            for c in (dossier.get("truncations") or ())
+        )
+        diff_text = rem_guide.get("proposed_diff") or (
+            None if has_truncated_patch_edits else _format_unified_patch_diff(canonical_patch_obj, dossier.get("sources") or ())
+        )
         if canonical_patch_obj is not None:
             patch_meta_rows: list[Any] = [
                 field("Patch artifact", canonical_patch_obj["artifact"]["path"], limits, mono=True),
@@ -1272,10 +1611,11 @@ def dossier_document(dossier: Mapping[str, Any], *, source_date_epoch: int = 0) 
                 )
             patch_items: list[Any] = [Fields(tuple(patch_meta_rows))]
             if diff_text:
-                patch_items.append(code(
+                patch_items.append(_code_with_cut(
                     diff_text,
                     limits,
                     caption="Bounded unified diff preview (inert, secret-redacted; exact bytes pinned by Patch SHA-256)",
+                    upstream_cut=_first_cut("remediation_guide.proposed_diff"),
                 ))
             blocks.append(Box(BoxKind.EVIDENCE, "Proposed patch diff", items=tuple(patch_items)))
 

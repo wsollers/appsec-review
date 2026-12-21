@@ -1406,3 +1406,378 @@ def test_hunt_and_blind_vulns_tracker_scorecard_sast_lift_and_degraded_packages(
     det_2 = render_issue_tracker_artifacts(run_root, observed_at="2026-12-17T12:00:00+00:00")
     assert det_1["files"][HUNT_BLIND_HTML_NAME] == det_2["files"][HUNT_BLIND_HTML_NAME]
     assert det_1["files"][HUNT_BLIND_JSON_NAME] == det_2["files"][HUNT_BLIND_JSON_NAME]
+
+
+def test_poc_and_remediation_attachments_and_omitted_isolation_across_all_three_trackers(
+    tmp_path: Path,
+) -> None:
+    run_root = tmp_path / "runs" / "2026-12-19-enrich"
+    out_dir = tmp_path / "enrich-out"
+    claim_1, _claim_2, claim_3 = _build_club_fixture(run_root)
+
+    obs_sast_ver = "asr:tool_observation:" + "7" * 64
+    obs_sast_omit = "asr:tool_observation:" + "8" * 64
+    cid_sast_omit = "claim-" + "8" * 64
+    cid_hunt_ver = "claim-" + "9" * 64
+
+    ec_att = _seal_job(run_root, "job_evidence_collection")
+    _create_observations_sqlite(
+        ec_att / "out" / "static_tool_observations" / "sast.sqlite",
+        [
+            (
+                obs_sast_ver,
+                "cpp/auth-digest-prefix",
+                "Auth digest prefix check",
+                _obs_payload(
+                    scanner="tool-semgrep",
+                    rule_id="rules.appsec-review.review-signal.sink.cpp-auth-digest",
+                    path="src/auth.cpp",
+                    line=44,
+                    severity="critical",
+                    cwe="CWE-287",
+                    message="Digest check uses truncated prefix.",
+                ),
+            ),
+            (
+                obs_sast_omit,
+                "cpp/auth-role-bypass",
+                "Auth role check",
+                _obs_payload(
+                    scanner="tool-semgrep",
+                    rule_id="rules.appsec-review.review-signal.sink.cpp-auth-role",
+                    path="src/auth.cpp",
+                    line=120,
+                    severity="high",
+                    cwe="CWE-287",
+                    message="Role header trusted without check.",
+                ),
+            ),
+        ],
+    )
+
+    isr_att = _seal_job(run_root, "job_inference_security_review")
+    _write_json(
+        isr_att / "out" / "independent_club_verification" / "preverified-propositions.json",
+        {
+            "items": [
+                {
+                    "proposition_id": "prp_111111111111111111111111",
+                    "claim_id": claim_1,
+                    "state": "confirmed",
+                    "deciding_row": "R1",
+                    "finding_package_id": "finding-club-1",
+                    "verifier_independent": True,
+                    "resolved_relations": [_rel_json(claim_1, "asr:symbol:" + "1" * 64, "affected_construct", "direct", 1)],
+                },
+                {
+                    "proposition_id": "prp_333333333333333333333333",
+                    "claim_id": claim_3,
+                    "state": "confirmed",
+                    "deciding_row": "R1",
+                    "finding_package_id": "finding-club-3",
+                    "verifier_independent": True,
+                    "resolved_relations": [_rel_json(claim_3, "asr:symbol:" + "3" * 64, "affected_construct", "direct", 3)],
+                },
+            ]
+        },
+    )
+    _write_json(
+        isr_att / "out" / "review_decisions" / "adjudications.json",
+        {
+            "adjudications": [
+                {"claim_id": claim_1, "state": "confirmed", "deciding_row": "R1"},
+                {"claim_id": claim_3, "state": "confirmed", "deciding_row": "R1"},
+                {"claim_id": cid_sast_omit, "state": "confirmed", "deciding_row": "R1"},
+                {"claim_id": cid_hunt_ver, "state": "confirmed", "deciding_row": "R1"},
+            ]
+        },
+    )
+    _write_json(
+        isr_att / "out" / "scores_and_findings" / "sast-alert-accounting.json",
+        {
+            "eligible_total": 2,
+            "complete_total": 2,
+            "incomplete_total": 0,
+            "alerts": [
+                {"observation_id": obs_sast_ver, "disposition": "claim", "claim_ids": [claim_1], "finding_ids": ["finding-club-1"]},
+                {"observation_id": obs_sast_omit, "disposition": "claim", "claim_ids": [cid_sast_omit], "finding_ids": ["finding-omit-8"]},
+            ],
+        },
+    )
+    _write_json(
+        isr_att / "out" / "review_packages" / "hunt-packages.json",
+        {"packages": [{"package_id": "hunt-pkg-9", "focus": "session_handler", "files": ["src/session.cpp"]}]},
+    )
+    _write_json(
+        isr_att / "out" / "claim_ledger" / "projection.json",
+        {
+            "claims": [
+                {
+                    "claim_id": cid_hunt_ver,
+                    "lane": "hunt",
+                    "package_id": "hunt-pkg-9",
+                    "cwe_id": "CWE-384",
+                    "security_predicate": "session_fixation",
+                    "statement": "Session ID reused across privilege boundary in src/session.cpp:30.",
+                    "affected_entities": ["asr:symbol:" + "9" * 64],
+                }
+            ]
+        },
+    )
+    _write_json(
+        isr_att / "teams" / "hunt_review" / "hunt-handoff-spool" / "settled_done" / "01.json",
+        {"payload": {"bounce_index": 0, "claim_id": cid_hunt_ver, "kind": "settled", "package_id": "hunt-pkg-9", "stop_reason": "terminal_adjudication_row"}},
+    )
+    _write_json(
+        isr_att / "cells" / "cell-hunt-ver-9" / "attempt-1.json",
+        {
+            "cell_id": "cell-hunt-ver-9",
+            "status": "succeeded",
+            "turns": [{}],
+            "compact_result": {"claim": cid_hunt_ver, "disposition": "confirmed"},
+            "result": {
+                "schema": "appsec-review/verifier-result/1",
+                "claim_id": cid_hunt_ver,
+                "proposed_disposition": "confirmed",
+                "rationale": "Confirmed session fixation in src/session.cpp:30.",
+            },
+        },
+    )
+
+    # PoC generation: claim_1 & cid_hunt_ver compile_verified; claim_3 & cid_sast_omit in omitted_claims!
+    poc_att = _seal_job(run_root, "job_poc_generation")
+    for cid_ok, fn_name in ((claim_1, "poc_auth_digest.cpp"), (cid_hunt_ver, "poc_session.cpp")):
+        cdir = poc_att / "out" / "poc_reproducers" / "candidates" / cid_ok
+        cdir.mkdir(parents=True, exist_ok=True)
+        (cdir / fn_name).write_text("int main() { /* poc harness */ return 0; }\n", encoding="utf-8")
+        _write_json(
+            cdir / "slim_reproducer.json",
+            {
+                "claim_id": cid_ok,
+                "status": "compile_verified",
+                "one_line_command": f"clang++ -fsyntax-only {fn_name}",
+                "entrypoint": "main",
+            },
+        )
+    _write_json(
+        poc_att / "out" / "poc_generation_summary" / "poc-generation.json",
+        {
+            "schema": "appsec-review/poc-generation/2",
+            "execution": "not_performed_by_policy",
+            "execution_policy": "compile_only_no_exec",
+            "runtime_verified": False,
+            "candidates": [
+                {"claim_id": claim_1, "status": "compile_verified"},
+                {"claim_id": cid_hunt_ver, "status": "compile_verified"},
+            ],
+            "omitted_claims": [claim_3, cid_sast_omit],
+        },
+    )
+
+    # Remediation planning & validation for claim_1 & cid_hunt_ver
+    rp_att = _seal_job(run_root, "job_remediation_planning")
+    rv_att = _seal_job(run_root, "job_remediation_validation")
+    rp_items = []
+    rv_items = []
+    for idx, (cid_ok, fpkg_id, fpath) in enumerate(
+        ((claim_1, "finding-club-1", "src/auth.cpp"), (cid_hunt_ver, "finding-hunt-9", "src/session.cpp"))
+    ):
+        f_ref = {"claim_id": cid_ok, "finding_package_id": fpkg_id, "sha256": f"{idx + 1:064x}"}
+        pdir = rp_att / "out" / "remediation_proposals" / str(idx)
+        src_txt = "bool check_digest(int len) {\n    return len > 0;\n}\n"
+        old_s = "return len > 0;"
+        new_s = "return len == 32;"
+        b0 = src_txt.encode("utf-8").index(old_s.encode("utf-8"))
+        b1 = b0 + len(old_s)
+        _write_json(pdir / "patch.json", {"files": [{"path": fpath, "edits": [{"start": b0, "end": b1, "old": old_s, "new": new_s}]}]})
+        _write_json(pdir / "source-context.json", {"files": [{"path": fpath, "text": src_txt}]})
+        _write_json(
+            pdir / "plan.json",
+            {
+                "finding": f_ref,
+                "status": "proposal_generated",
+                "violated_invariant": "Digest length must equal 32 bytes",
+                "corrected_invariant": "Enforce exact 32-byte digest length",
+                "patch": {"path": f"jobs/job_remediation_planning/default/attempt_0001/out/remediation_proposals/{idx}/patch.json", "sha256": "a" * 64},
+                "provenance": {"source_context": {"path": f"jobs/job_remediation_planning/default/attempt_0001/out/remediation_proposals/{idx}/source-context.json", "sha256": "b" * 64}},
+            },
+        )
+        rp_items.append({"finding": f_ref, "status": "proposal_generated"})
+
+        vdir = rv_att / "out" / "remediation_validation_receipts" / str(idx)
+        _write_json(vdir / "validation.json", {"finding": f_ref, "status": "build_checked", "reason": "Syntax build passed"})
+        _write_json(vdir / "build-comparison.json", {"status": "passed", "reason": "baseline and patched syntax checks passed"})
+        _write_json(
+            vdir / "static-checks.json",
+            {
+                "patched": "passed",
+                "static_patch_validation": {
+                    "validation_tier": "static_checked",
+                    "guard_pattern_detected": True,
+                    "function_names_preserved": True,
+                    "lexical_checks_passed": True,
+                },
+            },
+        )
+        _write_json(
+            vdir / "semantic-review.json",
+            {"assessment": {"decision": "supported", "reason": "Guard enforces exact digest length"}},
+        )
+        rv_items.append({"finding": f_ref, "status": "build_checked", "reason": "Syntax build passed"})
+
+    _write_json(rp_att / "out" / "remediation_planning_summary" / "remediation-planning.json", {"items": rp_items})
+    _write_json(rv_att / "out" / "remediation_validation_summary" / "remediation-validations.json", {"items": rv_items})
+
+    refresh_run_issue_trackers(run_root, out_dir=out_dir, include_inflight=False)
+
+    for html_name in (VERIFIER_LEADS_HTML_NAME, CRITICAL_SAST_HTML_NAME, HUNT_BLIND_HTML_NAME):
+        html_txt = (out_dir / html_name).read_text("utf-8")
+        assert "<details><summary>PoC reproducer" in html_txt, f"missing PoC details in {html_name}"
+        assert "<details><summary>Remediation patch" in html_txt, f"missing remediation details in {html_name}"
+        assert "clang++ -fsyntax-only" in html_txt
+        assert "/* poc harness */" in html_txt
+        assert "@@ -1,3 +1,3 @@" in html_txt
+        assert "baseline and patched syntax checks passed" in html_txt
+        assert "Semantic review:" in html_txt
+
+    # Verify omitted_claims isolation across all 3 tracker JSONs (never inherits peer compile_verified!)
+    ver_json = json.loads((out_dir / VERIFIER_LEADS_JSON_NAME).read_text("utf-8"))
+    ver_by_cid = {r["claim_id"]: r for r in ver_json["leads"] if r.get("claim_id")}
+    assert ver_by_cid[claim_1]["poc_status"] == "compile_verified"
+    assert ver_by_cid[claim_3]["poc_omitted_by_budget"] is True
+    assert ver_by_cid[claim_3]["poc_status"] is None
+
+    sast_json = json.loads((out_dir / CRITICAL_SAST_JSON_NAME).read_text("utf-8"))
+    sast_by_line = {r["line"]: r for r in sast_json["findings"]}
+    assert sast_by_line[44]["poc_status"] == "compile_verified"
+    assert sast_by_line[120]["poc_omitted_by_budget"] is True
+    assert sast_by_line[120]["poc_status"] is None
+
+    hb_json = json.loads((out_dir / HUNT_BLIND_JSON_NAME).read_text("utf-8"))
+    hb_by_cid = {r["claim_id"]: r for r in hb_json["vulnerabilities"] if r.get("claim_id")}
+    assert hb_by_cid[cid_hunt_ver]["poc_status"] == "compile_verified"
+    assert hb_by_cid[claim_3]["poc_omitted_by_budget"] is True
+    assert hb_by_cid[claim_3]["poc_status"] is None
+
+
+def test_sast_reviewed_no_claim_r5_insufficient_evidence_sarif_link_strip_and_epoch_timestamp(
+    tmp_path: Path,
+) -> None:
+    run_root = tmp_path / "runs" / "2026-12-19-sast-r5"
+    out_dir = tmp_path / "sast-r5-out"
+    _write_json(
+        run_root / "run.json",
+        {"profile": "prod", "run_id": "2026-12-19-sast-r5", "schema": "appsec-review/run-metadata/1"},
+    )
+
+    obs_refuted = "asr:tool_observation:" + "a" * 64
+    obs_r5_insuff = "asr:tool_observation:" + "b" * 64
+    cid_r5 = "claim-" + "b" * 64
+
+    ec_att = _seal_job(run_root, "job_evidence_collection")
+    _create_observations_sqlite(
+        ec_att / "out" / "static_tool_observations" / "sast.sqlite",
+        [
+            (
+                obs_refuted,
+                "cpp/format-string",
+                "Format string alert",
+                _obs_payload(
+                    scanner="codeql",
+                    rule_id="cpp/tainted-format-string",
+                    path="src/log.cpp",
+                    line=33,
+                    severity="critical",
+                    cwe="CWE-134",
+                    message="Tainted input from [argv](2) reaches format parameter of [printf](1).",
+                ),
+            ),
+            (
+                obs_r5_insuff,
+                "cpp/cmd-exec",
+                "Command exec alert",
+                _obs_payload(
+                    scanner="tool-semgrep",
+                    rule_id="rules.appsec-review.review-signal.sink.cpp-command-exec",
+                    path="src/exec.cpp",
+                    line=77,
+                    severity="high",
+                    cwe="CWE-78",
+                    message="Unverified command sink in [popen](1).",
+                ),
+            ),
+        ],
+    )
+
+    isr_att = _seal_job(run_root, "job_inference_security_review")
+    # Pre-R5 cell verifier confirmed cid_r5 as real_issue, but R5 adjudication overrides to insufficient_evidence!
+    _write_json(
+        isr_att / "cells" / "cell-ver-r5" / "attempt-1.json",
+        {
+            "cell_id": "cell-ver-r5",
+            "status": "succeeded",
+            "turns": [{}],
+            "compact_result": {"claim": cid_r5, "disposition": "confirmed"},
+            "result": {
+                "schema": "appsec-review/verifier-result/1",
+                "claim_id": cid_r5,
+                "proposed_disposition": "confirmed",
+                "rationale": "Pre-R5 verifier thought sink was reachable.",
+            },
+        },
+    )
+    _write_json(
+        isr_att / "out" / "review_decisions" / "adjudications.json",
+        {
+            "adjudications": [
+                {
+                    "claim_id": cid_r5,
+                    "state": "insufficient_evidence",
+                    "deciding_row": "R5",
+                }
+            ]
+        },
+    )
+    _write_json(
+        isr_att / "out" / "scores_and_findings" / "sast-alert-accounting.json",
+        {
+            "eligible_total": 2,
+            "complete_total": 1,
+            "incomplete_total": 1,
+            "alerts": [
+                {
+                    "observation_id": obs_refuted,
+                    "disposition": "reviewed_no_claim",
+                    "suppression_or_rationale": "reviewed_by_red_cells_no_claim",
+                },
+                {
+                    "observation_id": obs_r5_insuff,
+                    "disposition": "incomplete:claim_unresolved",
+                    "claim_ids": [cid_r5],
+                },
+            ],
+        },
+    )
+
+    summary = refresh_run_issue_trackers(
+        run_root,
+        out_dir=out_dir,
+        include_inflight=False,
+        observed_at="1970-01-01T00:00:00+00:00",
+    )
+    assert summary["observed_at"] == "2026-12-17T12:00:00+00:00"
+    assert not summary["observed_at"].startswith("1970-01-01")
+
+    sast_counts = summary["trackers"]["critical_sast"]["counts"]
+    assert sast_counts == {
+        STATUS_REAL_ISSUE: 0,
+        STATUS_NOT_AN_ISSUE: 1,
+        STATUS_UNDETERMINED: 1,
+    }
+
+    sast_html = (out_dir / CRITICAL_SAST_HTML_NAME).read_text("utf-8")
+    assert "1970-01-01" not in sast_html
+    assert "[printf](1)" not in sast_html
+    assert "[argv](2)" not in sast_html
+    assert "[popen](1)" not in sast_html
+    assert "Tainted input from argv reaches format parameter of printf." in sast_html

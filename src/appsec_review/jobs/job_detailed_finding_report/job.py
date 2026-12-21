@@ -72,6 +72,7 @@ from appsec_review.reporting.detailed_finding_report import (
     _extract_primary_location,
     assert_no_redaction_markers,
     build_detailed_finding_report,
+    collect_report_dossiers,
     parse_exe_viewer_graph_batch,
     render_detailed_html,
     render_detailed_latex,
@@ -651,15 +652,21 @@ def _harvest_exe_viewer_graphs(
             p["finding_package_id"] for p in gate.get("packages", ())
             if isinstance(p, Mapping) and p.get("bucket") == "verification_backlog"
         ])
-        if settings.include_backlog and str(pid) in packages_by_id and str(pid) in bound_dossiers
+        if settings.include_backlog and str(pid) in packages_by_id
     ]
 
+    all_dossiers = collect_report_dossiers(
+        gate,
+        bound_dossiers,
+        include_backlog=settings.include_backlog,
+        run_root=run_root,
+    )
     cpg_queries: list[dict[str, Any]] = []
     prelim_syms: dict[str, str] = {}
     for pkg_id in (*publishable_ids, *backlog_ids):
-        if pkg_id not in bound_dossiers:
+        dossier_doc = all_dossiers.get(pkg_id)
+        if dossier_doc is None:
             continue
-        dossier_doc, _ref = bound_dossiers[pkg_id]
         loc_tuple = _extract_primary_location(dossier_doc)
         prelim_syms[pkg_id] = loc_tuple[3]
         cpg_queries.append({
@@ -1194,6 +1201,7 @@ def build_job(
                 max_cfg_nodes=settings.max_cfg_nodes,
                 exe_viewer_graphs=exe_viewer_graphs or None,
                 extra_limitations=extra_limitations,
+                run_root=run_root,
             )
             _check_detailed_schema(repo_root, "detailed-finding-report.schema.json", report)
             report_bytes = canonical_json(report)
@@ -1242,9 +1250,19 @@ def build_job(
         run_root = unit.job.run_root
         with validation_scope(run_root):
             settings = _settings(unit)
+            loaded = unit.output("load.accepted_inputs")
             assembled = unit.output("report.assemble")
             report = read_bound_json(run_root, assembled["artifact"])
             _check_detailed_schema(_root(unit), "detailed-finding-report.schema.json", report)
+            gate = read_bound_json(run_root, loaded["gate_document"])
+            _verify_bindings(run_root, gate)
+            bound_dossiers = _bind_gate_dossiers(run_root, gate)
+            dossiers_by_pkg = collect_report_dossiers(
+                gate,
+                bound_dossiers,
+                include_backlog=bool(report["status"]["include_backlog"]),
+                run_root=run_root,
+            )
 
             out_dir = unit.job.output_dir(DETAILED_FINDING_REPORTS)
             written_diagrams = write_defect_diagram_files(report, out_dir)
@@ -1271,8 +1289,8 @@ def build_job(
                 raise IntegrityError("detailed finding report Markdown rendering is not deterministic")
             assert_no_redaction_markers(md_text, artifact_name=REPORT_MARKDOWN)
 
-            html_text = render_detailed_html(report)
-            if html_text != render_detailed_html(report):
+            html_text = render_detailed_html(report, dossiers_by_pkg=dossiers_by_pkg)
+            if html_text != render_detailed_html(report, dossiers_by_pkg=dossiers_by_pkg):
                 raise IntegrityError("detailed finding report HTML rendering is not deterministic")
             assert_no_redaction_markers(html_text, artifact_name=REPORT_HTML)
 
@@ -1392,7 +1410,13 @@ def build_job(
                 raise IntegrityError("detailed-finding-report.md does not match detailed-finding-report.json")
             assert_no_redaction_markers(expected_md.decode("utf-8"), artifact_name=REPORT_MARKDOWN)
 
-            expected_html = render_detailed_html(report).encode("utf-8")
+            pub_dossiers_by_pkg = collect_report_dossiers(
+                reverified["gate"],
+                reverified["bound_dossiers"],
+                include_backlog=bool(report["status"]["include_backlog"]),
+                run_root=run_root,
+            )
+            expected_html = render_detailed_html(report, dossiers_by_pkg=pub_dossiers_by_pkg).encode("utf-8")
             if read_bound(run_root, rendered["html"]) != expected_html:
                 raise IntegrityError("detailed-finding-report.html does not match detailed-finding-report.json")
             assert_no_redaction_markers(expected_html.decode("utf-8"), artifact_name=REPORT_HTML)

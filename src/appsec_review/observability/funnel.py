@@ -58,6 +58,37 @@ SCANNER_JOBS: tuple[str, ...] = (
     "job_dependency_intelligence",
 )
 
+_NON_SUBSET_TRANSITIONS: frozenset[tuple[str, str]] = frozenset({
+    ("review_packages", "analyzed_claims"),
+    ("poc_compiled", "remediation_generated"),
+})
+
+
+def is_non_scanner_tool_id(tool_name: str) -> bool:
+    low = tool_name.strip().lower()
+    return low.startswith("codeql-graph-export") or low.startswith("codeql_graph_export")
+
+
+def scanner_owner_job(scanner_name: str) -> str:
+    low = scanner_name.strip().lower()
+    if "codeql" in low:
+        return "job_codeql_analysis"
+    if low in {"infer", "tool-infer"}:
+        return "job_cpp_compiled_analysis"
+    if low in {"tool-clang-static-analysis", "clang-static-analysis", "clang-static-analyzer", "clangsa"}:
+        return "job_clang_static_analysis"
+    if low in {"tool-blint", "blint", "tool-cve-bin-tool", "cve-bin-tool", "cve_bin_tool"}:
+        return "job_artifact_security_analysis"
+    if low == "owasp-workbench":
+        return "job_owasp_control_assessment"
+    if low == "threat-model-stride":
+        return "job_threat_model_generation"
+    if low == "native-advisory-lookup":
+        return "job_dependency_intelligence"
+    if low == "deterministic-build-security-rules":
+        return "job_post_build_security_assessment"
+    return "job_evidence_collection"
+
 _RAW_MODEL_RATES: dict[str, dict[str, float]] = {
     "gemini-4-carbon": {"input": 1.25, "output": 5.00, "cache": 0.3125},
     "gemini-4-neon": {"input": 2.50, "output": 10.00, "cache": 0.625},
@@ -1033,6 +1064,8 @@ def _build_scanner_matrix(
         if not isinstance(raw_tool, str) or not raw_tool:
             continue
         tool_name = label(raw_tool)
+        if is_non_scanner_tool_id(tool_name):
+            continue
         disp = str(details.get("disposition") or details.get("status") or "SUCCEEDED").upper()
         res_cnt = _nonneg_int(details.get("result_count")) or 0
         gap_cnt = _nonneg_int(details.get("gap_count")) or 0
@@ -1160,10 +1193,12 @@ def _build_scanner_matrix(
         if not isinstance(sc_name, str) or sc_name in {"(unlinked)", "(unknown)"} or not isinstance(sc_entry, Mapping):
             continue
         clean_sc = label(sc_name)
+        if is_non_scanner_tool_id(clean_sc):
+            continue
         if clean_sc in known_scanner_names or f"tool-{clean_sc}" in known_scanner_names:
             continue
         elig = _nonneg_int(sc_entry.get("eligible")) or 0
-        owner_job = "job_codeql_analysis" if "codeql" in clean_sc.lower() else "job_evidence_collection"
+        owner_job = scanner_owner_job(clean_sc)
         rows_by_key[(owner_job, clean_sc)] = {
             "scanner": clean_sc,
             "job_id": owner_job,
@@ -1261,12 +1296,16 @@ def _build_conversions_and_rows(
         num = stages.get(dst_stage)
         ratio: float | None = None
         reason: str | None = None
-        if den is None:
+        if (src_stage, dst_stage) in _NON_SUBSET_TRANSITIONS:
+            reason = "non_subset_stage_transition"
+        elif den is None:
             reason = "upstream_unknown"
         elif num is None:
             reason = "downstream_unknown"
         elif den == 0:
             reason = "zero_denominator"
+        elif num > den:
+            reason = "non_subset_stage_transition"
         else:
             ratio = round(num / den, 4)
         conversions.append({
@@ -2236,5 +2275,7 @@ __all__ = [
     "compute_report_funnel",
     "compute_run_funnel",
     "estimate_model_costs",
+    "is_non_scanner_tool_id",
     "render_funnel_markdown_section",
+    "scanner_owner_job",
 ]

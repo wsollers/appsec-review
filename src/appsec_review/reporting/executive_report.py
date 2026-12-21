@@ -6,7 +6,9 @@ protected dossiers. Rendering never changes adjudication, scoring or release pol
 """
 from __future__ import annotations
 
+from collections import ChainMap
 from dataclasses import dataclass
+import re
 from typing import Any, Iterable, Mapping, Sequence
 
 from appsec_review.jobs.completion_contracts import DOSSIER_SCHEMA
@@ -55,21 +57,28 @@ class BoundDossier:
     additional_formats: Mapping[str, Mapping[str, str]] | None = None
 
 
+_REDACTED_MARKER_RE = re.compile(r"<redacted:\d+\s*chars?>", re.IGNORECASE)
+
+
+def _clean_exec(value: Any) -> str:
+    return _REDACTED_MARKER_RE.sub("[REDACTED]", clean(value))
+
+
 def words(value: Any) -> str:
-    return clean(value).replace("_", " ")
+    return _clean_exec(value).replace("_", " ")
 
 
 def _bullets(values: Iterable[Any]) -> Bullets:
-    return Bullets(tuple(clean(value) for value in values))
+    return Bullets(tuple(_clean_exec(value) for value in values))
 
 
 def _fields(rows: Iterable[tuple[str, Any]]) -> Fields:
-    return Fields(tuple(Field(label, clean(value)) for label, value in rows))
+    return Fields(tuple(Field(label, _clean_exec(value)) for label, value in rows))
 
 
 def _table(headers: tuple[str, ...], rows: Iterable[Sequence[Any]], widths: tuple[float, ...]) -> Table:
     # The accepted inputs are already bounded. Do not truncate them again to force a page layout.
-    return Table(headers, tuple(tuple(Cell(clean(value)) for value in row) for row in rows), widths)
+    return Table(headers, tuple(tuple(Cell(_clean_exec(value)) for value in row) for row in rows), widths)
 
 
 def _yes(value: Any) -> str:
@@ -469,6 +478,11 @@ def _summary_blocks(
                     f"F{index:02}",
                     row.get("title") or row["finding_package_id"],
                     (row.get("ship_block") or {}).get("technical_severity")
+                    or (
+                        f"unrated (floor: {(row.get('ship_block') or {}).get('technical_severity_floor')})"
+                        if (row.get("ship_block") or {}).get("technical_severity_floor")
+                        else None
+                    )
                     or row.get("technical_severity")
                     or row.get("severity")
                     or "N/A",
@@ -710,8 +724,15 @@ def _normalize_dossiers(
     return normalized
 
 
-def executive_document(report: Mapping[str, Any], dossiers: Sequence[BoundDossier] = (),
-                       *, source_date_epoch: int = 0) -> Document:
+def executive_document(
+    report: Mapping[str, Any],
+    dossiers: Sequence[BoundDossier] = (),
+    *,
+    source_date_epoch: int = 0,
+    independent_club_verification: Mapping[str, Any] | None = None,
+) -> Document:
+    if isinstance(independent_club_verification, Mapping) and "independent_club_verification" not in report:
+        report = ChainMap({"independent_club_verification": independent_club_verification}, report)
     dossiers = _normalize_dossiers(report, dossiers)
     by_claim = {row.finding["claim_id"]: row for row in dossiers if row.kind == "confirmed_finding"}
     ordered_rows = _ordered_findings(report, by_claim)
@@ -733,6 +754,38 @@ def executive_document(report: Mapping[str, Any], dossiers: Sequence[BoundDossie
                     tuple(sorted(row.gap for row in dossiers if row.gap)), RENDERER)
 
 
+def _build_dossier_relative_links(
+    report: Mapping[str, Any],
+    dossiers: Sequence[BoundDossier],
+) -> dict[str, str]:
+    links: dict[str, str] = {}
+    items_by_id = {
+        str(entry.get("dossier_id")): entry
+        for entry in (((report.get("dossiers") or {}).get("items")) or ())
+        if isinstance(entry, Mapping) and entry.get("dossier_id")
+    }
+    for row in dossiers:
+        did = row.dossier_id
+        candidate_path = ""
+        if isinstance(row.additional_formats, Mapping) and isinstance(row.additional_formats.get("html"), Mapping):
+            candidate_path = str(row.additional_formats["html"].get("path") or "")
+        if not candidate_path:
+            files = (items_by_id.get(did) or {}).get("files")
+            if isinstance(files, Mapping) and isinstance(files.get("json"), Mapping):
+                candidate_path = str(files["json"].get("path") or "")
+        if "/items/" in candidate_path and candidate_path.startswith("jobs/job_dossier_publication/"):
+            rel_parts = candidate_path.split("/")
+            # jobs / job_dossier_publication / <instance> / <attempt_or_current> / out / dossier_publications / items / <slug> / ...
+            if len(rel_parts) >= 9:
+                inst = rel_parts[2]
+                slug = rel_parts[7]
+                links[did] = (
+                    f"../../../../../job_dossier_publication/{inst}/current/out/"
+                    f"dossier_publications/items/{slug}/dossier.html"
+                )
+    return links
+
+
 def render_executive_html(
     report: Mapping[str, Any],
     dossiers: Sequence[BoundDossier] = (),
@@ -740,24 +793,33 @@ def render_executive_html(
     source_date_epoch: int = 0,
     poc_metadata: Mapping[str, Mapping[str, Any]] | None = None,
     remediation_metadata: Mapping[str, Mapping[str, Any]] | None = None,
+    claim_metadata: Mapping[str, Mapping[str, Any]] | None = None,
+    independent_club_verification: Mapping[str, Any] | None = None,
+    companion_links: Mapping[str, str] | None = None,
 ) -> str:
     _ = source_date_epoch  # HTML rendering is pure and reads no clock or epoch formatting
-    normalized_dossiers = _normalize_dossiers(report, dossiers)
+    report_view: Mapping[str, Any] = (
+        ChainMap({"independent_club_verification": independent_club_verification}, report)
+        if isinstance(independent_club_verification, Mapping) and "independent_club_verification" not in report
+        else report
+    )
+    normalized_dossiers = _normalize_dossiers(report_view, dossiers)
     by_claim = {row.finding["claim_id"]: row for row in normalized_dossiers if row.kind == "confirmed_finding"}
-    ordered_rows = _ordered_findings(report, by_claim)
+    ordered_rows = _ordered_findings(report_view, by_claim)
+    dossier_links = _build_dossier_relative_links(report_view, normalized_dossiers)
     return render_workbench_html(
-        report,
+        report_view,
         normalized_dossiers,
         title=TITLE,
         subtitle=SUBTITLE,
         renderer=RENDERER,
         not_clean_notice=NOT_CLEAN,
         ordered_confirmed=ordered_rows,
-        summary_blocks=_summary_blocks(report, ordered_rows),
-        backlog_blocks=_backlog_blocks(report),
-        attachment_blocks=_attachment_blocks(report),
-        coverage_blocks=_coverage_blocks(report, normalized_dossiers),
-        reference_blocks=_reference_blocks(report, normalized_dossiers),
+        summary_blocks=_summary_blocks(report_view, ordered_rows),
+        backlog_blocks=_backlog_blocks(report_view),
+        attachment_blocks=_attachment_blocks(report_view),
+        coverage_blocks=_coverage_blocks(report_view, normalized_dossiers),
+        reference_blocks=_reference_blocks(report_view, normalized_dossiers),
         verification_fn=_verification,
         classify_fix_fn=_classify_fix_status,
         poc_interp_fn=_poc_interpretation,
@@ -765,6 +827,9 @@ def render_executive_html(
         status_tones=STATUS_TONES,
         poc_metadata=poc_metadata,
         remediation_metadata=remediation_metadata,
+        claim_metadata=claim_metadata,
+        dossier_links=dossier_links,
+        companion_links=companion_links,
     )
 
 

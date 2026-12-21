@@ -12,8 +12,11 @@ the gate does not bind.
 """
 from __future__ import annotations
 
+from collections import ChainMap
+from datetime import datetime, timezone
 import hashlib
 import json
+import re
 import time
 from pathlib import Path
 from typing import Any, Mapping, Sequence
@@ -35,6 +38,7 @@ from appsec_review.jobs.job_final_publication_gate.verify import (
     load_accepted_gate, verify_gate_snapshot as _verify_bindings,
 )
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
+from appsec_review.observability.funnel import is_non_scanner_tool_id, scanner_owner_job
 from appsec_review.reporting.dimensions import radar_telemetry
 from appsec_review.reporting.executive_candidates import (
     CANDIDATE_IDS,
@@ -187,7 +191,40 @@ def _gate_bound_funnel_context(
                 for ln in lanes
                 if isinstance(ln, Mapping)
             )
-        sast_doc = _bound_json_if_admitted(run_root, review_doc.get("sast_alert_accounting"), bound_set)
+        non_lead_obs = 0
+        below_cutoff_units = 0
+        for b_path, b_sha in sorted(bound_set):
+            if b_path.endswith("package-manifest.json"):
+                pm_doc = _bound_json_if_admitted(run_root, {"path": b_path, "sha256": b_sha}, bound_set)
+                if isinstance(pm_doc, Mapping) and isinstance(pm_doc.get("counts"), Mapping):
+                    nl = pm_doc["counts"].get("non_lead_observations")
+                    if isinstance(nl, Mapping):
+                        non_lead_obs = max(non_lead_obs, sum(_nonneg_int(v) or 0 for v in nl.values()))
+                    elif _nonneg_int(nl) is not None:
+                        non_lead_obs = max(non_lead_obs, int(nl))
+                    units_map = pm_doc["counts"].get("units")
+                    if isinstance(units_map, Mapping) and _nonneg_int(units_map.get("below_cutoff")) is not None:
+                        below_cutoff_units = max(below_cutoff_units, int(units_map["below_cutoff"]))
+
+        raw_sast_ref = review_doc.get("sast_alert_accounting")
+        sast_doc = _bound_json_if_admitted(run_root, raw_sast_ref, bound_set)
+        if (
+            sast_doc is None
+            and isinstance(raw_sast_ref, Mapping)
+            and isinstance(raw_sast_ref.get("path"), str)
+            and isinstance(raw_sast_ref.get("sha256"), str)
+        ):
+            sast_disk = (run_root / raw_sast_ref["path"]).resolve()
+            if sast_disk.is_file():
+                try:
+                    verified_sast = read_bound_json(
+                        run_root,
+                        {"path": raw_sast_ref["path"], "sha256": raw_sast_ref["sha256"]},
+                    )
+                    if isinstance(verified_sast, Mapping):
+                        sast_doc = verified_sast
+                except (OSError, ValueError, IntegrityError):
+                    sast_doc = None
         if sast_doc is not None:
             elig = _nonneg_int(sast_doc.get("eligible_total"))
             excl = _nonneg_int(sast_doc.get("excluded_out_of_scope_total"))
@@ -196,7 +233,7 @@ def _gate_bound_funnel_context(
             if excl is not None:
                 trunc["excluded_observations_total"] = excl
             if elig is not None and excl is not None:
-                stages["raw_sast_observations"] = elig + excl
+                stages["raw_sast_observations"] = elig + excl + non_lead_obs
             by_sc = sast_doc.get("by_scanner")
             if isinstance(by_sc, Mapping):
                 stages["triaged_admitted"] = sum(
@@ -205,9 +242,14 @@ def _gate_bound_funnel_context(
                     if isinstance(entry, Mapping)
                 )
                 for sc_name, sc_entry in sorted(by_sc.items()):
-                    if not isinstance(sc_name, str) or sc_name in {"(unlinked)", "(unknown)"} or not isinstance(sc_entry, Mapping):
+                    if (
+                        not isinstance(sc_name, str)
+                        or sc_name in {"(unlinked)", "(unknown)"}
+                        or is_non_scanner_tool_id(sc_name)
+                        or not isinstance(sc_entry, Mapping)
+                    ):
                         continue
-                    owner_job = "job_codeql_analysis" if "codeql" in sc_name.lower() else "job_evidence_collection"
+                    owner_job = scanner_owner_job(sc_name)
                     scanner_matrix.append({
                         "scanner": sc_name,
                         "job_id": owner_job,
@@ -233,8 +275,8 @@ def _gate_bound_funnel_context(
                     + (_nonneg_int(by_disp.get("incomplete:exploration_cutoff")) or 0)
                 )
                 b_def = _nonneg_int(by_disp.get("incomplete:budget_deferred"))
-                if b_def is not None:
-                    trunc["truncated_packages_count"] = b_def
+                if b_def is not None or below_cutoff_units > 0:
+                    trunc["truncated_packages_count"] = (b_def or 0) + below_cutoff_units
 
     attachments = gate.get("attachments") if isinstance(gate.get("attachments"), Mapping) else {}
     sbx_executed = 0
@@ -332,12 +374,28 @@ def _bind_workbench_metadata(
             continue
         binding = plan_row.get("finding") if isinstance(plan_row.get("finding"), Mapping) else {}
         plan_doc = _bound_json_if_admitted(run_root, plan_row.get("plan"), bound_set)
-        entry = {"planning_status": plan_row.get("status")}
+        entry: dict[str, Any] = {"planning_status": plan_row.get("status")}
         if plan_doc is not None:
             if isinstance(plan_doc.get("violated_invariant"), str):
                 entry["violated_invariant"] = plan_doc["violated_invariant"]
             if isinstance(plan_doc.get("corrected_invariant"), str):
                 entry["corrected_invariant"] = plan_doc["corrected_invariant"]
+            plan_details: dict[str, list[str]] = {}
+            for d_key in (
+                "affected_interfaces",
+                "compatibility_effects",
+                "deployment_prerequisites",
+                "validation_checks",
+                "residual_risks",
+                "scope_limitations",
+            ):
+                raw_seq = plan_doc.get(d_key)
+                if isinstance(raw_seq, Sequence) and not isinstance(raw_seq, (str, bytes)):
+                    cleaned_vals = [str(v) for v in raw_seq if isinstance(v, str) and v.strip()]
+                    if cleaned_vals:
+                        plan_details[d_key] = cleaned_vals
+            if plan_details:
+                entry["plan_details"] = plan_details
             patch_doc = _bound_json_if_admitted(run_root, plan_doc.get("patch"), bound_set)
             if patch_doc is not None:
                 entry["exact_patch"] = patch_doc
@@ -357,6 +415,51 @@ def _bind_workbench_metadata(
                 entry["exact_patch"] = patch_doc
             checks = val_doc.get("checks")
             if isinstance(checks, Mapping):
+                parsed_checks: list[dict[str, Any]] = []
+                for dim_name in (
+                    "patch_applicability",
+                    "policy",
+                    "semantic_review",
+                    "static_checks",
+                    "build",
+                    "regression_compile",
+                    "runtime_regression",
+                ):
+                    chk = checks.get(dim_name)
+                    if not isinstance(chk, Mapping):
+                        continue
+                    chk_reason = chk.get("reason") if isinstance(chk.get("reason"), str) else ""
+                    sidecar_doc = _bound_json_if_admitted(run_root, chk.get("artifact"), bound_set)
+                    details: dict[str, Any] = {}
+                    if sidecar_doc is not None:
+                        if dim_name == "build":
+                            tool_obj = sidecar_doc.get("tool") if isinstance(sidecar_doc.get("tool"), Mapping) else {}
+                            base_obj = sidecar_doc.get("baseline") if isinstance(sidecar_doc.get("baseline"), Mapping) else {}
+                            pat_obj = sidecar_doc.get("patched") if isinstance(sidecar_doc.get("patched"), Mapping) else {}
+                            if isinstance(tool_obj.get("compiler"), str):
+                                details["compiler"] = tool_obj["compiler"]
+                            if isinstance(base_obj.get("exit_code"), int):
+                                details["baseline_exit_code"] = base_obj["exit_code"]
+                            if isinstance(pat_obj.get("exit_code"), int):
+                                details["patched_exit_code"] = pat_obj["exit_code"]
+                        elif dim_name == "static_checks" and isinstance(sidecar_doc.get("static_patch_validation"), Mapping):
+                            details["static_patch_validation"] = dict(sidecar_doc["static_patch_validation"])
+                        elif dim_name == "semantic_review" and isinstance(sidecar_doc.get("assessment"), Mapping):
+                            assess = sidecar_doc["assessment"]
+                            if isinstance(assess.get("decision"), str):
+                                details["decision"] = assess["decision"]
+                            if isinstance(assess.get("reason"), str) and assess["reason"]:
+                                details["reason"] = assess["reason"]
+                                if not chk_reason:
+                                    chk_reason = assess["reason"]
+                    parsed_checks.append({
+                        "dimension": dim_name,
+                        "status": str(chk.get("status") or ""),
+                        "reason": chk_reason,
+                        **({"details": details} if details else {}),
+                    })
+                if parsed_checks:
+                    entry["checks"] = parsed_checks
                 for chk_key in ("regression_compile", "runtime_regression"):
                     chk = checks.get(chk_key)
                     if isinstance(chk, Mapping):
@@ -372,6 +475,201 @@ def _bind_workbench_metadata(
                 rem_meta.setdefault(k, {}).update(entry)
 
     return poc_meta, rem_meta
+
+
+_CLAIM_LOC_SPAN_RE = re.compile(r"^([A-Za-z0-9_./-]+):(\d+)(?:-(\d+))?(?:#.*)?$")
+
+
+def _locator_to_loc_dict(raw_loc: Any) -> tuple[dict[str, Any], bool] | None:
+    if not isinstance(raw_loc, str) or not raw_loc.strip():
+        return None
+    cleaned = raw_loc.strip()
+    if ":asr:" in cleaned:
+        prefix = cleaned.split(":asr:", 1)[0].strip().lstrip("./")
+        if prefix:
+            return ({"path": prefix}, False)
+        return None
+    head = cleaned.split("#", 1)[0].split("@", 1)[0].strip().lstrip("./")
+    m = _CLAIM_LOC_SPAN_RE.match(head)
+    if m:
+        p = m.group(1)
+        s_ln = int(m.group(2))
+        e_ln = int(m.group(3)) if m.group(3) else s_ln
+        return ({"path": p, "start_line": s_ln, "end_line": max(s_ln, e_ln)}, True)
+    if "/" in head or "." in head:
+        return ({"path": head}, True)
+    return None
+
+
+def bind_gate_render_context(
+    run_root: Path,
+    gate: Mapping[str, Any],
+    report: Mapping[str, Any],
+    rem_meta: Mapping[str, Mapping[str, Any]] | None = None,
+) -> tuple[dict[str, dict[str, Any]], Mapping[str, Any] | None]:
+    """Extract strictly gate-bound claim locations/metadata and Independent Club verification summary."""
+    bound_set = {
+        (str(row["path"]), str(row["sha256"]))
+        for row in (gate.get("bindings") or ())
+        if isinstance(row, Mapping) and "path" in row and "sha256" in row
+    }
+    claim_meta: dict[str, dict[str, Any]] = {}
+    relations_by_claim: dict[str, list[Mapping[str, Any]]] = {}
+
+    proj_ref = (gate.get("inputs") or {}).get("projection") if isinstance(gate.get("inputs"), Mapping) else None
+    proj_doc = _bound_json_if_admitted(run_root, proj_ref, bound_set)
+    if proj_doc is not None:
+        for cl in proj_doc.get("claims") or ():
+            if isinstance(cl, Mapping) and isinstance(cl.get("claim_id"), str):
+                cid = cl["claim_id"]
+                claim_meta[cid] = {
+                    k: cl[k]
+                    for k in ("weakness_cwe", "security_predicate", "statement", "preconditions")
+                    if cl.get(k) is not None
+                }
+        raw_rels = proj_doc.get("relations")
+        if isinstance(raw_rels, Mapping):
+            for cid, rlist in raw_rels.items():
+                if isinstance(cid, str) and isinstance(rlist, Sequence) and not isinstance(rlist, (str, bytes)):
+                    relations_by_claim.setdefault(cid, []).extend(r for r in rlist if isinstance(r, Mapping))
+
+    club_doc: Mapping[str, Any] | None = None
+    for b_path, b_sha in sorted(bound_set):
+        if b_path.endswith("/independent_club_verification/report.json") or b_path == "independent_club_verification/report.json":
+            loaded_club = _bound_json_if_admitted(run_root, {"path": b_path, "sha256": b_sha}, bound_set)
+            if loaded_club is not None:
+                club_doc = loaded_club
+        elif "/independent_club_verification/promoted/relations/" in b_path and b_path.endswith(".json"):
+            rel_doc = _bound_json_if_admitted(run_root, {"path": b_path, "sha256": b_sha}, bound_set)
+            if rel_doc is not None and isinstance(rel_doc.get("claim_id"), str):
+                cid = rel_doc["claim_id"]
+                rlist = rel_doc.get("relations")
+                if isinstance(rlist, Sequence) and not isinstance(rlist, (str, bytes)):
+                    relations_by_claim.setdefault(cid, []).extend(r for r in rlist if isinstance(r, Mapping))
+        elif "/independent_club_verification/promoted/findings/" in b_path and b_path.endswith(".json"):
+            pf_doc = _bound_json_if_admitted(run_root, {"path": b_path, "sha256": b_sha}, bound_set)
+            if pf_doc is not None and isinstance(pf_doc.get("claim_id"), str):
+                cid = pf_doc["claim_id"]
+                fid = str(pf_doc.get("finding_package_id") or "")
+                meta_row = claim_meta.setdefault(cid, {})
+                for k in ("weakness_cwe", "cwe", "security_predicate", "statement", "preconditions"):
+                    if k not in meta_row and pf_doc.get(k) is not None:
+                        meta_row[k] = pf_doc[k]
+                if fid:
+                    claim_meta.setdefault(fid, {}).update(meta_row)
+
+    rmeta_map = rem_meta or {}
+    all_pkgs = [
+        *(report.get("findings") or ()),
+        *(report.get("verification_backlog") or ()),
+    ]
+    for pkg in all_pkgs:
+        if not isinstance(pkg, Mapping):
+            continue
+        fid = str(pkg.get("finding_package_id") or "")
+        cid = str(pkg.get("claim_id") or "")
+        rels = relations_by_claim.get(cid, [])
+        cited_ids = set(pkg.get("direct_evidence") or ()) | set(pkg.get("analyst_assessed_evidence") or ())
+        ordered_rels = (
+            [r for r in rels if r.get("relation_id") in cited_ids]
+            + [r for r in rels if r.get("relation_id") not in cited_ids]
+        )
+        src_locs: list[dict[str, Any]] = []
+        art_locs: list[dict[str, Any]] = []
+        for r in ordered_rels:
+            parsed = _locator_to_loc_dict(r.get("locator"))
+            if parsed is None:
+                continue
+            loc_dict, is_src = parsed
+            target_list = src_locs if is_src else art_locs
+            if loc_dict not in target_list:
+                target_list.append(loc_dict)
+        chosen_locs = src_locs or art_locs
+        if not chosen_locs:
+            rm = rmeta_map.get(fid) or rmeta_map.get(cid) or {}
+            ep = rm.get("exact_patch")
+            if isinstance(ep, Mapping):
+                for pf in ep.get("files") or ():
+                    if isinstance(pf, Mapping) and isinstance(pf.get("path"), str) and pf["path"].strip():
+                        chosen_locs.append({"path": pf["path"].strip().lstrip("/")})
+        merged_entry = dict(claim_meta.get(cid) or claim_meta.get(fid) or {})
+        if ordered_rels:
+            merged_entry["relations"] = ordered_rels
+        if chosen_locs:
+            # Prefer a location carrying a concrete line number as primary_location
+            best_prim = next((loc for loc in chosen_locs if loc.get("start_line")), chosen_locs[0])
+            merged_entry["primary_location"] = best_prim
+            merged_entry["locations"] = chosen_locs
+        if merged_entry:
+            if cid:
+                claim_meta[cid] = merged_entry
+            if fid:
+                claim_meta[fid] = merged_entry
+
+    return claim_meta, club_doc
+
+
+def _parse_iso_utc(raw: Any) -> datetime | None:
+    if not isinstance(raw, str) or not raw.strip():
+        return None
+    txt = raw.strip()
+    if txt.endswith("Z"):
+        txt = txt[:-1] + "+00:00"
+    try:
+        dt = datetime.fromisoformat(txt)
+    except ValueError:
+        return None
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
+def _deterministic_tracker_observed_at(run_root: Path) -> str:
+    """Derive a deterministic ISO-8601 timestamp from sealed upstream job statuses (fallback run.json, then epoch)."""
+    best_dt: datetime | None = None
+    best_str: str | None = None
+    jobs_dir = Path(run_root) / "jobs"
+    if jobs_dir.is_dir():
+        _parallel_leaf_jobs = {
+            JOB_ID,
+            "job_detailed_finding_report",
+            "job_threat_model_report",
+            "job_openvex_export",
+        }
+        for job_dir in sorted(jobs_dir.iterdir()):
+            if not job_dir.is_dir() or job_dir.name in _parallel_leaf_jobs:
+                continue
+            for inst_dir in sorted(job_dir.iterdir()):
+                cur = inst_dir / "current" / "status.json"
+                if not cur.is_file():
+                    continue
+                try:
+                    sdoc = json.loads(cur.read_text(encoding="utf-8"))
+                except (OSError, ValueError):
+                    continue
+                if not isinstance(sdoc, Mapping):
+                    continue
+                for ts_key in ("completed_at", "started_at"):
+                    cand_raw = sdoc.get(ts_key)
+                    dt = _parse_iso_utc(cand_raw)
+                    if dt is not None and (best_dt is None or dt > best_dt):
+                        best_dt = dt
+                        best_str = str(cand_raw).strip()
+                        break
+    if best_str:
+        return best_str
+    run_json = Path(run_root) / "run.json"
+    if run_json.is_file():
+        try:
+            rdoc = json.loads(run_json.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            rdoc = None
+        if isinstance(rdoc, Mapping):
+            for ts_key in ("created_at", "started_at"):
+                cand_raw = rdoc.get(ts_key)
+                if _parse_iso_utc(cand_raw) is not None:
+                    return str(cand_raw).strip()
+    return "1970-01-01T00:00:00+00:00"
 
 
 def _settings(unit: UnitContext) -> FinalReportSettings:
@@ -507,14 +805,29 @@ def build_job(*, repository_root: Path | None = None,
         gate = read_bound_json(root, unit.output("load.accepted_gate")["gate_document"])
         dossiers = bind_dossiers(root, report, gate["bindings"])
         poc_meta, rem_meta = _bind_workbench_metadata(root, report, gate["bindings"])
+        claim_meta, club_doc = bind_gate_render_context(root, gate, report, rem_meta)
         formats = {row.dossier_id: row.additional_formats for row in dossiers}
         text = render_markdown(report, evidence_ids=settings.markdown_evidence_ids, gap_ids=settings.markdown_gap_ids,
                                dossier_formats=formats)
         if text != render_markdown(report, evidence_ids=settings.markdown_evidence_ids,
                                    gap_ids=settings.markdown_gap_ids, dossier_formats=formats):
             raise IntegrityError("report rendering is not deterministic")
-        html_text = render_executive_html(report, dossiers, poc_metadata=poc_meta, remediation_metadata=rem_meta)
-        if html_text != render_executive_html(report, dossiers, poc_metadata=poc_meta, remediation_metadata=rem_meta):
+        html_text = render_executive_html(
+            report,
+            dossiers,
+            poc_metadata=poc_meta,
+            remediation_metadata=rem_meta,
+            claim_metadata=claim_meta,
+            independent_club_verification=club_doc,
+        )
+        if html_text != render_executive_html(
+            report,
+            dossiers,
+            poc_metadata=poc_meta,
+            remediation_metadata=rem_meta,
+            claim_metadata=claim_meta,
+            independent_club_verification=club_doc,
+        ):
             raise IntegrityError("executive HTML rendering is not deterministic")
         path = pub_dir / REPORT_MARKDOWN
         html_path = pub_dir / REPORT_HTML
@@ -523,10 +836,20 @@ def build_job(*, repository_root: Path | None = None,
         candidate_refs: dict[str, dict[str, dict[str, str]]] = {}
         for cid in CANDIDATE_IDS:
             doc_one = build_executive_candidate_document(
-                cid, report, dossiers=dossiers, source_date_epoch=SOURCE_DATE_EPOCH,
+                cid,
+                report,
+                dossiers=dossiers,
+                source_date_epoch=SOURCE_DATE_EPOCH,
+                claim_metadata=claim_meta,
+                independent_club_verification=club_doc,
             )
             doc_two = build_executive_candidate_document(
-                cid, report, dossiers=dossiers, source_date_epoch=SOURCE_DATE_EPOCH,
+                cid,
+                report,
+                dossiers=dossiers,
+                source_date_epoch=SOURCE_DATE_EPOCH,
+                claim_metadata=claim_meta,
+                independent_club_verification=club_doc,
             )
             cand_md = render_executive_candidate_markdown(doc_one)
             if cand_md != render_executive_candidate_markdown(doc_two):
@@ -543,20 +866,12 @@ def build_job(*, repository_root: Path | None = None,
                 "html": artifact_ref(root, cand_html_path),
             }
         from appsec_review.reporting.live_issue_trackers import (
+            TRACKER_SUMMARY_NAME,
             render_issue_tracker_artifacts,
-            safe_refresh_run_issue_trackers,
         )
 
         assembled_ref = unit.output("report.assemble")["artifact"]
-        safe_refresh_run_issue_trackers(
-            root,
-            include_inflight=False,
-            repository_root=_root(unit),
-            stage_hint="final_report_published",
-            final_report_doc=report,
-            final_report_ref=assembled_ref,
-        )
-        pinned_tracker_epoch = "1970-01-01T00:00:00+00:00"
+        pinned_tracker_epoch = _deterministic_tracker_observed_at(root)
         tracker_one = render_issue_tracker_artifacts(
             root,
             include_inflight=False,
@@ -566,17 +881,17 @@ def build_job(*, repository_root: Path | None = None,
             final_report_doc=report,
             final_report_ref=assembled_ref,
         )
-        tracker_two = render_issue_tracker_artifacts(
-            root,
-            include_inflight=False,
-            repository_root=_root(unit),
-            observed_at=pinned_tracker_epoch,
-            stage_hint="final_report_published",
-            final_report_doc=report,
-            final_report_ref=assembled_ref,
-        )
-        if tracker_one["files"] != tracker_two["files"]:
-            raise IntegrityError("issue tracker rendering is not deterministic")
+        try:
+            resolved_run = Path(root).resolve()
+            telemetry_trackers_dir = resolved_run / "data" / "telemetry" / "trackers"
+            telemetry_trackers_dir.mkdir(parents=True, exist_ok=True)
+            for t_fname, t_bytes in sorted(tracker_one["files"].items()):
+                atomic_bytes(telemetry_trackers_dir / t_fname, t_bytes)
+            summary_copy = dict(tracker_one["summary"])
+            summary_copy["out_dir"] = str(telemetry_trackers_dir)
+            atomic_json(telemetry_trackers_dir / TRACKER_SUMMARY_NAME, summary_copy)
+        except OSError:
+            pass
         tracker_refs: dict[str, dict[str, Any]] = {}
         for tracker_filename, tracker_bytes in sorted(tracker_one["files"].items()):
             tracker_path = pub_dir / tracker_filename
@@ -587,6 +902,7 @@ def build_job(*, repository_root: Path | None = None,
             "html": artifact_ref(unit.job.run_root, html_path),
             "executive_candidates": candidate_refs,
             **({"issue_trackers": tracker_refs} if tracker_refs else {}),
+            "tracker_observed_at": pinned_tracker_epoch,
             "settings": settings.identity(),
             "gaps": [],
             "terminal_status": "SUCCEEDED",
@@ -604,14 +920,42 @@ def build_job(*, repository_root: Path | None = None,
         gate = read_bound_json(run_root, loaded["gate_document"])
         report = read_bound_json(run_root, assembled["artifact"])
         dossiers = bind_dossiers(run_root, report, gate["bindings"])
-        cand_tex_by_id = {
-            cid: render_executive_candidate_latex_bytes(cid, report, dossiers, tpl_dir)
-            for cid in CANDIDATE_IDS
-        }
+        _, rem_meta_pdf = _bind_workbench_metadata(run_root, report, gate["bindings"])
+        claim_meta_pdf, club_doc_pdf = bind_gate_render_context(run_root, gate, report, rem_meta_pdf)
+        report_for_tex: Mapping[str, Any] = (
+            ChainMap({"independent_club_verification": club_doc_pdf}, report)
+            if club_doc_pdf is not None and "independent_club_verification" not in report
+            else report
+        )
+        from appsec_review.reporting.executive_candidates import render_executive_candidate_latex
+
+        cand_tex_by_id: dict[str, bytes] = {}
+        for cid in CANDIDATE_IDS:
+            cdoc_one = build_executive_candidate_document(
+                cid,
+                report,
+                dossiers=dossiers,
+                source_date_epoch=SOURCE_DATE_EPOCH,
+                claim_metadata=claim_meta_pdf,
+                independent_club_verification=club_doc_pdf,
+            )
+            cdoc_two = build_executive_candidate_document(
+                cid,
+                report,
+                dossiers=dossiers,
+                source_date_epoch=SOURCE_DATE_EPOCH,
+                claim_metadata=claim_meta_pdf,
+                independent_club_verification=club_doc_pdf,
+            )
+            ctex_one = render_executive_candidate_latex(cdoc_one, template_dir=tpl_dir)
+            ctex_two = render_executive_candidate_latex(cdoc_two, template_dir=tpl_dir)
+            if ctex_one != ctex_two:
+                raise IntegrityError(f"executive candidate {cid} LaTeX rendering is not deterministic")
+            cand_tex_by_id[cid] = ctex_one.encode("utf-8")
 
         def _render_primary() -> dict[str, Any]:
             return render_executive_pdf(
-                run_root, pub_dir, report, dossiers, report_ref=assembled["artifact"],
+                run_root, pub_dir, report_for_tex, dossiers, report_ref=assembled["artifact"],
                 settings=settings, repository_root=repo_root, executor_factory=executor_factory,
             )
 
@@ -709,6 +1053,12 @@ def build_job(*, repository_root: Path | None = None,
             raise IntegrityError("SARIF does not match the accepted gate projection")
         dossiers = bind_dossiers(run_root, report, gate["bindings"])
         poc_meta, rem_meta = _bind_workbench_metadata(run_root, report, gate["bindings"])
+        claim_meta, club_doc = bind_gate_render_context(run_root, gate, report, rem_meta)
+        report_for_tex_pub: Mapping[str, Any] = (
+            ChainMap({"independent_club_verification": club_doc}, report)
+            if club_doc is not None and "independent_club_verification" not in report
+            else report
+        )
         formats = {row.dossier_id: row.additional_formats for row in dossiers}
         expected = render_markdown(report, evidence_ids=settings.markdown_evidence_ids,
                                    gap_ids=settings.markdown_gap_ids, dossier_formats=formats).encode("utf-8")
@@ -717,7 +1067,12 @@ def build_job(*, repository_root: Path | None = None,
         if report["provenance"]["gate_handoff"] != loaded["gate_handoff"]:
             raise IntegrityError("final report is not bound to the accepted gate handoff")
         expected_html = render_executive_html(
-            report, dossiers, poc_metadata=poc_meta, remediation_metadata=rem_meta
+            report,
+            dossiers,
+            poc_metadata=poc_meta,
+            remediation_metadata=rem_meta,
+            claim_metadata=claim_meta,
+            independent_club_verification=club_doc,
         ).encode("utf-8")
         if read_bound(run_root, rendered["html"]) != expected_html:
             raise IntegrityError("final-report.html is not the rendering of final-report.json")
@@ -725,7 +1080,7 @@ def build_job(*, repository_root: Path | None = None,
         receipt = read_bound_json(run_root, files["receipt"])
         _check(schemas, PDF_RECEIPT, receipt)
         tex = read_bound(run_root, files["latex"])
-        if tex != render_executive_latex(report, dossiers, tpl_dir):
+        if tex != render_executive_latex(report_for_tex_pub, dossiers, tpl_dir):
             raise IntegrityError("final-report.tex is not the rendering of final-report.json and its bound dossiers")
         if receipt["tex_sha256"] != hashlib.sha256(tex).hexdigest() or receipt["report"] != assembled["artifact"]:
             raise IntegrityError("the executive PDF receipt does not name the published report and LaTeX")
@@ -740,12 +1095,19 @@ def build_job(*, repository_root: Path | None = None,
         pdf_cands = pdf.get("executive_candidates")
         if not isinstance(rendered_cands, Mapping) or not isinstance(pdf_cands, Mapping):
             raise IntegrityError("executive candidate renderings are missing from upstream units")
+        from appsec_review.reporting.executive_candidates import render_executive_candidate_latex
+
         published_candidates: dict[str, dict[str, Any]] = {}
         for cid in CANDIDATE_IDS:
             if cid not in rendered_cands or cid not in pdf_cands:
                 raise IntegrityError(f"missing executive candidate {cid} artifacts")
             cand_doc = build_executive_candidate_document(
-                cid, report, dossiers=dossiers, source_date_epoch=SOURCE_DATE_EPOCH,
+                cid,
+                report,
+                dossiers=dossiers,
+                source_date_epoch=SOURCE_DATE_EPOCH,
+                claim_metadata=claim_meta,
+                independent_club_verification=club_doc,
             )
             expected_cand_md = render_executive_candidate_markdown(cand_doc).encode("utf-8")
             if read_bound(run_root, rendered_cands[cid]["markdown"]) != expected_cand_md:
@@ -757,7 +1119,7 @@ def build_job(*, repository_root: Path | None = None,
             cand_receipt = read_bound_json(run_root, cand_files["receipt"])
             _check(schemas, PDF_RECEIPT, cand_receipt)
             cand_tex = read_bound(run_root, cand_files["latex"])
-            if cand_tex != render_executive_candidate_latex_bytes(cid, report, dossiers, tpl_dir):
+            if cand_tex != render_executive_candidate_latex(cand_doc, template_dir=tpl_dir).encode("utf-8"):
                 raise IntegrityError(f"executive-report-candidate-{cid}.tex does not match final-report.json")
             if cand_receipt["tex_sha256"] != hashlib.sha256(cand_tex).hexdigest() or cand_receipt["report"] != assembled["artifact"]:
                 raise IntegrityError(f"receipt-candidate-{cid}.json does not name the published report and LaTeX")
@@ -777,11 +1139,17 @@ def build_job(*, repository_root: Path | None = None,
             }
         from appsec_review.reporting.live_issue_trackers import render_issue_tracker_artifacts
 
+        recorded_observed_at = rendered.get("tracker_observed_at")
+        pinned_obs_at = (
+            str(recorded_observed_at)
+            if isinstance(recorded_observed_at, str) and recorded_observed_at.strip()
+            else _deterministic_tracker_observed_at(run_root)
+        )
         expected_trackers = render_issue_tracker_artifacts(
             run_root,
             include_inflight=False,
             repository_root=_root(unit),
-            observed_at="1970-01-01T00:00:00+00:00",
+            observed_at=pinned_obs_at,
             stage_hint="final_report_published",
             final_report_doc=report,
             final_report_ref=assembled["artifact"],

@@ -6,6 +6,7 @@ hardcoded run IDs or machine paths and graceful degradation on partial, syntheti
 """
 from __future__ import annotations
 
+import ast
 from collections import Counter, defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -22,10 +23,8 @@ from appsec_review.reporting.suite._common import (
     read_json_ro,
 )
 
-# Max pipeline.jsonl size (32 MiB) for in-memory aggregate_run_metrics fallback when summary.json is missing.
 _MAX_INMEMORY_LOG_BYTES = 32 * 1024 * 1024
 
-# Severity, validation, and PoC presentation constants (exact schema fidelity with Dev Workbench & Sprint Board).
 SEV_RANK: dict[str, int] = {
     "critical": 0,
     "high": 1,
@@ -91,6 +90,10 @@ _CWE_RE = re.compile(r"CWE-\d+")
 _HEX_HASH_RE = re.compile(r"\b[0-9a-fA-F]{16,64}\b")
 _UUID_RE = re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b")
 _TAGGED_ID_RE = re.compile(r"\b(evrel|build-unit|chain|claim|unit|node|edge|pkg)-[A-Za-z0-9_]+\b")
+_REDACTED_RE = re.compile(r"<redacted:[^>]*>", re.IGNORECASE)
+_HUNK_HEADER_RE = re.compile(r"^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@(.*)$")
+_README_SOURCE_SECTION_RE = re.compile(r"\n##\s+Source\s*\n+```[\s\S]*$")
+
 _CODE_EXTS: frozenset[str] = frozenset({
     ".cpp", ".cc", ".cxx", ".c", ".h", ".hpp", ".py", ".js", ".ts",
     ".go", ".rs", ".java", ".cs", ".rb", ".php", ".sh", ".ps1",
@@ -113,6 +116,8 @@ class AttemptLocation:
     attempt_name: str
     attempt_dir: Path
     sealed_current: bool
+    attempt_count: int = 1
+    prior_attempts: tuple[dict[str, Any], ...] = ()
 
 
 def _utc_now_iso() -> str:
@@ -128,6 +133,30 @@ def _parse_iso_ts(raw: Any) -> float | None:
         return None
 
 
+def _sanitize_redacted(val: Any) -> Any:
+    if isinstance(val, str):
+        return _REDACTED_RE.sub("[REDACTED]", val)
+    if isinstance(val, Mapping):
+        return {k: _sanitize_redacted(v) for k, v in val.items()}
+    if isinstance(val, list):
+        return [_sanitize_redacted(x) for x in val]
+    if isinstance(val, tuple):
+        return tuple(_sanitize_redacted(x) for x in val)
+    return val
+
+
+def _cap_text(val: Any, max_chars: int = 8192) -> str:
+    if val is None:
+        return ""
+    text = _REDACTED_RE.sub("[REDACTED]", str(val)).strip()
+    if len(text) <= max_chars:
+        return text
+    cut = text.rfind(" ", max(0, max_chars - 240), max_chars)
+    if cut <= 0:
+        cut = max_chars
+    return text[:cut].rstrip() + "?"
+
+
 def _percentile(sorted_vals: Sequence[float], pct: float) -> float | int | None:
     if not sorted_vals:
         return None
@@ -140,36 +169,44 @@ def _percentile(sorted_vals: Sequence[float], pct: float) -> float | int | None:
     hi = min(lo + 1, n - 1)
     frac = idx - lo
     val = sorted_vals[lo] + (sorted_vals[hi] - sorted_vals[lo]) * frac
-    return int(val) if float(val).is_integer() else round(float(val), 2)
+    return int(val) if float(val).is_integer() else round(val, 2)
 
 
 def _dist_stats(values: Iterable[int | float]) -> dict[str, Any]:
     nums = sorted(float(v) for v in values if isinstance(v, (int, float)) and v >= 0)
     if not nums:
-        return {"count": 0, "p50_ms": None, "p95_ms": None, "max_ms": None, "sum_ms": 0}
+        return {"count": 0, "p50_ms": None, "p90_ms": None, "p95_ms": None, "max_ms": None, "sum_ms": 0}
     total = sum(nums)
     mx = nums[-1]
     return {
         "count": len(nums),
         "p50_ms": _percentile(nums, 50.0),
+        "p90_ms": _percentile(nums, 90.0),
         "p95_ms": _percentile(nums, 95.0),
         "max_ms": int(mx) if mx.is_integer() else round(mx, 2),
         "sum_ms": int(total) if total.is_integer() else round(total, 2),
     }
 
 
-def _normalize_gap_reason(raw: str) -> str:
+def _normalize_gap_reason(raw: str, *, code: str = "", unit_id: str = "") -> str:
     text = " ".join(str(raw or "").strip().split())
     if not text:
         return "unspecified"
+    text = _REDACTED_RE.sub("[REDACTED]", text)
+    if text.strip() == "[REDACTED]":
+        c_clean = str(code or "").strip()
+        u_clean = str(unit_id or "").strip()
+        if c_clean and u_clean and u_clean != c_clean:
+            text = f"{c_clean} ({u_clean}): [REDACTED]"
+        elif u_clean or c_clean:
+            text = f"{u_clean or c_clean}: [REDACTED]"
     text = _UUID_RE.sub("<id>", text)
     text = _TAGGED_ID_RE.sub(r"\1-<id>", text)
     text = _HEX_HASH_RE.sub("<hash>", text)
-    return text[:180]
+    return text[:200]
 
 
 def _extract_target_display(target_root: str | None, resolved_cfg: Mapping[str, Any]) -> tuple[str, str]:
-    """Return ``(target_repo_display, short_target_commit)`` dynamically from config/run metadata."""
     repo = ""
     tgt = resolved_cfg.get("target") if isinstance(resolved_cfg.get("target"), Mapping) else {}
     for cand in (
@@ -191,6 +228,7 @@ def _extract_target_display(target_root: str | None, resolved_cfg: Mapping[str, 
     for cand in (
         tgt.get("sha"),
         tgt.get("commit"),
+        tgt.get("commit_sha"),
         tgt.get("target_sha"),
         resolved_cfg.get("target_sha"),
     ):
@@ -200,12 +238,257 @@ def _extract_target_display(target_root: str | None, resolved_cfg: Mapping[str, 
     return repo or "unknown-target", commit
 
 
+def _status_duration_s(st_map: Mapping[str, Any]) -> float | None:
+    if isinstance(st_map.get("duration_ms"), (int, float)):
+        return round(float(st_map["duration_ms"]) / 1000.0, 3)
+    if isinstance(st_map.get("duration_s"), (int, float)):
+        return round(float(st_map["duration_s"]), 3)
+    if isinstance(st_map.get("duration_seconds"), (int, float)):
+        return round(float(st_map["duration_seconds"]), 3)
+    s_ts = _parse_iso_ts(st_map.get("started_at"))
+    f_ts = _parse_iso_ts(st_map.get("completed_at") or st_map.get("finished_at"))
+    if s_ts is not None and f_ts is not None and f_ts >= s_ts:
+        return round(f_ts - s_ts, 3)
+    return None
+
+
+def _extract_dagster_dispatches(run_root: Path, run_doc: Mapping[str, Any]) -> dict[str, Any]:
+    """Extract multi-dispatch Dagster history, active wall clock, and latest release SHA256."""
+    attempt_intervals: list[tuple[float, float, str, str, str, str]] = []
+    jobs_root = run_root / "jobs"
+    if jobs_root.is_dir():
+        try:
+            jdirs = sorted((p for p in jobs_root.iterdir() if p.is_dir()), key=lambda p: p.name)
+        except OSError:
+            jdirs = []
+        for jdir in jdirs:
+            try:
+                idirs = sorted((p for p in jdir.iterdir() if p.is_dir()), key=lambda p: p.name)
+            except OSError:
+                continue
+            for idir in idirs:
+                try:
+                    atts = sorted(
+                        (p for p in idir.glob("attempt_*") if p.is_dir() and not p.is_symlink()),
+                        key=lambda p: p.name,
+                    )
+                except OSError:
+                    atts = []
+                if not atts and (idir / "current").is_dir():
+                    atts = [(idir / "current").resolve()]
+                for ap in atts:
+                    st = read_json_ro(ap / "status.json")
+                    if not isinstance(st, Mapping):
+                        continue
+                    s_iso = st.get("started_at")
+                    f_iso = st.get("completed_at") or st.get("finished_at")
+                    s_ts = _parse_iso_ts(s_iso)
+                    f_ts = _parse_iso_ts(f_iso)
+                    if s_ts is not None and f_ts is not None and f_ts >= s_ts:
+                        attempt_intervals.append((s_ts, f_ts, str(s_iso), str(f_iso), jdir.name, ap.name))
+
+    attempt_intervals.sort(key=lambda x: (x[0], x[1], x[4], x[5]))
+
+    active_epochs: list[tuple[float, float, str, str]] = []
+    for s_ts, f_ts, s_iso, f_iso, _jid, _att in attempt_intervals:
+        if not active_epochs:
+            active_epochs.append((s_ts, f_ts, s_iso, f_iso))
+        else:
+            prev_s, prev_f, prev_s_iso, prev_f_iso = active_epochs[-1]
+            if s_ts <= prev_f + 120.0:
+                if f_ts > prev_f:
+                    active_epochs[-1] = (prev_s, f_ts, prev_s_iso, f_iso)
+            else:
+                active_epochs.append((s_ts, f_ts, s_iso, f_iso))
+
+    active_dispatch_wall_s = (
+        round(sum(ep_f - ep_s for ep_s, ep_f, _, _ in active_epochs), 3)
+        if active_epochs
+        else None
+    )
+
+    dagster_receipts: dict[str, dict[str, Any]] = {}
+    orch_dir = run_root / "data" / "orchestration" / "dagster"
+    if orch_dir.is_dir():
+        for df in sorted(orch_dir.glob("*.json")):
+            doc = read_json_ro(df)
+            if not isinstance(doc, Mapping):
+                continue
+            orch = doc.get("orchestrator") if isinstance(doc.get("orchestrator"), Mapping) else {}
+            did = str(orch.get("run_id") or doc.get("dagster_run_id") or df.stem).strip()
+            if not did:
+                continue
+            try:
+                mtime = df.stat().st_mtime
+            except OSError:
+                mtime = 0.0
+            dagster_receipts[did] = {
+                "dagster_run_id": did,
+                "status": str(doc.get("completion_status") or doc.get("status") or "UNKNOWN").strip().upper(),
+                "mtime": mtime,
+            }
+
+    graphs_by_did: dict[str, dict[str, Any]] = {}
+    max_graph_jobs: set[str] = set()
+    graphs_dir = run_root / "data" / "configuration" / "graphs"
+    if graphs_dir.is_dir():
+        for gf in sorted(graphs_dir.glob("*.json")):
+            gdoc = read_json_ro(gf)
+            if not isinstance(gdoc, Mapping):
+                continue
+            gjobs_raw = gdoc.get("jobs")
+            gjobs = dict(gjobs_raw) if isinstance(gjobs_raw, Mapping) else {}
+            if len(gjobs) > len(max_graph_jobs):
+                max_graph_jobs = set(gjobs.keys())
+            did = str(gdoc.get("dagster_run_id") or "").strip()
+            if did:
+                root_jobs = sorted(j for j, ups in gjobs.items() if isinstance(ups, list) and not ups)
+                graphs_by_did[did] = {
+                    "jobs": set(gjobs.keys()),
+                    "root_jobs": root_jobs,
+                    "source_sha256": str(gdoc.get("source_sha256") or "").strip() or None,
+                }
+
+    reexec_docs: list[Mapping[str, Any]] = []
+    reexec_dir = run_root / "data" / "recovery" / "reexecutions"
+    if reexec_dir.is_dir():
+        for rf in sorted(reexec_dir.glob("*.json")):
+            rdoc = read_json_ro(rf)
+            if isinstance(rdoc, Mapping):
+                reexec_docs.append(rdoc)
+
+    reexec_docs.sort(key=lambda d: (int(d.get("retained_step_count") or 0), str(d.get("sha256") or "")))
+    root_run_id: str | None = None
+    latest_release_sha256: str | None = None
+    reexec_by_release: dict[str, Mapping[str, Any]] = {}
+    for rdoc in reexec_docs:
+        rr = str(rdoc.get("root_run_id") or "").strip()
+        if rr and root_run_id is None:
+            root_run_id = rr
+        rel = str(rdoc.get("release_sha256") or "").strip()
+        if rel:
+            latest_release_sha256 = rel
+            reexec_by_release[rel] = rdoc
+
+    monitor_did: str | None = None
+    if isinstance(run_doc.get("dagster_run_id"), str) and run_doc["dagster_run_id"].strip():
+        monitor_did = run_doc["dagster_run_id"].strip()
+    if monitor_did is None:
+        mon_dir = run_root / "data" / "telemetry" / "monitor"
+        if mon_dir.is_dir():
+            for mf in sorted(mon_dir.glob("*.json"), reverse=True)[:4]:
+                mdoc = read_json_ro(mf)
+                if isinstance(mdoc, Mapping):
+                    cand = mdoc.get("dagster_run_id") or (
+                        mdoc.get("dispatch", {}).get("dagster_run_id")
+                        if isinstance(mdoc.get("dispatch"), Mapping)
+                        else None
+                    )
+                    if isinstance(cand, str) and cand.strip() and cand.strip() != "-":
+                        monitor_did = cand.strip()
+                        break
+
+    all_dids = set(dagster_receipts.keys()) | set(graphs_by_did.keys())
+    if not all_dids and monitor_did:
+        all_dids.add(monitor_did)
+
+    dispatch_meta: list[dict[str, Any]] = []
+    for did in all_dids:
+        rcpt = dagster_receipts.get(did) or {}
+        ginfo = graphs_by_did.get(did) or {}
+        g_jobs: set[str] = ginfo.get("jobs") or set()
+        g_src = ginfo.get("source_sha256")
+        from_job: str | None = None
+        order_hint = (1, float(rcpt.get("mtime") or 0.0), -len(g_jobs), did)
+        if root_run_id and did == root_run_id:
+            from_job = None
+            order_hint = (0, 0.0, -len(g_jobs), did)
+        elif g_src and g_src in reexec_by_release:
+            rx = reexec_by_release[g_src]
+            from_job = str(rx.get("from_job") or "").strip() or None
+            idx = reexec_docs.index(rx) + 1
+            order_hint = (idx, float(rcpt.get("mtime") or 0.0), -len(g_jobs), did)
+        elif g_jobs and max_graph_jobs and len(g_jobs) < len(max_graph_jobs):
+            rjobs = ginfo.get("root_jobs") or []
+            if len(rjobs) == 1:
+                from_job = rjobs[0]
+        elif len(all_dids) == 1:
+            from_job = None
+            order_hint = (0, 0.0, -len(g_jobs), did)
+
+        dispatch_meta.append(
+            {
+                "dagster_run_id": did,
+                "status": str(rcpt.get("status") or ("RUNNING" if not rcpt else "UNKNOWN")),
+                "from_job": from_job,
+                "graph_jobs": g_jobs,
+                "_order_hint": order_hint,
+            }
+        )
+
+    dispatch_meta.sort(key=lambda d: d["_order_hint"])
+
+    dispatches: list[dict[str, Any]] = []
+    for idx, dm in enumerate(dispatch_meta):
+        s_iso: str | None = None
+        f_iso: str | None = None
+        dur_s: float | None = None
+        if len(dispatch_meta) == len(active_epochs):
+            ep_s, ep_f, s_iso, f_iso = active_epochs[idx]
+            dur_s = round(ep_f - ep_s, 3)
+        else:
+            fj = dm.get("from_job")
+            g_jobs = dm.get("graph_jobs") or set()
+            scoped = [iv for iv in attempt_intervals if (not g_jobs or iv[4] in g_jobs)]
+            if fj:
+                fj_atts = [iv for iv in attempt_intervals if iv[4] == fj]
+                if fj_atts:
+                    pick = fj_atts[min(idx, len(fj_atts) - 1)]
+                    win_start = pick[0]
+                    later = [o[0] for o in fj_atts if o[0] > win_start + 1.0]
+                    win_end = min(later) if later else float("inf")
+                    scoped = [iv for iv in scoped if iv[0] >= win_start - 5.0 and iv[1] <= win_end]
+            if scoped:
+                ep_s = min(iv[0] for iv in scoped)
+                ep_f = max(iv[1] for iv in scoped)
+                s_iso = min(scoped, key=lambda iv: iv[0])[2]
+                f_iso = max(scoped, key=lambda iv: iv[1])[3]
+                dur_s = round(ep_f - ep_s, 3)
+            elif idx < len(active_epochs):
+                ep_s, ep_f, s_iso, f_iso = active_epochs[idx]
+                dur_s = round(ep_f - ep_s, 3)
+
+        dispatches.append(
+            {
+                "dagster_run_id": dm["dagster_run_id"],
+                "status": dm["status"],
+                "from_job": dm["from_job"],
+                "started_at": s_iso,
+                "completed_at": f_iso,
+                "duration_s": dur_s,
+            }
+        )
+
+    dispatches.sort(key=lambda d: (_parse_iso_ts(d.get("started_at")) or float("inf"), d["dagster_run_id"]))
+    if root_run_id is None:
+        root_run_id = dispatches[0]["dagster_run_id"] if dispatches else monitor_did
+    latest_did = dispatches[-1]["dagster_run_id"] if dispatches else monitor_did
+
+    return {
+        "dagster_run_id": latest_did,
+        "root_dagster_run_id": root_run_id,
+        "dagster_dispatches": dispatches,
+        "active_dispatch_wall_s": active_dispatch_wall_s,
+        "latest_release_sha256": latest_release_sha256,
+        "max_graph_jobs": max_graph_jobs,
+    }
+
+
 def _extract_resolved_config_facts(
     run_root: Path,
     resolved_cfg: Mapping[str, Any],
     run_doc: Mapping[str, Any],
 ) -> dict[str, Any]:
-    """Extract profile, configured models, target info, source sha256, and concurrency knobs."""
     raw_prof = (
         resolved_cfg.get("configuration_profile")
         if isinstance(resolved_cfg.get("configuration_profile"), Mapping)
@@ -220,7 +503,6 @@ def _extract_resolved_config_facts(
     elif isinstance(run_doc.get("profile"), str) and run_doc["profile"].strip():
         profile_name = run_doc["profile"].strip()
 
-    # Target root & target sha
     tgt = resolved_cfg.get("target") if isinstance(resolved_cfg.get("target"), Mapping) else {}
     rp = resolved_cfg.get("review_policy") if isinstance(resolved_cfg.get("review_policy"), Mapping) else {}
     target_root: str | None = None
@@ -241,6 +523,7 @@ def _extract_resolved_config_facts(
         run_doc.get("target_sha"),
         tgt.get("sha"),
         tgt.get("commit"),
+        tgt.get("commit_sha"),
         tgt.get("target_sha"),
         resolved_cfg.get("target_sha"),
     ):
@@ -248,9 +531,12 @@ def _extract_resolved_config_facts(
             target_sha = cand.strip()
             break
 
-    # Source / implementation release sha256
+    manifest_doc = read_json_ro(run_root / "data" / "configuration" / "manifest.json")
+    manifest_map = manifest_doc if isinstance(manifest_doc, Mapping) else {}
+
     source_sha256: str | None = None
     for cand in (
+        manifest_map.get("source_sha256"),
         run_doc.get("source_sha256"),
         run_doc.get("implementation_sha256"),
         resolved_cfg.get("source_sha256"),
@@ -269,7 +555,6 @@ def _extract_resolved_config_facts(
                     source_sha256 = v.strip()
                     break
 
-    # Configured models + per-job concurrency knobs
     jobs_cfg = resolved_cfg.get("jobs") if isinstance(resolved_cfg.get("jobs"), Mapping) else {}
     model_pairs: set[tuple[str, str]] = set()
     job_concurrency_knobs: dict[str, dict[str, Any]] = {}
@@ -280,7 +565,6 @@ def _extract_resolved_config_facts(
         settings = jdoc.get("settings")
         if not isinstance(settings, Mapping):
             continue
-
         single_m = settings.get("model")
         if isinstance(single_m, Mapping) and single_m.get("model"):
             model_pairs.add((str(single_m.get("model")), str(single_m.get("provider") or "unknown")))
@@ -289,7 +573,6 @@ def _extract_resolved_config_facts(
             for mdoc in models_map.values():
                 if isinstance(mdoc, Mapping) and mdoc.get("model"):
                     model_pairs.add((str(mdoc.get("model")), str(mdoc.get("provider") or "unknown")))
-
         knobs: dict[str, Any] = {}
         for k, v in settings.items():
             if any(
@@ -318,24 +601,7 @@ def _extract_resolved_config_facts(
             if k in dagster_cfg:
                 dagster_knobs[k] = dagster_cfg[k]
 
-    dagster_run_id: str | None = None
-    if isinstance(run_doc.get("dagster_run_id"), str) and run_doc["dagster_run_id"].strip():
-        dagster_run_id = run_doc["dagster_run_id"].strip()
-    if dagster_run_id is None:
-        mon_dir = run_root / "data" / "telemetry" / "monitor"
-        if mon_dir.is_dir():
-            for mf in sorted(mon_dir.glob("*.json"), reverse=True)[:4]:
-                mdoc = read_json_ro(mf)
-                if isinstance(mdoc, Mapping):
-                    cand = mdoc.get("dagster_run_id") or (
-                        mdoc.get("dispatch", {}).get("dagster_run_id")
-                        if isinstance(mdoc.get("dispatch"), Mapping)
-                        else None
-                    )
-                    if isinstance(cand, str) and cand.strip() and cand.strip() != "-":
-                        dagster_run_id = cand.strip()
-                        break
-
+    dispatch_info = _extract_dagster_dispatches(run_root, run_doc)
     created_at = (
         str(run_doc["created_at"]).strip()
         if isinstance(run_doc.get("created_at"), str) and run_doc["created_at"].strip()
@@ -343,8 +609,13 @@ def _extract_resolved_config_facts(
     )
 
     return {
-        "run_id": str(run_doc.get("run_id") or run_root.name),
-        "dagster_run_id": dagster_run_id,
+        "run_id": str(run_doc.get("run_id") or resolved_cfg.get("run_id") or run_root.name),
+        "dagster_run_id": dispatch_info["dagster_run_id"],
+        "root_dagster_run_id": dispatch_info["root_dagster_run_id"],
+        "dagster_dispatches": dispatch_info["dagster_dispatches"],
+        "active_dispatch_wall_s": dispatch_info["active_dispatch_wall_s"],
+        "latest_release_sha256": dispatch_info["latest_release_sha256"],
+        "max_graph_jobs": dispatch_info["max_graph_jobs"],
         "profile": profile_name,
         "target_root": target_root,
         "target_sha": target_sha,
@@ -359,7 +630,6 @@ def _extract_resolved_config_facts(
 
 
 def _scan_job_attempts(run_root: Path, *, include_inflight: bool = False) -> list[AttemptLocation]:
-    """Discover sealed ``current`` (and optionally latest inflight ``attempt_*``) job instances."""
     jobs_root = run_root / "jobs"
     if not jobs_root.is_dir():
         return []
@@ -374,46 +644,68 @@ def _scan_job_attempts(run_root: Path, *, include_inflight: bool = False) -> lis
         except OSError:
             continue
         for idir in inst_dirs:
+            try:
+                all_attempts = sorted(
+                    (p for p in idir.glob("attempt_*") if p.is_dir() and not p.is_symlink()),
+                    key=lambda p: p.name,
+                )
+            except OSError:
+                all_attempts = []
             cur = idir / "current"
+            chosen: Path | None = None
+            sealed_current = False
             if cur.exists() and cur.is_dir():
                 try:
-                    resolved = cur.resolve()
+                    chosen = cur.resolve()
                 except OSError:
-                    resolved = cur
-                found.append(
-                    AttemptLocation(
-                        job_id=jdir.name,
-                        instance=idir.name,
-                        attempt_name=resolved.name,
-                        attempt_dir=resolved,
-                        sealed_current=True,
-                    )
-                )
+                    chosen = cur
+                sealed_current = True
+            elif include_inflight and all_attempts:
+                chosen = all_attempts[-1]
+                sealed_current = False
+            if chosen is None:
                 continue
-            if include_inflight:
+
+            prior_records: list[dict[str, Any]] = []
+            for ap in all_attempts:
                 try:
-                    attempts = sorted(
-                        (p for p in idir.glob("attempt_*") if p.is_dir() and not p.is_symlink()),
-                        key=lambda p: p.name,
-                    )
+                    is_same = ap.resolve() == chosen.resolve()
                 except OSError:
-                    attempts = []
-                if attempts:
-                    latest = attempts[-1]
-                    found.append(
-                        AttemptLocation(
-                            job_id=jdir.name,
-                            instance=idir.name,
-                            attempt_name=latest.name,
-                            attempt_dir=latest,
-                            sealed_current=False,
-                        )
-                    )
+                    is_same = ap.name == chosen.name
+                if is_same or ap.name == chosen.name:
+                    continue
+                ast_doc = read_json_ro(ap / "status.json")
+                ast_map = ast_doc if isinstance(ast_doc, Mapping) else {}
+                a_term = str(ast_map.get("terminal_status") or ast_map.get("status") or "UNKNOWN").strip().upper()
+                a_dur = _status_duration_s(ast_map)
+                a_gaps = ast_map.get("gap_count")
+                if not isinstance(a_gaps, int):
+                    a_gaps = sum(1 for _ in iter_jsonl_ro(ap / "gaps.jsonl"))
+                prior_records.append(
+                    {
+                        "attempt_id": str(ast_map.get("attempt_id") or ap.name),
+                        "terminal_status": a_term,
+                        "duration_s": a_dur,
+                        "gap_count": int(a_gaps or 0),
+                        "error": _sanitize_redacted(ast_map.get("error")),
+                    }
+                )
+
+            found.append(
+                AttemptLocation(
+                    job_id=jdir.name,
+                    instance=idir.name,
+                    attempt_name=chosen.name,
+                    attempt_dir=chosen,
+                    sealed_current=sealed_current,
+                    attempt_count=max(1, len(all_attempts)),
+                    prior_attempts=tuple(prior_records),
+                )
+            )
     return found
 
 
 def _load_summary_doc(run_root: Path, provenance_notes: list[str]) -> tuple[dict[str, Any], str]:
-    """Read ``data/telemetry/summary.json``, with bounded in-memory fallback to ``pipeline.jsonl``."""
     summary_path = run_root / "data" / "telemetry" / "summary.json"
     doc = read_json_ro(summary_path)
     if isinstance(doc, Mapping):
@@ -424,14 +716,12 @@ def _load_summary_doc(run_root: Path, provenance_notes: list[str]) -> tuple[dict
         if log_path.is_file() and not log_path.is_symlink() and log_path.stat().st_size <= _MAX_INMEMORY_LOG_BYTES:
             from appsec_review.observability.telemetry import aggregate_run_metrics
 
-            events = list(iter_jsonl_ro(log_path))
-            if events:
-                agg = aggregate_run_metrics(run_root.name, events)
-                if isinstance(agg, Mapping):
-                    provenance_notes.append(
-                        "data/telemetry/summary.json was absent; metrics were aggregated in-memory from data/logs/pipeline.jsonl."
-                    )
-                    return dict(agg), "pipeline.jsonl:in_memory"
+            agg = aggregate_run_metrics(run_root)
+            if isinstance(agg, Mapping):
+                provenance_notes.append(
+                    "data/telemetry/summary.json was absent; metrics were aggregated in-memory from data/logs/pipeline.jsonl."
+                )
+                return dict(agg), "pipeline.jsonl:in_memory"
     except Exception:
         pass
 
@@ -441,6 +731,85 @@ def _load_summary_doc(run_root: Path, provenance_notes: list[str]) -> tuple[dict
     return {}, "filesystem_scan"
 
 
+_TRACKER_LEAF_REPORT_JOBS: frozenset[str] = frozenset({
+    "job_final_report_publication",
+    "job_detailed_finding_report",
+    "job_threat_model_report",
+    "job_openvex_export",
+})
+
+
+def _are_on_disk_trackers_stale(
+    run_root: Path,
+    sast_doc: Any,
+    hunt_doc: Any,
+    ver_doc: Any,
+    sum_doc: Any,
+) -> bool:
+    """Return True when a real pipeline run has stale/legacy on-disk tracker JSONs."""
+    jobs_dir = run_root / "jobs"
+    has_real_pipeline_jobs = (
+        (jobs_dir / "job_inference_security_review").is_dir()
+        and (
+            (jobs_dir / "job_review_prioritization").is_dir()
+            or (jobs_dir / "job_evidence_collection").is_dir()
+        )
+    )
+    if not has_real_pipeline_jobs:
+        return False
+
+    if not (isinstance(sast_doc, Mapping) and isinstance(hunt_doc, Mapping) and isinstance(sum_doc, Mapping)):
+        return True
+
+    for doc, list_key in (
+        (sast_doc, "findings"),
+        (hunt_doc, "vulnerabilities"),
+        (ver_doc, "leads"),
+    ):
+        if not isinstance(doc, Mapping):
+            continue
+        rows = doc.get(list_key)
+        if isinstance(rows, list) and rows and isinstance(rows[0], Mapping):
+            if "remediation" not in rows[0] or "poc_detail" not in rows[0]:
+                return True
+
+    lanes = hunt_doc.get("lanes")
+    if isinstance(lanes, Mapping):
+        isr_lane = lanes.get("isr_blind_hunt")
+        if isinstance(isr_lane, Mapping):
+            if int(isr_lane.get("claims_proposed") or 0) > 0 and "settled_tickets_total" in isr_lane:
+                if int(isr_lane.get("settled_tickets_total") or 0) == 0:
+                    return True
+
+    obs_ts = _parse_iso_ts(sum_doc.get("observed_at"))
+    if obs_ts is None:
+        return True
+
+    max_upstream_ts: float | None = None
+    try:
+        for jdir in jobs_dir.iterdir():
+            if not jdir.is_dir() or jdir.name in _TRACKER_LEAF_REPORT_JOBS:
+                continue
+            for idir in jdir.iterdir():
+                if not idir.is_dir():
+                    continue
+                cur = idir / "current"
+                if not cur.exists():
+                    continue
+                st_doc = read_json_ro(cur / "status.json")
+                if isinstance(st_doc, Mapping):
+                    c_ts = _parse_iso_ts(st_doc.get("completed_at") or st_doc.get("finished_at"))
+                    if c_ts is not None and (max_upstream_ts is None or c_ts > max_upstream_ts):
+                        max_upstream_ts = c_ts
+    except OSError:
+        pass
+
+    if max_upstream_ts is not None and obs_ts + 1e-6 < max_upstream_ts:
+        return True
+
+    return False
+
+
 def _load_trackers_ro(
     run_root: Path,
     *,
@@ -448,31 +817,31 @@ def _load_trackers_ro(
     repository_root: Path | None = None,
     provenance_notes: list[str] | None = None,
 ) -> tuple[dict[str, Any], str | None]:
-    """Load the 3 live issue trackers + summary strictly read-only, with in-memory render fallback."""
     tdir = run_root / "data" / "telemetry" / "trackers"
-    sast_path = tdir / "critical-sast-tracker.json"
-    hunt_path = tdir / "hunt-and-blind-vulns-tracker.json"
-    ver_path = tdir / "verifier-leads-tracker.json"
+    sast_doc = read_json_ro(tdir / "critical-sast-tracker.json")
+    hunt_doc = read_json_ro(tdir / "hunt-and-blind-vulns-tracker.json")
+    ver_doc = read_json_ro(tdir / "verifier-leads-tracker.json")
     sum_path = tdir / "tracker-summary.json"
-
-    sast_doc = read_json_ro(sast_path)
-    hunt_doc = read_json_ro(hunt_path)
-    ver_doc = read_json_ro(ver_path)
     sum_doc = read_json_ro(sum_path)
 
-    if any(isinstance(d, Mapping) for d in (sast_doc, hunt_doc, ver_doc, sum_doc)):
-        source_path = str(sum_path if isinstance(sum_doc, Mapping) else tdir)
-        return (
-            {
-                "critical_sast": dict(sast_doc) if isinstance(sast_doc, Mapping) else {},
-                "hunt_and_blind": dict(hunt_doc) if isinstance(hunt_doc, Mapping) else {},
-                "verifier_leads": dict(ver_doc) if isinstance(ver_doc, Mapping) else {},
-                "summary": dict(sum_doc) if isinstance(sum_doc, Mapping) else {},
-            },
-            source_path,
-        )
+    has_on_disk = any(isinstance(d, Mapping) and bool(d) for d in (sast_doc, hunt_doc, ver_doc, sum_doc))
+    on_disk_bundle = {
+        "critical_sast": dict(sast_doc) if isinstance(sast_doc, Mapping) else {},
+        "hunt_and_blind": dict(hunt_doc) if isinstance(hunt_doc, Mapping) else {},
+        "verifier_leads": dict(ver_doc) if isinstance(ver_doc, Mapping) else {},
+        "summary": dict(sum_doc) if isinstance(sum_doc, Mapping) else {},
+    }
+    on_disk_source = str(sum_path if isinstance(sum_doc, Mapping) else tdir)
 
-    # In-memory fallback via render_issue_tracker_artifacts (never writes to disk).
+    is_stale = (
+        _are_on_disk_trackers_stale(run_root, sast_doc, hunt_doc, ver_doc, sum_doc)
+        if has_on_disk
+        else False
+    )
+
+    if has_on_disk and not is_stale:
+        return on_disk_bundle, on_disk_source
+
     if (run_root / "jobs").is_dir():
         try:
             from appsec_review.reporting.live_issue_trackers import render_issue_tracker_artifacts
@@ -502,19 +871,27 @@ def _load_trackers_ro(
                 parsed[key] = {}
             if not parsed["summary"] and isinstance(rendered, Mapping) and isinstance(rendered.get("summary"), Mapping):
                 parsed["summary"] = dict(rendered["summary"])
-            if any(parsed.values()):
+            has_rendered_trackers = any(
+                bool(parsed.get(k)) for k in ("critical_sast", "hunt_and_blind", "verifier_leads")
+            )
+            if has_rendered_trackers or (not has_on_disk and any(parsed.values())):
                 if provenance_notes is not None:
-                    provenance_notes.append(
-                        "Pre-written tracker JSONs were absent; rendered live issue trackers in-memory (read-only)."
-                    )
+                    if is_stale:
+                        provenance_notes.append(
+                            "On-disk tracker JSONs were stale/legacy; re-rendered live issue trackers in-memory (read-only)."
+                        )
+                    else:
+                        provenance_notes.append(
+                            "Pre-written tracker JSONs were absent; rendered live issue trackers in-memory (read-only)."
+                        )
                 return parsed, "in_memory:render_issue_tracker_artifacts"
         except Exception:
             pass
 
-    return (
-        {"critical_sast": {}, "hunt_and_blind": {}, "verifier_leads": {}, "summary": {}},
-        None,
-    )
+    if has_on_disk:
+        return on_disk_bundle, on_disk_source
+
+    return ({"critical_sast": {}, "hunt_and_blind": {}, "verifier_leads": {}, "summary": {}}, None)
 
 
 def _aggregate_invocations(
@@ -523,7 +900,6 @@ def _aggregate_invocations(
     include_by_job: bool = False,
     include_models_used: bool = False,
 ) -> dict[str, Any]:
-    """Build the canonical LLM stats dict used in ``section_1.llm``, ``section_2.jobs[].llm``, and ``section_3_models``."""
     statuses: Counter[str] = Counter()
     error_classes: Counter[str] = Counter()
     failure_categories: Counter[str] = Counter()
@@ -577,16 +953,25 @@ def _aggregate_invocations(
                     retry_reasons[item.strip()] += 1
 
         ec = row.get("error_class")
-        if isinstance(ec, str) and ec.strip():
-            error_classes[ec.strip()] += 1
+        ec_s = ec.strip() if isinstance(ec, str) else ""
+        if ec_s:
+            error_classes[ec_s] += 1
         fc = row.get("failure_category")
-        if isinstance(fc, str) and fc.strip():
-            failure_categories[fc.strip()] += 1
+        fc_s = fc.strip() if isinstance(fc, str) else ""
+        if fc_s:
+            failure_categories[fc_s] += 1
         fcode = row.get("failure_code")
-        if isinstance(fcode, str) and fcode.strip():
-            failure_codes[fcode.strip()] += 1
-            if "schema" in fcode.lower() or "invalid" in fcode.lower():
-                invalid_output_calls += 1
+        fcode_s = fcode.strip() if isinstance(fcode, str) else ""
+        if fcode_s:
+            failure_codes[fcode_s] += 1
+
+        if (
+            fc_s.lower() == "schema"
+            or ec_s == "ModelOutputError"
+            or "schema" in fcode_s.lower()
+            or "invalid" in fcode_s.lower()
+        ):
+            invalid_output_calls += 1
 
         in_t = row.get("input_tokens")
         out_t = row.get("output_tokens")
@@ -647,14 +1032,17 @@ def _aggregate_invocations(
 
     out: dict[str, Any] = {
         "calls_total": len(invocations),
+        "total_calls": len(invocations),
         "statuses": dict(statuses),
         "succeeded": statuses.get("SUCCEEDED", 0),
         "failed": statuses.get("FAILED", 0),
         "timed_out": statuses.get("TIMED_OUT", 0),
         "retry_calls": retry_calls,
         "retry_count_sum": retry_count_sum,
+        "invalid_output_calls": invalid_output_calls,
         "input_tokens": input_tokens,
         "output_tokens": output_tokens,
+        "total_tokens": input_tokens + output_tokens,
         "cache_read_tokens": cache_read_tokens,
         "cache_write_tokens": cache_write_tokens,
         "missing_usage_calls": missing_usage_calls,
@@ -682,35 +1070,60 @@ def _aggregate_invocations(
         out["retry_calls_with_retry_gt_0_by_job"] = dict(retry_by_job)
     if include_models_used:
         out["models_used"] = dict(models_used)
-    else:
-        out["invalid_output_calls"] = invalid_output_calls
     return out
 
 
-def _load_dag_dependencies(job_ids: Iterable[str]) -> dict[str, set[str]]:
-    """Fetch live DAG upstream dependencies from ``orchestration.topology``, failing open safely."""
+def _load_dag_dependencies(
+    job_ids: Iterable[str],
+    *,
+    run_root: Path | None = None,
+) -> dict[str, set[str]]:
     present = set(job_ids)
     deps: dict[str, set[str]] = {jid: set() for jid in present}
+    if not present:
+        return deps
+    loaded_edges = 0
     try:
         from appsec_review.orchestration.topology import wave1_dependencies
+        from appsec_review.runtime.registry import builtin_registry
 
-        raw_deps = wave1_dependencies()
+        registered = set(builtin_registry().ids()) | set(present)
+        raw_deps = wave1_dependencies(registered) or {}
         for jid in present:
             upstream = raw_deps.get(jid)
             if upstream:
-                deps[jid] = {u for u in upstream if u in present and u != jid}
+                filtered = {u for u in upstream if u in present and u != jid}
+                deps[jid] = filtered
+                loaded_edges += len(filtered)
     except Exception:
         pass
+
+    if loaded_edges == 0 and run_root is not None:
+        graphs_dir = run_root / "data" / "configuration" / "graphs"
+        if graphs_dir.is_dir():
+            best_jobs: Mapping[str, Any] = {}
+            for gf in sorted(graphs_dir.glob("*.json")):
+                gdoc = read_json_ro(gf)
+                if isinstance(gdoc, Mapping) and isinstance(gdoc.get("jobs"), Mapping):
+                    if len(gdoc["jobs"]) > len(best_jobs):
+                        best_jobs = gdoc["jobs"]
+            for jid in present:
+                ups = best_jobs.get(jid)
+                if isinstance(ups, Sequence) and not isinstance(ups, (str, bytes)):
+                    deps[jid] = {str(u) for u in ups if str(u) in present and str(u) != jid}
     return deps
 
 
-def _compute_critical_path(job_durations: Mapping[str, float]) -> tuple[list[str], float]:
-    """Compute the longest weighted dependency path across observed jobs using live DAG edges."""
+def _compute_critical_path(
+    job_durations: Mapping[str, float],
+    *,
+    run_root: Path | None = None,
+) -> tuple[list[str], float, int]:
     if not job_durations:
-        return [], 0.0
-    deps = _load_dag_dependencies(job_durations.keys())
+        return [], 0.0, 0
+    deps = _load_dag_dependencies(job_durations.keys(), run_root=run_root)
+    edges_count = sum(len(v) for v in deps.values())
 
-    # Kahn topological sort (guarding against unexpected cycles gracefully).
     in_deg = {j: len(deps.get(j, set())) for j in job_durations}
     children: dict[str, list[str]] = defaultdict(list)
     for j, ups in deps.items():
@@ -753,7 +1166,7 @@ def _compute_critical_path(job_durations: Mapping[str, float]) -> tuple[list[str
         path.append(cursor)
         cursor = prev_node.get(cursor)
     path.reverse()
-    return path, round(best_time[end_job], 3)
+    return path, round(best_time[end_job], 3), edges_count
 
 
 def _compute_parallelization(
@@ -761,8 +1174,33 @@ def _compute_parallelization(
     wall_clock_s: float | None,
     summed_concurrent_task_ms: int | float | None,
     llm_stats: Mapping[str, Any],
+    *,
+    active_dispatch_wall_s: float | None = None,
+    inter_dispatch_idle_s: float | None = None,
+    run_root: Path | None = None,
 ) -> dict[str, Any]:
-    """Compute sweep-line concurrency, parallelism factor, and live-DAG critical path."""
+    by_jid: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+    for j in jobs_list:
+        jid = str(j.get("job_id") or "")
+        if jid:
+            by_jid[jid].append(j)
+
+    measured_rows: list[Mapping[str, Any]] = []
+    for _jid, jrows in by_jid.items():
+        if len(jrows) <= 1:
+            measured_rows.extend(jrows)
+            continue
+        def_rows = [r for r in jrows if str(r.get("instance") or "") == "default"]
+        unit_rows = [r for r in jrows if str(r.get("instance") or "") != "default"]
+        if def_rows and unit_rows:
+            def_iv = (def_rows[0].get("started_at"), def_rows[0].get("finished_at"))
+            if all((u.get("started_at"), u.get("finished_at")) == def_iv for u in unit_rows):
+                measured_rows.extend(def_rows)
+            else:
+                measured_rows.extend(unit_rows)
+        else:
+            measured_rows.extend(jrows)
+
     intervals: list[tuple[float, float]] = []
     first_iso: str | None = None
     first_ts: float | None = None
@@ -771,7 +1209,7 @@ def _compute_parallelization(
     sum_dur = 0.0
     job_max_dur: dict[str, float] = {}
 
-    for j in jobs_list:
+    for j in measured_rows:
         dur = j.get("duration_s")
         if isinstance(dur, (int, float)) and dur >= 0:
             sum_dur += float(dur)
@@ -798,18 +1236,41 @@ def _compute_parallelization(
         job_span_s = round(last_ts - first_ts, 3)
 
     effective_wall_s = wall_clock_s if (isinstance(wall_clock_s, (int, float)) and wall_clock_s > 0) else job_span_s
-    parallelism_factor = (
+
+    if active_dispatch_wall_s is None and intervals:
+        merged_ivs: list[list[float]] = []
+        for s_ts, f_ts in sorted(intervals):
+            if not merged_ivs or s_ts > merged_ivs[-1][1] + 120.0:
+                merged_ivs.append([s_ts, f_ts])
+            elif f_ts > merged_ivs[-1][1]:
+                merged_ivs[-1][1] = f_ts
+        active_dispatch_wall_s = round(sum(iv[1] - iv[0] for iv in merged_ivs), 3)
+
+    if inter_dispatch_idle_s is None and effective_wall_s is not None and active_dispatch_wall_s is not None:
+        inter_dispatch_idle_s = round(max(0.0, float(effective_wall_s) - float(active_dispatch_wall_s)), 3)
+
+    calendar_parallelism_factor = (
         round(sum_dur / effective_wall_s, 3)
         if (effective_wall_s is not None and effective_wall_s > 0 and sum_dur > 0)
         else None
     )
+    use_active = (
+        isinstance(inter_dispatch_idle_s, (int, float))
+        and inter_dispatch_idle_s > 900.0
+        and isinstance(active_dispatch_wall_s, (int, float))
+        and active_dispatch_wall_s > 0
+    )
+    denom_wall_s = float(active_dispatch_wall_s) if use_active and active_dispatch_wall_s else effective_wall_s
+    parallelism_factor = (
+        round(sum_dur / denom_wall_s, 3)
+        if (denom_wall_s is not None and denom_wall_s > 0 and sum_dur > 0)
+        else calendar_parallelism_factor
+    )
 
-    # Sweep-line max concurrent job instances & time-weighted average concurrency.
     events: list[tuple[float, int]] = []
     for s_ts, f_ts in intervals:
         events.append((s_ts, 1))
         events.append((f_ts, -1))
-    # Sort starts after ends at exact same timestamp so back-to-back jobs don't overcount.
     events.sort(key=lambda e: (e[0], e[1]))
 
     cur_active = 0
@@ -824,8 +1285,9 @@ def _compute_parallelization(
             max_concurrent = cur_active
         prev_t = t
 
+    avg_denom = float(active_dispatch_wall_s) if (use_active and active_dispatch_wall_s) else job_span_s
     time_weighted_avg = (
-        round(weighted_area / job_span_s, 3) if (job_span_s is not None and job_span_s > 0) else None
+        round(weighted_area / avg_denom, 3) if (avg_denom is not None and avg_denom > 0) else None
     )
 
     summed_task_s = (
@@ -843,13 +1305,13 @@ def _compute_parallelization(
         round(summed_llm_s / conc_disp_s, 2)
         if (conc_disp_s is not None and conc_disp_s > 0 and summed_llm_s > 0)
         else (
-            round(summed_llm_s / effective_wall_s, 2)
-            if (effective_wall_s is not None and effective_wall_s > 0 and summed_llm_s > 0)
+            round(summed_llm_s / denom_wall_s, 2)
+            if (denom_wall_s is not None and denom_wall_s > 0 and summed_llm_s > 0)
             else None
         )
     )
 
-    crit_jobs, crit_secs = _compute_critical_path(job_max_dur)
+    crit_jobs, crit_secs, dag_edges_count = _compute_critical_path(job_max_dur, run_root=run_root)
 
     return {
         "intervals_measured": len(intervals),
@@ -858,7 +1320,10 @@ def _compute_parallelization(
         "job_span_s": job_span_s,
         "sum_job_durations_s": round(sum_dur, 3),
         "wall_clock_s": round(effective_wall_s, 3) if effective_wall_s is not None else None,
+        "active_dispatch_wall_s": round(active_dispatch_wall_s, 3) if active_dispatch_wall_s is not None else None,
+        "inter_dispatch_idle_s": round(inter_dispatch_idle_s, 3) if inter_dispatch_idle_s is not None else None,
         "parallelism_factor": parallelism_factor,
+        "calendar_parallelism_factor": calendar_parallelism_factor,
         "max_concurrent_job_instances": max_concurrent,
         "time_weighted_avg_concurrency": time_weighted_avg,
         "summed_concurrent_task_s": summed_task_s,
@@ -867,6 +1332,7 @@ def _compute_parallelization(
         "effective_llm_concurrency": eff_llm_conc,
         "critical_path_jobs": crit_jobs,
         "critical_path_seconds": crit_secs,
+        "dag_edges_count": dag_edges_count,
     }
 
 
@@ -1090,6 +1556,52 @@ def _build_failover_analysis(invocations: Sequence[Mapping[str, Any]]) -> dict[s
     }
 
 
+def _tracker_status_counts(indiv_doc: Mapping[str, Any], ts_entry: Mapping[str, Any]) -> dict[str, int]:
+    for src_c in (indiv_doc.get("counts"), ts_entry.get("counts")):
+        if isinstance(src_c, Mapping) and src_c:
+            return {str(k): int(v) for k, v in src_c.items() if isinstance(v, (int, float))}
+    indiv_sum = indiv_doc.get("summary") if isinstance(indiv_doc.get("summary"), Mapping) else {}
+    out: dict[str, int] = {}
+    for k in ("real_issue", "not_an_issue", "undetermined", "unclear"):
+        if isinstance(indiv_sum.get(k), int):
+            out[k] = int(indiv_sum[k])
+        elif isinstance(ts_entry.get(k), int):
+            out[k] = int(ts_entry[k])
+    return out
+
+
+def _enrich_retrieval_queries(raw_rq: Mapping[str, Any] | None) -> dict[str, Any]:
+    if not isinstance(raw_rq, Mapping) or not raw_rq:
+        return {}
+    rq = dict(raw_rq)
+    total_q = rq.get("total_queries")
+    if not isinstance(total_q, int):
+        total_q = int(rq.get("count") or 0)
+    rq["total_queries"] = total_q
+
+    sh_hits = rq.get("snapshot_cache_hits")
+    sh_miss = rq.get("snapshot_cache_misses")
+    if isinstance(sh_hits, (int, float)) and isinstance(sh_miss, (int, float)) and (sh_hits + sh_miss) > 0:
+        rq["snapshot_hit_rate_pct"] = round(100.0 * float(sh_hits) / float(sh_hits + sh_miss), 2)
+    else:
+        rq.setdefault("snapshot_hit_rate_pct", None)
+
+    cand = rq.get("shards_candidate")
+    opened = rq.get("shards_opened")
+    if isinstance(cand, (int, float)) and cand > 0 and isinstance(opened, (int, float)):
+        rq["shard_pruning_pct"] = round(100.0 * (1.0 - float(opened) / float(cand)), 2)
+    else:
+        rq.setdefault("shard_pruning_pct", None)
+
+    r_hits = rq.get("route_hits")
+    r_look = rq.get("route_lookups")
+    if isinstance(r_look, (int, float)) and r_look > 0 and isinstance(r_hits, (int, float)):
+        rq["route_table_hit_rate_pct"] = round(100.0 * float(r_hits) / float(r_look), 2)
+    else:
+        rq.setdefault("route_table_hit_rate_pct", None)
+    return rq
+
+
 def _extract_findings_summary_from_trackers_and_jobs(
     run_root: Path,
     trackers: Mapping[str, Any],
@@ -1097,119 +1609,280 @@ def _extract_findings_summary_from_trackers_and_jobs(
     *,
     include_inflight: bool = False,
 ) -> dict[str, Any]:
-    """Assemble ``section_1.findings`` from trackers, ``summary.json``, and sealed outputs."""
     t_sum = trackers.get("summary") if isinstance(trackers.get("summary"), Mapping) else {}
+    t_tracks = t_sum.get("trackers") if isinstance(t_sum.get("trackers"), Mapping) else t_sum
     sast_t = trackers.get("critical_sast") if isinstance(trackers.get("critical_sast"), Mapping) else {}
     hunt_t = trackers.get("hunt_and_blind") if isinstance(trackers.get("hunt_and_blind"), Mapping) else {}
     ver_t = trackers.get("verifier_leads") if isinstance(trackers.get("verifier_leads"), Mapping) else {}
+
+    ts_sast = t_tracks.get("critical_sast") if isinstance(t_tracks.get("critical_sast"), Mapping) else {}
+    ts_hb = (
+        t_tracks.get("hunt_and_blind")
+        if isinstance(t_tracks.get("hunt_and_blind"), Mapping)
+        else (
+            t_tracks.get("hunt_and_blind_combined")
+            if isinstance(t_tracks.get("hunt_and_blind_combined"), Mapping)
+            else {}
+        )
+    )
+    ts_ver = t_tracks.get("verifier_leads") if isinstance(t_tracks.get("verifier_leads"), Mapping) else {}
 
     triage = summary_doc.get("triage_reduction") if isinstance(summary_doc.get("triage_reduction"), Mapping) else {}
     sast_alert_sum = triage.get("sast_alert_summary") if isinstance(triage.get("sast_alert_summary"), Mapping) else {}
     leads_doc = triage.get("leads") if isinstance(triage.get("leads"), Mapping) else {}
 
-    raw_sast = sast_alert_sum.get("raw_observations") or sast_alert_sum.get("total_raw_alerts")
-    in_scope = leads_doc.get("in_scope") or leads_doc.get("total_in_scope")
-    triaged_admitted = leads_doc.get("admitted") or leads_doc.get("triaged_admitted")
+    leads_collected = leads_doc.get("collected")
+    non_lead_obs = leads_doc.get("non_lead_observations")
+    eligible_total = sast_alert_sum.get("eligible_total")
 
-    # Counts from tracker summary / individual trackers
-    sast_counts = (
-        dict(sast_t.get("counts"))
-        if isinstance(sast_t.get("counts"), Mapping)
-        else (dict(t_sum.get("critical_sast", {}).get("counts") or {}) if isinstance(t_sum.get("critical_sast"), Mapping) else {})
-    )
-    hunt_counts = (
-        dict(hunt_t.get("counts"))
-        if isinstance(hunt_t.get("counts"), Mapping)
-        else (dict(t_sum.get("hunt_and_blind_combined", {}).get("counts") or {}) if isinstance(t_sum.get("hunt_and_blind_combined"), Mapping) else {})
-    )
-    ver_counts = (
-        dict(ver_t.get("counts"))
-        if isinstance(ver_t.get("counts"), Mapping)
-        else (dict(t_sum.get("verifier_leads", {}).get("counts") or {}) if isinstance(t_sum.get("verifier_leads"), Mapping) else {})
-    )
+    raw_sast = sast_alert_sum.get("raw_observations")
+    if raw_sast is None:
+        raw_sast = sast_alert_sum.get("total_raw_alerts")
+    if raw_sast is None and isinstance(leads_collected, int):
+        raw_sast = leads_collected + (int(non_lead_obs) if isinstance(non_lead_obs, int) else 0)
+
+    in_scope = eligible_total
+    if in_scope is None:
+        in_scope = leads_doc.get("in_scope") or leads_doc.get("total_in_scope") or leads_collected
+    triaged_admitted = leads_doc.get("admitted") if leads_doc.get("admitted") is not None else leads_doc.get("triaged_admitted")
+
+    sast_counts = _tracker_status_counts(sast_t, ts_sast)
+    hunt_counts = _tracker_status_counts(hunt_t, ts_hb)
+    ver_counts = _tracker_status_counts(ver_t, ts_ver)
 
     hunt_rows = hunt_t.get("vulnerabilities") if isinstance(hunt_t.get("vulnerabilities"), list) else []
     blind_only_real = 0
     sast_corr_real = 0
     both_real = 0
+    dedup_blind_cids: set[str] = set()
+    real_issue_cids: set[str] = set()
+    confirmed_cids: set[str] = set()
+
     for h in hunt_rows:
         if not isinstance(h, Mapping):
             continue
-        if str(h.get("status") or "").strip().lower() in ("real_issue", "confirmed"):
+        cid = str(h.get("claim_id") or "").strip()
+        st_l = str(h.get("status") or "").strip().lower()
+        adj_l = str(h.get("adjudicated_state") or "").strip().lower()
+        if st_l in ("real_issue", "confirmed"):
+            if cid:
+                real_issue_cids.add(cid)
+            if adj_l == "confirmed" and cid:
+                confirmed_cids.add(cid)
             ov = str(h.get("sast_overlap") or "").strip().lower()
             if ov == "sast_corroborated":
                 sast_corr_real += 1
             else:
                 blind_only_real += 1
+                if cid:
+                    dedup_blind_cids.add(cid)
             if h.get("club_and_hunt_both"):
                 both_real += 1
 
-    # Prefer explicit tracker-summary totals when present.
-    hbc = t_sum.get("hunt_and_blind_combined") if isinstance(t_sum.get("hunt_and_blind_combined"), Mapping) else {}
-    if isinstance(hbc.get("blind_only_real_issues"), int):
-        blind_only_real = hbc["blind_only_real_issues"]
-    if isinstance(hbc.get("sast_corroborated_real_issues"), int):
-        sast_corr_real = hbc["sast_corroborated_real_issues"]
-    if isinstance(hbc.get("club_and_hunt_both_real_issues"), int):
-        both_real = hbc["club_and_hunt_both_real_issues"]
+    for s_row in (sast_t.get("findings") if isinstance(sast_t.get("findings"), list) else []):
+        if not isinstance(s_row, Mapping):
+            continue
+        if str(s_row.get("status") or "").strip().lower() in ("real_issue", "confirmed"):
+            for scid in (s_row.get("claim_ids") or []):
+                if scid:
+                    real_issue_cids.add(str(scid))
 
-    # Lightweight scan of ISR findings / PoCs / Remediations / Validations / Attack chains counts
+    hunt_sum = hunt_t.get("summary") if isinstance(hunt_t.get("summary"), Mapping) else {}
+    for src_map in (hunt_sum, ts_hb):
+        if isinstance(src_map.get("blind_only_real_issues"), int):
+            blind_only_real = int(src_map["blind_only_real_issues"])
+        if isinstance(src_map.get("sast_corroborated_real_issues"), int):
+            sast_corr_real = int(src_map["sast_corroborated_real_issues"])
+        if isinstance(src_map.get("club_and_hunt_both_real_issues"), int):
+            both_real = int(src_map["club_and_hunt_both_real_issues"])
+
+    dedup_blind_real = (
+        int(hunt_sum["deduplicated_blind_real_issues"])
+        if isinstance(hunt_sum.get("deduplicated_blind_real_issues"), int)
+        else (
+            int(ts_hb["deduplicated_blind_real_issues"])
+            if isinstance(ts_hb.get("deduplicated_blind_real_issues"), int)
+            else (len(dedup_blind_cids) if dedup_blind_cids else blind_only_real)
+        )
+    )
+
     isr_states: Counter[str] = Counter()
     isr_packages: set[str] = set()
     isr_claims_total = 0
     attack_chains_count = 0
+    hunt_club_confirmed_icv: int | None = None
+    hunt_club_supported_icv = 0
+    hunt_club_promoted_count = 0
+    final_report_confirmed: int | None = None
 
     for loc in _scan_job_attempts(run_root, include_inflight=include_inflight):
         if loc.job_id == "job_inference_security_review":
-            fdir = loc.attempt_dir / "out" / "scores_and_findings" / "findings"
+            out_dir = loc.attempt_dir / "out"
+            fdir = out_dir / "scores_and_findings" / "findings"
             if fdir.is_dir():
                 for fp in sorted(fdir.glob("*.json")):
                     fdoc = read_json_ro(fp)
                     if isinstance(fdoc, Mapping):
-                        isr_claims_total += 1
-                        st = str(fdoc.get("state") or fdoc.get("adjudicated_state") or "unknown").lower()
+                        cid = str(fdoc.get("claim_id") or "").strip()
+                        st = str(fdoc.get("state") or fdoc.get("label") or fdoc.get("adjudicated_state") or "unknown").lower()
                         isr_states[st] += 1
+                        isr_claims_total += 1
                         pkg = fdoc.get("finding_package_id")
                         if isinstance(pkg, str) and pkg:
                             isr_packages.add(pkg)
-            cdir = loc.attempt_dir / "out" / "scores_and_findings" / "attack_chains"
-            if cdir.is_dir():
-                attack_chains_count += sum(1 for _ in cdir.glob("*.json"))
+                        if cid and st in ("confirmed", "supported"):
+                            real_issue_cids.add(cid)
+                        if cid and st == "confirmed":
+                            confirmed_cids.add(cid)
+
+            adj_doc = read_json_ro(out_dir / "review_decisions" / "adjudications.json")
+            if isinstance(adj_doc, Mapping) and isinstance(adj_doc.get("adjudications"), list):
+                adj_states: Counter[str] = Counter()
+                for ad in adj_doc["adjudications"]:
+                    if isinstance(ad, Mapping):
+                        ast_l = str(ad.get("state") or "unknown").lower()
+                        adj_states[ast_l] += 1
+                        acid = str(ad.get("claim_id") or "").strip()
+                        if acid and ast_l not in ("confirmed", "supported"):
+                            real_issue_cids.discard(acid)
+                if adj_states:
+                    isr_claims_total = sum(adj_states.values())
+                    isr_states = adj_states
+
+            icv_dir = out_dir / "independent_club_verification"
+            icv_rep = read_json_ro(icv_dir / "report.json")
+            if isinstance(icv_rep, Mapping):
+                cbs = icv_rep.get("claims_by_state")
+                if isinstance(cbs, Mapping):
+                    hunt_club_confirmed_icv = int(cbs.get("confirmed") or 0)
+                    hunt_club_supported_icv = int(cbs.get("supported") or 0)
+                pf_list = icv_rep.get("promoted_findings")
+                if isinstance(pf_list, list):
+                    hunt_club_promoted_count = max(hunt_club_promoted_count, len(pf_list))
+
+            prom_fdir = icv_dir / "promoted" / "findings"
+            if prom_fdir.is_dir():
+                prom_files = sorted(prom_fdir.glob("*.json"))
+                hunt_club_promoted_count = max(hunt_club_promoted_count, len(prom_files))
+                for pfp in prom_files:
+                    pfdoc = read_json_ro(pfp)
+                    if isinstance(pfdoc, Mapping):
+                        cid = str(pfdoc.get("claim_id") or "").strip()
+                        pst = str(pfdoc.get("state") or pfdoc.get("label") or "").lower()
+                        if cid and pst in ("confirmed", "supported"):
+                            real_issue_cids.add(cid)
+                        if cid and pst == "confirmed":
+                            confirmed_cids.add(cid)
+
+            ac_dir = out_dir / "attack_chains"
+            if ac_dir.is_dir():
+                chain_files = list(ac_dir.glob("chain-*.json"))
+                if chain_files:
+                    attack_chains_count += len(chain_files)
+                else:
+                    ac_man = read_json_ro(ac_dir / "manifest.json")
+                    if isinstance(ac_man, Mapping) and isinstance(ac_man.get("accounting"), Mapping):
+                        admitted_ac = ac_man["accounting"].get("admitted")
+                        if isinstance(admitted_ac, int):
+                            attack_chains_count += admitted_ac
             else:
-                cfile = loc.attempt_dir / "out" / "scores_and_findings" / "chains.json"
-                cdoc = read_json_ro(cfile)
-                if isinstance(cdoc, list):
-                    attack_chains_count += len(cdoc)
-                elif isinstance(cdoc, Mapping) and isinstance(cdoc.get("chains"), list):
-                    attack_chains_count += len(cdoc["chains"])
+                legacy_cdir = out_dir / "scores_and_findings" / "attack_chains"
+                if legacy_cdir.is_dir():
+                    attack_chains_count += sum(1 for _ in legacy_cdir.glob("chain-*.json"))
+                else:
+                    cdoc = read_json_ro(out_dir / "scores_and_findings" / "chains.json")
+                    if isinstance(cdoc, list):
+                        attack_chains_count += len(cdoc)
+                    elif isinstance(cdoc, Mapping) and isinstance(cdoc.get("chains"), list):
+                        attack_chains_count += len(cdoc["chains"])
 
-    pocs_summary = _quick_count_job_summary(run_root, "job_poc_generation", "poc_generation_summary/poc-generation.json", include_inflight=include_inflight)
-    rem_summary = (
-        _quick_count_job_summary(run_root, "job_remediation_planning", "remediation_planning_summary/remediation-planning.json", include_inflight=include_inflight)
-        or _quick_count_job_summary(run_root, "job_remediation_planning", "remediation_proposals/remediation-planning.json", include_inflight=include_inflight)
+        elif loc.job_id == "job_final_report_publication":
+            fr_doc = read_json_ro(loc.attempt_dir / "out" / "final_report_publications" / "final-report.json")
+            if isinstance(fr_doc, Mapping) and isinstance(fr_doc.get("findings"), list):
+                final_report_confirmed = len(fr_doc["findings"])
+
+    pocs_summary = _quick_count_job_summary(
+        run_root, "job_poc_generation", "poc_generation_summary/poc-generation.json", include_inflight=include_inflight
     )
-    val_summary = _quick_count_job_summary(run_root, "job_remediation_validation", "remediation_validation_summary/remediation-validations.json", include_inflight=include_inflight)
+    rem_summary = (
+        _quick_count_job_summary(
+            run_root, "job_remediation_planning", "remediation_planning_summary/remediation-planning.json", include_inflight=include_inflight
+        )
+        or _quick_count_job_summary(
+            run_root, "job_remediation_planning", "remediation_proposals/remediation-planning.json", include_inflight=include_inflight
+        )
+    )
+    val_summary = _quick_count_job_summary(
+        run_root, "job_remediation_validation", "remediation_validation_summary/remediation-validations.json", include_inflight=include_inflight
+    )
 
-    lanes = t_sum.get("lanes") if isinstance(t_sum.get("lanes"), Mapping) else {}
+    raw_lanes = hunt_t.get("lanes") or ts_hb.get("lanes") or t_sum.get("lanes") or {}
+    lanes = dict(raw_lanes) if isinstance(raw_lanes, Mapping) else {}
     club_lane = lanes.get("independent_hunt_club") if isinstance(lanes.get("independent_hunt_club"), Mapping) else {}
+    ver_sum = ver_t.get("summary") if isinstance(ver_t.get("summary"), Mapping) else {}
 
     hunt_props = club_lane.get("propositions_proposed")
     if hunt_props is None:
-        hunt_props = ver_t.get("total") if isinstance(ver_t.get("total"), int) else (len(ver_t.get("leads") or []) if ver_t else 0)
-    hunt_conf = club_lane.get("real_issue") if isinstance(club_lane.get("real_issue"), int) else ver_counts.get("real_issue", 0)
+        hunt_props = ver_sum.get("propositions_proposed")
+    if hunt_props is None:
+        hunt_props = (
+            ts_ver.get("total")
+            if isinstance(ts_ver.get("total"), int)
+            else (len(ver_t.get("leads") or []) if ver_t else 0)
+        )
 
-    total_combined_confirmed = (
-        sast_counts.get("real_issue", 0)
-        + hunt_counts.get("real_issue", 0)
+    hunt_real_issues = (
+        int(club_lane["real_issue"])
+        if isinstance(club_lane.get("real_issue"), int)
+        else ver_counts.get("real_issue", 0)
+    )
+    hunt_conf = hunt_club_confirmed_icv if hunt_club_confirmed_icv is not None else hunt_real_issues
+    hunt_supp = hunt_club_supported_icv
+
+    if final_report_confirmed is not None:
+        total_combined_confirmed = final_report_confirmed
+    elif confirmed_cids:
+        total_combined_confirmed = len(confirmed_cids)
+    elif real_issue_cids:
+        total_combined_confirmed = len(real_issue_cids)
+    else:
+        total_combined_confirmed = sast_counts.get("real_issue", 0) + hunt_counts.get("real_issue", 0)
+
+    total_combined_real_issues = (
+        len(real_issue_cids)
+        if real_issue_cids
+        else (len(isr_packages) + hunt_club_promoted_count or total_combined_confirmed)
     )
     total_combined_findings = max(
+        len(isr_packages) + hunt_club_promoted_count,
+        total_combined_real_issues,
         isr_claims_total,
-        int(sast_t.get("total") or len(sast_t.get("findings") or []))
-        + int(hunt_t.get("total") or len(hunt_rows)),
+    )
+
+    sast_total = int(
+        ts_sast.get("total")
+        or (sast_t.get("summary") or {}).get("total_findings")
+        or sast_t.get("total")
+        or len(sast_t.get("findings") or [])
+    )
+    hunt_total = int(
+        ts_hb.get("total")
+        or hunt_sum.get("total_rows")
+        or hunt_t.get("total")
+        or len(hunt_rows)
+    )
+    ver_total = int(
+        ts_ver.get("total")
+        or ver_sum.get("total_leads")
+        or ver_t.get("total")
+        or len(ver_t.get("leads") or [])
     )
 
     return {
         "raw_sast_observations": raw_sast,
+        "leads_collected": leads_collected,
+        "non_lead_observations": non_lead_obs,
+        "sast_eligible_total": eligible_total,
         "in_scope_leads": in_scope,
         "triaged_admitted": triaged_admitted,
         "isr_claims_total": isr_claims_total,
@@ -1218,10 +1891,15 @@ def _extract_findings_summary_from_trackers_and_jobs(
         "isr_finding_packages": len(isr_packages),
         "hunt_club_propositions": hunt_props,
         "hunt_club_confirmed": hunt_conf,
-        "hunt_club_supported": 0,
-        "hunt_club_promoted_unique": blind_only_real,
+        "hunt_club_supported": hunt_supp,
+        "hunt_club_real_issues": hunt_real_issues,
+        "hunt_club_promoted": hunt_club_promoted_count,
+        "hunt_club_promoted_unique": hunt_club_promoted_count if hunt_club_promoted_count > 0 else blind_only_real,
+        "final_report_confirmed": final_report_confirmed,
         "total_combined_findings": total_combined_findings,
         "total_combined_confirmed": total_combined_confirmed,
+        "total_combined_real_issues": total_combined_real_issues,
+        "deduplicated_blind_real_issues": dedup_blind_real,
         "blind_only_real_issues": blind_only_real,
         "sast_corroborated_real_issues": sast_corr_real,
         "club_and_hunt_both_real_issues": both_real,
@@ -1231,18 +1909,9 @@ def _extract_findings_summary_from_trackers_and_jobs(
         "attack_chains": attack_chains_count,
         "isr_claims_by_state": dict(isr_states),
         "hunt_club_overlapping_with_lanes": sast_corr_real,
-        "tracker_critical_sast": {
-            "total": int(sast_t.get("total") or len(sast_t.get("findings") or [])),
-            "counts": sast_counts,
-        },
-        "tracker_hunt_and_blind": {
-            "total": int(hunt_t.get("total") or len(hunt_rows)),
-            "counts": hunt_counts,
-        },
-        "tracker_verifier_leads": {
-            "total": int(ver_t.get("total") or len(ver_t.get("leads") or [])),
-            "counts": ver_counts,
-        },
+        "tracker_critical_sast": {"total": sast_total, "counts": sast_counts},
+        "tracker_hunt_and_blind": {"total": hunt_total, "counts": hunt_counts},
+        "tracker_verifier_leads": {"total": ver_total, "counts": ver_counts},
     }
 
 
@@ -1253,7 +1922,6 @@ def _quick_count_job_summary(
     *,
     include_inflight: bool = False,
 ) -> dict[str, Any]:
-    """Read a lightweight status-counter dict from a sealed (or inflight) summary artifact."""
     jroot = run_root / "jobs" / job_id / "default"
     if not jroot.is_dir():
         return {}
@@ -1274,10 +1942,37 @@ def _quick_count_job_summary(
     for k in ("total", "counts", "by_status", "statuses", "execution_policy"):
         if k in doc:
             out[k] = doc[k]
-    if "outcomes" in doc and isinstance(doc["outcomes"], list) and "by_status" not in out:
-        c = Counter(str(r.get("status") or "unknown") for r in doc["outcomes"] if isinstance(r, Mapping))
-        out["total"] = len(doc["outcomes"])
-        out["by_status"] = dict(c)
+
+    counts = doc.get("counts")
+    if isinstance(counts, Mapping):
+        if isinstance(counts.get("by_status"), Mapping) and "by_status" not in out:
+            out["by_status"] = dict(counts["by_status"])
+        if "total" not in out:
+            if isinstance(counts.get("total"), int):
+                out["total"] = int(counts["total"])
+            elif isinstance(counts.get("candidates"), int):
+                out["total"] = int(counts["candidates"])
+            elif isinstance(out.get("by_status"), Mapping):
+                out["total"] = sum(int(v) for v in out["by_status"].values() if isinstance(v, (int, float)))
+        if isinstance(counts.get("omitted"), int):
+            out["omitted"] = int(counts["omitted"])
+
+    if "omitted" not in out and isinstance(doc.get("omitted_claims"), list):
+        out["omitted"] = len(doc["omitted_claims"])
+
+    for list_key in ("outcomes", "items", "candidates", "proposals", "validations"):
+        rows = doc.get(list_key)
+        if isinstance(rows, list):
+            if "total" not in out:
+                out["total"] = len(rows)
+            if "by_status" not in out:
+                c = Counter(
+                    str(r.get("status") or r.get("validation_status") or "unknown")
+                    for r in rows
+                    if isinstance(r, Mapping)
+                )
+                out["by_status"] = dict(c)
+            break
     return out
 
 
@@ -1311,7 +2006,6 @@ def extract_single_run(
         provenance_notes=provenance_notes,
     )
 
-    # Model invocations grouped globally, per-job, and per-model.
     raw_invs = summary_doc.get("model_invocations")
     invocations: list[Mapping[str, Any]] = (
         [r for r in raw_invs if isinstance(r, Mapping)] if isinstance(raw_invs, list) else []
@@ -1325,7 +2019,6 @@ def extract_single_run(
         mname = str(inv.get("served_model") or inv.get("model") or "unknown").strip() or "unknown"
         invs_by_model[mname].append(inv)
 
-    # Cyber filter rejections count
     cyber_dir = root / "data" / "logs" / "cyber-filter-rejections"
     cyber_files = 0
     if cyber_dir.is_dir():
@@ -1343,22 +2036,36 @@ def extract_single_run(
         or summary_doc.get("summed_concurrent_task_ms")
     )
     global_llm["cyber_filter_rejections"] = cyber_rejections
+    global_llm["response_remediation"] = {
+        "started": int(ev_counts.get("LLM_RESPONSE_REMEDIATION_STARTED") or 0),
+        "succeeded": int(ev_counts.get("LLM_RESPONSE_REMEDIATION_SUCCEEDED") or 0),
+        "exhausted": int(ev_counts.get("LLM_RESPONSE_REMEDIATION_EXHAUSTED") or 0),
+        "input_shape_remediated": int(ev_counts.get("LLM_INPUT_SHAPE_REMEDIATED") or 0),
+    }
 
-    # Resource spans & admissions
     spans_summary, spans_by_job_count = _build_resource_spans_summary(summary_doc)
     admissions_summary, admissions_by_job_count = _build_resource_admissions_summary(summary_doc)
 
-    # Job family wall spans from summary.json
     fam_spans_ms = (
         summary_doc.get("job_family_wall_span_ms")
         if isinstance(summary_doc.get("job_family_wall_span_ms"), Mapping)
         else {}
     )
 
-    # Scan sealed (and optionally inflight) job attempts
     attempts = _scan_job_attempts(root, include_inflight=include_inflight)
+    instances_by_job: dict[str, list[str]] = defaultdict(list)
+    for loc in attempts:
+        instances_by_job[loc.job_id].append(loc.instance)
+    primary_llm_instance_by_job: dict[str, str] = {
+        jid: ("default" if "default" in insts else sorted(insts)[0])
+        for jid, insts in instances_by_job.items()
+        if insts
+    }
+
     jobs_list: list[dict[str, Any]] = []
     fs_status_counts: Counter[str] = Counter()
+    statuses_by_job: dict[str, dict[str, str]] = defaultdict(dict)
+    retried_job_ids: set[str] = set()
     all_gap_codes: Counter[str] = Counter()
     all_gap_reasons: Counter[str] = Counter()
     total_gaps = 0
@@ -1369,6 +2076,8 @@ def extract_single_run(
 
     for loc in attempts:
         job_dirs_seen.add(loc.job_id)
+        if loc.attempt_count > 1:
+            retried_job_ids.add(loc.job_id)
         st_doc = read_json_ro(loc.attempt_dir / "status.json")
         st_map = st_doc if isinstance(st_doc, Mapping) else {}
 
@@ -1376,21 +2085,12 @@ def extract_single_run(
             st_map.get("terminal_status") or st_map.get("status") or ("RUNNING" if not loc.sealed_current else "SUCCEEDED")
         ).strip().upper()
         fs_status_counts[term_status] += 1
+        statuses_by_job[loc.job_id][loc.instance] = term_status
 
         started_at = st_map.get("started_at")
         finished_at = st_map.get("completed_at") or st_map.get("finished_at")
-        dur_s: float | None = None
-        if isinstance(st_map.get("duration_ms"), (int, float)):
-            dur_s = round(float(st_map["duration_ms"]) / 1000.0, 3)
-        elif isinstance(st_map.get("duration_s"), (int, float)):
-            dur_s = round(float(st_map["duration_s"]), 3)
-        else:
-            s_ts = _parse_iso_ts(started_at)
-            f_ts = _parse_iso_ts(finished_at)
-            if s_ts is not None and f_ts is not None and f_ts >= s_ts:
-                dur_s = round(f_ts - s_ts, 3)
+        dur_s = _status_duration_s(st_map)
 
-        # Gaps streaming from gaps.jsonl
         j_gap_codes: Counter[str] = Counter()
         j_gap_reasons: Counter[str] = Counter()
         j_gap_count = 0
@@ -1398,17 +2098,17 @@ def extract_single_run(
         gaps_path = loc.attempt_dir / "gaps.jsonl"
         for grecord in iter_jsonl_ro(gaps_path):
             j_gap_count += 1
-            code = str(grecord.get("code") or grecord.get("gap_code") or "producer_reported_gap")
+            code = str(grecord.get("code") or grecord.get("gap_code") or grecord.get("category") or "producer_reported_gap")
+            unit_id = str(grecord.get("unit_id") or "")
             j_gap_codes[code] += 1
             all_gap_codes[code] += 1
             reason_raw = str(grecord.get("message") or grecord.get("reason") or grecord.get("detail") or code)
-            norm_r = _normalize_gap_reason(reason_raw)
+            norm_r = _normalize_gap_reason(reason_raw, code=code, unit_id=unit_id)
             j_gap_reasons[norm_r] += 1
             all_gap_reasons[norm_r] += 1
             if grecord.get("retryable") is True:
                 j_retryable += 1
 
-        # Reconcile with status.json gap_count if gaps.jsonl was absent/empty
         st_gap_cnt = st_map.get("gap_count")
         if j_gap_count == 0 and isinstance(st_gap_cnt, int) and st_gap_cnt > 0:
             j_gap_count = st_gap_cnt
@@ -1431,12 +2131,15 @@ def extract_single_run(
                 }
             )
 
+        is_unit_instance = loc.instance != "default"
+        is_primary_llm_inst = loc.instance == primary_llm_instance_by_job.get(loc.job_id, "default")
         j_invs = invs_by_job.get(loc.job_id) or []
-        j_llm = (
-            _aggregate_invocations(j_invs, include_by_job=False, include_models_used=True)
-            if j_invs
-            else None
-        )
+        if is_primary_llm_inst and j_invs:
+            j_llm = _aggregate_invocations(j_invs, include_by_job=False, include_models_used=True)
+            llm_shared = False
+        else:
+            j_llm = None
+            llm_shared = bool(j_invs) and not is_primary_llm_inst
 
         fam_ms = fam_spans_ms.get(loc.job_id)
         fam_s = round(float(fam_ms) / 1000.0, 3) if isinstance(fam_ms, (int, float)) else None
@@ -1445,7 +2148,10 @@ def extract_single_run(
             {
                 "job_id": loc.job_id,
                 "instance": loc.instance,
+                "is_unit_instance": is_unit_instance,
                 "attempt": loc.attempt_name,
+                "attempt_count": loc.attempt_count,
+                "prior_attempts": list(loc.prior_attempts),
                 "sealed_current": loc.sealed_current,
                 "terminal_status": term_status,
                 "started_at": started_at,
@@ -1457,19 +2163,18 @@ def extract_single_run(
                 "gap_codes": dict(j_gap_codes),
                 "top_gap_reasons": dict(j_gap_reasons.most_common(10)),
                 "counts": dict(st_map.get("counts")) if isinstance(st_map.get("counts"), Mapping) else {},
-                "error": st_map.get("error"),
+                "error": _sanitize_redacted(st_map.get("error")),
                 "llm": j_llm,
+                "llm_invocations_shared": llm_shared,
                 "resource_spans_count": spans_by_job_count.get(loc.job_id, 0),
                 "resource_admissions_count": admissions_by_job_count.get(loc.job_id, 0),
                 "extra_telemetry": {},
             }
         )
 
-    # Sort jobs chronologically by start time, then job_id.
     jobs_list.sort(key=lambda j: (_parse_iso_ts(j.get("started_at")) or float("inf"), j["job_id"], j["instance"]))
     affected_jobs_ranked.sort(key=lambda r: (-int(r["gap_count"]), r["job_id"]))
 
-    # Wall clock duration & start/end timestamps
     wall_ms = summary_doc.get("wall_time_ms")
     wall_clock_s: float | None = None
     wall_clock_source = "unknown"
@@ -1477,42 +2182,103 @@ def extract_single_run(
         wall_clock_s = round(float(wall_ms) / 1000.0, 3)
         wall_clock_source = f"{summary_source}:wall_time_ms"
 
+    active_wall_s = cfg_facts.get("active_dispatch_wall_s")
+    inter_idle_s: float | None = None
+    if wall_clock_s is not None and isinstance(active_wall_s, (int, float)):
+        inter_idle_s = round(max(0.0, float(wall_clock_s) - float(active_wall_s)), 3)
+
     parallelization = _compute_parallelization(
         jobs_list,
         wall_clock_s=wall_clock_s,
         summed_concurrent_task_ms=summary_doc.get("summed_concurrent_task_ms"),
         llm_stats=global_llm,
+        active_dispatch_wall_s=active_wall_s,
+        inter_dispatch_idle_s=inter_idle_s,
+        run_root=root,
     )
     if wall_clock_s is None and parallelization["job_span_s"] is not None:
         wall_clock_s = parallelization["job_span_s"]
         wall_clock_source = "jobs_scan:first_start_to_last_finish"
         parallelization["wall_clock_s"] = wall_clock_s
+    active_wall_s = parallelization.get("active_dispatch_wall_s")
+    inter_idle_s = parallelization.get("inter_dispatch_idle_s")
 
-    # Determine run status and jobs_snapshot
+    semantic_status_counts: Counter[str] = Counter()
+    for _jid, inst_map in sorted(statuses_by_job.items()):
+        if "default" in inst_map:
+            sem_st = inst_map["default"]
+        else:
+            vals = list(inst_map.values())
+            if any(v in _NON_TERMINAL_STATUSES for v in vals):
+                sem_st = next(v for v in vals if v in _NON_TERMINAL_STATUSES)
+            elif any(v in _FAILED_JOB_STATUSES for v in vals):
+                sem_st = next(v for v in vals if v in _FAILED_JOB_STATUSES)
+            elif "COMPLETED_WITH_GAPS" in vals:
+                sem_st = "COMPLETED_WITH_GAPS"
+            else:
+                sem_st = vals[0]
+        semantic_status_counts[sem_st] += 1
+
     comp_doc = summary_doc.get("completion") if isinstance(summary_doc.get("completion"), Mapping) else {}
-    running_cnt = sum(c for st, c in fs_status_counts.items() if st in _NON_TERMINAL_STATUSES)
-    failed_cnt = sum(c for st, c in fs_status_counts.items() if st in _FAILED_JOB_STATUSES)
-    completed_cnt = len(jobs_list) - running_cnt
+    running_cnt = sum(c for st, c in semantic_status_counts.items() if st in _NON_TERMINAL_STATUSES)
+    failed_cnt = sum(c for st, c in semantic_status_counts.items() if st in _FAILED_JOB_STATUSES)
+    completed_cnt = len(job_dirs_seen) - running_cnt
 
-    # Configured job count if known
-    jobs_cfg = resolved_cfg.get("jobs") if isinstance(resolved_cfg.get("jobs"), Mapping) else {}
-    configured_total = len(jobs_cfg) if jobs_cfg else len(job_dirs_seen)
-    total_jobs = max(configured_total, len(jobs_list))
+    max_graph_jobs: set[str] = cfg_facts.get("max_graph_jobs") or set()
+    if max_graph_jobs:
+        configured_total = len(max_graph_jobs | job_dirs_seen)
+    else:
+        jobs_cfg = resolved_cfg.get("jobs") if isinstance(resolved_cfg.get("jobs"), Mapping) else {}
+        if jobs_cfg:
+            enabled_cfg_ids = {
+                str(jid)
+                for jid, jdoc in jobs_cfg.items()
+                if isinstance(jdoc, Mapping)
+                and jdoc.get("enabled") is not False
+                and (not isinstance(jdoc.get("settings"), Mapping) or jdoc["settings"].get("enabled") is not False)
+                and not isinstance(jdoc.get("schedule"), Mapping)
+            }
+            try:
+                from appsec_review.orchestration.topology import wave1_dependencies
+                from appsec_review.runtime.registry import builtin_registry
+
+                wave1_ids = set((wave1_dependencies(set(builtin_registry().ids())) or {}).keys())
+                if wave1_ids and job_dirs_seen <= wave1_ids:
+                    enabled_cfg_ids &= wave1_ids
+            except Exception:
+                pass
+            configured_total = len(enabled_cfg_ids | job_dirs_seen) if enabled_cfg_ids else len(job_dirs_seen)
+        else:
+            configured_total = len(job_dirs_seen)
+
+    total_jobs = max(configured_total, len(job_dirs_seen))
     remaining_cnt = max(0, total_jobs - completed_cnt - running_cnt)
+    retried_jobs_cnt = len(retried_job_ids)
 
-    by_status_snap = dict(fs_status_counts)
+    by_status_snap = dict(semantic_status_counts)
     if remaining_cnt > 0:
         by_status_snap["REMAINING"] = remaining_cnt
 
-    run_status = str(
-        comp_doc.get("status")
-        or run_doc.get("status")
-        or (
-            "RUNNING"
-            if running_cnt > 0
-            else ("FAILED" if failed_cnt > 0 else ("SUCCEEDED" if completed_cnt > 0 and remaining_cnt == 0 else "PARTIAL"))
-        )
-    ).strip().upper()
+    explicit_status = str(comp_doc.get("status") or run_doc.get("status") or "").strip().upper()
+    has_gaps_outcome = (
+        semantic_status_counts.get("COMPLETED_WITH_GAPS", 0) > 0
+        or fs_status_counts.get("COMPLETED_WITH_GAPS", 0) > 0
+        or total_gaps > 0
+    )
+    if running_cnt > 0:
+        run_status = "RUNNING"
+    elif failed_cnt > 0:
+        run_status = explicit_status if explicit_status in _FAILED_JOB_STATUSES else "FAILED"
+    elif completed_cnt > 0 and remaining_cnt == 0:
+        if has_gaps_outcome:
+            run_status = "COMPLETED_WITH_GAPS"
+        elif explicit_status and explicit_status not in _NON_TERMINAL_STATUSES:
+            run_status = explicit_status
+        else:
+            run_status = "SUCCEEDED"
+    else:
+        run_status = explicit_status or "PARTIAL"
+
     terminal_confirmed = run_status not in _NON_TERMINAL_STATUSES and running_cnt == 0 and (
         bool(comp_doc.get("terminal_confirmed")) or bool(summary_doc) or (completed_cnt > 0 and remaining_cnt == 0)
     )
@@ -1526,9 +2292,15 @@ def extract_single_run(
     if not isinstance(smoke_bench, Mapping):
         smoke_bench = None
 
+    retrieval_queries = _enrich_retrieval_queries(
+        summary_doc.get("retrieval_queries") if isinstance(summary_doc.get("retrieval_queries"), Mapping) else None
+    )
+
     section_1: dict[str, Any] = {
         "run_id": run_id,
         "dagster_run_id": cfg_facts["dagster_run_id"],
+        "root_dagster_run_id": cfg_facts["root_dagster_run_id"],
+        "dagster_dispatches": cfg_facts["dagster_dispatches"],
         "is_live_snapshot": is_live_snapshot,
         "observed_at": observed_at,
         "run_status": run_status,
@@ -1538,10 +2310,13 @@ def extract_single_run(
         "profile": cfg_facts["profile"],
         "configured_models": cfg_facts["configured_models"],
         "source_sha256": cfg_facts["source_sha256"],
+        "latest_release_sha256": cfg_facts["latest_release_sha256"],
         "created_at": cfg_facts["created_at"] or parallelization["first_job_started_at"],
         "start_timestamp": parallelization["first_job_started_at"] or cfg_facts["created_at"],
         "end_timestamp": parallelization["last_job_finished_at"],
         "wall_clock_duration_s": wall_clock_s,
+        "active_dispatch_wall_s": active_wall_s,
+        "inter_dispatch_idle_s": inter_idle_s,
         "wall_clock_source": wall_clock_source,
         "jobs_snapshot": {
             "accounting_complete": remaining_cnt == 0 and running_cnt == 0 and total_jobs > 0,
@@ -1550,13 +2325,17 @@ def extract_single_run(
             "remaining": remaining_cnt,
             "running": running_cnt,
             "total": total_jobs,
+            "instances_total": len(jobs_list),
+            "retried_jobs": retried_jobs_cnt,
         },
         "jobs_filesystem_scan": {
             "job_dirs_total": len(job_dirs_seen),
             "instances_total": len(jobs_list),
+            "retried_jobs": retried_jobs_cnt,
             "by_job_status": dict(fs_status_counts),
         },
         "llm": global_llm,
+        "retrieval_queries": retrieval_queries,
         "gaps": {
             "total_gaps": total_gaps,
             "retryable_gaps": retryable_gaps,
@@ -1568,24 +2347,12 @@ def extract_single_run(
         "tracker_source_path": tracker_source,
     }
 
-    retrieval_queries = (
-        dict(summary_doc["retrieval_queries"])
-        if isinstance(summary_doc.get("retrieval_queries"), Mapping)
-        else {}
-    )
-    tool_calls = (
-        dict(summary_doc["tool_calls"])
-        if isinstance(summary_doc.get("tool_calls"), Mapping)
-        else {}
-    )
-    codeql_totals = (
-        dict(summary_doc["codeql"])
-        if isinstance(summary_doc.get("codeql"), Mapping)
-        else {}
-    )
+    tool_calls = dict(summary_doc["tool_calls"]) if isinstance(summary_doc.get("tool_calls"), Mapping) else {}
+    codeql_totals = dict(summary_doc["codeql"]) if isinstance(summary_doc.get("codeql"), Mapping) else {}
 
     section_2: dict[str, Any] = {
         "parallelization": parallelization,
+        "dagster_dispatches": cfg_facts["dagster_dispatches"],
         "retrieval_queries": retrieval_queries,
         "tool_calls": tool_calls,
         "codeql_totals": codeql_totals,
@@ -1602,47 +2369,67 @@ def extract_single_run(
     }
 
     t_sum = trackers.get("summary") if isinstance(trackers.get("summary"), Mapping) else {}
+    t_tracks = t_sum.get("trackers") if isinstance(t_sum.get("trackers"), Mapping) else t_sum
     sast_t = trackers.get("critical_sast") if isinstance(trackers.get("critical_sast"), Mapping) else {}
     hunt_t = trackers.get("hunt_and_blind") if isinstance(trackers.get("hunt_and_blind"), Mapping) else {}
-    ver_t = trackers.get("verifier_leads") if isinstance(trackers.get("verifier_leads"), Mapping) else {}
+    ts_sast = t_tracks.get("critical_sast") if isinstance(t_tracks.get("critical_sast"), Mapping) else {}
+    ts_hb = (
+        t_tracks.get("hunt_and_blind")
+        if isinstance(t_tracks.get("hunt_and_blind"), Mapping)
+        else (
+            t_tracks.get("hunt_and_blind_combined")
+            if isinstance(t_tracks.get("hunt_and_blind_combined"), Mapping)
+            else {}
+        )
+    )
+
+    sast_sum_map = sast_t.get("summary") if isinstance(sast_t.get("summary"), Mapping) else {}
+    sast_sev_counts = (
+        dict(ts_sast["severity_counts"])
+        if isinstance(ts_sast.get("severity_counts"), Mapping)
+        else (
+            dict(sast_t["severity_counts"])
+            if isinstance(sast_t.get("severity_counts"), Mapping)
+            else {
+                k: int(sast_sum_map[k])
+                for k in ("critical", "high", "medium", "low")
+                if isinstance(sast_sum_map.get(k), int)
+            }
+        )
+    )
+    raw_corr_alerts = (
+        ts_sast.get("raw_corroborating_alerts")
+        if ts_sast.get("raw_corroborating_alerts") is not None
+        else (
+            sast_t.get("raw_corroborating_alerts")
+            if sast_t.get("raw_corroborating_alerts") is not None
+            else sast_sum_map.get("raw_corroborating_alerts")
+        )
+    )
+    raw_lanes_s3 = hunt_t.get("lanes") or ts_hb.get("lanes") or t_sum.get("lanes") or {}
 
     section_3_lanes: dict[str, Any] = {
-        "tracker_stage": t_sum.get("stage") or ("terminal" if terminal_confirmed else "inflight"),
-        "tracker_observed_at": t_sum.get("observed_at") or observed_at,
-        "lanes": dict(t_sum["lanes"]) if isinstance(t_sum.get("lanes"), Mapping) else {},
-        "critical_sast": (
-            dict(t_sum["critical_sast"])
-            if isinstance(t_sum.get("critical_sast"), Mapping)
-            else {
-                "total": int(sast_t.get("total") or len(sast_t.get("findings") or [])),
-                "counts": dict(sast_t.get("counts") or {}) if isinstance(sast_t.get("counts"), Mapping) else {},
-                "severity_counts": (
-                    dict(sast_t.get("severity_counts") or {})
-                    if isinstance(sast_t.get("severity_counts"), Mapping)
-                    else {}
-                ),
-                "raw_corroborating_alerts": sast_t.get("raw_corroborating_alerts"),
-            }
-        ),
-        "hunt_and_blind_combined": (
-            dict(t_sum["hunt_and_blind_combined"])
-            if isinstance(t_sum.get("hunt_and_blind_combined"), Mapping)
-            else {
-                "total": int(hunt_t.get("total") or len(hunt_t.get("vulnerabilities") or [])),
-                "counts": dict(hunt_t.get("counts") or {}) if isinstance(hunt_t.get("counts"), Mapping) else {},
-                "blind_only_real_issues": findings_summary["blind_only_real_issues"],
-                "sast_corroborated_real_issues": findings_summary["sast_corroborated_real_issues"],
-                "club_and_hunt_both_real_issues": findings_summary["club_and_hunt_both_real_issues"],
-            }
-        ),
-        "verifier_leads": (
-            dict(t_sum["verifier_leads"])
-            if isinstance(t_sum.get("verifier_leads"), Mapping)
-            else {
-                "total": int(ver_t.get("total") or len(ver_t.get("leads") or [])),
-                "counts": dict(ver_t.get("counts") or {}) if isinstance(ver_t.get("counts"), Mapping) else {},
-            }
-        ),
+        "tracker_stage": t_sum.get("stage") or hunt_t.get("stage") or ("terminal" if terminal_confirmed else "inflight"),
+        "tracker_observed_at": t_sum.get("observed_at") or hunt_t.get("observed_at") or observed_at,
+        "lanes": dict(raw_lanes_s3) if isinstance(raw_lanes_s3, Mapping) else {},
+        "critical_sast": {
+            "total": findings_summary["tracker_critical_sast"]["total"],
+            "counts": findings_summary["tracker_critical_sast"]["counts"],
+            "severity_counts": sast_sev_counts,
+            "raw_corroborating_alerts": raw_corr_alerts,
+        },
+        "hunt_and_blind_combined": {
+            "total": findings_summary["tracker_hunt_and_blind"]["total"],
+            "counts": findings_summary["tracker_hunt_and_blind"]["counts"],
+            "blind_only_real_issues": findings_summary["blind_only_real_issues"],
+            "deduplicated_blind_real_issues": findings_summary["deduplicated_blind_real_issues"],
+            "sast_corroborated_real_issues": findings_summary["sast_corroborated_real_issues"],
+            "club_and_hunt_both_real_issues": findings_summary["club_and_hunt_both_real_issues"],
+        },
+        "verifier_leads": {
+            "total": findings_summary["tracker_verifier_leads"]["total"],
+            "counts": findings_summary["tracker_verifier_leads"]["counts"],
+        },
         "triage_reduction": (
             dict(summary_doc["triage_reduction"])
             if isinstance(summary_doc.get("triage_reduction"), Mapping)
@@ -1655,16 +2442,8 @@ def extract_single_run(
         ),
     }
 
-    tree_sitter_cgroup = (
-        dict(summary_doc["tree_sitter"])
-        if isinstance(summary_doc.get("tree_sitter"), Mapping)
-        else {}
-    )
-    work_counters = (
-        dict(summary_doc["work_counters"])
-        if isinstance(summary_doc.get("work_counters"), Mapping)
-        else {}
-    )
+    tree_sitter_cgroup = dict(summary_doc["tree_sitter"]) if isinstance(summary_doc.get("tree_sitter"), Mapping) else {}
+    work_counters = dict(summary_doc["work_counters"]) if isinstance(summary_doc.get("work_counters"), Mapping) else {}
     club_metrics = _extract_club_coordination_metrics(root, include_inflight=include_inflight)
 
     section_4: dict[str, Any] = {
@@ -1880,11 +2659,76 @@ def _byte_offset_to_line(text: str, offset: int) -> int:
     return raw[:clamped].count(b"\n") + 1
 
 
+def _split_unified_diff_hunks(
+    diff_lines: Sequence[str],
+    *,
+    offset_old: int = 0,
+    offset_new: int = 0,
+    fallback_start_line: int | None = None,
+    fallback_end_line: int | None = None,
+) -> list[dict[str, Any]]:
+    """Split ``difflib.unified_diff`` output into exact, untruncated hunks at ``@@ `` headers."""
+    hunks: list[dict[str, Any]] = []
+    cur_lines: list[str] = []
+    cur_start: int | None = fallback_start_line
+    cur_end: int | None = fallback_end_line
+
+    def _flush() -> None:
+        if not cur_lines:
+            return
+        added = sum(1 for ln in cur_lines if ln.startswith("+") and not ln.startswith("+++"))
+        removed = sum(1 for ln in cur_lines if ln.startswith("-") and not ln.startswith("---"))
+        hunks.append(
+            {
+                "start_line": cur_start,
+                "end_line": cur_end,
+                "added": added,
+                "removed": removed,
+                "diff_lines": list(cur_lines),
+                "truncated": False,
+            }
+        )
+
+    for ln in diff_lines:
+        if ln.startswith("--- ") or ln.startswith("+++ "):
+            continue
+        m = _HUNK_HEADER_RE.match(ln)
+        if m:
+            _flush()
+            cur_lines = []
+            o_start = int(m.group(1))
+            o_len_s = m.group(2)
+            o_len = int(o_len_s) if o_len_s is not None else 1
+            n_start = int(m.group(3))
+            n_len_s = m.group(4)
+            n_len = int(n_len_s) if n_len_s is not None else 1
+            tail = m.group(5) or ""
+
+            if offset_old != 0 or offset_new != 0:
+                new_o = (o_start + offset_old) if o_start > 0 else max(0, offset_old)
+                new_n = (n_start + offset_new) if n_start > 0 else max(0, offset_new)
+                o_fmt = f"{new_o},{o_len}" if o_len_s is not None else str(new_o)
+                n_fmt = f"{new_n},{n_len}" if n_len_s is not None else str(new_n)
+                header_ln = f"@@ -{o_fmt} +{n_fmt} @@{tail}"
+                cur_start = new_o if new_o > 0 else 1
+            else:
+                header_ln = ln
+                cur_start = o_start if o_start > 0 else 1
+
+            cur_end = cur_start + max(0, o_len - 1)
+            cur_lines.append(header_ln)
+        else:
+            cur_lines.append(ln)
+
+    _flush()
+    return hunks
+
+
 def _hydrate_patch_files(
     patch_doc: Mapping[str, Any] | None,
     source_ctx: Mapping[str, Any] | None,
 ) -> list[dict[str, Any]]:
-    """Hydrate ``patch.json`` + ``source-context.json`` into old->new edits with exact line numbers."""
+    """Hydrate ``patch.json`` + ``source-context.json`` into full-file unified diff hunks and exact line numbers."""
     if not isinstance(patch_doc, Mapping):
         return []
 
@@ -1905,8 +2749,13 @@ def _hydrate_patch_files(
             continue
         path = str(pf.get("path") or "").replace("\\", "/").lstrip("./")
         src_text = source_text_by_path.get(path, "")
+        raw_bytes = src_text.encode("utf-8") if src_text else b""
         raw_edits = pf.get("edits") if isinstance(pf.get("edits"), list) else []
+
         hydrated_edits: list[dict[str, Any]] = []
+        byte_edits: list[tuple[int, int, bytes]] = []
+        can_apply_bytes = bool(src_text and raw_edits)
+
         for ed in raw_edits:
             if not isinstance(ed, Mapping):
                 continue
@@ -1917,17 +2766,32 @@ def _hydrate_patch_files(
             if new_txt is None:
                 new_txt = ed.get("new_text") or ed.get("replacement") or ""
 
+            b_start = ed.get("start")
+            b_end = ed.get("end")
             start_line = ed.get("start_line")
             end_line = ed.get("end_line")
-            if start_line is None and isinstance(ed.get("start"), int) and src_text:
-                start_line = _byte_offset_to_line(src_text, ed["start"])
-            if end_line is None and isinstance(ed.get("end"), int) and src_text:
-                end_line = _byte_offset_to_line(src_text, ed["end"])
-            if not old_txt and src_text and isinstance(ed.get("start"), int) and isinstance(ed.get("end"), int):
-                raw_bytes = src_text.encode("utf-8", errors="replace")
-                old_txt = raw_bytes[max(0, ed["start"]) : max(0, ed["end"])].decode("utf-8", errors="replace")
+            if start_line is None and isinstance(b_start, int) and src_text:
+                start_line = _byte_offset_to_line(src_text, b_start)
+            if end_line is None and isinstance(b_end, int) and src_text:
+                end_line = _byte_offset_to_line(src_text, b_end)
+            if not old_txt and src_text and isinstance(b_start, int) and isinstance(b_end, int):
+                old_txt = raw_bytes[max(0, b_start) : max(0, b_end)].decode("utf-8", errors="replace")
             if start_line is not None and end_line is None:
                 end_line = int(start_line) + max(0, len(str(old_txt).splitlines()) - 1)
+
+            if can_apply_bytes:
+                if (
+                    isinstance(b_start, int)
+                    and isinstance(b_end, int)
+                    and 0 <= b_start <= b_end <= len(raw_bytes)
+                ):
+                    slice_str = raw_bytes[b_start:b_end].decode("utf-8", errors="replace")
+                    if str(old_txt) and slice_str != str(old_txt):
+                        can_apply_bytes = False
+                    else:
+                        byte_edits.append((b_start, b_end, str(new_txt).encode("utf-8")))
+                else:
+                    can_apply_bytes = False
 
             hydrated_edits.append(
                 {
@@ -1937,28 +2801,87 @@ def _hydrate_patch_files(
                     "new": str(new_txt),
                 }
             )
+
+        precomputed_hunks: list[dict[str, Any]] = []
+        if can_apply_bytes and byte_edits:
+            sorted_be = sorted(byte_edits, key=lambda x: (x[0], x[1]))
+            non_overlapping = all(
+                sorted_be[i][1] <= sorted_be[i + 1][0] for i in range(len(sorted_be) - 1)
+            )
+            if non_overlapping:
+                patched_buf = bytearray(raw_bytes)
+                for b_start, b_end, new_b in reversed(sorted_be):
+                    patched_buf[b_start:b_end] = new_b
+                patched_text = patched_buf.decode("utf-8", errors="replace")
+                full_diff = list(
+                    difflib.unified_diff(
+                        src_text.splitlines(),
+                        patched_text.splitlines(),
+                        fromfile=f"a/{path}",
+                        tofile=f"b/{path}",
+                        lineterm="",
+                        n=3,
+                    )
+                )
+                precomputed_hunks = _split_unified_diff_hunks(full_diff)
+
         if hydrated_edits:
-            out_files.append({"path": path, "edits": hydrated_edits})
+            file_rec: dict[str, Any] = {"path": path, "edits": hydrated_edits}
+            if precomputed_hunks:
+                file_rec["precomputed_hunks"] = precomputed_hunks
+            out_files.append(file_rec)
     return out_files
 
 
 def _build_unified_diff(patch_files: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    """Generate clean unified diff hunks + line stats from real old->new edits."""
+    """Generate clean unified diff hunks + line stats from full-file context or offset-rewritten edits."""
     rendered_files: list[dict[str, Any]] = []
     total_added = 0
     total_removed = 0
     for pf in patch_files or []:
         path = str(pf.get("path") or "")
-        hunks: list[dict[str, Any]] = []
-        for ed in pf.get("edits") or []:
-            if not isinstance(ed, Mapping):
-                continue
+        pre_hunks = pf.get("precomputed_hunks")
+        if isinstance(pre_hunks, list) and pre_hunks:
+            hunks: list[dict[str, Any]] = []
+            for h in pre_hunks:
+                if not isinstance(h, Mapping):
+                    continue
+                dlines = [str(ln) for ln in (h.get("diff_lines") or [])]
+                added = int(h.get("added") if isinstance(h.get("added"), int) else sum(1 for ln in dlines if ln.startswith("+") and not ln.startswith("+++")))
+                removed = int(h.get("removed") if isinstance(h.get("removed"), int) else sum(1 for ln in dlines if ln.startswith("-") and not ln.startswith("---")))
+                total_added += added
+                total_removed += removed
+                hunks.append(
+                    {
+                        "start_line": h.get("start_line"),
+                        "end_line": h.get("end_line"),
+                        "added": added,
+                        "removed": removed,
+                        "diff_lines": dlines,
+                        "truncated": False,
+                    }
+                )
+            if hunks:
+                rendered_files.append({"path": path, "hunks": hunks})
+            continue
+
+        hunks = []
+        cumulative_line_delta = 0
+        raw_edits = [ed for ed in (pf.get("edits") or []) if isinstance(ed, Mapping)]
+        if all(isinstance(ed.get("start_line"), int) for ed in raw_edits) and len(raw_edits) > 1:
+            raw_edits = sorted(raw_edits, key=lambda ed: int(ed["start_line"]))
+
+        for ed in raw_edits:
             old_txt = str(ed.get("old") or "")
             new_txt = str(ed.get("new") or "")
             if not old_txt and not new_txt:
                 continue
             old_lines = old_txt.splitlines()
             new_lines = new_txt.splitlines()
+            ed_start = ed.get("start_line")
+            ed_end = ed.get("end_line")
+            base_offset = (int(ed_start) - 1) if (isinstance(ed_start, int) and ed_start >= 1) else 0
+
             diff_lines = list(
                 difflib.unified_diff(
                     old_lines,
@@ -1966,26 +2889,37 @@ def _build_unified_diff(patch_files: Sequence[Mapping[str, Any]]) -> dict[str, A
                     fromfile=f"a/{path}",
                     tofile=f"b/{path}",
                     lineterm="",
-                    n=2,
+                    n=3,
                 )
             )
-            body_lines = [ln for ln in diff_lines if not ln.startswith("--- ") and not ln.startswith("+++ ")]
-            if not body_lines:
-                body_lines = [f"-{ln}" for ln in old_lines[:20]] + [f"+{ln}" for ln in new_lines[:20]]
-            added = sum(1 for ln in body_lines if ln.startswith("+"))
-            removed = sum(1 for ln in body_lines if ln.startswith("-"))
-            total_added += added
-            total_removed += removed
-            hunks.append(
-                {
-                    "start_line": ed.get("start_line"),
-                    "end_line": ed.get("end_line"),
-                    "added": added,
-                    "removed": removed,
-                    "diff_lines": body_lines[:65],
-                    "truncated": len(body_lines) > 65,
-                }
+            ed_hunks = _split_unified_diff_hunks(
+                diff_lines,
+                offset_old=base_offset,
+                offset_new=base_offset + cumulative_line_delta,
+                fallback_start_line=ed_start if isinstance(ed_start, int) else 1,
+                fallback_end_line=ed_end if isinstance(ed_end, int) else None,
             )
+            if not ed_hunks and (old_lines or new_lines):
+                o_s = int(ed_start) if isinstance(ed_start, int) and ed_start >= 1 else 1
+                n_s = max(1, o_s + cumulative_line_delta)
+                hdr = f"@@ -{o_s},{len(old_lines)} +{n_s},{len(new_lines)} @@"
+                body_lines = [hdr] + [f"-{ln}" for ln in old_lines] + [f"+{ln}" for ln in new_lines]
+                ed_hunks = [
+                    {
+                        "start_line": o_s,
+                        "end_line": ed_end,
+                        "added": len(new_lines),
+                        "removed": len(old_lines),
+                        "diff_lines": body_lines,
+                        "truncated": False,
+                    }
+                ]
+            for hk in ed_hunks:
+                total_added += int(hk["added"])
+                total_removed += int(hk["removed"])
+                hunks.append(hk)
+            cumulative_line_delta += len(new_lines) - len(old_lines)
+
         if hunks:
             rendered_files.append({"path": path, "hunks": hunks})
     return {
@@ -2013,21 +2947,314 @@ def _estimate_effort(f: Mapping[str, Any]) -> tuple[str, int]:
     return "XL · Manual Design & Fix", 8
 
 
-def _read_isr_findings_and_chains(
+_BLUE_STANCE_NORM: dict[str, str] = {
+    "contradicts": "contradicts",
+    "contradicted": "contradicts",
+    "narrows": "narrows",
+    "narrowed": "narrows",
+    "qualifies": "qualifies",
+    "qualified": "qualifies",
+    "unresolved": "unresolved",
+}
+_BLUE_STANCE_RANK: dict[str, int] = {
+    "contradicts": 0,
+    "narrows": 1,
+    "qualifies": 2,
+    "unresolved": 3,
+}
+
+
+def _normalize_judge_verdict(raw_jv: Any, *, isr_sealed: bool = False) -> tuple[str, str, bool]:
+    """Normalize ``judge_verdict`` (Mapping or str) into ``(verdict, rationale, disagrees)``."""
+    if isinstance(raw_jv, Mapping):
+        verdict = str(raw_jv.get("verdict") or "").strip()
+        reasons = [
+            str(j.get("reason")).strip()
+            for j in (raw_jv.get("judges") or [])
+            if isinstance(j, Mapping) and j.get("reason")
+        ]
+        if not reasons and raw_jv.get("reason"):
+            reasons = [str(raw_jv["reason"]).strip()]
+        rationale = " | ".join(dict.fromkeys(r for r in reasons if r))
+        disagrees = bool(raw_jv.get("disagrees_with_state"))
+        return verdict, rationale, disagrees
+    if isinstance(raw_jv, str):
+        s = raw_jv.strip()
+        if not s:
+            return "", "", False
+        if s.startswith("{"):
+            for parser in (ast.literal_eval, json.loads):
+                try:
+                    parsed = parser(s)
+                    if isinstance(parsed, Mapping):
+                        return _normalize_judge_verdict(parsed, isr_sealed=isr_sealed)
+                except Exception:
+                    pass
+            return "", "", False
+        if isr_sealed and s.lower() == "pending":
+            return "", "", False
+        return s, "", False
+    return "", "", False
+
+
+def _extract_cell_rationale(res: Mapping[str, Any], comp: Mapping[str, Any]) -> str:
+    direct = str(res.get("rationale") or res.get("reason") or "").strip()
+    if direct:
+        return direct
+    per_pred = comp.get("per_predicate")
+    if isinstance(per_pred, Mapping):
+        parts: list[str] = []
+        for pk, pv in per_pred.items():
+            if isinstance(pv, Mapping) and pv.get("why"):
+                parts.append(f"{pk}: {str(pv['why']).strip()}")
+        if parts:
+            return " | ".join(parts)
+    return ""
+
+
+def _scan_succeeded_cells_dir(
+    cells_dir: Path,
+    blue_by_claim: dict[str, list[tuple[str, str]]],
+    verifier_by_claim: dict[str, list[tuple[str, str]]],
+    judge_by_claim: dict[str, list[tuple[str, str]]],
+) -> None:
+    if not cells_dir.is_dir():
+        return
+    try:
+        cell_subdirs = sorted((p for p in cells_dir.iterdir() if p.is_dir() and p.name.startswith("cell-")), key=lambda p: p.name)
+    except OSError:
+        return
+    for csub in cell_subdirs:
+        try:
+            att_files = sorted(csub.glob("attempt-*.json"), key=lambda p: p.name)
+        except OSError:
+            continue
+        best_doc: Mapping[str, Any] | None = None
+        best_att = -1
+        for af in att_files:
+            doc = read_json_ro(af)
+            if not isinstance(doc, Mapping) or str(doc.get("status") or "").lower() != "succeeded":
+                continue
+            att_num = int(doc.get("attempt") or 0)
+            if att_num >= best_att:
+                best_att = att_num
+                best_doc = doc
+        if best_doc is None:
+            continue
+        res = best_doc.get("result") if isinstance(best_doc.get("result"), Mapping) else {}
+        comp = best_doc.get("compact_result") if isinstance(best_doc.get("compact_result"), Mapping) else {}
+        schema = str(res.get("schema") or "")
+        cid = str(res.get("claim_id") or comp.get("claim") or comp.get("claim_id") or "").strip()
+        if not cid:
+            continue
+        rat = _extract_cell_rationale(res, comp)
+        if schema == "appsec-review/blue-result/1":
+            disp = str(res.get("disposition") or comp.get("disposition") or "").strip().lower()
+            blue_by_claim[cid].append((disp, rat))
+        elif schema == "appsec-review/verifier-result/1":
+            disp = str(res.get("proposed_disposition") or comp.get("disposition") or "").strip().lower()
+            verifier_by_claim[cid].append((disp, rat))
+        elif schema == "appsec-review/judge-result/1":
+            verd = str(res.get("verdict") or comp.get("verdict") or "").strip()
+            judge_by_claim[cid].append((verd, rat))
+
+
+def _build_evidence_preview(
+    rels: Sequence[Mapping[str, Any]],
+    preferred_ids: Sequence[str] = (),
+    limit: int = 12,
+) -> list[dict[str, Any]]:
+    if not rels:
+        return []
+    pref_rank = {rid: idx for idx, rid in enumerate(preferred_ids) if rid}
+    seen_ids: set[str] = set()
+    unique_rels: list[Mapping[str, Any]] = []
+    for r in rels:
+        if not isinstance(r, Mapping):
+            continue
+        rid = str(r.get("relation_id") or r.get("id") or "").strip()
+        key = rid or f"{r.get('locator')}|{r.get('predicate')}|{r.get('kind')}"
+        if key in seen_ids:
+            continue
+        seen_ids.add(key)
+        unique_rels.append(r)
+
+    def _sort_key(r: Mapping[str, Any]) -> tuple[int, int, str]:
+        rid = str(r.get("relation_id") or r.get("id") or "").strip()
+        in_pref = pref_rank.get(rid, 10_000)
+        adm = str(r.get("admissibility") or "").lower()
+        adm_rank = 0 if adm == "direct" else (1 if adm.startswith("direct") else 2)
+        return (0 if rid in pref_rank else 1, adm_rank if rid not in pref_rank else in_pref, rid)
+
+    unique_rels.sort(key=_sort_key)
+    out: list[dict[str, Any]] = []
+    for r in unique_rels[:limit]:
+        out.append(
+            {
+                "relation_id": str(r.get("relation_id") or r.get("id") or ""),
+                "locator": str(r.get("locator") or ""),
+                "predicate": str(r.get("predicate") or ""),
+                "kind": str(r.get("kind") or ""),
+                "admissibility": str(r.get("admissibility") or ""),
+            }
+        )
+    return out
+
+
+def _read_isr_bundle(
     run_root: Path,
     *,
     include_inflight: bool = False,
-) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
-    """Read sealed (or inflight) ISR findings & attack chains directly from ``jobs/job_inference_security_review``."""
+) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]], dict[str, dict[str, Any]], bool]:
+    """Read ISR + promoted Hunt Club findings, attack chains, ledger relations, and adversarial receipts."""
     by_claim: dict[str, dict[str, Any]] = {}
     chains: list[dict[str, Any]] = []
+    seen_chain_ids: set[str] = set()
+    isr_sealed = False
 
-    for loc in _scan_job_attempts(run_root, include_inflight=include_inflight):
+    prop_to_claim: dict[str, str] = {}
+    red_by_claim: dict[str, str] = {}
+    club_challenges_by_prop: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+
+    blue_by_claim: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    verifier_by_claim: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    judge_by_claim: dict[str, list[tuple[str, str]]] = defaultdict(list)
+    relations_by_claim: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+    scores_by_claim: dict[str, dict[str, Any]] = {}
+    adj_by_claim: dict[str, Mapping[str, Any]] = {}
+    bas_by_claim: dict[str, Mapping[str, Any]] = {}
+    icv_by_claim: dict[str, Mapping[str, Any]] = {}
+    proj_jv_by_claim: dict[str, list[Mapping[str, Any]]] = defaultdict(list)
+
+    all_attempts = _scan_job_attempts(run_root, include_inflight=include_inflight)
+
+    # 1) Read Independent Review Club propositions & embedded Blue challenges first
+    for loc in all_attempts:
+        if loc.job_id != "job_independent_review_club":
+            continue
+        c_out = loc.attempt_dir / "out"
+        vh_doc = read_json_ro(c_out / "verifier_handoffs" / "verifier-handoffs.json")
+        if isinstance(vh_doc, Mapping):
+            for prop in vh_doc.get("propositions") or []:
+                if not isinstance(prop, Mapping):
+                    continue
+                pid = str(prop.get("proposition_id") or "").strip()
+                cid = str(prop.get("claim_id") or "").strip()
+                if pid and cid:
+                    prop_to_claim[pid] = cid
+                stmt = str(prop.get("neutral_predicate") or prop.get("statement") or "").strip()
+                if cid and stmt and cid not in red_by_claim:
+                    red_by_claim[cid] = stmt
+        bc_doc = read_json_ro(c_out / "embedded_blue_challenges" / "blue-challenges.json")
+        if isinstance(bc_doc, Mapping):
+            for ch in bc_doc.get("challenges") or []:
+                if isinstance(ch, Mapping) and ch.get("proposition_id"):
+                    club_challenges_by_prop[str(ch["proposition_id"]).strip()].append(ch)
+
+    # 2) Read ISR + independent_club_verification outputs & cell receipts
+    for loc in all_attempts:
         if loc.job_id != "job_inference_security_review":
             continue
-        out_root = loc.attempt_dir / "out" / "scores_and_findings"
-        fdir = out_root / "findings"
-        if fdir.is_dir():
+        isr_sealed = isr_sealed or loc.sealed_current
+        att_dir = loc.attempt_dir
+        out_dir = att_dir / "out"
+
+        _scan_succeeded_cells_dir(att_dir / "cells", blue_by_claim, verifier_by_claim, judge_by_claim)
+        _scan_succeeded_cells_dir(
+            out_dir / "independent_club_verification" / "cells",
+            blue_by_claim,
+            verifier_by_claim,
+            judge_by_claim,
+        )
+
+        scores_doc = read_json_ro(out_dir / "scores_and_findings" / "scores.json")
+        if isinstance(scores_doc, Mapping):
+            for sc in scores_doc.get("scores") or []:
+                if not isinstance(sc, Mapping):
+                    continue
+                cid = str(sc.get("claim_id") or "").strip()
+                if not cid:
+                    continue
+                sa = sc.get("severity_assessment") if isinstance(sc.get("severity_assessment"), Mapping) else {}
+                scores_by_claim[cid] = {
+                    "rating": sc.get("technical_severity") or sc.get("band"),
+                    "floor": sa.get("severity_floor"),
+                }
+
+        proj_doc = read_json_ro(out_dir / "claim_ledger" / "projection.json")
+        if isinstance(proj_doc, Mapping):
+            for cl in proj_doc.get("claims") or []:
+                if not isinstance(cl, Mapping):
+                    continue
+                cid = str(cl.get("claim_id") or "").strip()
+                if not cid:
+                    continue
+                subs = cl.get("origin_submissions")
+                if isinstance(subs, list) and subs and isinstance(subs[0], Mapping):
+                    stmt = str(subs[0].get("statement") or "").strip()
+                    if stmt:
+                        red_by_claim[cid] = stmt
+            rels_map = proj_doc.get("relations")
+            if isinstance(rels_map, Mapping):
+                for cid, rlist in rels_map.items():
+                    if isinstance(rlist, list):
+                        relations_by_claim[str(cid)].extend(r for r in rlist if isinstance(r, Mapping))
+            jvs_map = proj_doc.get("judge_verdicts")
+            if isinstance(jvs_map, Mapping):
+                for cid, jlist in jvs_map.items():
+                    if isinstance(jlist, list):
+                        proj_jv_by_claim[str(cid)].extend(j for j in jlist if isinstance(j, Mapping))
+
+        adj_doc = read_json_ro(out_dir / "review_decisions" / "adjudications.json")
+        if isinstance(adj_doc, Mapping):
+            for ad in adj_doc.get("adjudications") or []:
+                if isinstance(ad, Mapping) and ad.get("claim_id"):
+                    adj_by_claim[str(ad["claim_id"]).strip()] = ad
+
+        bas_doc = read_json_ro(out_dir / "review_decisions" / "blue-adjudication-summary.json")
+        if isinstance(bas_doc, Mapping):
+            for bcl in bas_doc.get("claims") or []:
+                if isinstance(bcl, Mapping) and bcl.get("claim_id"):
+                    bas_by_claim[str(bcl["claim_id"]).strip()] = bcl
+
+        icv_dir = out_dir / "independent_club_verification"
+        icv_rep = read_json_ro(icv_dir / "report.json")
+        if isinstance(icv_rep, Mapping):
+            for prop in icv_rep.get("propositions") or []:
+                if not isinstance(prop, Mapping):
+                    continue
+                cid = str(prop.get("claim_id") or "").strip()
+                pid = str(prop.get("proposition_id") or "").strip()
+                if pid and cid:
+                    prop_to_claim[pid] = cid
+                if cid:
+                    icv_by_claim[cid] = prop
+                    rrels = prop.get("resolved_relations")
+                    if isinstance(rrels, list):
+                        relations_by_claim[cid].extend(r for r in rrels if isinstance(r, Mapping))
+                    for emb in prop.get("embedded_blue_challenges") or []:
+                        if isinstance(emb, Mapping):
+                            disp = str(emb.get("disposition") or "").strip().lower()
+                            rp = [str(emb.get("scope_critique") or "").strip(), str(emb.get("alternative_explanation") or "").strip()]
+                            blue_by_claim[cid].append((disp, " ? ".join(p for p in rp if p)))
+
+        prom_rdir = icv_dir / "promoted" / "relations"
+        if prom_rdir.is_dir():
+            for prf in sorted(prom_rdir.glob("*.json")):
+                prdoc = read_json_ro(prf)
+                if isinstance(prdoc, Mapping):
+                    cid = str(prdoc.get("claim_id") or "").strip()
+                    rlist = prdoc.get("relations")
+                    if cid and isinstance(rlist, list):
+                        relations_by_claim[cid].extend(r for r in rlist if isinstance(r, Mapping))
+
+        # Finding packages: BOTH scores_and_findings/findings/*.json AND promoted/findings/*.json
+        for fdir, origin_src in (
+            (out_dir / "scores_and_findings" / "findings", "isr"),
+            (icv_dir / "promoted" / "findings", "independent_club_verification"),
+        ):
+            if not fdir.is_dir():
+                continue
             for fp in sorted(fdir.glob("*.json")):
                 doc = read_json_ro(fp)
                 if not isinstance(doc, Mapping):
@@ -2035,40 +3262,287 @@ def _read_isr_findings_and_chains(
                 cid = str(doc.get("claim_id") or fp.stem).strip()
                 if not cid:
                     continue
+                de_raw = doc.get("direct_evidence")
+                ae_raw = doc.get("analyst_assessed_evidence")
+                de_cnt = len(de_raw) if isinstance(de_raw, list) else int(doc.get("direct_evidence_count") or 0)
+                ae_cnt = len(ae_raw) if isinstance(ae_raw, list) else int(doc.get("analyst_assessed_evidence_count") or 0)
+                pref_ev_ids: list[str] = []
+                if isinstance(de_raw, list):
+                    pref_ev_ids.extend(str(x) for x in de_raw if isinstance(x, str))
+                if isinstance(ae_raw, list):
+                    pref_ev_ids.extend(str(x) for x in ae_raw if isinstance(x, str))
+
+                sb = doc.get("ship_block") if isinstance(doc.get("ship_block"), Mapping) else {}
+                sb_in = sb.get("inputs") if isinstance(sb.get("inputs"), Mapping) else {}
+                sb_ts = sb_in.get("technical_severity") if isinstance(sb_in.get("technical_severity"), Mapping) else {}
+                sc_info = scores_by_claim.get(cid) or {}
+
+                sb_status = str(sb.get("status") or doc.get("ship_block_status") or "")
+                sb_reasons = list(sb.get("reasons") or doc.get("ship_block_reasons") or [])
+                tech_sev = (
+                    sb.get("technical_severity")
+                    or sb_ts.get("rating")
+                    or sc_info.get("rating")
+                    or doc.get("technical_severity")
+                    or doc.get("severity")
+                )
+                tech_floor = str(
+                    sb.get("technical_severity_floor")
+                    or sb_ts.get("severity_floor")
+                    or sc_info.get("floor")
+                    or ""
+                )
+
+                jv_verdict, jv_rat, jv_dis = _normalize_judge_verdict(doc.get("judge_verdict"), isr_sealed=isr_sealed)
+                indep_map = doc.get("independence") if isinstance(doc.get("independence"), Mapping) else {}
+                indep_val = indep_map.get("independent") if isinstance(indep_map.get("independent"), bool) else None
+
+                existing = by_claim.get(cid)
+                if existing is not None and existing.get("origin_source") == "isr" and origin_src != "isr":
+                    continue
+
                 by_claim[cid] = {
                     "claim_id": cid,
+                    "origin_source": origin_src,
                     "finding_package_id": str(doc.get("finding_package_id") or ""),
                     "title": str(doc.get("title") or doc.get("topic") or ""),
-                    "state": str(doc.get("state") or doc.get("adjudicated_state") or ""),
+                    "state": str(doc.get("state") or doc.get("label") or doc.get("adjudicated_state") or ""),
                     "lane": str(doc.get("lane") or ""),
-                    "technical_severity": doc.get("technical_severity") or doc.get("severity"),
+                    "technical_severity": tech_sev,
+                    "technical_severity_floor": tech_floor,
                     "lead_severities": list(doc.get("lead_severities") or []),
-                    "ship_block_status": str(doc.get("ship_block_status") or ""),
-                    "ship_block_reasons": list(doc.get("ship_block_reasons") or []),
-                    "judge_verdict": str(doc.get("judge_verdict") or ""),
-                    "direct_evidence_count": int(doc.get("direct_evidence_count") or 0),
-                    "analyst_assessed_evidence_count": int(doc.get("analyst_assessed_evidence_count") or 0),
+                    "ship_block_status": sb_status,
+                    "ship_block_reasons": sb_reasons,
+                    "judge_verdict": jv_verdict,
+                    "judge_rationale": jv_rat,
+                    "judge_disagrees": jv_dis,
+                    "verifier_independent": indep_val,
+                    "direct_evidence_count": de_cnt,
+                    "analyst_assessed_evidence_count": ae_cnt,
+                    "_preferred_evidence_ids": pref_ev_ids,
                     "attack_chains": list(doc.get("attack_chains") or []),
                 }
 
-        # Attack chains: either attack_chains/*.json or chains.json / attack-chain-manifest.json
-        cdir = out_root / "attack_chains"
-        if cdir.is_dir():
-            for cp in sorted(cdir.glob("*.json")):
+        # Attack chains: out/attack_chains/manifest.json + chain-*.json (fallback scores_and_findings/attack_chains/chain-*.json)
+        chain_files: list[Path] = []
+        ac_dir = out_dir / "attack_chains"
+        if ac_dir.is_dir():
+            chain_files = sorted(ac_dir.glob("chain-*.json"))
+        if not chain_files:
+            legacy_cdir = out_dir / "scores_and_findings" / "attack_chains"
+            if legacy_cdir.is_dir():
+                chain_files = sorted(legacy_cdir.glob("chain-*.json"))
+
+        if chain_files:
+            for cp in chain_files:
                 cdoc = read_json_ro(cp)
-                if isinstance(cdoc, Mapping):
-                    chains.append(dict(cdoc))
+                if not isinstance(cdoc, Mapping):
+                    continue
+                prop = cdoc.get("proposal") if isinstance(cdoc.get("proposal"), Mapping) else {}
+                assess = cdoc.get("assessment") if isinstance(cdoc.get("assessment"), Mapping) else {}
+                chid = str(cdoc.get("chain_id") or prop.get("chain_id") or cp.stem).strip()
+                if not chid or chid in seen_chain_ids:
+                    continue
+                seen_chain_ids.add(chid)
+                comp_cids: list[str] = []
+                for raw_cid in cdoc.get("component_claim_ids") or []:
+                    if raw_cid and str(raw_cid) not in comp_cids:
+                        comp_cids.append(str(raw_cid))
+                for comp_item in prop.get("components") or []:
+                    if isinstance(comp_item, Mapping) and comp_item.get("claim_id"):
+                        scid = str(comp_item["claim_id"])
+                        if scid not in comp_cids:
+                            comp_cids.append(scid)
+                ch_status = str(cdoc.get("status") or "")
+                ch_disp = str(cdoc.get("disposition") or assess.get("shipment_decision") or ch_status or "")
+                ch_sev = assess.get("composed_severity") or cdoc.get("composed_severity")
+                ch_obj = str(assess.get("objective") or prop.get("objective") or cdoc.get("objective") or "")
+                norm_chain: dict[str, Any] = {
+                    **dict(cdoc),
+                    "chain_id": chid,
+                    "status": ch_status,
+                    "disposition": ch_disp,
+                    "composed_severity": ch_sev,
+                    "objective": ch_obj,
+                    "component_claim_ids": comp_cids,
+                }
+                chains.append(norm_chain)
         else:
             for cname in ("chains.json", "attack-chain-manifest.json", "attack_chains.json"):
-                cdoc = read_json_ro(out_root / cname)
-                if isinstance(cdoc, list):
-                    chains.extend(dict(c) for c in cdoc if isinstance(c, Mapping))
+                cdoc = read_json_ro(out_dir / "scores_and_findings" / cname)
+                raw_list = cdoc if isinstance(cdoc, list) else (cdoc.get("chains") if isinstance(cdoc, Mapping) else None)
+                if isinstance(raw_list, list):
+                    for c_item in raw_list:
+                        if isinstance(c_item, Mapping):
+                            chains.append(dict(c_item))
                     break
-                if isinstance(cdoc, Mapping) and isinstance(cdoc.get("chains"), list):
-                    chains.extend(dict(c) for c in cdoc["chains"] if isinstance(c, Mapping))
-                    break
-    return by_claim, chains
 
+    # Join Club blue challenges by proposition_id -> claim_id
+    for pid, ch_list in club_challenges_by_prop.items():
+        cid = prop_to_claim.get(pid)
+        if not cid:
+            continue
+        for ch in ch_list:
+            disp = str(ch.get("disposition") or "").strip().lower()
+            rp = [str(ch.get("scope_critique") or "").strip(), str(ch.get("alternative_explanation") or "").strip()]
+            blue_by_claim[cid].append((disp, " ? ".join(p for p in rp if p)))
+
+    # Reverse-index attack chains onto participating claims
+    chains_by_claim: dict[str, list[dict[str, Any]]] = defaultdict(list)
+    for ch in chains:
+        ref = {
+            "chain_id": str(ch.get("chain_id") or ""),
+            "status": str(ch.get("status") or ""),
+            "disposition": str(ch.get("disposition") or ""),
+            "composed_severity": ch.get("composed_severity"),
+            "objective": str(ch.get("objective") or ""),
+            "component_claim_ids": list(ch.get("component_claim_ids") or []),
+        }
+        for ccid in ref["component_claim_ids"]:
+            chains_by_claim[ccid].append(ref)
+
+    # Assemble authoritative per-claim metadata across all known claim IDs
+    all_known_cids = (
+        set(by_claim)
+        | set(adj_by_claim)
+        | set(bas_by_claim)
+        | set(icv_by_claim)
+        | set(relations_by_claim)
+        | set(blue_by_claim)
+        | set(verifier_by_claim)
+        | set(judge_by_claim)
+        | set(red_by_claim)
+    )
+    claim_meta: dict[str, dict[str, Any]] = {}
+
+    for cid in all_known_cids:
+        pkg = by_claim.get(cid)
+        adj = adj_by_claim.get(cid) or {}
+        bas = bas_by_claim.get(cid) or {}
+        icv = icv_by_claim.get(cid) or {}
+
+        auth_state = str(
+            adj.get("state")
+            or icv.get("state")
+            or (pkg.get("state") if pkg else "")
+            or bas.get("final_state")
+            or ""
+        ).strip().lower()
+
+        # Deterministic Blue aggregation: contradicts > narrows > qualifies > unresolved > classification
+        b_entries = blue_by_claim.get(cid) or []
+        norm_b_stances: list[str] = []
+        b_rats: list[str] = []
+        for disp, rat in b_entries:
+            nd = _BLUE_STANCE_NORM.get(disp, disp)
+            if nd:
+                norm_b_stances.append(nd)
+            if rat and rat not in b_rats:
+                b_rats.append(rat)
+        if norm_b_stances:
+            norm_b_stances.sort(key=lambda s: (_BLUE_STANCE_RANK.get(s, 9), s))
+            b_stance = norm_b_stances[0]
+        else:
+            icv_bd = str(icv.get("blue_disposition") or "").strip().lower()
+            b_stance = (
+                _BLUE_STANCE_NORM.get(icv_bd, icv_bd)
+                or str(bas.get("classification") or "").strip()
+            )
+        b_classification = str(bas.get("classification") or b_stance or "").strip()
+        b_rationale = " | ".join(b_rats)
+
+        # Verifier aggregation
+        v_entries = verifier_by_claim.get(cid) or []
+        v_stances = [d for d, _ in v_entries if d]
+        v_rats: list[str] = []
+        for _, rat in v_entries:
+            if rat and rat not in v_rats:
+                v_rats.append(rat)
+        v_stance = v_stances[0] if v_stances else str(icv.get("verifier_status") or "").strip().lower()
+        v_rationale = " | ".join(v_rats)
+
+        v_indep: bool | None = None
+        for cand_ind in (
+            adj.get("verifier_independent"),
+            icv.get("verifier_independent"),
+            pkg.get("verifier_independent") if pkg else None,
+        ):
+            if isinstance(cand_ind, bool):
+                v_indep = cand_ind
+                break
+
+        # Judge normalization
+        jv_v = str(pkg.get("judge_verdict") or "") if pkg else ""
+        jv_r = str(pkg.get("judge_rationale") or "") if pkg else ""
+        jv_d = bool(pkg.get("judge_disagrees")) if pkg else False
+        if not jv_v:
+            j_cells = judge_by_claim.get(cid) or []
+            if j_cells:
+                jv_v = j_cells[0][0]
+                jv_r = " | ".join(dict.fromkeys(r for _, r in j_cells if r))
+            elif cid in proj_jv_by_claim and proj_jv_by_claim[cid]:
+                pjv = proj_jv_by_claim[cid]
+                jv_v = str(pjv[0].get("verdict") or "").strip()
+                jv_r = " | ".join(dict.fromkeys(str(j.get("reason")).strip() for j in pjv if j.get("reason")))
+
+        pref_ids = (pkg.get("_preferred_evidence_ids") if pkg else None) or list(adj.get("counted_relation_ids") or [])
+        ev_preview = _build_evidence_preview(relations_by_claim.get(cid) or [], preferred_ids=pref_ids, limit=12)
+
+        claim_chains = list(chains_by_claim.get(cid) or [])
+        if pkg:
+            existing_cids = {c.get("chain_id") for c in claim_chains if isinstance(c, Mapping)}
+            for raw_c in pkg.get("attack_chains") or []:
+                if isinstance(raw_c, Mapping) and raw_c.get("chain_id") not in existing_cids:
+                    claim_chains.append(dict(raw_c))
+
+        meta_entry = {
+            "claim_id": cid,
+            "adjudicated_state": auth_state,
+            "blue_stance": b_stance,
+            "blue_classification": b_classification,
+            "blue_rationale": b_rationale,
+            "verifier_stance": v_stance,
+            "verifier_rationale": v_rationale,
+            "verifier_independent": v_indep,
+            "judge_verdict": jv_v,
+            "judge_rationale": jv_r,
+            "judge_disagrees": jv_d,
+            "red_statement": red_by_claim.get(cid, ""),
+            "evidence_preview": ev_preview,
+            "attack_chains": claim_chains,
+        }
+        claim_meta[cid] = meta_entry
+
+        if pkg is not None:
+            pkg.pop("_preferred_evidence_ids", None)
+            if auth_state and not pkg.get("state"):
+                pkg["state"] = auth_state
+            pkg["adjudicated_state"] = auth_state or pkg.get("state") or ""
+            pkg["blue_stance"] = b_stance
+            pkg["blue_classification"] = b_classification
+            pkg["blue_rationale"] = b_rationale
+            pkg["verifier_stance"] = v_stance
+            pkg["verifier_rationale"] = v_rationale
+            if v_indep is not None:
+                pkg["verifier_independent"] = v_indep
+            pkg["judge_verdict"] = jv_v
+            pkg["judge_rationale"] = jv_r
+            pkg["judge_disagrees"] = jv_d
+            pkg["red_statement"] = red_by_claim.get(cid, "")
+            pkg["evidence_preview"] = ev_preview
+            pkg["attack_chains"] = claim_chains
+
+    return by_claim, chains, claim_meta, isr_sealed
+
+
+def _read_isr_findings_and_chains(
+    run_root: Path,
+    *,
+    include_inflight: bool = False,
+) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]]:
+    """Read sealed (or inflight) ISR + promoted Hunt Club findings & attack chains."""
+    by_claim, chains, _meta, _sealed = _read_isr_bundle(run_root, include_inflight=include_inflight)
+    return by_claim, chains
 
 def _extract_row_claim_id(doc: Mapping[str, Any]) -> str:
     """Resolve ``claim_id`` from either top-level ``claim_id`` or nested ``finding`` / ``finding_package``."""
@@ -2098,7 +3572,6 @@ def _read_remediation_proposals(
         out_root = loc.attempt_dir / "out"
         pdir = out_root / "remediation_proposals"
 
-        # 1) Read index / summary outcomes if present
         summary_candidates = [
             out_root / "remediation_planning_summary" / "remediation-planning.json",
             pdir / "remediation-planning.json",
@@ -2124,7 +3597,6 @@ def _read_remediation_proposals(
         if not pdir.is_dir():
             continue
 
-        # 2) Walk per-proposal subdirectories (<idx>/plan.json, patch.json, source-context.json)
         try:
             subdirs = sorted((p for p in pdir.iterdir() if p.is_dir()), key=lambda p: p.name)
         except OSError:
@@ -2154,6 +3626,8 @@ def _read_remediation_proposals(
             entry["violated_invariant"] = str(plan_map.get("violated_invariant") or "")
             entry["corrected_invariant"] = str(plan_map.get("corrected_invariant") or "")
             entry["compatibility_effects"] = plan_map.get("compatibility_effects")
+            entry["affected_interfaces"] = plan_map.get("affected_interfaces")
+            entry["deployment_prerequisites"] = plan_map.get("deployment_prerequisites")
             entry["regression_spec"] = plan_map.get("regression_spec")
             entry["residual_risks"] = plan_map.get("residual_risks")
             entry["validation_checks"] = plan_map.get("validation_checks")
@@ -2162,7 +3636,6 @@ def _read_remediation_proposals(
             else:
                 entry.setdefault("patch_files", [])
 
-        # 3) Also handle flat JSON proposal files directly inside remediation_proposals/
         for fp in sorted(pdir.glob("*.json")):
             if fp.name in ("remediation-planning.json", "outcomes.json", "index.json"):
                 continue
@@ -2180,12 +3653,119 @@ def _read_remediation_proposals(
     return by_claim
 
 
+def _normalize_build_comparison(bc: Mapping[str, Any]) -> dict[str, Any]:
+    if not bc:
+        return {}
+    base_raw = bc.get("baseline")
+    patch_raw = bc.get("patched")
+    base_map = base_raw if isinstance(base_raw, Mapping) else {}
+    patch_map = patch_raw if isinstance(patch_raw, Mapping) else {}
+    tool_map = bc.get("tool") if isinstance(bc.get("tool"), Mapping) else {}
+
+    base_ec = base_map.get("exit_code") if isinstance(base_map.get("exit_code"), int) else bc.get("baseline_exit_code")
+    patch_ec = patch_map.get("exit_code") if isinstance(patch_map.get("exit_code"), int) else bc.get("patched_exit_code")
+
+    base_status = str(bc.get("baseline_status") or "").strip()
+    if not base_status:
+        if base_ec == 0:
+            base_status = "passed"
+        elif base_map.get("timed_out"):
+            base_status = "timed_out"
+        elif isinstance(base_ec, int):
+            base_status = "failed"
+        elif isinstance(base_raw, str):
+            base_status = base_raw
+
+    patch_status = str(bc.get("patched_status") or "").strip()
+    if not patch_status:
+        if patch_ec == 0:
+            patch_status = "passed"
+        elif patch_map.get("timed_out"):
+            patch_status = "timed_out"
+        elif isinstance(patch_ec, int):
+            patch_status = "failed"
+        elif isinstance(patch_raw, str):
+            patch_status = patch_raw
+
+    patched_stderr = (
+        str(patch_map["stderr"])
+        if isinstance(patch_map.get("stderr"), str)
+        else str(bc.get("patched_stderr") or "")
+    )
+    out: dict[str, Any] = {
+        "status": str(bc.get("status") or ""),
+        "reason": _cap_text(bc.get("reason"), 4096),
+        "compiler": str(tool_map.get("compiler") or bc.get("compiler") or ""),
+        "tool": dict(tool_map) if tool_map else {},
+        "baseline": {k: v for k, v in base_map.items() if k != "execution_evidence"} if base_map else base_raw,
+        "patched": {k: v for k, v in patch_map.items() if k != "execution_evidence"} if patch_map else patch_raw,
+        "baseline_exit_code": base_ec,
+        "patched_exit_code": patch_ec,
+        "patched_stderr": _cap_text(patched_stderr, 4096),
+        "baseline_status": base_status,
+        "patched_status": patch_status,
+    }
+    for extra_k in ("delta", "checks_passed", "checks_failed"):
+        if extra_k in bc:
+            out[extra_k] = bc[extra_k]
+    return out
+
+
+def _normalize_static_checks(sc: Mapping[str, Any]) -> dict[str, Any]:
+    if not sc:
+        return {}
+    spv = sc.get("static_patch_validation") if isinstance(sc.get("static_patch_validation"), Mapping) else {}
+    spv_files = spv.get("files") if isinstance(spv.get("files"), list) else []
+    parser_val = sc.get("parser") or spv.get("parser")
+    if parser_val is None:
+        parser_val = next((f.get("parser") for f in spv_files if isinstance(f, Mapping) and f.get("parser")), None)
+    syn_val = sc.get("syntax_valid") if "syntax_valid" in sc else spv.get("syntax_valid")
+    if syn_val is None:
+        syn_val = next((f.get("syntax_valid") for f in spv_files if isinstance(f, Mapping) and f.get("syntax_valid") is not None), None)
+    fn_pres = sc.get("function_names_preserved") if "function_names_preserved" in sc else spv.get("function_names_preserved")
+    gd_det = sc.get("guard_pattern_detected") if "guard_pattern_detected" in sc else spv.get("guard_pattern_detected")
+
+    return {
+        "status": str(sc.get("patched") or sc.get("status") or ""),
+        "baseline": sc.get("baseline"),
+        "patched": sc.get("patched"),
+        "checks": list(sc.get("checks") or []),
+        "languages": list(sc.get("languages") or spv.get("languages") or []),
+        "parser": parser_val,
+        "syntax_valid": syn_val,
+        "function_names_preserved": fn_pres,
+        "guard_pattern_detected": gd_det,
+        "diagnostics": list(sc.get("diagnostics") or []),
+    }
+
+
+def _normalize_semantic_assessment(raw_sem: Any) -> dict[str, Any] | str | None:
+    if raw_sem is None:
+        return None
+    if isinstance(raw_sem, str):
+        return _cap_text(raw_sem, 4096)
+    if not isinstance(raw_sem, Mapping) or not raw_sem:
+        return None
+    inner = raw_sem.get("assessment") if isinstance(raw_sem.get("assessment"), Mapping) else raw_sem
+    ev_ids = inner.get("evidence_ids") if isinstance(inner.get("evidence_ids"), list) else []
+    ev_cnt = int(inner["evidence_count"]) if isinstance(inner.get("evidence_count"), int) else len(ev_ids)
+    concerns = inner.get("residual_concerns")
+    if not isinstance(concerns, list):
+        concerns = raw_sem.get("residual_concerns") if isinstance(raw_sem.get("residual_concerns"), list) else []
+    return {
+        "decision": str(inner.get("decision") or ""),
+        "reason": _cap_text(inner.get("reason"), 4096),
+        "residual_concerns": [_cap_text(c, 2048) for c in concerns if c is not None],
+        "evidence_count": ev_cnt,
+    }
+
+
 def _read_remediation_validations(
     run_root: Path,
     *,
     include_inflight: bool = False,
 ) -> dict[str, dict[str, Any]]:
-    """Read validation receipts directly from ``job_remediation_validation``."""
+    """Read validation receipts and sidecars directly from ``job_remediation_validation``."""
     by_claim: dict[str, dict[str, Any]] = {}
 
     for loc in _scan_job_attempts(run_root, include_inflight=include_inflight):
@@ -2193,7 +3773,6 @@ def _read_remediation_validations(
             continue
         out_root = loc.attempt_dir / "out"
 
-        # Summary file
         sum_doc = read_json_ro(out_root / "remediation_validation_summary" / "remediation-validations.json")
         if isinstance(sum_doc, Mapping):
             rows = sum_doc.get("outcomes") or sum_doc.get("validations") or sum_doc.get("items") or []
@@ -2207,12 +3786,13 @@ def _read_remediation_validations(
                     entry = by_claim.setdefault(cid, {"claim_id": cid})
                     entry["status"] = str(row.get("status") or row.get("validation_status") or "none")
                     entry["reason"] = str(row.get("reason") or row.get("summary") or "")
-                    if isinstance(row.get("semantic_assessment"), (Mapping, str)):
-                        entry["semantic_assessment"] = row["semantic_assessment"]
+                    if row.get("semantic_assessment") is not None:
+                        entry["semantic_assessment"] = _normalize_semantic_assessment(row["semantic_assessment"])
                     if isinstance(row.get("build_comparison_summary"), Mapping):
-                        entry["build_comparison_summary"] = dict(row["build_comparison_summary"])
+                        bc_norm = _normalize_build_comparison(row["build_comparison_summary"])
+                        entry["build_comparison_summary"] = bc_norm
+                        entry["build_comparison"] = bc_norm
 
-        # Per-receipt directories or JSON files
         rdir = out_root / "remediation_validation_receipts"
         if rdir.is_dir():
             try:
@@ -2228,9 +3808,11 @@ def _read_remediation_validations(
                     )
                     sem_doc = read_json_ro(child / "semantic-review.json")
                     bld_doc = read_json_ro(child / "build-comparison.json")
+                    stc_doc = read_json_ro(child / "static-checks.json")
                     vmap = vdoc if isinstance(vdoc, Mapping) else {}
                     smap = sem_doc if isinstance(sem_doc, Mapping) else {}
                     bmap = bld_doc if isinstance(bld_doc, Mapping) else {}
+                    scmap = stc_doc if isinstance(stc_doc, Mapping) else {}
                     cid = _extract_row_claim_id(vmap) or _extract_row_claim_id(smap) or _extract_row_claim_id(bmap)
                     if not cid and child.name.startswith("claim-"):
                         cid = child.name.strip()
@@ -2241,14 +3823,16 @@ def _read_remediation_validations(
                         entry["status"] = str(vmap.get("status") or vmap.get("validation_status"))
                     if vmap.get("reason") or vmap.get("summary"):
                         entry["reason"] = str(vmap.get("reason") or vmap.get("summary"))
+                    if isinstance(vmap.get("checks"), Mapping):
+                        entry["validation_gate_checks"] = dict(vmap["checks"])
                     if smap:
-                        entry["semantic_assessment"] = smap.get("assessment") or smap
+                        entry["semantic_assessment"] = _normalize_semantic_assessment(smap)
                     if bmap:
-                        entry["build_comparison_summary"] = {
-                            k: bmap[k]
-                            for k in ("status", "baseline_status", "patched_status", "delta", "checks_passed", "checks_failed")
-                            if k in bmap
-                        } or dict(bmap)
+                        bc_norm = _normalize_build_comparison(bmap)
+                        entry["build_comparison_summary"] = bc_norm
+                        entry["build_comparison"] = bc_norm
+                    if scmap:
+                        entry["static_checks"] = _normalize_static_checks(scmap)
                 elif child.is_file() and child.suffix == ".json":
                     if child.name in ("outcomes.json", "remediation-validations.json", "index.json"):
                         continue
@@ -2262,28 +3846,90 @@ def _read_remediation_validations(
                     entry.setdefault("status", str(doc.get("status") or doc.get("validation_status") or "none"))
                     entry.setdefault("reason", str(doc.get("reason") or doc.get("summary") or ""))
                     if doc.get("semantic_assessment") is not None:
-                        entry["semantic_assessment"] = doc["semantic_assessment"]
+                        entry["semantic_assessment"] = _normalize_semantic_assessment(doc["semantic_assessment"])
                     if isinstance(doc.get("build_comparison_summary"), Mapping):
-                        entry["build_comparison_summary"] = dict(doc["build_comparison_summary"])
+                        bc_norm = _normalize_build_comparison(doc["build_comparison_summary"])
+                        entry["build_comparison_summary"] = bc_norm
+                        entry["build_comparison"] = bc_norm
     return by_claim
 
 
-def _read_poc_reproducers(
+def _resolve_poc_file(run_root: Path, cand_dir: Path | None, spec: Any) -> Path | None:
+    rel = ""
+    if isinstance(spec, Mapping):
+        rel = str(spec.get("path") or spec.get("name") or "").strip()
+    elif isinstance(spec, str):
+        rel = spec.strip()
+    if not rel:
+        return None
+    p_root = run_root / rel
+    if p_root.is_file():
+        return p_root
+    if cand_dir is not None:
+        p_cand = cand_dir / rel
+        if p_cand.is_file():
+            return p_cand
+        p_leaf = cand_dir / Path(rel).name
+        if p_leaf.is_file():
+            return p_leaf
+    return None
+
+
+def _apply_compile_meta(entry: dict[str, Any], cmap: Mapping[str, Any], default_exec_policy: str = "") -> None:
+    if not cmap:
+        return
+    if cmap.get("status") or cmap.get("compile_status"):
+        entry["compile_status"] = str(cmap.get("status") or cmap.get("compile_status"))
+    if cmap.get("reason"):
+        entry["compile_reason"] = _cap_text(cmap.get("reason"), 4096)
+    pol = cmap.get("policy") if isinstance(cmap.get("policy"), Mapping) else {}
+    if pol.get("verdict"):
+        entry["policy_verdict"] = str(pol["verdict"])
+    if isinstance(pol.get("violations"), list):
+        entry["policy_violations"] = [str(v) for v in pol["violations"] if v is not None]
+    if isinstance(cmap.get("diagnostics"), list):
+        entry["diagnostics"] = list(cmap["diagnostics"])
+    if isinstance(cmap.get("static_check"), Mapping):
+        entry["static_check"] = dict(cmap["static_check"])
+    if isinstance(cmap.get("symbol_check"), Mapping):
+        entry["symbol_check"] = dict(cmap["symbol_check"])
+    exec_pol = str(cmap.get("execution_policy") or default_exec_policy or "")
+    if exec_pol:
+        entry["execution_policy"] = exec_pol
+
+
+def _clean_poc_readme(raw_readme: str, has_primary_code: bool) -> str:
+    txt = _REDACTED_RE.sub("[REDACTED]", raw_readme or "")
+    if has_primary_code:
+        txt = _README_SOURCE_SECTION_RE.sub("", txt).rstrip()
+    return txt[:8000]
+
+
+def _read_poc_reproducers_bundle(
     run_root: Path,
     *,
     include_inflight: bool = False,
-) -> dict[str, dict[str, Any]]:
-    """Read PoC candidates, compile receipts, READMEs, and companion source files from ``job_poc_generation``."""
+) -> tuple[dict[str, dict[str, Any]], set[str]]:
+    """Read PoC candidates, omitted budget claims, standalone reproducers, compile/policy receipts, and READMEs."""
     by_claim: dict[str, dict[str, Any]] = {}
+    omitted_claims: set[str] = set()
 
     for loc in _scan_job_attempts(run_root, include_inflight=include_inflight):
         if loc.job_id != "job_poc_generation":
             continue
         out_root = loc.attempt_dir / "out"
+        exec_policy = ""
 
         sum_doc = read_json_ro(out_root / "poc_generation_summary" / "poc-generation.json")
         if isinstance(sum_doc, Mapping):
             exec_policy = str(sum_doc.get("execution_policy") or sum_doc.get("execution") or "")
+            exec_mode = str(sum_doc.get("execution") or exec_policy)
+            for om in (sum_doc.get("omitted_claims") or sum_doc.get("omitted") or []):
+                if isinstance(om, str) and om.strip():
+                    omitted_claims.add(om.strip())
+                elif isinstance(om, Mapping) and om.get("claim_id"):
+                    omitted_claims.add(str(om["claim_id"]).strip())
+
             rows = sum_doc.get("outcomes") or sum_doc.get("candidates") or sum_doc.get("items") or []
             if isinstance(rows, list):
                 for row in rows:
@@ -2294,46 +3940,87 @@ def _read_poc_reproducers(
                         continue
                     entry = by_claim.setdefault(cid, {"claim_id": cid})
                     entry["status"] = str(row.get("status") or "none")
-                    entry["description"] = str(row.get("description") or row.get("summary") or "")
-                    entry["reason"] = str(row.get("reason") or "")
-                    entry["execution"] = str(row.get("execution") or exec_policy)
+                    entry["description"] = _cap_text(row.get("description") or row.get("summary") or "", 4096)
+                    entry["reason"] = _cap_text(row.get("reason") or "", 4096)
+                    entry["execution"] = str(row.get("execution") or exec_mode)
+                    entry["execution_policy"] = exec_policy
                     entry["runtime_verified"] = bool(row.get("runtime_verified"))
                     entry["compile_status"] = str(row.get("compile_status") or "")
 
+                    rfiles = row.get("files") if isinstance(row.get("files"), Mapping) else {}
+                    src_p = _resolve_poc_file(run_root, None, rfiles.get("source"))
+                    cand_dir_hint = src_p.parent if src_p is not None else None
+                    if src_p is not None:
+                        try:
+                            full_code = src_p.read_text(encoding="utf-8", errors="replace")
+                            entry["code"] = full_code
+                            entry["code_snippet"] = full_code[:8000]
+                            entry["code_filename"] = src_p.name
+                        except OSError:
+                            pass
+                    comp_p = _resolve_poc_file(run_root, cand_dir_hint, rfiles.get("compile"))
+                    if comp_p is not None:
+                        cdoc = read_json_ro(comp_p)
+                        if isinstance(cdoc, Mapping):
+                            _apply_compile_meta(entry, cdoc, exec_policy)
+                    rd_p = _resolve_poc_file(run_root, cand_dir_hint, rfiles.get("readme"))
+                    if rd_p is not None:
+                        try:
+                            raw_rd = rd_p.read_text(encoding="utf-8", errors="replace")
+                            entry["_raw_readme"] = raw_rd
+                        except OSError:
+                            pass
+
         pdir = out_root / "poc_reproducers"
         if pdir.is_dir():
+            cand_container = pdir / "candidates"
+            scan_items: list[Path] = []
             try:
-                children = sorted(pdir.iterdir(), key=lambda p: p.name)
+                if cand_container.is_dir():
+                    scan_items.extend(sorted(cand_container.iterdir(), key=lambda p: p.name))
+                    scan_items.extend(sorted((p for p in pdir.iterdir() if p.is_file() and p.suffix == ".json"), key=lambda p: p.name))
+                else:
+                    scan_items.extend(sorted(pdir.iterdir(), key=lambda p: p.name))
             except OSError:
-                children = []
-            for child in children:
+                scan_items = []
+
+            for child in scan_items:
                 if child.is_dir():
                     slim = read_json_ro(child / "slim_reproducer.json") or read_json_ro(child / "candidate.json")
                     comp = read_json_ro(child / "compile.json")
+                    prov = read_json_ro(child / "provenance.json")
                     smap = slim if isinstance(slim, Mapping) else {}
                     cmap = comp if isinstance(comp, Mapping) else {}
-                    cid = str(smap.get("claim_id") or cmap.get("claim_id") or child.name).strip()
-                    if not cid:
+                    pmap = prov if isinstance(prov, Mapping) else {}
+
+                    explicit_cid = str(
+                        smap.get("claim_id") or cmap.get("claim_id") or pmap.get("claim_id") or ""
+                    ).strip()
+                    if explicit_cid:
+                        cid = explicit_cid
+                    elif child.name.startswith("claim-"):
+                        cid = child.name.strip()
+                    else:
                         continue
+
                     entry = by_claim.setdefault(cid, {"claim_id": cid})
                     if smap.get("status") and not entry.get("status"):
                         entry["status"] = str(smap["status"])
                     if smap.get("description") and not entry.get("description"):
-                        entry["description"] = str(smap["description"])
+                        entry["description"] = _cap_text(smap["description"], 4096)
                     if smap.get("reason") and not entry.get("reason"):
-                        entry["reason"] = str(smap["reason"])
-                    if cmap.get("status") or cmap.get("compile_status"):
-                        entry["compile_status"] = str(cmap.get("status") or cmap.get("compile_status"))
+                        entry["reason"] = _cap_text(smap["reason"], 4096)
 
-                    # Companion README.md
-                    readme_path = child / "README.md"
-                    if readme_path.is_file():
-                        try:
-                            entry["readme_snippet"] = readme_path.read_text(encoding="utf-8", errors="replace")[:1000]
-                        except OSError:
-                            pass
+                    if smap.get("one_line_command"):
+                        entry["one_line_command"] = str(smap["one_line_command"])
+                    if smap.get("entrypoint"):
+                        entry["entrypoint"] = str(smap["entrypoint"])
+                    if smap.get("control_entrypoint"):
+                        entry["control_entrypoint"] = str(smap["control_entrypoint"])
 
-                    # Companion source code file (prefer C++/C/Python/etc.)
+                    _apply_compile_meta(entry, cmap, exec_policy)
+
+                    pfiles = pmap.get("files") if isinstance(pmap.get("files"), Mapping) else {}
                     try:
                         code_files = sorted(
                             (p for p in child.iterdir() if p.is_file() and p.suffix.lower() in _CODE_EXTS),
@@ -2341,26 +4028,213 @@ def _read_poc_reproducers(
                         )
                     except OSError:
                         code_files = []
-                    if code_files:
-                        cf = code_files[0]
+
+                    slim_fname = str(smap.get("file_name") or "").strip()
+                    standalone_files = [
+                        p for p in code_files
+                        if p.stem.lower().startswith("repro_standalone") or (slim_fname and p.name == slim_fname)
+                    ]
+                    primary_files = [p for p in code_files if p not in standalone_files]
+                    primary_files.sort(key=lambda p: (0 if p.name.lower().startswith("poc_") else 1, p.name))
+
+                    if not entry.get("code"):
+                        prov_src = _resolve_poc_file(run_root, child, pfiles.get("source"))
+                        chosen_src = prov_src or (primary_files[0] if primary_files else (standalone_files[0] if standalone_files else None))
+                        if chosen_src is not None:
+                            try:
+                                full_code = chosen_src.read_text(encoding="utf-8", errors="replace")
+                                entry["code"] = full_code
+                                entry["code_snippet"] = full_code[:8000]
+                                entry["code_filename"] = chosen_src.name
+                            except OSError:
+                                pass
+
+                    if not entry.get("standalone_code"):
+                        prov_slim = _resolve_poc_file(run_root, child, pfiles.get("slim_reproducer"))
+                        chosen_slim = prov_slim or (standalone_files[0] if standalone_files else None)
+                        if chosen_slim is not None:
+                            try:
+                                entry["standalone_code"] = chosen_slim.read_text(encoding="utf-8", errors="replace")
+                                entry["standalone_filename"] = chosen_slim.name
+                            except OSError:
+                                pass
+                        elif isinstance(smap.get("source"), str) and smap["source"].strip():
+                            src_val = smap["source"]
+                            maybe_p = _resolve_poc_file(run_root, child, src_val)
+                            if maybe_p is not None:
+                                try:
+                                    entry["standalone_code"] = maybe_p.read_text(encoding="utf-8", errors="replace")
+                                    entry["standalone_filename"] = maybe_p.name
+                                except OSError:
+                                    pass
+                            else:
+                                entry["standalone_code"] = src_val
+                                entry["standalone_filename"] = slim_fname or "repro_standalone"
+
+                    readme_path = child / "README.md"
+                    if readme_path.is_file():
                         try:
-                            entry["code_filename"] = cf.name
-                            entry["code_snippet"] = cf.read_text(encoding="utf-8", errors="replace")[:3000]
+                            entry["_raw_readme"] = readme_path.read_text(encoding="utf-8", errors="replace")
                         except OSError:
                             pass
+
                 elif child.is_file() and child.suffix == ".json":
                     doc = read_json_ro(child)
                     if not isinstance(doc, Mapping) or not doc.get("claim_id"):
                         continue
                     cid = str(doc["claim_id"]).strip()
+                    if not cid:
+                        continue
                     entry = by_claim.setdefault(cid, {"claim_id": cid})
                     entry.setdefault("status", str(doc.get("status") or "artifact_generated"))
-                    entry.setdefault("description", str(doc.get("description") or doc.get("summary") or ""))
-                    entry.setdefault("reason", str(doc.get("reason") or ""))
-                    if doc.get("code_snippet"):
-                        entry["code_snippet"] = str(doc["code_snippet"])[:3000]
+                    entry.setdefault("description", _cap_text(doc.get("description") or doc.get("summary") or "", 4096))
+                    entry.setdefault("reason", _cap_text(doc.get("reason") or "", 4096))
+                    if doc.get("code") or doc.get("code_snippet"):
+                        raw_c = str(doc.get("code") or doc.get("code_snippet") or "")
+                        entry["code"] = raw_c
+                        entry["code_snippet"] = raw_c[:8000]
                         entry["code_filename"] = str(doc.get("code_filename") or child.stem)
+
+    for entry in by_claim.values():
+        raw_rd = entry.pop("_raw_readme", None)
+        if isinstance(raw_rd, str) and raw_rd:
+            entry["readme_snippet"] = _clean_poc_readme(raw_rd, bool(entry.get("code")))
+
+    return by_claim, omitted_claims
+
+
+def _read_poc_reproducers(
+    run_root: Path,
+    *,
+    include_inflight: bool = False,
+) -> dict[str, dict[str, Any]]:
+    """Read PoC candidates, compile receipts, READMEs, and companion source files from ``job_poc_generation``."""
+    by_claim, _omitted = _read_poc_reproducers_bundle(run_root, include_inflight=include_inflight)
     return by_claim
+
+
+def _merge_tracker_rows(existing: dict[str, Any], incoming: Mapping[str, Any]) -> dict[str, Any]:
+    """Merge duplicate tracker rows sharing a ``claim_id`` without overwriting non-empty stances or lists."""
+    merged = dict(existing)
+    disc_set = list(merged.get("_discovery_sources") or [])
+    for ds_cand in (existing.get("discovery_source"), incoming.get("discovery_source")):
+        if isinstance(ds_cand, str) and ds_cand.strip() and ds_cand.strip() not in disc_set:
+            disc_set.append(ds_cand.strip())
+    if disc_set:
+        merged["_discovery_sources"] = disc_set
+
+    for list_k in (
+        "affected_locations",
+        "affected_symbols",
+        "asvs_sections",
+        "cited_labels",
+        "sast_tools",
+        "sast_rules",
+        "tools",
+        "rule_ids",
+        "all_cwes",
+        "claim_ids",
+    ):
+        a_list = merged.get(list_k) if isinstance(merged.get(list_k), list) else []
+        b_list = incoming.get(list_k) if isinstance(incoming.get(list_k), list) else []
+        if a_list or b_list:
+            combined: list[Any] = []
+            for item in [*a_list, *b_list]:
+                if item is not None and item != "" and item not in combined:
+                    combined.append(item)
+            merged[list_k] = combined
+
+    if incoming.get("club_and_hunt_both") or merged.get("club_and_hunt_both") or len(disc_set) > 1:
+        merged["club_and_hunt_both"] = True
+
+    ov_a = str(merged.get("sast_overlap") or "").strip().lower()
+    ov_b = str(incoming.get("sast_overlap") or "").strip().lower()
+    if ov_b == "sast_corroborated" or ov_a == "sast_corroborated":
+        merged["sast_overlap"] = "sast_corroborated"
+    elif not ov_a and ov_b:
+        merged["sast_overlap"] = incoming.get("sast_overlap")
+
+    sev_a = _norm_sev(merged.get("severity"))
+    sev_b = _norm_sev(incoming.get("severity"))
+    if SEV_RANK.get(sev_b, 9) < SEV_RANK.get(sev_a, 9):
+        merged["severity"] = incoming.get("severity")
+
+    for k, v in incoming.items():
+        if k in merged and merged[k] not in (None, "", [], {}):
+            cur_s = str(merged[k]).strip().lower() if isinstance(merged[k], str) else ""
+            inc_s = str(v).strip().lower() if isinstance(v, str) else ""
+            if cur_s == "pending" and inc_s and inc_s != "pending":
+                merged[k] = v
+            continue
+        if v not in (None, "", [], {}):
+            merged[k] = v
+    return merged
+
+
+def _resolve_asvs_sections_and_titles(
+    raw_sections: Sequence[str],
+    raw_asvs_data: Any,
+    cwe_candidates: Sequence[str],
+    crosswalk: Any | None,
+) -> tuple[list[str], list[str]]:
+    sections: list[str] = []
+    for s in raw_sections or ():
+        sc = str(s or "").strip()
+        if sc and sc not in ("no-cwe", "no-link") and sc not in sections:
+            sections.append(sc)
+
+    titles: list[str] = []
+    if isinstance(raw_asvs_data, str):
+        for part in raw_asvs_data.split("|"):
+            sc = part.strip()
+            if sc and sc not in ("no-cwe", "no-link") and sc not in sections:
+                sections.append(sc)
+    elif isinstance(raw_asvs_data, list):
+        for item in raw_asvs_data:
+            if isinstance(item, Mapping):
+                sec = str(item.get("section") or "").strip()
+                ttl = str(item.get("title") or "").strip()
+                if sec and sec not in sections:
+                    sections.append(sec)
+                lbl = f"{sec} {ttl}".strip()
+                if lbl and lbl not in titles:
+                    titles.append(lbl)
+
+    if crosswalk is not None:
+        matches_by_sec: dict[str, Any] = {}
+        try:
+            valid_cwes = [c for c in cwe_candidates if c and c != "Unmapped"]
+            if valid_cwes:
+                for m in crosswalk.lookup(valid_cwes):
+                    matches_by_sec[m.section_id] = m
+                    if m.section_id not in sections:
+                        sections.append(m.section_id)
+        except Exception:
+            matches_by_sec = {}
+
+        sec_titles_map = getattr(crosswalk, "section_titles", {}) or {}
+        if not titles:
+            for sec_id in sections:
+                m = matches_by_sec.get(sec_id)
+                sec_title = (getattr(m, "title", "") if m is not None else "") or sec_titles_map.get(sec_id, "")
+                reqs = getattr(m, "requirements", ()) if m is not None else ()
+                if reqs:
+                    lbl = f"{sec_id} {sec_title} ({', '.join(reqs[:6])})".strip()
+                else:
+                    lbl = f"{sec_id} {sec_title}".strip()
+                if lbl and lbl not in titles:
+                    titles.append(lbl)
+
+    return sections, titles
+
+
+def _clean_tracker_stance(val: Any, isr_sealed: bool) -> str:
+    if val is None or isinstance(val, Mapping):
+        return ""
+    s = str(val).strip()
+    if isr_sealed and s.lower() == "pending":
+        return ""
+    return s
 
 
 def extract_findings_bundle(
@@ -2370,11 +4244,7 @@ def extract_findings_bundle(
     include_inflight: bool = False,
     repository_root: Path | None = None,
 ) -> dict[str, Any]:
-    """Build the unified developer-findings bundle directly from sealed job outputs and 3 live trackers.
-
-    Matches the exact ``load_dev_findings_bundle()`` schema consumed by the Developer Action Workbench
-    and Engineering Triage / Sprint Planning Board.
-    """
+    """Build the unified developer-findings bundle directly from sealed job outputs and 3 live trackers."""
     root = Path(run_root).resolve()
     provenance_notes: list[str] = []
 
@@ -2394,44 +4264,65 @@ def extract_findings_bundle(
     else:
         loaded_trackers = dict(trackers)
 
+    crosswalk: Any | None = None
+    try:
+        from appsec_review.reporting._tracker_common import load_asvs_crosswalk
+
+        crosswalk = load_asvs_crosswalk(repository_root)
+    except Exception:
+        crosswalk = None
+
     sast_raw = loaded_trackers.get("critical_sast") if isinstance(loaded_trackers.get("critical_sast"), Mapping) else {}
     hunt_raw = loaded_trackers.get("hunt_and_blind") if isinstance(loaded_trackers.get("hunt_and_blind"), Mapping) else {}
     ver_raw = loaded_trackers.get("verifier_leads") if isinstance(loaded_trackers.get("verifier_leads"), Mapping) else {}
 
-    isr_by_claim, attack_chains = _read_isr_findings_and_chains(root, include_inflight=include_inflight)
+    isr_by_claim, attack_chains, claim_meta, isr_sealed = _read_isr_bundle(root, include_inflight=include_inflight)
     rem_by_claim = _read_remediation_proposals(root, include_inflight=include_inflight)
     val_by_claim = _read_remediation_validations(root, include_inflight=include_inflight)
-    poc_by_claim = _read_poc_reproducers(root, include_inflight=include_inflight)
+    poc_by_claim, poc_omitted_claims = _read_poc_reproducers_bundle(root, include_inflight=include_inflight)
+    poc_authoritative = bool(poc_by_claim or poc_omitted_claims)
 
-    # Index trackers by claim_id (preserving unclaimed SAST rows).
-    sast_by_claim: dict[str, Mapping[str, Any]] = {}
+    sast_by_claim: dict[str, dict[str, Any]] = {}
     sast_unclaimed: list[Mapping[str, Any]] = []
     for s in sast_raw.get("findings") or []:
         if not isinstance(s, Mapping):
             continue
         cids = s.get("claim_ids") or []
         if isinstance(cids, list) and cids:
-            for cid in cids:
-                if cid:
-                    sast_by_claim[str(cid)] = s
+            for raw_cid in cids:
+                scid = str(raw_cid or "").strip()
+                if not scid:
+                    continue
+                if scid in sast_by_claim:
+                    sast_by_claim[scid] = _merge_tracker_rows(sast_by_claim[scid], s)
+                else:
+                    sast_by_claim[scid] = dict(s)
         else:
             sast_unclaimed.append(s)
 
-    hunt_by_claim: dict[str, Mapping[str, Any]] = {}
+    hunt_by_claim: dict[str, dict[str, Any]] = {}
     for h in hunt_raw.get("vulnerabilities") or []:
         if not isinstance(h, Mapping):
             continue
         cid = str(h.get("claim_id") or "").strip()
-        if cid:
-            hunt_by_claim[cid] = h
+        if not cid:
+            continue
+        if cid in hunt_by_claim:
+            hunt_by_claim[cid] = _merge_tracker_rows(hunt_by_claim[cid], h)
+        else:
+            hunt_by_claim[cid] = _merge_tracker_rows({}, h)
 
-    ver_by_claim: dict[str, Mapping[str, Any]] = {}
+    ver_by_claim: dict[str, dict[str, Any]] = {}
     for v in ver_raw.get("leads") or []:
         if not isinstance(v, Mapping):
             continue
         cid = str(v.get("claim_id") or "").strip()
-        if cid:
-            ver_by_claim[cid] = v
+        if not cid:
+            continue
+        if cid in ver_by_claim:
+            ver_by_claim[cid] = _merge_tracker_rows(ver_by_claim[cid], v)
+        else:
+            ver_by_claim[cid] = dict(v)
 
     all_cids = sorted(
         set(isr_by_claim)
@@ -2446,6 +4337,7 @@ def extract_findings_bundle(
     findings: list[dict[str, Any]] = []
     for cid in all_cids:
         isr = isr_by_claim.get(cid) or {}
+        meta = claim_meta.get(cid) or {}
         rem = rem_by_claim.get(cid) or {}
         val = val_by_claim.get(cid) or {}
         poc = poc_by_claim.get(cid) or {}
@@ -2453,28 +4345,51 @@ def extract_findings_bundle(
         hunt = hunt_by_claim.get(cid) or {}
         ver = ver_by_claim.get(cid) or {}
 
-        # Monitor triage status (real_issue / not_an_issue / unclear), normalizing "undetermined" -> "unclear".
-        raw_triage = str(hunt.get("status") or sast.get("status") or ver.get("status") or "").strip().lower()
-        if raw_triage in ("real_issue", "confirmed"):
+        # Authoritative per-claim adjudication state FIRST (never letting multi-claim SAST fan-out override!)
+        auth_state = str(meta.get("adjudicated_state") or isr.get("state") or "").strip().lower()
+        if auth_state in ("confirmed", "supported"):
             triage_status = "real_issue"
-        elif raw_triage in ("not_an_issue", "false_positive", "dismissed"):
+        elif auth_state in ("contradicted", "not_reachable", "not_exploitable_in_observed_configuration", "out_of_scope"):
             triage_status = "not_an_issue"
-        elif raw_triage in ("undetermined", "unclear", "unresolved"):
+        elif auth_state in ("insufficient_evidence", "coverage_gap", "proposed"):
             triage_status = "unclear"
-        elif isr.get("state") in ("confirmed", "supported") or rem.get("status") == "proposal_generated":
-            triage_status = "real_issue"
         else:
-            triage_status = "unclear"
+            raw_triage = str(hunt.get("status") or ver.get("status") or sast.get("status") or "").strip().lower()
+            if raw_triage in ("real_issue", "confirmed"):
+                triage_status = "real_issue"
+            elif raw_triage in ("not_an_issue", "false_positive", "dismissed"):
+                triage_status = "not_an_issue"
+            elif raw_triage in ("undetermined", "unclear", "unresolved"):
+                triage_status = "unclear"
+            elif rem.get("status") == "proposal_generated":
+                triage_status = "real_issue"
+            else:
+                triage_status = "unclear"
+
         triage_label = {
             "real_issue": "Real issue",
             "not_an_issue": "Not an issue",
             "unclear": "Unclear",
         }[triage_status]
 
-        # Discovery lane & blind-only vs SAST-corroborated (explicit string handling for "blind_only"/"sast_corroborated").
+        adjudicated_state = (
+            auth_state
+            or str(hunt.get("adjudicated_state") or ver.get("adjudicated_state") or "").strip()
+            or (
+                str(sast.get("adjudicated_state") or "").strip()
+                if len(sast.get("claim_ids") or []) <= 1
+                else ""
+            )
+        )
+
+        # Discovery lane & blind-only vs SAST-corroborated
+        disc_sources = list(hunt.get("_discovery_sources") or [])
+        disc_src = str(hunt.get("discovery_source") or "")
         if hunt:
-            disc_src = str(hunt.get("discovery_source") or "")
-            if "club" in disc_src:
+            if any("isr" in ds for ds in disc_sources) or isr.get("origin_source") == "isr" and "club" not in disc_src:
+                lane = "ISR Blind Hunt"
+                lane_key = "isr_blind"
+            elif "club" in disc_src or any("club" in ds for ds in disc_sources):
                 lane = "Independent Hunt Club"
                 lane_key = "hunt_club"
             else:
@@ -2488,7 +4403,7 @@ def extract_findings_bundle(
             lane_key = "sast_lead"
             sast_overlap = True
             overlap_tag = "SAST Lead"
-        elif ver:
+        elif ver or isr.get("origin_source") == "independent_club_verification":
             lane = "Independent Hunt Club"
             lane_key = "hunt_club"
             sast_overlap = False
@@ -2499,12 +4414,12 @@ def extract_findings_bundle(
             sast_overlap = False
             overlap_tag = "Blind-Only"
 
-        # Primary location, file, line, symbol
         locs: list[str] = []
         for src_locs in (
             hunt.get("affected_locations"),
             ver.get("affected_locations"),
             [sast.get("location")] if sast.get("location") else [],
+            [ev.get("locator", "").split("#")[0] for ev in (isr.get("evidence_preview") or meta.get("evidence_preview") or []) if isinstance(ev, Mapping) and ev.get("locator")],
             [pf.get("path") for pf in (rem.get("patch_files") or []) if isinstance(pf, Mapping) and pf.get("path")],
         ):
             for loc_item in src_locs or []:
@@ -2513,6 +4428,11 @@ def extract_findings_bundle(
 
         primary_loc = locs[0] if locs else ""
         file_path, line_num = _parse_file_line(primary_loc)
+        if file_path and "-" in str(primary_loc.split(":")[1] if ":" in primary_loc else "") and line_num is None:
+            m_rng = re.match(r"^([^:]+):(\d+)", primary_loc)
+            if m_rng:
+                file_path = m_rng.group(1).replace("\\", "/")
+                line_num = int(m_rng.group(2))
         if not file_path and sast.get("path"):
             file_path = str(sast["path"]).replace("\\", "/")
             line_num = sast.get("line") if isinstance(sast.get("line"), int) else None
@@ -2546,15 +4466,20 @@ def extract_findings_bundle(
             sast.get("all_cwes"),
         ) or "Unmapped"
 
-        asvs_sections: list[str] = []
+        raw_asvs_secs: list[str] = []
         for src_a in (hunt.get("asvs_sections"), sast.get("asvs_sections"), ver.get("asvs_sections")):
             for a in src_a or []:
-                if a and str(a) not in asvs_sections:
-                    asvs_sections.append(str(a))
-        asvs_data = hunt.get("asvs_data") or sast.get("asvs_data") or ver.get("asvs_data") or []
+                if a and str(a) not in raw_asvs_secs:
+                    raw_asvs_secs.append(str(a))
+        raw_asvs_data = hunt.get("asvs_data") or sast.get("asvs_data") or ver.get("asvs_data") or []
+        cwe_cands = [cwe_id, *(str(x) for x in (sast.get("all_cwes") or []) if x)]
+        asvs_sections, asvs_titles = _resolve_asvs_sections_and_titles(
+            raw_asvs_secs, raw_asvs_data, cwe_cands, crosswalk
+        )
 
+        tech_sev_raw = isr.get("technical_severity")
         severity = _norm_sev(
-            hunt.get("severity") or sast.get("severity") or ver.get("severity") or isr.get("technical_severity"),
+            tech_sev_raw or hunt.get("severity") or sast.get("severity") or ver.get("severity"),
             isr.get("lead_severities"),
         )
 
@@ -2565,43 +4490,80 @@ def extract_findings_bundle(
             or isr.get("title")
             or f"Finding {cid[:12]}"
         )
-        title = str(raw_title).strip()
+        title = _cap_text(raw_title, 512)
         display_title = f"{title} ({cwe_id})" if (cwe_id != "Unmapped" and cwe_id not in title) else title
 
-        summary_txt = str(
+        summary_txt = _cap_text(
             hunt.get("summary")
+            or meta.get("red_statement")
             or sast.get("summary")
             or ver.get("security_predicate")
             or rem.get("reason")
-            or ""
-        ).strip()
-        rationale_txt = str(
+            or "",
+            8192,
+        )
+        rationale_txt = _cap_text(
             hunt.get("rationale")
-            or sast.get("rationale")
             or ver.get("rationale")
+            or meta.get("verifier_rationale")
+            or sast.get("rationale")
+            or "",
+            8192,
+        )
+        red_statement = _cap_text(meta.get("red_statement") or isr.get("red_statement") or summary_txt, 8192)
+
+        blue_stance = str(
+            meta.get("blue_stance")
+            or _clean_tracker_stance(hunt.get("blue_stance") or sast.get("blue_stance"), isr_sealed)
             or ""
         ).strip()
+        blue_challenge = _cap_text(
+            _clean_tracker_stance(hunt.get("blue_challenge") or ver.get("club_challenge"), isr_sealed)
+            or meta.get("blue_classification")
+            or blue_stance,
+            4096,
+        )
+        blue_rationale = _cap_text(
+            meta.get("blue_rationale")
+            or _clean_tracker_stance(hunt.get("blue_rationale"), isr_sealed),
+            8192,
+        )
 
-        blue_stance = str(hunt.get("blue_stance") or sast.get("blue_stance") or "").strip()
-        blue_challenge = str(hunt.get("blue_challenge") or ver.get("club_challenge") or "").strip()
-        blue_rationale = str(hunt.get("blue_rationale") or "").strip()
         verifier_stance = str(
-            hunt.get("verifier_stance") or sast.get("verifier_stance") or ver.get("verifier_stance") or ""
+            meta.get("verifier_stance")
+            or _clean_tracker_stance(
+                hunt.get("verifier_stance") or sast.get("verifier_stance") or ver.get("verifier_stance"),
+                isr_sealed,
+            )
+            or ""
         ).strip()
-        verifier_independent = hunt.get("verifier_independent")
+        verifier_rationale = _cap_text(meta.get("verifier_rationale") or "", 8192)
+
+        verifier_independent = meta.get("verifier_independent")
+        if verifier_independent is None:
+            verifier_independent = isr.get("verifier_independent")
+        if verifier_independent is None:
+            verifier_independent = hunt.get("verifier_independent")
         if verifier_independent is None:
             verifier_independent = ver.get("verifier_independent")
-        judge_verdict = str(
-            hunt.get("judge_verdict")
-            or sast.get("judge_verdict")
-            or ver.get("judge_verdict")
-            or isr.get("judge_verdict")
-            or ""
-        ).strip()
-        judge_rationale = str(hunt.get("judge_rationale") or "").strip()
+
+        jv_v = str(meta.get("judge_verdict") or isr.get("judge_verdict") or "").strip()
+        jv_r = str(meta.get("judge_rationale") or isr.get("judge_rationale") or "").strip()
+        jv_dis = bool(meta.get("judge_disagrees") or isr.get("judge_disagrees"))
+        if not jv_v:
+            for raw_jv_cand in (hunt.get("judge_verdict"), sast.get("judge_verdict"), ver.get("judge_verdict")):
+                if raw_jv_cand is not None and raw_jv_cand != "":
+                    jv_v, cand_r, cand_d = _normalize_judge_verdict(raw_jv_cand, isr_sealed=isr_sealed)
+                    if cand_r and not jv_r:
+                        jv_r = cand_r
+                    jv_dis = jv_dis or cand_d
+                    if jv_v:
+                        break
+        if not jv_r and hunt.get("judge_rationale"):
+            jv_r = _clean_tracker_stance(hunt.get("judge_rationale"), isr_sealed)
 
         cited_labels = list(hunt.get("cited_labels") or ver.get("cited_labels") or [])
-        cited_summary = str(hunt.get("cited_summary") or ver.get("cited_summary") or "").strip()
+        cited_summary = _cap_text(hunt.get("cited_summary") or ver.get("cited_summary") or "", 4096)
         sast_tools = sorted(set(list(hunt.get("sast_tools") or []) + list(sast.get("tools") or [])))
         sast_rules = sorted(set(list(hunt.get("sast_rules") or []) + list(sast.get("rule_ids") or [])))
         review_area = str(hunt.get("review_area") or ver.get("review_area") or "").strip()
@@ -2611,15 +4573,42 @@ def extract_findings_bundle(
         val_status = str(val.get("status") or "none")
         diff_obj = _build_unified_diff(rem.get("patch_files") or [])
 
-        poc_status = str(
-            poc.get("status")
-            or hunt.get("poc_status")
-            or sast.get("poc_status")
-            or ver.get("poc_status")
-            or "none"
-        )
-        if poc_status in ("", "None"):
+        poc_omitted_by_budget = cid in poc_omitted_claims
+        if poc_authoritative:
+            poc_status = str(poc.get("status") or "none").strip()
+        else:
+            poc_status = str(
+                poc.get("status")
+                or hunt.get("poc_status")
+                or sast.get("poc_status")
+                or ver.get("poc_status")
+                or "none"
+            ).strip()
+        if poc_status in ("", "None", "null"):
             poc_status = "none"
+
+        poc_code_full = str(poc.get("code") or poc.get("code_snippet") or "")
+        poc_code_snip = str(poc.get("code_snippet") or poc_code_full[:8000])[:8000]
+        poc_standalone_code = str(poc.get("standalone_code") or "")
+        poc_standalone_fname = str(poc.get("standalone_filename") or "")
+        has_poc_code = bool(poc_code_snip or poc_standalone_code)
+
+        ev_preview = list(isr.get("evidence_preview") or meta.get("evidence_preview") or [])
+        de_count = int(isr.get("direct_evidence_count") or 0)
+        ae_count = int(isr.get("analyst_assessed_evidence_count") or 0)
+        if de_count == 0 and ae_count == 0 and ev_preview:
+            de_count = sum(1 for e in ev_preview if str(e.get("admissibility") or "").startswith("direct"))
+            ae_count = len(ev_preview) - de_count
+
+        bc_dict = (
+            dict(val["build_comparison"])
+            if isinstance(val.get("build_comparison"), Mapping)
+            else (
+                dict(val["build_comparison_summary"])
+                if isinstance(val.get("build_comparison_summary"), Mapping)
+                else {}
+            )
+        )
 
         rec: dict[str, Any] = {
             "claim_id": cid,
@@ -2631,25 +4620,23 @@ def extract_findings_bundle(
             "short_title": title,
             "triage_status": triage_status,
             "triage_label": triage_label,
-            "adjudicated_state": str(isr.get("state") or hunt.get("adjudicated_state") or sast.get("adjudicated_state") or ""),
+            "adjudicated_state": adjudicated_state,
             "severity": severity,
+            "technical_severity": _norm_sev(tech_sev_raw) if tech_sev_raw else None,
+            "technical_severity_floor": str(isr.get("technical_severity_floor") or ""),
             "severity_color": SEV_COLORS.get(severity, "#475569"),
             "ship_block_status": str(isr.get("ship_block_status") or ""),
             "ship_block_reasons": list(isr.get("ship_block_reasons") or []),
             "cwe_id": cwe_id,
             "asvs_sections": asvs_sections,
-            "asvs_titles": [
-                f"{a.get('section', '')} {a.get('title', '')}".strip()
-                for a in (asvs_data if isinstance(asvs_data, list) else [])
-                if isinstance(a, Mapping)
-            ],
+            "asvs_titles": asvs_titles,
             "lane": lane,
             "lane_key": lane_key,
             "sast_overlap": sast_overlap,
             "overlap_tag": overlap_tag,
             "club_and_hunt_both": bool(hunt.get("club_and_hunt_both")),
             "sast_tools": sast_tools,
-            "sast_rules": sast_rules[:6],
+            "sast_rules": sast_rules[:12],
             "component": component,
             "language": language,
             "review_area": review_area,
@@ -2657,27 +4644,33 @@ def extract_findings_bundle(
             "file_path": file_path,
             "line": line_num,
             "primary_location": primary_loc or file_path or "Unresolved location",
-            "affected_locations": locs[:8],
-            "affected_symbols": symbols[:6],
-            "summary": summary_txt[:700],
-            "rationale": rationale_txt[:900],
+            "affected_locations": locs[:12],
+            "affected_symbols": symbols[:10],
+            "summary": summary_txt,
+            "rationale": rationale_txt,
+            "red_statement": red_statement,
             "blue_stance": blue_stance,
-            "blue_challenge": blue_challenge[:500],
-            "blue_rationale": blue_rationale[:500],
+            "blue_challenge": blue_challenge,
+            "blue_rationale": blue_rationale,
             "verifier_stance": verifier_stance,
+            "verifier_rationale": verifier_rationale,
             "verifier_independent": verifier_independent,
-            "judge_verdict": judge_verdict,
-            "judge_rationale": judge_rationale[:500],
-            "cited_labels": cited_labels[:12],
-            "cited_summary": cited_summary[:450],
-            "direct_evidence_count": int(isr.get("direct_evidence_count") or 0),
-            "analyst_evidence_count": int(isr.get("analyst_assessed_evidence_count") or 0),
-            "attack_chains": list(isr.get("attack_chains") or []),
+            "judge_verdict": jv_v,
+            "judge_rationale": _cap_text(jv_r, 8192),
+            "judge_disagrees": jv_dis,
+            "cited_labels": cited_labels[:16],
+            "cited_summary": cited_summary,
+            "direct_evidence_count": de_count,
+            "analyst_evidence_count": ae_count,
+            "evidence_preview": ev_preview,
+            "attack_chains": list(isr.get("attack_chains") or meta.get("attack_chains") or []),
             "remediation_status": rem_status,
-            "remediation_reason": str(rem.get("reason") or "")[:650],
-            "violated_invariant": str(rem.get("violated_invariant") or "")[:450],
-            "corrected_invariant": str(rem.get("corrected_invariant") or "")[:450],
+            "remediation_reason": _cap_text(rem.get("reason"), 8192),
+            "violated_invariant": _cap_text(rem.get("violated_invariant"), 8192),
+            "corrected_invariant": _cap_text(rem.get("corrected_invariant"), 8192),
             "compatibility_effects": rem.get("compatibility_effects"),
+            "affected_interfaces": rem.get("affected_interfaces"),
+            "deployment_prerequisites": rem.get("deployment_prerequisites"),
             "regression_spec": rem.get("regression_spec"),
             "residual_risks": rem.get("residual_risks"),
             "validation_checks": rem.get("validation_checks"),
@@ -2686,21 +4679,33 @@ def extract_findings_bundle(
             "validation_status": val_status,
             "validation_label": VAL_LABELS.get(val_status, val_status),
             "validation_color": VAL_COLORS.get(val_status, "#64748B"),
-            "validation_reason": str(val.get("reason") or "")[:400],
+            "validation_reason": _cap_text(val.get("reason"), 8192),
+            "validation_gate_checks": dict(val["validation_gate_checks"]) if isinstance(val.get("validation_gate_checks"), Mapping) else {},
             "semantic_assessment": val.get("semantic_assessment"),
-            "build_comparison": dict(val.get("build_comparison_summary") or {}) if isinstance(val.get("build_comparison_summary"), Mapping) else {},
+            "static_checks": dict(val["static_checks"]) if isinstance(val.get("static_checks"), Mapping) else {},
+            "build_comparison": bc_dict,
             "poc_status": poc_status,
+            "poc_omitted_by_budget": poc_omitted_by_budget,
             "poc_label": POC_LABELS.get(poc_status, poc_status),
             "poc_color": POC_COLORS.get(poc_status, "#94A3B8"),
-            "poc_description": str(poc.get("description") or "")[:450],
-            "poc_reason": str(poc.get("reason") or "")[:400],
+            "poc_description": _cap_text(poc.get("description"), 4096),
+            "poc_reason": _cap_text(poc.get("reason"), 4096),
             "poc_execution": str(poc.get("execution") or ""),
             "poc_runtime_verified": bool(poc.get("runtime_verified")),
             "poc_compile_status": str(poc.get("compile_status") or ""),
+            "poc_compile_reason": _cap_text(poc.get("compile_reason"), 4096),
+            "poc_policy_verdict": str(poc.get("policy_verdict") or ""),
+            "poc_policy_violations": list(poc.get("policy_violations") or []),
+            "poc_code": poc_code_full,
+            "poc_code_snippet": poc_code_snip,
             "poc_code_filename": str(poc.get("code_filename") or ""),
-            "poc_code_snippet": str(poc.get("code_snippet") or "")[:2400],
-            "poc_readme": str(poc.get("readme_snippet") or "")[:700],
-            "has_poc_code": bool(poc.get("code_snippet")),
+            "poc_standalone_code": poc_standalone_code,
+            "poc_standalone_filename": poc_standalone_fname,
+            "poc_one_line_command": str(poc.get("one_line_command") or ""),
+            "poc_entrypoint": str(poc.get("entrypoint") or ""),
+            "poc_control_entrypoint": str(poc.get("control_entrypoint") or ""),
+            "poc_readme": str(poc.get("readme_snippet") or "")[:8000],
+            "has_poc_code": has_poc_code,
         }
         effort_label, points = _estimate_effort(rec)
         rec["effort_label"] = effort_label
@@ -2714,10 +4719,22 @@ def extract_findings_bundle(
         sev = _norm_sev(s.get("severity"))
         cwe = _extract_cwe(s.get("cwe_id"), s.get("all_cwes")) or "Unmapped"
         raw_t = str(s.get("status") or "undetermined").strip().lower()
-        triage = "real_issue" if raw_t in ("real_issue", "confirmed") else ("not_an_issue" if raw_t in ("not_an_issue", "false_positive", "dismissed") else "unclear")
+        triage = (
+            "real_issue"
+            if raw_t in ("real_issue", "confirmed")
+            else ("not_an_issue" if raw_t in ("not_an_issue", "false_positive", "dismissed") else "unclear")
+        )
         fnum = s.get("finding_number", idx)
         short_num = f"{int(fnum):02d}" if isinstance(fnum, int) else str(fnum)
-        vclass = str(s.get("vuln_class") or "SAST Lead")
+        vclass = _cap_text(s.get("vuln_class") or "SAST Lead", 512)
+        u_cwes = [cwe, *(str(x) for x in (s.get("all_cwes") or []) if x)]
+        u_asvs_secs, u_asvs_titles = _resolve_asvs_sections_and_titles(
+            list(s.get("asvs_sections") or []),
+            s.get("asvs_data"),
+            u_cwes,
+            crosswalk,
+        )
+        u_jv, u_jrat, u_jdis = _normalize_judge_verdict(s.get("judge_verdict"), isr_sealed=isr_sealed)
         findings.append(
             {
                 "claim_id": f"sast-unclaimed-{fnum}",
@@ -2729,19 +4746,21 @@ def extract_findings_bundle(
                 "triage_label": {"real_issue": "Real issue", "not_an_issue": "Not an issue", "unclear": "Unclear"}[triage],
                 "adjudicated_state": str(s.get("adjudicated_state") or ""),
                 "severity": sev,
+                "technical_severity": None,
+                "technical_severity_floor": "",
                 "severity_color": SEV_COLORS.get(sev, "#475569"),
                 "ship_block_status": "",
                 "ship_block_reasons": [],
                 "cwe_id": cwe,
-                "asvs_sections": list(s.get("asvs_sections") or []),
-                "asvs_titles": [],
+                "asvs_sections": u_asvs_secs,
+                "asvs_titles": u_asvs_titles,
                 "lane": "SAST Lead Review",
                 "lane_key": "sast_lead",
                 "sast_overlap": True,
                 "overlap_tag": "SAST Lead",
                 "club_and_hunt_both": False,
                 "sast_tools": list(s.get("tools") or []),
-                "sast_rules": list(s.get("rule_ids") or [])[:6],
+                "sast_rules": list(s.get("rule_ids") or [])[:12],
                 "component": _derive_component(fpath, str(s.get("component") or "")),
                 "language": _language_from_path(fpath),
                 "review_area": "",
@@ -2751,25 +4770,31 @@ def extract_findings_bundle(
                 "primary_location": str(s.get("location") or fpath or "Unresolved location"),
                 "affected_locations": [str(s.get("location") or fpath)] if (s.get("location") or fpath) else [],
                 "affected_symbols": [str(s.get("symbol"))] if s.get("symbol") else [],
-                "summary": str(s.get("summary") or "")[:700],
-                "rationale": str(s.get("rationale") or "")[:900],
-                "blue_stance": str(s.get("blue_stance") or ""),
+                "summary": _cap_text(s.get("summary"), 8192),
+                "rationale": _cap_text(s.get("rationale"), 8192),
+                "red_statement": "",
+                "blue_stance": _clean_tracker_stance(s.get("blue_stance"), isr_sealed),
                 "blue_challenge": "",
                 "blue_rationale": "",
-                "verifier_stance": str(s.get("verifier_stance") or ""),
+                "verifier_stance": _clean_tracker_stance(s.get("verifier_stance"), isr_sealed),
+                "verifier_rationale": "",
                 "verifier_independent": None,
-                "judge_verdict": str(s.get("judge_verdict") or ""),
-                "judge_rationale": "",
+                "judge_verdict": u_jv,
+                "judge_rationale": _cap_text(u_jrat, 8192),
+                "judge_disagrees": u_jdis,
                 "cited_labels": [],
                 "cited_summary": "",
                 "direct_evidence_count": 0,
                 "analyst_evidence_count": 0,
+                "evidence_preview": [],
                 "attack_chains": [],
                 "remediation_status": "none",
                 "remediation_reason": "",
                 "violated_invariant": "",
                 "corrected_invariant": "",
                 "compatibility_effects": None,
+                "affected_interfaces": None,
+                "deployment_prerequisites": None,
                 "regression_spec": None,
                 "residual_risks": None,
                 "validation_checks": None,
@@ -2779,9 +4804,12 @@ def extract_findings_bundle(
                 "validation_label": "No Patch",
                 "validation_color": "#64748B",
                 "validation_reason": "",
+                "validation_gate_checks": {},
                 "semantic_assessment": None,
+                "static_checks": {},
                 "build_comparison": {},
                 "poc_status": "none",
+                "poc_omitted_by_budget": False,
                 "poc_label": "No PoC",
                 "poc_color": "#94A3B8",
                 "poc_description": "",
@@ -2789,8 +4817,17 @@ def extract_findings_bundle(
                 "poc_execution": "",
                 "poc_runtime_verified": False,
                 "poc_compile_status": "",
-                "poc_code_filename": "",
+                "poc_compile_reason": "",
+                "poc_policy_verdict": "",
+                "poc_policy_violations": [],
+                "poc_code": "",
                 "poc_code_snippet": "",
+                "poc_code_filename": "",
+                "poc_standalone_code": "",
+                "poc_standalone_filename": "",
+                "poc_one_line_command": "",
+                "poc_entrypoint": "",
+                "poc_control_entrypoint": "",
                 "poc_readme": "",
                 "has_poc_code": False,
                 "effort_label": "Triage Closed / Dismissed",
@@ -2896,6 +4933,7 @@ def extract_findings_bundle(
         "manual_validation": by_val["manual_validation_required"],
         "rejected_or_inconclusive": by_val["rejected"] + by_val["inconclusive"],
         "poc_candidates": len(poc_by_claim),
+        "poc_omitted_by_budget": len(poc_omitted_claims),
         "poc_compile_verified": by_poc["compile_verified"],
         "poc_artifact_generated": by_poc["artifact_generated"],
         "poc_with_code": sum(1 for f in actionable if f["has_poc_code"]),

@@ -21,15 +21,22 @@ from ._tracker_common import (
     AsvsCrosswalk,
     DownstreamDecisionSnapshot,
     RunMetadata,
+    clean_tracker_str,
     cwe_numeric_key,
     esc,
     find_job_attempt,
+    is_epoch_placeholder,
     load_rule_cwe_map,
+    normalize_redacted_text,
     open_sqlite_readonly,
     parse_locator_path_line,
     render_asvs_select_options,
     render_bar_column,
+    render_dossier_sources_html,
+    render_poc_details_html,
+    render_remediation_details_html,
     render_sev_pill,
+    render_status_chips_html,
     render_status_pill,
     safe_read_json,
     sha256_file_safe,
@@ -372,7 +379,12 @@ def _infer_cwe_from_cve_description(description: str) -> str | None:
         return "CWE-190"
     if "uncontrolled recursion" in low or "stack exhaustion" in low or "stack consumption" in low:
         return "CWE-674"
-    if "null pointer dereference" in low:
+    if (
+        "null pointer dereference" in low
+        or "segmentation violation" in low
+        or "segmentation fault" in low
+        or "sigsegv" in low
+    ):
         return "CWE-476"
     m = re.search(r"\bCWE-(\d+)\b", description, re.IGNORECASE)
     if m:
@@ -711,11 +723,14 @@ class _IndexedPocEntry:
 
 
 class PocOutcomeJoiner:
-    """Read-only index joining PoC outcomes across claim_id, finding_id, merged/source claims, and (path, line)."""
+    """Read-only index joining PoC outcomes strictly across claim_id, finding_package_id, and exact merged claim aliases."""
 
     def __init__(self) -> None:
         self.by_claim: dict[str, list[str]] = defaultdict(list)
         self.by_finding: dict[str, list[str]] = defaultdict(list)
+        self.omitted_claims: set[str] = set()
+        self.detail_by_claim: dict[str, dict[str, Any]] = {}
+        self.detail_by_finding: dict[str, dict[str, Any]] = {}
         self.claim_aliases: dict[str, set[str]] = defaultdict(set)
         self.possible_dup_peers: dict[str, set[str]] = defaultdict(set)
         self.claim_to_findings: dict[str, set[str]] = defaultdict(set)
@@ -745,6 +760,35 @@ class PocOutcomeJoiner:
                     queue.append(nxt)
         return visited
 
+    def _expand_claims_and_findings(
+        self,
+        claim_ids: Sequence[str] = (),
+        finding_ids: Sequence[str] = (),
+    ) -> tuple[set[str], set[str]]:
+        clean_cids = [str(c) for c in claim_ids if c]
+        clean_fids = [str(f) for f in finding_ids if f]
+        seed_cids = list(clean_cids)
+        for f in clean_fids:
+            fc = self.finding_to_claim.get(f)
+            if fc and fc not in seed_cids:
+                seed_cids.append(fc)
+        expanded_cids = self._expand_claims(seed_cids)
+        expanded_fids = set(clean_fids)
+        for ec in expanded_cids:
+            expanded_fids.update(self.claim_to_findings.get(ec, ()))
+        return expanded_cids, expanded_fids
+
+    def is_omitted(
+        self,
+        *,
+        claim_ids: Sequence[str] = (),
+        finding_ids: Sequence[str] = (),
+    ) -> bool:
+        expanded_cids, expanded_fids = self._expand_claims_and_findings(claim_ids, finding_ids)
+        if any(self.by_claim.get(c) for c in expanded_cids) or any(self.by_finding.get(f) for f in expanded_fids):
+            return False
+        return bool(expanded_cids & self.omitted_claims)
+
     def resolve(
         self,
         *,
@@ -756,6 +800,7 @@ class PocOutcomeJoiner:
         security_predicate: str | None = None,
         allow_location_fallback: bool = True,
     ) -> str | None:
+        del package_ids, locations, cwe_id, security_predicate, allow_location_fallback
         clean_cids = [str(c) for c in claim_ids if c]
         clean_fids = [str(f) for f in finding_ids if f]
 
@@ -767,15 +812,7 @@ class PocOutcomeJoiner:
         if direct_f is not None:
             return direct_f
 
-        seed_cids = list(clean_cids)
-        for f in clean_fids:
-            fc = self.finding_to_claim.get(f)
-            if fc and fc not in seed_cids:
-                seed_cids.append(fc)
-        expanded_cids = self._expand_claims(seed_cids)
-        expanded_fids = set(clean_fids)
-        for ec in expanded_cids:
-            expanded_fids.update(self.claim_to_findings.get(ec, ()))
+        expanded_cids, expanded_fids = self._expand_claims_and_findings(clean_cids, clean_fids)
         alias_hit = best_poc_status(
             [st for c in sorted(expanded_cids) for st in self.by_claim.get(c, ())]
             + [st for f in sorted(expanded_fids) for st in self.by_finding.get(f, ())]
@@ -783,106 +820,80 @@ class PocOutcomeJoiner:
         if alias_hit is not None:
             return alias_hit
 
-        peer_candidates: list[str] = []
-        for ec in sorted(expanded_cids):
-            for p_cid in sorted(self.possible_dup_peers.get(ec, ())):
-                p_meta = self.claim_meta.get(p_cid, {})
-                if _poc_weakness_compatible(
-                    cwe_id, security_predicate, p_meta.get("cwe_id"), p_meta.get("security_predicate")
-                ):
-                    peer_candidates.extend(self.by_claim.get(p_cid, ()))
-                    for pf in sorted(self.claim_to_findings.get(p_cid, ())):
-                        peer_candidates.extend(self.by_finding.get(pf, ()))
-        for pkg in package_ids:
-            if not pkg:
-                continue
-            pkg_cids = sorted(self.pkg_to_claims.get(str(pkg), ()))
-            for p_cid in pkg_cids:
-                p_meta = self.claim_meta.get(p_cid, {})
-                if len(pkg_cids) == 1 or _poc_weakness_compatible(
-                    cwe_id, security_predicate, p_meta.get("cwe_id"), p_meta.get("security_predicate")
-                ):
-                    peer_candidates.extend(self.by_claim.get(p_cid, ()))
-                    for pf in sorted(self.claim_to_findings.get(p_cid, ())):
-                        peer_candidates.extend(self.by_finding.get(pf, ()))
-        peer_hit = best_poc_status(peer_candidates)
-        if peer_hit is not None:
-            return peer_hit
-
-        if not allow_location_fallback or not locations:
+        if expanded_cids & self.omitted_claims:
             return None
 
-        raw_parsed_locs: list[tuple[str, int | None]] = []
-        for raw_loc in locations:
-            if isinstance(raw_loc, tuple) and len(raw_loc) == 2:
-                np = _norm_poc_path(raw_loc[0])
-                ln = int(raw_loc[1]) if isinstance(raw_loc[1], int) and raw_loc[1] > 0 else None
-            elif isinstance(raw_loc, str):
-                p_str, ln_val = parse_locator_path_line(raw_loc)
-                np = _norm_poc_path(p_str)
-                ln = ln_val if isinstance(ln_val, int) and ln_val > 0 else None
-            else:
-                continue
-            if np and (np, ln) not in raw_parsed_locs:
-                raw_parsed_locs.append((np, ln))
-        has_specific_row_loc = any(
-            ln is not None and ln > 1 and not _is_iac_or_config_poc_path(np)
-            for np, ln in raw_parsed_locs
-        )
-        parsed_locs = [
-            (np, ln)
-            for np, ln in raw_parsed_locs
-            if not (has_specific_row_loc and ln == 1 and not _is_iac_or_config_poc_path(np))
+        return None
+
+    def resolve_detail(
+        self,
+        *,
+        claim_ids: Sequence[str] = (),
+        finding_ids: Sequence[str] = (),
+        fallback_status: str | None = None,
+        downstream: DownstreamDecisionSnapshot | None = None,
+    ) -> dict[str, Any] | None:
+        clean_cids = [str(c) for c in claim_ids if c]
+        clean_fids = [str(f) for f in finding_ids if f]
+
+        def _pick(cands: Sequence[dict[str, Any]]) -> dict[str, Any]:
+            return max(
+                cands,
+                key=lambda d: (POC_STATUS_RANK.get(str(d.get("status") or ""), 0), str(d.get("status") or "")),
+            )
+
+        direct_c = [self.detail_by_claim[c] for c in clean_cids if c in self.detail_by_claim]
+        if direct_c:
+            return dict(_pick(direct_c))
+        direct_f = [self.detail_by_finding[f] for f in clean_fids if f in self.detail_by_finding]
+        if direct_f:
+            return dict(_pick(direct_f))
+
+        expanded_cids, expanded_fids = self._expand_claims_and_findings(clean_cids, clean_fids)
+        alias_hits = [self.detail_by_claim[c] for c in sorted(expanded_cids) if c in self.detail_by_claim] + [
+            self.detail_by_finding[f] for f in sorted(expanded_fids) if f in self.detail_by_finding
         ]
+        if alias_hits:
+            return dict(_pick(alias_hits))
 
-        row_fams = _poc_weakness_families(cwe_id, security_predicate)
-        row_cwe = normalize_cwe(cwe_id) if cwe_id else None
-        best_loc_match: tuple[tuple[int, int, int, int, int], str] | None = None
+        if expanded_cids & self.omitted_claims:
+            if downstream is not None:
+                return downstream.make_omitted_poc_detail()
+            return {
+                "status": None,
+                "omitted_by_budget": True,
+                "execution": "not_performed_by_policy",
+                "execution_policy": None,
+                "runtime_verified": False,
+                "reason": "PoC generation omitted by budget cap",
+                "one_line_command": None,
+                "entrypoint": None,
+                "control_entrypoint": None,
+                "source_file": None,
+                "source_code": None,
+                "standalone_file": None,
+                "standalone_code": None,
+            }
 
-        for r_path, r_line in parsed_locs:
-            is_iac = _is_iac_or_config_poc_path(r_path)
-            for entry in self.entries_by_path.get(r_path, ()):
-                if not _poc_weakness_compatible(row_cwe, security_predicate, entry.cwe_id, entry.security_predicate):
-                    continue
-                ent_fams = _poc_weakness_families(entry.cwe_id, entry.security_predicate)
-                both_fams_match = bool(row_fams and ent_fams and (row_fams & ent_fams))
-                exact_cwe = bool(row_cwe and entry.cwe_id and row_cwe == entry.cwe_id)
-                max_dist = 15 if (both_fams_match or exact_cwe) else 5
-
-                for anch_line, is_primary in entry.anchors.get(r_path, ()):
-                    matched = False
-                    dist = 999
-                    if r_line is not None and anch_line is not None:
-                        if is_iac and (r_line == 1 or anch_line == 1):
-                            if both_fams_match or exact_cwe:
-                                matched = True
-                                dist = 0 if r_line == anch_line else 5
-                            elif r_line == anch_line and row_cwe is None and entry.cwe_id is None:
-                                matched = True
-                                dist = 0
-                        elif abs(r_line - anch_line) <= max_dist:
-                            matched = True
-                            dist = abs(r_line - anch_line)
-                    elif is_iac and (r_line in (None, 1) or anch_line in (None, 1)):
-                        if both_fams_match or exact_cwe:
-                            matched = True
-                            dist = 0
-                    elif r_line is None and anch_line is None and (both_fams_match or exact_cwe):
-                        matched = True
-                        dist = 0
-
-                    if matched:
-                        score_key = (
-                            1 if (exact_cwe or both_fams_match) else 0,
-                            1 if is_primary else 0,
-                            1 if dist <= 3 else 0,
-                            POC_STATUS_RANK.get(entry.status, 0),
-                            -dist,
-                        )
-                        if best_loc_match is None or (score_key, entry.status) > (best_loc_match[0], best_loc_match[1]):
-                            best_loc_match = (score_key, entry.status)
-
-        return best_loc_match[1] if best_loc_match is not None else None
+        if fallback_status:
+            if downstream is not None:
+                return downstream.resolve_poc_detail(fallback_status=fallback_status)
+            return {
+                "status": fallback_status,
+                "omitted_by_budget": False,
+                "execution": "not_performed_by_policy",
+                "execution_policy": None,
+                "runtime_verified": False,
+                "reason": None,
+                "one_line_command": None,
+                "entrypoint": None,
+                "control_entrypoint": None,
+                "source_file": None,
+                "source_code": None,
+                "standalone_file": None,
+                "standalone_code": None,
+            }
+        return None
 
 
 def _extract_anchor_pairs(value: Any) -> list[tuple[str, int | None]]:
@@ -917,6 +928,9 @@ def build_poc_outcome_joiner(
     source_digests: dict[str, str] | None = None,
 ) -> PocOutcomeJoiner:
     joiner = PocOutcomeJoiner()
+    joiner.omitted_claims.update(downstream.poc_omitted_claims)
+    joiner.detail_by_claim.update(downstream.poc_by_claim)
+    joiner.detail_by_finding.update(downstream.poc_by_finding)
 
     def _rec_digest(path: Path | None) -> None:
         if source_digests is None or path is None or not path.is_file():
@@ -1154,6 +1168,9 @@ def build_poc_outcome_joiner(
             p_path = poc_att.out_dir / rel_cand
             p_doc = safe_read_json(p_path)
             if isinstance(p_doc, Mapping):
+                for oc in p_doc.get("omitted_claims") or ():
+                    if oc:
+                        joiner.omitted_claims.add(str(oc).strip())
                 rows = p_doc.get("candidates") or p_doc.get("items") or p_doc.get("poc_outcomes")
                 if isinstance(rows, list):
                     _rec_digest(p_path)
@@ -1662,9 +1679,9 @@ def build_critical_sast_tracker(
                         fl_steps.append(f"{fp}:{fln}" if fln else fp)
             if fl_steps:
                 taint_summary = " -> ".join(dict.fromkeys(fl_steps))
-        elif "[" in msg and "](" in msg:
-            clean_msg = re.sub(r"\[([^\]]+)\]\(\d+\)", r"\1", msg)
-            msg = clean_msg
+        if "[" in msg and "](" in msg:
+            msg = re.sub(r"\[([^\]]+)\]\(\d+\)", r"\1", msg)
+        msg = clean_tracker_str(msg)
 
         symbol = str(pay.get("procedure") or "").strip() or _lookup_enclosing_symbol(symbol_spans, path, sline)
         tool_lbl = canonical_tool_name(scanner)
@@ -1691,7 +1708,9 @@ def build_critical_sast_tracker(
             combined_desc = f"{msg} {rich_desc}".strip()
             if primary_cwe is None:
                 primary_cwe = _infer_cwe_from_cve_description(combined_desc)
-            sca_msg = rich_desc if (rich_desc and "a lead, not a confirmed" in msg) else msg
+            sca_msg = clean_tracker_str(rich_desc if (rich_desc and "a lead, not a confirmed" in msg) else msg)
+            if "[" in sca_msg and "](" in sca_msg:
+                sca_msg = re.sub(r"\[([^\]]+)\]\(\d+\)", r"\1", sca_msg)
             if is_high_crit:
                 sca_obs_by_cve[cve_id].append(
                     RawSignalHit(
@@ -1936,16 +1955,36 @@ def build_critical_sast_tracker(
         loc_candidates.extend(extra_locations)
         obs_poc = best_poc_status([st.poc_status for st in statuses])
 
-        def _joined_poc(*, allow_loc: bool) -> str | None:
+        def _joined_enrichment() -> dict[str, Any]:
             resolved = poc_joiner.resolve(
                 claim_ids=claim_ids,
                 finding_ids=finding_ids,
-                package_ids=pkg_ids,
-                locations=loc_candidates,
-                cwe_id=row_cwe,
-                allow_location_fallback=allow_loc,
             )
-            return best_poc_status([obs_poc, resolved])
+            poc_st = best_poc_status([obs_poc, resolved])
+            if poc_st is None and poc_joiner.is_omitted(claim_ids=claim_ids, finding_ids=finding_ids):
+                poc_det = poc_joiner.resolve_detail(
+                    claim_ids=claim_ids,
+                    finding_ids=finding_ids,
+                    downstream=downstream,
+                )
+                poc_omitted = True
+            else:
+                poc_det = poc_joiner.resolve_detail(
+                    claim_ids=claim_ids,
+                    finding_ids=finding_ids,
+                    fallback_status=poc_st,
+                    downstream=downstream,
+                )
+                poc_omitted = bool(poc_det.get("omitted_by_budget")) if isinstance(poc_det, Mapping) else False
+            return {
+                "poc_status": poc_st,
+                "poc_omitted_by_budget": poc_omitted,
+                "poc_detail": poc_det,
+                "remediation": downstream.resolve_remediation(claim_ids=claim_ids, finding_ids=finding_ids),
+                "dossier_sources": downstream.resolve_dossier_sources(claim_ids=claim_ids, finding_ids=finding_ids),
+            }
+
+        enriched = _joined_enrichment()
 
         if any(st.status == STATUS_REAL_ISSUE for st in statuses):
             win = next(st for st in statuses if st.status == STATUS_REAL_ISSUE)
@@ -1959,8 +1998,8 @@ def build_critical_sast_tracker(
                 "blue_stance": win.blue_stance,
                 "judge_verdict": win.judge_verdict,
                 "adjudicated_state": win.adjudicated_state,
-                "poc_status": _joined_poc(allow_loc=True),
-                "rationale": win.rationale,
+                **enriched,
+                "rationale": normalize_redacted_text(win.rationale),
             }
 
         target_count = max(1, admitted_expected) if saa_by_obs else len(obs_ids)
@@ -1976,8 +2015,8 @@ def build_critical_sast_tracker(
                 "blue_stance": win.blue_stance,
                 "judge_verdict": win.judge_verdict,
                 "adjudicated_state": win.adjudicated_state,
-                "poc_status": _joined_poc(allow_loc=False),
-                "rationale": win.rationale,
+                **enriched,
+                "rationale": normalize_redacted_text(win.rationale),
             }
 
         # Symbol-reachable CVE confirmed directly by Dependency Intelligence call-graph analysis
@@ -1992,7 +2031,7 @@ def build_critical_sast_tracker(
                 "blue_stance": None,
                 "judge_verdict": None,
                 "adjudicated_state": "symbol_reachable",
-                "poc_status": _joined_poc(allow_loc=True),
+                **enriched,
                 "rationale": "Vulnerable symbol call chain verified reachable from first-party target code.",
             }
 
@@ -2013,8 +2052,8 @@ def build_critical_sast_tracker(
             "blue_stance": win.blue_stance if win else None,
             "judge_verdict": win.judge_verdict if win else None,
             "adjudicated_state": win.adjudicated_state if win else None,
-            "poc_status": _joined_poc(allow_loc=True),
-            "rationale": win.rationale if win else None,
+            **enriched,
+            "rationale": normalize_redacted_text(win.rationale) if win else None,
         }
 
     # Add SAST & IaC clusters
@@ -2265,6 +2304,10 @@ def _render_sast_record_details(row: Mapping[str, Any]) -> str:
         live_bits.append(f"Adjudication: <code>{esc(row['adjudicated_state'])}</code>")
     if row.get("poc_status"):
         live_bits.append(f"PoC: <code>{esc(row['poc_status'])}</code>")
+    if row.get("remediation"):
+        rem_st = row["remediation"].get("validation_status") or row["remediation"].get("plan_status")
+        if rem_st:
+            live_bits.append(f"Remediation: <code>{esc(rem_st)}</code>")
     if row.get("package_ids"):
         live_bits.append("Lead package: " + ", ".join(f"<code>{esc(p)}</code>" for p in row["package_ids"][:2]))
     if row.get("claim_ids"):
@@ -2273,6 +2316,9 @@ def _render_sast_record_details(row: Mapping[str, Any]) -> str:
         live_bits.append("Finding: " + ", ".join(f"<code>{esc(f)}</code>" for f in row["finding_ids"][:2]))
 
     rat_html = f"<br><strong>Review rationale:</strong> {esc(row['rationale'])}" if row.get("rationale") else ""
+    poc_html = render_poc_details_html(row.get("poc_detail"))
+    rem_html = render_remediation_details_html(row.get("remediation"))
+    src_html = render_dossier_sources_html(row.get("dossier_sources"))
 
     return (
         "<details><summary>Record</summary>"
@@ -2280,6 +2326,7 @@ def _render_sast_record_details(row: Mapping[str, Any]) -> str:
         f"<strong>Merged alerts:</strong> <b>{int(row['raw_alert_count'])}</b><br>"
         f"<strong>Rule IDs:</strong> {rules_html}{taint_line}{cs_line}</p>"
         f"<p>{'<br>'.join(live_bits)}{rat_html}</p>"
+        f"{poc_html}{rem_html}{src_html}"
         f"<p><strong>Observations:</strong> {obs_html}</p>"
         "</details>"
     )
@@ -2341,11 +2388,7 @@ def _render_critical_sast_html(
         primary_rule = row["rule_ids"][0] if row["rule_ids"] else ""
         extra_rules = f" (+{len(row['rule_ids']) - 1})" if len(row["rule_ids"]) > 1 else ""
         rule_badge = f"<small class=\"muted\"><code>{esc(primary_rule)}</code>{esc(extra_rules)}</small><br>" if primary_rule else ""
-        poc_badge = (
-            f'<br><small><span class="tool-chip">PoC: <code>{esc(str(row["poc_status"]))}</code></span></small>'
-            if row.get("poc_status")
-            else ""
-        )
+        status_chips = render_status_chips_html(row.get("poc_status"), row.get("remediation"))
 
         tr_lines.append(
             f'<tr id="sast-{fid}" data-status="{esc(row["status"])}" '
@@ -2353,7 +2396,7 @@ def _render_critical_sast_html(
             f'data-component="{esc(row["component"])}" data-category="{esc(row["vuln_class"])}" '
             f'data-asvs="{esc(row["asvs_data"])}">'
             f'<td class="num"><a href="#sast-{fid}">{fid}</a></td>'
-            f"<td>{render_status_pill(str(row['status']))}{poc_badge}</td>"
+            f"<td>{render_status_pill(str(row['status']))}{status_chips}</td>"
             f"<td>{render_sev_pill(str(row['severity']))}</td>"
             f'<td class="area"><code>{esc(row["location"])}</code>{sym_html}</td>'
             f"<td>{tools_chips}</td>"
@@ -2391,8 +2434,12 @@ def _render_critical_sast_html(
         f"<div><strong>{raw_total} &rarr; {total}</strong>alerts &rarr; deduplicated</div>"
         f"<div><strong>{multi_cnt}</strong>multi-tool corroborated</div>"
         "</div>",
-        f'<p class="note"><strong>Progressive SAST &amp; SCA verification tracker.</strong> Observed at {esc(observed_at)} '
-        f"(stage: <code>{esc(stage)}</code>). Each deduplicated lead updates live across ISR lead triage, Red/Blue/Verifier/Judge "
+        (
+            f'<p class="note"><strong>Progressive SAST &amp; SCA verification tracker.</strong> Stage: <code>{esc(stage)}</code>. '
+            if is_epoch_placeholder(observed_at)
+            else f'<p class="note"><strong>Progressive SAST &amp; SCA verification tracker.</strong> Observed at {esc(observed_at)} (stage: <code>{esc(stage)}</code>). '
+        )
+        + "Each deduplicated lead updates live across ISR lead triage, Red/Blue/Verifier/Judge "
         "review cells, R5 claim-ledger adjudication, PoC generation, and final report publication.</p>",
         f'<nav><a href="#breakdown">Signal breakdown</a> &nbsp;&middot;&nbsp; <a href="#inventory">Go to the {total} findings</a> '
         '&nbsp;&middot;&nbsp; <a href="#sources">Sources and filtering rules</a></nav>',

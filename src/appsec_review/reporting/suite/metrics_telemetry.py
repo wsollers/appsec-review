@@ -10,6 +10,7 @@ matrix with expandable drilldowns, and collapsible epistemic custody drawers.
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+import re
 from typing import Any
 
 from ._common import (
@@ -240,9 +241,207 @@ def _normalize_cgroup(raw: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+_REDACTED_RE = re.compile(r"<redacted:[^>]*>", re.IGNORECASE)
+
+
+def _scrub_redacted_any(obj: Any) -> Any:
+    if isinstance(obj, str):
+        return _REDACTED_RE.sub("[REDACTED]", obj)
+    if isinstance(obj, Mapping):
+        return {_scrub_redacted_any(k): _scrub_redacted_any(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_scrub_redacted_any(x) for x in obj]
+    if isinstance(obj, tuple):
+        return tuple(_scrub_redacted_any(x) for x in obj)
+    return obj
+
+
+def _normalize_retrieval(raw: Mapping[str, Any]) -> dict[str, Any]:
+    r = _as_map(raw)
+    total = _to_int(
+        r.get("total_queries") if r.get("total_queries") is not None else r.get("count"),
+        0,
+    )
+    snap_pct = _to_opt_float(r.get("snapshot_hit_rate_pct"))
+    hits = _to_int(r.get("snapshot_cache_hits"), 0)
+    misses = _to_int(r.get("snapshot_cache_misses"), 0)
+    if snap_pct is None and (hits + misses) > 0:
+        snap_pct = round(100.0 * hits / (hits + misses), 2)
+
+    shard_pct = _to_opt_float(r.get("shard_pruning_pct"))
+    cand = _to_int(r.get("shards_candidate"), 0)
+    opened = _to_int(r.get("shards_opened"), 0)
+    if shard_pct is None and cand > 0:
+        shard_pct = round(100.0 * max(0, cand - opened) / cand, 2)
+
+    route_pct = _to_opt_float(r.get("route_table_hit_rate_pct"))
+    rhits = _to_int(r.get("route_hits"), 0)
+    rlookups = _to_int(r.get("route_lookups"), 0)
+    if route_pct is None and rlookups > 0:
+        route_pct = round(100.0 * rhits / rlookups, 2)
+
+    return {
+        **dict(r),
+        "total_queries": total,
+        "snapshot_hit_rate_pct": snap_pct,
+        "shard_pruning_pct": shard_pct,
+        "route_table_hit_rate_pct": route_pct,
+    }
+
+
+def _parse_iso_epoch(ts: Any) -> float | None:
+    if not ts or not isinstance(ts, str):
+        return None
+    s = ts.strip()
+    if not s:
+        return None
+    try:
+        from datetime import datetime as _dt
+        return _dt.fromisoformat(s.replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def _compute_dispatch_timing(
+    run_row: Mapping[str, Any],
+    parallel: Mapping[str, Any],
+    jobs: list[Mapping[str, Any]],
+) -> dict[str, Any]:
+    cal_wall_s = (
+        _to_opt_float(run_row.get("wall_clock_s"))
+        or _to_opt_float(run_row.get("wall_clock_duration_s"))
+        or _to_opt_float(parallel.get("wall_clock_s"))
+    )
+    active_s = _to_opt_float(run_row.get("active_dispatch_wall_s"))
+    idle_s = _to_opt_float(run_row.get("inter_dispatch_idle_s"))
+    dispatches_raw = run_row.get("dagster_dispatches")
+    if isinstance(dispatches_raw, list):
+        dispatch_cnt = len(dispatches_raw)
+    else:
+        dispatch_cnt = _to_int(dispatches_raw, 0)
+
+    if (active_s is None or idle_s is None or dispatch_cnt == 0) and jobs:
+        ivs: list[tuple[float, float]] = []
+        for j in jobs:
+            st = _parse_iso_epoch(j.get("started_at"))
+            ft = _parse_iso_epoch(j.get("finished_at"))
+            if st is not None and ft is not None and ft >= st:
+                ivs.append((st, ft))
+        if ivs:
+            ivs.sort()
+            clusters: list[list[float]] = []
+            for st, ft in ivs:
+                if not clusters or (st - clusters[-1][1]) > 300.0:
+                    clusters.append([st, ft])
+                else:
+                    clusters[-1][1] = max(clusters[-1][1], ft)
+            span_calc = clusters[-1][1] - clusters[0][0]
+            act_calc = sum(c[1] - c[0] for c in clusters)
+            if cal_wall_s is None or cal_wall_s <= 0:
+                cal_wall_s = span_calc
+            if active_s is None:
+                active_s = act_calc
+            if idle_s is None:
+                idle_s = max(0.0, (cal_wall_s or span_calc) - act_calc)
+            if dispatch_cnt == 0:
+                dispatch_cnt = len(clusters)
+
+    return {
+        "wall_clock_s": cal_wall_s,
+        "active_dispatch_wall_s": active_s,
+        "inter_dispatch_idle_s": idle_s if idle_s is not None else 0.0,
+        "dispatch_count": max(1, dispatch_cnt) if (cal_wall_s or jobs) else 0,
+    }
+
+
+def _compute_semantic_job_counts(
+    run_row: Mapping[str, Any],
+    jobs: list[Mapping[str, Any]] | None = None,
+) -> dict[str, int]:
+    jsnap = _as_map(run_row.get("jobs_snapshot"))
+    jfs = _as_map(run_row.get("jobs_filesystem_scan"))
+    jlist = jobs or []
+
+    inst_total = _to_int(
+        jsnap.get("instances_total") or jfs.get("instances_total"),
+        len(jlist) if jlist else _to_int(jsnap.get("total"), 0),
+    )
+    retried_jobs = _to_int(jsnap.get("retried_jobs"), 0)
+
+    if jlist:
+        by_jid: dict[str, list[Mapping[str, Any]]] = {}
+        for j in jlist:
+            jid = str(j.get("job_id") or "")
+            if jid:
+                by_jid.setdefault(jid, []).append(j)
+        sem_count = len(by_jid)
+        raw_tot = _to_int(jsnap.get("total"), sem_count)
+        raw_comp = _to_int(jsnap.get("completed"), 0)
+        # If jsnap.total counted instances (51) rather than semantic jobs (46), normalize to semantic jobs
+        if sem_count > 0 and raw_tot > sem_count and raw_tot == len(jlist):
+            sem_total = sem_count
+            sem_failed = sum(
+                1
+                for grp in by_jid.values()
+                if any(str(x.get("terminal_status") or "").upper() == "FAILED" for x in grp)
+            )
+            sem_running = sum(
+                1
+                for grp in by_jid.values()
+                if any(str(x.get("terminal_status") or "").upper() in _NON_TERMINAL_STATUSES for x in grp)
+            )
+            sem_completed = max(0, sem_total - sem_failed - sem_running)
+        else:
+            sem_total = raw_tot if raw_tot > 0 else sem_count
+            has_explicit_comp = "completed" in jsnap and jsnap.get("completed") is not None
+            if has_explicit_comp:
+                sem_completed = max(0, raw_comp)
+            else:
+                sem_failed = sum(
+                    1
+                    for grp in by_jid.values()
+                    if any(str(x.get("terminal_status") or "").upper() == "FAILED" for x in grp)
+                )
+                sem_running = sum(
+                    1
+                    for grp in by_jid.values()
+                    if any(str(x.get("terminal_status") or "").upper() in _NON_TERMINAL_STATUSES for x in grp)
+                )
+                sem_completed = max(0, sem_count - sem_failed - sem_running)
+        if retried_jobs == 0:
+            retried_jobs = sum(
+                1
+                for grp in by_jid.values()
+                if any(
+                    _to_int(x.get("attempt_count"), 1) > 1
+                    or (str(x.get("attempt") or "") not in ("", "attempt_0001"))
+                    for x in grp
+                )
+            )
+        return {
+            "total": sem_total,
+            "completed": sem_completed,
+            "instances_total": max(inst_total, len(jlist)),
+            "retried_jobs": retried_jobs,
+        }
+
+    raw_tot = _to_int(jsnap.get("total"), inst_total)
+    raw_comp = _to_int(jsnap.get("completed"), 0)
+    sem_jfs = _to_int(jfs.get("jobs_total") or jfs.get("semantic_jobs_total"), 0)
+    if sem_jfs > 0 and raw_tot > sem_jfs and raw_tot == inst_total:
+        raw_comp = min(sem_jfs, raw_comp)
+        raw_tot = sem_jfs
+    return {
+        "total": raw_tot,
+        "completed": raw_comp,
+        "instances_total": max(inst_total, raw_tot),
+        "retried_jobs": retried_jobs,
+    }
+
+
 def _normalize_bundle(bundle: Mapping[str, Any]) -> dict[str, Any]:
     """Normalize either an ``extract_multi_run_bundle`` result or a bare ``extracted_data`` dict."""
-    root = _as_map(bundle)
+    root = _as_map(_scrub_redacted_any(bundle))
     if "extracted_data" in root and isinstance(root.get("extracted_data"), Mapping):
         extracted = _as_map(root["extracted_data"])
         prov_notes_top = [str(x) for x in _as_list(root.get("provenance_notes")) if x]
@@ -311,9 +510,18 @@ def _normalize_bundle(bundle: Mapping[str, Any]) -> dict[str, Any]:
     crit_set = {str(x) for x in _as_list(parallel.get("critical_path_jobs")) if x}
 
     raw_jobs = [j for j in _as_list(s2.get("jobs")) if isinstance(j, Mapping)]
+    default_llm_by_jid: dict[str, int] = {}
+    inst_cnt_by_jid: dict[str, int] = {}
+    for rj in raw_jobs:
+        rjid = str(rj.get("job_id") or "unknown_job")
+        inst_cnt_by_jid[rjid] = inst_cnt_by_jid.get(rjid, 0) + 1
+        if str(rj.get("instance") or "default") == "default":
+            default_llm_by_jid[rjid] = _to_int(_as_map(rj.get("llm")).get("calls_total"), 0)
+
     enriched_jobs: list[dict[str, Any]] = []
     for j in raw_jobs:
         jid = str(j.get("job_id") or "unknown_job")
+        inst_name = str(j.get("instance") or "default")
         st_code, st_name = JOB_TO_STAGE.get(jid, ("Other", "Other"))
         llm = _as_map(j.get("llm"))
         span = _as_map(spans_by_job.get(jid))
@@ -321,16 +529,32 @@ def _normalize_bundle(bundle: Mapping[str, Any]) -> dict[str, Any]:
         warm = _as_map(llm.get("warm_client_reuse"))
         err_raw = j.get("error")
         err_str = str(err_raw) if err_raw is not None and str(err_raw).strip() else None
+        j_calls_tot = _to_int(llm.get("calls_total"), 0)
+        is_shared_llm = bool(j.get("llm_invocations_shared")) or (
+            inst_name != "default"
+            and inst_cnt_by_jid.get(jid, 1) > 1
+            and j_calls_tot > 0
+            and j_calls_tot == default_llm_by_jid.get(jid, -1)
+        )
+        att_str = str(j.get("attempt") or "")
+        att_cnt = _to_int(
+            j.get("attempt_count"),
+            int(att_str.split("_")[-1]) if att_str.startswith("attempt_") and att_str.split("_")[-1].isdigit() else 1,
+        )
 
         enriched_jobs.append(
             {
                 "job_id": jid,
-                "instance": str(j.get("instance") or "default"),
+                "instance": inst_name,
+                "is_unit_instance": bool(j.get("is_unit_instance")) or (inst_name != "default"),
+                "llm_invocations_shared": is_shared_llm,
+                "attempt_count": att_cnt,
+                "prior_attempts": _as_list(j.get("prior_attempts")),
                 "stage_code": st_code,
                 "stage_name": st_name,
                 "terminal_status": str(j.get("terminal_status") or "UNKNOWN"),
                 "sealed_current": bool(j.get("sealed_current")),
-                "attempt": str(j.get("attempt") or ""),
+                "attempt": att_str,
                 "started_at": str(j.get("started_at") or ""),
                 "finished_at": str(j.get("finished_at") or ""),
                 "duration_s": _to_float(j.get("duration_s"), 0.0),
@@ -376,6 +600,15 @@ def _normalize_bundle(bundle: Mapping[str, Any]) -> dict[str, Any]:
             seen_notes.add(note)
             provenance_notes.append(note)
 
+    raw_ret = (
+        _as_map(run.get("retrieval_queries"))
+        or _as_map(s4.get("retrieval_queries"))
+        or _as_map(s2.get("retrieval_queries"))
+    )
+    norm_ret = _normalize_retrieval(raw_ret)
+    job_counts = _compute_semantic_job_counts(run, enriched_jobs)
+    dispatch_timing = _compute_dispatch_timing(run, parallel, enriched_jobs)
+
     return {
         "primary_run_id": primary_id,
         "run_order": run_order,
@@ -388,6 +621,9 @@ def _normalize_bundle(bundle: Mapping[str, Any]) -> dict[str, Any]:
         "s4": s4,
         "s4_next": s4_next,
         "jobs": enriched_jobs,
+        "retrieval": norm_ret,
+        "job_counts": job_counts,
+        "dispatch_timing": dispatch_timing,
         "provenance_notes": provenance_notes,
     }
 
@@ -404,14 +640,22 @@ def _build_health_gates(ctx: Mapping[str, Any]) -> list[dict[str, Any]]:
     jsnap = _as_map(run.get("jobs_snapshot"))
     gaps = _as_map(run.get("gaps"))
     cgroup = ctx["cgroup"]
-    ret = _as_map(s4.get("retrieval_queries")) or _as_map(ctx["s2"].get("retrieval_queries"))
+    ret = ctx["retrieval"]
+    jc = ctx["job_counts"]
 
     run_status = str(run.get("run_status") or "UNKNOWN").upper()
     failed_jobs = [j for j in jobs if str(j["terminal_status"]).upper() == "FAILED"]
     gaps_jobs = [j for j in jobs if str(j["terminal_status"]).upper() == "COMPLETED_WITH_GAPS"]
-    total_jobs = _to_int(jsnap.get("total"), len(jobs))
-    completed_jobs = _to_int(jsnap.get("completed"), len(jobs) - len(failed_jobs))
+    total_jobs = jc["total"]
+    completed_jobs = jc["completed"]
+    inst_total = jc["instances_total"]
+    retried_cnt = jc["retried_jobs"]
     remaining_jobs = _to_int(jsnap.get("remaining"), 0)
+    inst_note = (
+        f" · {inst_total} inst" + (f" ({retried_cnt} retried)" if retried_cnt > 0 else "")
+        if inst_total > total_jobs or retried_cnt > 0
+        else ""
+    )
 
     # Gate 1: Run / Job Execution Status
     if failed_jobs or run_status == "FAILED":
@@ -433,12 +677,12 @@ def _build_health_gates(ctx: Mapping[str, Any]) -> list[dict[str, Any]]:
     elif gaps_jobs:
         g1_state = "warn"
         g1_metric = f"{completed_jobs}/{total_jobs}"
-        g1_sub = f"0 failed · {len(gaps_jobs)} with gaps"
+        g1_sub = f"0 failed · {len(gaps_jobs)} with gaps{inst_note}"
         g1_facet = "gaps"
     else:
         g1_state = "pass"
         g1_metric = f"{completed_jobs}/{total_jobs}"
-        g1_sub = "All scheduled jobs succeeded"
+        g1_sub = f"All scheduled jobs succeeded{inst_note}"
         g1_facet = "all"
 
     # Gate 2: LLM Timeouts & Retries
@@ -837,9 +1081,13 @@ def _render_pulse_card(run_row: Mapping[str, Any], badge_label: str, card_cls: s
     llm = _as_map(run_row.get("llm"))
     gaps = _as_map(run_row.get("gaps"))
 
-    wall_s = _to_opt_float(run_row.get("wall_clock_duration_s"))
-    completed = _to_int(jsnap.get("completed"), 0)
-    total = _to_int(jsnap.get("total"), _to_int(jfs.get("instances_total"), 0))
+    act_s = _to_opt_float(run_row.get("active_dispatch_wall_s"))
+    cal_s = _to_opt_float(run_row.get("wall_clock_s")) or _to_opt_float(run_row.get("wall_clock_duration_s"))
+    idle_s = _to_opt_float(run_row.get("inter_dispatch_idle_s")) or 0.0
+    wall_s = act_s if (act_s and idle_s > 900.0) else (cal_s or act_s)
+    jc_p = _compute_semantic_job_counts(run_row)
+    completed = jc_p["completed"]
+    total = jc_p["total"]
     failed_cnt = _to_int(_as_map(jsnap.get("by_status")).get("FAILED"), 0)
     calls = _to_int(llm.get("calls_total"), 0)
     to_cnt = _to_int(llm.get("timed_out"), 0)
@@ -884,8 +1132,8 @@ def _render_subsystem_cards(ctx: Mapping[str, Any]) -> str:
 
     llm = _as_map(run.get("llm"))
     gaps = _as_map(run.get("gaps"))
-    ret = _as_map(s4.get("retrieval_queries")) or _as_map(s2.get("retrieval_queries"))
-    wc = _as_map(s4.get("work_counters"))
+    ret = ctx["retrieval"]
+    wc = _as_map(s4.get("work_counters")) or _as_map(run.get("work_counters"))
     adm = _as_map(s4.get("resource_admissions"))
     spans = _as_map(s4.get("resource_spans"))
 
@@ -901,10 +1149,42 @@ def _render_subsystem_cards(ctx: Mapping[str, Any]) -> str:
     fail_w = 100.0 * (fail_cnt + other_cnt) / denom
 
     err_classes = _as_map(llm.get("error_classes"))
+    fail_cats = _as_map(llm.get("failure_categories"))
     retry_reasons = _as_map(llm.get("retry_reasons"))
     failure_codes = _as_map(llm.get("failure_codes"))
     cyber_rej = _to_int(llm.get("cyber_filter_rejections"), 0)
-    invalid_schema = _to_int(llm.get("invalid_output_calls"), 0)
+    invalid_schema = _to_int(
+        llm.get("invalid_output_calls")
+        if llm.get("invalid_output_calls") is not None
+        else (err_classes.get("ModelOutputError") or fail_cats.get("schema")),
+        0,
+    )
+    rem_map = _as_map(llm.get("response_remediation"))
+    ev_counts = _as_map(s4.get("event_counts")) or _as_map(run.get("event_counts"))
+    rem_started = _to_int(
+        rem_map.get("started")
+        if rem_map.get("started") is not None
+        else ev_counts.get("LLM_RESPONSE_REMEDIATION_STARTED"),
+        0,
+    )
+    rem_succeeded = _to_int(
+        rem_map.get("succeeded")
+        if rem_map.get("succeeded") is not None
+        else ev_counts.get("LLM_RESPONSE_REMEDIATION_SUCCEEDED"),
+        0,
+    )
+    rem_exhausted = _to_int(
+        rem_map.get("exhausted")
+        if rem_map.get("exhausted") is not None
+        else ev_counts.get("LLM_RESPONSE_REMEDIATION_EXHAUSTED"),
+        0,
+    )
+    rem_input_shape = _to_int(
+        rem_map.get("input_shape_remediated")
+        if rem_map.get("input_shape_remediated") is not None
+        else ev_counts.get("LLM_INPUT_SHAPE_REMEDIATED"),
+        0,
+    )
 
     if calls_total > 0:
         err_pills = "".join(
@@ -914,7 +1194,14 @@ def _render_subsystem_cards(ctx: Mapping[str, Any]) -> str:
         if cyber_rej > 0:
             err_pills += f'<span class="mini-pill mp-red">cyber_filter: <strong>{fmt_int(cyber_rej)}</strong></span>'
         if invalid_schema > 0:
-            err_pills += f'<span class="mini-pill mp-red">invalid_schema: <strong>{fmt_int(invalid_schema)}</strong></span>'
+            err_pills += f'<span class="mini-pill mp-red">invalid_output_calls: <strong>{fmt_int(invalid_schema)}</strong></span>'
+        if rem_started > 0 or rem_succeeded > 0 or rem_exhausted > 0:
+            err_pills += (
+                f'<span class="mini-pill mp-teal">response_remediation: '
+                f'<strong>{fmt_int(rem_started)} started / {fmt_int(rem_succeeded)} ok / {fmt_int(rem_exhausted)} exh</strong>'
+                + (f' (+{fmt_int(rem_input_shape)} shape)' if rem_input_shape > 0 else '')
+                + '</span>'
+            )
         if not err_pills:
             err_pills = '<span class="mini-pill mp-green">0 error classes recorded</span>'
 
@@ -959,8 +1246,15 @@ def _render_subsystem_cards(ctx: Mapping[str, Any]) -> str:
     )
     lat_global = _as_map(llm.get("latency"))
     q_global = _as_map(llm.get("queue_delay"))
-    cs_global = _as_map(llm.get("cold_start"))
     warm_global = _as_map(llm.get("warm_client_reuse"))
+    cs_global = _as_map(warm_global.get("cold_start_non_reused_ms")) or _as_map(llm.get("cold_start"))
+    g_p50 = _to_opt_float(lat_global.get("p50_ms"))
+    g_p95 = _to_opt_float(lat_global.get("p95_ms"))
+    g_p90 = _to_opt_float(lat_global.get("p90_ms") or llm.get("p90_ms"))
+    g_p90_est = False
+    if g_p90 is None and g_p50 is not None and g_p95 is not None:
+        g_p90 = g_p50 + (g_p95 - g_p50) * (40.0 / 45.0)
+        g_p90_est = True
 
     if sorted_models:
         lane_rows = []
@@ -989,6 +1283,8 @@ def _render_subsystem_cards(ctx: Mapping[str, Any]) -> str:
             f'<div class="kv-grid-2">'
             f'  <div class="kv-row"><span class="kv-k">Queue Delay p95</span><span class="kv-v mono">{esc(fmt_ms(q_global.get("p95_ms")))}</span></div>'
             f'  <div class="kv-row"><span class="kv-k">Cold Start p95</span><span class="kv-v mono">{esc(fmt_ms(cs_global.get("p95_ms")))}</span></div>'
+            f'  <div class="kv-row"><span class="kv-k">Global p90{" (est)" if g_p90_est else ""}</span><span class="kv-v mono">{esc(fmt_ms(g_p90))}</span></div>'
+            f'  <div class="kv-row"><span class="kv-k">Global Max</span><span class="kv-v mono">{esc(fmt_ms(lat_global.get("max_ms")))}</span></div>'
             f'</div>'
             f'<div class="sub-label">Active Model Lanes ({len(sorted_models)})</div>'
             f'<div class="lane-list">{"".join(lane_rows)}</div>'
@@ -1004,8 +1300,10 @@ def _render_subsystem_cards(ctx: Mapping[str, Any]) -> str:
     fsync_calls = sum(_to_int(v, 0) for k, v in wc.items() if "fsync" in str(k).lower())
     if fsync_calls == 0:
         fsync_calls = sum(_to_int(j.get("span_fsync"), 0) for j in ctx["jobs"])
-    bytes_hashed = _to_int(wc.get("target_bytes_hashed") or wc.get("bytes_hashed"), 0)
-    graph_writes = _to_int(wc.get("graph_writes") or wc.get("code_graph_writes"), 0)
+    bytes_hashed = _to_int(wc.get("target_hash_bytes") or wc.get("target_bytes_hashed") or wc.get("bytes_hashed"), 0)
+    entities_written = _to_int(wc.get("entities_written") or wc.get("graph_writes") or wc.get("code_graph_writes"), 0)
+    copy_bytes = _to_int(wc.get("copy_bytes"), 0)
+    native_out_bytes = _to_int(wc.get("native_output_bytes"), 0)
     adm_cnt = _to_int(adm.get("count"), 0)
     span_cnt = _to_int(spans.get("count"), 0)
 
@@ -1019,11 +1317,11 @@ def _render_subsystem_cards(ctx: Mapping[str, Any]) -> str:
         f'  <div class="kv-row"><span class="kv-k">Snapshot Hit Rate</span><span class="kv-v mono">{esc(_fmt_pct(ret_snap))}</span></div>'
         f'  <div class="kv-row"><span class="kv-k">Shard Pruning</span><span class="kv-v mono">{esc(_fmt_pct(ret_shard))}</span></div>'
         f'  <div class="kv-row"><span class="kv-k">Route Table Hit</span><span class="kv-v mono">{esc(_fmt_pct(ret_route))}</span></div>'
-        f'  <div class="kv-row"><span class="kv-k">Tree-Sitter Files</span><span class="kv-v mono">{esc(fmt_int(cgroup.get("files_parsed")))}</span></div>'
+        f'  <div class="kv-row"><span class="kv-k">Entities Written</span><span class="kv-v mono">{esc(fmt_int(entities_written) if entities_written else "—")}</span></div>'
+        f'  <div class="kv-row"><span class="kv-k">Copy / Native Out</span><span class="kv-v mono">{esc((_fmt_si_bytes(copy_bytes) + " / " + _fmt_si_bytes(native_out_bytes)) if (copy_bytes or native_out_bytes) else "—")}</span></div>'
         f'  <div class="kv-row"><span class="kv-k">Target Hashed</span><span class="kv-v mono">{esc(_fmt_si_bytes(bytes_hashed) if bytes_hashed else "—")}</span></div>'
         f'  <div class="kv-row"><span class="kv-k">Admissions / Spans</span><span class="kv-v mono">{fmt_int(adm_cnt)} / {fmt_int(span_cnt)}</span></div>'
-        f'  <div class="kv-row"><span class="kv-k">Graph Writes</span><span class="kv-v mono">{esc(fmt_int(graph_writes) if graph_writes else "—")}</span></div>'
-        f'  <div class="kv-row"><span class="kv-k">OOM Events</span><span class="kv-v mono">{fmt_int(_to_int(cgroup.get("oom_events"), 0) + _to_int(cgroup.get("oom_kill_events"), 0))}</span></div>'
+        f'  <div class="kv-row"><span class="kv-k">Tree-Sitter / OOM</span><span class="kv-v mono">{esc(fmt_int(cgroup.get("files_parsed")))} / {fmt_int(_to_int(cgroup.get("oom_events"), 0) + _to_int(cgroup.get("oom_kill_events"), 0))}</span></div>'
         f'</div>'
     )
 
@@ -1123,14 +1421,20 @@ def _render_llm_section(ctx: Mapping[str, Any]) -> str:
             m_ok_pct = (100.0 * m_ok / (mc or 1)) if mc > 0 else 0.0
 
             lat_bars = []
+            mp50 = _to_opt_float(m_lat.get("p50_ms"))
+            mp95 = _to_opt_float(m_lat.get("p95_ms"))
             for label, key in (("p50", "p50_ms"), ("p90", "p90_ms"), ("p95", "p95_ms"), ("max", "max_ms")):
                 v = _to_opt_float(m_lat.get(key))
+                est_tag = ""
+                if key == "p90_ms" and v is None and mp50 is not None and mp95 is not None:
+                    v = mp50 + (mp95 - mp50) * (40.0 / 45.0)
+                    est_tag = "~"
                 w = min(100.0, max(1.5, 100.0 * (v or 0.0) / lat_scale_max)) if v is not None else 0.0
                 lat_bars.append(
                     f'<div class="lat-row">'
                     f'  <span class="lat-k mono">{label}</span>'
                     f'  <div class="lat-track"><span class="lat-fill" style="width:{w:.1f}%;background:var(--{accent_var})"></span></div>'
-                    f'  <span class="lat-v mono">{esc(fmt_ms(v))}</span>'
+                    f'  <span class="lat-v mono">{est_tag}{esc(fmt_ms(v))}</span>'
                     f'</div>'
                 )
 
@@ -1199,7 +1503,7 @@ def _render_llm_section(ctx: Mapping[str, Any]) -> str:
 
     # Per-Job LLM Telemetry Table
     llm_jobs = sorted(
-        [j for j in jobs if j["has_llm"]],
+        [j for j in jobs if j["has_llm"] and not j.get("llm_invocations_shared")],
         key=lambda x: (-x["llm_calls"], -(x["llm_in_tok"] + x["llm_out_tok"]), x["job_id"]),
     )
     if llm_jobs:
@@ -1293,7 +1597,7 @@ def _render_matrix_section(ctx: Mapping[str, Any]) -> str:
         sdur = sum(j["duration_s"] for j in sjobs)
         sfail = sum(1 for j in sjobs if str(j["terminal_status"]).upper() == "FAILED")
         sgaps = sum(j["gap_count"] for j in sjobs)
-        sllm = sum(j["llm_calls"] for j in sjobs)
+        sllm = sum(j["llm_calls"] for j in sjobs if not j.get("llm_invocations_shared"))
         stage_opts.append(f'<option value="{esc(scode)}">{esc(scode)} · {esc(sname)} ({len(sjobs)})</option>')
         stage_cards.append(
             f'<button type="button" class="stage-card" data-stage="{esc(scode)}">'
@@ -1321,10 +1625,11 @@ def _render_matrix_section(ctx: Mapping[str, Any]) -> str:
     tot_calls = tot_to = tot_in = tot_out = tot_gaps = tot_spans = 0
     for idx, j in enumerate(jobs):
         tot_dur += j["duration_s"]
-        tot_calls += j["llm_calls"]
-        tot_to += j["llm_to"]
-        tot_in += j["llm_in_tok"]
-        tot_out += j["llm_out_tok"]
+        if not j.get("llm_invocations_shared"):
+            tot_calls += j["llm_calls"]
+            tot_to += j["llm_to"]
+            tot_in += j["llm_in_tok"]
+            tot_out += j["llm_out_tok"]
         tot_gaps += j["gap_count"]
         tot_spans += j["resource_spans_count"]
         dur_pct = min(100.0, max(2.0, 100.0 * j["duration_s"] / max_dur)) if j["duration_s"] > 0 else 0.0
@@ -2670,10 +2975,12 @@ def _build_js(payload_json: str) -> str:
         const key = r.job_id + "::" + r.instance;
         const isExp = state.expanded.has(key);
         tDur += r.duration_s || 0;
-        tCalls += r.llm_calls || 0;
-        tTo += r.llm_to || 0;
-        tIn += r.llm_in_tok || 0;
-        tOut += r.llm_out_tok || 0;
+        if (!r.llm_invocations_shared) {{
+          tCalls += r.llm_calls || 0;
+          tTo += r.llm_to || 0;
+          tIn += r.llm_in_tok || 0;
+          tOut += r.llm_out_tok || 0;
+        }}
         tGaps += r.gap_count || 0;
         tSpans += r.resource_spans_count || 0;
         const dPct = r.duration_s > 0 ? Math.min(100, Math.max(2, 100 * r.duration_s / maxDur)) : 0;
@@ -2967,17 +3274,35 @@ def render_metrics_telemetry_html(bundle: Mapping[str, Any]) -> str:
     llm = _as_map(run.get("llm"))
     gaps = _as_map(run.get("gaps"))
     parallel = _as_map(s2.get("parallelization"))
-    ret = _as_map(s4.get("retrieval_queries")) or _as_map(s2.get("retrieval_queries"))
+    ret = ctx["retrieval"]
+    jc = ctx["job_counts"]
+    dt = ctx["dispatch_timing"]
 
     failed_jobs = [j for j in jobs if str(j["terminal_status"]).upper() == "FAILED"]
-    total_jobs = _to_int(jsnap.get("total"), len(jobs))
-    completed_jobs = _to_int(jsnap.get("completed"), max(0, len(jobs) - len(failed_jobs)))
-    non_failed_cnt = max(0, len(jobs) - len(failed_jobs))
-    non_failed_ratio = f"{non_failed_cnt}/{len(jobs)}" if jobs else f"{completed_jobs}/{total_jobs}"
+    total_jobs = jc["total"]
+    completed_jobs = jc["completed"]
+    inst_total_hdr = jc["instances_total"]
+    retried_jobs_hdr = jc["retried_jobs"]
+    non_failed_ratio = f"{completed_jobs}/{total_jobs}"
 
-    wall_s = _to_opt_float(run.get("wall_clock_duration_s")) or _to_opt_float(parallel.get("wall_clock_s"))
+    cal_wall_s = dt["wall_clock_s"]
+    act_wall_s = dt["active_dispatch_wall_s"]
+    idle_gap_s = dt["inter_dispatch_idle_s"]
+    disp_cnt = dt["dispatch_count"]
+    wall_s = act_wall_s if (act_wall_s and idle_gap_s > 900.0) else (cal_wall_s or act_wall_s)
     par_factor = _to_opt_float(parallel.get("parallelism_factor"))
+    if act_wall_s and idle_gap_s > 900.0 and _to_opt_float(parallel.get("sum_job_durations_s")):
+        par_factor = round(float(parallel["sum_job_durations_s"]) / act_wall_s, 2)
     max_conc = _to_int(parallel.get("max_concurrent_job_instances"), 0)
+    wall_kpi_sub = (
+        f"Active across {disp_cnt} dispatches · E2E {fmt_dur(cal_wall_s)} ({fmt_dur(idle_gap_s)} idle)"
+        if (act_wall_s and idle_gap_s > 900.0)
+        else f"Parallelism {f'{par_factor:.2f}x' if par_factor is not None else '—'} · max {fmt_int(max_conc)} active"
+    )
+    job_kpi_sub = (
+        f"{len(failed_jobs)} failed · {fmt_int(inst_total_hdr)} instances"
+        + (f" · {fmt_int(retried_jobs_hdr)} retried jobs" if retried_jobs_hdr > 0 else "")
+    )
 
     calls_total = _to_int(llm.get("calls_total"), 0)
     ok_cnt = _to_int(llm.get("succeeded"), 0)
@@ -3080,8 +3405,12 @@ def render_metrics_telemetry_html(bundle: Mapping[str, Any]) -> str:
     )
 
     # Provenance Pills
+    root_dag_id = str(run.get("root_dagster_run_id") or "")
+    dag_lbl = dagster_id[:12] if dagster_id else "—"
+    if disp_cnt > 1:
+        dag_lbl = f"{dag_lbl} ({disp_cnt} dispatches" + (f", root {root_dag_id[:8]}" if root_dag_id and root_dag_id != dagster_id else "") + ")"
     prov_items = [
-        ("Dagster Run", dagster_id or "—"),
+        ("Dagster Run", dag_lbl),
         ("Target SHA", target_sha[:12] if target_sha else "—"),
         ("Source SHA", source_sha[:12] if source_sha else "—"),
         ("Observed", observed_at),
@@ -3111,7 +3440,7 @@ def render_metrics_telemetry_html(bundle: Mapping[str, Any]) -> str:
     js_text = _build_js(payload_json)
 
     ret_total = _to_int(ret.get("total_queries"), 0)
-    inst_total = _to_int(jfs.get("instances_total"), len(jobs))
+    inst_total = inst_total_hdr
 
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -3179,14 +3508,14 @@ def render_metrics_telemetry_html(bundle: Mapping[str, Any]) -> str:
       <div class="hero-body">
         <div class="kpi-strip">
           <div class="kpi-box">
-            <div class="kpi-k">Wall Clock &amp; Concurrency</div>
+            <div class="kpi-k">{"Active Dispatch Wall" if (act_wall_s and idle_gap_s > 900.0) else "Wall Clock &amp; Concurrency"}</div>
             <div class="kpi-v mono">{esc(fmt_dur(wall_s))}</div>
-            <div class="kpi-sub">Parallelism {esc(f"{par_factor:.2f}x" if par_factor is not None else "—")} · max {fmt_int(max_conc)} active</div>
+            <div class="kpi-sub">{esc(wall_kpi_sub)}</div>
           </div>
           <div class="kpi-box {"kt-red" if failed_jobs else ("kt-amber" if gap_tot else "kt-green")}">
-            <div class="kpi-k">Job Completion</div>
+            <div class="kpi-k">Semantic Jobs</div>
             <div class="kpi-v mono">{fmt_int(completed_jobs)}/{fmt_int(total_jobs)}</div>
-            <div class="kpi-sub">{len(failed_jobs)} failed · {fmt_int(inst_total)} measured instances</div>
+            <div class="kpi-sub">{esc(job_kpi_sub)}</div>
           </div>
           <div class="kpi-box kt-purple">
             <div class="kpi-k">LLM Calls &amp; Outcomes</div>

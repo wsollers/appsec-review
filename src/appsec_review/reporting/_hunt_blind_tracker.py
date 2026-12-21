@@ -33,14 +33,21 @@ from ._tracker_common import (
     DownstreamDecisionSnapshot,
     JobAttemptRef,
     RunMetadata,
+    clean_tracker_str,
     cwe_numeric_key,
     esc,
     find_job_attempt,
+    is_epoch_placeholder,
     load_rule_cwe_map,
+    normalize_redacted_text,
     open_sqlite_readonly,
     parse_locator_path_line,
     render_asvs_select_options,
     render_bar_column,
+    render_dossier_sources_html,
+    render_poc_details_html,
+    render_remediation_details_html,
+    render_status_chips_html,
     render_status_pill,
     safe_read_json,
     sha256_file_safe,
@@ -164,6 +171,7 @@ _CWE_TO_FAMILIES: Mapping[str, frozenset[str]] = {
     "CWE-770": frozenset({"resource_exhaustion"}),
     "CWE-502": frozenset({"deserialization"}),
     "CWE-829": frozenset({"supply_chain"}),
+    "CWE-843": frozenset({"type_confusion"}),
     "CWE-1104": frozenset({"supply_chain"}),
     "CWE-1395": frozenset({"supply_chain"}),
 }
@@ -178,7 +186,7 @@ _PREDICATE_TO_FAMILIES: Mapping[str, frozenset[str]] = {
     "injection": frozenset({"injection", "format_string", "command_injection"}),
     "deserialization": frozenset({"deserialization"}),
     "path_traversal": frozenset({"path_traversal"}),
-    "memory_corruption": frozenset({"memory_bounds", "format_string"}),
+    "memory_corruption": frozenset({"memory_bounds"}),
     "out_of_bounds_read": frozenset({"memory_bounds", "oob_read"}),
     "integer_error": frozenset({"integer_alloc", "memory_bounds"}),
     "use_after_free": frozenset({"object_lifetime"}),
@@ -238,9 +246,12 @@ def _weakness_families(cwe_id: str | None, security_predicate: str | None = None
             fams.update(_CWE_TO_FAMILIES[norm_c])
         else:
             fams.add(norm_c)
-    pred = str(security_predicate or "").strip().lower()
-    if pred and pred in _PREDICATE_TO_FAMILIES:
-        fams.update(_PREDICATE_TO_FAMILIES[pred])
+    if norm_c != "CWE-843":
+        pred = str(security_predicate or "").strip().lower()
+        if pred and pred in _PREDICATE_TO_FAMILIES:
+            fams.update(_PREDICATE_TO_FAMILIES[pred])
+    if norm_c and norm_c != "CWE-134":
+        fams.discard("format_string")
     return fams
 
 
@@ -481,7 +492,9 @@ def _match_sast_overlap(
             if vuln_fams and anc.families and not (vuln_fams & anc.families):
                 continue
             loc_ok = False
-            if anc.leaf_symbol and anc.leaf_symbol in leaf_syms:
+            if anc.leaf_symbol and anc.leaf_symbol in leaf_syms and (
+                ln_val is None or anc.line is None or abs(ln_val - anc.line) <= 40
+            ):
                 loc_ok = True
             elif ln_val is not None and anc.line is not None:
                 window = 30 if is_iac else 15
@@ -527,37 +540,70 @@ def _collect_lane_llm_calls(
     *,
     isr_att: JobAttemptRef | None,
     include_inflight: bool,
-) -> dict[str, int]:
-    counts = {
+) -> dict[str, Any]:
+    counts: dict[str, Any] = {
         "lead_review": 0,
         "lead_triage": 0,
         "club": 0,
         "club_verifier": 0,
         "hunt_review": 0,
         "hunt_plan": 0,
+        "club_input_tokens": None,
+        "club_output_tokens": None,
+        "club_by_role": None,
+        "lead_input_tokens": 0,
+        "lead_output_tokens": 0,
+        "hunt_input_tokens": 0,
+        "hunt_output_tokens": 0,
+        "club_verifier_input_tokens": 0,
+        "club_verifier_output_tokens": 0,
     }
 
     club_att = find_job_attempt(run_root, "job_independent_review_club", include_inflight=include_inflight)
     if club_att is not None:
-        cells_root = club_att.attempt_dir / "cells"
-        if cells_root.is_dir():
-            for af in sorted(cells_root.rglob("attempt-*.json")):
-                cdoc = safe_read_json(af)
-                if isinstance(cdoc, Mapping):
-                    turns = cdoc.get("turns")
-                    if isinstance(turns, list) and turns:
-                        counts["club"] += len(turns)
-                    elif isinstance(cdoc.get("counts"), Mapping) and isinstance(cdoc["counts"].get("turns"), int):
-                        counts["club"] += int(cdoc["counts"]["turns"])
+        metrics_doc = safe_read_json(club_att.out_dir / "club_accounting_and_metrics" / "metrics.json")
+        totals_blk = metrics_doc.get("totals") if isinstance(metrics_doc, Mapping) else None
+        if isinstance(totals_blk, Mapping) and totals_blk.get("model_turns") is not None:
+            counts["club"] = int(totals_blk.get("model_turns") or 0)
+            if isinstance(totals_blk.get("input_tokens"), int):
+                counts["club_input_tokens"] = int(totals_blk["input_tokens"])
+            if isinstance(totals_blk.get("output_tokens"), int):
+                counts["club_output_tokens"] = int(totals_blk["output_tokens"])
+            by_role_raw = metrics_doc.get("by_role") if isinstance(metrics_doc, Mapping) else None
+            if isinstance(by_role_raw, Mapping):
+                counts["club_by_role"] = {
+                    str(rk): {
+                        "calls_total": int(rv.get("calls_total") or 0),
+                        "input_tokens": int(rv.get("input_tokens") or 0),
+                        "output_tokens": int(rv.get("output_tokens") or 0),
+                    }
+                    for rk, rv in sorted(by_role_raw.items())
+                    if isinstance(rv, Mapping)
+                }
+        else:
+            cells_root = club_att.attempt_dir / "cells"
+            if cells_root.is_dir():
+                for af in sorted(cells_root.rglob("attempt-*.json")):
+                    cdoc = safe_read_json(af)
+                    if isinstance(cdoc, Mapping):
+                        turns = cdoc.get("turns")
+                        if isinstance(turns, list) and turns:
+                            counts["club"] += len(turns)
+                        elif isinstance(cdoc.get("counts"), Mapping) and isinstance(cdoc["counts"].get("turns"), int):
+                            counts["club"] += int(cdoc["counts"]["turns"])
 
     if isr_att is None:
         return counts
 
+    icv_cell_ids: set[str] = set()
     icv_cells_dir = isr_att.out_dir / "independent_club_verification" / "cells"
     if icv_cells_dir.is_dir():
         for af in sorted(icv_cells_dir.glob("cell-*/attempt-*.json")):
+            icv_cell_ids.add(af.parent.name)
             cdoc = safe_read_json(af)
             if isinstance(cdoc, Mapping):
+                if cdoc.get("cell_id"):
+                    icv_cell_ids.add(str(cdoc["cell_id"]))
                 turns = cdoc.get("turns")
                 if isinstance(turns, list) and turns:
                     counts["club_verifier"] += len(turns)
@@ -657,27 +703,30 @@ def _collect_lane_llm_calls(
             )
             cell_turns_from_receipts[cid] += t_cnt
 
-            if cid not in lead_cell_ids and cid not in hunt_cell_ids:
-                if isinstance(ll_doc, Mapping) and not isinstance(hl_doc, Mapping):
+            if cid not in lead_cell_ids and cid not in hunt_cell_ids and cid not in icv_cell_ids:
+                res = cdoc.get("result") if isinstance(cdoc.get("result"), Mapping) else {}
+                pkg_f = res.get("package")
+                pid_cand = (
+                    pkg_f.get("package_id")
+                    if isinstance(pkg_f, Mapping)
+                    else (pkg_f if isinstance(pkg_f, str) else None)
+                )
+                b_cand = pkg_f.get("basis_sha256") if isinstance(pkg_f, Mapping) else None
+                c_cand = str(res.get("claim_id") or "")
+                if pid_cand in hunt_pkgs or basis_to_lane.get(str(b_cand or "")) == "hunt" or claim_to_lane.get(c_cand) == "hunt":
+                    hunt_cell_ids.add(cid)
+                elif pid_cand in lead_pkgs or basis_to_lane.get(str(b_cand or "")) == "lead" or claim_to_lane.get(c_cand) == "lead":
+                    lead_cell_ids.add(cid)
+                elif isinstance(ll_doc, Mapping) and not isinstance(hl_doc, Mapping):
                     hunt_cell_ids.add(cid)
                 elif isinstance(hl_doc, Mapping) and not isinstance(ll_doc, Mapping):
                     lead_cell_ids.add(cid)
-                else:
-                    res = cdoc.get("result") if isinstance(cdoc.get("result"), Mapping) else {}
-                    pkg_f = res.get("package")
-                    pid_cand = (
-                        pkg_f.get("package_id")
-                        if isinstance(pkg_f, Mapping)
-                        else (pkg_f if isinstance(pkg_f, str) else None)
-                    )
-                    b_cand = pkg_f.get("basis_sha256") if isinstance(pkg_f, Mapping) else None
-                    c_cand = str(res.get("claim_id") or "")
-                    if pid_cand in hunt_pkgs or basis_to_lane.get(str(b_cand or "")) == "hunt" or claim_to_lane.get(c_cand) == "hunt":
-                        hunt_cell_ids.add(cid)
-                    elif pid_cand in lead_pkgs or basis_to_lane.get(str(b_cand or "")) == "lead" or claim_to_lane.get(c_cand) == "lead":
-                        lead_cell_ids.add(cid)
 
-    budget_doc = safe_read_json(isr_att.attempt_dir / "budget" / "budget.json") if include_inflight else None
+    budget_doc = (
+        safe_read_json(isr_att.attempt_dir / "budget" / "budget.json")
+        if (isr_att.is_sealed or include_inflight)
+        else None
+    )
     settlements = budget_doc.get("settlements") if isinstance(budget_doc, Mapping) else None
     if isinstance(settlements, Mapping) and settlements:
         for s_entry in settlements.values():
@@ -688,10 +737,20 @@ def _collect_lane_llm_calls(
             if not m:
                 continue
             cell_id = m.group(1)
+            usage = s_entry.get("usage") if isinstance(s_entry.get("usage"), Mapping) else {}
+            in_tok = int(usage.get("input_tokens") or 0)
+            out_tok = int(usage.get("output_tokens") or 0)
             if cell_id in lead_cell_ids:
                 counts["lead_review"] += 1
-            elif cell_id in hunt_cell_ids or isinstance(ll_doc, Mapping):
+                counts["lead_input_tokens"] += in_tok
+                counts["lead_output_tokens"] += out_tok
+            elif cell_id in hunt_cell_ids:
                 counts["hunt_review"] += 1
+                counts["hunt_input_tokens"] += in_tok
+                counts["hunt_output_tokens"] += out_tok
+            elif cell_id in icv_cell_ids:
+                counts["club_verifier_input_tokens"] += in_tok
+                counts["club_verifier_output_tokens"] += out_tok
     else:
         for cid, t_cnt in cell_turns_from_receipts.items():
             if cid in lead_cell_ids:
@@ -982,7 +1041,7 @@ def _collect_isr_blind_hunt(
         "settled_inbox": 5,
         "settled_done": 6,
     }
-    if spool_root.is_dir() and (include_inflight or not hunt_ledger_path.is_file()):
+    if spool_root.is_dir() and (isr_att.is_sealed or include_inflight or not hunt_ledger_path.is_file()):
         for sub_name, prio in stage_priority.items():
             sub_dir = spool_root / sub_name
             if not sub_dir.is_dir():
@@ -1033,7 +1092,7 @@ def _collect_isr_blind_hunt(
     cell_locators_by_claim: dict[str, list[str]] = defaultdict(list)
     needed_for_enclosing: set[str] = set()
 
-    if cells_dir.is_dir() and (include_inflight or not hunt_ledger_path.is_file()):
+    if cells_dir.is_dir() and (isr_att.is_sealed or include_inflight or not hunt_ledger_path.is_file()):
         for af in sorted(cells_dir.glob("cell-*/attempt-*.json")):
             cdoc = safe_read_json(af)
             if not isinstance(cdoc, Mapping) or cdoc.get("status") != "succeeded":
@@ -1193,16 +1252,21 @@ def _collect_isr_blind_hunt(
         str(s.get("package_id") or "") for s in spool_claims.values() if s.get("package_id")
     }
 
-    all_hunt_claim_ids: list[str] = sorted(set(ledger_claims) | set(spool_claims))
-    for pid in pkg_order:
-        if pid in pkgs_covered_by_ledger_or_spool:
-            continue
-        for p_entry in proposals_by_pkg.get(pid, ()):
-            if p_entry["cites_tool_obs"]:
+    all_hunt_claim_ids: list[str] = (
+        sorted(ledger_claims)
+        if (isr_att.is_sealed and ledger_claims)
+        else sorted(set(ledger_claims) | set(spool_claims))
+    )
+    if not isr_att.is_sealed:
+        for pid in pkg_order:
+            if pid in pkgs_covered_by_ledger_or_spool:
                 continue
-            cid_cand = p_entry["claim_id"]
-            if cid_cand and cid_cand not in all_hunt_claim_ids:
-                all_hunt_claim_ids.append(cid_cand)
+            for p_entry in proposals_by_pkg.get(pid, ()):
+                if p_entry["cites_tool_obs"]:
+                    continue
+                cid_cand = p_entry["claim_id"]
+                if cid_cand and cid_cand not in all_hunt_claim_ids:
+                    all_hunt_claim_ids.append(cid_cand)
 
     if isinstance(hunt_lane_doc, Mapping):
         for launched_pid in hunt_lane_doc.get("launched") or ():
@@ -1256,19 +1320,23 @@ def _collect_isr_blind_hunt(
         cwe_id = normalize_cwe(str(cwe_raw)) if cwe_raw else None
         topic = PREDICATE_TO_TOPIC.get(sec_pred, "Other")
 
-        stmt = str(l_claim.get("statement") or p_claim.get("statement") or "").strip()
+        stmt = clean_tracker_str(l_claim.get("statement") or p_claim.get("statement") or "").strip()
         if not stmt and dec is not None and dec.rationale:
-            stmt = dec.rationale
+            stmt = clean_tracker_str(dec.rationale)
 
-        aff_eids = list(
+        primary_eids = list(
             dict.fromkeys(
                 [str(e) for e in (l_claim.get("affected_entities") or ())]
-                + list(p_claim.get("raw_entities") or ())
                 + list(p_claim.get("affected_entities") or ())
-                + sorted(cell_citations_by_claim.get(cid, set()))
+                + list(p_claim.get("raw_entities") or ())
             )
         )
-        cite_eids = set(p_claim.get("evidence_ids") or ()) | set(aff_eids) | ledger_entities.get(cid, set())
+        cite_eids = (
+            set(p_claim.get("evidence_ids") or ())
+            | set(primary_eids)
+            | ledger_entities.get(cid, set())
+            | cell_citations_by_claim.get(cid, set())
+        )
         cite_counts: Counter[str] = Counter()
         for eid in cite_eids:
             cat = entity_catalog.get(eid)
@@ -1279,22 +1347,14 @@ def _collect_isr_blind_hunt(
         syms: list[str] = []
         if dec is not None and dec.primary_locator:
             locs.append(dec.primary_locator)
-        for l_loc in list(ledger_locators.get(cid, ())) + list(cell_locators_by_claim.get(cid, ())):
+        for l_loc in ledger_locators.get(cid, ()):
             if l_loc not in locs:
                 locs.append(l_loc)
         for inline_loc in _extract_inline_locations(stmt):
             if inline_loc not in locs:
                 locs.append(inline_loc)
-        # Prefer normalized affected_entities (which fold sites to enclosing symbols) before broader verifier citations
-        primary_eids = list(
-            dict.fromkeys(
-                [str(e) for e in (l_claim.get("affected_entities") or ())]
-                + list(p_claim.get("affected_entities") or ())
-                + list(p_claim.get("raw_entities") or ())
-            )
-        )
-        ordered_eids = primary_eids + [e for e in aff_eids if e not in primary_eids]
-        for eid in ordered_eids:
+        # Extract symbols and primary locations strictly from the claim's own affected_entities
+        for eid in primary_eids:
             cat = entity_catalog.get(eid)
             if cat is None:
                 continue
@@ -1308,12 +1368,16 @@ def _collect_isr_blind_hunt(
                 and cat.name not in syms
             ):
                 syms.append(cat.name)
-            if cat.path and (eid in primary_eids or len(locs) < 2):
+            if cat.path:
                 p_norm = _norm_rel_path(cat.path)
                 if p_norm:
                     loc_s = f"{p_norm}:{cat.line}" if cat.line else p_norm
                     if loc_s not in locs:
                         locs.append(loc_s)
+        if not locs:
+            for c_loc in cell_locators_by_claim.get(cid, ()):
+                if c_loc not in locs:
+                    locs.append(c_loc)
         if not locs and dec is not None and dec.rationale:
             for inline_loc in _extract_inline_locations(dec.rationale):
                 if inline_loc not in locs:
@@ -1365,20 +1429,63 @@ def _collect_isr_blind_hunt(
             stats["judging_inflight_claims"] += 1
 
         blue_stance = dec.blue_stance if dec is not None else None
-        blue_challenge = (
-            "Contradicted"
-            if (blue_stance or "").lower() == "contradicts"
-            else "Narrowed / Qualified"
-            if (blue_stance or "").lower() in {"narrows", "qualifies"}
-            else "Unresolved"
-            if blue_stance
-            else "Pending"
-        )
+        blue_cls = dec.blue_classification if dec is not None else None
+        b_low = (blue_stance or "").lower()
+        if b_low == "contradicts":
+            blue_challenge = "Contradicted"
+        elif b_low in {"narrows", "qualifies", "challenged_overridden"}:
+            blue_challenge = "Narrowed / Qualified"
+        elif b_low == "retained_unchallenged" or (b_low == "unresolved" and blue_cls == "retained_unchallenged"):
+            blue_challenge = "Unchallenged (retained)"
+        elif b_low == "not_referred":
+            blue_challenge = "Unchallenged (not referred)"
+        elif b_low == "dismissed_non_blue":
+            blue_challenge = "Dismissed (non-Blue)"
+        elif blue_stance:
+            blue_challenge = "Unresolved"
+        elif isr_att.is_sealed:
+            if blue_cls == "retained_unchallenged" or status == STATUS_REAL_ISSUE:
+                blue_challenge = "Unchallenged (retained)"
+            else:
+                blue_challenge = "Unchallenged (not referred)"
+        else:
+            blue_challenge = "Pending"
+
         proposing_actor = p_claim.get("cell_id") or (
             (l_claim.get("origin_cell_ids") or [None])[0]
             if isinstance(l_claim.get("origin_cell_ids"), list) and l_claim.get("origin_cell_ids")
             else "hunt_red"
         )
+
+        fids_h = [dec.finding_package_id] if (dec is not None and dec.finding_package_id) else []
+        joined_poc_st = poc_joiner.resolve(claim_ids=[cid], finding_ids=fids_h) if poc_joiner is not None else None
+        dec_poc_st = dec.poc_status if (dec is not None and not dec.poc_omitted_by_budget) else None
+        poc_st_h = best_poc_status([dec_poc_st, joined_poc_st])
+        if poc_st_h is None and (
+            (poc_joiner is not None and poc_joiner.is_omitted(claim_ids=[cid], finding_ids=fids_h))
+            or (dec is not None and dec.poc_omitted_by_budget)
+        ):
+            poc_omitted_h = True
+            poc_detail_h = downstream.make_omitted_poc_detail()
+        else:
+            poc_detail_h = (
+                poc_joiner.resolve_detail(
+                    claim_ids=[cid],
+                    finding_ids=fids_h,
+                    fallback_status=poc_st_h,
+                    downstream=downstream,
+                )
+                if poc_joiner is not None
+                else downstream.resolve_poc_detail(
+                    claim_ids=[cid],
+                    finding_ids=fids_h,
+                    fallback_status=poc_st_h,
+                )
+            )
+            poc_omitted_h = bool(poc_detail_h.get("omitted_by_budget")) if isinstance(poc_detail_h, Mapping) else False
+
+        remediation_h = downstream.resolve_remediation(claim_ids=[cid], finding_ids=fids_h)
+        dossier_sources_h = downstream.resolve_dossier_sources(claim_ids=[cid], finding_ids=fids_h)
 
         raw_rows.append({
             "row_kind": "blind_claim",
@@ -1401,29 +1508,21 @@ def _collect_isr_blind_hunt(
             "reconciliation_id": None,
             "blue_challenge": blue_challenge,
             "blue_stance": blue_stance,
-            "blue_rationale": dec.blue_rationale if dec is not None else None,
+            "blue_rationale": normalize_redacted_text(dec.blue_rationale) if dec is not None else None,
             "verifier_stance": dec.verifier_stance if dec is not None else None,
             "verifier_independent": dec.verifier_independent if dec is not None else None,
             "judge_verdict": dec.judge_verdict if dec is not None else None,
-            "judge_rationale": dec.judge_rationale if dec is not None else None,
+            "judge_rationale": normalize_redacted_text(dec.judge_rationale) if dec is not None else None,
             "adjudicated_state": dec.state if dec is not None else None,
             "deciding_row": dec.deciding_row if dec is not None else None,
             "severity": dec.severity if dec is not None else None,
-            "poc_status": best_poc_status([
-                dec.poc_status if dec is not None else None,
-                poc_joiner.resolve(
-                    claim_ids=[cid],
-                    finding_ids=[dec.finding_package_id] if (dec is not None and dec.finding_package_id) else (),
-                    package_ids=[pkg_id] if pkg_id else (),
-                    locations=locs[:4],
-                    cwe_id=cwe_id,
-                    security_predicate=sec_pred,
-                    allow_location_fallback=(status != STATUS_NOT_AN_ISSUE),
-                )
-                if poc_joiner is not None
-                else None,
-            ]),
-            "rationale": dec.rationale if dec is not None else None,
+            "severity_floor": dec.severity_floor if dec is not None else None,
+            "poc_status": poc_st_h,
+            "poc_omitted_by_budget": poc_omitted_h,
+            "poc_detail": poc_detail_h,
+            "remediation": remediation_h,
+            "dossier_sources": dossier_sources_h,
+            "rationale": normalize_redacted_text(dec.rationale) if dec is not None else None,
             "settled_tickets": int(s_claim.get("settled_tickets") or (1 if cid in ledger_claims else 0)),
             "stop_reasons": stop_reasons,
             "bounces_executed": int(s_claim.get("bounces") or 0),
@@ -1431,17 +1530,17 @@ def _collect_isr_blind_hunt(
             "cited_summary": _format_label_counts(cite_counts),
             "affected_locations": locs[:4],
             "affected_symbols": [s for s in syms if not s.startswith("<anonymous")][:4] or syms[:2],
-            "gaps": list(dec.gaps) if dec is not None else [],
+            "gaps": [clean_tracker_str(g) for g in (dec.gaps if dec is not None else ()) if g],
         })
 
     stats["claims_total"] = len(raw_rows)
-    if hunt_ledger_path.is_file() and stats["settled_claims_unique"] == 0:
+    if hunt_ledger_path.is_file() and (isr_att.is_sealed or stats["settled_claims_unique"] == 0):
         stats["settled_claims_unique"] = len(ledger_claims)
 
     reviewed_pkgs = pkgs_with_succeeded_red | pkgs_with_claims
     clean_no_prop_pkgs = {
         pid for pid in pkgs_with_succeeded_red
-        if pid not in pkgs_with_claims and pkgs_red_proposal_counts.get(pid, 0) == 0
+        if pid not in pkgs_with_claims and (isr_att.is_sealed or pkgs_red_proposal_counts.get(pid, 0) == 0)
     }
     unreviewed_pkgs = [pid for pid in pkg_order if pid not in reviewed_pkgs]
 
@@ -1532,8 +1631,13 @@ def _collect_isr_blind_hunt(
             "adjudicated_state": None,
             "deciding_row": None,
             "severity": None,
+            "severity_floor": None,
             "poc_status": None,
-            "rationale": gap_note,
+            "poc_omitted_by_budget": False,
+            "poc_detail": None,
+            "remediation": None,
+            "dossier_sources": [],
+            "rationale": clean_tracker_str(gap_note),
             "settled_tickets": 0,
             "stop_reasons": ["degraded_before_discovery"] if stats["degraded"] else ["queued"],
             "bounces_executed": 0,
@@ -1658,7 +1762,69 @@ def build_hunt_blind_tracker(
             files_with_ln = {l.split(":", 1)[0] for l in locs if ":" in l}
             locs = [l for l in locs if ":" in l or l not in files_with_ln]
             syms = [str(s) for s in (lead.get("affected_symbols") or ()) if s and not str(s).startswith("<anonymous")]
-            concrete_stmt = str(lead.get("neutral_predicate") or lead.get("question") or "").strip()
+            concrete_stmt = clean_tracker_str(lead.get("neutral_predicate") or lead.get("question") or "").strip()
+            c_cid = str(lead["claim_id"]) if lead.get("claim_id") else ""
+            c_fid = str(lead["finding_package_id"]) if lead.get("finding_package_id") else ""
+            c_pid = str(lead["proposition_id"]) if lead.get("proposition_id") else ""
+            c_cids = [c_cid] if c_cid else []
+            c_fids = [c_fid] if c_fid else []
+
+            club_ver_info = downstream.club_by_prop.get(c_pid) if c_pid else None
+            claim_dec_c = downstream.claims.get(c_cid) if c_cid else None
+            b_info_c = downstream.club_blue_by_prop.get(c_pid) or {}
+
+            c_bounces = (
+                int(lead["bounces_executed"])
+                if lead.get("bounces_executed") is not None
+                else (int(club_ver_info.bounces_executed) if club_ver_info is not None else 0)
+            )
+            c_blue_rat = (
+                lead.get("blue_rationale")
+                or b_info_c.get("rationale")
+                or (club_ver_info.blue_rationale if club_ver_info is not None else None)
+                or (claim_dec_c.blue_rationale if claim_dec_c is not None else None)
+            )
+            c_judge_rat = (
+                lead.get("judge_rationale")
+                or (claim_dec_c.judge_rationale if claim_dec_c is not None else None)
+            )
+
+            joined_c_poc = poc_joiner.resolve(claim_ids=c_cids, finding_ids=c_fids)
+            lead_poc_raw = None if lead.get("poc_omitted_by_budget") else lead.get("poc_status")
+            c_poc_status = best_poc_status([lead_poc_raw, joined_c_poc])
+            if c_poc_status is None and (
+                lead.get("poc_omitted_by_budget")
+                or poc_joiner.is_omitted(claim_ids=c_cids, finding_ids=c_fids)
+            ):
+                c_poc_omitted = True
+                c_poc_detail = (
+                    dict(lead["poc_detail"])
+                    if isinstance(lead.get("poc_detail"), Mapping)
+                    else downstream.make_omitted_poc_detail()
+                )
+            else:
+                c_poc_detail = (
+                    dict(lead["poc_detail"])
+                    if isinstance(lead.get("poc_detail"), Mapping) and lead["poc_detail"].get("status")
+                    else poc_joiner.resolve_detail(
+                        claim_ids=c_cids,
+                        finding_ids=c_fids,
+                        fallback_status=c_poc_status,
+                        downstream=downstream,
+                    )
+                )
+                c_poc_omitted = bool(c_poc_detail.get("omitted_by_budget")) if isinstance(c_poc_detail, Mapping) else False
+
+            c_remediation = (
+                dict(lead["remediation"])
+                if isinstance(lead.get("remediation"), Mapping)
+                else downstream.resolve_remediation(claim_ids=c_cids, finding_ids=c_fids)
+            )
+            c_dossier_sources = (
+                list(lead["dossier_sources"])
+                if isinstance(lead.get("dossier_sources"), list) and lead["dossier_sources"]
+                else downstream.resolve_dossier_sources(claim_ids=c_cids, finding_ids=c_fids)
+            )
 
             club_rows.append({
                 "row_kind": "blind_claim",
@@ -1677,39 +1843,34 @@ def build_hunt_blind_tracker(
                 "security_predicate": str(lead.get("security_predicate") or "other"),
                 "cwe_id": lead.get("cwe_id"),
                 "summary": concrete_stmt,
-                "question": lead.get("question"),
+                "question": clean_tracker_str(lead.get("question")) if lead.get("question") else None,
                 "proposing_actor": str(lead.get("proposing_team") or "unknown"),
                 "reconciliation_id": lead.get("reconciliation_id"),
                 "blue_challenge": str(lead.get("club_challenge") or "Unresolved"),
                 "blue_stance": str(lead.get("club_challenge") or "").lower() or None,
-                "blue_rationale": None,
+                "blue_rationale": normalize_redacted_text(c_blue_rat),
                 "verifier_stance": lead.get("verifier_stance"),
                 "verifier_independent": lead.get("verifier_independent"),
                 "judge_verdict": lead.get("judge_verdict"),
-                "judge_rationale": None,
+                "judge_rationale": normalize_redacted_text(c_judge_rat),
                 "adjudicated_state": lead.get("adjudicated_state"),
                 "deciding_row": lead.get("deciding_row"),
-                "severity": lead.get("severity"),
-                "poc_status": best_poc_status([
-                    lead.get("poc_status"),
-                    poc_joiner.resolve(
-                        claim_ids=[str(lead["claim_id"])] if lead.get("claim_id") else (),
-                        finding_ids=[str(lead["finding_package_id"])] if lead.get("finding_package_id") else (),
-                        locations=locs[:4],
-                        cwe_id=lead.get("cwe_id"),
-                        security_predicate=str(lead.get("security_predicate") or "") or None,
-                        allow_location_fallback=False,
-                    ),
-                ]),
-                "rationale": lead.get("rationale"),
+                "severity": lead.get("severity") or (claim_dec_c.severity if claim_dec_c else None),
+                "severity_floor": lead.get("severity_floor") or (claim_dec_c.severity_floor if claim_dec_c else None),
+                "poc_status": c_poc_status,
+                "poc_omitted_by_budget": c_poc_omitted,
+                "poc_detail": c_poc_detail,
+                "remediation": c_remediation,
+                "dossier_sources": c_dossier_sources,
+                "rationale": normalize_redacted_text(lead.get("rationale")),
                 "settled_tickets": 1 if lead.get("live_stage") != "queued_for_verification" else 0,
                 "stop_reasons": [],
-                "bounces_executed": 0,
+                "bounces_executed": c_bounces,
                 "cited_labels": list(lead.get("cited_labels") or ()),
                 "cited_summary": str(lead.get("cited_summary") or "None."),
                 "affected_locations": locs[:4],
                 "affected_symbols": syms[:4],
-                "gaps": list(lead.get("gaps") or ()),
+                "gaps": [clean_tracker_str(g) for g in (lead.get("gaps") or ()) if g],
             })
 
     all_rows = club_rows + isr_rows
@@ -1779,11 +1940,6 @@ def build_hunt_blind_tracker(
                     h_row["peer_row_numbers"].append(c_row["row_number"])
                 if c_row["status"] == STATUS_REAL_ISSUE and h_row["status"] == STATUS_REAL_ISSUE:
                     matched_club_nums.add(int(c_row["row_number"]))
-                if c_row["status"] != STATUS_NOT_AN_ISSUE and h_row["status"] != STATUS_NOT_AN_ISSUE:
-                    if not h_row.get("poc_status") and c_row.get("poc_status"):
-                        h_row["poc_status"] = c_row["poc_status"]
-                    elif not c_row.get("poc_status") and h_row.get("poc_status"):
-                        c_row["poc_status"] = h_row["poc_status"]
 
     llm_counts = _collect_lane_llm_calls(run_root, isr_att=isr_att, include_inflight=include_inflight)
 
@@ -1817,6 +1973,13 @@ def build_hunt_blind_tracker(
     hunt_sast_real = hunt_real - hunt_blind_real
     hunt_calls = int(llm_counts["hunt_review"])
 
+    club_bounces_total = sum(int(r.get("bounces_executed") or 0) for r in club_rows)
+    hunt_bounces_total = sum(int(r.get("bounces_executed") or 0) for r in isr_rows)
+    club_in_tok = llm_counts.get("club_input_tokens")
+    club_out_tok = llm_counts.get("club_output_tokens")
+    ver_in_tok = int(llm_counts.get("club_verifier_input_tokens") or 0)
+    ver_out_tok = int(llm_counts.get("club_verifier_output_tokens") or 0)
+
     lanes_doc: dict[str, Any] = {
         "sast_lead_review": {
             "lane_id": "sast_lead_review",
@@ -1831,6 +1994,8 @@ def build_hunt_blind_tracker(
             "sast_corroborated_real_issues": sast_real,
             "llm_calls": lead_calls,
             "triage_llm_calls": int(llm_counts["lead_triage"]),
+            "input_tokens": int(llm_counts.get("lead_input_tokens") or 0) or None,
+            "output_tokens": int(llm_counts.get("lead_output_tokens") or 0) or None,
             "calls_per_real_issue": _calls_per_real(lead_calls, sast_real),
         },
         "independent_hunt_club": {
@@ -1850,6 +2015,14 @@ def build_hunt_blind_tracker(
             "llm_calls": club_total_calls,
             "club_llm_calls": club_calls_only,
             "verifier_llm_calls": club_ver_calls,
+            "bounces_executed": club_bounces_total,
+            "club_input_tokens": club_in_tok,
+            "club_output_tokens": club_out_tok,
+            "verifier_input_tokens": ver_in_tok or None,
+            "verifier_output_tokens": ver_out_tok or None,
+            "input_tokens": (int(club_in_tok) + ver_in_tok) if club_in_tok is not None else None,
+            "output_tokens": (int(club_out_tok) + ver_out_tok) if club_out_tok is not None else None,
+            "by_role": llm_counts.get("club_by_role"),
             "calls_per_real_issue": _calls_per_real(club_total_calls, club_real),
             "club_only_calls_per_real_issue": _calls_per_real(club_calls_only, club_real),
         },
@@ -1863,6 +2036,7 @@ def build_hunt_blind_tracker(
             "settled_claims_unique": int(isr_stats["settled_claims_unique"]),
             "settled_tickets_total": int(isr_stats["settled_tickets_total"]),
             "judging_inflight_claims": int(isr_stats["judging_inflight_claims"]),
+            "bounces_executed": hunt_bounces_total,
             "hunt_packages_total": int(isr_stats["hunt_packages_total"]),
             "hunt_packages_reviewed": int(isr_stats["hunt_packages_reviewed"]),
             "hunt_packages_with_claims": int(isr_stats["hunt_packages_with_claims"]),
@@ -1878,6 +2052,8 @@ def build_hunt_blind_tracker(
             "sast_corroborated_real_issues": hunt_sast_real,
             "llm_calls": hunt_calls,
             "hunt_plan_llm_calls": int(llm_counts["hunt_plan"]),
+            "input_tokens": int(llm_counts.get("hunt_input_tokens") or 0) or None,
+            "output_tokens": int(llm_counts.get("hunt_output_tokens") or 0) or None,
             "calls_per_real_issue": _calls_per_real(hunt_calls, hunt_real),
         },
     }
@@ -1996,10 +2172,16 @@ def _render_vuln_record_details(row: Mapping[str, Any]) -> str:
     if row.get("adjudicated_state"):
         dec_suf = f" / {row['deciding_row']}" if row.get("deciding_row") else ""
         live_bits.append(f"<strong>Adjudication:</strong> <code>{esc(row['adjudicated_state'])}{esc(dec_suf)}</code>")
+    if row.get("bounces_executed"):
+        live_bits.append(f"<strong>Bounces:</strong> <b>{int(row['bounces_executed'])}</b>")
     if row.get("severity"):
         live_bits.append(f"<strong>Severity:</strong> <code>{esc(str(row['severity']).upper())}</code>")
     if row.get("poc_status"):
         live_bits.append(f"<strong>PoC:</strong> <code>{esc(row['poc_status'])}</code>")
+    if row.get("remediation"):
+        rem_st = row["remediation"].get("validation_status") or row["remediation"].get("plan_status")
+        if rem_st:
+            live_bits.append(f"<strong>Remediation:</strong> <code>{esc(rem_st)}</code>")
 
     rat_html = ""
     if row.get("rationale"):
@@ -2023,6 +2205,10 @@ def _render_vuln_record_details(row: Mapping[str, Any]) -> str:
             f"Corroborated by <b>{tools_str}</b> at {locs_str} ({rules_str}).</p>"
         )
 
+    poc_html = render_poc_details_html(row.get("poc_detail"))
+    rem_html = render_remediation_details_html(row.get("remediation"))
+    src_html = render_dossier_sources_html(row.get("dossier_sources"))
+
     id_bits: list[str] = []
     if row.get("proposition_id"):
         id_bits.append(f"Proposition: <code>{esc(row['proposition_id'])}</code>")
@@ -2042,7 +2228,7 @@ def _render_vuln_record_details(row: Mapping[str, Any]) -> str:
         "<details><summary>Record</summary>"
         f"<p>{actor_line}<br><strong>Cited evidence types:</strong> {esc(row['cited_summary'])}</p>"
         f"<p>{'<br>'.join(live_bits)}</p>"
-        f"{rat_html}{q_html}{sast_check_html}{ids_html}"
+        f"{rat_html}{q_html}{poc_html}{rem_html}{src_html}{sast_check_html}{ids_html}"
         "</details>"
     )
 
@@ -2222,12 +2408,8 @@ def _render_hunt_blind_html(
             if row["cwe_id"]
             else '<br><small class="muted">No CWE</small>'
         )
-        poc_sub = (
-            f'<br><small><span class="tool-chip">PoC: <code>{esc(str(row["poc_status"]))}</code></span></small>'
-            if row.get("poc_status")
-            else ""
-        )
-        stage_sub = f'<br><small class="muted"><code>{esc(row["live_stage"])}</code></small>{poc_sub}'
+        status_chips = render_status_chips_html(row.get("poc_status"), row.get("remediation"))
+        stage_sub = f'<br><small class="muted"><code>{esc(row["live_stage"])}</code></small>{status_chips}'
         both_attr = "true" if row.get("club_and_hunt_both") else "false"
 
         tr_lines.append(
@@ -2275,8 +2457,12 @@ def _render_hunt_blind_html(
         f'<div class="stat-no"><strong>{no_cnt}</strong>{esc(STATUS_LABELS[STATUS_NOT_AN_ISSUE])}</div>'
         f'<div class="stat-unk"><strong>{unk_cnt}</strong>{esc(STATUS_LABELS[STATUS_UNDETERMINED])}</div>'
         "</div>",
-        f'<p class="note"><strong>Live blind-discovery &amp; SAST-lift tracker.</strong> Observed at {esc(observed_at)} '
-        f"(stage: <code>{esc(stage)}</code>). Every scanner-blind finding is cross-referenced by normalized "
+        (
+            f'<p class="note"><strong>Live blind-discovery &amp; SAST-lift tracker.</strong> Stage: <code>{esc(stage)}</code>. '
+            if is_epoch_placeholder(observed_at)
+            else f'<p class="note"><strong>Live blind-discovery &amp; SAST-lift tracker.</strong> Observed at {esc(observed_at)} (stage: <code>{esc(stage)}</code>). '
+        )
+        + "Every scanner-blind finding is cross-referenced by normalized "
         "<code>(file_path, symbol_or_line_window, cwe_family)</code> against first-party SAST, IaC, and SCA security alerts "
         "to separate pure AI blind lift (<code>?? Blind-Only</code>) from static-scanner overlap (<code>?? Also hit by SAST</code>).</p>",
         '<nav><a href="#scorecard">3-Lane Efficiency Scorecard</a> &nbsp;&middot;&nbsp; '

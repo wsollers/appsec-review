@@ -10,6 +10,7 @@ Public entrypoint:
 from __future__ import annotations
 
 import ast
+import json
 from collections import Counter
 from collections.abc import Mapping
 import re
@@ -76,6 +77,16 @@ TIER_META: dict[str, dict[str, Any]] = {
 
 _URL_SCHEME_RE = re.compile(r"(?i)(https?)://")
 _HEX_COLOR_RE = re.compile(r"^#[0-9A-Fa-f]{3,8}$")
+_REDACTED_RE = re.compile(r"<redacted:[^>]*>", re.IGNORECASE)
+_DICT_VERDICT_RE = re.compile(r"""['"]verdict['"]\s*:\s*['"]([^'"]+)['"]""")
+_DICT_REASON_RE = re.compile(r"""['"]reason['"]\s*:\s*['"](.+?)(?:['"]\s*[,}\]]|$)""", re.DOTALL)
+_DICT_DISAGREE_RE = re.compile(r"""['"]disagrees_with_state['"]\s*:\s*(True|true)""")
+
+
+def _scrub_redacted(text: str) -> str:
+    if not text:
+        return ""
+    return _REDACTED_RE.sub("[REDACTED]", text)
 
 
 def _safe_int(val: Any, default: int = 0) -> int:
@@ -87,10 +98,21 @@ def _safe_int(val: Any, default: int = 0) -> int:
         return default
 
 
+def _safe_opt_int(val: Any) -> int | None:
+    try:
+        if val is None or isinstance(val, bool):
+            return None
+        return int(val)
+    except (TypeError, ValueError):
+        return None
+
+
 def _safe_str(val: Any, default: str = "") -> str:
     if val is None:
         return default
-    return str(val)
+    if isinstance(val, (Mapping, list, tuple)):
+        return default
+    return _scrub_redacted(str(val))
 
 
 def _safe_list(val: Any) -> list[Any]:
@@ -102,7 +124,7 @@ def _safe_list(val: Any) -> list[Any]:
 
 
 def _safe_str_list(val: Any) -> list[str]:
-    return [str(x) for x in _safe_list(val) if x is not None and str(x) != ""]
+    return [_scrub_redacted(str(x)) for x in _safe_list(val) if x is not None and str(x) != ""]
 
 
 def _safe_color(val: Any, fallback: str) -> str:
@@ -111,40 +133,89 @@ def _safe_color(val: Any, fallback: str) -> str:
 
 
 def _safe_json_for_script(obj: Any) -> str:
-    """Serialize JSON via ``esc_json_script`` with HTML-tag and URL-scheme escaping."""
+    """Serialize JSON via ``esc_json_script`` with HTML-tag, redaction, and URL-scheme escaping."""
     raw = esc_json_script(obj)
+    raw = _REDACTED_RE.sub("[REDACTED]", raw)
     raw = raw.replace("<", "\\u003c").replace(">", "\\u003e").replace("&", "\\u0026")
     return _URL_SCHEME_RE.sub(r"\1:\\/\\/", raw)
 
 
 def _scrub_inline_urls(text: str) -> str:
     """Ensure rendered visible text never embeds raw clickable external URL schemes."""
-    return _URL_SCHEME_RE.sub(r"\1 [scheme] ", text)
+    return _URL_SCHEME_RE.sub(r"\1 [scheme] ", _scrub_redacted(text))
 
 
-def _parse_judge_field(raw_verdict: str, raw_rationale: str) -> tuple[str, str]:
-    """Normalize judge_verdict (which may be a stringified Python dict from ISR)."""
-    s = (raw_verdict or "").strip()
-    rat = (raw_rationale or "").strip()
-    if not s:
-        return "", rat
+def _extract_judge_mapping(
+    d: Mapping[str, Any], rat: str
+) -> tuple[str, str, bool]:
+    disagrees = bool(d.get("disagrees_with_state") or d.get("judge_disagrees"))
+    v = _safe_str(d.get("verdict") or d.get("decision") or d.get("stance")).strip()
+    judges = _safe_list(d.get("judges"))
+    reasons: list[str] = []
+    for j in judges:
+        if not isinstance(j, Mapping):
+            continue
+        if not v:
+            jv_cand = _safe_str(j.get("verdict") or j.get("decision") or j.get("stance")).strip()
+            if jv_cand:
+                v = jv_cand
+        jr = _safe_str(j.get("reason") or j.get("rationale")).strip()
+        if jr and jr not in reasons:
+            reasons.append(jr)
+    if not rat and reasons:
+        rat = " | ".join(reasons)
+    if not rat:
+        rat = _safe_str(d.get("reason") or d.get("rationale")).strip()
+    if not v and (judges or reasons or "disagrees_with_state" in d):
+        v = "disagrees_with_state" if disagrees else "upheld"
+    return v, rat, disagrees
+
+
+def _parse_judge_field(
+    raw_verdict: Any, raw_rationale: Any, raw_disagrees: Any = False
+) -> tuple[str, str, bool]:
+    """Normalize judge_verdict cleanly whether Mapping, dict-repr str, or plain verdict str."""
+    rat = _scrub_redacted(str(raw_rationale or "")).strip() if not isinstance(raw_rationale, Mapping) else ""
+    disagrees = bool(raw_disagrees)
+
+    if isinstance(raw_verdict, Mapping):
+        v, rat2, dis2 = _extract_judge_mapping(raw_verdict, rat)
+        return v, rat2, (disagrees or dis2)
+
+    s = _scrub_redacted(str(raw_verdict or "")).strip()
+    if not s or s == "[object Object]":
+        return "", rat, disagrees
+
     if s.startswith("{"):
+        parsed_dict: Mapping[str, Any] | None = None
         try:
-            d = ast.literal_eval(s)
-            if isinstance(d, dict):
-                v = str(d.get("verdict") or "").strip()
-                if not rat:
-                    reasons = [
-                        str(j.get("reason") or "").strip()
-                        for j in (d.get("judges") or [])
-                        if isinstance(j, dict) and j.get("reason")
-                    ]
-                    if reasons:
-                        rat = reasons[0][:520]
-                return v, rat
-        except (ValueError, SyntaxError):
+            cand = json.loads(s)
+            if isinstance(cand, Mapping):
+                parsed_dict = cand
+        except ValueError:
             pass
-    return s, rat
+        if parsed_dict is None:
+            try:
+                cand = ast.literal_eval(s)
+                if isinstance(cand, Mapping):
+                    parsed_dict = cand
+            except (ValueError, SyntaxError):
+                pass
+        if parsed_dict is not None:
+            v, rat2, dis2 = _extract_judge_mapping(parsed_dict, rat)
+            return v, rat2, (disagrees or dis2)
+
+        vm = _DICT_VERDICT_RE.search(s)
+        rm = _DICT_REASON_RE.search(s)
+        dm = _DICT_DISAGREE_RE.search(s)
+        if dm:
+            disagrees = True
+        v_fb = vm.group(1).strip() if vm else ("disagrees_with_state" if disagrees else "upheld")
+        if not rat and rm:
+            rat = rm.group(1).strip()
+        return v_fb, rat, disagrees
+
+    return s, rat, disagrees
 
 
 def _sev_display(sev: str) -> str:
@@ -166,8 +237,7 @@ def _classify_proof_tier(f: Mapping[str, Any], clean_judge: str) -> str:
     if val in ("rejected", "inconclusive") or rem == "manual_design_required":
         return "T4"
     if (
-        bool(f.get("has_poc_code"))
-        or poc in ("compile_verified", "artifact_generated")
+        poc in ("compile_verified", "artifact_generated")
         or bool(f.get("verifier_stance"))
         or bool(clean_judge)
         or bool(f.get("has_patch"))
@@ -189,7 +259,12 @@ def _normalize_diff(raw_diff: Any) -> dict[str, Any]:
         for h in _safe_list(fobj.get("hunks")):
             if not isinstance(h, Mapping):
                 continue
-            dlines = [str(ln) for ln in _safe_list(h.get("diff_lines"))]
+            header = _safe_str(h.get("header"), "").strip()
+            dlines = [_scrub_redacted(str(ln)) for ln in _safe_list(h.get("diff_lines"))]
+            if header.startswith("@@") and (not dlines or not dlines[0].startswith("@@")):
+                dlines = [header, *dlines]
+            elif not header and dlines and dlines[0].startswith("@@"):
+                header = dlines[0]
             for ln in dlines:
                 if ln.startswith("+") and not ln.startswith("+++"):
                     total_add += 1
@@ -197,6 +272,7 @@ def _normalize_diff(raw_diff: Any) -> dict[str, Any]:
                     total_del += 1
             norm_hunks.append(
                 {
+                    "header": header,
                     "start_line": _safe_int(h.get("start_line"), 1),
                     "end_line": _safe_int(h.get("end_line"), 0),
                     "diff_lines": dlines,
@@ -220,6 +296,185 @@ def _normalize_diff(raw_diff: Any) -> dict[str, Any]:
     }
 
 
+def _normalize_build_comparison(raw_bc: Any) -> dict[str, Any]:
+    if not isinstance(raw_bc, Mapping) or not raw_bc:
+        return {}
+    base = raw_bc.get("baseline") if isinstance(raw_bc.get("baseline"), Mapping) else {}
+    pat = raw_bc.get("patched") if isinstance(raw_bc.get("patched"), Mapping) else {}
+    tool = raw_bc.get("tool") if isinstance(raw_bc.get("tool"), Mapping) else {}
+
+    compiler = _safe_str(raw_bc.get("compiler") or tool.get("compiler") or tool.get("name"))
+    if not compiler and isinstance(tool.get("command"), list) and tool["command"]:
+        compiler = _safe_str(tool["command"][0])
+
+    base_ec = _safe_opt_int(
+        raw_bc.get("baseline_exit_code")
+        if raw_bc.get("baseline_exit_code") is not None
+        else base.get("exit_code")
+    )
+    pat_ec = _safe_opt_int(
+        raw_bc.get("patched_exit_code")
+        if raw_bc.get("patched_exit_code") is not None
+        else pat.get("exit_code")
+    )
+    base_st = _safe_str(
+        raw_bc.get("baseline_status")
+        or (base.get("status") if isinstance(base, Mapping) else "")
+        or ("timed_out" if base.get("timed_out") else ("passed" if base_ec == 0 else ("failed" if base_ec is not None else "")))
+    )
+    pat_st = _safe_str(
+        raw_bc.get("patched_status")
+        or (pat.get("status") if isinstance(pat, Mapping) else "")
+        or ("timed_out" if pat.get("timed_out") else ("passed" if pat_ec == 0 else ("failed" if pat_ec is not None else "")))
+    )
+    pat_stderr = _safe_str(
+        raw_bc.get("patched_stderr")
+        or (pat.get("stderr") if isinstance(pat, Mapping) else "")
+    )[:2000]
+    return {
+        "status": _safe_str(raw_bc.get("status")),
+        "reason": _safe_str(raw_bc.get("reason")),
+        "compiler": compiler,
+        "baseline_status": base_st,
+        "patched_status": pat_st,
+        "baseline_exit_code": base_ec,
+        "patched_exit_code": pat_ec,
+        "patched_stderr": pat_stderr,
+    }
+
+
+def _normalize_static_checks(raw_sc: Any) -> dict[str, Any]:
+    if not isinstance(raw_sc, Mapping) or not raw_sc:
+        return {}
+    spv = (
+        raw_sc.get("static_patch_validation")
+        if isinstance(raw_sc.get("static_patch_validation"), Mapping)
+        else {}
+    )
+    files = [f for f in _safe_list(spv.get("files")) if isinstance(f, Mapping)]
+    languages = _safe_str_list(raw_sc.get("languages") or spv.get("languages"))
+    if not languages and files:
+        languages = sorted({_safe_str(f.get("language")) for f in files if _safe_str(f.get("language"))})
+    parser = _safe_str(raw_sc.get("parser"))
+    if not parser and files:
+        parsers = [_safe_str(f.get("parser")) for f in files if _safe_str(f.get("parser"))]
+        if parsers:
+            parser = parsers[0]
+    syntax_val = raw_sc.get("syntax_valid")
+    if syntax_val is None and spv:
+        syntax_val = spv.get("syntax_valid")
+    if syntax_val is None and files:
+        sv_vals = [f.get("syntax_valid") for f in files if isinstance(f.get("syntax_valid"), bool)]
+        if sv_vals:
+            syntax_val = all(sv_vals)
+    fn_pres = raw_sc.get("function_names_preserved")
+    if fn_pres is None and spv:
+        fn_pres = spv.get("function_names_preserved")
+    guard_det = raw_sc.get("guard_pattern_detected")
+    if guard_det is None and spv:
+        guard_det = spv.get("guard_pattern_detected")
+    diags_raw = _safe_list(raw_sc.get("diagnostics"))
+    if not diags_raw and files:
+        for f in files:
+            diags_raw.extend(_safe_list(f.get("issues")))
+    diags = [_scrub_redacted(str(d)) for d in diags_raw if d is not None and str(d).strip()]
+    patched_st = _safe_str(raw_sc.get("patched") or raw_sc.get("status"))
+    return {
+        "status": _safe_str(raw_sc.get("status") or patched_st),
+        "baseline": _safe_str(raw_sc.get("baseline")),
+        "patched": patched_st,
+        "checks": _safe_str_list(raw_sc.get("checks")),
+        "languages": languages,
+        "parser": parser,
+        "syntax_valid": syntax_val if isinstance(syntax_val, bool) else None,
+        "function_names_preserved": fn_pres if isinstance(fn_pres, bool) else None,
+        "guard_pattern_detected": guard_det if isinstance(guard_det, bool) else None,
+        "diagnostics": diags[:20],
+    }
+
+
+def _normalize_semantic_assessment(raw_sem: Any) -> dict[str, Any] | None:
+    if not isinstance(raw_sem, Mapping) or not raw_sem:
+        return None
+    inner = raw_sem.get("assessment") if isinstance(raw_sem.get("assessment"), Mapping) else raw_sem
+    ev_ids = _safe_str_list(inner.get("evidence_ids"))
+    ev_cnt = _safe_int(inner.get("evidence_count"), len(ev_ids))
+    decision = _safe_str(inner.get("decision"))
+    reason = _safe_str(inner.get("reason"))
+    concerns = _safe_str_list(inner.get("residual_concerns"))
+    if not decision and not reason and not concerns:
+        return None
+    return {
+        "decision": decision,
+        "reason": reason,
+        "residual_concerns": concerns,
+        "evidence_count": ev_cnt,
+        "evidence_ids": ev_ids,
+    }
+
+
+def _normalize_validation_gate_checks(raw_gates: Any) -> dict[str, dict[str, str]]:
+    if not isinstance(raw_gates, Mapping):
+        return {}
+    out: dict[str, dict[str, str]] = {}
+    for gname, gval in raw_gates.items():
+        gk = _safe_str(gname).strip()
+        if not gk:
+            continue
+        if isinstance(gval, Mapping):
+            out[gk] = {
+                "status": _safe_str(gval.get("status"), "unknown"),
+                "reason": _safe_str(gval.get("reason"), ""),
+            }
+        elif isinstance(gval, str):
+            out[gk] = {"status": _scrub_redacted(gval), "reason": ""}
+    return out
+
+
+def _normalize_evidence_preview(raw_ev: Any) -> list[dict[str, str]]:
+    out: list[dict[str, str]] = []
+    for item in _safe_list(raw_ev):
+        if isinstance(item, Mapping):
+            out.append(
+                {
+                    "relation_id": _safe_str(item.get("relation_id") or item.get("id")),
+                    "locator": _safe_str(item.get("locator") or item.get("location")),
+                    "predicate": _safe_str(item.get("predicate") or item.get("summary")),
+                    "kind": _safe_str(item.get("kind") or item.get("source")),
+                    "admissibility": _safe_str(item.get("admissibility")),
+                }
+            )
+    return out
+
+
+def _normalize_attack_chains(raw_chains: Any) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for item in _safe_list(raw_chains):
+        if isinstance(item, Mapping):
+            out.append(
+                {
+                    "chain_id": _safe_str(item.get("chain_id") or item.get("id")),
+                    "status": _safe_str(item.get("status")),
+                    "disposition": _safe_str(item.get("disposition")),
+                    "composed_severity": _safe_str(item.get("composed_severity") or item.get("severity")),
+                    "objective": _safe_str(item.get("objective") or item.get("title") or item.get("summary")),
+                    "component_claim_ids": _safe_str_list(item.get("component_claim_ids") or item.get("claim_ids")),
+                }
+            )
+        elif isinstance(item, str) and item.strip():
+            out.append(
+                {
+                    "chain_id": _scrub_redacted(item.strip()),
+                    "status": "",
+                    "disposition": "",
+                    "composed_severity": "",
+                    "objective": "",
+                    "component_claim_ids": [],
+                }
+            )
+    return out
+
+
 def _prepare_enriched_findings(
     findings_bundle: Mapping[str, Any],
 ) -> tuple[list[dict[str, Any]], dict[str, int]]:
@@ -231,9 +486,10 @@ def _prepare_enriched_findings(
     for idx, raw in enumerate(raw_findings, 1):
         if not isinstance(raw, Mapping):
             continue
-        jv, jrat = _parse_judge_field(
-            _safe_str(raw.get("judge_verdict")),
-            _safe_str(raw.get("judge_rationale")),
+        jv, jrat, jdis = _parse_judge_field(
+            raw.get("judge_verdict"),
+            raw.get("judge_rationale"),
+            raw.get("judge_disagrees"),
         )
         triage_status = _safe_str(raw.get("triage_status"), "unclear").strip().lower()
         diff_obj = _normalize_diff(raw.get("diff"))
@@ -269,8 +525,24 @@ def _prepare_enriched_findings(
         ticket_id = _safe_str(raw.get("ticket_id")) or f"DEV-{idx:03d}"
         claim_id = _safe_str(raw.get("claim_id")) or ticket_id
         short_id = _safe_str(raw.get("short_id")) or claim_id[:12]
+
         poc_snippet = _safe_str(raw.get("poc_code_snippet"), "")
-        has_poc_code = bool(raw.get("has_poc_code")) or bool(poc_snippet.strip())
+        poc_standalone = _safe_str(raw.get("poc_standalone_code"), "")
+        poc_standalone_fn = _safe_str(raw.get("poc_standalone_filename"), "")
+        poc_code = _safe_str(raw.get("poc_code"), "") or poc_snippet or poc_standalone
+        poc_code_fn = _safe_str(raw.get("poc_code_filename"), "") or (
+            poc_standalone_fn if not raw.get("poc_code") and not poc_snippet else ""
+        )
+        if not poc_snippet and poc_code:
+            poc_snippet = poc_code[:8000]
+        has_poc_code = (
+            bool(raw.get("has_poc_code"))
+            or bool(poc_code.strip())
+            or bool(poc_standalone.strip())
+        )
+        poc_compile_reason = _safe_str(raw.get("poc_compile_reason")) or _safe_str(
+            raw.get("poc_reason")
+        )
 
         rec = dict(raw)
         rec.update(
@@ -290,11 +562,16 @@ def _prepare_enriched_findings(
                 "severity_color": _safe_color(
                     raw.get("severity_color"), SEV_COLORS.get(sev, PALETTE["slate_muted"])
                 ),
+                "ship_block_status": _safe_str(raw.get("ship_block_status"), ""),
+                "ship_block_reasons": _safe_str_list(raw.get("ship_block_reasons")),
+                "technical_severity_floor": _safe_str(raw.get("technical_severity_floor"), ""),
                 "cwe_id": _safe_str(raw.get("cwe_id"), "Unmapped") or "Unmapped",
                 "asvs_sections": _safe_str_list(raw.get("asvs_sections")),
                 "asvs_titles": _safe_str_list(raw.get("asvs_titles")),
                 "affected_symbols": _safe_str_list(raw.get("affected_symbols")),
                 "affected_locations": _safe_str_list(raw.get("affected_locations")),
+                "affected_interfaces": raw.get("affected_interfaces"),
+                "deployment_prerequisites": raw.get("deployment_prerequisites"),
                 "overlap_tag": _safe_str(raw.get("overlap_tag"), "Blind-Only"),
                 "lane": _safe_str(raw.get("lane"), "unknown"),
                 "triage_status": triage_status,
@@ -310,17 +587,22 @@ def _prepare_enriched_findings(
                 "rationale": _safe_str(raw.get("rationale"), ""),
                 "direct_evidence_count": _safe_int(raw.get("direct_evidence_count"), 0),
                 "analyst_evidence_count": _safe_int(raw.get("analyst_evidence_count"), 0),
+                "evidence_preview": _normalize_evidence_preview(raw.get("evidence_preview")),
+                "attack_chains": _normalize_attack_chains(raw.get("attack_chains")),
                 "cited_labels": _safe_str_list(raw.get("cited_labels")),
                 "cited_summary": _safe_str(raw.get("cited_summary"), ""),
                 "sast_tools": _safe_str_list(raw.get("sast_tools")),
                 "sast_rules": _safe_str_list(raw.get("sast_rules")),
+                "red_statement": _safe_str(raw.get("red_statement"), ""),
                 "blue_stance": _safe_str(raw.get("blue_stance"), ""),
                 "blue_challenge": _safe_str(raw.get("blue_challenge"), ""),
                 "blue_rationale": _safe_str(raw.get("blue_rationale"), ""),
                 "verifier_stance": _safe_str(raw.get("verifier_stance"), ""),
+                "verifier_rationale": _safe_str(raw.get("verifier_rationale"), ""),
                 "verifier_independent": bool(raw.get("verifier_independent")),
                 "judge_verdict": jv,
                 "judge_rationale": jrat,
+                "judge_disagrees": jdis,
                 "has_patch": has_patch,
                 "diff": diff_obj,
                 "remediation_status": _safe_str(raw.get("remediation_status"), "none"),
@@ -336,6 +618,12 @@ def _prepare_enriched_findings(
                     VAL_COLORS.get(val_status, PALETTE["slate_muted"]),
                 ),
                 "validation_reason": _safe_str(raw.get("validation_reason"), ""),
+                "build_comparison": _normalize_build_comparison(raw.get("build_comparison")),
+                "static_checks": _normalize_static_checks(raw.get("static_checks")),
+                "semantic_assessment": _normalize_semantic_assessment(raw.get("semantic_assessment")),
+                "validation_gate_checks": _normalize_validation_gate_checks(
+                    raw.get("validation_gate_checks")
+                ),
                 "poc_status": poc_status,
                 "poc_label": _safe_str(
                     raw.get("poc_label"), POC_LABELS.get(poc_status, poc_status)
@@ -347,24 +635,33 @@ def _prepare_enriched_findings(
                 "poc_execution": _safe_str(raw.get("poc_execution"))
                 or ("not_performed_by_policy" if poc_status != "none" else ""),
                 "poc_reason": _safe_str(raw.get("poc_reason"), ""),
+                "poc_compile_reason": poc_compile_reason,
+                "poc_policy_verdict": _safe_str(raw.get("poc_policy_verdict"), ""),
+                "poc_policy_violations": _safe_str_list(raw.get("poc_policy_violations")),
+                "poc_omitted_by_budget": bool(raw.get("poc_omitted_by_budget")),
                 "poc_description": _safe_str(raw.get("poc_description"), ""),
                 "poc_readme": _safe_str(raw.get("poc_readme"), ""),
                 "has_poc_code": has_poc_code,
-                "poc_code_filename": _safe_str(raw.get("poc_code_filename"), ""),
+                "poc_code": poc_code,
+                "poc_code_filename": poc_code_fn,
                 "poc_code_snippet": poc_snippet,
+                "poc_standalone_code": poc_standalone,
+                "poc_standalone_filename": poc_standalone_fn,
+                "poc_one_line_command": _safe_str(raw.get("poc_one_line_command"), ""),
+                "poc_entrypoint": _safe_str(raw.get("poc_entrypoint"), ""),
+                "poc_control_entrypoint": _safe_str(raw.get("poc_control_entrypoint"), ""),
                 "story_points": _safe_int(raw.get("story_points"), 0),
                 "effort_label": _safe_str(raw.get("effort_label"), "Standard"),
             }
         )
         enriched.append(rec)
 
-    # Sort Proof-First by default: T1 -> T2 -> T3 -> T4 -> DISMISSED -> UNCLEAR
     enriched.sort(
         key=lambda r: (
             r["tier_rank"],
             0
             if r["poc_status"] == "compile_verified"
-            else (1 if r["has_poc_code"] else 2),
+            else (1 if r["poc_status"] == "artifact_generated" else (2 if r["has_poc_code"] else 3)),
             0 if r["has_patch"] else 1,
             SEV_RANK.get(r["severity"], 9),
             r["ticket_id"],
@@ -372,12 +669,12 @@ def _prepare_enriched_findings(
     )
     return enriched, {t: tier_counts.get(t, 0) for t in TIER_ORDER}
 
-
 def _normalize_summary(
     raw_summary: Any,
     enriched: list[dict[str, Any]],
     components: list[dict[str, Any]],
     hotspots: list[dict[str, Any]],
+    attack_chains: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     s = raw_summary if isinstance(raw_summary, Mapping) else {}
     actionable = [r for r in enriched if r["triage_bucket"] == "real_issue"]
@@ -418,6 +715,24 @@ def _normalize_summary(
         s.get("remediation_plans"),
         build_checked + static_checked + manual_validation + rejected_or_inconclusive,
     )
+    actionable_count = _safe_int(s.get("actionable_count"), len(actionable))
+    if actionable:
+        manual_validation_patched = sum(
+            1
+            for r in actionable
+            if r["validation_status"] == "manual_validation_required" and r["has_patch"]
+        )
+        no_patch_count = sum(1 for r in actionable if not r["has_patch"])
+        ship_blocking_count = sum(
+            1 for r in actionable if r.get("ship_block_status") == "ship_blocking"
+        )
+    else:
+        manual_validation_patched = max(
+            0, patches_with_diff - validated_patches - rejected_or_inconclusive
+        )
+        no_patch_count = max(0, actionable_count - patches_with_diff)
+        ship_blocking_count = _safe_int(s.get("ship_blocking_count"), 0)
+
     poc_candidates = _safe_int(
         s.get("poc_candidates"),
         sum(1 for r in actionable if r["poc_status"] != "none"),
@@ -430,8 +745,9 @@ def _normalize_summary(
         s.get("poc_artifact_generated"),
         sum(1 for r in actionable if r["poc_status"] == "artifact_generated"),
     )
-    poc_with_code = _safe_int(
-        s.get("poc_with_code"), sum(1 for r in actionable if r["has_poc_code"])
+    poc_with_code = max(
+        _safe_int(s.get("poc_with_code"), 0),
+        sum(1 for r in actionable if r["has_poc_code"]),
     )
 
     unique_files = _safe_int(
@@ -454,6 +770,12 @@ def _normalize_summary(
         s.get("unique_asvs"),
         len({sec for r in actionable for sec in r["asvs_sections"]}),
     )
+    chains_cnt = _safe_int(
+        s.get("attack_chains_count"),
+        len(attack_chains) if attack_chains else 0,
+    )
+    if chains_cnt == 0 and attack_chains:
+        chains_cnt = len(attack_chains)
 
     return {
         "run_id": _scrub_inline_urls(_safe_str(s.get("run_id"), "unknown")) or "unknown",
@@ -468,7 +790,7 @@ def _normalize_summary(
         "total_unified_records": _safe_int(
             s.get("total_unified_records"), len(enriched)
         ),
-        "actionable_count": _safe_int(s.get("actionable_count"), len(actionable)),
+        "actionable_count": actionable_count,
         "dismissed_count": _safe_int(s.get("dismissed_count"), len(dismissed)),
         "unclear_count": _safe_int(s.get("unclear_count"), len(unclear)),
         "critical_count": _safe_int(
@@ -491,12 +813,15 @@ def _normalize_summary(
             s.get("unrated_count"),
             sum(1 for r in actionable if r["severity"] == "unrated"),
         ),
+        "ship_blocking_count": ship_blocking_count,
         "remediation_plans": remediation_plans,
         "patches_with_diff": patches_with_diff,
         "validated_patches": validated_patches,
         "build_checked": build_checked,
         "static_checked": static_checked,
         "manual_validation": manual_validation,
+        "manual_validation_patched": manual_validation_patched,
+        "no_patch_count": no_patch_count,
         "rejected_or_inconclusive": rejected_or_inconclusive,
         "poc_candidates": poc_candidates,
         "poc_compile_verified": poc_compile_verified,
@@ -522,7 +847,7 @@ def _normalize_summary(
             s.get("total_story_points"),
             sum(r["story_points"] for r in actionable),
         ),
-        "attack_chains_count": _safe_int(s.get("attack_chains_count"), 0),
+        "attack_chains_count": chains_cnt,
     }
 
 
@@ -589,11 +914,6 @@ def _build_tier_stratification_svg(
     tier_counts: Mapping[str, int],
     poc_policy: str,
 ) -> str:
-    """Inline SVG with zero overlapping text and graceful 0-finding handling.
-
-    Band A: 4-Tier Proof Strength Stacked Bar + 4-column legend
-    Band B: Patch Validation Receipt Custody Bar + 5-column legend
-    """
     actual_total = sum(tier_counts.get(tk, 0) for tk in TIER_ORDER)
     denom = max(1, actual_total)
     W, H = 1120, 246
@@ -610,7 +930,6 @@ def _build_tier_stratification_svg(
         f'<rect x="0" y="0" width="{W}" height="{H}" rx="8" fill="#FFFFFF" stroke="#CBD5E1" stroke-width="1"/>',
     ]
 
-    # Band A Header
     parts.append(
         f'<text x="{x0:.0f}" y="24" font-family="ui-monospace, monospace" font-size="11" font-weight="700" fill="#0F172A">'
         f"A. 4-TIER PROOF STRENGTH STRATIFICATION (N = {actual_total} ACTIONABLE FINDINGS · ORDERED BY EMPIRICAL PROOF)</text>"
@@ -620,7 +939,6 @@ def _build_tier_stratification_svg(
         f"T1 + T2 DROP-IN VALIDATED: {t12} ({t12_pct:.1f}%)</text>"
     )
 
-    # Band A Stacked Bar (clickable segments)
     by = 34.0
     bh = 34.0
     if actual_total == 0:
@@ -663,7 +981,6 @@ def _build_tier_stratification_svg(
             parts.append("</g>")
             cx += sw
 
-    # Band A 4-column legend (272px stride -> zero overlap)
     t2_build = max(0, _safe_int(summary.get("build_checked"), 0) - tier_counts.get("T1", 0))
     static_chk = _safe_int(summary.get("static_checked"), 0)
     legend_a = [
@@ -680,7 +997,7 @@ def _build_tier_stratification_svg(
         (
             "T3",
             f"T3 PoC / Confirmed: {tier_counts.get('T3', 0)} ({(100.0 * tier_counts.get('T3', 0) / actual_total) if actual_total else 0.0:.1f}%)",
-            "PoC Code or Verifier/Judge Confirmed",
+            "Compiled/Generated PoC or Judge/Patch",
         ),
         (
             "T4",
@@ -705,39 +1022,34 @@ def _build_tier_stratification_svg(
         )
         parts.append("</g>")
 
-    # Divider
     parts.append(
         f'<line x1="20" y1="120" x2="{W - 20}" y2="120" stroke="#E2E8F0" stroke-width="1"/>'
     )
 
-    # Band B Header: Validation Receipt Custody
     build_cnt = _safe_int(summary.get("build_checked"), 0)
-    manual_cnt = _safe_int(summary.get("manual_validation"), 0)
+    manual_patch_cnt = _safe_int(
+        summary.get("manual_validation_patched"),
+        _safe_int(summary.get("manual_validation"), 0),
+    )
     rej_cnt = _safe_int(summary.get("rejected_or_inconclusive"), 0)
-    no_patch_cnt = max(0, actual_total - (build_cnt + static_chk + manual_cnt + rej_cnt))
+    patches_diff_cnt = _safe_int(summary.get("patches_with_diff"), 0)
+    no_patch_cnt = _safe_int(
+        summary.get("no_patch_count"),
+        max(0, actual_total - (build_cnt + static_chk + manual_patch_cnt + rej_cnt)),
+    )
     val_buckets = [
         ("build_checked", "Build Checked", build_cnt, PALETTE["green"]),
         ("static_checked", "Static Checked", static_chk, PALETTE["teal"]),
-        (
-            "manual_validation_required",
-            "Manual Validation",
-            manual_cnt,
-            PALETTE["amber"],
-        ),
-        (
-            "rejected_or_inconclusive",
-            "Rejected / Inconc.",
-            rej_cnt,
-            PALETTE["red"],
-        ),
-        ("none", "No Patch Yet", no_patch_cnt, PALETTE["slate_muted"]),
+        ("manual_with_patch", "Manual Val (Patch)", manual_patch_cnt, PALETTE["amber"]),
+        ("rejected_or_inconclusive", "Rejected / Inconc.", rej_cnt, PALETTE["red"]),
+        ("no_patch", "No Patch / Design", no_patch_cnt, PALETTE["slate_muted"]),
     ]
     rem_plans = _safe_int(summary.get("remediation_plans"), 0)
     poc_code_cnt = _safe_int(summary.get("poc_with_code"), 0)
     policy_short = poc_policy.upper()[:32]
     parts.append(
         f'<text x="{x0:.0f}" y="142" font-family="ui-monospace, monospace" font-size="11" font-weight="700" fill="#0F172A">'
-        f"B. PATCH VALIDATION RECEIPT CUSTODY ({rem_plans} RECEIPTS + {no_patch_cnt} UNPATCHED ACTIONABLE FINDINGS)</text>"
+        f"B. PATCH VALIDATION CUSTODY ({patches_diff_cnt} PATCH DIFFS + {no_patch_cnt} NO PATCH · {rem_plans} RECEIPTS)</text>"
     )
     parts.append(
         f'<text x="{W - 20}" y="142" text-anchor="end" font-family="ui-monospace, monospace" font-size="10.2" font-weight="700" fill="#0369A1">'
@@ -785,7 +1097,6 @@ def _build_tier_stratification_svg(
             parts.append("</g>")
             cx2 += sw
 
-    # Band B 5-column legend (216px stride -> zero overlap)
     for i, (key, lbl, cnt, col) in enumerate(val_buckets):
         lx = 20 + i * 216
         pct = (100.0 * cnt / val_total) if val_total else 0.0
@@ -811,7 +1122,6 @@ def _build_tier_stratification_svg(
     )
     parts.append("</svg>")
     return "\n".join(parts)
-
 
 _WORKBENCH_CSS = r"""
 :root {
@@ -2466,6 +2776,88 @@ code {
 }
 .wb-toast.show { opacity: 1; transform: translateY(0); }
 
+.poc-warn-banner {
+  background: rgba(185, 28, 28, 0.28);
+  border-bottom: 1px solid rgba(248, 113, 113, 0.45);
+  padding: 7px 10px;
+  font-size: 11px;
+  line-height: 1.42;
+  color: #FEE2E2;
+}
+.poc-cmd-bar {
+  background: #162033;
+  border-bottom: 1px solid #334155;
+  padding: 6px 10px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.poc-cmd-code {
+  font-family: var(--font-mono);
+  font-size: 10.6px;
+  color: #93C5FD;
+  overflow-x: auto;
+  white-space: nowrap;
+}
+.poc-ln-row { display: block; white-space: pre; min-width: max-content; }
+.poc-ln-num {
+  display: inline-block;
+  width: 38px;
+  padding-right: 10px;
+  margin-right: 8px;
+  text-align: right;
+  color: #64748B;
+  user-select: none;
+  border-right: 1px solid rgba(148, 163, 184, 0.2);
+}
+.poc-standalone-details {
+  border-top: 1px solid #334155;
+  background: #0B1220;
+}
+.poc-standalone-details summary {
+  cursor: pointer;
+  padding: 6px 10px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #5EEAD4;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.diff-fold-details summary { list-style: none; }
+.gate-tbl {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 11.5px;
+}
+.gate-tbl th, .gate-tbl td {
+  text-align: left;
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--rule);
+  vertical-align: top;
+}
+.gate-tbl th {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.file-filter-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: var(--teal-tint);
+  border: 1px solid var(--teal);
+  color: var(--teal-dark);
+  font-family: var(--font-mono);
+  font-size: 10.8px;
+  font-weight: 700;
+}
+
 @media (max-width: 1320px) {
   .app-shell { grid-template-columns: 1fr; }
   .doc-rail { position: static; }
@@ -2526,6 +2918,7 @@ _WORKBENCH_JS = r"""
     triage: hasActionable || !FINDINGS.length ? "real_issue" : "all",
     tier: "ALL",            // "ALL" | "T1" | "T2" | "T3" | "T4"
     component: "ALL",
+    file: "ALL",
     discovery: "ALL",       // "ALL" | "Blind-Only" | "SAST-Corroborated" | "SAST Lead"
     validation: "ALL",      // "ALL" | "build_checked" | "static_checked" | "manual_validation_required" | "rejected_or_inconclusive" | "none"
     search: "",
@@ -2670,13 +3063,22 @@ _WORKBENCH_JS = r"""
     out.push("# Validation: " + f.validation_status + " | Run: " + (SUMMARY.run_id || "unknown"));
     out.push("");
     f.diff.files.forEach(function (fileObj) {
-      const p = fileObj.path || f.file_path || "unknown";
+      const p = String(fileObj.path || f.file_path || "unknown").replace(/^\/+/, "");
       out.push("diff --git a/" + p + " b/" + p);
       out.push("--- a/" + p);
       out.push("+++ b/" + p);
       (fileObj.hunks || []).forEach(function (h) {
-        (h.diff_lines || []).forEach(function (ln) {
-          out.push(ln);
+        const lines = Array.isArray(h.diff_lines) ? h.diff_lines.slice() : [];
+        if (h.header && String(h.header).indexOf("@@") === 0 && (!lines.length || String(lines[0]).indexOf("@@") !== 0)) {
+          lines.unshift(String(h.header));
+        }
+        lines.forEach(function (ln) {
+          const s = String(ln == null ? "" : ln);
+          if (s.indexOf("@@") === 0 || s.indexOf("+") === 0 || s.indexOf("-") === 0 || s.indexOf(" ") === 0 || s.indexOf("\\") === 0) {
+            out.push(s);
+          } else {
+            out.push(" " + s);
+          }
         });
       });
     });
@@ -2713,11 +3115,16 @@ _WORKBENCH_JS = r"""
 
       if (state.tier !== "ALL" && f.tier !== state.tier) return false;
       if (state.component !== "ALL" && f.component !== state.component) return false;
+      if (state.file !== "ALL" && f.file_path !== state.file) return false;
       if (state.discovery !== "ALL" && f.overlap_tag !== state.discovery) return false;
 
       if (state.validation !== "ALL") {
         if (state.validation === "rejected_or_inconclusive") {
           if (f.validation_status !== "rejected" && f.validation_status !== "inconclusive") return false;
+        } else if (state.validation === "manual_with_patch") {
+          if (f.validation_status !== "manual_validation_required" || !f.has_patch) return false;
+        } else if (state.validation === "no_patch") {
+          if (f.has_patch) return false;
         } else if (f.validation_status !== state.validation) {
           return false;
         }
@@ -2809,28 +3216,52 @@ _WORKBENCH_JS = r"""
     if (railCtr) railCtr.textContent = actFixed + " / " + total;
   }
 
-  /* Compact syntax-highlighted diff HTML for Proof vs Patch right column */
+  function renderCodeWithLineNumbers(codeText) {
+    const raw = String(codeText || "").replace(/\r\n/g, "\n");
+    const lines = raw.split("\n");
+    if (lines.length > 1 && lines[lines.length - 1] === "") {
+      lines.pop();
+    }
+    return lines.map(function (ln, idx) {
+      return '<span class="poc-ln-row"><span class="poc-ln-num">' + (idx + 1) + '</span>' + escHtml(ln) + '</span>';
+    }).join("");
+  }
+
+  /* Compact syntax-highlighted diff HTML for Proof vs Patch right column (folds visually >65 lines, keeps diff_lines 100% intact) */
   function renderCompactDiffLines(diffObj) {
     if (!diffObj || !diffObj.files || !diffObj.files.length) return "";
-    const html = [];
+    const rendered = [];
     diffObj.files.forEach(function (fileObj) {
       if (diffObj.files.length > 1) {
-        html.push('<span class="dl dl-file">--- a/' + escHtml(fileObj.path) + '  +++ b/' + escHtml(fileObj.path) + '</span>');
+        rendered.push('<span class="dl dl-file">--- a/' + escHtml(fileObj.path) + '  +++ b/' + escHtml(fileObj.path) + '</span>');
       }
       (fileObj.hunks || []).forEach(function (h) {
-        (h.diff_lines || []).forEach(function (ln) {
+        const lines = Array.isArray(h.diff_lines) ? h.diff_lines : [];
+        if (h.header && String(h.header).indexOf("@@") === 0 && (!lines.length || String(lines[0]).indexOf("@@") !== 0)) {
+          rendered.push('<span class="dl dl-hunk">' + escHtml(h.header) + '</span>');
+        }
+        lines.forEach(function (ln) {
           let cls = "dl-ctx";
           if (ln.indexOf("@@") === 0) cls = "dl-hunk";
           else if (ln.indexOf("+") === 0) cls = "dl-add";
           else if (ln.indexOf("-") === 0) cls = "dl-del";
-          html.push('<span class="dl ' + cls + '">' + escHtml(ln) + '</span>');
+          rendered.push('<span class="dl ' + cls + '">' + escHtml(ln) + '</span>');
         });
-        if (h.truncated) {
-          html.push('<span class="dl dl-hunk">... hunk truncated for compact preview ...</span>');
-        }
       });
     });
-    return html.join("");
+    if (rendered.length > 65) {
+      const head = rendered.slice(0, 65).join("");
+      const tail = rendered.slice(65).join("");
+      const rem = rendered.length - 65;
+      return (
+        head +
+        '<details class="diff-fold-details">' +
+        '<summary class="dl dl-hunk" style="cursor:pointer;">... +' + rem + ' more diff lines folded in compact view (click to expand; Copy/.patch exports full diff) ...</summary>' +
+        tail +
+        '</details>'
+      );
+    }
+    return rendered.join("");
   }
 
   function parseHunkHeader(line) {
@@ -2839,22 +3270,28 @@ _WORKBENCH_JS = r"""
     return { oldStart: parseInt(m[1], 10), newStart: parseInt(m[2], 10) };
   }
 
+  function resolveHunkStarts(parsed, h) {
+    const startHint = Number(h && h.start_line) || 1;
+    if (parsed.oldStart === 1 && startHint > 1) {
+      return { oldLn: startHint, newLn: startHint };
+    }
+    return { oldLn: parsed.oldStart || 1, newLn: parsed.newStart || 1 };
+  }
+
   function renderUnifiedTable(fileObj) {
     let rows = "";
     (fileObj.hunks || []).forEach(function (h) {
-      const lines = h.diff_lines || [];
+      const rawLines = Array.isArray(h.diff_lines) ? h.diff_lines.slice() : [];
+      if (h.header && String(h.header).indexOf("@@") === 0 && (!rawLines.length || String(rawLines[0]).indexOf("@@") !== 0)) {
+        rawLines.unshift(String(h.header));
+      }
       let oldLn = Number(h.start_line) || 1;
       let newLn = Number(h.start_line) || 1;
-      lines.forEach(function (ln) {
+      rawLines.forEach(function (ln) {
         if (ln.startsWith("@@")) {
-          const parsed = parseHunkHeader(ln);
-          if (h.start_line && parsed.oldStart === 1) {
-            oldLn = Number(h.start_line) || 1;
-            newLn = Number(h.start_line) || 1;
-          } else {
-            oldLn = parsed.oldStart;
-            newLn = parsed.newStart;
-          }
+          const st = resolveHunkStarts(parseHunkHeader(ln), h);
+          oldLn = st.oldLn;
+          newLn = st.newLn;
           rows +=
             '<tr class="dr-hunk"><td class="diff-ln">...</td><td class="diff-ln">...</td>' +
             '<td class="diff-mk">@</td><td class="diff-cell">' + escHtml(ln) + '</td></tr>';
@@ -2877,9 +3314,6 @@ _WORKBENCH_JS = r"""
           newLn += 1;
         }
       });
-      if (h.truncated) {
-        rows += '<tr class="dr-hunk"><td colspan="4">... hunk truncated in extract ...</td></tr>';
-      }
     });
     return '<table class="diff-table"><tbody>' + rows + '</tbody></table>';
   }
@@ -2887,21 +3321,19 @@ _WORKBENCH_JS = r"""
   function renderSplitTable(fileObj) {
     let rows = "";
     (fileObj.hunks || []).forEach(function (h) {
-      const lines = h.diff_lines || [];
+      const lines = Array.isArray(h.diff_lines) ? h.diff_lines.slice() : [];
+      if (h.header && String(h.header).indexOf("@@") === 0 && (!lines.length || String(lines[0]).indexOf("@@") !== 0)) {
+        lines.unshift(String(h.header));
+      }
       let oldLn = Number(h.start_line) || 1;
       let newLn = Number(h.start_line) || 1;
       let i = 0;
       while (i < lines.length) {
         const ln = lines[i];
         if (ln.startsWith("@@")) {
-          const parsed = parseHunkHeader(ln);
-          if (h.start_line && parsed.oldStart === 1) {
-            oldLn = Number(h.start_line) || 1;
-            newLn = Number(h.start_line) || 1;
-          } else {
-            oldLn = parsed.oldStart;
-            newLn = parsed.newStart;
-          }
+          const st = resolveHunkStarts(parseHunkHeader(ln), h);
+          oldLn = st.oldLn;
+          newLn = st.newLn;
           rows += '<tr class="dr-hunk"><td colspan="4">' + escHtml(ln) + '</td></tr>';
           i += 1;
           continue;
@@ -2959,6 +3391,9 @@ _WORKBENCH_JS = r"""
     }).join("");
 
     const evChips = [];
+    if (Array.isArray(f.attack_chains) && f.attack_chains.length > 0) {
+      evChips.push('<span class="badge badge-purple badge-xs">⛓ Chain (' + f.attack_chains.length + ')</span>');
+    }
     (f.cited_labels || []).slice(0, 6).forEach(function (lbl) {
       evChips.push('<span class="ev-chip">' + escHtml(lbl) + '</span>');
     });
@@ -2967,30 +3402,78 @@ _WORKBENCH_JS = r"""
     }
 
     const blueTxt = f.blue_stance ? f.blue_stance : "not recorded";
-    const verTxt = f.verifier_stance ? f.verifier_stance + (f.verifier_independent ? " (indep.)" : "") : "not recorded";
-    const judgeTxt = f.judge_verdict ? f.judge_verdict : "not invoked";
+    const verIndepBadge = f.verifier_independent ? ' <span class="badge badge-teal badge-xs">Independent</span>' : '';
+    const verTxt = f.verifier_stance ? escHtml(f.verifier_stance) + verIndepBadge : escHtml("not recorded");
+    const judgeDisBadge = f.judge_disagrees ? ' <span class="badge badge-amber badge-xs">Disagrees</span>' : '';
+    const judgeTxt = f.judge_verdict ? escHtml(f.judge_verdict) + judgeDisBadge : escHtml("not invoked");
     const guardNotes = [];
     if (f.blue_challenge && f.blue_challenge.toLowerCase() !== (f.blue_stance || "").toLowerCase()) {
-      guardNotes.push("<strong>Blue Challenge:</strong> " + escHtml(f.blue_challenge));
+      guardNotes.push('<div><strong>Blue Challenge:</strong> ' + escHtml(f.blue_challenge) + '</div>');
     }
     if (f.blue_rationale) {
-      guardNotes.push("<strong>Blue Note:</strong> " + escHtml(f.blue_rationale));
+      guardNotes.push('<div><strong>Blue Rationale:</strong> ' + escHtml(f.blue_rationale) + '</div>');
+    }
+    if (f.verifier_rationale) {
+      guardNotes.push('<div><strong>Verifier Rationale:</strong> ' + escHtml(f.verifier_rationale) + '</div>');
     }
     if (f.judge_rationale) {
-      guardNotes.push("<strong>Judge Note:</strong> " + escHtml(f.judge_rationale));
+      guardNotes.push('<div><strong>Judge Rationale:</strong> ' + escHtml(f.judge_rationale) + '</div>');
     }
 
     let pocHtml = "";
-    if (f.has_poc_code || (f.poc_status && f.poc_status !== "none")) {
+    const primaryPocCode = f.poc_code || f.poc_code_snippet || "";
+    if (f.has_poc_code || f.poc_omitted_by_budget || (f.poc_status && f.poc_status !== "none")) {
       const policyBadge = '<span class="poc-policy-tag">execution: ' + escHtml(f.poc_execution || POC_POLICY) + '</span>';
       const fnHtml = f.poc_code_filename ? '<span class="poc-fn">' + escHtml(f.poc_code_filename) + '</span>' : '';
+      const epBadges = [];
+      if (f.poc_entrypoint) epBadges.push('<span class="badge badge-sky badge-xs">entry: ' + escHtml(f.poc_entrypoint) + '</span>');
+      if (f.poc_control_entrypoint) epBadges.push('<span class="badge badge-teal badge-xs">control: ' + escHtml(f.poc_control_entrypoint) + '</span>');
       const copyPocBtn = f.has_poc_code
         ? '<button type="button" class="copy-btn" data-act="copy-poc">Copy PoC</button>'
         : '';
-      const codeBody = f.has_poc_code
-        ? '<div class="code-pre-wrap"><pre class="code-pre"><code>' + escHtml(f.poc_code_snippet) + '</code></pre></div>'
-        : '<div class="poc-foot">PoC State: <strong>' + escHtml(f.poc_status) + '</strong> (' + escHtml(f.poc_label) + ') \u2014 No reproducer source file emitted.</div>';
-      const pocFootTxt = [f.poc_reason, f.poc_description].filter(Boolean).join(" \u2014 ");
+
+      let warnBanner = "";
+      if (f.poc_status === "policy_denied" || f.poc_status === "compile_failed") {
+        const diagParts = [];
+        if (f.poc_policy_verdict) diagParts.push("policy=" + f.poc_policy_verdict);
+        if (f.poc_compile_reason || f.poc_reason) diagParts.push(f.poc_compile_reason || f.poc_reason);
+        if (Array.isArray(f.poc_policy_violations) && f.poc_policy_violations.length) {
+          diagParts.push("violations: " + f.poc_policy_violations.join("; "));
+        }
+        warnBanner =
+          '<div class="poc-warn-banner">' +
+            '<strong>PoC Diagnostic (' + escHtml(f.poc_status) + '):</strong> ' +
+            escHtml(diagParts.join(" — ") || "Rejected by compile or policy gate; source retained below for developer inspection.") +
+          '</div>';
+      }
+
+      const cmdBarHtml = f.poc_one_line_command
+        ? '<div class="poc-cmd-bar">' +
+            '<code class="poc-cmd-code" title="' + escHtml(f.poc_one_line_command) + '">' + escHtml(f.poc_one_line_command) + '</code>' +
+            '<button type="button" class="copy-btn" data-act="copy-poc-cmd">Copy 1-Line Repro</button>' +
+          '</div>'
+        : '';
+
+      let codeBody = "";
+      if (f.has_poc_code && primaryPocCode) {
+        codeBody = '<div class="code-pre-wrap"><pre class="code-pre"><code>' + renderCodeWithLineNumbers(primaryPocCode) + '</code></pre></div>';
+      } else if (!f.has_poc_code && f.poc_omitted_by_budget) {
+        codeBody = '<div class="poc-foot"><strong>Omitted by PoC budget cap</strong> — Candidate exceeded run PoC generation budget; rely on direct evidence and FP-guard audit.</div>';
+      } else {
+        codeBody = '<div class="poc-foot">PoC State: <strong>' + escHtml(f.poc_status) + '</strong> (' + escHtml(f.poc_label) + ') — No reproducer source file emitted.</div>';
+      }
+
+      let standaloneHtml = "";
+      if (f.poc_standalone_code && f.poc_standalone_code.trim() && f.poc_standalone_code.trim() !== primaryPocCode.trim()) {
+        standaloneHtml =
+          '<details class="poc-standalone-details">' +
+            '<summary><span>Standalone Reproducer (' + escHtml(f.poc_standalone_filename || "repro_standalone") + ')</span>' +
+              '<button type="button" class="copy-btn" data-act="copy-poc-standalone">Copy Standalone</button></summary>' +
+            '<div class="code-pre-wrap"><pre class="code-pre"><code>' + renderCodeWithLineNumbers(f.poc_standalone_code) + '</code></pre></div>' +
+          '</details>';
+      }
+
+      const pocFootTxt = [f.poc_reason, f.poc_description].filter(Boolean).join(" — ");
       pocHtml =
         '<div class="poc-box poc-code">' +
           '<div class="poc-hd">' +
@@ -2998,10 +3481,14 @@ _WORKBENCH_JS = r"""
               '<span class="badge ' + pocBadgeClass(f.poc_status) + '">' + escHtml(f.poc_label) + '</span>' +
               policyBadge +
               fnHtml +
+              epBadges.join("") +
             '</div>' +
             copyPocBtn +
           '</div>' +
+          warnBanner +
+          cmdBarHtml +
           codeBody +
+          standaloneHtml +
           (pocFootTxt ? '<div class="poc-foot">' + escHtml(pocFootTxt) + '</div>' : '') +
         '</div>';
     } else {
@@ -3092,10 +3579,10 @@ _WORKBENCH_JS = r"""
             '<div class="guard-hd">Adversarial False-Positive Guard Trail</div>' +
             '<div class="guard-steps">' +
               '<div class="guard-step"><span class="guard-role">1. Blue Team</span><span class="guard-val">' + escHtml(blueTxt) + '</span></div>' +
-              '<div class="guard-step"><span class="guard-role">2. Verifier</span><span class="guard-val">' + escHtml(verTxt) + '</span></div>' +
-              '<div class="guard-step"><span class="guard-role">3. Judge</span><span class="guard-val">' + escHtml(judgeTxt) + '</span></div>' +
+              '<div class="guard-step"><span class="guard-role">2. Verifier</span><span class="guard-val">' + verTxt + '</span></div>' +
+              '<div class="guard-step"><span class="guard-role">3. Judge</span><span class="guard-val">' + judgeTxt + '</span></div>' +
             '</div>' +
-            (guardNotes.length ? '<div class="guard-note">' + guardNotes.join(" &middot; ") + '</div>' : '') +
+            (guardNotes.length ? '<div class="guard-note">' + guardNotes.join("") + '</div>' : '') +
           '</div>' +
           pocHtml +
         '</div>' +
@@ -3139,7 +3626,11 @@ _WORKBENCH_JS = r"""
       f.diff.files.forEach(function (fileObj) {
         const hcount = (fileObj.hunks || []).length;
         const lineSpan = (fileObj.hunks || [])
-          .map(function (h) { return h.start_line ? "L" + (Number(h.start_line) || 0) + (h.end_line ? "-" + (Number(h.end_line) || 0) : "") : ""; })
+          .map(function (h) {
+            const hdr = h.header || ((h.diff_lines && h.diff_lines[0] && h.diff_lines[0].indexOf("@@") === 0) ? h.diff_lines[0] : "");
+            const st = hdr ? resolveHunkStarts(parseHunkHeader(hdr), h).oldLn : (Number(h.start_line) || 0);
+            return st ? "L" + st + (h.end_line && Number(h.end_line) >= st ? "-" + Number(h.end_line) : "") : "";
+          })
           .filter(Boolean)
           .join(", ");
         filesHtml +=
@@ -3176,19 +3667,67 @@ _WORKBENCH_JS = r"""
         '</div>';
     }
 
-    const sem = f.semantic_assessment && typeof f.semantic_assessment === "object" ? f.semantic_assessment : null;
-    const bc = f.build_comparison && typeof f.build_comparison === "object" ? f.build_comparison : null;
-    let semText = "No semantic assessment receipt.";
-    if (sem) {
-      const evCnt = Array.isArray(sem.evidence_ids) ? sem.evidence_ids.length : 0;
-      const rc = Array.isArray(sem.residual_concerns) && sem.residual_concerns.length
-        ? " Residual concerns: " + sem.residual_concerns.join("; ")
-        : "";
-      semText = "Decision: " + (sem.decision || "unknown") + (evCnt ? " (" + evCnt + " evidence IDs)" : "") + (sem.reason ? " \u2014 " + sem.reason : "") + rc;
+    const gates = (f.validation_gate_checks && typeof f.validation_gate_checks === "object") ? f.validation_gate_checks : {};
+    const bc = (f.build_comparison && typeof f.build_comparison === "object") ? f.build_comparison : {};
+    const sc = (f.static_checks && typeof f.static_checks === "object") ? f.static_checks : {};
+    const sem = (f.semantic_assessment && typeof f.semantic_assessment === "object") ? f.semantic_assessment : null;
+
+    let bcHtml = "";
+    if (bc.status || bc.reason || bc.compiler || bc.baseline_exit_code != null || bc.patched_exit_code != null) {
+      const ecParts = [];
+      if (bc.compiler) ecParts.push("compiler: <code>" + escHtml(bc.compiler) + "</code>");
+      if (bc.baseline_exit_code != null || bc.baseline_status) {
+        ecParts.push("baseline: <code>" + escHtml(bc.baseline_exit_code != null ? ("exit " + bc.baseline_exit_code) : bc.baseline_status) + "</code>");
+      }
+      if (bc.patched_exit_code != null || bc.patched_status) {
+        ecParts.push("patched: <code>" + escHtml(bc.patched_exit_code != null ? ("exit " + bc.patched_exit_code) : bc.patched_status) + "</code>");
+      }
+      bcHtml =
+        '<div>' +
+          (bc.status ? '<span class="badge badge-teal badge-xs">' + escHtml(bc.status) + '</span> ' : '') +
+          (ecParts.length ? '<span class="mono" style="font-size:11px;">' + ecParts.join(" &middot; ") + '</span>' : '') +
+          (bc.reason ? '<div style="margin-top:4px;">' + escHtml(bc.reason) + '</div>' : '') +
+        '</div>';
+    } else if (gates.build && (gates.build.status || gates.build.reason)) {
+      bcHtml =
+        '<div><span class="badge badge-slate badge-xs">' + escHtml(gates.build.status || "not_performed") + '</span> ' +
+        escHtml(gates.build.reason || "Build comparison not performed.") + '</div>';
+    } else {
+      bcHtml = '<span class="muted">No build comparison recorded.</span>';
     }
-    let bcText = "No build comparison recorded.";
-    if (bc && (bc.status || bc.reason)) {
-      bcText = (bc.status ? "[" + bc.status + "] " : "") + (bc.reason || "");
+
+    let scHtml = "";
+    if (sc.patched || sc.status || (Array.isArray(sc.languages) && sc.languages.length)) {
+      const scBadges = [];
+      if (sc.patched || sc.status) scBadges.push('<span class="badge badge-teal badge-xs">' + escHtml(sc.patched || sc.status) + '</span>');
+      if (Array.isArray(sc.languages) && sc.languages.length) scBadges.push('<span class="mono">lang: ' + escHtml(sc.languages.join(", ")) + '</span>');
+      if (sc.parser) scBadges.push('<span class="mono">parser: ' + escHtml(sc.parser) + '</span>');
+      if (sc.syntax_valid != null) scBadges.push('<span class="mono">syntax_valid=' + escHtml(String(sc.syntax_valid)) + '</span>');
+      if (sc.guard_pattern_detected != null) scBadges.push('<span class="mono">guard=' + escHtml(String(sc.guard_pattern_detected)) + '</span>');
+      if (sc.function_names_preserved != null) scBadges.push('<span class="mono">fn_preserved=' + escHtml(String(sc.function_names_preserved)) + '</span>');
+      const diagHtml = (Array.isArray(sc.diagnostics) && sc.diagnostics.length)
+        ? '<ul class="spec-list">' + sc.diagnostics.map(function (d) { return '<li>' + escHtml(d) + '</li>'; }).join("") + '</ul>'
+        : '';
+      scHtml = '<div style="display:flex;flex-wrap:wrap;gap:6px;align-items:center;">' + scBadges.join(" &middot; ") + '</div>' + diagHtml;
+    } else if ((gates.static_checks || gates.static) && ((gates.static_checks || gates.static).reason || (gates.static_checks || gates.static).status)) {
+      const sg = gates.static_checks || gates.static;
+      scHtml = '<span class="badge badge-slate badge-xs">' + escHtml(sg.status || "unknown") + '</span> ' + escHtml(sg.reason || "");
+    } else {
+      scHtml = '<span class="muted">No static AST/lexical check receipt recorded.</span>';
+    }
+
+    let semHtml = '<span class="muted">No semantic assessment receipt.</span>';
+    if (sem) {
+      const evCnt = Number(sem.evidence_count) || (Array.isArray(sem.evidence_ids) ? sem.evidence_ids.length : 0);
+      const rcHtml = (Array.isArray(sem.residual_concerns) && sem.residual_concerns.length)
+        ? '<div style="margin-top:5px;"><strong>Residual Concerns:</strong><ul class="spec-list">' +
+          sem.residual_concerns.map(function (c) { return '<li>' + escHtml(c) + '</li>'; }).join("") + '</ul></div>'
+        : '';
+      semHtml =
+        '<div><span class="badge badge-green badge-xs">' + escHtml(sem.decision || "assessed") + '</span>' +
+        (evCnt ? ' <span class="mono" style="font-size:11px;">(' + evCnt + ' cited evidence relations)</span>' : '') +
+        (sem.reason ? '<div style="margin-top:5px;">' + escHtml(sem.reason) + '</div>' : '') +
+        rcHtml + '</div>';
     }
 
     return (
@@ -3199,14 +3738,17 @@ _WORKBENCH_JS = r"""
             '<span class="badge ' + valBadgeClass(f.validation_status) + '">' + escHtml(f.validation_label) + ' (' + escHtml(f.validation_status) + ')</span>' +
             '<div style="margin-top:6px;">' + escHtml(f.validation_reason || "No validation receipt emitted.") + '</div>' +
           '</div></div>' +
-          '<div class="vr-item"><div class="vr-k">Build Comparison Summary</div><div class="vr-v">' + escHtml(bcText) + '</div></div>' +
+          '<div class="vr-item"><div class="vr-k">Build Comparison</div><div class="vr-v">' + bcHtml + '</div></div>' +
         '</div>' +
-        '<div class="vr-item"><div class="vr-k">Semantic Assessment Receipt</div><div class="vr-v">' + escHtml(semText) + '</div></div>' +
+        '<div class="vr-grid">' +
+          '<div class="vr-item"><div class="vr-k">Static AST / Lexical Checks</div><div class="vr-v">' + scHtml + '</div></div>' +
+          '<div class="vr-item"><div class="vr-k">Semantic Assessment</div><div class="vr-v">' + semHtml + '</div></div>' +
+        '</div>' +
       '</div>'
     );
   }
 
-  /* TAB 3: Full Evidence, Compiler/Binary/DWARF/Decompiler, ASVS, Regression & Raw JSON */
+  /* TAB 3: Full Evidence, Compiler/Binary/DWARF/Decompiler, ASVS, Validation Gates, Attack Chains & Raw JSON */
   function renderFullEvidenceTab(f) {
     const locsHtml = (f.affected_locations || []).length
       ? f.affected_locations.map(function (l) { return '<code>' + escHtml(l) + '</code>'; }).join(" ")
@@ -3220,6 +3762,69 @@ _WORKBENCH_JS = r"""
     const asvsDetail = (f.asvs_titles && f.asvs_titles.length)
       ? '<ul class="spec-list">' + f.asvs_titles.map(function (t) { return '<li>' + escHtml(t) + '</li>'; }).join("") + '</ul>'
       : ((f.asvs_sections || []).length ? '<div class="mono">' + escHtml(f.asvs_sections.join(", ")) + '</div>' : '<span class="muted">No ASVS 5.0.0 mapping recorded.</span>');
+
+    let advHtml = '<div class="spec-subcard"><h4>Adversarial Adjudication Trail (Red / Blue / Verifier / Judge)</h4>';
+    if (f.red_statement) {
+      advHtml += '<div style="margin-bottom:5px;"><strong>Red Hypothesis:</strong> ' + escHtml(f.red_statement) + '</div>';
+    }
+    advHtml += '<div style="margin-bottom:5px;"><strong>Blue Team (' + escHtml(f.blue_stance || "not recorded") + '):</strong> ' +
+      escHtml(f.blue_rationale || f.blue_challenge || "No Blue rationale recorded.") + '</div>';
+    advHtml += '<div style="margin-bottom:5px;"><strong>Verifier (' + escHtml(f.verifier_stance || "not recorded") + ')' +
+      (f.verifier_independent ? ' <span class="badge badge-teal badge-xs">Independent</span>' : '') + ':</strong> ' +
+      escHtml(f.verifier_rationale || "No separate verifier rationale recorded.") + '</div>';
+    advHtml += '<div><strong>Judge (' + escHtml(f.judge_verdict || "not invoked") + ')' +
+      (f.judge_disagrees ? ' <span class="badge badge-amber badge-xs">Disagrees</span>' : '') + ':</strong> ' +
+      escHtml(f.judge_rationale || "No judge rationale recorded.") + '</div>';
+    if (f.ship_block_status === "ship_blocking" && Array.isArray(f.ship_block_reasons) && f.ship_block_reasons.length) {
+      advHtml += '<div style="margin-top:6px;color:var(--red);"><strong>Ship-Blocking Reasons:</strong> ' + escHtml(f.ship_block_reasons.join("; ")) + '</div>';
+    }
+    advHtml += '</div>';
+
+    let evPrevHtml = "";
+    if (Array.isArray(f.evidence_preview) && f.evidence_preview.length) {
+      evPrevHtml =
+        '<div class="spec-subcard"><h4>Evidence Relations Preview (' + f.evidence_preview.length + ')</h4>' +
+        '<table class="gate-tbl"><thead><tr><th>Relation ID</th><th>Locator</th><th>Kind / Admissibility</th><th>Predicate</th></tr></thead><tbody>' +
+        f.evidence_preview.map(function (ev) {
+          return '<tr><td class="mono">' + escHtml(ev.relation_id || "—") + '</td>' +
+            '<td class="mono">' + escHtml(ev.locator || "—") + '</td>' +
+            '<td class="mono">' + escHtml([ev.kind, ev.admissibility].filter(Boolean).join(" / ") || "—") + '</td>' +
+            '<td>' + escHtml(ev.predicate || "—") + '</td></tr>';
+        }).join("") +
+        '</tbody></table></div>';
+    }
+
+    let chainsHtml = "";
+    if (Array.isArray(f.attack_chains) && f.attack_chains.length) {
+      chainsHtml =
+        '<div class="spec-subcard"><h4>Attack Chains (' + f.attack_chains.length + ')</h4><ul class="spec-list">' +
+        f.attack_chains.map(function (ch) {
+          const cid = ch.chain_id || "chain";
+          const meta = [ch.composed_severity, ch.status, ch.disposition].filter(Boolean).join(" · ");
+          const comp = Array.isArray(ch.component_claim_ids) && ch.component_claim_ids.length
+            ? " [" + ch.component_claim_ids.length + " claims]"
+            : "";
+          return '<li><code>' + escHtml(cid) + '</code>' + (meta ? ' (' + escHtml(meta) + ')' : '') +
+            (ch.objective ? ' — ' + escHtml(ch.objective) : '') + escHtml(comp) + '</li>';
+        }).join("") +
+        '</ul></div>';
+    }
+
+    let gatesHtml = "";
+    const gatesObj = (f.validation_gate_checks && typeof f.validation_gate_checks === "object") ? f.validation_gate_checks : {};
+    const gateKeys = Object.keys(gatesObj);
+    if (gateKeys.length) {
+      gatesHtml =
+        '<div class="spec-subcard"><h4>Validation Gate Checks (' + gateKeys.length + ' Gates)</h4>' +
+        '<table class="gate-tbl"><thead><tr><th>Gate</th><th>Status</th><th>Reason</th></tr></thead><tbody>' +
+        gateKeys.map(function (gk) {
+          const gv = gatesObj[gk] || {};
+          return '<tr><td class="mono">' + escHtml(gk) + '</td>' +
+            '<td class="mono"><strong>' + escHtml(gv.status || "—") + '</strong></td>' +
+            '<td>' + escHtml(gv.reason || "—") + '</td></tr>';
+        }).join("") +
+        '</tbody></table></div>';
+    }
 
     let regHtml = '<div class="spec-subcard"><h4>Regression Specification</h4>';
     const reg = f.regression_spec && typeof f.regression_spec === "object" ? f.regression_spec : null;
@@ -3241,6 +3846,8 @@ _WORKBENCH_JS = r"""
     let extraLists = "";
     [
       ["Compatibility Effects", f.compatibility_effects],
+      ["Affected Interfaces", f.affected_interfaces],
+      ["Deployment Prerequisites", f.deployment_prerequisites],
       ["Residual Risks", f.residual_risks],
       ["Validation Checks", f.validation_checks],
     ].forEach(function (pair) {
@@ -3254,9 +3861,22 @@ _WORKBENCH_JS = r"""
       }
     });
 
-    const pocReadmeHtml = f.poc_readme
-      ? '<div class="spec-subcard"><h4>PoC Reproducer README / Build Notes</h4><div style="font-size:12px;color:var(--ink-2);white-space:pre-wrap;">' + escHtml(f.poc_readme) + '</div></div>'
-      : '';
+    let pocTab3Html = "";
+    if (f.poc_readme || f.poc_one_line_command || (!f.has_poc_code && f.poc_omitted_by_budget)) {
+      pocTab3Html = '<div class="spec-subcard"><h4>PoC Reproducer README &amp; Execution Metadata</h4>';
+      if (f.poc_one_line_command) {
+        pocTab3Html += '<div style="margin-bottom:6px;display:flex;align-items:center;gap:8px;flex-wrap:wrap;">' +
+          '<strong>1-Line Repro:</strong> <code>' + escHtml(f.poc_one_line_command) + '</code> ' +
+          '<button type="button" class="btn-copy-inline" data-act="copy-poc-cmd">Copy 1-Line Repro</button></div>';
+      }
+      if (!f.has_poc_code && f.poc_omitted_by_budget) {
+        pocTab3Html += '<div style="margin-bottom:6px;"><strong>PoC Budget Custody:</strong> Omitted by PoC budget cap.</div>';
+      }
+      if (f.poc_readme) {
+        pocTab3Html += '<div style="font-size:12px;color:var(--ink-2);white-space:pre-wrap;">' + escHtml(f.poc_readme) + '</div>';
+      }
+      pocTab3Html += '</div>';
+    }
 
     const rawJsonStr = JSON.stringify(f, null, 2);
 
@@ -3267,6 +3887,7 @@ _WORKBENCH_JS = r"""
             'Claim: ' + escHtml(f.claim_id) + '<br>' +
             'Package: ' + escHtml(f.finding_package_id || "none") + '<br>' +
             'Adjudicated: ' + escHtml(f.adjudicated_state || f.triage_label) +
+            (f.technical_severity_floor ? '<br>Severity Floor: ' + escHtml(f.technical_severity_floor) : '') +
             (f.proposing_team ? '<br>Proposer: ' + escHtml(f.proposing_team) : '') +
             (f.review_area ? '<br>Area: ' + escHtml(f.review_area) : '') +
           '</div></div>' +
@@ -3283,8 +3904,12 @@ _WORKBENCH_JS = r"""
           '</div>' +
           '<div class="vr-item"><div class="vr-k">OWASP ASVS 5.0.0 &amp; CWE Mapping (' + escHtml(f.cwe_id) + ')</div><div class="vr-v">' + asvsDetail + '</div></div>' +
         '</div>' +
+        advHtml +
+        evPrevHtml +
+        chainsHtml +
+        gatesHtml +
         (f.rationale ? '<div class="spec-subcard"><h4>Full Triage / Adjudication Rationale</h4><div style="font-size:12px;color:var(--ink-2);">' + escHtml(f.rationale) + '</div></div>' : '') +
-        pocReadmeHtml +
+        pocTab3Html +
         regHtml +
         extraLists +
         '<details class="raw-json-details">' +
@@ -3318,6 +3943,12 @@ _WORKBENCH_JS = r"""
     const storyPts = Number(f.story_points) || 0;
     const diffAdd = (f.diff && Number(f.diff.lines_added)) || 0;
     const diffDel = (f.diff && Number(f.diff.lines_removed)) || 0;
+    const shipBadge = f.ship_block_status === "ship_blocking"
+      ? '<span class="badge badge-red" title="' + escHtml((f.ship_block_reasons || []).join("; ") || "Ship blocking finding") + '">SHIP BLOCKING</span>'
+      : '';
+    const floorBadge = f.technical_severity_floor
+      ? '<span class="badge badge-amber" title="Technical severity floor">Floor: ' + escHtml(f.technical_severity_floor) + '</span>'
+      : '';
     let bodyHtml = "";
     if (state.inspectorTab === "proof_patch") {
       bodyHtml = renderProofVsPatchTab(f, idx);
@@ -3334,6 +3965,8 @@ _WORKBENCH_JS = r"""
             '<span class="tier-pill tier-pill-' + escHtml(f.tier) + '">' + escHtml(TIER_BADGES[f.tier] || f.tier) + '</span>' +
             '<span class="ticket-id-tag">' + escHtml(f.ticket_id) + ' &middot; ' + escHtml(f.short_id) + '</span>' +
             '<span class="badge ' + sevBadgeClass(f.severity) + '">' + escHtml(sevLabel(f.severity)) + '</span>' +
+            shipBadge +
+            floorBadge +
             overlapBadgeHtml(f.overlap_tag) +
             '<span class="badge badge-slate">' + escHtml(f.lane) + '</span>' +
           '</div>' +
@@ -3342,7 +3975,7 @@ _WORKBENCH_JS = r"""
             '<button type="button" class="hdr-btn" data-act="copy-patch"' + (f.has_patch ? '' : ' disabled') + '>Copy Patch</button>' +
             '<button type="button" class="hdr-btn hdr-btn-primary" data-act="dl-patch"' + (f.has_patch ? '' : ' disabled') + '>Download .patch</button>' +
             '<button type="button" class="hdr-btn" data-act="copy-poc"' + (f.has_poc_code ? '' : ' disabled') + '>Copy PoC</button>' +
-            '<button type="button" class="btn-mark-fixed' + (isFixed ? ' fixed' : '') + '" data-act="toggle-fixed">' + (isFixed ? 'Fixed \u2713' : 'Mark Fixed \u2713') + '</button>' +
+            '<button type="button" class="btn-mark-fixed' + (isFixed ? ' fixed' : '') + '" data-act="toggle-fixed">' + (isFixed ? 'Fixed ✓' : 'Mark Fixed ✓') + '</button>' +
           '</div>' +
         '</div>' +
         '<div class="dsh-title-row">' +
@@ -3407,7 +4040,7 @@ _WORKBENCH_JS = r"""
                   '<span class="badge ' + sevBadgeClass(f.severity) + ' badge-xs">' + escHtml(sevLabel(f.severity)) + '</span>' +
                 '</span>' +
               '</div>' +
-              '<div class="q-title">' + escHtml(f.short_title) + (f.cwe_id && f.cwe_id !== "Unmapped" ? ' (' + escHtml(f.cwe_id) + ')' : '') + '</div>' +
+              '<div class="q-title">' + escHtml(f.short_title) + (f.cwe_id && f.cwe_id !== "Unmapped" && String(f.short_title || "").indexOf(f.cwe_id) === -1 ? ' (' + escHtml(f.cwe_id) + ')' : '') + '</div>' +
               '<div class="qc-bot">' +
                 '<span class="q-loc" title="' + escHtml(f.primary_location) + '">' + escHtml(f.primary_location) + '</span>' +
                 '<span class="q-dots">' +
@@ -3459,6 +4092,15 @@ _WORKBENCH_JS = r"""
     if (searchEl && searchEl.value !== state.search) searchEl.value = state.search;
     const sortEl = document.getElementById("master-sort");
     if (sortEl) sortEl.value = state.sort;
+    const fileBadge = document.getElementById("wb-file-pill");
+    if (fileBadge) {
+      if (state.file !== "ALL") {
+        fileBadge.style.display = "inline-flex";
+        fileBadge.textContent = "File: " + state.file + " ×";
+      } else {
+        fileBadge.style.display = "none";
+      }
+    }
   }
 
   function toggleFixed(ticketId) {
@@ -3484,6 +4126,7 @@ _WORKBENCH_JS = r"""
   function clearAllFilters() {
     state.tier = "ALL";
     state.component = "ALL";
+    state.file = "ALL";
     state.discovery = "ALL";
     state.validation = "ALL";
     state.search = "";
@@ -3602,7 +4245,13 @@ _WORKBENCH_JS = r"""
         downloadFile(safeBase + ".patch", buildFullPatchText(f), "text/x-diff;charset=utf-8");
         showToast("Downloaded " + safeBase + ".patch");
       } else if (act === "copy-poc") {
-        copyText(f.poc_code_snippet || "", f.poc_code_filename || "PoC code");
+        copyText(f.poc_code || f.poc_code_snippet || "", f.poc_code_filename || "PoC code");
+      } else if (act === "copy-poc-cmd") {
+        copyText(f.poc_one_line_command || "", "1-Line Repro command");
+      } else if (act === "copy-poc-standalone") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        copyText(f.poc_standalone_code || "", f.poc_standalone_filename || "Standalone reproducer");
       } else if (act === "copy-loc") {
         copyText(f.primary_location, f.primary_location);
       } else if (act === "toggle-fixed") {
@@ -3682,6 +4331,15 @@ _WORKBENCH_JS = r"""
   if (compSelectEl) {
     compSelectEl.addEventListener("change", function (ev) {
       state.component = ev.target.value;
+      state.file = "ALL";
+      state.selectedId = null;
+      renderWorkbench(true);
+    });
+  }
+  const filePillBtn = document.getElementById("wb-file-pill");
+  if (filePillBtn) {
+    filePillBtn.addEventListener("click", function () {
+      state.file = "ALL";
       state.selectedId = null;
       renderWorkbench(true);
     });
@@ -3751,6 +4409,7 @@ _WORKBENCH_JS = r"""
       const comp = btn.getAttribute("data-jump-comp");
       state.triage = "real_issue";
       state.tier = "ALL";
+      state.file = "ALL";
       state.discovery = "ALL";
       state.validation = "ALL";
       Object.keys(state.chips).forEach(function (k) { state.chips[k] = false; });
@@ -3773,7 +4432,8 @@ _WORKBENCH_JS = r"""
       state.validation = "ALL";
       Object.keys(state.chips).forEach(function (k) { state.chips[k] = false; });
       state.component = "ALL";
-      state.search = fp;
+      state.search = "";
+      state.file = fp;
       state.selectedId = null;
       renderWorkbench(true);
       const wbSec = document.getElementById("sec-workbench");
@@ -3869,7 +4529,16 @@ def render_developer_workbench_html(findings_bundle: Mapping[str, Any]) -> str:
     enriched, tier_counts = _prepare_enriched_findings(bundle)
     components = _normalize_components(bundle.get("components"))
     hotspots = _normalize_hotspots(bundle.get("file_hotspots"))
-    summary = _normalize_summary(bundle.get("summary"), enriched, components, hotspots)
+    top_chains = _normalize_attack_chains(bundle.get("attack_chains"))
+    if not top_chains:
+        seen_cids: set[str] = set()
+        for r in enriched:
+            for ch in r.get("attack_chains") or []:
+                cid = str(ch.get("chain_id") or "")
+                if cid and cid not in seen_cids:
+                    seen_cids.add(cid)
+                    top_chains.append(ch)
+    summary = _normalize_summary(bundle.get("summary"), enriched, components, hotspots, top_chains)
     poc_policy = _derive_poc_execution_policy(enriched, summary)
 
     actionable = [r for r in enriched if r["triage_bucket"] == "real_issue"]
@@ -3885,16 +4554,7 @@ def render_developer_workbench_html(findings_bundle: Mapping[str, Any]) -> str:
         if actionable_count > 0
         else 0.0
     )
-    no_patch_cnt = max(
-        0,
-        actionable_count
-        - (
-            summary["build_checked"]
-            + summary["static_checked"]
-            + summary["manual_validation"]
-            + summary["rejected_or_inconclusive"]
-        ),
-    )
+    no_patch_cnt = summary["no_patch_count"]
 
     tier_svg = _build_tier_stratification_svg(summary, tier_counts, poc_policy)
 
@@ -3945,6 +4605,7 @@ def render_developer_workbench_html(findings_bundle: Mapping[str, Any]) -> str:
         "summary": summary,
         "tier_counts": tier_counts,
         "findings": enriched,
+        "attack_chains": top_chains,
         "components": components,
         "file_hotspots": hotspots[:20],
         "meta": {
@@ -4233,9 +4894,10 @@ def render_developer_workbench_html(findings_bundle: Mapping[str, Any]) -> str:
               <option value="ALL">All Validation</option>
               <option value="build_checked">Build Checked ({summary['build_checked']})</option>
               <option value="static_checked">Static Checked ({summary['static_checked']})</option>
-              <option value="manual_validation_required">Manual Validation ({summary['manual_validation']})</option>
+              <option value="manual_with_patch">Manual Val &middot; Patch ({summary['manual_validation_patched']})</option>
+              <option value="manual_validation_required">Manual Val &middot; All ({summary['manual_validation']})</option>
               <option value="rejected_or_inconclusive">Rejected / Inconc. ({summary['rejected_or_inconclusive']})</option>
-              <option value="none">No Patch ({no_patch_cnt})</option>
+              <option value="no_patch">No Patch ({no_patch_cnt})</option>
             </select>
             <div class="wb-search-wrap">
               <input id="wb-search" class="wb-search" type="search" placeholder="Search ticket ID, file:line, CWE, ASVS, symbol, PoC..." aria-label="Search findings">
@@ -4261,6 +4923,7 @@ def render_developer_workbench_html(findings_bundle: Mapping[str, Any]) -> str:
           <button type="button" class="qchip" data-chip="poc_code">PoC Code ({summary['poc_with_code']})</button>
           <button type="button" class="qchip" data-chip="crit_high">&#128293; Crit/High ({crit_high_count})</button>
           <button type="button" class="qchip" data-chip="hide_fixed">Hide Fixed</button>
+          <button type="button" class="file-filter-pill" id="wb-file-pill" style="display:none;cursor:pointer;" title="Clear file filter"></button>
           <button type="button" class="qchip-clear" id="btn-clear-filters">Clear Filters</button>
         </div>
       </div>

@@ -890,6 +890,15 @@ def load_accepted_review(run_root: Path, schemas: SchemaSet, *, max_packages: in
         resolved_status_path = (run_root / status_rel).resolve()
         if resolved_status_path.is_file():
             extra_handoff_refs.append(artifact_ref(run_root, resolved_status_path))
+    raw_sast_acc = review.get("sast_alert_accounting")
+    if (
+        isinstance(raw_sast_acc, Mapping)
+        and isinstance(raw_sast_acc.get("path"), str)
+        and isinstance(raw_sast_acc.get("sha256"), str)
+    ):
+        sast_acc_ref = _ref(raw_sast_acc, "SAST alert accounting")
+        resolve_bound(run_root, sast_acc_ref)
+        extra_handoff_refs.append(sast_acc_ref)
     bindings = {(item["path"], item["sha256"]) for item in (
         job_handoff_ref, *extra_handoff_refs, review_ref, receipt_ref, ledger_ref, projection_ref, coverage_ref,
         scope_ref, chain_ref, *(item["artifact"] for item in chain_manifest["items"]), *package_bindings,
@@ -1057,6 +1066,19 @@ def merge_promoted_club_into_verified_review(
     if max_packages is not None and len(merged_packages) > max_packages:
         raise IntegrityError("accepted finding packages plus promoted club findings exceed max_packages")
     base["packages"] = merged_packages
+    if isinstance(base.get("ship_block"), Mapping):
+        recounted_sb = ship_block.summarize(
+            {
+                "lane": str(pkg["lane"]),
+                "status": str((pkg.get("ship_block") or {}).get("status")),
+            }
+            for pkg in merged_packages
+        )
+        base["ship_block"] = {
+            **dict(base["ship_block"]),
+            "by_status": recounted_sb["by_status"],
+            "by_lane": recounted_sb["by_lane"],
+        }
     partition = {
         "confirmed": sorted({
             *base["partition"]["confirmed"],

@@ -531,3 +531,643 @@ def test_remediation_extractors_resolve_nested_finding_claim_id(tmp_path: Path) 
     assert proposals["claim-nested-001"]["violated_invariant"] == "inv"
     assert set(validations) == {"claim-nested-001"}
     assert validations["claim-nested-001"]["status"] == "build_checked"
+
+
+def test_nested_poc_candidates_extraction_slim_command_long_source_and_omitted_isolation(
+    tmp_path: Path,
+) -> None:
+    from appsec_review.reporting.suite import extract_findings_bundle
+
+    run_root = tmp_path / "run-poc-nested"
+    (run_root / "data").mkdir(parents=True)
+    cid_verified = "claim-" + "a" * 64
+    cid_omitted = "claim-" + "b" * 64
+
+    _make_sealed_job(
+        run_root,
+        "job_inference_security_review",
+        outputs={
+            "scores_and_findings/findings/finding-001.json": {
+                "schema": "appsec-review/finding-package/2",
+                "finding_package_id": "finding-001",
+                "claim_id": cid_verified,
+                "title": "Heap overflow in packet decoder",
+                "state": "confirmed",
+                "lane": "lead",
+                "scores": [{"band": "critical"}],
+                "direct_evidence": ["ev-1", "ev-2"],
+            },
+            "scores_and_findings/findings/finding-002.json": {
+                "schema": "appsec-review/finding-package/2",
+                "finding_package_id": "finding-002",
+                "claim_id": cid_omitted,
+                "title": "Secondary check in packet decoder",
+                "state": "confirmed",
+                "lane": "hunt",
+                "scores": [{"band": "high"}],
+                "direct_evidence": ["ev-3"],
+            },
+        },
+    )
+
+    body_lines = [f"    buf[{i % 16}] = static_cast<char>({i} & 0xff);" for i in range(110)]
+    long_poc_cpp = (
+        "#include <cstdint>\nint trigger_overflow(char* buf) {\n"
+        + "\n".join(body_lines)
+        + "\n    /* SENTINEL_PAST_4000_CHARS */\n    return buf[0];\n}\n"
+    )
+    assert 4000 < len(long_poc_cpp) < 8000
+
+    cand_rel = f"poc_reproducers/candidates/{cid_verified}"
+    _make_sealed_job(
+        run_root,
+        "job_poc_generation",
+        outputs={
+            "poc_generation_summary/poc-generation.json": {
+                "schema": "appsec-review/poc-generation/2",
+                "run_id": "run-poc-nested",
+                "execution": "not_performed_by_policy",
+                "execution_policy": "nothing is linked into an executable and nothing is run",
+                "runtime_verified": False,
+                "candidates": [
+                    {
+                        "claim_id": cid_verified,
+                        "status": "compile_verified",
+                        "description": "Triggers heap write past packet frame",
+                        "reason": "Syntax-only compile check succeeded",
+                        "runtime_verified": False,
+                    }
+                ],
+                "omitted_claims": [cid_omitted],
+            },
+            f"{cand_rel}/poc_packet_overflow.cpp": long_poc_cpp,
+            f"{cand_rel}/repro_standalone.cpp": "int main() { return 0; }\n",
+            f"{cand_rel}/slim_reproducer.json": {
+                "claim_id": cid_verified,
+                "status": "compile_verified",
+                "file_name": "repro_standalone.cpp",
+                "one_line_command": "clang++ -std=c++20 -fsyntax-only repro_standalone.cpp",
+                "entrypoint": "trigger_overflow",
+                "control_entrypoint": "safe_packet_bounds",
+            },
+            f"{cand_rel}/README.md": (
+                "# Packet Overflow Reproducer\nCompile-only harness.\n\n## Source\n```cpp\n// duplicate\n```\n"
+            ),
+        },
+    )
+
+    bundle = extract_findings_bundle(run_root)
+    by_claim = {f["claim_id"]: f for f in bundle["findings"]}
+
+    assert "candidates" not in by_claim
+    assert all(f["short_id"] != "candidates" for f in bundle["findings"])
+
+    f_ver = by_claim[cid_verified]
+    assert f_ver["poc_status"] == "compile_verified"
+    assert f_ver["has_poc_code"] is True
+    assert f_ver["poc_code_filename"] == "poc_packet_overflow.cpp"
+    assert f_ver["poc_standalone_filename"] == "repro_standalone.cpp"
+    assert "SENTINEL_PAST_4000_CHARS" in f_ver["poc_code_snippet"]
+    assert len(f_ver["poc_code_snippet"]) == len(long_poc_cpp)
+    assert f_ver["poc_one_line_command"] == "clang++ -std=c++20 -fsyntax-only repro_standalone.cpp"
+    assert f_ver["poc_entrypoint"] == "trigger_overflow"
+    assert f_ver["poc_control_entrypoint"] == "safe_packet_bounds"
+    assert "Packet Overflow Reproducer" in f_ver["poc_readme"]
+    assert "// duplicate" not in f_ver["poc_readme"]
+
+    f_om = by_claim[cid_omitted]
+    assert f_om["poc_omitted_by_budget"] is True
+    assert f_om["poc_status"] == "none"
+
+
+def test_finding_package_v2_direct_evidence_club_promoted_ship_block_and_attack_chains(
+    tmp_path: Path,
+) -> None:
+    from appsec_review.reporting.suite import extract_findings_bundle
+
+    run_root = tmp_path / "run-isr-v2"
+    (run_root / "data").mkdir(parents=True)
+    cid_isr = "claim-" + "1" * 64
+    cid_club = "claim-" + "2" * 64
+
+    _make_sealed_job(
+        run_root,
+        "job_inference_security_review",
+        outputs={
+            "scores_and_findings/findings/finding-isr.json": {
+                "schema": "appsec-review/finding-package/2",
+                "finding_package_id": "finding-isr",
+                "claim_id": cid_isr,
+                "title": "Missing auth check on tokenmint",
+                "state": "confirmed",
+                "lane": "lead",
+                "direct_evidence": ["ev-1", "ev-2", "ev-3", "ev-4"],
+                "analyst_assessed_evidence": ["ev-a1", "ev-a2"],
+                "ship_block": {
+                    "status": "ship_blocking",
+                    "reasons": ["technical_severity_high", "claim_confirmed"],
+                    "inputs": {"technical_severity": {"rating": "critical", "severity_floor": "high"}},
+                },
+            },
+            "independent_club_verification/promoted/findings/finding-club.json": {
+                "schema": "appsec-review/finding-package/2",
+                "finding_package_id": "finding-club",
+                "claim_id": cid_club,
+                "title": "Club promoted privilege escalation",
+                "state": "supported",
+                "lane": "club",
+                "direct_evidence": ["ev-c1", "ev-c2", "ev-c3"],
+                "analyst_assessed_evidence": ["ev-ca1"],
+                "ship_block": {
+                    "status": "needs_verification",
+                    "reasons": ["distinct_verifier_pending"],
+                    "inputs": {"technical_severity": {"rating": "high", "severity_floor": "high"}},
+                },
+            },
+            "attack_chains/chain-alpha.json": {
+                "chain_id": "chain-alpha",
+                "status": "confirmed",
+                "composed_severity": "critical",
+                "objective": "Token mint to admin command execution",
+                "component_claim_ids": [cid_isr, cid_club],
+                "steps": [
+                    {"claim_id": cid_isr, "role": "initial_access", "summary": "Mint forged token"},
+                    {"claim_id": cid_club, "role": "privilege_escalation", "summary": "Invoke admin endpoint"},
+                ],
+            },
+        },
+    )
+
+    bundle = extract_findings_bundle(run_root)
+    by_claim = {f["claim_id"]: f for f in bundle["findings"]}
+
+    assert bundle["summary"]["attack_chains_count"] == 1
+    assert by_claim[cid_isr]["direct_evidence_count"] == 4
+    assert by_claim[cid_isr]["analyst_evidence_count"] == 2
+    assert by_claim[cid_isr]["ship_block_status"] == "ship_blocking"
+    assert "technical_severity_high" in by_claim[cid_isr]["ship_block_reasons"]
+    assert len(by_claim[cid_isr]["attack_chains"]) == 1
+
+    assert by_claim[cid_club]["direct_evidence_count"] == 3
+    assert by_claim[cid_club]["analyst_evidence_count"] == 1
+    assert by_claim[cid_club]["ship_block_status"] == "needs_verification"
+    assert len(by_claim[cid_club]["attack_chains"]) == 1
+
+
+def test_judge_verdict_mapping_isr_cells_validation_receipts_and_byte_accurate_unified_diff(
+    tmp_path: Path,
+) -> None:
+    from appsec_review.reporting.suite import extract_findings_bundle, render_developer_workbench_html
+
+    run_root = tmp_path / "run-judge-diff"
+    (run_root / "data").mkdir(parents=True)
+    cid_1 = "claim-" + "3" * 64
+    cid_2 = "claim-" + "4" * 64
+
+    src_lines = [f"// header_line_{i} ? utf8 marker ?" for i in range(1, 21)]
+    src_lines.extend([
+        "int copy_data(char* dst, const char* src, int n) {",
+        "    if (!dst || !src) return -1;",
+        "    memcpy(dst, src, n);",
+        "    dst[n] = 0;",
+        "    return 0;",
+        "}",
+    ])
+    full_src = "\n".join(src_lines) + "\n"
+    raw_src_bytes = full_src.encode("utf-8")
+    target_old = "    memcpy(dst, src, n);\n    dst[n] = 0;"
+    target_new = "    if (n < 0 || n >= 64) return -1;\n    memcpy(dst, src, static_cast<size_t>(n));\n    dst[n] = 0;"
+    b_start = raw_src_bytes.index(target_old.encode("utf-8"))
+    b_end = b_start + len(target_old.encode("utf-8"))
+
+    isr_cur = _make_sealed_job(
+        run_root,
+        "job_inference_security_review",
+        outputs={
+            "scores_and_findings/findings/finding-1.json": {
+                "schema": "appsec-review/finding-package/2",
+                "finding_package_id": "finding-1",
+                "claim_id": cid_1,
+                "title": "Signed length overflow in copy_data",
+                "state": "confirmed",
+                "lane": "lead",
+                "judge_verdict": {
+                    "verdict": "confirmed",
+                    "disagrees_with_state": True,
+                    "judges": [{"reason": "Signed negative n wraps size_t in memcpy"}],
+                },
+                "direct_evidence": ["ev-10"],
+            },
+            "scores_and_findings/findings/finding-2.json": {
+                "schema": "appsec-review/finding-package/2",
+                "finding_package_id": "finding-2",
+                "claim_id": cid_2,
+                "title": "Legacy repr verdict check",
+                "state": "supported",
+                "lane": "hunt",
+                "judge_verdict": "{'verdict': 'supported', 'reason': 'Parsed from dict repr'}",
+                "direct_evidence": ["ev-11"],
+            },
+        },
+    )
+    isr_att = isr_cur.resolve()
+    _write_json(
+        isr_att / "cells" / "cell-blue-01" / "attempt-1.json",
+        {
+            "attempt": 1,
+            "status": "succeeded",
+            "result": {
+                "schema": "appsec-review/blue-result/1",
+                "claim_id": cid_1,
+                "disposition": "narrows",
+                "rationale": "Caller may pass negative length when header decode fails.",
+            },
+        },
+    )
+    _write_json(
+        isr_att / "cells" / "cell-ver-01" / "attempt-1.json",
+        {
+            "attempt": 1,
+            "status": "succeeded",
+            "result": {
+                "schema": "appsec-review/verifier-result/1",
+                "claim_id": cid_1,
+                "proposed_disposition": "confirmed",
+                "rationale": "Confirmed unchecked signed int n before memcpy.",
+            },
+        },
+    )
+    _write_json(
+        isr_att / "cells" / "cell-judge-01" / "attempt-1.json",
+        {
+            "attempt": 1,
+            "status": "succeeded",
+            "result": {
+                "schema": "appsec-review/judge-result/1",
+                "claim_id": cid_1,
+                "verdict": "confirmed",
+                "rationale": "Cell judge concurs.",
+            },
+        },
+    )
+
+    f_ref = {"claim_id": cid_1, "finding_package_id": "finding-1", "sha256": "e" * 64}
+    patch_rel = "jobs/job_remediation_planning/default/attempt_0001/out/remediation_proposals/0/patch.json"
+    sctx_rel = "jobs/job_remediation_planning/default/attempt_0001/out/remediation_proposals/0/source-context.json"
+    _make_sealed_job(
+        run_root,
+        "job_remediation_planning",
+        outputs={
+            "remediation_planning_summary/remediation-planning.json": {
+                "items": [{"finding": f_ref, "status": "proposal_generated", "reason": "Bound signed n"}]
+            },
+            "remediation_proposals/0/plan.json": {
+                "finding": f_ref,
+                "status": "proposal_generated",
+                "violated_invariant": "n >= 0 && n < 64",
+                "corrected_invariant": "Explicit bounds check on n",
+                "patch": {"path": patch_rel, "sha256": "f" * 64},
+                "provenance": {"source_context": {"path": sctx_rel, "sha256": "1" * 64}},
+            },
+            "remediation_proposals/0/patch.json": {
+                "files": [
+                    {
+                        "path": "src/copy.cpp",
+                        "edits": [{"start": b_start, "end": b_end, "old": target_old, "new": target_new}],
+                    }
+                ]
+            },
+            "remediation_proposals/0/source-context.json": {
+                "files": [{"path": "src/copy.cpp", "text": full_src}]
+            },
+        },
+    )
+    _make_sealed_job(
+        run_root,
+        "job_remediation_validation",
+        outputs={
+            "remediation_validation_summary/remediation-validations.json": {
+                "items": [{"finding": f_ref, "status": "build_checked", "reason": "Syntax compile passed"}]
+            },
+            "remediation_validation_receipts/0/validation.json": {
+                "finding": f_ref,
+                "status": "build_checked",
+                "reason": "Syntax compile passed",
+            },
+            "remediation_validation_receipts/0/build-comparison.json": {
+                "status": "passed",
+                "reason": "baseline and patched syntax-only compile checks passed",
+                "baseline": {"exit_code": 0, "timed_out": False},
+                "patched": {"exit_code": 0, "timed_out": False},
+                "tool": {"compiler": "/usr/bin/clang++"},
+            },
+            "remediation_validation_receipts/0/static-checks.json": {
+                "patched": "passed",
+                "checks": ["utf8_source", "guard_text_patterns"],
+                "static_patch_validation": {
+                    "validation_tier": "static_checked",
+                    "guard_pattern_detected": True,
+                    "function_names_preserved": True,
+                    "lexical_checks_passed": True,
+                },
+            },
+        },
+    )
+
+    bundle = extract_findings_bundle(run_root)
+    by_claim = {f["claim_id"]: f for f in bundle["findings"]}
+
+    f1 = by_claim[cid_1]
+    assert f1["judge_verdict"] == "confirmed"
+    assert f1["judge_disagrees"] is True
+    assert "Signed negative n wraps size_t in memcpy" in f1["judge_rationale"]
+    assert f1["blue_stance"] == "narrows"
+    assert "negative length" in f1["blue_rationale"]
+    assert f1["verifier_stance"] == "confirmed"
+    assert "unchecked signed int n" in f1["verifier_rationale"]
+
+    f2 = by_claim[cid_2]
+    assert f2["judge_verdict"] == "supported"
+    assert "{'" not in f2["judge_verdict"]
+
+    bc = f1["build_comparison"]
+    assert bc["reason"] == "baseline and patched syntax-only compile checks passed"
+    assert bc["baseline"]["exit_code"] == 0
+    assert bc["patched"]["exit_code"] == 0
+    assert bc["tool"]["compiler"] == "/usr/bin/clang++"
+    assert f1["static_checks"]["guard_pattern_detected"] is True
+
+    hunks = f1["diff"]["files"][0]["hunks"]
+    assert len(hunks) == 1
+    hdr = hunks[0]["diff_lines"][0]
+    m = re.match(r"^@@ -(\d+),(\d+) \+(\d+),(\d+) @@", hdr)
+    assert m is not None, f"unexpected hunk header: {hdr}"
+    assert int(m.group(1)) == 20  # 3 context lines before line 23 (23 - 3 = 20)
+
+    wb_html = render_developer_workbench_html(bundle)
+    assert "[object Object]" not in wb_html
+    assert "{'" not in wb_html
+
+
+def test_multi_dispatch_wall_semantic_jobs_snapshot_preflight_exclusion_and_stale_tracker_guard(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from appsec_review.reporting.suite import extract_multi_run_bundle
+    from appsec_review.reporting.suite._common import discover_peer_runs
+    from appsec_review.reporting.suite import _run_extractor as rx
+
+    runs_dir = tmp_path / "runs"
+
+    # Connectivity-only preflight run -> must be excluded from peer discovery
+    preflight = runs_dir / "2026-12-19-0001"
+    (preflight / "data").mkdir(parents=True)
+    _make_sealed_job(preflight, "job_model_connectivity")
+
+    # Primary multi-dispatch run with unit-* instances and <redacted:68 chars> in gap
+    primary = runs_dir / "2026-12-19-0002"
+    (primary / "data" / "configuration").mkdir(parents=True)
+    _write_json(
+        primary / "data" / "configuration" / "resolved.json",
+        {"run_id": "2026-12-19-0002", "profile": "prod"},
+    )
+
+    # Dispatch 1: 10:00 -> 10:05 (300s), semantic job with default + unit-01 + unit-02
+    for inst in ("default", "unit-01", "unit-02"):
+        att = primary / "jobs" / "job_codeql_analysis" / inst / "attempt_0001"
+        att.mkdir(parents=True)
+        _write_json(
+            att / "status.json",
+            {
+                "terminal_status": "COMPLETED_WITH_GAPS",
+                "started_at": "2026-12-19T10:00:00+00:00",
+                "completed_at": "2026-12-19T10:05:00+00:00",
+                "duration_seconds": 300.0,
+            },
+        )
+        if inst == "default":
+            _write_jsonl(
+                att / "gaps.jsonl",
+                [{"code": "tool_gap", "message": "Token <redacted:68 chars> failed auth"}],
+            )
+        (att.parent / "current").symlink_to("attempt_0001")
+
+    # Dispatch 2 after 1h idle gap: 11:05 -> 11:10 (300s)
+    att2 = primary / "jobs" / "job_inference_security_review" / "default" / "attempt_0001"
+    att2.mkdir(parents=True)
+    _write_json(
+        att2 / "status.json",
+        {
+            "terminal_status": "SUCCEEDED",
+            "started_at": "2026-12-19T11:05:00+00:00",
+            "completed_at": "2026-12-19T11:10:00+00:00",
+            "duration_seconds": 300.0,
+        },
+    )
+    (att2.parent / "current").symlink_to("attempt_0001")
+
+    peers = discover_peer_runs(primary, runs_dir=runs_dir)
+    assert [p.name for p in peers] == ["2026-12-19-0002"]
+
+    multi = extract_multi_run_bundle(primary, runs_dir=runs_dir)
+    sec1 = multi["extracted_data"]["section_1_run_over_run_summary"][0]
+    assert sec1["wall_clock_duration_s"] == 4200.0
+    assert sec1["active_dispatch_wall_s"] == 600.0
+    assert sec1["inter_dispatch_idle_s"] == 3600.0
+    assert sec1["jobs_snapshot"]["total"] == 2
+    assert sec1["jobs_snapshot"]["completed"] == 2
+    assert sec1["jobs_snapshot"]["instances_total"] == 4
+    assert "<redacted:" not in json.dumps(multi)
+
+    # Stale-tracker guard: real-pipeline layout with legacy tracker lacking remediation/poc_detail
+    (primary / "jobs" / "job_evidence_collection").mkdir(parents=True)
+    _write_json(
+        primary / "data" / "telemetry" / "trackers" / "critical-sast-tracker.json",
+        {"findings": [{"finding_number": 1, "status": "real_issue"}], "summary": {"total_findings": 1}},
+    )
+    _write_json(
+        primary / "data" / "telemetry" / "trackers" / "hunt-and-blind-vulns-tracker.json",
+        {"vulnerabilities": [{"row_number": 1, "status": "real_issue"}], "summary": {"total_rows": 1}},
+    )
+    _write_json(
+        primary / "data" / "telemetry" / "trackers" / "tracker-summary.json",
+        {"observed_at": "2026-12-19T10:01:00+00:00"},
+    )
+
+    import appsec_review.reporting.live_issue_trackers as lit
+
+    def _fake_render(*_a: Any, **_k: Any) -> dict[str, Any]:
+        fresh_sast = {
+            "findings": [{"finding_number": 1, "status": "not_an_issue", "remediation": None, "poc_detail": None}],
+            "summary": {"total_findings": 1, "not_an_issue": 1, "real_issue": 0, "undetermined": 0},
+        }
+        return {
+            "summary": {"observed_at": "2026-12-19T11:10:00+00:00"},
+            "files": {"critical-sast-tracker.json": json.dumps(fresh_sast).encode("utf-8")},
+        }
+
+    monkeypatch.setattr(lit, "render_issue_tracker_artifacts", _fake_render)
+    loaded_tr, src = rx._load_trackers_ro(primary)
+    assert src == "in_memory:render_issue_tracker_artifacts"
+    assert loaded_tr["critical_sast"]["summary"]["not_an_issue"] == 1
+
+
+def test_truth_audit_passes_valid_run_and_fails_on_injected_defects(tmp_path: Path) -> None:
+    from appsec_review.reporting.suite import (
+        audit_html_text_integrity,
+        audit_run_html_truth,
+        render_report_suite,
+    )
+
+    run_root = tmp_path / "runs" / "2026-12-19-truth"
+    (run_root / "data" / "configuration").mkdir(parents=True)
+    _write_json(
+        run_root / "data" / "configuration" / "resolved.json",
+        {"run_id": "2026-12-19-truth", "profile": "test-truth"},
+    )
+    _write_json(
+        run_root / "data" / "telemetry" / "summary.json",
+        {
+            "run_id": "2026-12-19-truth",
+            "model_invocations": [
+                {"job_id": "job_inference_security_review", "served_model": "gemini-4-neon", "terminal_status": "SUCCEEDED", "input_tokens": 1200, "output_tokens": 300},
+                {"job_id": "job_poc_generation", "served_model": "gemini-4-neon", "terminal_status": "SUCCEEDED", "input_tokens": 800, "output_tokens": 200},
+            ],
+            "model_tokens": {"input_tokens": 2000, "output_tokens": 500, "cache_tokens": 400},
+            "retrieval_queries": {"count": 42},
+            "event_counts": {"LLM_RESPONSE_REMEDIATION_STARTED": 1},
+        },
+    )
+
+    cid = "claim-" + "9" * 64
+    f_ref = {"claim_id": cid, "finding_package_id": "finding-999", "sha256": "9" * 64}
+    _make_sealed_job(
+        run_root,
+        "job_inference_security_review",
+        outputs={
+            "scores_and_findings/findings/finding-999.json": {
+                "schema": "appsec-review/finding-package/2",
+                "finding_package_id": "finding-999",
+                "claim_id": cid,
+                "title": "Buffer overread in frame parser",
+                "state": "confirmed",
+                "lane": "lead",
+                "scores": [{"band": "high"}],
+                "direct_evidence": ["ev-901", "ev-902"],
+            }
+        },
+    )
+    _make_sealed_job(
+        run_root,
+        "job_poc_generation",
+        outputs={
+            "poc_generation_summary/poc-generation.json": {
+                "candidates": [{"claim_id": cid, "status": "compile_verified"}],
+                "omitted_claims": [],
+            },
+            f"poc_reproducers/candidates/{cid}/poc_frame.cpp": "int main() { return 0; }\n",
+            f"poc_reproducers/candidates/{cid}/slim_reproducer.json": {
+                "claim_id": cid,
+                "one_line_command": "clang++ -fsyntax-only poc_frame.cpp",
+            },
+        },
+    )
+    patch_rel = "jobs/job_remediation_planning/default/attempt_0001/out/remediation_proposals/0/patch.json"
+    sctx_rel = "jobs/job_remediation_planning/default/attempt_0001/out/remediation_proposals/0/source-context.json"
+    _make_sealed_job(
+        run_root,
+        "job_remediation_planning",
+        outputs={
+            "remediation_planning_summary/remediation-planning.json": {
+                "items": [{"finding": f_ref, "status": "proposal_generated"}]
+            },
+            "remediation_proposals/0/plan.json": {
+                "finding": f_ref,
+                "status": "proposal_generated",
+                "patch": {"path": patch_rel, "sha256": "1" * 64},
+                "provenance": {"source_context": {"path": sctx_rel, "sha256": "2" * 64}},
+            },
+            "remediation_proposals/0/patch.json": {
+                "files": [{"path": "src/frame.cpp", "edits": [{"start": 0, "end": 11, "old": "int x = -1;", "new": "int x = 0;"}]}]
+            },
+            "remediation_proposals/0/source-context.json": {
+                "files": [{"path": "src/frame.cpp", "text": "int x = -1;\nreturn x;\n"}]
+            },
+        },
+    )
+    _make_sealed_job(
+        run_root,
+        "job_remediation_validation",
+        outputs={
+            "remediation_validation_summary/remediation-validations.json": {
+                "items": [{"finding": f_ref, "status": "build_checked"}]
+            },
+            "remediation_validation_receipts/0/validation.json": {"finding": f_ref, "status": "build_checked"},
+            "remediation_validation_receipts/0/build-comparison.json": {"status": "passed", "reason": "compile ok"},
+            "remediation_validation_receipts/0/static-checks.json": {"patched": "passed", "checks": ["utf8_source"]},
+        },
+    )
+
+    suite = render_report_suite(run_root, runs_dir=run_root.parent)
+    html_map = {entry["filename"]: entry["html"] for entry in suite["artifacts"].values()}
+
+    clean_report = audit_run_html_truth(run_root, rendered_html_by_name=html_map)
+    assert clean_report.passed is True, clean_report.format_summary()
+    assert clean_report.failed_checks == []
+
+    # 1. Inject <redacted:12 chars> -> must fail cleanly
+    bad_red = dict(html_map)
+    bad_red["metrics-telemetry-report.html"] = bad_red["metrics-telemetry-report.html"].replace(
+        "</body>", "<p>Token <redacted:12 chars></p></body>"
+    )
+    rep_red = audit_run_html_truth(run_root, rendered_html_by_name=bad_red)
+    assert rep_red.passed is False
+    assert any("zero_redacted_placeholders" in c.name for c in rep_red.failed_checks)
+
+    # 2. Inject [object Object] -> must fail cleanly
+    bad_obj = dict(html_map)
+    bad_obj["developer-remediation-workbench.html"] = bad_obj["developer-remediation-workbench.html"].replace(
+        "</body>", "<div>[object Object]</div></body>"
+    )
+    rep_obj = audit_run_html_truth(run_root, rendered_html_by_name=bad_obj)
+    assert rep_obj.passed is False
+    assert any("zero_object_object" in c.name for c in rep_obj.failed_checks)
+
+    # 3. Inject missing PoC code in embedded workbench JSON -> must fail cleanly
+    bad_poc = dict(html_map)
+    bad_poc["developer-remediation-workbench.html"] = re.sub(
+        r'"poc_with_code":\s*1', '"poc_with_code":0', bad_poc["developer-remediation-workbench.html"]
+    )
+    bad_poc["developer-remediation-workbench.html"] = re.sub(
+        r'"has_poc_code":\s*true', '"has_poc_code":false', bad_poc["developer-remediation-workbench.html"]
+    )
+    rep_poc = audit_run_html_truth(run_root, rendered_html_by_name=bad_poc)
+    assert rep_poc.passed is False
+    assert any("embedded_poc_code_present" in c.name for c in rep_poc.failed_checks)
+
+    # 4. Verify legitimate C++/sanitizer/JS prose passes while real DOM leaks fail
+    legit_html = (
+        "<!doctype html><html><body>"
+        "<p>Handles IEEE-754 NaN via std::isnan(x) under -fsanitize=address,undefined to prevent undefined behavior.</p>"
+        "<script>if (typeof window !== 'undefined' && window.x === undefined) {}</script>"
+        "</body></html>"
+    )
+    assert all(c.passed for c in audit_html_text_integrity("sample.html", legit_html))
+
+    leaky_sast_html = (
+        "<!doctype html><html><body>"
+        '<span class="badge" data-state="unknown">UNK</span>'
+        "<p>Observed at 1970-01-01T00:00:00+00:00 owasp-gap:[REDACTED] (CWE-120) (CWE-120)</p>"
+        "<p>Tainted call to [printf](1) gives <td>NaN</td> and <span>undefined</span></p>"
+        "</body></html>"
+    )
+    failed_names = {c.name for c in audit_html_text_integrity("critical-sast-tracker.html", leaky_sast_html) if not c.passed}
+    assert {
+        "critical-sast-tracker.html:zero_dom_nan_leaks",
+        "critical-sast-tracker.html:zero_dom_undefined_leaks",
+        "critical-sast-tracker.html:zero_unknown_state_badges",
+        "critical-sast-tracker.html:zero_epoch_1970_banners",
+        "critical-sast-tracker.html:zero_owasp_gap_redacted",
+        "critical-sast-tracker.html:zero_unstripped_sarif_links",
+        "critical-sast-tracker.html:zero_duplicate_cwe_parens",
+    } <= failed_names

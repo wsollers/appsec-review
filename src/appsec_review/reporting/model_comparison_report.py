@@ -1373,6 +1373,23 @@ def build_model_comparison_report(
                 "stage": "published",
                 "source_revision": r.get("source_revision"),
                 "confirmed_total": r.get("confirmed_total"),
+                "critical": r.get("critical"),
+                "high": r.get("high"),
+                "medium": r.get("medium"),
+                "low": r.get("low"),
+                "unrated": (
+                    r["unrated"]
+                    if isinstance(r.get("unrated"), int)
+                    else (
+                        max(
+                            0,
+                            int(r["confirmed_total"])
+                            - sum(int(r.get(k) or 0) for k in ("critical", "high", "medium", "low")),
+                        )
+                        if isinstance(r.get("confirmed_total"), int)
+                        else None
+                    )
+                ),
                 "ship_blockers": r.get("ship_blockers"),
                 "backlog_supported": r.get("backlog_supported"),
                 "funnel": r.get("funnel"),
@@ -1397,6 +1414,11 @@ def build_model_comparison_report(
                 "stage": "in_progress_preview",
                 "source_revision": (current_identity.source_revision if current_identity else "in_progress"),
                 "confirmed_total": None,
+                "critical": None,
+                "high": None,
+                "medium": None,
+                "low": None,
+                "unrated": None,
                 "ship_blockers": None,
                 "backlog_supported": None,
                 "funnel": None,
@@ -1680,6 +1702,11 @@ def build_model_comparison_report(
                     "confirmed_min": min(confirmed_vals) if confirmed_vals else None,
                     "confirmed_max": max(confirmed_vals) if confirmed_vals else None,
                     "confirmed_latest": confirmed_vals[-1] if confirmed_vals else None,
+                    "critical_mean": _mean_float([r.get("critical") for r in pub_g_rows], digits=2),
+                    "high_mean": _mean_float([r.get("high") for r in pub_g_rows], digits=2),
+                    "medium_mean": _mean_float([r.get("medium") for r in pub_g_rows], digits=2),
+                    "low_mean": _mean_float([r.get("low") for r in pub_g_rows], digits=2),
+                    "unrated_mean": _mean_float([r.get("unrated") for r in pub_g_rows], digits=2),
                     "ship_blockers_mean": _mean_float([r.get("ship_blockers") for r in pub_g_rows], digits=2),
                     "sast_only_mean": _mean_float(
                         [(r.get("lane_attribution") or {}).get("sast_only") for r in pub_g_rows], digits=2
@@ -2015,8 +2042,8 @@ def render_model_comparison_markdown(payload: Mapping[str, Any]) -> str:
             "",
             "## 5. Model-vs-Model Security Efficacy & Ground-Truth Recall",
             "",
-            "| Model (Reasoning) | Pub Runs | Mean Confirmed (Min-Max) | Mean SAST-Only | Mean Hunter-Only | Mean PoC | Mean Fixes | Within-Model Jaccard | Mean Code Recall | Mean Precision | Tokens / Confirmed |",
-            "| --- | ---: | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+            "| Model (Reasoning) | Pub Runs | Mean Confirmed (Min-Max) | Mean Crit / High / Med / Low / Unrated | Mean SAST-Only | Mean Hunter-Only | Mean PoC | Mean Fixes | Within-Model Jaccard | Mean Code Recall | Mean Precision | Tokens / Confirmed |",
+            "| --- | ---: | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
         ]
     )
     for g in groups:
@@ -2030,8 +2057,13 @@ def render_model_comparison_markdown(payload: Mapping[str, Any]) -> str:
             if isinstance(c_mean, (int, float))
             else "n/a"
         )
+        sev_txt = (
+            f"{_fmt_num(eff.get('critical_mean'))} / {_fmt_num(eff.get('high_mean'))} / "
+            f"{_fmt_num(eff.get('medium_mean'))} / {_fmt_num(eff.get('low_mean'))} / "
+            f"{_fmt_num(eff.get('unrated_mean'))}"
+        )
         lines.append(
-            f"| `{g['display_label']}` | {g.get('published_run_count', 0)} | {c_txt} | "
+            f"| `{g['display_label']}` | {g.get('published_run_count', 0)} | {c_txt} | {sev_txt} | "
             f"{_fmt_num(eff.get('sast_only_mean'))} | {_fmt_num(eff.get('hunter_only_mean'))} | "
             f"{_fmt_num(eff.get('poc_generated_mean'))} | {_fmt_num(eff.get('remediation_build_checked_mean'))} | "
             f"{_fmt_pct(wj.get('value'))} | {_fmt_pct(gt.get('code_tp_recall'))} | "
@@ -2232,6 +2264,7 @@ def build_model_comparison_document(
                                 "Model",
                                 "Pub",
                                 "Mean Conf",
+                                "C/H/M/L/U",
                                 "SAST",
                                 "Hunter",
                                 "Fixes",
@@ -2244,6 +2277,13 @@ def build_model_comparison_document(
                                     str(g["display_label"]),
                                     str(g.get("published_run_count", 0)),
                                     _fmt_num((g.get("efficacy") or {}).get("confirmed_mean")),
+                                    (
+                                        f"{_fmt_num((g.get('efficacy') or {}).get('critical_mean'))}/"
+                                        f"{_fmt_num((g.get('efficacy') or {}).get('high_mean'))}/"
+                                        f"{_fmt_num((g.get('efficacy') or {}).get('medium_mean'))}/"
+                                        f"{_fmt_num((g.get('efficacy') or {}).get('low_mean'))}/"
+                                        f"{_fmt_num((g.get('efficacy') or {}).get('unrated_mean'))}"
+                                    ),
                                     _fmt_num((g.get("efficacy") or {}).get("sast_only_mean")),
                                     _fmt_num((g.get("efficacy") or {}).get("hunter_only_mean")),
                                     _fmt_num((g.get("efficacy") or {}).get("remediation_build_checked_mean")),
@@ -2266,7 +2306,7 @@ def build_model_comparison_document(
                                 for g in groups
                             ],
                             LIMITS,
-                            widths=(0.22, 0.06, 0.11, 0.09, 0.09, 0.09, 0.11, 0.11, 0.12),
+                            widths=(0.18, 0.05, 0.09, 0.16, 0.08, 0.08, 0.07, 0.10, 0.09, 0.10),
                         ),
                     ),
                 ),

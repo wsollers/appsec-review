@@ -190,9 +190,24 @@ def _pct(num: int | float, den: int | float, digits: int = 1) -> float | None:
     return round(100.0 * float(num) / float(den), digits)
 
 
+_REDACTED_RE = re.compile(r"<redacted:[^>]*>", re.IGNORECASE)
+
+
+def _scrub_redacted_any(obj: Any) -> Any:
+    if isinstance(obj, str):
+        return _REDACTED_RE.sub("[REDACTED]", obj)
+    if isinstance(obj, Mapping):
+        return {_scrub_redacted_any(k): _scrub_redacted_any(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_scrub_redacted_any(x) for x in obj]
+    if isinstance(obj, tuple):
+        return tuple(_scrub_redacted_any(x) for x in obj)
+    return obj
+
+
 def _short_run_id(run_id: str) -> str:
     rid = str(run_id or "")
-    return rid[-9:] if len(rid) > 12 else rid
+    return rid[-16:] if len(rid) > 20 else rid
 
 
 def _derive_target_repo(target_root: Any) -> str:
@@ -264,11 +279,11 @@ def _norm_model_row(model_name: str, raw: Mapping[str, Any]) -> dict[str, Any]:
     missing_usage = _safe_int(raw.get("missing_usage_calls"), 0)
     usage_lb = bool(raw.get("usage_is_lower_bound") or missing_usage > 0)
 
-    cache_pct = _safe_float(raw.get("cache_hit_rate_of_input_plus_cache_pct"))
+    cache_pct = _safe_float(raw.get("cache_hit_rate_of_input_pct"))
+    if cache_pct is None and in_t > 0:
+        cache_pct = round(100.0 * cr_t / in_t, 1)
     if cache_pct is None:
-        cache_pct = _safe_float(raw.get("cache_hit_rate_of_input_pct"))
-    if cache_pct is None and (in_t + cr_t) > 0:
-        cache_pct = round(100.0 * cr_t / (in_t + cr_t), 1)
+        cache_pct = _safe_float(raw.get("cache_hit_rate_of_input_plus_cache_pct"))
 
     reused_true = _safe_int(wr.get("reused_true"), 0)
     reused_false = _safe_int(wr.get("reused_false"), 0)
@@ -308,7 +323,7 @@ def _norm_model_row(model_name: str, raw: Mapping[str, Any]) -> dict[str, Any]:
         "output_tokens": out_t,
         "cache_read_tokens": cr_t,
         "cache_write_tokens": cw_t,
-        "total_tokens": in_t + out_t + cr_t + cw_t,
+        "total_tokens": in_t + out_t,
         "missing_usage_calls": missing_usage,
         "usage_is_lower_bound": usage_lb,
         "cache_hit_pct": cache_pct,
@@ -454,13 +469,30 @@ def _extract_adjudication_path(row: Mapping[str, Any]) -> str:
     return " · ".join(parts)
 
 
+def _classify_hunt_lane(h: Mapping[str, Any]) -> tuple[str, bool]:
+    lane_raw = str(h.get("discovery_source") or h.get("lane") or h.get("source_lane") or "").strip().lower()
+    both = bool(h.get("club_and_hunt_both"))
+    sources = h.get("lanes") if isinstance(h.get("lanes"), list) else []
+    sources_l = {str(x).strip().lower() for x in sources}
+    if not both and ("independent_hunt_club" in sources_l and "isr_blind_hunt" in sources_l):
+        both = True
+    if lane_raw in ("independent_hunt_club", "hunt_club", "club"):
+        lane_key = "independent_hunt_club"
+    elif lane_raw in ("isr_blind_hunt", "blind_hunt", "isr"):
+        lane_key = "isr_blind_hunt"
+    elif both:
+        lane_key = "independent_hunt_club"
+    else:
+        lane_key = "independent_hunt_club" if h.get("proposing_team") else "isr_blind_hunt"
+    return lane_key, both
+
+
 def _extract_unified_findings(trackers: Mapping[str, Any] | None) -> list[dict[str, Any]]:
-    """Build normalized unified finding rows from ``bundle['trackers']``."""
+    """Build deduplicated unified finding rows from ``bundle['trackers']``."""
     if not isinstance(trackers, Mapping):
         return []
     rows: list[dict[str, Any]] = []
 
-    # Optional verifier_leads lookup to enrich proposing_team by proposition_id / claim_id
     ver_t = trackers.get("verifier_leads") if isinstance(trackers.get("verifier_leads"), Mapping) else {}
     ver_list = ver_t.get("leads") if isinstance(ver_t.get("leads"), list) else []
     team_by_prop: dict[str, str] = {}
@@ -477,35 +509,87 @@ def _extract_unified_findings(trackers: Mapping[str, Any] | None) -> list[dict[s
             team_by_claim[str(lead["claim_id"]).strip()] = pt
 
     hunt_t = trackers.get("hunt_and_blind") if isinstance(trackers.get("hunt_and_blind"), Mapping) else {}
-    hunt_list = hunt_t.get("vulnerabilities") if isinstance(hunt_t.get("vulnerabilities"), list) else []
+    raw_hunt = (
+        hunt_t.get("vulnerabilities")
+        if isinstance(hunt_t.get("vulnerabilities"), list)
+        else (hunt_t.get("rows") if isinstance(hunt_t.get("rows"), list) else [])
+    )
+    hunt_list = [h for h in raw_hunt if isinstance(h, Mapping)]
+
+    # Collect all claim IDs present in hunt_and_blind so critical_sast duplicates are not double-counted
+    hb_claim_ids: set[str] = set()
+    isr_by_rn: dict[int, int] = {}
+    isr_by_cid: dict[str, list[int]] = {}
+    isr_both_indices: list[int] = []
     for idx, h in enumerate(hunt_list):
-        if not isinstance(h, Mapping):
+        cid = str(h.get("claim_id") or "").strip()
+        if cid:
+            hb_claim_ids.add(cid)
+        if isinstance(h.get("claim_ids"), list):
+            for c_extra in h["claim_ids"]:
+                cs = str(c_extra or "").strip()
+                if cs:
+                    hb_claim_ids.add(cs)
+        lk, bflag = _classify_hunt_lane(h)
+        if lk == "isr_blind_hunt":
+            if h.get("row_number") is not None:
+                isr_by_rn[_safe_int(h["row_number"], -1)] = idx
+            if cid:
+                isr_by_cid.setdefault(cid, []).append(idx)
+            if bflag:
+                isr_both_indices.append(idx)
+
+    # 1-to-1 pair each Club dual-found row with its corresponding ISR dual-found row
+    consumed_isr: set[int] = set()
+    club_peer_map: dict[int, int] = {}
+    for idx, h in enumerate(hunt_list):
+        lk, bflag = _classify_hunt_lane(h)
+        if lk != "independent_hunt_club" or not bflag:
             continue
-        lane_raw = str(h.get("discovery_source") or h.get("lane") or h.get("source_lane") or "").strip().lower()
-        both = bool(h.get("club_and_hunt_both"))
-        sources = h.get("lanes") if isinstance(h.get("lanes"), list) else []
-        sources_l = {str(x).strip().lower() for x in sources}
-        if not both and ("independent_hunt_club" in sources_l and "isr_blind_hunt" in sources_l):
-            both = True
-        if lane_raw in ("independent_hunt_club", "hunt_club", "club"):
-            lane_key = "independent_hunt_club"
-        elif lane_raw in ("isr_blind_hunt", "blind_hunt", "isr"):
-            lane_key = "isr_blind_hunt"
-        elif both:
-            lane_key = "independent_hunt_club"
-        else:
-            lane_key = "independent_hunt_club" if h.get("proposing_team") else "isr_blind_hunt"
+        h_status = _norm_status(h.get("status") or h.get("adjudicated_state"))
+        cid = str(h.get("claim_id") or "").strip()
+        cands: list[int] = []
+        if cid and cid in isr_by_cid:
+            cands.extend(isr_by_cid[cid])
+        if isinstance(h.get("peer_row_numbers"), list):
+            for prn in h["peer_row_numbers"]:
+                pi = isr_by_rn.get(_safe_int(prn, -999999))
+                if pi is not None and pi not in cands:
+                    cands.append(pi)
+        # Fallback within ISR both=True pool if peer_row_numbers shared a single claim across 2 club props
+        for pi in isr_both_indices:
+            if pi not in cands:
+                cands.append(pi)
+
+        chosen: int | None = None
+        for ci in cands:
+            if ci not in consumed_isr and _norm_status(hunt_list[ci].get("status") or hunt_list[ci].get("adjudicated_state")) == h_status:
+                chosen = ci
+                break
+        if chosen is None:
+            for ci in cands:
+                if ci not in consumed_isr:
+                    chosen = ci
+                    break
+        if chosen is not None:
+            consumed_isr.add(chosen)
+            club_peer_map[idx] = chosen
+
+    for idx, h in enumerate(hunt_list):
+        if idx in consumed_isr:
+            continue
+        lane_key, both = _classify_hunt_lane(h)
+        peer_h = hunt_list[club_peer_map[idx]] if idx in club_peer_map else None
 
         status = _norm_status(h.get("status") or h.get("adjudicated_state"))
         ov_raw = str(h.get("sast_overlap") or "").strip().lower()
-        if ov_raw == "sast_corroborated":
+        if ov_raw == "sast_corroborated" or h.get("sast_overlap") is True:
             overlap = "sast_corroborated"
         else:
             overlap = "blind_only"
 
-        if both and overlap == "sast_corroborated":
-            venn_region = "club_isr_sast"
-        elif both:
+        if lane_key == "independent_hunt_club" and both:
+            # Canonical dual-found Club+ISR convergence bucket (58 real issues in 2026-12-19-0002)
             venn_region = "club_and_isr"
         elif overlap == "sast_corroborated":
             venn_region = "hunt_and_sast"
@@ -513,13 +597,19 @@ def _extract_unified_findings(trackers: Mapping[str, Any] | None) -> list[dict[s
             venn_region = "club_only"
         else:
             venn_region = "isr_only"
+            both = False
 
-        sev = str(h.get("severity") or "unrated").strip().lower() or "unrated"
+        sev = str(h.get("severity") or (peer_h.get("severity") if peer_h else "") or "unrated").strip().lower() or "unrated"
         cwe = str(h.get("cwe_id") or h.get("cwe") or h.get("primary_cwe") or "").strip().upper()
         asvs_list = _extract_asvs_list(h)
 
         ev_raw = h.get("cited_labels") if isinstance(h.get("cited_labels"), list) else h.get("evidence_sources")
         ev_list = [str(e).strip() for e in ev_raw if str(e).strip()] if isinstance(ev_raw, list) else []
+        if peer_h and isinstance(peer_h.get("cited_labels"), list):
+            for pe in peer_h["cited_labels"]:
+                ps = str(pe).strip()
+                if ps and ps not in ev_list:
+                    ev_list.append(ps)
 
         tools_raw = (
             h.get("sast_tools")
@@ -527,6 +617,11 @@ def _extract_unified_findings(trackers: Mapping[str, Any] | None) -> list[dict[s
             else (h.get("corroborating_tools") if isinstance(h.get("corroborating_tools"), list) else h.get("tools"))
         )
         tools_list = [str(t).strip() for t in tools_raw if str(t).strip()] if isinstance(tools_raw, list) else []
+        if peer_h and isinstance(peer_h.get("sast_tools"), list):
+            for pt in peer_h["sast_tools"]:
+                pts = str(pt).strip()
+                if pts and pts not in tools_list:
+                    tools_list.append(pts)
 
         loc = str(h.get("location") or h.get("file_path") or "").strip()
         if not loc and isinstance(h.get("affected_locations"), list) and h["affected_locations"]:
@@ -552,7 +647,7 @@ def _extract_unified_findings(trackers: Mapping[str, Any] | None) -> list[dict[s
             fid = f"HB-{_safe_int(h['row_number']):03d}"
         else:
             fid = str(h.get("finding_id") or prop_id or claim_id or f"HUNT-{idx + 1:04d}").strip()
-        poc_st = str(h.get("poc_status") or "none").strip().lower() or "none"
+        poc_st = str(h.get("poc_status") or (peer_h.get("poc_status") if peer_h else "") or "none").strip().lower() or "none"
 
         rows.append({
             "id": fid,
@@ -581,10 +676,26 @@ def _extract_unified_findings(trackers: Mapping[str, Any] | None) -> list[dict[s
         })
 
     sast_t = trackers.get("critical_sast") if isinstance(trackers.get("critical_sast"), Mapping) else {}
-    sast_list = sast_t.get("findings") if isinstance(sast_t.get("findings"), list) else []
+    sast_list = (
+        sast_t.get("findings")
+        if isinstance(sast_t.get("findings"), list)
+        else (sast_t.get("rows") if isinstance(sast_t.get("rows"), list) else [])
+    )
     for idx, s in enumerate(sast_list):
         if not isinstance(s, Mapping):
             continue
+        # Deduplicate SAST rows whose claim_ids already appear in hunt_and_blind
+        s_cids: set[str] = set()
+        if s.get("claim_id"):
+            s_cids.add(str(s["claim_id"]).strip())
+        if isinstance(s.get("claim_ids"), list):
+            for sc in s["claim_ids"]:
+                scs = str(sc or "").strip()
+                if scs:
+                    s_cids.add(scs)
+        if s_cids and (s_cids & hb_claim_ids):
+            continue
+
         status = _norm_status(s.get("status") or s.get("adjudicated_state"))
         sev = str(s.get("severity") or "unrated").strip().lower() or "unrated"
         all_cwes = s.get("all_cwes") if isinstance(s.get("all_cwes"), list) else []
@@ -594,7 +705,7 @@ def _extract_unified_findings(trackers: Mapping[str, Any] | None) -> list[dict[s
         ev_raw = s.get("cited_labels") if isinstance(s.get("cited_labels"), list) else s.get("evidence_sources")
         ev_list = [str(e).strip() for e in ev_raw if str(e).strip()] if isinstance(ev_raw, list) else []
 
-        tools_list: list[str] = []
+        tools_list = []
         if isinstance(s.get("tools"), list):
             tools_list = [str(t).strip() for t in s["tools"] if str(t).strip()]
         elif s.get("tool"):
@@ -647,7 +758,6 @@ def _extract_unified_findings(trackers: Mapping[str, Any] | None) -> list[dict[s
         })
 
     return rows
-
 
 def _synthesize_lanes_from_rows(rows: Sequence[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
     """Synthesize lane counts when ``by_run_lanes[rid]['lanes']`` is empty but tracker rows exist."""
@@ -723,6 +833,7 @@ def _lane_map_has_data(lanes_map: Any) -> bool:
 
 def _prepare_model_lane_context(bundle: Mapping[str, Any]) -> dict[str, Any]:
     """Extract and normalize all view-model data dynamically from ``bundle``."""
+    bundle = _scrub_redacted_any(bundle) if isinstance(bundle, Mapping) else {}
     extracted = bundle.get("extracted_data") if isinstance(bundle.get("extracted_data"), Mapping) else {}
     s1_raw = extracted.get("section_1_run_over_run_summary")
     s1_list: list[Mapping[str, Any]] = [r for r in s1_raw if isinstance(r, Mapping)] if isinstance(s1_raw, list) else []
@@ -764,8 +875,24 @@ def _prepare_model_lane_context(bundle: Mapping[str, Any]) -> dict[str, Any]:
 
     # Primary lanes (fall back to synthesizing from tracker rows if lanes map is empty)
     raw_primary_lanes = primary_l_doc.get("lanes") if isinstance(primary_l_doc.get("lanes"), Mapping) else {}
-    if not _lane_map_has_data(raw_primary_lanes) and findings:
-        raw_primary_lanes = _synthesize_lanes_from_rows(findings)
+    if not _lane_map_has_data(raw_primary_lanes):
+        hb_tr = trackers.get("hunt_and_blind") if isinstance(trackers.get("hunt_and_blind"), Mapping) else {}
+        hb_lanes = hb_tr.get("lanes") if isinstance(hb_tr.get("lanes"), Mapping) else {}
+        cs_tr = trackers.get("critical_sast") if isinstance(trackers.get("critical_sast"), Mapping) else {}
+        cs_sum = cs_tr.get("summary") if isinstance(cs_tr.get("summary"), Mapping) else {}
+        if _lane_map_has_data(hb_lanes):
+            merged_lanes = dict(hb_lanes)
+            if "sast_lead_review" not in merged_lanes and cs_sum:
+                merged_lanes["sast_lead_review"] = {
+                    "real_issue": cs_sum.get("real_issue", 0),
+                    "false_positive": cs_sum.get("not_an_issue", 0),
+                    "undetermined": cs_sum.get("undetermined", 0),
+                    "total": cs_sum.get("total_findings", 0),
+                    "raw_alerts": cs_sum.get("raw_corroborating_alerts", 0),
+                }
+            raw_primary_lanes = merged_lanes
+        elif findings:
+            raw_primary_lanes = _synthesize_lanes_from_rows(findings)
 
     primary_lanes = {
         lk: _norm_lane_entry(lk, raw_primary_lanes.get(lk) if isinstance(raw_primary_lanes, Mapping) else None)
@@ -830,7 +957,7 @@ def _prepare_model_lane_context(bundle: Mapping[str, Any]) -> dict[str, Any]:
     fleet_reused_t = sum(m["reused_true"] for m in primary_models)
     fleet_reused_f = sum(m["reused_false"] for m in primary_models)
     fleet_warm_pct = _pct(fleet_reused_t, fleet_reused_t + fleet_reused_f, 1)
-    fleet_cache_pct = _pct(fleet_cr, fleet_in + fleet_cr, 1)
+    fleet_cache_pct = _pct(fleet_cr, fleet_in, 1)
     for idx, m in enumerate(primary_models):
         m["share_pct"] = _pct(m["calls"], fleet_calls, 1) or 0.0
         accent, tint, border = _MODEL_ACCENTS[idx % len(_MODEL_ACCENTS)]
@@ -857,9 +984,22 @@ def _prepare_model_lane_context(bundle: Mapping[str, Any]) -> dict[str, Any]:
     # Per-job model routing table for primary run
     s2_primary = s2_map.get(primary_run_id) if isinstance(s2_map.get(primary_run_id), Mapping) else {}
     s2_jobs = s2_primary.get("jobs") if isinstance(s2_primary.get("jobs"), list) else []
+    default_calls_by_jid: dict[str, int] = {}
+    inst_cnt_by_jid: dict[str, int] = {}
+    for rj in s2_jobs:
+        if isinstance(rj, Mapping):
+            rjid = str(rj.get("job_id") or "")
+            inst_cnt_by_jid[rjid] = inst_cnt_by_jid.get(rjid, 0) + 1
+            if str(rj.get("instance") or "default") == "default" and isinstance(rj.get("llm"), Mapping):
+                default_calls_by_jid[rjid] = _safe_int(
+                    rj["llm"].get("calls_total") if rj["llm"].get("calls_total") is not None else rj["llm"].get("calls"),
+                    0,
+                )
     per_job_models: list[dict[str, Any]] = []
     for j in s2_jobs:
         if not isinstance(j, Mapping):
+            continue
+        if j.get("llm_invocations_shared"):
             continue
         j_llm = j.get("llm") if isinstance(j.get("llm"), Mapping) else None
         if not j_llm:
@@ -868,6 +1008,9 @@ def _prepare_model_lane_context(bundle: Mapping[str, Any]) -> dict[str, Any]:
         if j_calls <= 0:
             continue
         j_id = str(j.get("job_id") or "")
+        j_inst = str(j.get("instance") or "default")
+        if j_inst != "default" and inst_cnt_by_jid.get(j_id, 1) > 1 and j_calls == default_calls_by_jid.get(j_id, -1):
+            continue
         st_num, st_label, st_color = stage_for_job(j_id)
         models_used = j_llm.get("models_used") if isinstance(j_llm.get("models_used"), Mapping) else {}
         if not models_used:
@@ -901,7 +1044,7 @@ def _prepare_model_lane_context(bundle: Mapping[str, Any]) -> dict[str, Any]:
             "p50_ms": _safe_float(j_lat.get("p50_ms") if j_lat else j_llm.get("p50_ms")),
             "p95_ms": _safe_float(j_lat.get("p95_ms") if j_lat else j_llm.get("p95_ms")),
             "warm_reuse_pct": _safe_float(j_wr.get("reuse_rate_pct") if j_wr else j_llm.get("warm_reuse_pct")),
-            "tokens": j_in + j_out + j_cr + j_cw,
+            "tokens": j_in + j_out,
             "usage_lb": bool(j_llm.get("usage_is_lower_bound") or j_miss > 0),
             "models_used": {str(k): _safe_int(v) for k, v in models_used.items()},
         })
@@ -957,7 +1100,7 @@ def _prepare_model_lane_context(bundle: Mapping[str, Any]) -> dict[str, Any]:
                 **nm,
             })
 
-    # Venn 5-region counts (real_issue breakdown)
+    # Venn 5-region counts (deduplicated real_issue breakdown)
     venn_counts: dict[str, dict[str, int]] = {
         k: {"real": 0, "fp": 0, "undet": 0, "total": 0}
         for k in ("club_only", "isr_only", "club_and_isr", "hunt_and_sast", "sast_only")
@@ -976,14 +1119,36 @@ def _prepare_model_lane_context(bundle: Mapping[str, Any]) -> dict[str, Any]:
         else:
             b["undet"] += 1
 
+    hb_tr_doc = trackers.get("hunt_and_blind") if isinstance(trackers.get("hunt_and_blind"), Mapping) else {}
+    hb_sum = hb_tr_doc.get("summary") if isinstance(hb_tr_doc.get("summary"), Mapping) else {}
+    hbc_doc = primary_l_doc.get("hunt_and_blind_combined") if isinstance(primary_l_doc.get("hunt_and_blind_combined"), Mapping) else {}
+    p_fnd = primary_s1.get("findings") if isinstance(primary_s1.get("findings"), Mapping) else {}
+
+    dedup_blind_real = _safe_int(
+        hb_sum.get("deduplicated_blind_real_issues")
+        or hbc_doc.get("deduplicated_blind_real_issues")
+        or p_fnd.get("deduplicated_blind_real_issues"),
+        0,
+    )
+    auth_both_real = _safe_int(hb_sum.get("club_and_hunt_both_real_issues"), 0)
+    if auth_both_real == 0:
+        cand_both = _safe_int(
+            hbc_doc.get("club_and_hunt_both_real_issues") or p_fnd.get("club_and_hunt_both_real_issues"),
+            0,
+        )
+        if dedup_blind_real == 0 or cand_both <= dedup_blind_real:
+            auth_both_real = cand_both
+
     # Fallback Venn counts from summary lane numbers when individual tracker rows are absent
     if not findings and has_primary_lane_data:
-        hbc = primary_l_doc.get("hunt_and_blind_combined") if isinstance(primary_l_doc.get("hunt_and_blind_combined"), Mapping) else {}
         club_l = primary_lanes["independent_hunt_club"]
         isr_l = primary_lanes["isr_blind_hunt"]
         sast_l = primary_lanes["sast_lead_review"]
-        both_real = _safe_int(hbc.get("club_and_hunt_both_real_issues"), 0)
-        sast_corr = _safe_int(hbc.get("sast_corroborated_real_issues"), club_l["sast_corroborated_real_issues"] + isr_l["sast_corroborated_real_issues"])
+        both_real = auth_both_real
+        sast_corr = _safe_int(
+            hb_sum.get("sast_corroborated_real_issues") or hbc_doc.get("sast_corroborated_real_issues"),
+            club_l["sast_corroborated_real_issues"] + isr_l["sast_corroborated_real_issues"],
+        )
         club_only_r = max(0, club_l["blind_only_real_issues"] - both_real)
         isr_only_r = max(0, isr_l["blind_only_real_issues"] - both_real)
         venn_counts["club_only"]["real"] = club_only_r
@@ -991,47 +1156,53 @@ def _prepare_model_lane_context(bundle: Mapping[str, Any]) -> dict[str, Any]:
         venn_counts["club_and_isr"]["real"] = both_real
         venn_counts["hunt_and_sast"]["real"] = sast_corr
         venn_counts["sast_only"]["real"] = sast_l["real_issue"]
+    elif auth_both_real > 0 and venn_counts["club_and_isr"]["real"] != auth_both_real:
+        venn_counts["club_and_isr"]["real"] = auth_both_real
 
-    # Combined KPI calculations
+    # Combined KPI calculations (strictly deduplicated across Club, ISR, and SAST)
     club_l = primary_lanes["independent_hunt_club"]
     isr_l = primary_lanes["isr_blind_hunt"]
     sast_l = primary_lanes["sast_lead_review"]
 
-    hbc_doc = primary_l_doc.get("hunt_and_blind_combined") if isinstance(primary_l_doc.get("hunt_and_blind_combined"), Mapping) else {}
-    hunt_real_total = _safe_int(
-        (hbc_doc.get("counts") or {}).get("real_issue") if isinstance(hbc_doc.get("counts"), Mapping) else None,
-        0,
-    )
-    if hunt_real_total == 0:
-        if findings:
-            hunt_real_total = sum(1 for r in findings if r["lane"] != "sast_lead_review" and r["status"] == "real_issue")
-        else:
-            hunt_real_total = club_l["real_issue"] + isr_l["real_issue"]
+    if dedup_blind_real > 0:
+        hunt_real_total = dedup_blind_real
+    elif findings:
+        hunt_real_total = sum(1 for r in findings if r["lane"] != "sast_lead_review" and r["status"] == "real_issue")
+    else:
+        raw_hb_real = _safe_int(
+            (hbc_doc.get("counts") or {}).get("real_issue") if isinstance(hbc_doc.get("counts"), Mapping) else None,
+            club_l["real_issue"] + isr_l["real_issue"],
+        )
+        hunt_real_total = max(0, raw_hb_real - auth_both_real)
 
-    hunt_settled_total = _safe_int(hbc_doc.get("total"), 0)
-    if hunt_settled_total == 0:
-        if findings:
+    if findings:
+        dedup_fp = sum(1 for r in findings if r["lane"] != "sast_lead_review" and r["status"] == "false_positive")
+        hunt_settled_total = hunt_real_total + dedup_fp
+        if hunt_settled_total == 0:
             hunt_settled_total = sum(1 for r in findings if r["lane"] != "sast_lead_review")
-        else:
-            hunt_settled_total = club_l["settled"] + isr_l["settled"]
+    else:
+        hb_fp = _safe_int(hb_sum.get("not_an_issue"), club_l["false_positive"] + isr_l["false_positive"])
+        hunt_settled_total = hunt_real_total + hb_fp if (hunt_real_total + hb_fp) > 0 else _safe_int(hbc_doc.get("total"), 0)
 
-    sast_real_total = sast_l["real_issue"]
+    sast_real_total = venn_counts["sast_only"]["real"] if findings else sast_l["real_issue"]
     combined_real = hunt_real_total + sast_real_total
 
-    blind_only_real = _safe_int(hbc_doc.get("blind_only_real_issues"), 0)
-    if blind_only_real == 0:
-        if findings:
-            blind_only_real = sum(
-                1 for r in findings
-                if r["lane"] != "sast_lead_review" and r["status"] == "real_issue" and r["overlap"] == "blind_only"
-            )
-        else:
-            blind_only_real = club_l["blind_only_real_issues"] + isr_l["blind_only_real_issues"]
+    if findings:
+        blind_only_real = sum(
+            1 for r in findings
+            if r["lane"] != "sast_lead_review" and r["status"] == "real_issue" and r["overlap"] == "blind_only"
+        )
+    else:
+        raw_bo = _safe_int(
+            hb_sum.get("blind_only_real_issues") or hbc_doc.get("blind_only_real_issues"),
+            club_l["blind_only_real_issues"] + isr_l["blind_only_real_issues"],
+        )
+        blind_only_real = min(hunt_real_total, raw_bo) if hunt_real_total > 0 else raw_bo
     blind_lift_pct = _pct(blind_only_real, combined_real, 1)
 
     hunt_precision_pct = _pct(hunt_real_total, hunt_settled_total, 1)
 
-    # Best ROI lane (lowest llm_calls_per_real_issue among lanes with real_issue > 0; fallback highest precision)
+    # Best ROI lane
     roi_candidates = [
         l for l in (club_l, isr_l, sast_l)
         if l["real_issue"] > 0 and l["llm_calls_per_real_issue"] is not None
@@ -1057,70 +1228,123 @@ def _prepare_model_lane_context(bundle: Mapping[str, Any]) -> dict[str, Any]:
 
     sast_alert_sum = triage_red.get("sast_alert_summary") if isinstance(triage_red.get("sast_alert_summary"), Mapping) else {}
     leads_doc = triage_red.get("leads") if isinstance(triage_red.get("leads"), Mapping) else {}
+    red_doc = triage_red.get("reduction") if isinstance(triage_red.get("reduction"), Mapping) else {}
+    disp_doc = triage_red.get("admitted_dispositions") if isinstance(triage_red.get("admitted_dispositions"), Mapping) else {}
+
     raw_sast_obs = _safe_int(
         sast_alert_sum.get("raw_observations")
         or sast_alert_sum.get("total_raw_alerts")
-        or (primary_s1.get("findings") or {}).get("raw_sast_observations"),
+        or p_fnd.get("raw_sast_observations"),
         0,
     )
     in_scope_leads = _safe_int(
         leads_doc.get("in_scope")
         or leads_doc.get("total_in_scope")
-        or (primary_s1.get("findings") or {}).get("in_scope_leads"),
+        or p_fnd.get("in_scope_leads"),
         0,
     )
+    admitted_denom = _safe_int(red_doc.get("admitted_denominator"), 0)
     triaged_admitted = _safe_int(
-        leads_doc.get("admitted")
+        admitted_denom
+        or leads_doc.get("admitted")
         or leads_doc.get("triaged_admitted")
-        or (primary_s1.get("findings") or {}).get("triaged_admitted"),
+        or p_fnd.get("triaged_admitted"),
         0,
+    )
+    sast_reduced_count = _safe_int(disp_doc.get("no_claim_raised"), 0) + _safe_int(
+        disp_doc.get("dismissed_by_adjudication"), 0
     )
 
     sast_suppression_pct: float | None = None
-    if in_scope_leads > 0 and triaged_admitted >= 0:
+    lb_over_adm = _safe_float(red_doc.get("lower_bound_over_admitted"))
+    if lb_over_adm is not None:
+        sast_suppression_pct = round(lb_over_adm * 100.0, 1)
+    elif in_scope_leads > 0 and triaged_admitted >= 0:
         sast_suppression_pct = round(100.0 * max(0, in_scope_leads - triaged_admitted) / in_scope_leads, 1)
+    elif triaged_admitted > 0 and sast_reduced_count > 0:
+        sast_suppression_pct = _pct(sast_reduced_count, triaged_admitted, 1)
     elif sast_l["settled"] > 0:
         sast_suppression_pct = _pct(sast_l["false_positive"], sast_l["settled"], 1)
 
-    # Family-level triage suppression rows
+    if sast_reduced_count > 0 and triaged_admitted > 0:
+        sast_suppression_sub = f"{fmt_int(sast_reduced_count)}/{fmt_int(triaged_admitted)} admitted reduced"
+    elif in_scope_leads > 0:
+        sast_suppression_sub = f"{fmt_int(triaged_admitted)}/{fmt_int(in_scope_leads)} admitted"
+    elif triaged_admitted > 0:
+        sast_suppression_sub = f"over {fmt_int(triaged_admitted)} admitted leads"
+    else:
+        sast_suppression_sub = "No SAST triage denominator"
+
+    def _extract_fam_stats(fdoc: Mapping[str, Any]) -> dict[str, Any]:
+        has_new_schema = any(
+            k in fdoc
+            for k in ("no_claim_raised", "dismissed_by_adjudication", "survived_confirmed", "survived_supported")
+        )
+        if has_new_schema:
+            f_adm = _safe_int(fdoc.get("admitted"), 0)
+            f_red = _safe_int(fdoc.get("no_claim_raised"), 0) + _safe_int(fdoc.get("dismissed_by_adjudication"), 0)
+            f_surv = _safe_int(fdoc.get("survived_confirmed"), 0) + _safe_int(fdoc.get("survived_supported"), 0)
+            f_unres = _safe_int(fdoc.get("unresolved"), 0)
+            if f_adm == 0:
+                f_adm = f_red + f_surv + f_unres
+            f_rate = _safe_float(fdoc.get("suppression_pct"))
+            if f_rate is None:
+                f_rate = _pct(f_red, f_adm, 1)
+            return {
+                "in_scope": f_adm,
+                "admitted": f_adm,
+                "reduced": f_red,
+                "suppressed": f_red,
+                "survived": f_surv,
+                "unresolved": f_unres,
+                "suppression_pct": f_rate,
+            }
+        f_in = _safe_int(fdoc.get("in_scope") or fdoc.get("total") or fdoc.get("leads_in"), 0)
+        f_kept = _safe_int(fdoc.get("admitted") or fdoc.get("promoted") or fdoc.get("kept"), 0)
+        f_sup = _safe_int(fdoc.get("suppressed") or fdoc.get("rejected") or max(0, f_in - f_kept), 0)
+        if f_in == 0 and (f_kept + f_sup) > 0:
+            f_in = f_kept + f_sup
+        f_rate = _safe_float(fdoc.get("suppression_pct"))
+        if f_rate is None:
+            f_rate = _pct(f_sup, f_in, 1)
+        return {
+            "in_scope": f_in,
+            "admitted": f_in,
+            "reduced": f_sup,
+            "suppressed": f_sup,
+            "survived": f_kept,
+            "unresolved": 0,
+            "suppression_pct": f_rate,
+        }
+
     by_fam_raw = triage_red.get("by_family") if isinstance(triage_red.get("by_family"), Mapping) else {}
     base_fam_raw = base_triage_red.get("by_family") if isinstance(base_triage_red.get("by_family"), Mapping) else {}
     sast_families: list[dict[str, Any]] = []
     for fam_name, fdoc in sorted(by_fam_raw.items()):
         if not isinstance(fdoc, Mapping):
             continue
-        f_in = _safe_int(fdoc.get("in_scope") or fdoc.get("total") or fdoc.get("leads_in"), 0)
-        f_adm = _safe_int(fdoc.get("admitted") or fdoc.get("promoted") or fdoc.get("kept"), 0)
-        f_sup = _safe_int(fdoc.get("suppressed") or fdoc.get("rejected") or max(0, f_in - f_adm), 0)
-        if f_in == 0 and (f_adm + f_sup) > 0:
-            f_in = f_adm + f_sup
-        f_rate = _safe_float(fdoc.get("suppression_pct"))
-        if f_rate is None:
-            f_rate = _pct(f_sup, f_in, 1)
+        fs = _extract_fam_stats(fdoc)
         b_doc = base_fam_raw.get(fam_name) if isinstance(base_fam_raw.get(fam_name), Mapping) else None
-        b_rate: float | None = None
-        if b_doc:
-            b_in = _safe_int(b_doc.get("in_scope") or b_doc.get("total") or b_doc.get("leads_in"), 0)
-            b_adm = _safe_int(b_doc.get("admitted") or b_doc.get("promoted") or b_doc.get("kept"), 0)
-            b_sup = _safe_int(b_doc.get("suppressed") or b_doc.get("rejected") or max(0, b_in - b_adm), 0)
-            if b_in == 0 and (b_adm + b_sup) > 0:
-                b_in = b_adm + b_sup
-            b_rate = _safe_float(b_doc.get("suppression_pct")) or _pct(b_sup, b_in, 1)
+        b_rate = _extract_fam_stats(b_doc)["suppression_pct"] if b_doc else None
         sast_families.append({
             "family": str(fam_name),
-            "in_scope": f_in,
-            "admitted": f_adm,
-            "suppressed": f_sup,
-            "suppression_pct": f_rate,
+            **fs,
             "baseline_suppression_pct": b_rate,
         })
-    sast_families.sort(key=lambda r: (-r["in_scope"], r["family"]))
+    sast_families.sort(key=lambda r: (-r["admitted"], r["family"]))
 
-    # Compile-verified PoCs
-    pocs_s1 = (primary_s1.get("findings") or {}).get("pocs") if isinstance(primary_s1.get("findings"), Mapping) else {}
-    pocs_by_st = pocs_s1.get("by_status") if isinstance(pocs_s1, Mapping) and isinstance(pocs_s1.get("by_status"), Mapping) else {}
-    compile_verified_pocs = _safe_int(pocs_by_st.get("compile_verified"), 0)
-    artifact_gen_pocs = _safe_int(pocs_by_st.get("artifact_generated"), 0)
+    # Compile-verified PoCs (supports both flat by_status and nested counts.by_status)
+    pocs_s1 = p_fnd.get("pocs") if isinstance(p_fnd.get("pocs"), Mapping) else {}
+    pocs_inner = pocs_s1.get("counts") if isinstance(pocs_s1.get("counts"), Mapping) else pocs_s1
+    pocs_by_st = pocs_inner.get("by_status") if isinstance(pocs_inner.get("by_status"), Mapping) else {}
+    compile_verified_pocs = _safe_int(
+        pocs_s1.get("compile_verified") if pocs_s1.get("compile_verified") is not None else pocs_by_st.get("compile_verified"),
+        0,
+    )
+    artifact_gen_pocs = _safe_int(
+        pocs_s1.get("artifact_generated") if pocs_s1.get("artifact_generated") is not None else pocs_by_st.get("artifact_generated"),
+        0,
+    )
     if compile_verified_pocs == 0:
         compile_verified_pocs = sum(l["poc_compile_verified"] for l in primary_lanes.values())
     if compile_verified_pocs == 0 and findings:
@@ -1404,6 +1628,7 @@ def _prepare_model_lane_context(bundle: Mapping[str, Any]) -> dict[str, Any]:
             "hunt_precision_pct": hunt_precision_pct,
             "hunt_settled": hunt_settled_total,
             "sast_suppression_pct": sast_suppression_pct,
+            "sast_suppression_sub": sast_suppression_sub,
             "raw_sast_obs": raw_sast_obs,
             "in_scope_leads": in_scope_leads,
             "triaged_admitted": triaged_admitted,
@@ -1423,7 +1648,7 @@ def _prepare_model_lane_context(bundle: Mapping[str, Any]) -> dict[str, Any]:
             "output_tokens": fleet_out,
             "cache_read_tokens": fleet_cr,
             "cache_write_tokens": fleet_cw,
-            "total_tokens": fleet_in + fleet_out + fleet_cr + fleet_cw,
+            "total_tokens": fleet_in + fleet_out,
             "missing_usage_calls": fleet_missing_usage,
             "usage_is_lower_bound": fleet_missing_usage > 0,
             "cache_hit_pct": fleet_cache_pct,
@@ -1769,9 +1994,10 @@ def _render_cwe_asvs_sast_tabs(ctx: Mapping[str, Any]) -> str:
             trs.append(
                 "<tr>"
                 f'<td class="td-strong">{esc(f["family"])}</td>'
-                f'<td class="num">{esc(fmt_int(f["in_scope"]))}</td>'
                 f'<td class="num">{esc(fmt_int(f["admitted"]))}</td>'
-                f'<td class="num">{esc(fmt_int(f["suppressed"]))}</td>'
+                f'<td class="num">{esc(fmt_int(f["reduced"]))}</td>'
+                f'<td class="num">{esc(fmt_int(f["survived"]))}</td>'
+                f'<td class="num">{esc(fmt_int(f["unresolved"]))}</td>'
                 f'<td class="num"><div class="inline-bar-cell"><span>{esc(fmt_pct(rate))}</span>'
                 f'<span class="mini-track"><span class="mini-fill" style="width:{w:.1f}%;background:{PALETTE["teal"]};"></span></span></div></td>'
                 f"{base_tds}"
@@ -1781,8 +2007,8 @@ def _render_cwe_asvs_sast_tabs(ctx: Mapping[str, Any]) -> str:
             '<div class="table-wrap"><table class="data-table">'
             "<thead><tr>"
             "<th>SAST / Lead Family</th>"
-            '<th class="num">In-Scope</th><th class="num">Admitted</th><th class="num">Suppressed</th>'
-            f'<th class="num">Suppression %</th>{base_th}'
+            '<th class="num">Admitted</th><th class="num">Reduced</th><th class="num">Survived</th><th class="num">Unresolved</th>'
+            f'<th class="num">Reduction %</th>{base_th}'
             "</tr></thead>"
             f'<tbody>{"".join(trs)}</tbody></table></div>'
         )
@@ -4021,7 +4247,7 @@ def render_model_lane_html(bundle: Mapping[str, Any]) -> str:
         <div class="kpi-card">
           <div class="kpi-lbl">SAST FP Suppression</div>
           <div class="kpi-val">{esc(fmt_pct(k["sast_suppression_pct"]))}</div>
-          <div class="kpi-sub">{esc(fmt_int(k["triaged_admitted"]))}/{esc(fmt_int(k["in_scope_leads"]))} admitted</div>
+          <div class="kpi-sub">{esc(k["sast_suppression_sub"])}</div>
         </div>
         <div class="kpi-card">
           <div class="kpi-lbl">Compile-Verified PoCs</div>

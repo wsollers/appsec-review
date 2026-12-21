@@ -28,12 +28,13 @@ from ._tracker_common import (
     STATUS_UNDETERMINED,
     collect_downstream_decisions,
     default_repo_root,
+    is_epoch_placeholder,
     load_asvs_crosswalk,
     read_run_metadata,
+    safe_read_json,
     utc_now_iso,
 )
 from ._verifier_leads_tracker import VERIFIER_LEADS_TRACKER_SCHEMA, build_verifier_leads_tracker
-from .live_report import resolve_run_dir
 
 LOGGER = logging.getLogger(__name__)
 
@@ -52,6 +53,61 @@ TRACKER_HTML_FILENAMES: tuple[str, ...] = (
     HUNT_BLIND_HTML_NAME,
 )
 
+
+
+_TERMINAL_REPORT_JOBS: frozenset[str] = frozenset({
+    "job_final_report_publication",
+    "job_final_publication_gate",
+})
+
+
+
+def _resolve_run_dir(run: str | Path, runs_root: str | Path | None = None) -> Path:
+    raw = str(run).strip()
+    if not raw:
+        raise ValueError("--run-id is required")
+    candidate = Path(raw)
+    if runs_root is not None and not candidate.is_absolute() and "/" not in raw and "\\" not in raw:
+        if raw in {".", ".."} or ".." in raw:
+            raise ValueError(f"invalid run identifier: {raw!r}")
+        base = Path(runs_root).resolve()
+        target = (base / raw).resolve()
+        if base not in target.parents:
+            raise ValueError(f"run path escapes runs root: {raw!r}")
+        if not target.is_dir():
+            raise FileNotFoundError(f"run directory not found: {target}")
+        return target
+    if candidate.is_dir():
+        return candidate.resolve()
+    if runs_root is not None:
+        fallback = (Path(runs_root) / candidate).resolve()
+        if fallback.is_dir():
+            return fallback
+    raise FileNotFoundError(f"run directory not found: {raw}")
+
+
+def _resolve_observed_at(run_root: Path, observed_at: str | None) -> str:
+    if observed_at is None:
+        return utc_now_iso()
+    if not is_epoch_placeholder(observed_at):
+        return observed_at
+    jobs_root = run_root / "jobs"
+    completed_stamps: list[str] = []
+    if jobs_root.is_dir():
+        for job_dir in sorted(jobs_root.iterdir()):
+            if not job_dir.is_dir() or job_dir.name in _TERMINAL_REPORT_JOBS:
+                continue
+            cur = job_dir / "default" / "current"
+            if not cur.exists() or not cur.is_dir():
+                continue
+            st_doc = safe_read_json(cur / "status.json")
+            if isinstance(st_doc, Mapping) and isinstance(st_doc.get("completed_at"), str):
+                ca = st_doc["completed_at"].strip()
+                if ca and not is_epoch_placeholder(ca):
+                    completed_stamps.append(ca)
+    if completed_stamps:
+        return max(completed_stamps)
+    return observed_at
 
 def _bytes_digest_record(filename: str, payload: bytes) -> dict[str, Any]:
     return {
@@ -74,7 +130,7 @@ def render_issue_tracker_artifacts(
     """Pure read-only builder returning rendered HTML/JSON payloads and summary metadata."""
     resolved_run = Path(run_root).resolve()
     repo_root = (repository_root or default_repo_root()).resolve()
-    stamp = observed_at or utc_now_iso()
+    stamp = _resolve_observed_at(resolved_run, observed_at)
     run_meta = read_run_metadata(resolved_run)
     crosswalk = load_asvs_crosswalk(repo_root)
     downstream = collect_downstream_decisions(
@@ -351,7 +407,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
     try:
-        run_dir = resolve_run_dir(args.run_id, args.runs_root)
+        run_dir = _resolve_run_dir(args.run_id, args.runs_root)
     except (FileNotFoundError, ValueError) as exc:
         print(f"error: {exc}", file=sys.stderr)
         return 2

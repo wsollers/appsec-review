@@ -15,9 +15,6 @@ import json
 from pathlib import Path
 from typing import Any, Mapping
 
-from appsec_review.observability.events import PipelineLog
-from appsec_review.observability.telemetry import RUN_METRICS_SCHEMA, aggregate_run_metrics, validate_event
-
 SUMMARY_PATH = Path("data") / "telemetry" / "summary.json"
 EVENTS_PATH = Path("data") / "logs" / "pipeline.jsonl"
 JOB_TERMINALS = {
@@ -88,20 +85,46 @@ def job_spans(events: tuple[Mapping[str, Any], ...]) -> tuple[JobSpan, ...]:
     origin = min(stamps)
     attempts: dict[tuple[str, str], dict[str, Any]] = {}
     for event in events:
-        job = str(event.get("job_id") or "-")
+        raw_job = event.get("job_id")
+        raw_attempt = event.get("attempt_id")
+        job = str(raw_job or "-")
+        attempt = str(raw_attempt or "-")
         stamp = event_timestamp(event.get("timestamp"))
-        if job == "-" or stamp is None:
+        if (
+            job in {"", "-", "retrieval", "orchestration", "telemetry", "runtime", "pipeline"}
+            or raw_attempt in (None, "", "-")
+            or attempt in ("", "-")
+            or stamp is None
+        ):
             continue
-        key = (job, str(event.get("attempt_id") or "-"))
-        state = attempts.setdefault(key, {"first": stamp, "started": None, "end": None,
+        key = (job, attempt)
+        state = attempts.setdefault(key, {"first": stamp, "last": stamp, "started": None, "end": None,
                                           "status": "RUNNING", "count": 0})
         state["count"] += 1
         state["first"] = min(state["first"], stamp)
+        state["last"] = max(state["last"], stamp)
         kind = str(event.get("event_type"))
         if kind == "JOB_STARTED" and state["started"] is None:
             state["started"] = stamp
         elif kind in JOB_TERMINALS:
             state["end"], state["status"] = stamp, JOB_TERMINALS[kind]
+
+    for (job, attempt), state in attempts.items():
+        if state["end"] is not None:
+            continue
+        begun = state["started"] or state["first"]
+        newer_starts = [
+            other_state["started"] or other_state["first"]
+            for (other_job, other_attempt), other_state in attempts.items()
+            if other_job == job
+            and other_attempt != attempt
+            and other_state["end"] is not None
+            and ((other_state["started"] or other_state["first"]), other_attempt) > (begun, attempt)
+        ]
+        if newer_starts:
+            state["status"] = "CANCELLED"
+            state["end"] = max(begun, min(state["last"], min(newer_starts)))
+
     spans = []
     for (job, attempt), state in attempts.items():
         begun = state["started"] or state["first"]
@@ -112,6 +135,14 @@ def job_spans(events: tuple[Mapping[str, Any], ...]) -> tuple[JobSpan, ...]:
                              started_at=begun.isoformat(), ended_at=None if ended is None else ended.isoformat(),
                              event_count=state["count"]))
     return tuple(sorted(spans, key=lambda span: (span.start_ms, span.job_id, span.attempt_id)))
+
+
+from appsec_review.observability.events import PipelineLog  # noqa: E402
+from appsec_review.observability.telemetry import (  # noqa: E402
+    RUN_METRICS_SCHEMA,
+    aggregate_run_metrics,
+    validate_event,
+)
 
 
 def _completion(events: tuple[Mapping[str, Any], ...]) -> tuple[str, str | None]:

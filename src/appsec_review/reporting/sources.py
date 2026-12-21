@@ -247,10 +247,20 @@ class RunReader:
         for attempt_dir in self._job_attempt_dirs(JOB):
             dirs.append(attempt_dir / "out" / "inference_recordings")
             dirs.append(attempt_dir / "inference-recordings")
+            dirs.append(attempt_dir / "out" / "inference_executions")
+            dirs.append(attempt_dir / "inference-executions")
         dirs.append(self.data / "inference-recordings" / JOB)
         for directory in dirs:
             if directory.is_dir():
                 for path in sorted(directory.glob("*.json")):
+                    resolved = path.resolve()
+                    if resolved not in seen:
+                        seen.add(resolved)
+                        files.append(path)
+        exec_dir = self.data / "inference-executions"
+        if exec_dir.is_dir():
+            for path in sorted(exec_dir.rglob("*.json")):
+                if path.is_file():
                     resolved = path.resolve()
                     if resolved not in seen:
                         seen.add(resolved)
@@ -260,14 +270,20 @@ class RunReader:
     def recording_index(self) -> dict[str, list[Path]]:
         """cell id -> recording files, found by a bounded prefix scan instead of a full parse."""
         legacy_dir = self.data / "inference-recordings" / JOB
+        exec_dir = self.data / "inference-executions"
         immutable_dirs = [
             d
             for attempt_dir in self._job_attempt_dirs(JOB)
-            for d in (attempt_dir / "out" / "inference_recordings", attempt_dir / "inference-recordings")
+            for d in (
+                attempt_dir / "out" / "inference_recordings",
+                attempt_dir / "inference-recordings",
+                attempt_dir / "out" / "inference_executions",
+                attempt_dir / "inference-executions",
+            )
             if d.is_dir()
         ]
         index: dict[str, list[Path]] = {}
-        if not legacy_dir.is_dir() and not immutable_dirs:
+        if not legacy_dir.is_dir() and not exec_dir.is_dir() and not immutable_dirs:
             self.gap(f"model recordings: {self.rel(legacy_dir)} is missing")
             return index
         for path in self.recording_files():
@@ -277,8 +293,20 @@ class RunReader:
                 match = _CELL_ID.search(head)
                 cell_id = match.group(1).decode("ascii") if match else None
                 if cell_id is None:
+                    if b'"appsec-review/model-execution-receipt/' in head and b'"cell_id"' not in head:
+                        continue
                     value = json.loads(path.read_text(encoding="utf-8"))
-                    cell_id = str(value["request"]["cell_id"])
+                    if isinstance(value, Mapping) and str(value.get("schema") or "").startswith(
+                        "appsec-review/model-execution-receipt/"
+                     ):
+                        raw_cid = value.get("cell_id") or (
+                            value["request"].get("cell_id") if isinstance(value.get("request"), Mapping) else None
+                        )
+                        if not raw_cid:
+                            continue
+                        cell_id = str(raw_cid)
+                    else:
+                        cell_id = str(value["request"]["cell_id"])
             except (OSError, ValueError, KeyError, TypeError):
                 self.gap(f"model recordings: {self.rel(path)} is unreadable or has no cell id")
                 continue

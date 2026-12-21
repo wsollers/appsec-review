@@ -33,7 +33,18 @@ from .developer_workbench import render_developer_workbench_html
 from .metrics_telemetry import render_metrics_telemetry_html
 from .model_lane import render_model_lane_html
 from .performance_waterfall import render_performance_waterfall_html
+from typing import TYPE_CHECKING
+
 from .run_over_run import render_run_over_run_html
+
+if TYPE_CHECKING:
+    from .truth_audit import (
+        TruthAuditCheck,
+        TruthAuditReport,
+        audit_html_text_integrity,
+        audit_run_html_truth,
+        collect_raw_run_truth,
+    )
 
 LOGGER = logging.getLogger(__name__)
 
@@ -261,6 +272,15 @@ def finalize_report_suite(
     if not (primary_root / "data").is_dir():
         return None
     try:
+        if (primary_root / "jobs" / "job_review_prioritization").is_dir():
+            from appsec_review.reporting.live_issue_trackers import safe_refresh_run_issue_trackers
+
+            safe_refresh_run_issue_trackers(
+                primary_root,
+                include_inflight=False,
+                repository_root=repository_root,
+                stage_hint="finalize_report_suite",
+            )
         effective_runs_dir = runs_dir if runs_dir is not None else primary_root.resolve().parent
         return write_report_suite(
             primary_root,
@@ -279,12 +299,35 @@ def finalize_report_suite(
         return None
 
 
+
+_TRUTH_AUDIT_EXPORTS = frozenset({
+    "TruthAuditCheck",
+    "TruthAuditReport",
+    "audit_html_text_integrity",
+    "audit_run_html_truth",
+    "collect_raw_run_truth",
+})
+
+
+def __getattr__(name: str) -> Any:
+    if name in _TRUTH_AUDIT_EXPORTS:
+        from . import truth_audit as _ta
+
+        return getattr(_ta, name)
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
 __all__ = [
     "DEFAULT_REPORTS_SUBDIR",
     "SUITE_ARTIFACTS",
     "SUITE_KEYS",
     "SUITE_SUMMARY_FILENAME",
     "SUITE_SUMMARY_SCHEMA",
+    "TruthAuditCheck",
+    "TruthAuditReport",
+    "audit_html_text_integrity",
+    "audit_run_html_truth",
+    "collect_raw_run_truth",
     "extract_findings_bundle",
     "extract_multi_run_bundle",
     "extract_single_run",

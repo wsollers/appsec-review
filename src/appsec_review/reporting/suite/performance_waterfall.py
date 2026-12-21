@@ -70,15 +70,75 @@ _TICK_STEPS_S: tuple[float, ...] = (
 )
 
 
-def _load_live_dag_dependencies() -> dict[str, set[str]]:
-    """Import live pipeline DAG dependencies with a safe empty fallback."""
+_REDACTED_RE = re.compile(r"<redacted:[^>]*>", re.IGNORECASE)
+
+
+def _scrub_redacted_any(obj: Any) -> Any:
+    if isinstance(obj, str):
+        return _REDACTED_RE.sub("[REDACTED]", obj)
+    if isinstance(obj, Mapping):
+        return {_scrub_redacted_any(k): _scrub_redacted_any(v) for k, v in obj.items()}
+    if isinstance(obj, list):
+        return [_scrub_redacted_any(x) for x in obj]
+    if isinstance(obj, tuple):
+        return tuple(_scrub_redacted_any(x) for x in obj)
+    return obj
+
+
+def _load_live_dag_dependencies(
+    job_ids: set[str] | None = None,
+    s2_fallback: Mapping[str, Any] | None = None,
+) -> dict[str, set[str]]:
+    """Import live pipeline DAG dependencies passing builtin_registry().ids() | job_ids."""
     try:
         from appsec_review.orchestration.topology import wave1_dependencies
+        from appsec_review.runtime.registry import builtin_registry
 
-        raw = wave1_dependencies()
-        return {str(k): {str(d) for d in v} for k, v in raw.items()}
+        registered = set(builtin_registry().ids()) | set(job_ids or ())
+        raw = wave1_dependencies(registered)
+        if raw:
+            return {str(k): {str(d) for d in v} for k, v in raw.items()}
     except Exception:
-        return {}
+        pass
+    if isinstance(s2_fallback, Mapping):
+        fb = s2_fallback.get("dag_dependencies")
+        if isinstance(fb, Mapping) and fb:
+            return {
+                str(k): {str(d) for d in (v if isinstance(v, (list, tuple, set)) else ())}
+                for k, v in fb.items()
+            }
+    return {}
+
+
+def _compute_dag_critical_path(
+    job_durations: Mapping[str, float],
+    dag_deps: Mapping[str, set[str]],
+) -> tuple[list[str], float]:
+    """Compute longest weighted DAG critical path across executed jobs."""
+    if not job_durations:
+        return [], 0.0
+    memo: dict[str, tuple[float, list[str]]] = {}
+    visiting: set[str] = set()
+
+    def _best(u: str) -> tuple[float, list[str]]:
+        if u in memo:
+            return memo[u]
+        if u in visiting:
+            return float(job_durations.get(u, 0.0)), [u]
+        visiting.add(u)
+        d = float(job_durations.get(u, 0.0))
+        parents = [p for p in sorted(dag_deps.get(u, ())) if p in job_durations]
+        if not parents:
+            res = (d, [u])
+        else:
+            bp = max((_best(p) for p in parents), key=lambda x: (x[0], len(x[1])))
+            res = (bp[0] + d, [*bp[1], u])
+        visiting.remove(u)
+        memo[u] = res
+        return res
+
+    best_dur, best_path = max((_best(u) for u in sorted(job_durations)), key=lambda x: (x[0], len(x[1])))
+    return best_path, best_dur
 
 
 def _safe_float(val: Any, default: float = 0.0) -> float:
@@ -201,9 +261,9 @@ def _stage_code_for_job(job_id: str) -> str:
 
 def _short_run_label(run_id: str) -> str:
     rid = str(run_id or "")
-    if len(rid) <= 14:
+    if len(rid) <= 20:
         return rid
-    return rid[-12:]
+    return rid[-16:]
 
 
 def _merge_status(statuses: list[str]) -> str:
@@ -451,9 +511,33 @@ def _normalize_single_run(
         if s_ts is not None:
             valid_starts.append(s_ts)
         raw_status = raw.get("terminal_status") or raw.get("status") or "UNKNOWN"
+        att_str = str(raw.get("attempt") or "")
+        att_cnt = _safe_int(
+            raw.get("attempt_count"),
+            int(att_str.split("_")[-1]) if att_str.startswith("attempt_") and att_str.split("_")[-1].isdigit() else 1,
+        )
+        att_cnt = max(1, att_cnt)
+        prior_atts_raw = raw.get("prior_attempts") if isinstance(raw.get("prior_attempts"), list) else []
+        prior_atts: list[dict[str, Any]] = []
+        for pa in prior_atts_raw:
+            if isinstance(pa, Mapping):
+                prior_atts.append({
+                    "attempt": str(pa.get("attempt") or pa.get("attempt_id") or ""),
+                    "status": str(pa.get("terminal_status") or pa.get("status") or "FAILED").upper(),
+                    "duration_s": _opt_float(pa.get("duration_s")),
+                    "error": pa.get("error"),
+                })
+        if att_cnt > 1 and not prior_atts:
+            for k in range(1, att_cnt):
+                prior_atts.append({"attempt": f"attempt_{k:04d}", "status": "FAILED", "duration_s": None, "error": None})
         parsed_raw.append({
             "job_id": jid,
             "instance": inst_name,
+            "attempt": att_str or f"attempt_{att_cnt:04d}",
+            "attempt_count": att_cnt,
+            "prior_attempts": prior_atts,
+            "is_unit_instance": bool(raw.get("is_unit_instance")) or (inst_name != "default"),
+            "llm_invocations_shared": bool(raw.get("llm_invocations_shared")),
             "status": str(raw_status).strip().upper(),
             "started_at": started_at,
             "finished_at": finished_at,
@@ -504,6 +588,11 @@ def _normalize_single_run(
         instances.append({
             "job_id": item["job_id"],
             "instance": item["instance"],
+            "attempt": item["attempt"],
+            "attempt_count": item["attempt_count"],
+            "prior_attempts": item["prior_attempts"],
+            "is_unit_instance": item["is_unit_instance"],
+            "llm_invocations_shared": item["llm_invocations_shared"],
             "stage": stage,
             "stage_name": STAGE_SHORT_NAME[stage],
             "stage_color": STAGE_COLOR_BY_CODE[stage],
@@ -541,6 +630,30 @@ def _normalize_single_run(
     wall_clock_s = round(reported_wall_s if (reported_wall_s is not None and reported_wall_s > 0) else job_span_s, 3)
     eff_denom_s = job_span_s if job_span_s > 0 else wall_clock_s
 
+    # Multi-dispatch active wall vs calendar E2E & inter-dispatch idle gap
+    rep_active_s = _opt_float(s1_run.get("active_dispatch_wall_s") or par_in.get("active_dispatch_wall_s"))
+    rep_idle_s = _opt_float(s1_run.get("inter_dispatch_idle_s") or par_in.get("inter_dispatch_idle_s"))
+    raw_disps = s1_run.get("dagster_dispatches")
+    rep_disp_cnt = len(raw_disps) if isinstance(raw_disps, list) else _safe_int(raw_disps, 0)
+    if (rep_active_s is None or rep_idle_s is None or rep_disp_cnt == 0) and instances:
+        rel_ivs = sorted((i["start_s"], i["end_s"]) for i in instances if i["end_s"] >= i["start_s"])
+        clusters: list[list[float]] = []
+        for st_r, en_r in rel_ivs:
+            if not clusters or (st_r - clusters[-1][1]) > 300.0:
+                clusters.append([st_r, en_r])
+            else:
+                clusters[-1][1] = max(clusters[-1][1], en_r)
+        act_calc = round(sum(c[1] - c[0] for c in clusters), 3)
+        if rep_active_s is None:
+            rep_active_s = act_calc
+        if rep_idle_s is None:
+            rep_idle_s = round(max(0.0, wall_clock_s - rep_active_s), 3)
+        if rep_disp_cnt == 0:
+            rep_disp_cnt = len(clusters)
+    active_dispatch_wall_s = round(rep_active_s if (rep_active_s is not None and rep_active_s > 0) else wall_clock_s, 3)
+    inter_dispatch_idle_s = round(rep_idle_s if (rep_idle_s is not None and rep_idle_s > 0) else 0.0, 3)
+    dispatch_count = max(1, rep_disp_cnt) if instances else 0
+
     sum_job_durations_s = round(sum(i["duration_s"] for i in instances), 3)
     parallelism_factor = (
         round(sum_job_durations_s / eff_denom_s, 3)
@@ -572,7 +685,13 @@ def _normalize_single_run(
         # Merge LLM metrics: if instances have identical family-level llm blocks attached, avoid overcounting
         # while cleanly summing distinct per-instance llm metrics.
         llm_calls_list = [r["llm"]["calls"] for r in inst_list]
-        non_zero_llms = [r["llm"] for r in inst_list if r["llm"]["calls"] > 0]
+        non_zero_llms = [
+            r["llm"]
+            for r in inst_list
+            if r["llm"]["calls"] > 0 and not r.get("llm_invocations_shared")
+        ]
+        if not non_zero_llms:
+            non_zero_llms = [r["llm"] for r in inst_list[:1] if r["llm"]["calls"] > 0]
         if len(non_zero_llms) > 1 and all(
             m["calls"] == non_zero_llms[0]["calls"] and m["sum_ms"] == non_zero_llms[0]["sum_ms"]
             for m in non_zero_llms
@@ -609,7 +728,7 @@ def _normalize_single_run(
         err_obj = next((r["error"] for r in inst_list if r["error"]), None)
         started_isos = [r["started_at"] for r in inst_list if r["started_at"]]
         finished_isos = [r["finished_at"] for r in inst_list if r["finished_at"]]
-        deps_sorted = sorted(dag_deps.get(jid, set()))
+        deps_sorted = sorted(dag_deps.get(jid, set()) & set(by_jid.keys()))
 
         family_jobs.append({
             "job_id": jid,
@@ -625,9 +744,15 @@ def _normalize_single_run(
             "internal_parallelism": f_par,
             "instance_count": len(inst_list),
             "instances": [r["instance"] for r in inst_list],
+            "attempt": max((r["attempt"] for r in inst_list), default="attempt_0001"),
+            "attempt_count": max((r["attempt_count"] for r in inst_list), default=1),
+            "prior_attempts": next((r["prior_attempts"] for r in inst_list if r["prior_attempts"]), []),
             "instance_details": [
                 {
                     "instance": r["instance"],
+                    "attempt": r["attempt"],
+                    "attempt_count": r["attempt_count"],
+                    "prior_attempts": r["prior_attempts"],
                     "start_s": r["start_s"],
                     "end_s": r["end_s"],
                     "duration_s": r["duration_s"],
@@ -662,6 +787,10 @@ def _normalize_single_run(
     # Critical path computation (prefer valid extractor list if all exist, else compute dynamically)
     cp_jobs_raw = par_in.get("critical_path_jobs") if isinstance(par_in.get("critical_path_jobs"), list) else []
     cp_jobs_valid = [str(j) for j in cp_jobs_raw if str(j) in fam_map]
+    if (len(cp_jobs_valid) <= 1 and len(fam_map) > 1) and job_max_dur and dag_deps:
+        computed_cp, _computed_secs = _compute_dag_critical_path(job_max_dur, dag_deps)
+        if len(computed_cp) > len(cp_jobs_valid):
+            cp_jobs_valid = [str(j) for j in computed_cp if str(j) in fam_map]
     if not cp_jobs_valid and job_max_dur:
         try:
             computed_cp, _computed_secs = _compute_critical_path(job_max_dur)
@@ -702,6 +831,9 @@ def _normalize_single_run(
             "share_cp_pct": round(100.0 * fj["wall_span_s"] / cp_total_s, 1) if cp_total_s > 0 else 0.0,
             "handoff_gap_s": round(gap_s, 3),
             "instance_count": fj["instance_count"],
+            "attempt": fj["attempt"],
+            "attempt_count": fj["attempt_count"],
+            "prior_attempts": fj["prior_attempts"],
             "llm_calls": fj["llm_calls"],
             "llm_timed_out": fj["llm_timed_out"],
             "status": fj["status"],
@@ -819,10 +951,17 @@ def _normalize_single_run(
                 return dict(src)
         return {}
 
-    codeql_totals = _pick_dict(
+    raw_cql = _pick_dict(
         s2_run.get("codeql_totals"),
         telem.get("codeql_totals"),
+        telem.get("codeql"),
         s1_run.get("codeql_totals"),
+        s1_run.get("codeql"),
+    )
+    codeql_totals = (
+        dict(raw_cql["totals"])
+        if isinstance(raw_cql.get("totals"), Mapping)
+        else raw_cql
     )
     retrieval_queries = _pick_dict(
         s2_run.get("retrieval_queries"),
@@ -868,6 +1007,16 @@ def _normalize_single_run(
         "last_job_finished_at": last_iso or str(par_in.get("last_job_finished_at") or ""),
         "job_span_s": job_span_s,
         "wall_clock_s": wall_clock_s,
+        "active_dispatch_wall_s": active_dispatch_wall_s,
+        "inter_dispatch_idle_s": inter_dispatch_idle_s,
+        "dispatch_count": dispatch_count,
+        "dedup_family_durations_s": round(sum(f["wall_span_s"] for f in family_jobs), 3),
+        "active_parallelism_factor": (
+            round(sum(f["wall_span_s"] for f in family_jobs) / active_dispatch_wall_s, 2)
+            if active_dispatch_wall_s > 0 and family_jobs
+            else parallelism_factor
+        ),
+        "retried_jobs_count": sum(1 for f in family_jobs if f["attempt_count"] > 1),
         "sum_job_durations_s": sum_job_durations_s,
         "parallelism_factor": parallelism_factor,
         "time_weighted_avg_concurrency": concurrency["time_weighted_avg"],
@@ -918,8 +1067,9 @@ def _build_bottlenecks(
             chosen_ids.add(failed["job_id"])
 
     prev_map = prev_run["family_map"] if prev_run else {}
+    cql_bn = primary["codeql_totals"].get("totals") if isinstance(primary["codeql_totals"].get("totals"), Mapping) else primary["codeql_totals"]
     codeql_exp_rt = (
-        ((primary["codeql_totals"].get("by_action") or {}).get("export") or {}).get("runtime_ms")
+        ((cql_bn.get("by_action") or {}).get("export") or {}).get("runtime_ms")
         or {}
     )
 
@@ -1024,6 +1174,7 @@ def _build_bottlenecks(
 
 def _prepare_model(bundle: Mapping[str, Any]) -> dict[str, Any]:
     """Normalize any multi-run or single-run bundle into the full dynamic rendering model."""
+    bundle = _scrub_redacted_any(bundle) if isinstance(bundle, Mapping) else {}
     extracted = bundle.get("extracted_data") if isinstance(bundle.get("extracted_data"), Mapping) else bundle
     raw_s1 = extracted.get("section_1_run_over_run_summary")
     if raw_s1 is None:
@@ -1041,8 +1192,14 @@ def _prepare_model(bundle: Mapping[str, Any]) -> dict[str, Any]:
     s2_all = extracted.get("section_2_detailed_job_timelines") if isinstance(extracted.get("section_2_detailed_job_timelines"), Mapping) else {}
     s4_all = extracted.get("section_4_system_resource_telemetry_and_gaps") if isinstance(extracted.get("section_4_system_resource_telemetry_and_gaps"), Mapping) else {}
 
-    dag_deps = _load_live_dag_dependencies()
-    dag_edge_count = sum(len(v) for v in dag_deps.values())
+    observed_jids: set[str] = set()
+    for s2_entry in s2_all.values():
+        if isinstance(s2_entry, Mapping) and isinstance(s2_entry.get("jobs"), list):
+            for jr in s2_entry["jobs"]:
+                if isinstance(jr, Mapping) and jr.get("job_id"):
+                    observed_jids.add(str(jr["job_id"]))
+    first_s2 = next((v for v in s2_all.values() if isinstance(v, Mapping)), None)
+    dag_deps = _load_live_dag_dependencies(observed_jids, first_s2)
 
     # Determine ordered peer runs that have section_2 entries
     raw_order = bundle.get("run_order") if isinstance(bundle.get("run_order"), list) else []
@@ -1081,6 +1238,13 @@ def _prepare_model(bundle: Mapping[str, Any]) -> dict[str, Any]:
         run_ids.append(primary_id)
 
     primary = runs_by_id[primary_id]
+    active_dag_ids = set(primary["family_map"].keys()) | set(primary["halted_job_ids"])
+    if active_dag_ids and dag_deps:
+        active_dag_deps = {k: (v & active_dag_ids) for k, v in dag_deps.items() if k in active_dag_ids}
+        dag_edge_count = sum(len(v) for v in active_dag_deps.values())
+    else:
+        active_dag_deps = dag_deps
+        dag_edge_count = sum(len(v) for v in dag_deps.values())
 
     # Identify immediate previous peer run and earliest other peer run dynamically
     other_ids = [r for r in run_ids if r != primary_id]
@@ -1111,7 +1275,7 @@ def _prepare_model(bundle: Mapping[str, Any]) -> dict[str, Any]:
         vf = prev_run["family_map"].get(jid) if prev_run else None
         ef = earlier_run["family_map"].get(jid) if earlier_run else None
         stage = _stage_code_for_job(jid)
-        deps_sorted = sorted(dag_deps.get(jid, set()))
+        deps_sorted = sorted(active_dag_deps.get(jid, set()))
 
         dur_p = pf["wall_span_s"] if pf else None
         dur_v = vf["wall_span_s"] if vf else None
@@ -1158,6 +1322,9 @@ def _prepare_model(bundle: Mapping[str, Any]) -> dict[str, Any]:
             "llm_warm_primary_pct": pf["llm_warm_pct"] if pf else None,
             "llm_cache_hit_primary_pct": pf["llm_cache_hit_pct"] if pf else None,
             "llm_models_primary": pf["llm_models_used"] if pf else {},
+            "attempt_primary": pf["attempt"] if pf else "",
+            "attempt_count_primary": pf["attempt_count"] if pf else 0,
+            "prior_attempts_primary": pf["prior_attempts"] if pf else [],
             "error_primary": pf["error"] if pf else None,
             "gap_count_primary": pf["gap_count"] if pf else 0,
             "deps": deps_sorted,
@@ -1870,6 +2037,10 @@ def _build_cp_table_rows(model: dict[str, Any]) -> str:
             else '<span class="muted">&mdash;</span>'
         )
         inst_tag = f' <span class="badge badge-xs badge-purple">{c["instance_count"]}x</span>' if c["instance_count"] > 1 else ""
+        if c.get("attempt_count", 1) > 1:
+            p0 = (c.get("prior_attempts") or [{}])[0]
+            p_lbl = f"{p0.get('attempt') or 'attempt_0001'} {p0.get('status') or 'FAILED'}"
+            inst_tag += f' <span class="badge badge-xs badge-amber">{esc(p_lbl)} &rarr; {esc(c.get("attempt") or "attempt_0002")}</span>'
         gap_cls = "amber-txt" if c["handoff_gap_s"] >= 30.0 else "muted"
         rows.append(
             f'<tr class="{row_cls}" data-inspect-job="{esc(c["job_id"])}">'
@@ -2077,6 +2248,9 @@ def _prepare_client_payload(model: dict[str, Any]) -> dict[str, Any]:
             "sum_duration_s": fj["sum_duration_s"],
             "share_wall_pct": fj["share_wall_pct"],
             "internal_parallelism": fj["internal_parallelism"],
+            "attempt": fj["attempt"],
+            "attempt_count": fj["attempt_count"],
+            "prior_attempts": fj["prior_attempts"],
             "instance_count": fj["instance_count"],
             "instances": fj["instance_details"],
             "started_at": fj["started_at"],
@@ -2180,16 +2354,29 @@ def render_performance_waterfall_html(bundle: Mapping[str, Any]) -> str:
     prev_short = _short_run_label(prev_id) if prev_id else None
     earlier_short = _short_run_label(earlier_id) if earlier_id else None
 
+    is_multi_disp = prim["inter_dispatch_idle_s"] > 900.0 and prim["active_dispatch_wall_s"] > 0
+    prim_eff_wall = prim["active_dispatch_wall_s"] if is_multi_disp else prim["wall_clock_s"]
+    prev_eff_wall = (
+        (prev_run["active_dispatch_wall_s"] if prev_run["inter_dispatch_idle_s"] > 900.0 else prev_run["wall_clock_s"])
+        if prev_run
+        else 0.0
+    )
+    earlier_eff_wall = (
+        (earlier_run["active_dispatch_wall_s"] if earlier_run["inter_dispatch_idle_s"] > 900.0 else earlier_run["wall_clock_s"])
+        if earlier_run
+        else 0.0
+    )
     delta_prev_s = (
-        (prim["wall_clock_s"] - prev_run["wall_clock_s"])
-        if (prev_run and prim["wall_clock_s"] > 0 and prev_run["wall_clock_s"] > 0)
+        (prim_eff_wall - prev_eff_wall)
+        if (prev_run and prim_eff_wall > 0 and prev_eff_wall > 0)
         else None
     )
     delta_earlier_s = (
-        (prim["wall_clock_s"] - earlier_run["wall_clock_s"])
-        if (earlier_run and prim["wall_clock_s"] > 0 and earlier_run["wall_clock_s"] > 0)
+        (prim_eff_wall - earlier_eff_wall)
+        if (earlier_run and prim_eff_wall > 0 and earlier_eff_wall > 0)
         else None
     )
+    disp_par = prim["active_parallelism_factor"] if is_multi_disp else prim["parallelism_factor"]
     llm_tot = prim["total_llm_calls"]
     prev_llm_tot = prev_run["total_llm_calls"] if prev_run else 0
     llm_mult = round(llm_tot / prev_llm_tot, 1) if (prev_llm_tot > 0 and llm_tot > 0) else None
@@ -2210,16 +2397,22 @@ def render_performance_waterfall_html(bundle: Mapping[str, Any]) -> str:
     trajectory_rows = _build_trajectory_rows(model)
 
     # 3-box micro-diagnostics: CodeQL, Bounded Retrieval, Tool/Resource Spans
-    cql = prim["codeql_totals"]
+    cql_raw = prim["codeql_totals"]
+    cql = cql_raw.get("totals") if isinstance(cql_raw.get("totals"), Mapping) else cql_raw
     cql_cnt = _safe_int(cql.get("count"), 0)
     cql_res = _safe_int(cql.get("result_count"), 0)
     cql_tot_ms = (cql.get("runtime_ms") or {}).get("total") if isinstance(cql.get("runtime_ms"), Mapping) else None
     cql_exp = ((cql.get("by_action") or {}).get("export") or {}) if isinstance(cql.get("by_action"), Mapping) else {}
-    cql_exp_rt = cql_exp.get("runtime_ms") if isinstance(cql_exp.get("runtime_ms"), Mapping) else {}
+    cql_exp_rt = cql_exp.get("runtime_ms") if isinstance(cql.get("runtime_ms"), Mapping) else {}
+    cql_rt_str = (
+        f"{float(cql_tot_ms) / 1000.0:,.1f}s"
+        if (cql_tot_ms is not None and float(cql_tot_ms) >= 1000.0)
+        else fmt_ms(cql_tot_ms)
+    )
     if cql_cnt > 0:
         cql_diag_html = (
-            f'<strong>{fmt_int(cql_cnt)}</strong> CodeQL invocations ({fmt_int(cql_res)} results, total runtime '
-            f'<code>{esc(fmt_ms(cql_tot_ms))}</code>).'
+            f'<strong>{fmt_int(cql_cnt)}</strong> CodeQL executions ({fmt_int(cql_res)} results, total runtime '
+            f'<code>{esc(cql_rt_str)}</code>).'
             + (
                 f' Export latency p50 <code>{esc(fmt_ms(cql_exp_rt.get("p50")))}</code> / '
                 f'max <code>{esc(fmt_ms(cql_exp_rt.get("max")))}</code>.'
@@ -2310,10 +2503,15 @@ def render_performance_waterfall_html(bundle: Mapping[str, Any]) -> str:
         )
 
     wall_sub_parts: list[str] = []
+    if is_multi_disp:
+        wall_sub_parts.append(
+            f'E2E {esc(_fmt_hms(prim["wall_clock_s"]))} ({prim["dispatch_count"]} dispatches &middot; '
+            f'<span class="hk-amber">{esc(_fmt_hms(prim["inter_dispatch_idle_s"]))}</span> inter-dispatch pause)'
+        )
     if delta_prev_s is not None and prev_short:
         cls = "hk-good" if delta_prev_s <= 0 else "hk-amber"
         wall_sub_parts.append(f'<span class="{cls}">{esc(_fmt_delta(delta_prev_s))}</span> vs {esc(prev_short)}')
-    if delta_earlier_s is not None and earlier_short:
+    elif not is_multi_disp and delta_earlier_s is not None and earlier_short:
         cls = "hk-good" if delta_earlier_s <= 0 else "hk-amber"
         wall_sub_parts.append(f'<span class="{cls}">{esc(_fmt_delta(delta_earlier_s))}</span> vs {esc(earlier_short)}')
     wall_sub_html = " &middot; ".join(wall_sub_parts) if wall_sub_parts else f"Job span {esc(_fmt_hms(prim['job_span_s']))}"
@@ -2391,16 +2589,24 @@ def render_performance_waterfall_html(bundle: Mapping[str, Any]) -> str:
     end_axis_lbl = _fmt_tick_label(model["max_t_s"], model["tick_step_s"])
     top_bn_share = round(sum(b["share_wall_pct"] for b in model["bottlenecks"]), 1)
 
+    idle_pause_note = (
+        f' Calendar E2E span was <strong>{esc(_fmt_hms(prim["wall_clock_s"]))}</strong> across '
+        f'<strong>{prim["dispatch_count"]} Dagster dispatches</strong>; the <strong>{esc(_fmt_hms(prim["inter_dispatch_idle_s"]))}</strong> '
+        f'window with c = 0 between dispatches is an <strong>inter-dispatch operator idle pause</strong>, not worker starvation.'
+        if is_multi_disp
+        else ''
+    )
     tier_callout_body = (
-        f'DAG job overlap averaged <strong>{prim["parallelism_factor"]:.2f}x</strong> '
+        f'Active DAG job overlap averaged <strong>~{disp_par:.2f}x</strong> over '
+        f'<strong>{esc(_fmt_hms(prim_eff_wall))}</strong> active dispatch wall '
         f'(serial share <strong>{conc["serial_pct"]:.1f}%</strong>), while in-job async LLM workers '
         f'achieved <strong>{prim["effective_llm_concurrency"]:.1f}x</strong> effective overlap across '
-        f'<strong>{fmt_int(llm_tot)}</strong> LLM calls.'
+        f'<strong>{fmt_int(llm_tot)}</strong> LLM calls.' + idle_pause_note
         if llm_tot > 0
         else (
-            f'DAG job overlap averaged <strong>{prim["parallelism_factor"]:.2f}x</strong> across '
+            f'Active DAG job overlap averaged <strong>~{disp_par:.2f}x</strong> across '
             f'{n_exec} job families (serial share <strong>{conc["serial_pct"]:.1f}%</strong>, '
-            f'parallel share <strong>{conc["parallel_pct"]:.1f}%</strong>).'
+            f'parallel share <strong>{conc["parallel_pct"]:.1f}%</strong>).' + idle_pause_note
         )
     )
 
@@ -3229,8 +3435,9 @@ code {{
 
     <div class="rail-facts">
       <div class="rail-facts-hdr">Quick Facts ({esc(_short_run_label(prim_id))})</div>
-      <div class="rf-row"><span class="rf-k">Wall Clock</span><span class="rf-v mono">{esc(_fmt_hms(prim["wall_clock_s"]))}</span></div>
-      <div class="rf-row"><span class="rf-k">DAG / LLM</span><span class="rf-v mono teal-txt">{prim["parallelism_factor"]:.2f}x / {prim["effective_llm_concurrency"]:.1f}x</span></div>
+      <div class="rf-row"><span class="rf-k">{"Active Wall" if is_multi_disp else "Wall Clock"}</span><span class="rf-v mono">{esc(_fmt_hms(prim_eff_wall))}</span></div>
+      {f'<div class="rf-row"><span class="rf-k">Calendar E2E</span><span class="rf-v mono">{esc(_fmt_hms(prim["wall_clock_s"]))} ({prim["dispatch_count"]}d)</span></div>' if is_multi_disp else ''}
+      <div class="rf-row"><span class="rf-k">DAG / LLM</span><span class="rf-v mono teal-txt">{disp_par:.2f}x / {prim["effective_llm_concurrency"]:.1f}x</span></div>
       <div class="rf-row"><span class="rf-k">Critical Path</span><span class="rf-v mono">{prim["critical_path_share_pct"]:.1f}% ({prim["critical_path_count"]})</span></div>
       <div class="rf-row"><span class="rf-k">Serial Share</span><span class="rf-pill-amber mono">{conc["serial_pct"]:.1f}%</span></div>
       <div class="rf-row"><span class="rf-k">Peak Jobs</span><span class="rf-v mono">{conc["max_c"]}</span></div>
@@ -3268,24 +3475,24 @@ code {{
 
       <div class="verdict-bar">
         <div class="vb-left">
-          <span class="vb-teal">TWO-TIER PARALLELISM: {prim["parallelism_factor"]:.2f}x DAG vs {prim["effective_llm_concurrency"]:.1f}x IN-JOB LLM</span>
+          <span class="vb-teal">TWO-TIER PARALLELISM: ~{disp_par:.2f}x ACTIVE DAG vs {prim["effective_llm_concurrency"]:.1f}x IN-JOB LLM</span>
           <span class="vb-sep">|</span>
-          <span class="vb-amber">{conc["serial_pct"]:.1f}% SERIAL WALL-CLOCK SHARE ({esc(_fmt_hms(conc["serial_seconds"]))})</span>
+          <span class="vb-amber">{f'ACTIVE {esc(_fmt_hms(prim_eff_wall))} ACROSS {prim["dispatch_count"]} DISPATCHES ({esc(_fmt_hms(prim["inter_dispatch_idle_s"]))} INTER-DISPATCH PAUSE)' if is_multi_disp else f'{conc["serial_pct"]:.1f}% SERIAL WALL-CLOCK SHARE ({esc(_fmt_hms(conc["serial_seconds"]))})'}</span>
           {verdict_delta_html}
         </div>
-        <div class="vb-right mono">{esc(verdict_right)}</div>
+        <div class="vb-right mono">{esc(verdict_right + (f" · {prim['retried_jobs_count']} RETRIED" if prim["retried_jobs_count"] else ""))}</div>
       </div>
 
       <div class="hero-kpis">
         <div class="hkpi">
-          <div class="hkpi-lbl">TOTAL WALL CLOCK</div>
-          <div class="hkpi-val mono">{esc(_fmt_hms(prim["wall_clock_s"]))}</div>
+          <div class="hkpi-lbl">{"ACTIVE DISPATCH WALL" if is_multi_disp else "TOTAL WALL CLOCK"}</div>
+          <div class="hkpi-val mono">{esc(_fmt_hms(prim_eff_wall))}</div>
           <div class="hkpi-sub">{wall_sub_html}</div>
         </div>
         <div class="hkpi">
           <div class="hkpi-lbl">DAG PARALLELISM</div>
-          <div class="hkpi-val mono">{prim["parallelism_factor"]:.2f}x</div>
-          <div class="hkpi-sub">Sum {esc(_fmt_hms(prim["sum_job_durations_s"]))} &middot; Peak {conc["max_c"]} jobs</div>
+          <div class="hkpi-val mono">{disp_par:.2f}x</div>
+          <div class="hkpi-sub">{"Active (~" + f"{disp_par:.2f}x) &middot; Cal {prim['parallelism_factor']:.2f}x &middot; Peak {conc['max_c']}" if is_multi_disp else f"Sum {esc(_fmt_hms(prim['sum_job_durations_s']))} &middot; Peak {conc['max_c']} jobs"}</div>
         </div>
         <div class="hkpi">
           <div class="hkpi-lbl">IN-JOB LLM CONCURRENCY</div>
@@ -3366,7 +3573,7 @@ code {{
           <div class="sec-eyebrow">SECTION 02 &middot; SYNCHRONIZED CONCURRENCY TELEMETRY</div>
           <h2 class="sec-title">Concurrency Area Curve, Histogram &amp; Stage Overlap Ratios</h2>
         </div>
-        <div class="sec-note mono">{CONCURRENCY_BINS} exact sweep-line bins &middot; X-axis aligned 1:1 with Section 01 Gantt</div>
+        <div class="sec-note mono">{CONCURRENCY_BINS} sweep-line bins{f" &middot; {esc(_fmt_hms(prim['inter_dispatch_idle_s']))} inter-dispatch operator idle gap across {prim['dispatch_count']} dispatches (not worker starvation)" if is_multi_disp else " &middot; X-axis aligned 1:1 with Section 01 Gantt"}</div>
       </div>
 
       <div class="svg-frame">
@@ -3390,10 +3597,10 @@ code {{
           <div class="tier-grid">
             <div class="tier-box tier-dag">
               <div class="tier-eyebrow">TIER 1 &middot; DAGSTER JOB OVERLAP</div>
-              <div class="tier-big mono amber-txt">{prim["parallelism_factor"]:.3f}x</div>
+              <div class="tier-big mono amber-txt">~{disp_par:.2f}x</div>
               <div class="tier-desc">
-                <code>{fmt_int(round(prim["sum_job_durations_s"]))}s</code> summed job spans &divide;
-                <code>{fmt_int(round(prim["wall_clock_s"]))}s</code> wall clock.
+                <code>{fmt_int(round(prim["dedup_family_durations_s"]))}s</code> family spans &divide;
+                <code>{fmt_int(round(prim_eff_wall))}s</code> {"active dispatch wall (E2E " + esc(_fmt_hms(prim["wall_clock_s"])) + ")" if is_multi_disp else "wall clock"}.
                 Peak <strong>{conc["max_c"]}</strong> concurrent job instances.
               </div>
             </div>
@@ -3761,6 +3968,14 @@ code {{
     }});
 
     var cpBadge = d.on_cp ? '<span class="badge badge-amber">CRITICAL PATH</span>' : '<span class="badge badge-slate">OFF-CP</span>';
+    var retryBadge = "";
+    var priorRowsHtml = "";
+    if ((d.attempt_count || 1) > 1) {{
+      var pa0 = (d.prior_attempts && d.prior_attempts[0]) ? d.prior_attempts[0] : {{ attempt: "attempt_0001", status: "FAILED" }};
+      var chainTxt = (pa0.attempt || "attempt_0001") + " " + (pa0.status || "FAILED") + " → " + (d.attempt || ("attempt_000" + d.attempt_count));
+      retryBadge = '<span class="badge badge-amber">' + escHtml(chainTxt) + '</span>';
+      priorRowsHtml = '<div class="jd-kv"><span>Attempt Chain</span><span class="mono amber-txt">' + escHtml(chainTxt) + '</span></div>';
+    }}
     var depsHtml = (d.deps && d.deps.length)
       ? d.deps.map(function(dep) {{
           return '<button type="button" class="dep-chip" data-inspect-job="' + escHtml(dep) + '">' + escHtml(dep.replace(/^job_/, "")) + '</button>';
@@ -3814,6 +4029,7 @@ code {{
           stagePill(d.stage) +
           statusBadge(d.status) +
           cpBadge +
+          retryBadge +
           (d.instance_count > 1 ? '<span class="badge badge-purple">' + d.instance_count + ' INSTANCES (' + d.internal_parallelism + 'x)</span>' : '') +
         '</div>' +
         '<span class="mono muted">Click any Gantt bar or upstream dep chip to pivot</span>' +
@@ -3826,6 +4042,7 @@ code {{
           '<div class="jd-kv"><span>Sum Inst. Dur</span><span class="mono">' + fmtHms(d.sum_duration_s) + '</span></div>' +
           '<div class="jd-kv"><span>UTC Start</span><span class="mono">' + escHtml(d.started_at && d.started_at.length >= 19 ? d.started_at.slice(11, 19) + "Z" : "n/a") + '</span></div>' +
           '<div class="jd-kv"><span>UTC Finish</span><span class="mono">' + escHtml(d.finished_at && d.finished_at.length >= 19 ? d.finished_at.slice(11, 19) + "Z" : "n/a") + '</span></div>' +
+          priorRowsHtml +
         '</div>' +
         '<div class="jd-box">' +
           '<div class="jd-lbl">LLM TELEMETRY</div>' +
@@ -4084,6 +4301,10 @@ code {{
         ? fmtInt(r.llm_calls_primary) + (r.llm_timed_out_primary ? ' <span class="badge badge-xs badge-red">' + r.llm_timed_out_primary + '</span>' : '')
         : '<span class="muted">&mdash;</span>';
       var cpTag = r.on_cp_primary ? ' <span class="badge badge-xs badge-amber">CP</span>' : '';
+      if ((r.attempt_count_primary || 1) > 1) {{
+        var rpa0 = (r.prior_attempts_primary && r.prior_attempts_primary[0]) ? r.prior_attempts_primary[0] : {{ attempt: "attempt_0001", status: "FAILED" }};
+        cpTag += ' <span class="badge badge-xs badge-amber">' + escHtml((rpa0.attempt || "attempt_0001") + " " + (rpa0.status || "FAILED") + " → " + (r.attempt_primary || "attempt_0002")) + '</span>';
+      }}
 
       var prevCells = HAS_PREV
         ? ('<td class="num mono muted">' + fmtHms(r.dur_prev_s) + '</td>' +

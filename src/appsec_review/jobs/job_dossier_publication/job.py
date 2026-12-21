@@ -128,12 +128,36 @@ def _remediation(root: Path, document: Mapping[str, Any], finding_id: str,
                 continue
             ref = row.get(key)
             attachment = {} if ref is None else bound_json(root, ref, settings.max_artifact_bytes)
+            raw_checks = attachment.get("checks")
+            enriched_checks: dict[str, Any] | None = None
+            if isinstance(raw_checks, Mapping):
+                enriched_checks = {}
+                for chk_name, chk_val in raw_checks.items():
+                    if not isinstance(chk_val, Mapping):
+                        continue
+                    chk_copy = dict(chk_val)
+                    chk_art = chk_val.get("artifact")
+                    if (
+                        isinstance(chk_art, Mapping)
+                        and isinstance(chk_art.get("path"), str)
+                        and isinstance(chk_art.get("sha256"), str)
+                    ):
+                        try:
+                            sidecar_path = resolve_bound(root, chk_art)
+                            if sidecar_path.is_file() and sidecar_path.stat().st_size <= settings.max_artifact_bytes:
+                                sidecar_doc = read_bound_json(root, chk_art)
+                                if isinstance(sidecar_doc, Mapping):
+                                    chk_copy["sidecar"] = sidecar_doc
+                        except (OSError, ValueError, IntegrityError):
+                            pass
+                    enriched_checks[str(chk_name)] = chk_copy
             result.append({"stage": stage, "status": row["status"], "reason": row.get("reason"),
                            "patch": exact_patch(root, attachment.get("patch"), settings.max_artifact_bytes),
                            "artifact": ref, **{name: attachment.get(name) for name in (
                                "violated_invariant", "corrected_invariant", "compatibility_effects",
                                "affected_interfaces", "residual_risks", "deployment_prerequisites",
-                               "regression_spec", "validation_checks", "scope_limitations", "checks")}})
+                               "regression_spec", "validation_checks", "scope_limitations")},
+                           "checks": enriched_checks if enriched_checks is not None else raw_checks})
     return result
 
 
@@ -156,17 +180,57 @@ def _chains(root: Path, document: Mapping[str, Any], finding: Mapping[str, Any],
     return result
 
 
+_ENTITY_EXCERPT_PRIORITY: dict[str, int] = {
+    "source_span": 0,
+    "sink_site": 1,
+    "call_site": 1,
+    "ast_node": 1,
+    "symbol": 2,
+    "source_file": 3,
+    "dataflow_path": 3,
+    "compile_unit": 5,
+    "build_action": 6,
+    "object_file": 6,
+    "executable": 6,
+    "tool_observation": 6,
+    "precomputed_fact": 6,
+}
+
+
+def _entity_sort_key(entity_id: str, kind_by_entity: Mapping[str, str]) -> tuple[int, str]:
+    ekind = kind_by_entity.get(entity_id, "")
+    if not ekind and entity_id.startswith("asr:"):
+        parts = entity_id.split(":", 2)
+        if len(parts) >= 2:
+            ekind = parts[1]
+    return (_ENTITY_EXCERPT_PRIORITY.get(ekind, 4), entity_id)
+
+
 def _excerpts(core: Any, relations: list[Mapping[str, Any]], finding: Mapping[str, Any],
               settings: DossierPublicationSettings, *, audit_relations: frozenset[str] = frozenset()
               ) -> tuple[list[Mapping[str, Any]], list[str]]:
     cited = set(finding.get("direct_evidence", ())) | set(finding.get("analyst_assessed_evidence", ()))
     if not audit_relations <= {row["relation_id"] for row in relations}:
         raise IntegrityError("dossier audit excerpt names an unaccepted relation")
+    kind_by_entity: dict[str, str] = {}
+    for row in relations:
+        eid = row.get("entity_id")
+        ekind = row.get("entity_kind")
+        if isinstance(eid, str) and isinstance(ekind, str) and ekind:
+            if eid not in kind_by_entity or _ENTITY_EXCERPT_PRIORITY.get(ekind, 4) < _ENTITY_EXCERPT_PRIORITY.get(kind_by_entity[eid], 4):
+                kind_by_entity[eid] = ekind
     original = {row["entity_id"] for row in relations if row["relation_id"] in cited}
     additional = {row["entity_id"] for row in relations if row["relation_id"] in audit_relations}
-    identities = [*sorted(original), *sorted(additional - original)]
+    identities = [
+        *sorted(original, key=lambda eid: _entity_sort_key(eid, kind_by_entity)),
+        *sorted(additional - original, key=lambda eid: _entity_sort_key(eid, kind_by_entity)),
+    ]
     rows, gaps = [], []
-    for identity in identities[:settings.max_source_excerpts]:
+    omitted_identities = 0
+    for idx, identity in enumerate(identities):
+        if len(rows) >= settings.max_source_excerpts:
+            omitted_identities = len(identities) - idx
+            break
         response = core.read_excerpt(identity=identity, context_lines=2)
         results = response.get("results", ())
         if not results:
@@ -177,9 +241,9 @@ def _excerpts(core: Any, relations: list[Mapping[str, Any]], finding: Mapping[st
             rows.append(row)
         if response.get("truncated"):
             gaps.append("source_excerpt_truncated: " + identity)
-    if len(identities) > settings.max_source_excerpts:
-        gaps.append(f"source_excerpt_cap: {len(identities) - settings.max_source_excerpts} cited identities omitted")
-    return rows, gaps
+    if omitted_identities > 0:
+        gaps.append(f"source_excerpt_cap: {omitted_identities} cited identities omitted")
+    return rows[:settings.max_source_excerpts], gaps
 
 
 def build_job(*, repository_root: Path | None = None, review_loader: Callable[..., Any] | None = None,
@@ -308,6 +372,7 @@ def build_job(*, repository_root: Path | None = None, review_loader: Callable[..
                         if poc["status"] != "compile_verified":
                             source_gaps.append("poc_assurance_limited: " + poc["status"])
                     poc_source = None
+                    poc_compile: Mapping[str, Any] | None = None
                     if poc is not None and (poc.get("files") or {}).get("source") is not None:
                         reference = poc["files"]["source"]
                         path = resolve_bound(root, reference)
@@ -318,6 +383,16 @@ def build_job(*, repository_root: Path | None = None, review_loader: Callable[..
                                 poc_source = read_bound(root, reference).decode("utf-8")
                             except UnicodeDecodeError:
                                 source_gaps.append("poc_source_unavailable: generated text is not UTF-8")
+                    if poc is not None and isinstance((poc.get("files") or {}).get("compile"), Mapping):
+                        comp_ref = poc["files"]["compile"]
+                        comp_path = resolve_bound(root, comp_ref)
+                        if comp_path.stat().st_size <= settings.max_artifact_bytes:
+                            try:
+                                loaded_comp = read_bound_json(root, comp_ref)
+                                if isinstance(loaded_comp, Mapping):
+                                    poc_compile = loaded_comp
+                            except (OSError, ValueError):
+                                poc_compile = None
                     claim_row = claims[finding["claim_id"]]
                     should_remediate_relations = (
                         remediate_missing_relations
@@ -331,6 +406,7 @@ def build_job(*, repository_root: Path | None = None, review_loader: Callable[..
                     model = build_dossier(
                         run_id=root.name, kind=kind, finding=finding, claim=claim_row,
                         relations=relations, excerpts=sources, poc=poc, poc_source=poc_source,
+                        poc_compile=poc_compile,
                         remediation=_remediation(root, document, key, settings),
                         finding_paths=[path for path in (document.get("chains") or {}).get("finding_paths", ())
                                        if path["claim_id"] == finding["claim_id"]],

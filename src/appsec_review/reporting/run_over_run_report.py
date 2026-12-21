@@ -645,11 +645,13 @@ def build_run_over_run_report(
             f for f in findings if f.get("bucket") == "verification_backlog" or f.get("state") == "supported"
         ]
 
-        sev_counts = {"critical": 0, "high": 0, "medium": 0, "low": 0}
+        sev_counts = {"critical": 0, "high": 0, "medium": 0, "low": 0, "unrated": 0}
         for f in confirmed:
             s = str(f.get("severity") or "").lower()
-            if s in sev_counts:
+            if s in ("critical", "high", "medium", "low"):
                 sev_counts[s] += 1
+            else:
+                sev_counts["unrated"] += 1
 
         ship_blockers = sum(
             1
@@ -694,6 +696,7 @@ def build_run_over_run_report(
                 "high": sev_counts["high"],
                 "medium": sev_counts["medium"],
                 "low": sev_counts["low"],
+                "unrated": sev_counts["unrated"],
                 "ship_blockers": ship_blockers,
                 "backlog_supported": len(backlog),
                 "lifecycle": lc_summary,
@@ -835,7 +838,8 @@ def render_run_over_run_markdown(payload: Mapping[str, Any]) -> str:
         f"- **Latest Confirmed Root-Cause Issues (Deduplicated):** `{_fmt_num(latest.get('confirmed_total'))}` "
         f"(`{_fmt_num(latest.get('funnel', {}).get('confirmed'))}` confirmed finding records; "
         f"Critical `{_fmt_num(latest.get('critical'))}`, High `{_fmt_num(latest.get('high'))}`, "
-        f"Medium `{_fmt_num(latest.get('medium'))}`, Low `{_fmt_num(latest.get('low'))}`)",
+        f"Medium `{_fmt_num(latest.get('medium'))}`, Low `{_fmt_num(latest.get('low'))}`, "
+        f"Unrated `{_fmt_num(latest.get('unrated') if isinstance(latest.get('unrated'), int) else (max(0, int(latest['confirmed_total']) - sum(int(latest.get(k) or 0) for k in ('critical', 'high', 'medium', 'low'))) if isinstance(latest.get('confirmed_total'), int) else None))}`)",
         f"- **Controlled Jaccard, adjacent mean:** {_mean_text(stab, 'mean_adjacent_jaccard')} "
         f"(latest: {_fmt_pct(latest.get('jaccard_stability_vs_prior'))})",
         f"- **Controlled Jaccard, all-pairs mean:** {_mean_text(stab, 'mean_pairwise')}",
@@ -844,14 +848,23 @@ def render_run_over_run_markdown(payload: Mapping[str, Any]) -> str:
         "",
         "## 2. Target Run-over-Run Progression Table",
         "",
-        "| Run ID | Revision | Confirmed | Crit / High / Med / Low | Ship Blockers | Backlog Supported |",
+        "| Run ID | Revision | Confirmed | Crit / High / Med / Low / Unrated | Ship Blockers | Backlog Supported |",
         "| --- | --- | ---: | --- | ---: | ---: |",
     ]
     for r in rows:
         rev = str(r.get("source_revision") or "")[:12]
-        chml = f"{r.get('critical', 0)} / {r.get('high', 0)} / {r.get('medium', 0)} / {r.get('low', 0)}"
+        unrated = (
+            r["unrated"]
+            if isinstance(r.get("unrated"), int)
+            else max(
+                0,
+                int(r.get("confirmed_total", 0) or 0)
+                - sum(int(r.get(k, 0) or 0) for k in ("critical", "high", "medium", "low")),
+            )
+        )
+        chmlu = f"{r.get('critical', 0)} / {r.get('high', 0)} / {r.get('medium', 0)} / {r.get('low', 0)} / {unrated}"
         lines.append(
-            f"| `{r['run_id']}` | `{rev}` | {r.get('confirmed_total', 0)} | {chml} | "
+            f"| `{r['run_id']}` | `{rev}` | {r.get('confirmed_total', 0)} | {chmlu} | "
             f"{r.get('ship_blockers', 0)} | {r.get('backlog_supported', 0)} |"
         )
 
@@ -1008,6 +1021,31 @@ def build_run_over_run_document(
                         for r in rows[-12:]
                     ),
                     caption="Chronological progression across archived snapshots of this target.",
+                ),
+                Box(
+                    BoxKind.EVIDENCE,
+                    "Confirmed severity breakdown (Crit / High / Med / Low / Unrated)",
+                    items=(
+                        table(
+                            ("Run ID", "Confirmed", "Crit / High / Med / Low / Unrated", "Ship Blockers", "Backlog"),
+                            [
+                                (
+                                    str(r["run_id"]),
+                                    str(r.get("confirmed_total", 0)),
+                                    (
+                                        f"{r.get('critical', 0)} / {r.get('high', 0)} / "
+                                        f"{r.get('medium', 0)} / {r.get('low', 0)} / "
+                                        f"{r['unrated'] if isinstance(r.get('unrated'), int) else max(0, int(r.get('confirmed_total', 0) or 0) - sum(int(r.get(k, 0) or 0) for k in ('critical', 'high', 'medium', 'low')))}"
+                                    ),
+                                    str(r.get("ship_blockers", 0)),
+                                    str(r.get("backlog_supported", 0)),
+                                )
+                                for r in rows
+                            ],
+                            LIMITS,
+                            widths=(0.22, 0.14, 0.34, 0.15, 0.15),
+                        ),
+                    ),
                 ),
                 Note(_LIFECYCLE_NOTE),
                 Note(_STABILITY_NOTE),

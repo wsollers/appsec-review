@@ -386,6 +386,17 @@ def _is_valid_run_dir(path: Path) -> bool:
         return False
 
 
+def _run_executed_jobs(run_dir: Path) -> set[str]:
+    """Return observed job directory names under ``<run_dir>/jobs`` (empty if absent)."""
+    jobs_dir = run_dir / "jobs"
+    try:
+        if not jobs_dir.is_dir():
+            return set()
+        return {p.name for p in jobs_dir.iterdir() if p.is_dir()}
+    except OSError:
+        return set()
+
+
 def discover_peer_runs(
     run_root: Path,
     *,
@@ -398,7 +409,8 @@ def discover_peer_runs(
     - When ``compare_runs`` is supplied, validates each candidate has a ``data/`` directory
       and combines them with ``run_root``.
     - Otherwise scans ``runs_dir`` (default ``run_root.parent``) for sibling runs sharing the
-      same target identity when determinable (or all valid runs if target identity is absent).
+      exact target identity when ``primary_target`` is known (skipping preflight/targetless runs),
+      or non-preflight runs when ``primary_target`` is absent while ``run_root`` has ``>1`` jobs.
     - Orders chronologically by ``(created_at_or_dir_name, run_id)`` and keeps up to
       ``max_peers`` entries ending at ``run_root`` (always preserving ``run_root``).
     """
@@ -418,6 +430,7 @@ def discover_peer_runs(
                 t_key, s_key = _extract_run_target_key(resolved)
                 seen[resolved] = (t_key, s_key, resolved.name)
     else:
+        primary_jobs = _run_executed_jobs(primary)
         scan_root = Path(runs_dir).resolve() if runs_dir is not None else primary.parent
         if scan_root.is_dir():
             try:
@@ -429,8 +442,13 @@ def discover_peer_runs(
                 if resolved in seen or not _is_valid_run_dir(resolved):
                     continue
                 t_key, s_key = _extract_run_target_key(resolved)
-                if primary_target is not None and t_key is not None and t_key != primary_target:
-                    continue
+                if primary_target is not None:
+                    if t_key != primary_target:
+                        continue
+                elif len(primary_jobs) > 1:
+                    cand_jobs = _run_executed_jobs(resolved)
+                    if not (cand_jobs - {"job_model_connectivity"}):
+                        continue
                 seen[resolved] = (t_key, s_key, resolved.name)
 
     ordered = sorted(seen.keys(), key=lambda p: (seen[p][1], seen[p][2]))
