@@ -28,7 +28,7 @@ ca_bundle="${APPSEC_CA_BUNDLE:-/etc/ssl/certs/ca-certificates.crt}"
 mkdir -p "$here/downloads"
 
 snapshot="20261015T070000Z"
-packages="zstd git ca-certificates libgmp10"
+packages="zstd git curl ca-certificates libgmp10 xz-utils"
 
 docker run --rm --pull=missing --platform linux/amd64 --cpus=2 --memory=4g --memory-swap=4g --pids-limit=256 \
   -e DEBIAN_FRONTEND=noninteractive -e SNAPSHOT="$snapshot" -e PACKAGES="$packages" -e LEAN_NUM_THREADS=2 \
@@ -66,7 +66,8 @@ if [[ "$with_lean4checker" == "1" || "$with_mathlib4" == "1" ]]; then
     -e WITH_LEAN4CHECKER="$with_lean4checker" -e WITH_MATHLIB4_CACHE="$with_mathlib4" \
     -e LEAN4CHECKER_REV="${LEAN4CHECKER_REV:-v4.37.1}" \
     -e MATHLIB4_REV="${MATHLIB4_REV:-v4.37.1}" \
-    -v "$ca_bundle:/etc/ssl/certs/ca-certificates.crt:ro" \
+    -v "$ca_bundle:/tmp/host-ca.crt:ro" \
+    -e SSL_CERT_FILE=/tmp/host-ca.crt -e GIT_SSL_CAINFO=/tmp/host-ca.crt \
     -v "$here/downloads:/out" "$base" bash -euo pipefail -c '
       mkdir /tmp/debs /opt/lean
       tar -xf /out/lean-debs.tar -C /tmp/debs
