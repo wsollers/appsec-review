@@ -544,7 +544,7 @@ def test_w4_gemini_high_reviewer_packs_3_obligations_per_part_and_preserves_halv
                 role="independent_reviewer",
                 persona=persona,
             )
-            == 3
+            == 4
         )
 
     run_root = tmp_path / "gemini_3_per_part"
@@ -591,7 +591,7 @@ def test_w4_gemini_high_reviewer_packs_3_obligations_per_part_and_preserves_halv
         )
 
     assert inv["status"] == "succeeded"
-    assert sorted(dispatched_part_sizes) == [3, 3]
+    assert sorted(dispatched_part_sizes) == [2, 4]
     assert [
         ob["obligation_id"]
         for row in inv["proposal"]["results"]

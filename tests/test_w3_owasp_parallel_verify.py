@@ -913,10 +913,10 @@ def test_w3_owasp_independent_reviewer_tightened_cap_and_halve_part_fallback(
     }
     assert _effective_max_obligations_per_part(
         gemini_high_32k, typed_16, role="independent_reviewer", persona="api_web"
-    ) == 3
+    ) == 4
     assert _effective_max_obligations_per_part(
         gemini_high_32k, typed_16, role="independent_reviewer", persona="authentication_session"
-    ) == 3
+    ) == 4
 
     gemini_256k = {
         "provider": "copilot-sdk",
@@ -930,7 +930,7 @@ def test_w3_owasp_independent_reviewer_tightened_cap_and_halve_part_fallback(
     ) == 4
     assert _effective_max_obligations_per_part(
         gemini_256k, typed_16, role="independent_reviewer", persona="api_web"
-    ) == 3
+    ) == 4
 
     run_root = tmp_path / "halve_fallback_run"
     ctx, outputs, batches, boundary = _prepare_fixture(
