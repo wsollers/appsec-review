@@ -9,6 +9,7 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import threading
 from types import MappingProxyType
 from typing import Any
 
@@ -127,6 +128,37 @@ def _run_validation_scope(root: Path):
     return validation_scope(resolved)
 
 
+_DEFAULT_LOAD_ACCEPTED_CATALOG = load_accepted_catalog
+_CATALOG_CACHE_LOCK = threading.Lock()
+_CATALOG_CACHE: dict[tuple[str, int, int], dict[str, Any]] = {}
+
+
+def _load_accepted_catalog_cached(run_root: Path) -> dict[str, Any]:
+    if load_accepted_catalog is not _DEFAULT_LOAD_ACCEPTED_CATALOG:
+        return load_accepted_catalog(run_root)
+    resolved_root = Path(run_root).resolve()
+    status_file = resolved_root / "jobs" / "job_target_catalog" / "default" / "current" / "status.json"
+    cache_key: tuple[str, int, int] | None = None
+    if status_file.is_file():
+        try:
+            st = status_file.stat()
+            cache_key = (str(status_file.resolve()), st.st_mtime_ns, st.st_size)
+        except OSError:
+            cache_key = None
+    if cache_key is not None:
+        with _CATALOG_CACHE_LOCK:
+            cached = _CATALOG_CACHE.get(cache_key)
+            if cached is not None:
+                return dict(cached)
+    loaded = load_accepted_catalog(run_root)
+    if cache_key is not None:
+        with _CATALOG_CACHE_LOCK:
+            if len(_CATALOG_CACHE) >= 8:
+                _CATALOG_CACHE.pop(next(iter(_CATALOG_CACHE)), None)
+            _CATALOG_CACHE[cache_key] = dict(loaded)
+    return loaded
+
+
 def _load_ci_verified_manifest(
     run_root: Path,
     path: Path,
@@ -134,25 +166,25 @@ def _load_ci_verified_manifest(
     *,
     zero_ci: bool,
 ) -> tuple[Mapping[str, Any], str]:
-    if zero_ci:
-        try:
-            raw_doc = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            raw_doc = None
-        if (
-            isinstance(raw_doc, Mapping)
-            and raw_doc.get("run_id") == Path(run_root).resolve().name
-            and isinstance(raw_doc.get("indexes"), list)
-            and all(
-                isinstance(item, Mapping)
-                and isinstance(item.get("producer"), Mapping)
-                and isinstance(item["producer"].get("job"), str)
-                for item in raw_doc["indexes"]
-            )
-        ):
-            return load_verified_manifest(
-                run_root, path, expected_sha256, selection=_CI_INDEX_SELECTION
-            )
+    del zero_ci
+    try:
+        raw_doc = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raw_doc = None
+    if (
+        isinstance(raw_doc, Mapping)
+        and raw_doc.get("run_id") == Path(run_root).resolve().name
+        and isinstance(raw_doc.get("indexes"), list)
+        and all(
+            isinstance(item, Mapping)
+            and isinstance(item.get("producer"), Mapping)
+            and isinstance(item["producer"].get("job"), str)
+            for item in raw_doc["indexes"]
+        )
+    ):
+        return load_verified_manifest(
+            run_root, path, expected_sha256, selection=_CI_INDEX_SELECTION
+        )
     return load_verified_manifest(run_root, path, expected_sha256)
 
 
@@ -558,8 +590,13 @@ def _scan(unit: UnitContext, spec: ToolSpec, executor_factory: ExecutorFactory,
     classified_out = unit.output("ci_discovery.classify_providers")
     definitions = [dict(item) for item in classified_out["definitions"] if item["provider"] == spec.provider]
     _, max_bytes, max_observations = _bounds(unit)
-    if classified_out.get("zero_ci_definitions") is True and not definitions:
-        terminal = "CONFIGURED_DISABLED" if disabled else "NOT_APPLICABLE"
+    is_graph_classified = (
+        classified_out.get("zero_ci_definitions") is True
+        or ("by_provider" in classified_out and not classified_out.get("gap_records"))
+    )
+
+    def _emit_fast_skip(terminal: str, *, not_applicable: tuple[Any, ...] = ()) -> dict[str, Any]:
+        na_summary = not_applicable_summary(not_applicable)
         unit.job.events.write(
             "CI_TOOL_SCANNED",
             unit_id=unit.unit_id,
@@ -580,13 +617,23 @@ def _scan(unit: UnitContext, spec: ToolSpec, executor_factory: ExecutorFactory,
             "record_count": 0,
             "gaps": [],
             "executions": [],
-            "not_applicable_inputs": not_applicable_summary(()),
+            "not_applicable_inputs": na_summary,
             "disabled_by_configuration": disabled,
             "zero_ci_fast_skip": True,
         }
         if disabled:
             fast_result["coverage_disposition"] = "CONFIGURED_DISABLED"
+        if terminal == "NOT_APPLICABLE" and not_applicable:
+            fast_result["coverage_disposition"] = "SKIPPED_NA"
         return fast_result
+
+    if is_graph_classified:
+        if not definitions:
+            return _emit_fast_skip("CONFIGURED_DISABLED" if disabled else "NOT_APPLICABLE")
+        if not disabled and spec.input_support is not None:
+            fast_partition = partition_paths(spec.input_support, [item["path"] for item in definitions])
+            if not fast_partition.supported:
+                return _emit_fast_skip("NOT_APPLICABLE", not_applicable=fast_partition.not_applicable)
     gaps: list[dict[str, Any]] = []
     records: list[dict[str, Any]] = []
     executions: list[dict[str, Any]] = []
@@ -1041,7 +1088,7 @@ def build_job(*, executor_factory: ExecutorFactory | None = None, fail_tool: str
             if tuple(context.config.step(step).tasks) != tasks:
                 raise ValueError(f"CI configuration task order mismatch: {step}")
         _ci_settings(context.config.settings)
-        catalog = load_accepted_catalog(context.run_root)
+        catalog = _load_accepted_catalog_cached(context.run_root)
         if catalog["source_fingerprint"] != context.source_fingerprint:
             raise ValueError("CI target fingerprint does not match the accepted target catalog")
 
@@ -1050,7 +1097,7 @@ def build_job(*, executor_factory: ExecutorFactory | None = None, fail_tool: str
             load_catalog(unit.job.repository_root), unit.job.run_root)
 
     def discover_handler(unit: UnitContext) -> Mapping[str, Any]:
-        catalog = load_accepted_catalog(unit.job.run_root)
+        catalog = _load_accepted_catalog_cached(unit.job.run_root)
         max_files, _, _ = _bounds(unit)
         definitions, reasons = discover_ci_definitions(catalog["files"], max_files=max_files)
         gaps = [_gap(GapCode.TRUNCATED, reason, unit.unit_id) for reason in reasons]
@@ -1071,6 +1118,22 @@ def build_job(*, executor_factory: ExecutorFactory | None = None, fail_tool: str
         by_provider = {provider: [item["path"] for item in source["definitions"] if item["provider"] == provider]
                        for provider in PROVIDERS}
         zero_ci = not source["definitions"] and not source["gaps"]
+        eligible_by_spec: dict[str, int] = {}
+        for candidate in SPECS:
+            prov_paths = by_provider[candidate.provider]
+            if not prov_paths:
+                eligible_by_spec[candidate.key] = 0
+            elif candidate.input_support is not None:
+                eligible_by_spec[candidate.key] = len(
+                    partition_paths(candidate.input_support, prov_paths).supported
+                )
+            else:
+                eligible_by_spec[candidate.key] = len(prov_paths)
+        zero_eligible_external = all(
+            eligible_by_spec[candidate.key] == 0
+            for candidate in SPECS
+            if candidate.mode == "external"
+        )
         document = {"schema": "appsec-review/ci-provider-classification/1",
                     "definitions": source["definitions"], "by_provider": by_provider, "gaps": _reasons(source["gaps"])}
         return {
@@ -1079,6 +1142,8 @@ def build_job(*, executor_factory: ExecutorFactory | None = None, fail_tool: str
             "gap_records": list(source["gaps"]),
             "gaps": [],
             "zero_ci_definitions": zero_ci,
+            "eligible_by_spec": eligible_by_spec,
+            "zero_eligible_external_definitions": zero_eligible_external,
             "terminal_status": "NOT_APPLICABLE" if zero_ci else "SUCCEEDED",
         }
 
@@ -1218,9 +1283,19 @@ def build_job(*, executor_factory: ExecutorFactory | None = None, fail_tool: str
                       ("ci_coverage.join_coverage", "ci_correlation.correlate_findings", *tuple(index_ids))))
     implementation = None
     unit_executor = UnitExecutor(tuple(units))
+    fast_unit_executor = UnitExecutor(tuple(units), workers=1)
 
     def execute(context: Any) -> Mapping[str, Any]:
         with _run_validation_scope(context.run_root):
+            try:
+                catalog = _load_accepted_catalog_cached(context.run_root)
+                max_files, _, _ = analysis_bounds(context.config.settings)
+                defs, reasons = discover_ci_definitions(catalog["files"], max_files=max_files)
+                is_zero_ci = not defs and not reasons
+            except Exception:  # noqa: BLE001
+                is_zero_ci = False
+            if is_zero_ci:
+                return fast_unit_executor.execute(context)
             return unit_executor.execute(context)
 
     return Job(JOB_ID, "ci_configuration_analysis", execute,
