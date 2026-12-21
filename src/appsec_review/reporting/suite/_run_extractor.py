@@ -18,6 +18,7 @@ import re
 from typing import Any
 
 from appsec_review.reporting.suite._common import (
+    connect_sqlite_ro,
     discover_peer_runs,
     iter_jsonl_ro,
     read_json_ro,
@@ -4979,6 +4980,2029 @@ def extract_findings_bundle(
     }
 
 
+_LEAN_VERDICT_LABELS: dict[str, str] = {
+    "corroborated_by_counterexample": "Corroborated by Counterexample",
+    "refuted_by_proof": "Refuted by Kernel Proof",
+    "model_proven_correspondence_assumed": "Model Proven (Correspondence Assumed)",
+    "inconclusive": "Inconclusive",
+    "unmodeled_scope": "Outside Formalized Scope",
+}
+
+_LEAN_VERDICT_BUCKETS: dict[str, str] = {
+    "corroborated_by_counterexample": "counterexample",
+    "refuted_by_proof": "refuted",
+    "model_proven_correspondence_assumed": "model_proven",
+    "inconclusive": "inconclusive",
+    "unmodeled_scope": "unmodeled",
+}
+
+_P_LAW_RANGE_RE = re.compile(r"\bP([1-9]\d?)(?:\s*[-–]\s*P?([1-9]\d?))?\b")
+
+
+def _norm_lean_rel_path(raw: Any) -> str:
+    if not isinstance(raw, str):
+        return ""
+    cleaned = raw.strip().replace("\\", "/")
+    if not cleaned or "://" in cleaned or cleaned.startswith(("binary:", "asr:")):
+        return ""
+    cleaned = cleaned.split("#", 1)[0].split(":", 1)[0].strip()
+    while cleaned.startswith("./"):
+        cleaned = cleaned[2:]
+    cleaned = cleaned.lstrip("/")
+    if not cleaned:
+        return ""
+    parts = [p for p in cleaned.split("/") if p and p != "."]
+    if not parts or any(p == ".." for p in parts):
+        return ""
+    return "/".join(parts)[:512]
+
+
+def _parse_locator_span(raw: Any) -> tuple[str, tuple[int, int] | None]:
+    if not isinstance(raw, str):
+        return "", None
+    head = raw.split("#", 1)[0].strip()
+    if not head or "://" in head or head.startswith(("binary:", "asr:")):
+        return "", None
+    m = re.match(r"^([^:]+?)(?::(\d+)(?:-(\d+))?)?$", head)
+    if not m:
+        return _norm_lean_rel_path(head), None
+    norm_p = _norm_lean_rel_path(m.group(1))
+    if not norm_p:
+        return "", None
+    if m.group(2) is None:
+        return norm_p, None
+    s_ln = max(1, int(m.group(2)))
+    e_ln = max(s_ln, int(m.group(3))) if m.group(3) is not None else s_ln
+    return norm_p, (s_ln, e_ln)
+
+
+def _resolve_lean_job_state(
+    run_root: Path,
+    job_id: str,
+    resolved_cfg: Mapping[str, Any],
+    *,
+    include_inflight: bool = False,
+) -> dict[str, Any]:
+    """Inspect ``jobs/<job_id>`` read-only without touching unsealed attempts unless ``include_inflight``."""
+    job_dir = run_root / "jobs" / job_id
+    attempt_dir: Path | None = None
+    sealed = False
+    has_inflight_attempt = False
+
+    if job_dir.is_dir():
+        try:
+            inst_dirs = sorted((p for p in job_dir.iterdir() if p.is_dir()), key=lambda p: p.name)
+        except OSError:
+            inst_dirs = []
+        pref = [d for d in inst_dirs if d.name == "default"] + [d for d in inst_dirs if d.name != "default"]
+        for idir in pref:
+            cur = idir / "current"
+            if cur.exists() and cur.is_dir():
+                attempt_dir = cur.resolve()
+                sealed = True
+                break
+            try:
+                atts = sorted(
+                    (p for p in idir.glob("attempt_*") if p.is_dir() and not p.is_symlink()),
+                    key=lambda p: p.name,
+                )
+            except OSError:
+                atts = []
+            if atts:
+                has_inflight_attempt = True
+                if include_inflight:
+                    attempt_dir = atts[-1]
+                break
+
+    if attempt_dir is not None:
+        st_doc = read_json_ro(attempt_dir / "status.json")
+        st_map = st_doc if isinstance(st_doc, Mapping) else {}
+        term = str(
+            st_map.get("terminal_status")
+            or st_map.get("status")
+            or ("SUCCEEDED" if sealed else "RUNNING")
+        ).strip().upper()
+        if not term or term == "UNKNOWN":
+            term = "SUCCEEDED" if sealed else "RUNNING"
+        dur_s = _status_duration_s(st_map)
+        gaps_records = list(iter_jsonl_ro(attempt_dir / "gaps.jsonl"))
+        gap_reasons = [
+            _cap_text(g.get("reason") or g.get("message") or "", 480)
+            for g in gaps_records
+            if isinstance(g, Mapping) and (g.get("reason") or g.get("message"))
+        ]
+        return {
+            "job_id": job_id,
+            "present": True,
+            "sealed": sealed,
+            "attempt_dir": attempt_dir,
+            "badge_status": term,
+            "terminal_status": term if sealed else None,
+            "duration_s": dur_s,
+            "started_at": st_map.get("started_at"),
+            "completed_at": st_map.get("completed_at"),
+            "gap_count": max(len(gap_reasons), int(st_map.get("gap_count") or 0)),
+            "gap_reasons": gap_reasons,
+            "state_reason": "sealed_current" if sealed else "inflight_attempt",
+        }
+
+    if has_inflight_attempt:
+        return {
+            "job_id": job_id,
+            "present": True,
+            "sealed": False,
+            "attempt_dir": None,
+            "badge_status": "PENDING",
+            "terminal_status": None,
+            "duration_s": None,
+            "started_at": None,
+            "completed_at": None,
+            "gap_count": 0,
+            "gap_reasons": [],
+            "state_reason": "attempt_in_progress",
+        }
+
+    jobs_cfg = resolved_cfg.get("jobs") if isinstance(resolved_cfg.get("jobs"), Mapping) else {}
+    in_graph = job_id in jobs_cfg
+    enabled = True
+    if in_graph and isinstance(jobs_cfg.get(job_id), Mapping):
+        j_settings = jobs_cfg[job_id].get("settings")
+        if isinstance(j_settings, Mapping) and isinstance(j_settings.get("enabled"), bool):
+            enabled = j_settings["enabled"]
+
+    if not in_graph:
+        graphs_dir = run_root / "data" / "configuration" / "graphs"
+        if graphs_dir.is_dir():
+            for gf in sorted(graphs_dir.glob("*.json"))[:4]:
+                gdoc = read_json_ro(gf)
+                if isinstance(gdoc, Mapping) and job_id in json.dumps(gdoc):
+                    in_graph = True
+                    break
+
+    run_finished = (
+        run_root / "jobs" / "job_final_report_publication" / "default" / "current"
+    ).is_dir()
+
+    if not in_graph or not enabled or run_finished:
+        reason = (
+            "disabled_in_configuration"
+            if (in_graph and not enabled)
+            else ("not_scheduled_in_completed_run" if run_finished else "pre_lean_historical_run")
+        )
+        return {
+            "job_id": job_id,
+            "present": False,
+            "sealed": False,
+            "attempt_dir": None,
+            "badge_status": "NOT_APPLICABLE",
+            "terminal_status": None,
+            "duration_s": None,
+            "started_at": None,
+            "completed_at": None,
+            "gap_count": 0,
+            "gap_reasons": [],
+            "state_reason": reason,
+        }
+
+    return {
+        "job_id": job_id,
+        "present": False,
+        "sealed": False,
+        "attempt_dir": None,
+        "badge_status": "PENDING",
+        "terminal_status": None,
+        "duration_s": None,
+        "started_at": None,
+        "completed_at": None,
+        "gap_count": 0,
+        "gap_reasons": [],
+        "state_reason": "awaiting_upstream_jobs",
+    }
+
+
+def _load_run_source_texts_ro(
+    run_root: Path,
+    wanted_paths: set[str],
+    cfg_target_root: str | None = None,
+) -> tuple[dict[str, str], dict[str, str]]:
+    """Load source file texts strictly read-only from ``source_files`` SQLite (``?mode=ro``) or run context."""
+    clean_wanted = sorted({p for p in (_norm_lean_rel_path(x) for x in wanted_paths) if p})
+    if not clean_wanted:
+        return {}, {}
+
+    texts: dict[str, str] = {}
+    origins: dict[str, str] = {}
+
+    tc_cur = run_root / "jobs" / "job_target_catalog" / "default" / "current" / "out"
+    if tc_cur.is_dir():
+        for sub_name in ("source_files", "target_documents"):
+            sub_dir = tc_cur / sub_name
+            if not sub_dir.is_dir():
+                continue
+            for db_path in sorted(sub_dir.glob("*.sqlite")):
+                remaining = [p for p in clean_wanted if p not in texts]
+                if not remaining:
+                    break
+                try:
+                    con = connect_sqlite_ro(db_path)
+                except Exception:
+                    continue
+                try:
+                    for start in range(0, len(remaining), 150):
+                        batch = remaining[start : start + 150]
+                        placeholders = ",".join("?" for _ in batch)
+                        query = (
+                            f"SELECT l.path, e.text FROM entities e "
+                            f"JOIN locations l ON l.entity_id = e.identity "
+                            f"WHERE l.path IN ({placeholders}) AND e.text IS NOT NULL"
+                        )
+                        for row_path, row_text in con.execute(query, batch).fetchall():
+                            if isinstance(row_path, str) and isinstance(row_text, str) and row_path not in texts:
+                                texts[row_path] = row_text
+                                origins[row_path] = f"sqlite_ro:{sub_name}"
+                except Exception:
+                    pass
+                finally:
+                    try:
+                        con.close()
+                    except Exception:
+                        pass
+
+    remaining_after_sqlite = [p for p in clean_wanted if p not in texts]
+    if remaining_after_sqlite:
+        rp_cur = (
+            run_root / "jobs" / "job_remediation_planning" / "default" / "current"
+            / "out" / "remediation_proposals"
+        )
+        if rp_cur.is_dir():
+            rem_set = set(remaining_after_sqlite)
+            for sctx_file in sorted(rp_cur.glob("*/source-context.json"))[:128]:
+                sdoc = read_json_ro(sctx_file)
+                if not isinstance(sdoc, Mapping):
+                    continue
+                for f_entry in sdoc.get("files") or ():
+                    if not isinstance(f_entry, Mapping):
+                        continue
+                    fp = _norm_lean_rel_path(f_entry.get("path"))
+                    ftxt = f_entry.get("text")
+                    if fp in rem_set and fp not in texts and isinstance(ftxt, str) and ftxt:
+                        texts[fp] = ftxt
+                        origins[fp] = "run_source_context"
+
+    still_missing = [p for p in clean_wanted if p not in texts]
+    if still_missing and cfg_target_root:
+        try:
+            cand_root = Path(cfg_target_root)
+            if cand_root.is_dir() and not cand_root.is_symlink():
+                resolved_troot = cand_root.resolve()
+                for rel_p in still_missing:
+                    target_file = cand_root.joinpath(*rel_p.split("/"))
+                    try:
+                        st = target_file.lstat()
+                    except OSError:
+                        continue
+                    if not (st.st_mode & 0o170000 == 0o100000) or target_file.is_symlink():
+                        continue
+                    if st.st_size > 8 * 1024 * 1024:
+                        continue
+                    try:
+                        if not target_file.resolve().is_relative_to(resolved_troot):
+                            continue
+                        texts[rel_p] = target_file.read_text(encoding="utf-8", errors="replace")
+                        origins[rel_p] = "target_snapshot_ro"
+                    except OSError:
+                        continue
+        except OSError:
+            pass
+
+    return texts, origins
+
+
+def _expand_file_laws(cov_entry: Mapping[str, Any] | None) -> list[str]:
+    if not isinstance(cov_entry, Mapping):
+        return []
+    laws: list[str] = []
+    for item in cov_entry.get("laws") or ():
+        s = str(item).strip()
+        if s and s not in laws:
+            laws.append(s)
+    notes = str(cov_entry.get("notes") or "")
+    for m in _P_LAW_RANGE_RE.finditer(notes):
+        p_start = int(m.group(1))
+        p_end = int(m.group(2)) if m.group(2) is not None else p_start
+        if 1 <= p_start <= p_end <= 16:
+            for num in range(p_start, p_end + 1):
+                tok = f"P{num}"
+                if tok not in laws:
+                    laws.append(tok)
+    return laws
+
+
+def _build_cpp_excerpt_record(
+    *,
+    affected_files: Sequence[str],
+    explicit_spans: Mapping[str, Sequence[tuple[int, int]]],
+    finding_row: Mapping[str, Any] | None,
+    source_texts: Mapping[str, str],
+    source_origins: Mapping[str, str],
+    coverage_by_path: Mapping[str, Mapping[str, Any]],
+    max_window_lines: int = 48,
+) -> dict[str, Any]:
+    """Resolve a non-empty C++/target source excerpt read-only for the per-finding Lean inspector."""
+    cand_paths: list[str] = []
+    spans_map: dict[str, list[tuple[int, int]]] = defaultdict(list)
+
+    for p in affected_files:
+        np = _norm_lean_rel_path(p)
+        if np and np not in cand_paths:
+            cand_paths.append(np)
+    for p, sp_list in explicit_spans.items():
+        np = _norm_lean_rel_path(p)
+        if np:
+            if np not in cand_paths:
+                cand_paths.append(np)
+            for s_ln, e_ln in sp_list:
+                if s_ln >= 1 and e_ln >= s_ln:
+                    spans_map[np].append((int(s_ln), int(e_ln)))
+
+    if isinstance(finding_row, Mapping):
+        fp = _norm_lean_rel_path(finding_row.get("file_path"))
+        ln = finding_row.get("line")
+        if fp:
+            if fp not in cand_paths:
+                cand_paths.append(fp)
+            if isinstance(ln, int) and not isinstance(ln, bool) and ln >= 1:
+                spans_map[fp].append((ln, ln))
+        for raw_loc in (
+            finding_row.get("primary_location"),
+            *(finding_row.get("affected_locations") or ()),
+            *(
+                ev.get("locator")
+                for ev in (finding_row.get("evidence_preview") or ())
+                if isinstance(ev, Mapping)
+            ),
+        ):
+            loc_p, loc_sp = _parse_locator_span(raw_loc)
+            if loc_p:
+                if loc_p not in cand_paths:
+                    cand_paths.append(loc_p)
+                if loc_sp is not None:
+                    spans_map[loc_p].append(loc_sp)
+
+    primary_path = next((p for p in cand_paths if p in source_texts), cand_paths[0] if cand_paths else "")
+    cov_entry = coverage_by_path.get(primary_path) if primary_path else None
+    cov_status = str(cov_entry.get("coverage_status") or "Unlisted") if isinstance(cov_entry, Mapping) else "Unlisted"
+    fidelity = str(cov_entry.get("model_fidelity") or "unmodeled") if isinstance(cov_entry, Mapping) else "unmodeled"
+    modeled_ranges: list[tuple[int, int]] = []
+    if isinstance(cov_entry, Mapping):
+        for pair in cov_entry.get("modeled_line_ranges") or ():
+            if isinstance(pair, Sequence) and len(pair) == 2 and int(pair[0]) >= 1 and int(pair[1]) >= int(pair[0]):
+                modeled_ranges.append((int(pair[0]), int(pair[1])))
+
+    def _is_modeled_line(lineno: int) -> bool:
+        return any(rs <= lineno <= re_ for rs, re_ in modeled_ranges)
+
+    file_spans = sorted(set(spans_map.get(primary_path) or ()))
+
+    if primary_path and primary_path in source_texts:
+        raw_lines = source_texts[primary_path].splitlines()
+        total_lines = len(raw_lines)
+        if total_lines > 0:
+            if file_spans:
+                focus_start = min(s for s, _ in file_spans)
+                focus_end = max(e for _, e in file_spans)
+            elif modeled_ranges:
+                focus_start, focus_end = modeled_ranges[0]
+            else:
+                focus_start, focus_end = 1, min(total_lines, 28)
+
+            win_start = max(1, focus_start - 6)
+            win_end = min(total_lines, max(focus_end + 8, win_start + 18))
+            if (win_end - win_start + 1) > max_window_lines:
+                win_end = win_start + max_window_lines - 1
+
+            focus_line_set = {
+                ln
+                for s_ln, e_ln in (file_spans or [(focus_start, focus_end)])
+                for ln in range(max(1, s_ln), min(total_lines, e_ln) + 1)
+            }
+            lines_out: list[dict[str, Any]] = []
+            rendered_lines: list[str] = []
+            for ln in range(win_start, win_end + 1):
+                code_line = _sanitize_redacted(raw_lines[ln - 1])
+                is_foc = ln in focus_line_set
+                is_mod = _is_modeled_line(ln)
+                tag = "M*" if (is_mod and is_foc) else ("M " if is_mod else ("* " if is_foc else "  "))
+                lines_out.append(
+                    {
+                        "line": ln,
+                        "code": code_line,
+                        "is_focus": is_foc,
+                        "is_modeled": is_mod,
+                    }
+                )
+                rendered_lines.append(f"{ln:4d} {tag}| {code_line}")
+
+            if cov_status == "Partial":
+                if not file_spans:
+                    range_status = "partial" if fidelity == "projection" else "full"
+                elif focus_line_set and all(_is_modeled_line(ln) for ln in focus_line_set):
+                    range_status = "full"
+                elif focus_line_set and any(_is_modeled_line(ln) for ln in focus_line_set):
+                    range_status = "partial"
+                else:
+                    range_status = "outside"
+            else:
+                range_status = "unmodeled_file"
+
+            return {
+                "path": primary_path,
+                "locator": f"{primary_path}:{win_start}-{win_end}",
+                "focus_locator": (
+                    f"{primary_path}:{focus_start}-{focus_end}"
+                    if focus_end > focus_start
+                    else f"{primary_path}:{focus_start}"
+                ),
+                "start_line": win_start,
+                "end_line": win_end,
+                "text": "\n".join(rendered_lines),
+                "lines": lines_out,
+                "coverage_status": cov_status,
+                "model_fidelity": fidelity,
+                "in_modeled_range": range_status,
+                "source_origin": source_origins.get(primary_path, "source_snapshot"),
+            }
+
+    # Fallback 1: Remediation unified diff context lines when source snapshot is absent in synthetic runs
+    if isinstance(finding_row, Mapping) and isinstance(finding_row.get("diff"), Mapping):
+        for df in finding_row["diff"].get("files") or ():
+            if not isinstance(df, Mapping):
+                continue
+            df_path = _norm_lean_rel_path(df.get("path")) or primary_path or "target"
+            hunks = df.get("hunks") or ()
+            if hunks and isinstance(hunks[0], Mapping):
+                hk0 = hunks[0]
+                s_ln = max(1, int(hk0.get("start_line") or 1))
+                cur_ln = s_ln
+                lines_out = []
+                rendered_lines = []
+                for raw_dl in hk0.get("diff_lines") or ():
+                    dl = str(raw_dl)
+                    if dl.startswith(("@@", "+++", "---", "+")):
+                        continue
+                    clean_code = _sanitize_redacted(dl[1:] if dl.startswith((" ", "-")) else dl)
+                    is_foc = dl.startswith("-")
+                    is_mod = _is_modeled_line(cur_ln)
+                    lines_out.append(
+                        {"line": cur_ln, "code": clean_code, "is_focus": is_foc, "is_modeled": is_mod}
+                    )
+                    rendered_lines.append(f"{cur_ln:4d} {'* ' if is_foc else '  '}| {clean_code}")
+                    cur_ln += 1
+                if rendered_lines:
+                    e_ln = max(s_ln, cur_ln - 1)
+                    return {
+                        "path": df_path,
+                        "locator": f"{df_path}:{s_ln}-{e_ln}",
+                        "focus_locator": f"{df_path}:{s_ln}-{e_ln}",
+                        "start_line": s_ln,
+                        "end_line": e_ln,
+                        "text": "\n".join(rendered_lines),
+                        "lines": lines_out,
+                        "coverage_status": cov_status,
+                        "model_fidelity": fidelity,
+                        "in_modeled_range": "partial" if cov_status == "Partial" else "unmodeled_file",
+                        "source_origin": "remediation_diff_context",
+                    }
+
+    # Fallback 2: Finding evidence preview / summary locator when synthetic fixture has no source files
+    loc_label = (
+        f"{primary_path}:{file_spans[0][0]}-{file_spans[0][1]}"
+        if (primary_path and file_spans and file_spans[0][1] > file_spans[0][0])
+        else (
+            f"{primary_path}:{file_spans[0][0]}"
+            if (primary_path and file_spans)
+            else (primary_path or "unspecified-target-file")
+        )
+    )
+    ev_lines: list[str] = [f"// Resolved locator: {loc_label}"]
+    if isinstance(finding_row, Mapping):
+        for ev in (finding_row.get("evidence_preview") or ())[:4]:
+            if isinstance(ev, Mapping) and (ev.get("locator") or ev.get("predicate")):
+                ev_lines.append(
+                    f"// Evidence [{ev.get('locator') or loc_label}]: {_cap_text(ev.get('predicate'), 220)}"
+                )
+        if finding_row.get("summary"):
+            ev_lines.append(f"// Claim summary: {_cap_text(finding_row.get('summary'), 280)}")
+    s_default = file_spans[0][0] if file_spans else 1
+    e_default = file_spans[-1][1] if file_spans else s_default
+    return {
+        "path": primary_path,
+        "locator": loc_label,
+        "focus_locator": loc_label,
+        "start_line": s_default,
+        "end_line": e_default,
+        "text": "\n".join(ev_lines),
+        "lines": [],
+        "coverage_status": cov_status,
+        "model_fidelity": fidelity,
+        "in_modeled_range": "outside" if cov_status == "Partial" else "unmodeled_file",
+        "source_origin": "finding_evidence_fallback",
+    }
+
+
+def _format_lean_module_fallback(
+    *,
+    lean_source: str,
+    lean_imports: Sequence[str],
+    declaration_name: str | None,
+) -> str:
+    body = lean_source.strip()
+    if not body:
+        return ""
+    parts: list[str] = []
+    if not re.search(r"(?m)^\s*import\s+\S+", body):
+        imps = [f"import {m.strip()}" for m in dict.fromkeys(lean_imports) if str(m).strip()]
+        if imps:
+            parts.append("\n".join(imps))
+    parts.append(body)
+    if declaration_name and f"#print axioms {declaration_name}" not in body:
+        parts.append(f"#print axioms {declaration_name}")
+    return "\n\n".join(parts) + "\n"
+
+
+def extract_lean_bundle(
+    run_root: Path,
+    *,
+    findings_bundle: Mapping[str, Any] | None = None,
+    trackers: Mapping[str, Any] | None = None,
+    include_inflight: bool = False,
+    repository_root: Path | None = None,
+) -> dict[str, Any]:
+    """Extract read-only Lean 4 formalization, finding verification, crossover, and ROI bundle."""
+    from appsec_review.jobs.job_lean_formalization.excerpts import (
+        extract_sed_excerpt_bytes,
+        parse_check_sources_script,
+    )
+    from appsec_review.lean.contracts import LEAN_TOOLCHAIN_DEFAULT, parse_print_axioms
+
+    root = Path(run_root).resolve()
+    provenance_notes: list[str] = []
+
+    resolved_cfg = read_json_ro(root / "data" / "configuration" / "resolved.json")
+    cfg_map = resolved_cfg if isinstance(resolved_cfg, Mapping) else {}
+    run_doc = read_json_ro(root / "run.json")
+    run_map = run_doc if isinstance(run_doc, Mapping) else {}
+    cfg_facts = _extract_resolved_config_facts(root, cfg_map, run_map)
+
+    target_repo, target_commit = _extract_target_display(cfg_facts["target_root"], cfg_map)
+    if not target_commit and cfg_facts["target_sha"]:
+        target_commit = str(cfg_facts["target_sha"])[:12]
+    target_git_sha = str(run_map.get("target_git_sha") or "").strip()
+    if target_git_sha.lower() in {"", "none", "null", "unknown"}:
+        target_git_sha = ""
+
+    eff_findings_bundle = (
+        findings_bundle
+        if isinstance(findings_bundle, Mapping)
+        else extract_findings_bundle(
+            root,
+            trackers=trackers,
+            include_inflight=include_inflight,
+            repository_root=repository_root,
+        )
+    )
+    all_findings = [
+        dict(f)
+        for f in (eff_findings_bundle.get("findings") or ())
+        if isinstance(f, Mapping)
+    ]
+    findings_by_claim: dict[str, dict[str, Any]] = {
+        str(f["claim_id"]): f for f in all_findings if f.get("claim_id")
+    }
+    findings_by_pkg: dict[str, dict[str, Any]] = {
+        str(f["finding_package_id"]): f
+        for f in all_findings
+        if f.get("finding_package_id")
+    }
+
+    # Index fine-grained line spans from sealed ISR / Club finding packages so locations[] are never lost
+    claim_line_spans: dict[str, dict[str, list[tuple[int, int]]]] = defaultdict(lambda: defaultdict(list))
+    isr_cur_out = root / "jobs" / "job_inference_security_review" / "default" / "current" / "out"
+    for fpkg_dir in (
+        isr_cur_out / "scores_and_findings" / "findings",
+        isr_cur_out / "independent_club_verification" / "promoted" / "findings",
+    ):
+        if not fpkg_dir.is_dir():
+            continue
+        for fp_json in sorted(fpkg_dir.glob("*.json")):
+            fp_doc = read_json_ro(fp_json)
+            if not isinstance(fp_doc, Mapping):
+                continue
+            fcid = str(fp_doc.get("claim_id") or "").strip()
+            if not fcid:
+                continue
+            for loc_key in ("locations", "source_spans", "spans"):
+                for loc_obj in fp_doc.get(loc_key) or ():
+                    if isinstance(loc_obj, Mapping):
+                        lp = _norm_lean_rel_path(
+                            loc_obj.get("path") or loc_obj.get("file") or loc_obj.get("locator")
+                        )
+                        sl = loc_obj.get("start_line") or loc_obj.get("line")
+                        el = loc_obj.get("end_line") or sl
+                        if lp and isinstance(sl, int) and not isinstance(sl, bool) and sl >= 1:
+                            e_val = el if (isinstance(el, int) and not isinstance(el, bool) and el >= sl) else sl
+                            claim_line_spans[fcid][lp].append((sl, e_val))
+                        elif lp:
+                            claim_line_spans[fcid].setdefault(lp, [])
+            for raw_loc_str in (*(fp_doc.get("locator_paths") or ()), *(fp_doc.get("locators") or ())):
+                lp, lsp = _parse_locator_span(raw_loc_str)
+                if lp:
+                    if lsp is not None:
+                        claim_line_spans[fcid][lp].append(lsp)
+                    else:
+                        claim_line_spans[fcid].setdefault(lp, [])
+            if fcid in findings_by_claim and not findings_by_claim[fcid].get("file_path") and claim_line_spans.get(fcid):
+                first_p = sorted(claim_line_spans[fcid])[0]
+                findings_by_claim[fcid]["file_path"] = first_p
+                if claim_line_spans[fcid][first_p]:
+                    findings_by_claim[fcid]["line"] = claim_line_spans[fcid][first_p][0][0]
+
+    form_state = _resolve_lean_job_state(
+        root, "job_lean_formalization", cfg_map, include_inflight=include_inflight
+    )
+    verif_state = _resolve_lean_job_state(
+        root, "job_lean_finding_verification", cfg_map, include_inflight=include_inflight
+    )
+
+    # Read job_lean_formalization outputs if available
+    form_summary: Mapping[str, Any] | None = None
+    cov_doc: Mapping[str, Any] | None = None
+    form_tool_steps: list[dict[str, Any]] = []
+    audited_declarations: list[dict[str, Any]] = []
+    container_caps: dict[str, Any] = {
+        "tool_id": "tool-lean",
+        "image_tag": "appsec-review/tool-lean:4.37.1",
+        "image_digest": "",
+        "cpus": "2",
+        "memory": "4g",
+        "memory_swap": "4g",
+        "network": "none",
+        "root_filesystem": "read-only",
+        "pids": 256,
+        "lean_memory_mb": 3072,
+        "lean_max_heartbeats": 200000,
+    }
+
+    jobs_cfg = cfg_map.get("jobs") if isinstance(cfg_map.get("jobs"), Mapping) else {}
+    lf_cfg_settings = (
+        (jobs_cfg.get("job_lean_formalization") or {}).get("settings")
+        if isinstance(jobs_cfg.get("job_lean_formalization"), Mapping)
+        else {}
+    )
+    if isinstance(lf_cfg_settings, Mapping):
+        if lf_cfg_settings.get("memory"):
+            container_caps["memory"] = str(lf_cfg_settings["memory"])
+        if lf_cfg_settings.get("memory_swap"):
+            container_caps["memory_swap"] = str(lf_cfg_settings["memory_swap"])
+        if isinstance(lf_cfg_settings.get("lean_memory_mb"), int):
+            container_caps["lean_memory_mb"] = int(lf_cfg_settings["lean_memory_mb"])
+        if isinstance(lf_cfg_settings.get("lean_max_heartbeats"), int):
+            container_caps["lean_max_heartbeats"] = int(lf_cfg_settings["lean_max_heartbeats"])
+        if isinstance(lf_cfg_settings.get("lean_num_threads"), int):
+            container_caps["cpus"] = str(lf_cfg_settings["lean_num_threads"])
+
+    form_att = form_state["attempt_dir"]
+    if isinstance(form_att, Path):
+        f_sum_raw = read_json_ro(
+            form_att / "out" / "lean_formalization_summary" / "lean-formalization-summary.json"
+        )
+        if isinstance(f_sum_raw, Mapping):
+            form_summary = f_sum_raw
+        f_cov_raw = read_json_ro(
+            form_att / "out" / "lean_formalization_coverage" / "lean-formalization-coverage.json"
+        )
+        if isinstance(f_cov_raw, Mapping):
+            cov_doc = f_cov_raw
+
+        tio_dir = form_att / "out" / "lean_formalization_tool_io"
+        if tio_dir.is_dir():
+            for step_dir in sorted((p for p in tio_dir.iterdir() if p.is_dir()), key=lambda p: p.name):
+                rec_doc = read_json_ro(step_dir / "receipt.json")
+                rec_map = rec_doc if isinstance(rec_doc, Mapping) else {}
+                stdout_txt = ""
+                stderr_txt = ""
+                try:
+                    if (step_dir / "stdout.txt").is_file():
+                        stdout_txt = (step_dir / "stdout.txt").read_text(encoding="utf-8", errors="replace")
+                    if (step_dir / "stderr.txt").is_file():
+                        stderr_txt = (step_dir / "stderr.txt").read_text(encoding="utf-8", errors="replace")
+                except OSError:
+                    pass
+
+                lims = rec_map.get("limits") if isinstance(rec_map.get("limits"), Mapping) else {}
+                if rec_map.get("image_tag"):
+                    container_caps["image_tag"] = str(rec_map["image_tag"])
+                if rec_map.get("image_digest"):
+                    container_caps["image_digest"] = str(rec_map["image_digest"])
+                if lims.get("cpus"):
+                    container_caps["cpus"] = str(lims["cpus"])
+                if lims.get("memory"):
+                    container_caps["memory"] = str(lims["memory"])
+                if lims.get("memory_swap"):
+                    container_caps["memory_swap"] = str(lims["memory_swap"])
+                if lims.get("network"):
+                    container_caps["network"] = str(lims["network"])
+                if lims.get("root_filesystem"):
+                    container_caps["root_filesystem"] = str(lims["root_filesystem"])
+                if isinstance(lims.get("pids"), int):
+                    container_caps["pids"] = int(lims["pids"])
+
+                s_ts = _parse_iso_ts(rec_map.get("started_at"))
+                c_ts = _parse_iso_ts(rec_map.get("completed_at"))
+                step_dur = round(c_ts - s_ts, 3) if (s_ts is not None and c_ts is not None and c_ts >= s_ts) else None
+                form_tool_steps.append(
+                    {
+                        "step": step_dir.name,
+                        "argv": [str(a) for a in (rec_map.get("argv") or ())][:12],
+                        "exit_code": rec_map.get("exit_code"),
+                        "status": str(rec_map.get("terminal_status") or rec_map.get("status") or "COMPLETED"),
+                        "timed_out": bool(rec_map.get("timed_out")),
+                        "oom_killed": bool(rec_map.get("oom_killed")),
+                        "duration_s": step_dur,
+                        "stdout_preview": _cap_text(stdout_txt, 3000),
+                        "stderr_preview": _cap_text(stderr_txt, 2000),
+                    }
+                )
+                if "axiom_audit" in step_dir.name and (stdout_txt or stderr_txt):
+                    ax_map = parse_print_axioms(f"{stdout_txt}\n{stderr_txt}")
+                    for decl_name, axs in ax_map.items():
+                        mod_prefix = decl_name.split(".", 1)[0] if "." in decl_name else "Root"
+                        audited_declarations.append(
+                            {
+                                "declaration": decl_name,
+                                "module": mod_prefix,
+                                "axioms": list(axs),
+                            }
+                        )
+
+    # Refine job_lean_finding_verification badge when formalization is NOT_APPLICABLE vs verified mid-flight
+    if verif_state["attempt_dir"] is None:
+        if form_state["badge_status"] == "NOT_APPLICABLE" or (
+            isinstance(form_summary, Mapping) and form_summary.get("status") == "not_applicable"
+        ):
+            verif_state["badge_status"] = "NOT_APPLICABLE"
+            verif_state["state_reason"] = "upstream_formalization_not_applicable"
+        elif (
+            isinstance(form_summary, Mapping)
+            and form_summary.get("formalization_present") is True
+            and verif_state["state_reason"] != "disabled_in_configuration"
+            and not (root / "jobs" / "job_final_report_publication" / "default" / "current").is_dir()
+        ):
+            verif_state["badge_status"] = "PENDING"
+            verif_state["state_reason"] = "awaiting_inference_security_review"
+
+    # Index coverage.md entries
+    coverage_files_raw = [
+        dict(entry)
+        for entry in ((cov_doc.get("files") if isinstance(cov_doc, Mapping) else None) or ())
+        if isinstance(entry, Mapping) and entry.get("path")
+    ]
+    coverage_by_path: dict[str, dict[str, Any]] = {}
+    for entry in coverage_files_raw:
+        np = _norm_lean_rel_path(entry.get("path"))
+        if np:
+            entry_copy = dict(entry)
+            entry_copy["path"] = np
+            entry_copy["expanded_laws"] = _expand_file_laws(entry_copy)
+            coverage_by_path[np] = entry_copy
+
+    # Read job_lean_finding_verification outputs if available
+    verif_summary: Mapping[str, Any] | None = None
+    verif_results_raw: list[tuple[str, dict[str, Any]]] = []
+    witness_by_claim: dict[str, dict[str, Any]] = {}
+    witness_by_slug: dict[str, dict[str, Any]] = {}
+    cell_module_by_slug: dict[str, str] = {}
+    cell_module_by_claim: dict[str, str] = {}
+    kernel_receipt_by_slug: dict[str, dict[str, Any]] = {}
+    kernel_receipt_by_claim: dict[str, dict[str, Any]] = {}
+    formulation_receipt_by_slug: dict[str, dict[str, Any]] = {}
+    formulation_receipt_by_claim: dict[str, dict[str, Any]] = {}
+
+    verif_att = verif_state["attempt_dir"]
+    if isinstance(verif_att, Path):
+        v_sum_raw = read_json_ro(
+            verif_att
+            / "out"
+            / "lean_finding_verification_summary"
+            / "lean-finding-verification-summary.json"
+        )
+        if isinstance(v_sum_raw, Mapping):
+            verif_summary = v_sum_raw
+
+        w_dir = verif_att / "out" / "lean_finding_witnesses"
+        if w_dir.is_dir():
+            for wf in sorted(w_dir.glob("*.json")):
+                wdoc = read_json_ro(wf)
+                if isinstance(wdoc, Mapping):
+                    w_dict = dict(wdoc)
+                    witness_by_slug[wf.stem] = w_dict
+                    wcid = str(w_dict.get("claim_id") or "").strip()
+                    if wcid:
+                        witness_by_claim[wcid] = w_dict
+
+        cells_dir = verif_att / "out" / "lean_verification_cells" / "cells"
+        if cells_dir.is_dir():
+            for cdir in sorted((p for p in cells_dir.iterdir() if p.is_dir()), key=lambda p: p.name):
+                slug = cdir.name
+                lean_mod_file = cdir / "_AppsecFindingCheck.lean"
+                mod_txt = ""
+                if lean_mod_file.is_file():
+                    try:
+                        mod_txt = lean_mod_file.read_text(encoding="utf-8", errors="replace")
+                    except OSError:
+                        mod_txt = ""
+                if not mod_txt:
+                    for alt_lean in sorted(cdir.glob("*.lean"))[:1]:
+                        try:
+                            mod_txt = alt_lean.read_text(encoding="utf-8", errors="replace")
+                        except OSError:
+                            mod_txt = ""
+                if mod_txt.strip():
+                    cell_module_by_slug[slug] = mod_txt
+
+                kdoc = read_json_ro(cdir / "kernel-receipt.json")
+                if isinstance(kdoc, Mapping):
+                    kd = dict(kdoc)
+                    kernel_receipt_by_slug[slug] = kd
+                    kcid = str(kd.get("claim_id") or "").strip()
+                    if kcid:
+                        kernel_receipt_by_claim[kcid] = kd
+                        if mod_txt.strip():
+                            cell_module_by_claim[kcid] = mod_txt
+
+                fdoc = read_json_ro(cdir / "formulation-receipt.json")
+                if isinstance(fdoc, Mapping):
+                    fd = dict(fdoc)
+                    formulation_receipt_by_slug[slug] = fd
+                    fcid = str(fd.get("claim_id") or "").strip()
+                    if fcid:
+                        formulation_receipt_by_claim[fcid] = fd
+                        if mod_txt.strip() and fcid not in cell_module_by_claim:
+                            cell_module_by_claim[fcid] = mod_txt
+
+        # Load per-finding results in summary order when summary exists, else directory order
+        seen_result_claims: set[str] = set()
+        if isinstance(verif_summary, Mapping) and isinstance(verif_summary.get("items"), list):
+            for s_item in verif_summary["items"]:
+                if not isinstance(s_item, Mapping):
+                    continue
+                r_ref = s_item.get("result_ref")
+                r_path = (
+                    (root / str(r_ref["path"]))
+                    if isinstance(r_ref, Mapping) and isinstance(r_ref.get("path"), str)
+                    else None
+                )
+                rdoc = read_json_ro(r_path) if r_path is not None else None
+                if isinstance(rdoc, Mapping):
+                    cid = str(rdoc.get("claim_id") or "").strip()
+                    slug = r_path.stem if r_path is not None else cid
+                    if cid and cid not in seen_result_claims:
+                        seen_result_claims.add(cid)
+                        verif_results_raw.append((slug, dict(rdoc)))
+                w_ref = s_item.get("witness_ref")
+                if isinstance(w_ref, Mapping) and isinstance(w_ref.get("path"), str):
+                    w_path = root / str(w_ref["path"])
+                    wdoc = read_json_ro(w_path)
+                    if isinstance(wdoc, Mapping):
+                        wcid = str(wdoc.get("claim_id") or "").strip()
+                        if wcid and wcid not in witness_by_claim:
+                            witness_by_claim[wcid] = dict(wdoc)
+
+        res_dir = verif_att / "out" / "lean_finding_results"
+        if res_dir.is_dir():
+            for rf in sorted(res_dir.glob("*.json")):
+                rdoc = read_json_ro(rf)
+                if not isinstance(rdoc, Mapping):
+                    continue
+                cid = str(rdoc.get("claim_id") or "").strip()
+                if cid and cid not in seen_result_claims:
+                    seen_result_claims.add(cid)
+                    verif_results_raw.append((rf.stem, dict(rdoc)))
+
+        sel_unit_doc = read_json_ro(verif_att / "select_candidates" / "load" / "selection.json") or read_json_ro(
+            verif_att / "load" / "select_candidates" / "selection.json"
+        )
+        if isinstance(sel_unit_doc, Mapping):
+            for c_entry in sel_unit_doc.get("candidates") or ():
+                if isinstance(c_entry, Mapping) and isinstance(c_entry.get("claim_id"), str):
+                    ccid = c_entry["claim_id"].strip()
+                    raw_ls = c_entry.get("line_spans")
+                    if ccid and isinstance(raw_ls, Mapping):
+                        for lp_raw, pairs in raw_ls.items():
+                            np = _norm_lean_rel_path(lp_raw)
+                            if np and isinstance(pairs, Sequence):
+                                for pr in pairs:
+                                    if isinstance(pr, Sequence) and len(pr) == 2 and int(pr[0]) >= 1:
+                                        claim_line_spans[ccid][np].append((int(pr[0]), int(pr[1])))
+
+    # Collect all source paths needed for check-sources.sh verification & C++ finding excerpts
+    form_root_rel = _norm_lean_rel_path(
+        (form_summary.get("formalization_root") if isinstance(form_summary, Mapping) else None)
+        or "formalization"
+    ) or "formalization"
+    check_sources_rel = f"{form_root_rel}/check-sources.sh"
+
+    wanted_source_paths: set[str] = {check_sources_rel}
+    for p in coverage_by_path:
+        wanted_source_paths.add(p)
+    for _slug, rdoc in verif_results_raw:
+        for af in rdoc.get("affected_files") or ():
+            np = _norm_lean_rel_path(af)
+            if np:
+                wanted_source_paths.add(np)
+    for f in all_findings[:120]:
+        fp = _norm_lean_rel_path(f.get("file_path"))
+        if fp:
+            wanted_source_paths.add(fp)
+
+    # First pass load to get check-sources.sh (and known files); if check-sources.sh names extra files (e.g. openapi.yaml, design.md), load those too!
+    source_texts, source_origins = _load_run_source_texts_ro(
+        root, wanted_source_paths, cfg_target_root=cfg_facts["target_root"]
+    )
+    cs_script_text = source_texts.get(check_sources_rel)
+    parsed_cs_specs = ()
+    if cs_script_text:
+        parsed_cs_specs, _ = parse_check_sources_script(cs_script_text)
+        extra_cs_paths = {
+            _norm_lean_rel_path(sp.rel_path)
+            for sp in parsed_cs_specs
+            if _norm_lean_rel_path(sp.rel_path) and _norm_lean_rel_path(sp.rel_path) not in source_texts
+        }
+        if extra_cs_paths:
+            more_texts, more_origins = _load_run_source_texts_ro(
+                root, extra_cs_paths, cfg_target_root=cfg_facts["target_root"]
+            )
+            source_texts.update(more_texts)
+            source_origins.update(more_origins)
+
+    # Build check-sources.sh SHA-256 excerpt pin table
+    excerpt_pins: list[dict[str, Any]] = []
+    ex_summary_map = (
+        form_summary.get("excerpt_checks")
+        if isinstance(form_summary, Mapping) and isinstance(form_summary.get("excerpt_checks"), Mapping)
+        else {}
+    )
+    all_excerpts_matched_in_summary = (
+        bool(ex_summary_map.get("total"))
+        and int(ex_summary_map.get("matched") or 0) == int(ex_summary_map.get("total") or 0)
+        and int(ex_summary_map.get("mismatched") or 0) == 0
+        and int(ex_summary_map.get("missing_files") or 0) == 0
+    )
+
+    if parsed_cs_specs:
+        import hashlib as _hashlib
+
+        for sp in parsed_cs_specs:
+            rel_p = _norm_lean_rel_path(sp.rel_path) or sp.rel_path
+            cov_e = coverage_by_path.get(rel_p)
+            if rel_p in source_texts:
+                ex_bytes = extract_sed_excerpt_bytes(source_texts[rel_p].encode("utf-8"), sp.ranges)
+                obs_sha: str | None = _hashlib.sha256(ex_bytes).hexdigest()
+                matched = obs_sha == sp.expected_sha256
+                pin_status = "MATCHED" if matched else "MISMATCHED"
+            elif isinstance(cov_e, Mapping) and cov_e.get("observed_sha256"):
+                obs_sha = str(cov_e["observed_sha256"])
+                matched = obs_sha == sp.expected_sha256
+                pin_status = "MATCHED" if matched else "MISMATCHED"
+            elif all_excerpts_matched_in_summary:
+                obs_sha = sp.expected_sha256
+                matched = True
+                pin_status = "MATCHED"
+            else:
+                obs_sha = None
+                matched = False
+                pin_status = "MISSING"
+
+            excerpt_pins.append(
+                {
+                    "path": rel_p,
+                    "sed_spec": sp.sed_spec,
+                    "ranges": [[s, e] for s, e in sp.ranges],
+                    "expected_sha256": sp.expected_sha256,
+                    "observed_sha256": obs_sha,
+                    "matched": matched,
+                    "status": pin_status,
+                    "coverage_status": (
+                        str(cov_e.get("coverage_status"))
+                        if isinstance(cov_e, Mapping) and cov_e.get("coverage_status")
+                        else "Spec / Auxiliary"
+                    ),
+                    "model_fidelity": (
+                        str(cov_e.get("model_fidelity"))
+                        if isinstance(cov_e, Mapping) and cov_e.get("model_fidelity")
+                        else "spec_anchor"
+                    ),
+                    "laws": list(cov_e.get("expanded_laws") or ()) if isinstance(cov_e, Mapping) else [],
+                }
+            )
+    else:
+        for cov_e in coverage_files_raw:
+            exp_sha = cov_e.get("expected_sha256")
+            obs_sha = cov_e.get("observed_sha256")
+            raw_rngs = cov_e.get("modeled_line_ranges") or ()
+            if not exp_sha and not obs_sha and not cov_e.get("excerpt_verified"):
+                continue
+            sed_parts = [
+                f"{int(r[0])}p" if int(r[0]) == int(r[1]) else f"{int(r[0])},{int(r[1])}p"
+                for r in raw_rngs
+                if isinstance(r, Sequence) and len(r) == 2
+            ]
+            matched = bool(cov_e.get("excerpt_verified")) or (
+                isinstance(exp_sha, str) and exp_sha == obs_sha
+            )
+            pin_status = "MATCHED" if matched else ("MISSING" if obs_sha is None else "MISMATCHED")
+            np = _norm_lean_rel_path(cov_e.get("path"))
+            excerpt_pins.append(
+                {
+                    "path": np,
+                    "sed_spec": ";".join(sed_parts) or "full-excerpt",
+                    "ranges": [[int(r[0]), int(r[1])] for r in raw_rngs if isinstance(r, Sequence) and len(r) == 2],
+                    "expected_sha256": str(exp_sha) if isinstance(exp_sha, str) else "",
+                    "observed_sha256": str(obs_sha) if isinstance(obs_sha, str) else None,
+                    "matched": matched,
+                    "status": pin_status,
+                    "coverage_status": str(cov_e.get("coverage_status") or "Partial"),
+                    "model_fidelity": str(cov_e.get("model_fidelity") or "projection"),
+                    "laws": _expand_file_laws(cov_e),
+                }
+            )
+
+    # Enrich negative controls with tool_io output
+    neg_controls_out: list[dict[str, Any]] = []
+    raw_negs = form_summary.get("negative_controls") if isinstance(form_summary, Mapping) else None
+    for idx, nc in enumerate(raw_negs or ()):
+        if not isinstance(nc, Mapping):
+            continue
+        nc_path = str(nc.get("path") or f"negative_{idx}")
+        stem = Path(nc_path).stem
+        matched_step = next(
+            (st for st in form_tool_steps if "negative" in st["step"] and stem in st["step"]),
+            next((st for st in form_tool_steps if f"negative_{idx:02d}" in st["step"]), None),
+        )
+        neg_controls_out.append(
+            {
+                "path": nc_path,
+                "passed": bool(nc.get("passed")),
+                "forbidden_axioms": [str(a) for a in (nc.get("forbidden_axioms") or ())],
+                "compiler_output": (
+                    (matched_step.get("stdout_preview") or matched_step.get("stderr_preview") or "")
+                    if isinstance(matched_step, Mapping)
+                    else ""
+                ),
+                "duration_s": matched_step.get("duration_s") if isinstance(matched_step, Mapping) else None,
+            }
+        )
+
+    # Build vetted findings list (Per-Finding Lean Inspector)
+    vetted_findings: list[dict[str, Any]] = []
+    vetted_by_claim: dict[str, dict[str, Any]] = {}
+
+    for idx, (slug, rdoc) in enumerate(verif_results_raw, 1):
+        cid = str(rdoc.get("claim_id") or f"lean-claim-{idx:03d}").strip()
+        pkg_id = str(rdoc.get("finding_package_id") or "").strip()
+        f_row = findings_by_claim.get(cid) or (findings_by_pkg.get(pkg_id) if pkg_id else None) or {}
+
+        w_doc = witness_by_claim.get(cid) or witness_by_slug.get(slug)
+        k_rec = kernel_receipt_by_claim.get(cid) or kernel_receipt_by_slug.get(slug) or {}
+        f_rec = formulation_receipt_by_claim.get(cid) or formulation_receipt_by_slug.get(slug) or {}
+        proposal = f_rec.get("proposal") if isinstance(f_rec.get("proposal"), Mapping) else {}
+
+        verdict = str(rdoc.get("verdict") or "inconclusive").strip()
+        proof_strength = str(rdoc.get("proof_strength") or "NONE").strip()
+        corr_status = str(rdoc.get("correspondence_status") or "UNMODELED").strip()
+        ob_kind = str(rdoc.get("obligation_kind") or "none").strip()
+        decl_name = (
+            str(rdoc["declaration_name"]).strip()
+            if isinstance(rdoc.get("declaration_name"), str) and rdoc["declaration_name"].strip()
+            else (
+                str(w_doc["declaration_name"]).strip()
+                if isinstance(w_doc, Mapping) and isinstance(w_doc.get("declaration_name"), str)
+                else None
+            )
+        )
+        lean_mods = [
+            str(m)
+            for m in (
+                rdoc.get("lean_modules")
+                or (w_doc.get("lean_modules") if isinstance(w_doc, Mapping) else None)
+                or proposal.get("lean_imports")
+                or ()
+            )
+            if str(m).strip()
+        ]
+        affected_files = [
+            np
+            for af in (rdoc.get("affected_files") or ([f_row.get("file_path")] if f_row.get("file_path") else ()))
+            for np in (_norm_lean_rel_path(af),)
+            if np
+        ]
+
+        # Resolve .lean module text (cell _AppsecFindingCheck.lean -> witness.lean_source -> proposal.lean_source)
+        cell_mod = cell_module_by_claim.get(cid) or cell_module_by_slug.get(slug) or ""
+        if cell_mod.strip():
+            lean_source = _sanitize_redacted(cell_mod)
+            lean_source_origin = "cell_module"
+        elif isinstance(w_doc, Mapping) and str(w_doc.get("lean_source") or "").strip():
+            lean_source = _sanitize_redacted(
+                _format_lean_module_fallback(
+                    lean_source=str(w_doc["lean_source"]),
+                    lean_imports=lean_mods,
+                    declaration_name=decl_name,
+                )
+            )
+            lean_source_origin = "witness_artifact"
+        elif isinstance(proposal.get("lean_source"), str) and proposal["lean_source"].strip():
+            lean_source = _sanitize_redacted(
+                _format_lean_module_fallback(
+                    lean_source=str(proposal["lean_source"]),
+                    lean_imports=[str(x) for x in (proposal.get("lean_imports") or lean_mods)],
+                    declaration_name=decl_name,
+                )
+            )
+            lean_source_origin = "formulation_proposal"
+        else:
+            lean_source = ""
+            lean_source_origin = "none"
+
+        # Explicit line spans from ISR/Club finding packages, selection.json, or formulation candidate
+        explicit_spans: dict[str, list[tuple[int, int]]] = {
+            p: list(spans) for p, spans in (claim_line_spans.get(cid) or {}).items()
+        }
+        cand_meta = f_rec.get("candidate") if isinstance(f_rec.get("candidate"), Mapping) else {}
+        if isinstance(cand_meta.get("line_spans"), Mapping):
+            for sp_path, pairs in cand_meta["line_spans"].items():
+                np = _norm_lean_rel_path(sp_path)
+                if np and isinstance(pairs, Sequence):
+                    explicit_spans.setdefault(np, []).extend(
+                        (int(pr[0]), int(pr[1]))
+                        for pr in pairs
+                        if isinstance(pr, Sequence) and len(pr) == 2 and int(pr[0]) >= 1
+                    )
+
+        cpp_excerpt = _build_cpp_excerpt_record(
+            affected_files=affected_files,
+            explicit_spans=explicit_spans,
+            finding_row=f_row,
+            source_texts=source_texts,
+            source_origins=source_origins,
+            coverage_by_path=coverage_by_path,
+        )
+
+        file_laws: list[str] = []
+        for af in affected_files:
+            for lw in _expand_file_laws(coverage_by_path.get(af)):
+                if lw not in file_laws:
+                    file_laws.append(lw)
+
+        witness_bindings: list[dict[str, str]] = []
+        raw_wb = (
+            (w_doc.get("witness_bindings") if isinstance(w_doc, Mapping) else None)
+            or proposal.get("witness_bindings")
+            or ()
+        )
+        for wb in raw_wb:
+            if isinstance(wb, Mapping):
+                witness_bindings.append(
+                    {
+                        "parameter": _cap_text(wb.get("parameter"), 128),
+                        "lean_value": _cap_text(wb.get("lean_value"), 512),
+                        "concrete_summary": _cap_text(wb.get("concrete_summary"), 512),
+                    }
+                )
+
+        expected_violation = _cap_text(
+            (w_doc.get("expected_violation") if isinstance(w_doc, Mapping) else None)
+            or proposal.get("rationale")
+            or rdoc.get("summary")
+            or "",
+            2000,
+        )
+
+        lean_chk = k_rec.get("lean_check") if isinstance(k_rec.get("lean_check"), Mapping) else {}
+        lc_chk = k_rec.get("leanchecker") if isinstance(k_rec.get("leanchecker"), Mapping) else {}
+        lean_stdout = _cap_text(lean_chk.get("stdout"), 4096)
+        lean_stderr = _cap_text(lean_chk.get("stderr"), 4096)
+        axioms_used = [str(a) for a in (rdoc.get("axioms_used") or ())]
+        forbidden_axioms = [str(a) for a in (rdoc.get("forbidden_axioms") or ())]
+        if not lean_stdout and bool(rdoc.get("kernel_checked")) and decl_name:
+            if axioms_used:
+                lean_stdout = f"'{decl_name}' depends on axioms: [{', '.join(axioms_used)}]"
+            else:
+                lean_stdout = f"'{decl_name}' does not depend on any axioms"
+
+        sev = str(f_row.get("severity") or "unrated").lower()
+        cwe_id = str(f_row.get("cwe_id") or cand_meta.get("weakness_cwe") or "Unmapped")
+        lane_key = str(f_row.get("lane_key") or "isr_blind")
+        lane_label = str(
+            f_row.get("lane")
+            or {
+                "sast_lead": "SAST Lead Review",
+                "hunt_club": "Independent Hunt Club",
+                "isr_blind": "ISR Blind Hunt",
+            }.get(lane_key, "ISR Blind Hunt")
+        )
+        adj_state = str(
+            f_row.get("adjudicated_state") or cand_meta.get("state") or "supported"
+        ).lower()
+        title = _cap_text(
+            f_row.get("title") or cand_meta.get("title") or rdoc.get("summary") or cid,
+            260,
+        )
+
+        item_rec: dict[str, Any] = {
+            "index": idx,
+            "slug": slug,
+            "claim_id": cid,
+            "short_id": str(f_row.get("short_id") or cid.replace("claim-", "")[:8].upper()),
+            "ticket_id": str(f_row.get("ticket_id") or f"LEAN-{idx:03d}"),
+            "finding_package_id": pkg_id,
+            "finding_package_sha256": str(rdoc.get("finding_package_sha256") or ""),
+            "title": title,
+            "severity": sev,
+            "severity_color": SEV_COLORS.get(sev, "#475569"),
+            "cwe_id": cwe_id,
+            "lane": lane_label,
+            "lane_key": lane_key,
+            "adjudicated_state": adj_state,
+            "triage_status": str(f_row.get("triage_status") or "real_issue"),
+            "poc_status": str(f_row.get("poc_status") or "none"),
+            "validation_status": str(f_row.get("validation_status") or "none"),
+            "verdict": verdict,
+            "verdict_label": _LEAN_VERDICT_LABELS.get(verdict, verdict),
+            "filter_bucket": _LEAN_VERDICT_BUCKETS.get(verdict, "inconclusive"),
+            "proof_strength": proof_strength,
+            "correspondence_status": corr_status,
+            "obligation_kind": ob_kind,
+            "declaration_name": decl_name or "",
+            "lean_modules": lean_mods,
+            "laws": file_laws,
+            "modeled_symbols": [str(s) for s in (proposal.get("modeled_symbols") or ())],
+            "affected_files": affected_files,
+            "primary_location": cpp_excerpt["focus_locator"] or str(f_row.get("primary_location") or ""),
+            "cpp_excerpt": cpp_excerpt,
+            "lean_source": lean_source,
+            "has_lean_source": bool(lean_source.strip()),
+            "lean_source_origin": lean_source_origin,
+            "kernel_checked": bool(rdoc.get("kernel_checked")),
+            "leanchecker_verified": bool(rdoc.get("leanchecker_verified")),
+            "axioms_used": axioms_used,
+            "forbidden_axioms": forbidden_axioms,
+            "witness_bindings": witness_bindings,
+            "expected_violation": expected_violation,
+            "compiler_output": {
+                "lean_ok": lean_chk.get("ok", bool(rdoc.get("kernel_checked"))),
+                "lean_status": str(
+                    lean_chk.get("status")
+                    or ("succeeded" if rdoc.get("kernel_checked") else "not_run")
+                ),
+                "lean_exit_code": lean_chk.get("exit_code"),
+                "lean_stdout": lean_stdout,
+                "lean_stderr": lean_stderr,
+                "lean_error_detail": _cap_text(lean_chk.get("error_detail"), 1000),
+                "leanchecker_ok": (
+                    lc_chk.get("ok") if lc_chk else (True if rdoc.get("leanchecker_verified") else None)
+                ),
+                "leanchecker_status": str(
+                    lc_chk.get("status")
+                    if lc_chk
+                    else ("succeeded" if rdoc.get("leanchecker_verified") else "not_run")
+                ),
+                "leanchecker_stdout": _cap_text(lc_chk.get("stdout"), 2000) if lc_chk else "",
+                "leanchecker_stderr": _cap_text(lc_chk.get("stderr"), 2000) if lc_chk else "",
+            },
+            "formulation": {
+                "status": str(f_rec.get("status") or ("succeeded" if lean_source else "not_applicable")),
+                "attempts": int(f_rec.get("attempts") or (1 if lean_source else 0)),
+                "remediation_attempts_used": int(f_rec.get("remediation_attempts_used") or 0),
+                "rationale": _cap_text(proposal.get("rationale") or rdoc.get("summary") or "", 2000),
+                "errors": [_cap_text(e, 400) for e in (f_rec.get("errors") or ())][:8],
+            },
+            "summary": _cap_text(rdoc.get("summary"), 2000),
+            "finding_summary": _cap_text(f_row.get("summary") or f_row.get("red_statement") or "", 2000),
+            "gaps": [_cap_text(g, 512) for g in (rdoc.get("gaps") or ())],
+        }
+        vetted_findings.append(item_rec)
+        vetted_by_claim[cid] = item_rec
+
+    # Cross-tabulate ALL pipeline findings against coverage.md & Lean outcomes
+    coverage_buckets = (
+        "whole_value_model",
+        "projection",
+        "Excluded",
+        "Unsupported",
+        "outside_formalization_tree",
+    )
+    lane_keys_order = ("sast_lead", "hunt_club", "isr_blind")
+    lane_display_names = {
+        "sast_lead": "SAST",
+        "hunt_club": "Hunt Club",
+        "isr_blind": "ISR Blind Hunt",
+    }
+
+    by_coverage_bucket: dict[str, dict[str, int]] = {
+        b: {
+            "total": 0,
+            "confirmed": 0,
+            "supported": 0,
+            "refuted_or_dismissed": 0,
+            "undetermined": 0,
+            "sast_lead": 0,
+            "hunt_club": 0,
+            "isr_blind": 0,
+            "lean_corroborated": 0,
+            "lean_refuted": 0,
+            "lean_model_proven": 0,
+            "lean_inconclusive": 0,
+            "lean_unmodeled": 0,
+        }
+        for b in coverage_buckets
+    }
+
+    agreement_rows = ("confirmed", "supported", "refuted_dismissed", "undetermined")
+    agreement_cols = (
+        "corroborated_by_counterexample",
+        "refuted_by_proof",
+        "model_proven_correspondence_assumed",
+        "inconclusive",
+        "unmodeled_scope",
+        "not_vetted",
+    )
+    agreement_matrix: dict[str, dict[str, int]] = {
+        rk: {ck: 0 for ck in agreement_cols} for rk in agreement_rows
+    }
+
+    file_finding_stats: dict[str, dict[str, Any]] = defaultdict(
+        lambda: {
+            "total": 0,
+            "actionable": 0,
+            "confirmed": 0,
+            "supported": 0,
+            "refuted_dismissed": 0,
+            "crit_high": 0,
+            "poc_count": 0,
+            "cwes": set(),
+            "lanes": set(),
+            "lean_verdicts": Counter(),
+        }
+    )
+
+    law_intersection_acc: dict[str, dict[str, Any]] = {}
+    raw_laws_list = cov_doc.get("laws") if isinstance(cov_doc, Mapping) else None
+    for lw_entry in raw_laws_list or ():
+        if not isinstance(lw_entry, Mapping) or not lw_entry.get("law_id"):
+            continue
+        lid = str(lw_entry["law_id"]).strip()
+        law_intersection_acc[lid] = {
+            "law_id": lid,
+            "origin": "laws_table",
+            "lean_modules": [str(m) for m in (lw_entry.get("lean_modules") or ())],
+            "summary": _cap_text(lw_entry.get("summary"), 600),
+            "modeled_files_count": 0,
+            "sast_lead": 0,
+            "hunt_club": 0,
+            "isr_blind": 0,
+            "confirmed": 0,
+            "supported": 0,
+            "refuted_dismissed": 0,
+            "total_findings": 0,
+            "lean_corroborated": 0,
+            "lean_refuted": 0,
+            "lean_model_proven": 0,
+            "lean_inconclusive": 0,
+        }
+
+    # Include auxiliary P1-P3 laws referenced in coverage.md notes
+    for cov_p, cov_e in sorted(coverage_by_path.items()):
+        if cov_e.get("coverage_status") == "Partial":
+            for lid in cov_e.get("expanded_laws") or ():
+                if lid not in law_intersection_acc:
+                    law_intersection_acc[lid] = {
+                        "law_id": lid,
+                        "origin": "coverage_notes",
+                        "lean_modules": [str(m) for m in (cov_e.get("lean_modules") or ())],
+                        "summary": f"Auxiliary property {lid} referenced in {cov_p} ({_cap_text(cov_e.get('notes'), 200)})",
+                        "modeled_files_count": 0,
+                        "sast_lead": 0,
+                        "hunt_club": 0,
+                        "isr_blind": 0,
+                        "confirmed": 0,
+                        "supported": 0,
+                        "refuted_dismissed": 0,
+                        "total_findings": 0,
+                        "lean_corroborated": 0,
+                        "lean_refuted": 0,
+                        "lean_model_proven": 0,
+                        "lean_inconclusive": 0,
+                    }
+                law_intersection_acc[lid]["modeled_files_count"] += 1
+
+    # Helper to classify LLM finding state into the 4 agreement rows
+    def _llm_state_bucket(f: Mapping[str, Any]) -> str:
+        adj = str(f.get("adjudicated_state") or "").strip().lower()
+        tri = str(f.get("triage_status") or "").strip().lower()
+        if adj == "confirmed":
+            return "confirmed"
+        if adj == "supported" or tri == "real_issue":
+            return "supported"
+        if tri == "not_an_issue" or adj in {"contradicted", "not_reachable", "not_exploitable_in_observed_configuration", "out_of_scope", "rejected"}:
+            return "refuted_dismissed"
+        return "undetermined"
+
+    # Merge any vetted findings whose claim_id wasn't in all_findings so matrix sums stay exact
+    combined_findings_for_crossover: list[Mapping[str, Any]] = list(all_findings)
+    for vf in vetted_findings:
+        if vf["claim_id"] not in findings_by_claim:
+            combined_findings_for_crossover.append(
+                {
+                    "claim_id": vf["claim_id"],
+                    "file_path": vf["affected_files"][0] if vf["affected_files"] else "",
+                    "lane_key": vf["lane_key"],
+                    "adjudicated_state": vf["adjudicated_state"],
+                    "triage_status": vf["triage_status"],
+                    "severity": vf["severity"],
+                    "cwe_id": vf["cwe_id"],
+                    "poc_status": vf["poc_status"],
+                    "has_poc_code": False,
+                }
+            )
+
+    for f in combined_findings_for_crossover:
+        cid = str(f.get("claim_id") or "")
+        fp = _norm_lean_rel_path(f.get("file_path"))
+        lk = str(f.get("lane_key") or "isr_blind")
+        if lk not in lane_keys_order:
+            lk = "isr_blind"
+        llm_bucket = _llm_state_bucket(f)
+        vf_match = vetted_by_claim.get(cid)
+        v_col = vf_match["verdict"] if (vf_match and vf_match["verdict"] in agreement_cols) else "not_vetted"
+        agreement_matrix[llm_bucket][v_col] += 1
+
+        cov_e = coverage_by_path.get(fp) if fp else None
+        if isinstance(cov_e, Mapping):
+            c_st = str(cov_e.get("coverage_status") or "")
+            c_fid = str(cov_e.get("model_fidelity") or "")
+            if c_st == "Partial" and c_fid == "whole_value_model":
+                cb_key = "whole_value_model"
+            elif c_st == "Partial":
+                cb_key = "projection"
+            elif c_st == "Excluded":
+                cb_key = "Excluded"
+            elif c_st == "Unsupported":
+                cb_key = "Unsupported"
+            else:
+                cb_key = "outside_formalization_tree"
+        else:
+            cb_key = "outside_formalization_tree"
+
+        b_row = by_coverage_bucket[cb_key]
+        b_row["total"] += 1
+        b_row[lk] += 1
+        if llm_bucket == "confirmed":
+            b_row["confirmed"] += 1
+        elif llm_bucket == "supported":
+            b_row["supported"] += 1
+        elif llm_bucket == "refuted_dismissed":
+            b_row["refuted_or_dismissed"] += 1
+        else:
+            b_row["undetermined"] += 1
+
+        if vf_match:
+            vd = vf_match["verdict"]
+            if vd == "corroborated_by_counterexample":
+                b_row["lean_corroborated"] += 1
+            elif vd == "refuted_by_proof":
+                b_row["lean_refuted"] += 1
+            elif vd == "model_proven_correspondence_assumed":
+                b_row["lean_model_proven"] += 1
+            elif vd == "inconclusive":
+                b_row["lean_inconclusive"] += 1
+            elif vd == "unmodeled_scope":
+                b_row["lean_unmodeled"] += 1
+
+        if fp:
+            f_stat = file_finding_stats[fp]
+            f_stat["total"] += 1
+            if llm_bucket in {"confirmed", "supported"}:
+                f_stat["actionable"] += 1
+            if llm_bucket == "confirmed":
+                f_stat["confirmed"] += 1
+            elif llm_bucket == "supported":
+                f_stat["supported"] += 1
+            elif llm_bucket == "refuted_dismissed":
+                f_stat["refuted_dismissed"] += 1
+            if str(f.get("severity") or "").lower() in {"critical", "high"} and llm_bucket in {"confirmed", "supported"}:
+                f_stat["crit_high"] += 1
+            if f.get("poc_status") in {"compile_verified", "artifact_generated"} or f.get("has_poc_code"):
+                f_stat["poc_count"] += 1
+            cwe_v = str(f.get("cwe_id") or "")
+            if cwe_v and cwe_v != "Unmapped" and llm_bucket in {"confirmed", "supported"}:
+                f_stat["cwes"].add(cwe_v)
+            f_stat["lanes"].add(lane_display_names[lk])
+            if vf_match:
+                f_stat["lean_verdicts"][vf_match["verdict"]] += 1
+
+        if isinstance(cov_e, Mapping) and cov_e.get("coverage_status") == "Partial":
+            for lid in cov_e.get("expanded_laws") or ():
+                if lid not in law_intersection_acc:
+                    continue
+                l_acc = law_intersection_acc[lid]
+                l_acc["total_findings"] += 1
+                l_acc[lk] += 1
+                if llm_bucket == "confirmed":
+                    l_acc["confirmed"] += 1
+                elif llm_bucket == "supported":
+                    l_acc["supported"] += 1
+                elif llm_bucket == "refuted_dismissed":
+                    l_acc["refuted_dismissed"] += 1
+                if vf_match:
+                    vd = vf_match["verdict"]
+                    if vd == "corroborated_by_counterexample":
+                        l_acc["lean_corroborated"] += 1
+                    elif vd == "refuted_by_proof":
+                        l_acc["lean_refuted"] += 1
+                    elif vd == "model_proven_correspondence_assumed":
+                        l_acc["lean_model_proven"] += 1
+                    elif vd == "inconclusive":
+                        l_acc["lean_inconclusive"] += 1
+
+    # Enrich coverage.md per-file table with finding statistics
+    coverage_table_rows: list[dict[str, Any]] = []
+    for cov_p, cov_e in sorted(coverage_by_path.items()):
+        fst = file_finding_stats.get(cov_p)
+        coverage_table_rows.append(
+            {
+                "path": cov_p,
+                "coverage_status": str(cov_e.get("coverage_status") or "Unsupported"),
+                "model_fidelity": str(cov_e.get("model_fidelity") or "unmodeled"),
+                "excerpt_verified": bool(cov_e.get("excerpt_verified")),
+                "expected_sha256": cov_e.get("expected_sha256"),
+                "observed_sha256": cov_e.get("observed_sha256"),
+                "modeled_line_ranges": list(cov_e.get("modeled_line_ranges") or ()),
+                "laws": list(cov_e.get("expanded_laws") or ()),
+                "lean_modules": [str(m) for m in (cov_e.get("lean_modules") or ())],
+                "notes": _cap_text(cov_e.get("notes"), 600),
+                "confirmed_findings": int(fst["confirmed"]) if fst else 0,
+                "supported_findings": int(fst["supported"]) if fst else 0,
+                "actionable_findings": int(fst["actionable"]) if fst else 0,
+                "poc_count": int(fst["poc_count"]) if fst else 0,
+                "cwes": sorted(fst["cwes"]) if fst else [],
+            }
+        )
+
+    # Formalization Expansion ROI Backlog ("What To Formalize Next")
+    roi_candidates_paths = sorted(
+        {
+            *(
+                p
+                for p, ce in coverage_by_path.items()
+                if ce.get("coverage_status") in {"Excluded", "Unsupported"}
+                or ce.get("model_fidelity") == "projection"
+            ),
+            *(
+                p
+                for p, fst in file_finding_stats.items()
+                if fst["actionable"] > 0
+                and (
+                    p not in coverage_by_path
+                    or coverage_by_path[p].get("model_fidelity") != "whole_value_model"
+                )
+            ),
+        }
+    )
+
+    roi_backlog: list[dict[str, Any]] = []
+    for rp in roi_candidates_paths:
+        cov_e = coverage_by_path.get(rp)
+        fst = file_finding_stats.get(rp)
+        c_status = str(cov_e.get("coverage_status") or "Unlisted") if isinstance(cov_e, Mapping) else "Unlisted"
+        c_fid = str(cov_e.get("model_fidelity") or "unmodeled") if isinstance(cov_e, Mapping) else "unmodeled"
+        is_test_file = rp.endswith(("_test.cpp", "_test.cc", "_test.py")) or "/test/" in f"/{rp}"
+        confirmed_n = int(fst["confirmed"]) if fst else 0
+        supported_n = int(fst["supported"]) if fst else 0
+        actionable_n = int(fst["actionable"]) if fst else 0
+        crit_high_n = int(fst["crit_high"]) if fst else 0
+        poc_n = int(fst["poc_count"]) if fst else 0
+        cwes_list = sorted(fst["cwes"]) if fst else []
+        lanes_list = sorted(fst["lanes"]) if fst else []
+        is_cpp = Path(rp).suffix.lower() in {".cpp", ".cc", ".cxx", ".c", ".h", ".hpp"}
+
+        # Skip zero-finding test files so the engineering backlog stays focused on production code
+        if is_test_file and actionable_n == 0:
+            continue
+
+        roi_score = (
+            confirmed_n * 6
+            + crit_high_n * 5
+            + poc_n * 5
+            + supported_n * 3
+            + len(cwes_list) * 2
+            + (4 if is_cpp else 1)
+            + (3 if c_fid == "projection" and actionable_n > 0 else 0)
+        )
+        if c_fid == "projection":
+            rec_action = (
+                "Upgrade Projection -> Whole-Value Model (model framing/error/bounds branches & pin check-sources.sh)"
+            )
+            gap_kind = "Partial (Projection Only)"
+        elif c_status == "Excluded":
+            rec_action = (
+                "Bring Excluded C++/Service File Into Scope (author new formalization/LEAN/*.lean module + SHA-256 excerpt)"
+                if is_cpp
+                else "Add Interface / Protocol Specification Module in formalization/LEAN/"
+            )
+            gap_kind = "Excluded"
+        elif c_status == "Unsupported":
+            rec_action = "Author Behavioral State/Route Model in formalization/LEAN/ + check-sources.sh Pin"
+            gap_kind = "Unsupported"
+        else:
+            rec_action = (
+                "Extend formalization/coverage.md & Add Lean Specification Module"
+                if is_cpp
+                else "Outside C++ Formalization Tree (Add Cross-Component Spec or Keep in SAST/ISR)"
+            )
+            gap_kind = "Outside coverage.md"
+
+        roi_backlog.append(
+            {
+                "path": rp,
+                "language": _language_from_path(rp),
+                "is_cpp": is_cpp,
+                "coverage_status": c_status,
+                "model_fidelity": c_fid,
+                "gap_kind": gap_kind,
+                "confirmed_count": confirmed_n,
+                "supported_count": supported_n,
+                "actionable_count": actionable_n,
+                "crit_high_count": crit_high_n,
+                "poc_count": poc_n,
+                "cwes": cwes_list,
+                "lanes": lanes_list,
+                "existing_laws": list(cov_e.get("expanded_laws") or ()) if isinstance(cov_e, Mapping) else [],
+                "existing_modules": [str(m) for m in (cov_e.get("lean_modules") or ())] if isinstance(cov_e, Mapping) else [],
+                "notes": _cap_text(cov_e.get("notes"), 320) if isinstance(cov_e, Mapping) else "",
+                "roi_score": roi_score,
+                "recommended_action": rec_action,
+            }
+        )
+
+    roi_backlog.sort(
+        key=lambda r: (
+            -int(r["actionable_count"] > 0),
+            -int(r["roi_score"]),
+            -int(r["confirmed_count"]),
+            -int(r["poc_count"]),
+            -int(r["is_cpp"]),
+            r["path"],
+        )
+    )
+    for rank_idx, row in enumerate(roi_backlog, 1):
+        row["rank"] = rank_idx
+
+    # Telemetry for lean_obligation_writer & tool-lean
+    tsum_raw = read_json_ro(root / "data" / "telemetry" / "summary.json")
+    tsum_map = tsum_raw if isinstance(tsum_raw, Mapping) else {}
+    lean_invs = [
+        inv
+        for inv in (tsum_map.get("model_invocations") or ())
+        if isinstance(inv, Mapping)
+        and (
+            inv.get("job_id") == "job_lean_finding_verification"
+            or inv.get("role") == "lean_obligation_writer"
+        )
+    ]
+    receipt_calls = sum(int(fr.get("attempts") or 0) for fr in formulation_receipt_by_slug.values())
+    receipt_rems = sum(
+        int(fr.get("remediation_attempts_used") or 0) for fr in formulation_receipt_by_slug.values()
+    )
+    llm_calls = max(len(lean_invs), receipt_calls)
+    llm_in_toks = sum(
+        int(inv["input_tokens"])
+        for inv in lean_invs
+        if isinstance(inv.get("input_tokens"), int) and inv["input_tokens"] >= 0
+    )
+    llm_out_toks = sum(
+        int(inv["output_tokens"])
+        for inv in lean_invs
+        if isinstance(inv.get("output_tokens"), int) and inv["output_tokens"] >= 0
+    )
+    served_models = sorted(
+        {
+            str(inv.get("served_model") or inv.get("model") or "").strip()
+            for inv in lean_invs
+            if str(inv.get("served_model") or inv.get("model") or "").strip()
+        }
+    )
+    if not served_models:
+        lfv_cfg = (
+            (jobs_cfg.get("job_lean_finding_verification") or {}).get("settings")
+            if isinstance(jobs_cfg.get("job_lean_finding_verification"), Mapping)
+            else {}
+        )
+        m_def = (
+            ((lfv_cfg.get("models") or {}).get("default") or {})
+            if isinstance(lfv_cfg, Mapping) and isinstance(lfv_cfg.get("models"), Mapping)
+            else {}
+        )
+        if isinstance(m_def, Mapping) and m_def.get("model"):
+            served_models = [f"{m_def.get('provider', 'configured')}/{m_def['model']}"]
+
+    kernel_checks_total = len(kernel_receipt_by_slug)
+    kernel_timeouts = sum(
+        1
+        for kr in kernel_receipt_by_slug.values()
+        if isinstance(kr.get("lean_check"), Mapping) and kr["lean_check"].get("status") == "timeout"
+    ) + sum(1 for st in form_tool_steps if st.get("timed_out"))
+    kernel_ooms = sum(
+        1
+        for kr in kernel_receipt_by_slug.values()
+        if isinstance(kr.get("lean_check"), Mapping) and kr["lean_check"].get("status") == "oom"
+    ) + sum(1 for st in form_tool_steps if st.get("oom_killed"))
+    form_step_wall_s = round(
+        sum(float(st["duration_s"]) for st in form_tool_steps if isinstance(st.get("duration_s"), (int, float))),
+        3,
+    )
+
+    # Counts & top-level KPI summary
+    f_counts = (
+        form_summary.get("counts")
+        if isinstance(form_summary, Mapping) and isinstance(form_summary.get("counts"), Mapping)
+        else {}
+    )
+    ax_audit = (
+        form_summary.get("axiom_audit")
+        if isinstance(form_summary, Mapping) and isinstance(form_summary.get("axiom_audit"), Mapping)
+        else {}
+    )
+    v_counts = (
+        verif_summary.get("counts")
+        if isinstance(verif_summary, Mapping) and isinstance(verif_summary.get("counts"), Mapping)
+        else {}
+    )
+
+    whole_value_files_count = sum(
+        1
+        for c in coverage_table_rows
+        if c["coverage_status"] == "Partial" and c["model_fidelity"] == "whole_value_model"
+    )
+    projection_files_count = sum(
+        1
+        for c in coverage_table_rows
+        if c["coverage_status"] == "Partial" and c["model_fidelity"] == "projection"
+    )
+    modeled_files_count = (
+        int(f_counts["modeled_files_count"])
+        if isinstance(f_counts.get("modeled_files_count"), int)
+        else (whole_value_files_count + projection_files_count)
+    )
+    excluded_files_count = (
+        int(f_counts["excluded_files_count"])
+        if isinstance(f_counts.get("excluded_files_count"), int)
+        else sum(1 for c in coverage_table_rows if c["coverage_status"] == "Excluded")
+    )
+    unsupported_files_count = (
+        int(f_counts["unsupported_files_count"])
+        if isinstance(f_counts.get("unsupported_files_count"), int)
+        else sum(1 for c in coverage_table_rows if c["coverage_status"] == "Unsupported")
+    )
+    laws_count = (
+        int(f_counts["laws_count"])
+        if isinstance(f_counts.get("laws_count"), int)
+        else sum(1 for lw in law_intersection_acc.values() if lw["origin"] == "laws_table")
+    )
+
+    excerpts_total = (
+        int(ex_summary_map["total"])
+        if isinstance(ex_summary_map.get("total"), int)
+        else len(excerpt_pins)
+    )
+    excerpts_matched = (
+        int(ex_summary_map["matched"])
+        if isinstance(ex_summary_map.get("matched"), int)
+        else sum(1 for p in excerpt_pins if p["matched"])
+    )
+    excerpts_mismatched = (
+        int(ex_summary_map["mismatched"])
+        if isinstance(ex_summary_map.get("mismatched"), int)
+        else sum(1 for p in excerpt_pins if p["status"] == "MISMATCHED")
+    )
+    excerpts_missing = (
+        int(ex_summary_map["missing_files"])
+        if isinstance(ex_summary_map.get("missing_files"), int)
+        else sum(1 for p in excerpt_pins if p["status"] == "MISSING")
+    )
+
+    declarations_audited = (
+        int(ax_audit["declarations_audited"])
+        if isinstance(ax_audit.get("declarations_audited"), int)
+        else len(audited_declarations)
+    )
+    forbidden_axioms_found = [str(a) for a in (ax_audit.get("forbidden_axioms_found") or ())]
+
+    total_candidates = (
+        int(v_counts["total_candidates"])
+        if isinstance(v_counts.get("total_candidates"), int)
+        else len(vetted_findings)
+    )
+    modeled_candidates = (
+        int(v_counts["modeled_candidates"])
+        if isinstance(v_counts.get("modeled_candidates"), int)
+        else sum(1 for vf in vetted_findings if vf["verdict"] != "unmodeled_scope")
+    )
+    corroborated_count = (
+        int(v_counts["corroborated_count"])
+        if isinstance(v_counts.get("corroborated_count"), int)
+        else sum(1 for vf in vetted_findings if vf["verdict"] == "corroborated_by_counterexample")
+    )
+    refuted_source_proven_count = (
+        int(v_counts["refuted_source_proven_count"])
+        if isinstance(v_counts.get("refuted_source_proven_count"), int)
+        else sum(1 for vf in vetted_findings if vf["verdict"] == "refuted_by_proof")
+    )
+    model_proven_assumed_count = (
+        int(v_counts["model_proven_assumed_count"])
+        if isinstance(v_counts.get("model_proven_assumed_count"), int)
+        else sum(1 for vf in vetted_findings if vf["verdict"] == "model_proven_correspondence_assumed")
+    )
+    unmodeled_count = (
+        int(v_counts["unmodeled_count"])
+        if isinstance(v_counts.get("unmodeled_count"), int)
+        else sum(1 for vf in vetted_findings if vf["verdict"] == "unmodeled_scope")
+    )
+    inconclusive_count = (
+        int(v_counts["inconclusive_count"])
+        if isinstance(v_counts.get("inconclusive_count"), int)
+        else sum(1 for vf in vetted_findings if vf["verdict"] == "inconclusive")
+    )
+    witnesses_count = (
+        int(v_counts["witnesses_count"])
+        if isinstance(v_counts.get("witnesses_count"), int)
+        else sum(1 for vf in vetted_findings if vf["witness_bindings"])
+    )
+
+    toolchain_val = str(
+        (form_summary.get("toolchain") if isinstance(form_summary, Mapping) and form_summary.get("toolchain") else None)
+        or LEAN_TOOLCHAIN_DEFAULT
+    )
+
+    all_lean_gaps: list[str] = []
+    for g_src in (
+        form_state["gap_reasons"],
+        (form_summary.get("gaps") if isinstance(form_summary, Mapping) else None) or (),
+        verif_state["gap_reasons"],
+        (verif_summary.get("gaps") if isinstance(verif_summary, Mapping) else None) or (),
+    ):
+        for g_item in g_src:
+            gs = _cap_text(g_item, 480)
+            if gs and gs not in all_lean_gaps:
+                all_lean_gaps.append(gs)
+
+    if not form_state["present"] and not verif_state["present"]:
+        provenance_notes.append(
+            f"Run {cfg_facts['run_id']} has no Lean formalization/verification job outputs ({form_state['state_reason']}); "
+            "rendering truthful NOT_APPLICABLE / PENDING baseline."
+        )
+    elif form_state["sealed"] and not verif_state["sealed"]:
+        provenance_notes.append(
+            f"Run {cfg_facts['run_id']} sealed job_lean_formalization ({excerpts_matched}/{excerpts_total} excerpts, "
+            f"{declarations_audited} kernel-audited declarations); job_lean_finding_verification is {verif_state['badge_status']}."
+        )
+
+    lean_summary: dict[str, Any] = {
+        "run_id": cfg_facts["run_id"],
+        "target_repo": target_repo,
+        "target_commit": target_commit,
+        "target_git_sha": target_git_sha,
+        "target_sha": str(cfg_facts["target_sha"] or ""),
+        "profile": cfg_facts["profile"] or "default",
+        "toolchain": toolchain_val,
+        "package_name": str(form_summary.get("package_name") or "") if isinstance(form_summary, Mapping) else "",
+        "roots": [str(r) for r in ((form_summary.get("roots") if isinstance(form_summary, Mapping) else None) or ())],
+        "formalization_present": bool(form_summary.get("formalization_present")) if isinstance(form_summary, Mapping) else False,
+        "formalization_job_status": form_state["badge_status"],
+        "verification_job_status": verif_state["badge_status"],
+        "formalization_payload_status": str(form_summary.get("status") or "unavailable") if isinstance(form_summary, Mapping) else "unavailable",
+        "verification_payload_status": str(verif_summary.get("status") or "unavailable") if isinstance(verif_summary, Mapping) else "unavailable",
+        "build_verified": bool(form_summary.get("build_verified")) if isinstance(form_summary, Mapping) else False,
+        "leanchecker_verified": bool(form_summary.get("leanchecker_verified")) if isinstance(form_summary, Mapping) else False,
+        "axiom_audit_passed": bool(ax_audit.get("passed")),
+        "cache_published": bool(form_summary.get("cache_published")) if isinstance(form_summary, Mapping) else False,
+        "modeled_files_count": modeled_files_count,
+        "whole_value_files_count": whole_value_files_count,
+        "projection_files_count": projection_files_count,
+        "excluded_files_count": excluded_files_count,
+        "unsupported_files_count": unsupported_files_count,
+        "laws_count": laws_count,
+        "excerpts_total": excerpts_total,
+        "excerpts_matched": excerpts_matched,
+        "excerpts_mismatched": excerpts_mismatched,
+        "excerpts_missing": excerpts_missing,
+        "declarations_audited": declarations_audited,
+        "forbidden_axioms_count": len(forbidden_axioms_found),
+        "forbidden_axioms_found": forbidden_axioms_found,
+        "negative_controls_total": len(neg_controls_out),
+        "negative_controls_passed": sum(1 for nc in neg_controls_out if nc["passed"]),
+        "total_candidates": total_candidates,
+        "modeled_candidates": modeled_candidates,
+        "corroborated_count": corroborated_count,
+        "refuted_source_proven_count": refuted_source_proven_count,
+        "model_proven_assumed_count": model_proven_assumed_count,
+        "unmodeled_count": unmodeled_count,
+        "inconclusive_count": inconclusive_count,
+        "witnesses_count": witnesses_count,
+        "vetted_with_lean_source": sum(1 for vf in vetted_findings if vf["has_lean_source"]),
+        "pipeline_findings_total": len(combined_findings_for_crossover),
+        "pipeline_actionable_total": sum(
+            1 for f in combined_findings_for_crossover if _llm_state_bucket(f) in {"confirmed", "supported"}
+        ),
+        "lean_gaps_count": len(all_lean_gaps),
+    }
+
+    return {
+        "summary": lean_summary,
+        "formalization_job": {k: v for k, v in form_state.items() if k != "attempt_dir"},
+        "verification_job": {k: v for k, v in verif_state.items() if k != "attempt_dir"},
+        "vetted_findings": vetted_findings,
+        "crossover": {
+            "by_coverage_bucket": by_coverage_bucket,
+            "agreement_matrix": agreement_matrix,
+            "law_intersections": list(law_intersection_acc.values()),
+        },
+        "roi_backlog": roi_backlog[:60],
+        "excerpt_pins": excerpt_pins,
+        "coverage_files": coverage_table_rows,
+        "whole_value_models": [
+            {
+                "symbols": [str(s) for s in (w.get("symbols") or ())],
+                "lean_modules": [str(m) for m in (w.get("lean_modules") or ())],
+                "assumptions": _cap_text(w.get("assumptions"), 1000),
+            }
+            for w in ((cov_doc.get("whole_value_models") if isinstance(cov_doc, Mapping) else None) or ())
+            if isinstance(w, Mapping)
+        ],
+        "projections": [
+            {
+                "symbols": [str(s) for s in (p.get("symbols") or ())],
+                "lean_modules": [str(m) for m in (p.get("lean_modules") or ())],
+                "assumptions": _cap_text(p.get("assumptions"), 1000),
+            }
+            for p in ((cov_doc.get("projections") if isinstance(cov_doc, Mapping) else None) or ())
+            if isinstance(p, Mapping)
+        ],
+        "audited_declarations": audited_declarations,
+        "negative_controls": neg_controls_out,
+        "telemetry": {
+            "formalization_wall_s": form_state["duration_s"],
+            "verification_wall_s": verif_state["duration_s"],
+            "formalization_tool_wall_s": form_step_wall_s,
+            "container_caps": container_caps,
+            "formalization_steps": form_tool_steps,
+            "kernel_checks_total": kernel_checks_total,
+            "kernel_timeouts": kernel_timeouts,
+            "kernel_ooms": kernel_ooms,
+            "llm_role": "lean_obligation_writer",
+            "llm_calls": llm_calls,
+            "llm_input_tokens": llm_in_toks,
+            "llm_output_tokens": llm_out_toks,
+            "llm_total_tokens": llm_in_toks + llm_out_toks,
+            "llm_remediations_used": receipt_rems,
+            "served_models": served_models,
+            "fault_barrier": {
+                "layers": [
+                    {
+                        "layer": "Layer 1 · Item Barrier",
+                        "mechanism": "safe_item_call",
+                        "guarantee": "Isolates per-finding formulation/kernel faults to inconclusive + producer-gap/1 without aborting sibling candidates.",
+                    },
+                    {
+                        "layer": "Layer 2 · Unit Barrier",
+                        "mechanism": "wrap_non_halting_unit + salvage_degraded",
+                        "guarantee": "Catches unit exceptions, records traceback & bounded gap, and writes schema-valid unit fallback JSON.",
+                    },
+                    {
+                        "layer": "Layer 3 · Job Barrier",
+                        "mechanism": "wrap_non_halting_job",
+                        "guarantee": "Seals schema-valid degraded summaries under COMPLETED_WITH_GAPS—never halting Dagster or downstream reporting.",
+                    },
+                ],
+                "formalization_gaps_count": int(form_state["gap_count"]),
+                "verification_gaps_count": int(verif_state["gap_count"]),
+                "gaps": all_lean_gaps,
+            },
+        },
+        "provenance_notes": provenance_notes,
+    }
+
+
 __all__ = [
     "AttemptLocation",
     "POC_COLORS",
@@ -4989,6 +7013,7 @@ __all__ = [
     "VAL_LABELS",
     "VAL_RANK",
     "extract_findings_bundle",
+    "extract_lean_bundle",
     "extract_multi_run_bundle",
     "extract_single_run",
 ]

@@ -136,6 +136,38 @@ python3 -m json.tool runs/<RUN_ID>/jobs/job_lean_finding_verification/default/cu
 appsec-review logs --run-id <RUN_ID> --job job_lean_finding_verification
 ```
 
+### Interactive HTML Scorecard (`lean-verification-report.html`)
+
+Artifact #6 of the interactive Job-Card HTML report suite (`key = "lean"`,
+`src/appsec_review/reporting/suite/lean_verification.py`) renders a self-contained, offline HTML
+scorecard (`lean-verification-report.html`) strictly read-only from any completed, mid-flight, or
+pre-Lean historical run:
+
+- **Executive KPI strip:** Run ID, target SHA, toolchain (`leanprover/lean4:v4.37.1`),
+  `job_lean_formalization` and `job_lean_finding_verification` status badges (`SUCCEEDED`,
+  `COMPLETED_WITH_GAPS`, `PENDING`, `NOT_APPLICABLE`), modeled file counts (`whole_value_model` vs.
+  `projection`, `Excluded`, `Unsupported`), `check-sources.sh` SHA-256 excerpt pin counts,
+  kernel-audited theorem counts, and per-verdict candidate counts (`COUNTEREXAMPLE_CHECKED`,
+  `SOURCE_PROPERTY_PROVEN`, `MODEL_PROVEN`, `inconclusive`, `unmodeled_scope`).
+- **Findings vs. formalization crossover & expansion ROI backlog:** Cross-tabulates `SAST`,
+  `Hunt Club`, and `ISR Blind Hunt` findings against `formalization/coverage.md` fidelity tiers,
+  formalized laws (`A–H`, `P1–P3`), and Lean kernel verdicts, and ranks unmodeled and
+  `projection`-only target files by confirmed + critical/high finding density and PoC count.
+- **Side-by-side per-finding Lean inspector & baseline audit:** Filterable expandable drawers pair
+  each candidate's line-numbered target C++ source excerpt (resolved read-only from the run's
+  `source_files` SQLite shard or snapshot) alongside the exact `.lean` obligation module, concrete
+  counterexample witness bindings, `lean` / `leanchecker` / `#print axioms` output, the complete
+  `check-sources.sh` SHA-256 pin table, `AxisSwap.lean` negative-control receipts, `--cpus 2 --memory 4g`
+  container telemetry, and `truth_audit.py` parity verification.
+
+```bash
+# Render lean-verification-report.html (or the full 6-artifact suite) strictly read-only into --out:
+python3 -m appsec_review.reporting suite --run <RUN_ID> --only lean --out runs/reports/<RUN_ID>-suite
+
+# Cross-check rendered HTML against raw producer artifacts and text-integrity gates:
+python3 -m appsec_review.reporting.suite.truth_audit --run runs/<RUN_ID> --render-dir runs/reports/<RUN_ID>-suite
+```
+
 ## 4. Troubleshooting `NOT_APPLICABLE` vs `COMPLETED_WITH_GAPS`
 
 Because of the 3-layer non-halting fault barrier, neither Lean job ever halts a review with

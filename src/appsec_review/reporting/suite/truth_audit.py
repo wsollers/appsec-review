@@ -35,6 +35,16 @@ _WORKBENCH_JSON_RE = re.compile(
     r"<script\s+id=[\"']workbench-data[\"']\s+type=[\"']application/json[\"']\s*>([\s\S]*?)</script>",
     re.IGNORECASE,
 )
+_LEAN_JSON_RE = re.compile(
+    r"<script\s+id=[\"']lean-verification-data[\"']\s+type=[\"']application/json[\"']\s*>([\s\S]*?)</script>",
+    re.IGNORECASE,
+)
+_LEAN_PRE_BLOCK_RE = re.compile(
+    r"<pre\b([^>]*\blean-code-pre\b[^>]*)>([\s\S]*?)</pre>",
+    re.IGNORECASE,
+)
+_DATA_CLAIM_ID_ATTR_RE = re.compile(r"\bdata-claim-id\s*=\s*[\"']([^\"']+)[\"']", re.IGNORECASE)
+_HTML_TAG_STRIP_RE = re.compile(r"<[^>]+>")
 _OBJECT_OBJECT_RE = re.compile(r"\[object\s+object\]", re.IGNORECASE)
 _REDACTED_LEAK_RE = re.compile(
     r"(?:<redacted:|&lt;redacted:|\\u003credacted:)",
@@ -472,6 +482,121 @@ def collect_raw_run_truth(run_root: Path) -> dict[str, Any]:
     stride_threats = len(tm_doc.get("threats") or ()) if isinstance(tm_doc, Mapping) else 0
     piece_count = len(tm_doc.get("pieces") or ()) if isinstance(tm_doc, Mapping) else 0
 
+    lf_out = root / "jobs" / "job_lean_formalization" / "default" / "current" / "out"
+    lf_sum = read_json_ro(lf_out / "lean_formalization_summary" / "lean-formalization-summary.json")
+    lf_cov = read_json_ro(lf_out / "lean_formalization_coverage" / "lean-formalization-coverage.json")
+    has_lean_formalization = isinstance(lf_sum, Mapping)
+    lf_ex = (
+        lf_sum.get("excerpt_checks")
+        if isinstance(lf_sum, Mapping) and isinstance(lf_sum.get("excerpt_checks"), Mapping)
+        else {}
+    )
+    lf_ax = (
+        lf_sum.get("axiom_audit")
+        if isinstance(lf_sum, Mapping) and isinstance(lf_sum.get("axiom_audit"), Mapping)
+        else {}
+    )
+    lf_cnts = (
+        lf_sum.get("counts")
+        if isinstance(lf_sum, Mapping) and isinstance(lf_sum.get("counts"), Mapping)
+        else {}
+    )
+    lf_cov_files = (
+        [f for f in (lf_cov.get("files") or ()) if isinstance(f, Mapping)]
+        if isinstance(lf_cov, Mapping)
+        else []
+    )
+    lean_whole_value_files_count = sum(
+        1
+        for f in lf_cov_files
+        if f.get("coverage_status") == "Partial" and f.get("model_fidelity") == "whole_value_model"
+    )
+    lean_projection_files_count = sum(
+        1
+        for f in lf_cov_files
+        if f.get("coverage_status") == "Partial" and f.get("model_fidelity") == "projection"
+    )
+    lean_excerpts_total = int(lf_ex.get("total") or 0)
+    lean_excerpts_matched = int(lf_ex.get("matched") or 0)
+    lean_excerpts_mismatched = int(lf_ex.get("mismatched") or 0)
+    lean_declarations_audited = int(lf_ax.get("declarations_audited") or 0)
+    lean_forbidden_axioms_count = len(lf_ax.get("forbidden_axioms_found") or ())
+    lean_modeled_files_count = (
+        int(lf_cnts["modeled_files_count"])
+        if isinstance(lf_cnts.get("modeled_files_count"), int)
+        else (lean_whole_value_files_count + lean_projection_files_count)
+    )
+    lean_excluded_files_count = (
+        int(lf_cnts["excluded_files_count"])
+        if isinstance(lf_cnts.get("excluded_files_count"), int)
+        else sum(1 for f in lf_cov_files if f.get("coverage_status") == "Excluded")
+    )
+    lean_unsupported_files_count = (
+        int(lf_cnts["unsupported_files_count"])
+        if isinstance(lf_cnts.get("unsupported_files_count"), int)
+        else sum(1 for f in lf_cov_files if f.get("coverage_status") == "Unsupported")
+    )
+
+    lfv_out = root / "jobs" / "job_lean_finding_verification" / "default" / "current" / "out"
+    lfv_sum = read_json_ro(
+        lfv_out / "lean_finding_verification_summary" / "lean-finding-verification-summary.json"
+    )
+    has_lean_finding_verification = isinstance(lfv_sum, Mapping)
+    lfv_cnts = (
+        lfv_sum.get("counts")
+        if isinstance(lfv_sum, Mapping) and isinstance(lfv_sum.get("counts"), Mapping)
+        else {}
+    )
+    lean_candidates_total = int(lfv_cnts.get("total_candidates") or 0)
+    lean_modeled_candidates = int(lfv_cnts.get("modeled_candidates") or 0)
+    lean_corroborated_count = int(lfv_cnts.get("corroborated_count") or 0)
+    lean_refuted_source_proven_count = int(lfv_cnts.get("refuted_source_proven_count") or 0)
+    lean_model_proven_assumed_count = int(lfv_cnts.get("model_proven_assumed_count") or 0)
+    lean_unmodeled_count = int(lfv_cnts.get("unmodeled_count") or 0)
+    lean_inconclusive_count = int(lfv_cnts.get("inconclusive_count") or 0)
+    lean_witnesses_count = int(lfv_cnts.get("witnesses_count") or 0)
+
+    lean_claims_with_module: set[str] = set()
+    slug_to_claim: dict[str, str] = {}
+    lfv_res_dir = lfv_out / "lean_finding_results"
+    if lfv_res_dir.is_dir():
+        for rf in sorted(lfv_res_dir.glob("*.json")):
+            rdoc = read_json_ro(rf)
+            if not isinstance(rdoc, Mapping):
+                continue
+            rcid = str(rdoc.get("claim_id") or "").strip()
+            if rcid:
+                slug_to_claim[rf.stem] = rcid
+                if rdoc.get("obligation_kind") in ("counterexample_witness", "safety_theorem") and rdoc.get("kernel_checked"):
+                    lean_claims_with_module.add(rcid)
+    lfv_wit_dir = lfv_out / "lean_finding_witnesses"
+    if lfv_wit_dir.is_dir():
+        for wf in sorted(lfv_wit_dir.glob("*.json")):
+            wdoc = read_json_ro(wf)
+            if isinstance(wdoc, Mapping):
+                wcid = str(wdoc.get("claim_id") or "").strip()
+                if wcid and str(wdoc.get("lean_source") or "").strip():
+                    lean_claims_with_module.add(wcid)
+    lfv_cells_dir = lfv_out / "lean_verification_cells" / "cells"
+    if lfv_cells_dir.is_dir():
+        for cdir in sorted((p for p in lfv_cells_dir.iterdir() if p.is_dir()), key=lambda p: p.name):
+            mod_file = cdir / "_AppsecFindingCheck.lean"
+            has_mod = mod_file.is_file() and mod_file.stat().st_size > 0
+            kdoc = read_json_ro(cdir / "kernel-receipt.json")
+            fdoc = read_json_ro(cdir / "formulation-receipt.json")
+            ccid = ""
+            for mdoc in (kdoc, fdoc):
+                if isinstance(mdoc, Mapping) and isinstance(mdoc.get("claim_id"), str) and mdoc["claim_id"].strip():
+                    ccid = mdoc["claim_id"].strip()
+                    break
+            if not ccid:
+                ccid = slug_to_claim.get(cdir.name, "")
+            if not has_mod and isinstance(fdoc, Mapping) and isinstance(fdoc.get("proposal"), Mapping):
+                if str(fdoc["proposal"].get("lean_source") or "").strip():
+                    has_mod = True
+            if ccid and has_mod:
+                lean_claims_with_module.add(ccid)
+
     return {
         "run_id": run_id,
         "semantic_jobs_total": semantic_jobs_total,
@@ -531,6 +656,27 @@ def collect_raw_run_truth(run_root: Path) -> dict[str, Any]:
         "dfd_flows": dfd_flows,
         "stride_threats": stride_threats,
         "piece_count": piece_count,
+        "has_lean_formalization": has_lean_formalization,
+        "lean_excerpts_total": lean_excerpts_total,
+        "lean_excerpts_matched": lean_excerpts_matched,
+        "lean_excerpts_mismatched": lean_excerpts_mismatched,
+        "lean_declarations_audited": lean_declarations_audited,
+        "lean_forbidden_axioms_count": lean_forbidden_axioms_count,
+        "lean_modeled_files_count": lean_modeled_files_count,
+        "lean_whole_value_files_count": lean_whole_value_files_count,
+        "lean_projection_files_count": lean_projection_files_count,
+        "lean_excluded_files_count": lean_excluded_files_count,
+        "lean_unsupported_files_count": lean_unsupported_files_count,
+        "has_lean_finding_verification": has_lean_finding_verification,
+        "lean_candidates_total": lean_candidates_total,
+        "lean_modeled_candidates": lean_modeled_candidates,
+        "lean_corroborated_count": lean_corroborated_count,
+        "lean_refuted_source_proven_count": lean_refuted_source_proven_count,
+        "lean_model_proven_assumed_count": lean_model_proven_assumed_count,
+        "lean_unmodeled_count": lean_unmodeled_count,
+        "lean_inconclusive_count": lean_inconclusive_count,
+        "lean_witnesses_count": lean_witnesses_count,
+        "lean_claims_with_module": sorted(lean_claims_with_module),
     }
 
 
@@ -895,6 +1041,137 @@ def _audit_specific_html_invariants(
                     scope=scope,
                 )
             )
+
+    elif lower_name == "lean-verification-report.html":
+        m_lean = _LEAN_JSON_RE.search(html_text)
+        emb_lean: Mapping[str, Any] | None = None
+        if m_lean:
+            try:
+                parsed_lean = json.loads(m_lean.group(1))
+                if isinstance(parsed_lean, Mapping):
+                    emb_lean = parsed_lean
+            except ValueError:
+                emb_lean = None
+        checks.append(
+            TruthAuditCheck(
+                name=f"{name}:embedded_json_valid",
+                passed=emb_lean is not None,
+                expected="valid <script id='lean-verification-data' type='application/json'>",
+                observed="parsed" if emb_lean is not None else "missing_or_invalid",
+                scope=scope,
+            )
+        )
+
+        svg_tags = list(re.findall(r"<svg\b[^>]*>", html_text, re.IGNORECASE))
+        valid_svgs = [t for t in svg_tags if "viewbox=" in t.lower() and "nan" not in t.lower()]
+        checks.append(
+            TruthAuditCheck(
+                name=f"{name}:valid_crossover_svg",
+                passed=len(svg_tags) >= 1 and len(valid_svgs) == len(svg_tags),
+                expected=">= 1 SVG with valid viewBox and zero NaN",
+                observed={"svg_count": len(svg_tags), "valid_viewbox_count": len(valid_svgs)},
+                scope=scope,
+            )
+        )
+
+        def _kpi_dom_val(kpi_key: str) -> str:
+            km = re.search(
+                rf'data-kpi=["\']{re.escape(kpi_key)}["\'][^>]*>[\s\S]{{0,320}}?<div class=["\']kpi-val["\']>([^<]+)</div>',
+                html_text,
+                re.IGNORECASE,
+            )
+            return km.group(1).strip().replace(",", "") if km else ""
+
+        if emb_lean is not None:
+            emb_sum = emb_lean.get("summary") if isinstance(emb_lean.get("summary"), Mapping) else {}
+            exp_form = {
+                "excerpts_matched": int(raw_truth.get("lean_excerpts_matched") or 0),
+                "excerpts_total": int(raw_truth.get("lean_excerpts_total") or 0),
+                "declarations_audited": int(raw_truth.get("lean_declarations_audited") or 0),
+                "forbidden_axioms_count": int(raw_truth.get("lean_forbidden_axioms_count") or 0),
+                "modeled_files_count": int(raw_truth.get("lean_modeled_files_count") or 0),
+                "whole_value_files_count": int(raw_truth.get("lean_whole_value_files_count") or 0),
+                "projection_files_count": int(raw_truth.get("lean_projection_files_count") or 0),
+                "excluded_files_count": int(raw_truth.get("lean_excluded_files_count") or 0),
+                "unsupported_files_count": int(raw_truth.get("lean_unsupported_files_count") or 0),
+            }
+            obs_form = {k: int(emb_sum.get(k) or 0) for k in exp_form}
+            dom_ex_ok = _kpi_dom_val("excerpts_verified") == f"{exp_form['excerpts_matched']}/{exp_form['excerpts_total']}"
+            dom_th_ok = _kpi_dom_val("audited_theorems") == str(exp_form["declarations_audited"])
+            dom_mf_ok = _kpi_dom_val("modeled_files") == str(exp_form["modeled_files_count"])
+            checks.append(
+                TruthAuditCheck(
+                    name=f"{name}:formalization_counts_match_raw",
+                    passed=(obs_form == exp_form and dom_ex_ok and dom_th_ok and dom_mf_ok),
+                    expected={**exp_form, "dom_kpis_match": True},
+                    observed={**obs_form, "dom_kpis_match": bool(dom_ex_ok and dom_th_ok and dom_mf_ok)},
+                    scope=scope,
+                )
+            )
+
+            exp_ver = {
+                "total_candidates": int(raw_truth.get("lean_candidates_total") or 0),
+                "corroborated_count": int(raw_truth.get("lean_corroborated_count") or 0),
+                "refuted_source_proven_count": int(raw_truth.get("lean_refuted_source_proven_count") or 0),
+                "model_proven_assumed_count": int(raw_truth.get("lean_model_proven_assumed_count") or 0),
+                "unmodeled_count": int(raw_truth.get("lean_unmodeled_count") or 0),
+                "inconclusive_count": int(raw_truth.get("lean_inconclusive_count") or 0),
+                "witnesses_count": int(raw_truth.get("lean_witnesses_count") or 0),
+            }
+            obs_ver = {k: int(emb_sum.get(k) or 0) for k in exp_ver}
+            dom_ver_ok = (
+                _kpi_dom_val("findings_vetted") == str(exp_ver["total_candidates"])
+                and _kpi_dom_val("corroborated_counterexample") == str(exp_ver["corroborated_count"])
+                and _kpi_dom_val("refuted_kernel_proof") == str(exp_ver["refuted_source_proven_count"])
+                and _kpi_dom_val("model_proven_assumed") == str(exp_ver["model_proven_assumed_count"])
+                and _kpi_dom_val("unmodeled_scope") == str(exp_ver["unmodeled_count"])
+            )
+            checks.append(
+                TruthAuditCheck(
+                    name=f"{name}:finding_verification_outcomes_match_raw",
+                    passed=(obs_ver == exp_ver and dom_ver_ok),
+                    expected={**exp_ver, "dom_kpis_match": True},
+                    observed={**obs_ver, "dom_kpis_match": dom_ver_ok},
+                    scope=scope,
+                )
+            )
+
+            expected_mod_claims = list(raw_truth.get("lean_claims_with_module") or ())
+            if expected_mod_claims:
+                emb_vetted = emb_lean.get("vetted_findings") if isinstance(emb_lean.get("vetted_findings"), list) else []
+                emb_lean_src_by_claim = {
+                    str(v["claim_id"]): str(v.get("lean_source") or "").strip()
+                    for v in emb_vetted
+                    if isinstance(v, Mapping) and v.get("claim_id")
+                }
+                dom_lean_pre_by_claim: dict[str, str] = {}
+                for pre_match in _LEAN_PRE_BLOCK_RE.finditer(html_text):
+                    attrs_s, inner_html = pre_match.group(1), pre_match.group(2)
+                    cm = _DATA_CLAIM_ID_ATTR_RE.search(attrs_s)
+                    if cm:
+                        stripped_code = _HTML_TAG_STRIP_RE.sub("", inner_html).strip()
+                        dom_lean_pre_by_claim[cm.group(1)] = stripped_code
+
+                missing_json_mod = [c for c in expected_mod_claims if not emb_lean_src_by_claim.get(c)]
+                missing_dom_mod = [c for c in expected_mod_claims if not dom_lean_pre_by_claim.get(c)]
+                checks.append(
+                    TruthAuditCheck(
+                        name=f"{name}:lean_module_code_blocks_non_empty",
+                        passed=(len(missing_json_mod) == 0 and len(missing_dom_mod) == 0),
+                        expected={"claims_with_module": len(expected_mod_claims), "missing_json": 0, "missing_dom": 0},
+                        observed={
+                            "claims_with_module": len(expected_mod_claims),
+                            "missing_json": len(missing_json_mod),
+                            "missing_dom": len(missing_dom_mod),
+                        },
+                        detail=(
+                            f"missing_json={missing_json_mod[:3]!r}, missing_dom={missing_dom_mod[:3]!r}"
+                            if (missing_json_mod or missing_dom_mod)
+                            else ""
+                        ),
+                        scope=scope,
+                    )
+                )
 
     return checks
 
@@ -1293,6 +1570,12 @@ def audit_run_html_truth(
         "llm_total_calls": obs_llm_calls,
         "llm_total_tokens": obs_total_tokens,
         "retrieval_total_queries": obs_rq_total,
+        "lean_excerpts_matched": int(raw_truth.get("lean_excerpts_matched") or 0),
+        "lean_excerpts_total": int(raw_truth.get("lean_excerpts_total") or 0),
+        "lean_declarations_audited": int(raw_truth.get("lean_declarations_audited") or 0),
+        "lean_candidates_total": int(raw_truth.get("lean_candidates_total") or 0),
+        "lean_corroborated_count": int(raw_truth.get("lean_corroborated_count") or 0),
+        "lean_refuted_source_proven_count": int(raw_truth.get("lean_refuted_source_proven_count") or 0),
         "html_files_audited": len(html_map),
     }
 

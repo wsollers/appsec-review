@@ -9,9 +9,10 @@ the run directory. Exit status: 0 on success, 2 on a usage or input error.
 into ``<run>/data/telemetry/report/``. Exit status: 0 when a report was produced, 1 when it was not,
 2 on a usage or input error.
 
-``suite`` renders the 5-artifact interactive Job-Card HTML report suite (metrics/telemetry,
-run-over-run trajectory, model & lane effectiveness, performance/parallelization waterfall, and
-developer action & remediation workbench) plus ``suite-summary.json``. With ``--out``, writes
+``suite`` renders the 6-artifact interactive Job-Card HTML report suite (metrics/telemetry,
+run-over-run trajectory, model & lane effectiveness, performance/parallelization waterfall,
+developer action & remediation workbench, and Lean 4 formalization & finding verification
+scorecard) plus ``suite-summary.json``. With ``--out``, writes
 strictly to ``--out`` and leaves the run directory untouched.
 """
 from __future__ import annotations
@@ -125,8 +126,8 @@ def _parser() -> argparse.ArgumentParser:
     fsummary.add_argument("--label", default=None, help="optional package label shown in the heading")
     suite = commands.add_parser(
         "suite",
-        help="render the 5-artifact interactive Job-Card HTML report suite",
-        description="Renders the self-contained interactive HTML report suite (metrics, ror, model, perf, dev) "
+        help="render the 6-artifact interactive Job-Card HTML report suite",
+        description="Renders the self-contained interactive HTML report suite (metrics, ror, model, perf, dev, lean) "
                     "plus suite-summary.json. With --out, writes strictly to --out and never mutates the run directory.",
     )
     suite.add_argument("--run", required=True, help="run id (under --runs-dir) or a run directory")
@@ -147,7 +148,7 @@ def _parser() -> argparse.ArgumentParser:
     suite.add_argument(
         "--only",
         default=None,
-        help="comma-separated subset of artifacts to render: metrics,ror,model,perf,dev (default: all 5)",
+        help="comma-separated subset of artifacts to render: metrics,ror,model,perf,dev,lean (default: all 6)",
     )
     suite.add_argument(
         "--include-inflight",

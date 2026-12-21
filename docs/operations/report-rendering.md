@@ -138,7 +138,16 @@ scripts/render-report.sh --run 2026-10-21-0007 --format html
 scripts/render-report.sh --run 2026-10-21-0007 --format pdf --limit 3
 scripts\render-report.ps1 -Run 2026-10-21-0007 -Format pdf -OutputDir "C:\Reports with spaces"
 python -m appsec_review.reporting render --run <id> --runs-dir runs --format html --out DIR
+python -m appsec_review.reporting suite --run <id> --runs-dir runs --out DIR [--only metrics,ror,model,perf,dev,lean]
 ```
+
+The `suite` subcommand (`src/appsec_review/reporting/suite/`) renders the 6-artifact self-contained
+interactive HTML report suite plus `suite-summary.json` strictly read-only when `--out` is supplied:
+`metrics` (`metrics-telemetry-report.html`), `ror` (`run-over-run-report.html`), `model`
+(`model-lane-effectiveness-report.html`), `perf` (`performance-waterfall-report.html`), `dev`
+(`developer-remediation-workbench.html`), and `lean` (`lean-verification-report.html`, see
+[Lean formalization verification operations](lean-formalization-verification.md)), all validated by
+`python -m appsec_review.reporting.suite.truth_audit`.
 
 `--limit` and `--package` bound the render (a whole run has hundreds of packages); the report says
 how many it shows. The `html` format needs only Python. The `pdf` format writes `report.tex` and runs the image

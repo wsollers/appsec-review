@@ -1,4 +1,4 @@
-"""Focused unit tests for the 5-artifact interactive Job-Card HTML report suite."""
+"""Focused unit tests for the 6-artifact interactive Job-Card HTML report suite."""
 from __future__ import annotations
 
 import hashlib
@@ -380,8 +380,9 @@ def _assert_clean_html(html: str) -> None:
 
 
 def test_parse_suite_selection_validation() -> None:
+    assert SUITE_KEYS == ("metrics", "ror", "model", "perf", "dev", "lean")
     assert parse_suite_selection(None) == SUITE_KEYS
-    assert parse_suite_selection("dev,metrics") == ("metrics", "dev")
+    assert parse_suite_selection("lean,dev,metrics") == ("metrics", "dev", "lean")
     assert parse_suite_selection(["perf", "ror,model"]) == ("ror", "model", "perf")
     with pytest.raises(ValueError, match="unknown report suite key"):
         parse_suite_selection("metrics,scrum")
@@ -1171,3 +1172,743 @@ def test_truth_audit_passes_valid_run_and_fails_on_injected_defects(tmp_path: Pa
         "critical-sast-tracker.html:zero_unstripped_sarif_links",
         "critical-sast-tracker.html:zero_duplicate_cwe_parens",
     } <= failed_names
+
+
+def test_lean_verification_full_fixture_and_truth_audit_invariants(tmp_path: Path) -> None:
+    from appsec_review.reporting.suite import (
+        audit_run_html_truth,
+        extract_lean_bundle,
+        render_report_suite,
+    )
+
+    target_dir = tmp_path / "target-cpp"
+    (target_dir / "app" / "src").mkdir(parents=True)
+    (target_dir / "src").mkdir(parents=True)
+    (target_dir / "formalization").mkdir(parents=True)
+
+    econ_cpp = (
+        "// economy.cpp\n"
+        "int relay_credits(int amount) {\n"
+        "  if (amount < 0) return 0;\n"
+        "  return amount;\n"
+        "}\n"
+    )
+    api_cpp = (
+        "// api.cpp\n"
+        "int parse_timeout(int ms) {\n"
+        "  return ms > 0 ? ms : 1000;\n"
+        "}\n"
+        "int unmodeled_frame_copy(char *dst, const char *src, int len) {\n"
+        "  return len;\n"
+        "}\n"
+    )
+    req_cpp = (
+        "// request.cpp\n"
+        "void log_request(const char *fmt_user) {\n"
+        "  // CWE-134 format string sink\n"
+        "}\n"
+    )
+    (target_dir / "app" / "src" / "economy.cpp").write_text(econ_cpp, encoding="utf-8")
+    (target_dir / "app" / "src" / "api.cpp").write_text(api_cpp, encoding="utf-8")
+    (target_dir / "src" / "request.cpp").write_text(req_cpp, encoding="utf-8")
+
+    econ_sha = hashlib.sha256("".join(econ_cpp.splitlines(keepends=True)[1:5]).encode("utf-8")).hexdigest()
+    api_sha = hashlib.sha256("".join(api_cpp.splitlines(keepends=True)[1:4]).encode("utf-8")).hexdigest()
+    check_sources = (
+        "#!/usr/bin/env bash\n"
+        "check() { true; }\n"
+        f"check app/src/economy.cpp '2,5p' {econ_sha}\n"
+        f"check app/src/api.cpp '2,4p' {api_sha}\n"
+    )
+    (target_dir / "formalization" / "check-sources.sh").write_text(check_sources, encoding="utf-8")
+
+    run_root = tmp_path / "runs" / "2026-12-21-lean-full"
+    (run_root / "data" / "configuration").mkdir(parents=True)
+    _write_json(
+        run_root / "data" / "configuration" / "resolved.json",
+        {
+            "run_id": "2026-12-21-lean-full",
+            "profile": "copilot-prod-neon-hydrogen",
+            "target": {"path": str(target_dir), "commit_sha": "abcdef0123456789"},
+            "jobs": {
+                "job_lean_formalization": {"settings": {"enabled": True, "memory": "4g", "lean_num_threads": 2}},
+                "job_lean_finding_verification": {
+                    "settings": {"enabled": True, "models": {"default": {"provider": "copilot-sdk", "model": "gemini-4-neon"}}}
+                },
+            },
+        },
+    )
+    _write_json(
+        run_root / "data" / "telemetry" / "summary.json",
+        {
+            "run_id": "2026-12-21-lean-full",
+            "model_invocations": [
+                {
+                    "job_id": "job_lean_finding_verification",
+                    "role": "lean_obligation_writer",
+                    "served_model": "gemini-4-neon",
+                    "terminal_status": "SUCCEEDED",
+                    "input_tokens": 4200,
+                    "output_tokens": 900,
+                }
+            ],
+            "model_tokens": {"input_tokens": 4200, "output_tokens": 900},
+            "retrieval_queries": {"count": 7},
+        },
+    )
+
+    _make_sealed_job(
+        run_root,
+        "job_lean_formalization",
+        terminal_status="SUCCEEDED",
+        outputs={
+            "lean_formalization_summary/lean-formalization-summary.json": {
+                "schema": "appsec-review/lean-formalization-summary/1",
+                "run_id": "2026-12-21-lean-full",
+                "status": "verified",
+                "formalization_present": True,
+                "formalization_root": "formalization",
+                "lake_package_dir": "formalization/LEAN",
+                "toolchain": "leanprover/lean4:v4.37.1",
+                "package_name": "photo",
+                "roots": ["Services", "Albums", "Flows"],
+                "excerpt_checks": {
+                    "script_present": True,
+                    "total": 2,
+                    "matched": 2,
+                    "mismatched": 0,
+                    "missing_files": 0,
+                },
+                "build_verified": True,
+                "leanchecker_verified": True,
+                "axiom_audit": {
+                    "checked": True,
+                    "passed": True,
+                    "forbidden_axioms_found": [],
+                    "declarations_audited": 3,
+                },
+                "negative_controls": [
+                    {"path": "formalization/counterexamples/AxisSwap.lean", "passed": True, "forbidden_axioms": []}
+                ],
+                "cache_published": True,
+                "counts": {
+                    "modeled_files_count": 2,
+                    "excluded_files_count": 1,
+                    "unsupported_files_count": 1,
+                    "laws_count": 2,
+                    "gaps_count": 0,
+                },
+                "gaps": [],
+            },
+            "lean_formalization_coverage/lean-formalization-coverage.json": {
+                "schema": "appsec-review/lean-formalization-coverage/1",
+                "run_id": "2026-12-21-lean-full",
+                "status": "available",
+                "files": [
+                    {
+                        "path": "app/src/economy.cpp",
+                        "coverage_status": "Partial",
+                        "model_fidelity": "whole_value_model",
+                        "excerpt_verified": True,
+                        "expected_sha256": econ_sha,
+                        "observed_sha256": econ_sha,
+                        "modeled_line_ranges": [[2, 5]],
+                        "laws": ["D"],
+                        "lean_modules": ["Services"],
+                        "notes": "D: 2-5 relay_credits whole value model.",
+                    },
+                    {
+                        "path": "app/src/api.cpp",
+                        "coverage_status": "Partial",
+                        "model_fidelity": "projection",
+                        "excerpt_verified": True,
+                        "expected_sha256": api_sha,
+                        "observed_sha256": api_sha,
+                        "modeled_line_ranges": [[2, 4]],
+                        "laws": ["A"],
+                        "lean_modules": ["Albums", "Flows"],
+                        "notes": "A and original P1-P3: 2-4 timeout projection; framing omitted.",
+                    },
+                    {
+                        "path": "src/request.cpp",
+                        "coverage_status": "Excluded",
+                        "model_fidelity": "unmodeled",
+                        "excerpt_verified": False,
+                        "expected_sha256": None,
+                        "observed_sha256": None,
+                        "modeled_line_ranges": [],
+                        "laws": [],
+                        "lean_modules": [],
+                        "notes": "HTTP request logger excluded from formalization.",
+                    },
+                    {
+                        "path": "app/src/routes.hpp",
+                        "coverage_status": "Unsupported",
+                        "model_fidelity": "unmodeled",
+                        "excerpt_verified": False,
+                        "expected_sha256": None,
+                        "observed_sha256": None,
+                        "modeled_line_ranges": [],
+                        "laws": [],
+                        "lean_modules": [],
+                        "notes": "Header declarations only.",
+                    },
+                ],
+                "laws": [
+                    {"law_id": "A", "lean_modules": ["Albums", "Flows"], "summary": "Timeout & album ordering law"},
+                    {"law_id": "D", "lean_modules": ["Services"], "summary": "Non-negative credit relay law"},
+                ],
+                "whole_value_models": [
+                    {"symbols": ["relay_credits"], "lean_modules": ["Services"], "assumptions": "Bounded 32-bit int"}
+                ],
+                "projections": [
+                    {"symbols": ["parse_timeout"], "lean_modules": ["Albums"], "assumptions": "Omits socket framing"}
+                ],
+            },
+            "lean_formalization_tool_io/01_lake_build/receipt.json": {
+                "schema": "appsec-review/container-execution/1",
+                "tool_id": "tool-lean",
+                "image_tag": "appsec-review/tool-lean:4.37.1",
+                "image_digest": "sha256:" + "a" * 64,
+                "exit_code": 0,
+                "started_at": "2026-12-21T10:00:00Z",
+                "completed_at": "2026-12-21T10:00:08Z",
+                "limits": {"cpus": "2", "memory": "4g", "memory_swap": "4g", "network": "none", "root_filesystem": "read-only", "pids": 256},
+            },
+            "lean_formalization_tool_io/03_axiom_audit/stdout.txt": (
+                "'Services.relayNonNeg' depends on axioms: [propext]\n"
+                "'Albums.timeoutPos' does not depend on any axioms\n"
+                "'Flows.appendOrder' depends on axioms: [propext, Quot.sound]\n"
+            ),
+            "lean_formalization_tool_io/04_negative_00_AxisSwap/stdout.txt": (
+                "'Photo.swapRejected' depends on axioms: [propext, Classical.choice, Quot.sound]\n"
+            ),
+        },
+    )
+
+    cid_cex = "claim-" + "1" * 64
+    cid_ref = "claim-" + "2" * 64
+    cid_mod = "claim-" + "3" * 64
+    cid_inc = "claim-" + "4" * 64
+    cid_unm = "claim-" + "5" * 64
+
+    _make_sealed_job(
+        run_root,
+        "job_inference_security_review",
+        outputs={
+            "scores_and_findings/findings/finding-001.json": {
+                "schema": "appsec-review/finding-package/2",
+                "finding_package_id": "finding-001",
+                "claim_id": cid_cex,
+                "title": "Negative timeout bypasses clamp (CWE-20)",
+                "state": "confirmed",
+                "lane": "lead",
+                "scores": [{"band": "high"}],
+                "locations": [{"path": "app/src/api.cpp", "start_line": 2, "end_line": 4}],
+                "direct_evidence": ["ev-1"],
+            },
+            "scores_and_findings/findings/finding-002.json": {
+                "schema": "appsec-review/finding-package/2",
+                "finding_package_id": "finding-002",
+                "claim_id": cid_ref,
+                "title": "Claimed negative credit relay in relay_credits (CWE-190)",
+                "state": "supported",
+                "lane": "blind",
+                "scores": [{"band": "medium"}],
+                "locations": [{"path": "app/src/economy.cpp", "start_line": 2, "end_line": 4}],
+                "direct_evidence": ["ev-2"],
+            },
+            "scores_and_findings/findings/finding-003.json": {
+                "schema": "appsec-review/finding-package/2",
+                "finding_package_id": "finding-003",
+                "claim_id": cid_mod,
+                "title": "Unmodeled frame copy overflow in api.cpp (CWE-120)",
+                "state": "confirmed",
+                "origin_source": "independent_club_verification",
+                "scores": [{"band": "critical"}],
+                "locations": [{"path": "app/src/api.cpp", "start_line": 5, "end_line": 7}],
+                "direct_evidence": ["ev-3"],
+            },
+            "scores_and_findings/findings/finding-004.json": {
+                "schema": "appsec-review/finding-package/2",
+                "finding_package_id": "finding-004",
+                "claim_id": cid_inc,
+                "title": "Complex sequence invariant in api.cpp",
+                "state": "supported",
+                "lane": "blind",
+                "scores": [{"band": "medium"}],
+                "locations": [{"path": "app/src/api.cpp", "start_line": 3, "end_line": 3}],
+                "direct_evidence": ["ev-4"],
+            },
+            "scores_and_findings/findings/finding-005.json": {
+                "schema": "appsec-review/finding-package/2",
+                "finding_package_id": "finding-005",
+                "claim_id": cid_unm,
+                "title": "Format string injection in log_request (CWE-134)",
+                "state": "confirmed",
+                "origin_source": "independent_club_verification",
+                "scores": [{"band": "critical"}],
+                "locations": [{"path": "src/request.cpp", "start_line": 2, "end_line": 3}],
+                "direct_evidence": ["ev-5"],
+            },
+        },
+    )
+
+    cex_lean_mod = (
+        "import Albums\n\n"
+        "theorem timeout_zero_counterexample : ∃ ms : Int, ms = 0 ∧ ¬ (ms > 0) := ⟨0, rfl, by omega⟩\n\n"
+        "#print axioms timeout_zero_counterexample\n"
+    )
+    ref_lean_mod = (
+        "import Services\n\n"
+        "theorem relay_credits_nonneg (amount : Int) : (if amount < 0 then 0 else amount) ≥ 0 := by omega\n\n"
+        "#print axioms relay_credits_nonneg\n"
+    )
+    mod_lean_mod = (
+        "import Albums\n\n"
+        "theorem parse_timeout_model_safe (ms : Int) : (if ms > 0 then ms else 1000) > 0 := by omega\n\n"
+        "#print axioms parse_timeout_model_safe\n"
+    )
+
+    lfv_base = "jobs/job_lean_finding_verification/default/attempt_0001/out"
+    res1 = {
+        "schema": "appsec-review/lean-finding-result/1",
+        "run_id": "2026-12-21-lean-full",
+        "claim_id": cid_cex,
+        "finding_package_id": "finding-001",
+        "finding_package_sha256": "1" * 64,
+        "verdict": "corroborated_by_counterexample",
+        "proof_strength": "COUNTEREXAMPLE_CHECKED",
+        "correspondence_status": "SOURCE_CORRESPONDENCE_ASSUMED",
+        "obligation_kind": "counterexample_witness",
+        "declaration_name": "timeout_zero_counterexample",
+        "lean_modules": ["Albums"],
+        "affected_files": ["app/src/api.cpp"],
+        "kernel_checked": True,
+        "leanchecker_verified": True,
+        "axioms_used": [],
+        "forbidden_axioms": [],
+        "witness_ref": {"path": f"{lfv_base}/lean_finding_witnesses/0000_cex.json", "sha256": "a" * 64},
+        "summary": "Kernel-checked counterexample witness ms = 0.",
+        "gaps": [],
+    }
+    wit1 = {
+        "schema": "appsec-review/lean-counterexample-witness/1",
+        "run_id": "2026-12-21-lean-full",
+        "claim_id": cid_cex,
+        "finding_package_id": "finding-001",
+        "finding_package_sha256": "1" * 64,
+        "declaration_name": "timeout_zero_counterexample",
+        "lean_modules": ["Albums"],
+        "lean_source": "theorem timeout_zero_counterexample : ∃ ms : Int, ms = 0 ∧ ¬ (ms > 0) := ⟨0, rfl, by omega⟩",
+        "axioms_used": [],
+        "witness_bindings": [
+            {"parameter": "ms", "lean_value": "0", "concrete_summary": "Zero-millisecond input triggers fallback branch"}
+        ],
+        "expected_violation": "Violates strict positive caller timeout assumption.",
+    }
+    res2 = {
+        "schema": "appsec-review/lean-finding-result/1",
+        "run_id": "2026-12-21-lean-full",
+        "claim_id": cid_ref,
+        "finding_package_id": "finding-002",
+        "finding_package_sha256": "2" * 64,
+        "verdict": "refuted_by_proof",
+        "proof_strength": "SOURCE_PROPERTY_PROVEN",
+        "correspondence_status": "EXCERPT_SHA256_VERIFIED",
+        "obligation_kind": "safety_theorem",
+        "declaration_name": "relay_credits_nonneg",
+        "lean_modules": ["Services"],
+        "affected_files": ["app/src/economy.cpp"],
+        "kernel_checked": True,
+        "leanchecker_verified": True,
+        "axioms_used": ["propext"],
+        "forbidden_axioms": [],
+        "witness_ref": None,
+        "summary": "Universal safety theorem over SHA-256-verified whole-value model proves non-negative return.",
+        "gaps": [],
+    }
+    res3 = {
+        "schema": "appsec-review/lean-finding-result/1",
+        "run_id": "2026-12-21-lean-full",
+        "claim_id": cid_mod,
+        "finding_package_id": "finding-003",
+        "finding_package_sha256": "3" * 64,
+        "verdict": "model_proven_correspondence_assumed",
+        "proof_strength": "MODEL_PROVEN",
+        "correspondence_status": "SOURCE_CORRESPONDENCE_ASSUMED",
+        "obligation_kind": "safety_theorem",
+        "declaration_name": "parse_timeout_model_safe",
+        "lean_modules": ["Albums"],
+        "affected_files": ["app/src/api.cpp"],
+        "kernel_checked": True,
+        "leanchecker_verified": True,
+        "axioms_used": [],
+        "forbidden_axioms": [],
+        "witness_ref": None,
+        "summary": "Projection law holds on timeout math, while C++ bug is in unmodeled frame copy lines 5-7.",
+        "gaps": [],
+    }
+    res4 = {
+        "schema": "appsec-review/lean-finding-result/1",
+        "run_id": "2026-12-21-lean-full",
+        "claim_id": cid_inc,
+        "finding_package_id": "finding-004",
+        "finding_package_sha256": "4" * 64,
+        "verdict": "inconclusive",
+        "proof_strength": "NONE",
+        "correspondence_status": "SOURCE_CORRESPONDENCE_ASSUMED",
+        "obligation_kind": "none",
+        "declaration_name": None,
+        "lean_modules": ["Albums"],
+        "affected_files": ["app/src/api.cpp"],
+        "kernel_checked": False,
+        "leanchecker_verified": False,
+        "axioms_used": [],
+        "forbidden_axioms": [],
+        "witness_ref": None,
+        "summary": "Insufficient specification to express sequence invariant without new axioms.",
+        "gaps": [],
+    }
+    res5 = {
+        "schema": "appsec-review/lean-finding-result/1",
+        "run_id": "2026-12-21-lean-full",
+        "claim_id": cid_unm,
+        "finding_package_id": "finding-005",
+        "finding_package_sha256": "5" * 64,
+        "verdict": "unmodeled_scope",
+        "proof_strength": "NONE",
+        "correspondence_status": "UNMODELED",
+        "obligation_kind": "none",
+        "declaration_name": None,
+        "lean_modules": [],
+        "affected_files": ["src/request.cpp"],
+        "kernel_checked": False,
+        "leanchecker_verified": False,
+        "axioms_used": [],
+        "forbidden_axioms": [],
+        "witness_ref": None,
+        "summary": "src/request.cpp is Excluded in coverage.md.",
+        "gaps": [],
+    }
+
+    _make_sealed_job(
+        run_root,
+        "job_lean_finding_verification",
+        terminal_status="SUCCEEDED",
+        outputs={
+            "lean_finding_results/0000_cex.json": res1,
+            "lean_finding_witnesses/0000_cex.json": wit1,
+            "lean_verification_cells/cells/0000_cex/_AppsecFindingCheck.lean": cex_lean_mod,
+            "lean_verification_cells/cells/0000_cex/kernel-receipt.json": {
+                "schema": "appsec-review/lean-verification-receipt/1",
+                "claim_id": cid_cex,
+                "lean_check": {"ok": True, "status": "succeeded", "exit_code": 0, "stdout": "'timeout_zero_counterexample' does not depend on any axioms\n", "stderr": ""},
+                "leanchecker": {"ok": True, "status": "succeeded", "exit_code": 0, "stdout": "", "stderr": ""},
+            },
+            "lean_verification_cells/cells/0000_cex/formulation-receipt.json": {
+                "schema": "appsec-review/lean-verification-receipt/1",
+                "claim_id": cid_cex,
+                "status": "succeeded",
+                "attempts": 2,
+                "remediation_attempts_used": 1,
+            },
+            "lean_finding_results/0001_ref.json": res2,
+            "lean_verification_cells/cells/0001_ref/_AppsecFindingCheck.lean": ref_lean_mod,
+            "lean_verification_cells/cells/0001_ref/kernel-receipt.json": {
+                "schema": "appsec-review/lean-verification-receipt/1",
+                "claim_id": cid_ref,
+                "lean_check": {"ok": True, "status": "succeeded", "exit_code": 0, "stdout": "'relay_credits_nonneg' depends on axioms: [propext]\n", "stderr": ""},
+                "leanchecker": {"ok": True, "status": "succeeded", "exit_code": 0, "stdout": "", "stderr": ""},
+            },
+            "lean_finding_results/0002_mod.json": res3,
+            "lean_verification_cells/cells/0002_mod/_AppsecFindingCheck.lean": mod_lean_mod,
+            "lean_verification_cells/cells/0002_mod/kernel-receipt.json": {
+                "schema": "appsec-review/lean-verification-receipt/1",
+                "claim_id": cid_mod,
+                "lean_check": {"ok": True, "status": "succeeded", "exit_code": 0, "stdout": "'parse_timeout_model_safe' does not depend on any axioms\n", "stderr": ""},
+                "leanchecker": {"ok": True, "status": "succeeded", "exit_code": 0, "stdout": "", "stderr": ""},
+            },
+            "lean_finding_results/0003_inc.json": res4,
+            "lean_finding_results/0004_unm.json": res5,
+            "lean_finding_verification_summary/lean-finding-verification-summary.json": {
+                "schema": "appsec-review/lean-finding-verification-summary/1",
+                "run_id": "2026-12-21-lean-full",
+                "status": "completed",
+                "formalization_status": "verified",
+                "upstream_review_handoff": None,
+                "upstream_formalization_summary": None,
+                "counts": {
+                    "total_candidates": 5,
+                    "modeled_candidates": 4,
+                    "corroborated_count": 1,
+                    "refuted_source_proven_count": 1,
+                    "model_proven_assumed_count": 1,
+                    "unmodeled_count": 1,
+                    "inconclusive_count": 1,
+                    "witnesses_count": 1,
+                    "gaps_count": 0,
+                },
+                "items": [
+                    {
+                        "claim_id": cid_cex,
+                        "finding_package_id": "finding-001",
+                        "finding_package_sha256": "1" * 64,
+                        "verdict": "corroborated_by_counterexample",
+                        "proof_strength": "COUNTEREXAMPLE_CHECKED",
+                        "correspondence_status": "SOURCE_CORRESPONDENCE_ASSUMED",
+                        "result_ref": {"path": f"{lfv_base}/lean_finding_results/0000_cex.json", "sha256": "b" * 64},
+                        "witness_ref": {"path": f"{lfv_base}/lean_finding_witnesses/0000_cex.json", "sha256": "a" * 64},
+                    },
+                    {
+                        "claim_id": cid_ref,
+                        "finding_package_id": "finding-002",
+                        "finding_package_sha256": "2" * 64,
+                        "verdict": "refuted_by_proof",
+                        "proof_strength": "SOURCE_PROPERTY_PROVEN",
+                        "correspondence_status": "EXCERPT_SHA256_VERIFIED",
+                        "result_ref": {"path": f"{lfv_base}/lean_finding_results/0001_ref.json", "sha256": "c" * 64},
+                        "witness_ref": None,
+                    },
+                    {
+                        "claim_id": cid_mod,
+                        "finding_package_id": "finding-003",
+                        "finding_package_sha256": "3" * 64,
+                        "verdict": "model_proven_correspondence_assumed",
+                        "proof_strength": "MODEL_PROVEN",
+                        "correspondence_status": "SOURCE_CORRESPONDENCE_ASSUMED",
+                        "result_ref": {"path": f"{lfv_base}/lean_finding_results/0002_mod.json", "sha256": "d" * 64},
+                        "witness_ref": None,
+                    },
+                    {
+                        "claim_id": cid_inc,
+                        "finding_package_id": "finding-004",
+                        "finding_package_sha256": "4" * 64,
+                        "verdict": "inconclusive",
+                        "proof_strength": "NONE",
+                        "correspondence_status": "SOURCE_CORRESPONDENCE_ASSUMED",
+                        "result_ref": {"path": f"{lfv_base}/lean_finding_results/0003_inc.json", "sha256": "e" * 64},
+                        "witness_ref": None,
+                    },
+                    {
+                        "claim_id": cid_unm,
+                        "finding_package_id": "finding-005",
+                        "finding_package_sha256": "5" * 64,
+                        "verdict": "unmodeled_scope",
+                        "proof_strength": "NONE",
+                        "correspondence_status": "UNMODELED",
+                        "result_ref": {"path": f"{lfv_base}/lean_finding_results/0004_unm.json", "sha256": "f" * 64},
+                        "witness_ref": None,
+                    },
+                ],
+                "gaps": [],
+            },
+        },
+    )
+
+    lean_bundle = extract_lean_bundle(run_root)
+    assert lean_bundle["summary"]["excerpts_matched"] == 2
+    assert lean_bundle["summary"]["excerpts_total"] == 2
+    assert lean_bundle["summary"]["whole_value_files_count"] == 1
+    assert lean_bundle["summary"]["projection_files_count"] == 1
+    assert {lw["law_id"] for lw in lean_bundle["crossover"]["law_intersections"]} >= {"A", "D", "P1", "P2", "P3"}
+    # ROI backlog ranks unmodeled/projection files with confirmed critical findings at the top
+    assert lean_bundle["roi_backlog"][0]["path"] in {"app/src/api.cpp", "src/request.cpp"}
+
+    # Verify C++ excerpt line-range awareness: cid_mod (lines 5-7 of api.cpp) is OUTSIDE modeled range [2, 4]!
+    mod_item = next(v for v in lean_bundle["vetted_findings"] if v["claim_id"] == cid_mod)
+    assert mod_item["cpp_excerpt"]["in_modeled_range"] == "outside"
+    assert "unmodeled_frame_copy" in mod_item["cpp_excerpt"]["text"]
+
+    suite = render_report_suite(run_root, runs_dir=run_root.parent)
+    assert set(suite["artifacts"]) == {"metrics", "ror", "model", "perf", "dev", "lean"}
+    html_map = {entry["filename"]: entry["html"] for entry in suite["artifacts"].values()}
+    lean_html = html_map["lean-verification-report.html"]
+    _assert_clean_html(lean_html)
+    assert "timeout_zero_counterexample" in lean_html
+    assert "relay_credits_nonneg" in lean_html
+    assert "Zero-millisecond input triggers fallback branch" in lean_html
+    assert "AxisSwap.lean" in lean_html
+
+    clean_audit = audit_run_html_truth(run_root, rendered_html_by_name=html_map)
+    assert clean_audit.passed is True, clean_audit.format_summary()
+
+    # Tamper 1: Drift excerpt count in KPI -> must fail formalization_counts_match_raw
+    bad_ex = dict(html_map)
+    bad_ex["lean-verification-report.html"] = lean_html.replace(
+        '<div class="kpi-val">2/2</div>', '<div class="kpi-val">1/2</div>', 1
+    )
+    rep_ex = audit_run_html_truth(run_root, rendered_html_by_name=bad_ex)
+    assert rep_ex.passed is False
+    assert any("formalization_counts_match_raw" in c.name for c in rep_ex.failed_checks)
+
+    # Tamper 2: Drift corroborated outcome count -> must fail finding_verification_outcomes_match_raw
+    bad_ver = dict(html_map)
+    bad_ver["lean-verification-report.html"] = re.sub(
+        r'"corroborated_count":\s*1', '"corroborated_count":0', lean_html
+    )
+    rep_ver = audit_run_html_truth(run_root, rendered_html_by_name=bad_ver)
+    assert rep_ver.passed is False
+    assert any("finding_verification_outcomes_match_raw" in c.name for c in rep_ver.failed_checks)
+
+    # Tamper 3: Empty a rendered .lean module <pre> block -> must fail lean_module_code_blocks_non_empty
+    bad_mod = dict(html_map)
+    bad_mod["lean-verification-report.html"] = re.sub(
+        r'(<pre[^>]*\blean-code-pre\b[^>]*>)[\s\S]*?(</pre>)',
+        r"\1<code></code>\2",
+        lean_html,
+        count=1,
+    )
+    rep_mod = audit_run_html_truth(run_root, rendered_html_by_name=bad_mod)
+    assert rep_mod.passed is False
+    assert any("lean_module_code_blocks_non_empty" in c.name for c in rep_mod.failed_checks)
+
+
+def test_lean_verification_pre_lean_historical_and_midflight_states(tmp_path: Path) -> None:
+    from appsec_review.reporting.suite import audit_run_html_truth, write_report_suite
+
+    # (A) Pre-Lean historical run: neither job configured or present -> NOT_APPLICABLE
+    runs_dir = tmp_path / "runs"
+    hist_run = _build_synthetic_run(runs_dir, "2026-12-19-pre-lean")
+    hist_out = tmp_path / "hist-out"
+    write_report_suite(hist_run, out_dir=hist_out, runs_dir=runs_dir, only="lean")
+    hist_html = (hist_out / "lean-verification-report.html").read_text(encoding="utf-8")
+    _assert_clean_html(hist_html)
+    assert "NOT_APPLICABLE" in hist_html
+    hist_audit = audit_run_html_truth(
+        hist_run,
+        rendered_html_by_name={"lean-verification-report.html": hist_html},
+        compare_runs=(hist_run,),
+    )
+    assert hist_audit.passed is True, hist_audit.format_summary()
+
+    # (B) Mid-flight run: job_lean_formalization sealed (15/15, 82 theorems), job_lean_finding_verification PENDING
+    mid_run = runs_dir / "2026-12-21-midflight"
+    (mid_run / "data" / "configuration").mkdir(parents=True)
+    _write_json(
+        mid_run / "data" / "configuration" / "resolved.json",
+        {
+            "run_id": "2026-12-21-midflight",
+            "profile": "copilot-prod-neon-hydrogen",
+            "jobs": {
+                "job_lean_formalization": {"settings": {"enabled": True}},
+                "job_lean_finding_verification": {"settings": {"enabled": True}},
+            },
+        },
+    )
+    _make_sealed_job(
+        mid_run,
+        "job_lean_formalization",
+        terminal_status="SUCCEEDED",
+        outputs={
+            "lean_formalization_summary/lean-formalization-summary.json": {
+                "schema": "appsec-review/lean-formalization-summary/1",
+                "run_id": "2026-12-21-midflight",
+                "status": "verified",
+                "formalization_present": True,
+                "formalization_root": "formalization",
+                "lake_package_dir": "formalization/LEAN",
+                "toolchain": "leanprover/lean4:v4.37.1",
+                "package_name": "photo",
+                "roots": ["Spec", "Albums"],
+                "excerpt_checks": {"script_present": True, "total": 15, "matched": 15, "mismatched": 0, "missing_files": 0},
+                "build_verified": True,
+                "leanchecker_verified": True,
+                "axiom_audit": {"checked": True, "passed": True, "forbidden_axioms_found": [], "declarations_audited": 82},
+                "negative_controls": [{"path": "formalization/counterexamples/AxisSwap.lean", "passed": True, "forbidden_axioms": []}],
+                "cache_published": True,
+                "counts": {"modeled_files_count": 14, "excluded_files_count": 21, "unsupported_files_count": 3, "laws_count": 8, "gaps_count": 0},
+                "gaps": [],
+            },
+            "lean_formalization_coverage/lean-formalization-coverage.json": {
+                "schema": "appsec-review/lean-formalization-coverage/1",
+                "run_id": "2026-12-21-midflight",
+                "status": "available",
+                "files": [
+                    *[
+                        {
+                            "path": f"app/src/wvm_{i}.cpp",
+                            "coverage_status": "Partial",
+                            "model_fidelity": "whole_value_model",
+                            "excerpt_verified": True,
+                            "expected_sha256": f"{i:064x}",
+                            "observed_sha256": f"{i:064x}",
+                            "modeled_line_ranges": [[1, 10]],
+                            "laws": ["D"],
+                            "lean_modules": ["Spec"],
+                            "notes": "whole value",
+                        }
+                        for i in range(1, 4)
+                    ],
+                    *[
+                        {
+                            "path": f"app/src/proj_{i}.cpp",
+                            "coverage_status": "Partial",
+                            "model_fidelity": "projection",
+                            "excerpt_verified": True,
+                            "expected_sha256": f"{100 + i:064x}",
+                            "observed_sha256": f"{100 + i:064x}",
+                            "modeled_line_ranges": [[1, 8]],
+                            "laws": ["A"],
+                            "lean_modules": ["Albums"],
+                            "notes": "projection",
+                        }
+                        for i in range(1, 12)
+                    ],
+                ],
+                "laws": [{"law_id": "A", "lean_modules": ["Albums"], "summary": "Law A"}],
+                "whole_value_models": [],
+                "projections": [],
+            },
+        },
+    )
+    mid_out = tmp_path / "mid-out"
+    write_report_suite(mid_run, out_dir=mid_out, only="lean", compare_runs=(mid_run,))
+    mid_html = (mid_out / "lean-verification-report.html").read_text(encoding="utf-8")
+    _assert_clean_html(mid_html)
+    assert ">15/15<" in mid_html
+    assert ">82<" in mid_html
+    assert "PENDING" in mid_html
+    mid_audit = audit_run_html_truth(
+        mid_run,
+        rendered_html_by_name={"lean-verification-report.html": mid_html},
+        compare_runs=(mid_run,),
+    )
+    assert mid_audit.passed is True, mid_audit.format_summary()
+
+
+def test_lean_verification_live_run_2026_12_21_0003_read_only(tmp_path: Path) -> None:
+    from appsec_review.reporting.suite import audit_run_html_truth, write_report_suite
+
+    live_run = Path("/home/wsollers/projects/appsec-review/runs/2026-12-21-0003")
+    if not (live_run / "jobs" / "job_lean_formalization" / "default" / "current").is_dir():
+        pytest.skip("host run /home/wsollers/projects/appsec-review/runs/2026-12-21-0003 not present")
+
+    lf_cur = live_run / "jobs" / "job_lean_formalization" / "default" / "current"
+    before_lf = _snapshot_tree(lf_cur)
+
+    out_dir = tmp_path / "live-2026-12-21-0003-lean"
+    summary = write_report_suite(
+        live_run,
+        out_dir=out_dir,
+        only="lean",
+        compare_runs=(live_run,),
+    )
+    assert _snapshot_tree(lf_cur) == before_lf
+    assert summary["selected_keys"] == ["lean"]
+
+    html_path = out_dir / "lean-verification-report.html"
+    assert html_path.is_file()
+    html = html_path.read_text(encoding="utf-8")
+    _assert_clean_html(html)
+    assert ">15/15<" in html
+    assert ">82<" in html
+    assert "AxisSwap.lean" in html
+    assert "leanprover/lean4:v4.37.1" in html
+
+    audit = audit_run_html_truth(
+        live_run,
+        rendered_html_by_name={"lean-verification-report.html": html},
+        compare_runs=(live_run,),
+    )
+    assert audit.passed is True, audit.format_summary()
