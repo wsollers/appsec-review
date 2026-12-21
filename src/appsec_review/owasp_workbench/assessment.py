@@ -8,6 +8,7 @@ import copy
 from dataclasses import asdict, fields, replace
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import subprocess
@@ -47,7 +48,17 @@ from appsec_review.observability import PipelineLog
 from appsec_review.retrieval.core import retrieval_caller
 from appsec_review.storage import canonical_json, file_sha256
 from appsec_review.storage.shared import PublicationThreadPoolExecutor, consume_named, publish_named, safe_path
-from .batching import REQUEST_RULE, Part, estimate_tokens, halve_part, plan_parts
+from .batching import (
+    REQUEST_RULE,
+    Part,
+    _slice_package_obligations,
+    assemble,
+    count_supported_obligations,
+    estimate_tokens,
+    halve_part,
+    plan_parts,
+    trim,
+)
 from .evidence import EvidenceResolver, prerequisite_binding, redact
 from .guidance import compose, pin_bundle
 from .obligations import VERSION, procedure_for, subjects
@@ -78,10 +89,28 @@ REVIEWER_DENSE_OUTPUT_TOKENS_PER_OBLIGATION = 6_144
 REVIEWER_SMALL_OUTPUT_TOKENS_PER_OBLIGATION = 1_500
 GEMINI_HIGH_REVIEWER_OUTPUT_TOKENS_PER_OBLIGATION = 10_000
 MAX_PART_WORKERS = 4
+DYNAMIC_POOL_MAX_WORKERS = 10
+COPILOT_MAX_PART_WORKERS = DYNAMIC_POOL_MAX_WORKERS
 
 
 def _reduced_concurrency() -> bool:
     return os.environ.get("APPSEC_REVIEW_REDUCED_CONCURRENCY") == "1"
+
+
+def _effective_part_workers(
+    profile: Mapping[str, Any],
+    *,
+    max_part_workers: int | None = None,
+) -> int:
+    if _reduced_concurrency():
+        return 1
+    if max_part_workers is not None:
+        if isinstance(max_part_workers, bool) or not isinstance(max_part_workers, int) or max_part_workers < 1:
+            raise ValueError("max_part_workers must be a positive integer")
+        return min(DYNAMIC_POOL_MAX_WORKERS, max_part_workers)
+    if str(profile.get("provider") or "").strip() == "copilot-sdk":
+        return DYNAMIC_POOL_MAX_WORKERS
+    return MAX_PART_WORKERS
 
 
 def _step_down_reasoning_on_output_cap(reasoning: object) -> str | None:
@@ -641,6 +670,114 @@ def _effective_max_obligations_per_part(
     return max(1, cap)
 
 
+def _plan_packed_parts(
+    packages: Sequence[Mapping[str, Any]],
+    *,
+    estimate: Any,
+    budget: int,
+    max_supported_obligations: int | None = None,
+) -> list[Part]:
+    """Pack multi-row batches and dense multi-subject rows close to ``max_supported_obligations`` without binary-halving underfill."""
+    if (
+        max_supported_obligations is None
+        or max_supported_obligations < 1
+        or count_supported_obligations(packages) <= max_supported_obligations
+    ):
+        return plan_parts(
+            packages,
+            estimate=estimate,
+            budget=budget,
+            max_supported_obligations=max_supported_obligations,
+        )
+
+    planned: list[Part] = []
+    group: list[Mapping[str, Any]] = []
+    group_supported = 0
+    headroom_budget = max(1, (budget * 4) // 5)
+
+    def _flush_group() -> None:
+        nonlocal group, group_supported
+        if not group:
+            return
+        planned.extend(
+            plan_parts(
+                group,
+                estimate=estimate,
+                budget=budget,
+                max_supported_obligations=max_supported_obligations,
+            )
+        )
+        group = []
+        group_supported = 0
+
+    for pkg in packages:
+        all_obs = list(pkg.get("proof_obligations", ()))
+        supported = [item for item in all_obs if item.get("supported")]
+        pkg_sup_count = len(supported)
+        if pkg_sup_count <= max_supported_obligations:
+            if group and group_supported + pkg_sup_count > max_supported_obligations:
+                _flush_group()
+            group.append(pkg)
+            group_supported += pkg_sup_count
+            continue
+
+        _flush_group()
+        unsupported = [item for item in all_obs if not item.get("supported")]
+        num_chunks = math.ceil(pkg_sup_count / max_supported_obligations)
+        base_sz, rem = divmod(pkg_sup_count, num_chunks)
+        row_id = str(pkg.get("row_id", "row-0"))
+        offset = 0
+        for chunk_idx in range(num_chunks):
+            sz = base_sz + (1 if chunk_idx < rem else 0)
+            slice_sup = supported[offset : offset + sz]
+            offset += sz
+            slice_obs = [*slice_sup, *(unsupported if chunk_idx == 0 else ())]
+            sub_pkg = _slice_package_obligations(pkg, slice_obs)
+            if len(slice_sup) <= 1:
+                planned.extend(
+                    plan_parts(
+                        (sub_pkg,),
+                        estimate=estimate,
+                        budget=budget,
+                        max_supported_obligations=max_supported_obligations,
+                    )
+                )
+                continue
+            sub_view = assemble((sub_pkg,))
+            sub_size = estimate(sub_view)
+            if sub_size <= headroom_budget:
+                planned.append(Part((sub_pkg,), sub_view, sub_size, True))
+                continue
+            sub_trimmed, sub_tiers, sub_after = trim(
+                sub_view,
+                estimate=estimate,
+                budget=headroom_budget,
+                before=sub_size,
+            )
+            if "trimmed" in sub_trimmed:
+                sub_trimmed["trimmed"]["max_input_tokens"] = budget
+            if sub_after <= headroom_budget and "excerpts" not in sub_tiers:
+                names = ", ".join(sub_tiers) if sub_tiers else "nothing trimmable"
+                gap = (
+                    f"input_budget: request estimate {sub_size} tokens exceeded max_input_tokens {budget}; trimmed "
+                    f"{names} to {sub_after} tokens; omitted material stays reachable only through bounded "
+                    "expansion by identity"
+                )
+                planned.append(Part((sub_pkg,), sub_trimmed, sub_after, True, {row_id: (gap,)}))
+            else:
+                planned.extend(
+                    plan_parts(
+                        (sub_pkg,),
+                        estimate=estimate,
+                        budget=budget,
+                        max_supported_obligations=max_supported_obligations,
+                    )
+                )
+
+    _flush_group()
+    return planned
+
+
 def _clone_part_resolver(resolver: EvidenceResolver) -> EvidenceResolver:
     if not hasattr(resolver, "__dict__") or not hasattr(resolver, "metrics"):
         return resolver
@@ -665,6 +802,7 @@ def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, An
                 settings: OwaspSettings, resolver: EvidenceResolver, infer: Infer,
                 fallback_profile: Mapping[str, Any] | None = None,
                 part_pool: PublicationThreadPoolExecutor | None = None,
+                max_part_workers: int | None = None,
                 attempt_id: str = "-", unit_id: str = "validation.assessment",
                 response_remediation_attempts: int | None = None) -> dict[str, Any]:
     """Assess a batch in as many request-sized parts as its input budget needs (D-owasp_control_assessment-1).
@@ -708,7 +846,7 @@ def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, An
         role=role,
         persona=persona_hint,
     )
-    parts = plan_parts(
+    parts = _plan_packed_parts(
         packages,
         estimate=estimate,
         budget=plan_budget,
@@ -786,7 +924,7 @@ def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, An
                 if metrics_snap is not None:
                     part_metrics_by_index[idx] = metrics_snap
     else:
-        effective_part_workers = 1 if _reduced_concurrency() else MAX_PART_WORKERS
+        effective_part_workers = _effective_part_workers(profile, max_part_workers=max_part_workers)
         if len(parts) <= 1 or len(dispatchable_indices) <= 1 or effective_part_workers <= 1:
             for idx in dispatchable_indices:
                 outcomes_by_index[idx] = _investigate_part(
@@ -809,10 +947,7 @@ def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, An
                 )
         else:
             part_worker_count = min(len(parts), len(dispatchable_indices), effective_part_workers)
-            inline_idx = dispatchable_indices[0]
-            helper_indices = dispatchable_indices[1:]
-            helper_workers = max(1, min(len(helper_indices), part_worker_count - 1))
-            part_queue: deque[int] = deque(helper_indices)
+            part_queue: deque[int] = deque(dispatchable_indices)
             part_queue_lock = threading.Lock()
             cancel_event = threading.Event()
 
@@ -831,24 +966,12 @@ def investigate(*, repository_root: Path, run_root: Path, batch: Mapping[str, An
                 return local_outcomes, local_metrics
 
             with PublicationThreadPoolExecutor(
-                max_workers=helper_workers,
+                max_workers=part_worker_count,
                 thread_name_prefix="owasp-part",
             ) as local_pool:
-                futures = [local_pool.submit(_part_worker_loop) for _ in range(helper_workers)]
-                first_exc = None
-                try:
-                    inline_out, inline_metrics = _run_one_part(inline_idx)
-                    outcomes_by_index[inline_idx] = inline_out
-                    if inline_metrics is not None:
-                        part_metrics_by_index[inline_idx] = inline_metrics
-                except BaseException as exc:
-                    first_exc = exc
-                    cancel_event.set()
-                    with part_queue_lock:
-                        part_queue.clear()
-                    for fut in futures:
-                        fut.cancel()
+                futures = [local_pool.submit(_part_worker_loop) for _ in range(part_worker_count)]
                 pending = set(futures)
+                first_exc = None
                 while pending:
                     done, pending = wait(pending, return_when=FIRST_EXCEPTION)
                     for fut in done:
@@ -1817,6 +1940,7 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
               validation_retrieval: Mapping[str, int] | None = None,
               fallback_profile: Mapping[str, Any] | None = None,
               part_pool: PublicationThreadPoolExecutor | None = None,
+              max_part_workers: int | None = None,
               attempt_id: str = "-", unit_id: str = "validation.assessment",
               response_remediation_attempts: int | None = None) -> dict[str, Any]:
     ready = [package for package in packages if any(item.get("supported") for item in package["proof_obligations"])]
@@ -1835,13 +1959,14 @@ def run_batch(*, repository_root: Path, run_root: Path, batch: Mapping[str, Any]
         repository_root=repository_root, run_root=run_root, batch=batch, packages=ready,
         role="control_assessor", profile=worker_profile, fallback_profile=effective_fallback,
         settings=settings, resolver=resolver, infer=infer, part_pool=part_pool,
+        max_part_workers=max_part_workers,
         attempt_id=attempt_id, unit_id=unit_id,
         response_remediation_attempts=response_remediation_attempts) if ready else empty
     # A new request context with the original evidence, no worker answer or transcript.
     reviewer = (
         investigate(repository_root=repository_root, run_root=run_root, batch=batch, packages=ready,
             role="independent_reviewer", profile=reviewer_profile, settings=settings, resolver=resolver, infer=infer,
-            part_pool=part_pool, attempt_id=attempt_id, unit_id=unit_id,
+            part_pool=part_pool, max_part_workers=max_part_workers, attempt_id=attempt_id, unit_id=unit_id,
             response_remediation_attempts=response_remediation_attempts)
         if ready and independent and worker.get("proposal") is not None else empty
     )
