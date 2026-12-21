@@ -49,11 +49,11 @@ narratives for downstream blind verification.
 
 ## Tools
 `coverage`, `find`, `list_codeql_databases`, `query_artifacts`, `query_build_security`,
-`query_call_paths`, `query_cfg_function`, `query_ci_configuration`, `query_code_graph`,
-`query_codeql_neighborhood`, `query_cpg_slice`, `query_dataset_inventory`, `query_debug_symbols`,
-`query_engineering_signals`, `query_guard_dominators`, `query_precomputed`,
-`query_sanitizer_readiness`, `query_syntax`, `query_threat_boundaries`, `read_excerpt`,
-`resolve_evidence`, `search`, `trace`.
+`query_call_paths`, `query_cfg_function`, `query_change_context`, `query_ci_configuration`,
+`query_code_graph`, `query_codeql_neighborhood`, `query_cpg_slice`, `query_dataset_inventory`,
+`query_debug_symbols`, `query_doc_drift`, `query_engineering_signals`, `query_guard_dominators`,
+`query_owasp_gaps`, `query_precomputed`, `query_sanitizer_readiness`, `query_syntax`,
+`query_threat_boundaries`, `read_excerpt`, `resolve_evidence`, `search`, `trace`.
 
 ## Examples
 Area selection frames concrete outside-in and inside-out questions without preselecting a flaw:

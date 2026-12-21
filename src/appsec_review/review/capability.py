@@ -81,9 +81,9 @@ TOOL_INDEXES: Mapping[str, frozenset[str]] = {
     "query_threat_boundaries": frozenset({"precomputed"}),
     "query_owasp_gaps": frozenset({"precomputed"}),
     "query_doc_drift": frozenset({"precomputed", "observations"}),
-    "query_engineering_signals": frozenset({"precomputed"}),
+    "query_engineering_signals": frozenset({"precomputed", "history", "priority", "analysis", "observations", "evidence"}),
     "query_sca_reachability": frozenset({"precomputed", "components", "observations", "inventory"}),
-    "query_sanitizer_readiness": frozenset({"inventory"}),
+    "query_sanitizer_readiness": frozenset({"build_security", "inventory"}),
 }
 INDEX_PARAMETER_TOOLS = frozenset({"search", "find", "coverage"})
 RESOLVE_EVIDENCE = "resolve_evidence"
