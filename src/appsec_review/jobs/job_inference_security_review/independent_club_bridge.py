@@ -913,6 +913,18 @@ MAX_RESULT_BYTES: int = (
     and _TEAMS_MAX_RESULT_BYTES > 0
     else 65_536
 )
+CLUB_VERIFIER_200K_TRANSCRIPT_BYTES: int = 384 * 1024
+CLUB_VERIFIER_LARGE_TRANSCRIPT_BYTES: int = 256 * 1024
+
+
+def club_verifier_transcript_budget(max_input_tokens: int) -> int | None:
+    """Return cumulative transcript byte budget for a ``club_verification`` cell."""
+    tokens = int(max_input_tokens)
+    if tokens >= 200_000:
+        return min(CLUB_VERIFIER_200K_TRANSCRIPT_BYTES, (tokens * 4) // 2)
+    if tokens >= 128_000:
+        return CLUB_VERIFIER_LARGE_TRANSCRIPT_BYTES
+    return None
 
 _FORBIDDEN_VIEW_KEYS: frozenset[str] = frozenset({
     "disputed_by_embedded_blue",
@@ -2535,6 +2547,8 @@ def preverify_independent_club_propositions(
 
         entity_meta_cache: dict[str, dict[str, Any]] = {}
         entity_meta_lock = threading.RLock()
+        caller_entities_cache: dict[Any, Any] = {}
+        caller_entities_lock = threading.RLock()
         inflight_guard = threading.Lock()
         inflight_cells: dict[str, Future[_VerifierCellRun]] = {}
         settled_lock = threading.Lock()
@@ -2575,7 +2589,13 @@ def preverify_independent_club_propositions(
                 for e in area_entry.get("entity_ids", ())
                 if LOGICAL_ID_RE.fullmatch(str(e)) and not str(e).startswith(TOOL_OBSERVATION_PREFIX)
             )
-            caller_ids, caller_edges = lookup_sast_blind_caller_entities(blind_raw_core, prop.affected_entities)
+            caller_ids, caller_edges = lookup_sast_blind_caller_entities(
+                blind_raw_core,
+                prop.affected_entities,
+                proposition_texts=(clean_view["neutral_predicate"],),
+                cache=caller_entities_cache,
+                lock=caller_entities_lock,
+            )
             base_granted_entities = tuple(sorted({
                 *prop.affected_entities,
                 *prop.admitted_evidence_ids,
@@ -2588,15 +2608,49 @@ def preverify_independent_club_propositions(
                 cache=entity_meta_cache,
                 lock=entity_meta_lock,
             )
-            slice_view, labelled_entities = _build_area_view(base_granted_entities, area_paths, entity_meta=v_meta)
+            caller_extra_paths: list[str] = []
+            existing_area_path_set = set(area_paths)
+            for cid_ent in caller_ids:
+                raw_cp = (v_meta.get(cid_ent) or {}).get("path")
+                if raw_cp is not None:
+                    adm_cp = _is_admissible_sast_blind_path(raw_cp)
+                    if adm_cp is not None and adm_cp not in existing_area_path_set and adm_cp not in caller_extra_paths:
+                        caller_extra_paths.append(adm_cp)
+            if caller_extra_paths and "source" in admitted_indexes:
+                blind_seed = bind_cell_core(blind_raw_core, scanner_blind=True)
+                extra_sf_ids: list[str] = []
+                for c_path in caller_extra_paths[:3]:
+                    with contextlib.suppress(Exception):
+                        with retrieval_caller(job_id="job_inference_security_review", caller_kind="club_verifier_callers", if_unset=True):
+                            sf_resp = blind_seed.find(kind="source_file", path=c_path, indexes=("source",), limit=2)
+                        for sf_row in (sf_resp.get("results") or ()) if isinstance(sf_resp, Mapping) else ():
+                            if isinstance(sf_row, Mapping):
+                                sf_id = str(sf_row.get("identity") or "")
+                                if (
+                                    LOGICAL_ID_RE.fullmatch(sf_id)
+                                    and not sf_id.startswith(TOOL_OBSERVATION_PREFIX)
+                                    and sf_id not in base_granted_entities
+                                    and sf_id not in extra_sf_ids
+                                ):
+                                    extra_sf_ids.append(sf_id)
+                if extra_sf_ids:
+                    base_granted_entities = tuple(sorted({*base_granted_entities, *extra_sf_ids}))
+                    v_meta = lookup_sast_blind_entity_meta(
+                        blind_raw_core,
+                        base_granted_entities,
+                        cache=entity_meta_cache,
+                        lock=entity_meta_lock,
+                    )
+            seed_paths = tuple(dict.fromkeys((*area_paths, *caller_extra_paths)))
+            slice_view, labelled_entities = _build_area_view(base_granted_entities, seed_paths, entity_meta=v_meta)
             ver_excerpts = build_inline_module_excerpts(blind_raw_core, labelled_entities)
             peer_ids, peer_excerpts = lookup_sast_blind_dfd_peer_entities(
                 blind_raw_core,
-                area_paths,
+                seed_paths,
                 ver_excerpts,
                 clean_view["neutral_predicate"],
             )
-            effective_paths = area_paths
+            effective_paths = seed_paths
             effective_graph_scopes = prop.graph_scopes
             if peer_ids:
                 granted_entities = tuple(sorted({*base_granted_entities, *peer_ids}))
@@ -2611,7 +2665,7 @@ def preverify_independent_club_propositions(
                     for ex in peer_excerpts
                     if isinstance(ex.get("path"), str) and ex["path"]
                 )
-                effective_paths = tuple(dict.fromkeys((*area_paths, *peer_paths)))
+                effective_paths = tuple(dict.fromkeys((*seed_paths, *peer_paths)))
                 slice_view, labelled_entities = _build_area_view(
                     granted_entities,
                     effective_paths,
@@ -2726,6 +2780,7 @@ def preverify_independent_club_propositions(
                         retry_on_invalid_output=retry.retry_on_invalid_output,
                         backoff_seconds=retry.backoff_seconds,
                         response_remediation_attempts=eff_remediation,
+                        max_transcript_bytes=club_verifier_transcript_budget(active_spec.max_input_tokens),
                         execution_context=CallContext(
                             run_root,
                             unit.job.run_id,
@@ -3292,8 +3347,18 @@ def preverify_independent_club_propositions(
 
             extra_caller_ids: list[str] = []
             extra_caller_edges: list[Mapping[str, Any]] = []
+            reanalysis_texts = (
+                prop.neutral_predicate,
+                *(str(r.get("question") or "") for r in env.raw_verifier_requests[:4]),
+            )
             for offset in range(0, min(len(frontier), 16), 4):
-                c_ids, c_edges = lookup_sast_blind_caller_entities(blind_raw_core, frontier[offset:offset + 4])
+                c_ids, c_edges = lookup_sast_blind_caller_entities(
+                    blind_raw_core,
+                    frontier[offset:offset + 4],
+                    proposition_texts=reanalysis_texts,
+                    cache=caller_entities_cache,
+                    lock=caller_entities_lock,
+                )
                 for cid_ent in c_ids:
                     if (
                         LOGICAL_ID_RE.fullmatch(str(cid_ent))
@@ -4084,6 +4149,8 @@ def verify_independent_club_propositions(
 
 
 __all__ = [
+    "CLUB_VERIFIER_200K_TRANSCRIPT_BYTES",
+    "CLUB_VERIFIER_LARGE_TRANSCRIPT_BYTES",
     "FINDING_PACKAGE_SCHEMA",
     "INDEPENDENT_CLUB_VERIFICATION_SCHEMA",
     "PREVERIFIED_CLUB_PROPOSITIONS_SCHEMA",
@@ -4093,8 +4160,10 @@ __all__ = [
     "IndependentClubVerificationResult",
     "PromotedClubFindings",
     "SynthesizedPromotedClubFinding",
+    "club_verifier_transcript_budget",
     "finalize_independent_club_verification",
     "load_promoted_club_findings",
+    "lookup_sast_blind_caller_entities",
     "lookup_sast_blind_dfd_peer_entities",
     "preverify_independent_club_propositions",
     "synthesize_promoted_club_finding",

@@ -12,7 +12,9 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from concurrent.futures import Future
 import contextlib
+import copy
 import functools
 from dataclasses import dataclass, field, replace
 import json
@@ -41,6 +43,7 @@ from appsec_review.inference.response_remediation import resolve_response_remedi
 from appsec_review.inference.usage import Usage
 from appsec_review.interchange import GapCode, producer_gap
 from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
+from appsec_review.jobs.job_tree_sitter_ast.model import is_vendor_source_path
 from appsec_review.jobs.job_security_tagging.crosswalk import load_crosswalk
 from appsec_review.jobs.job_security_tagging.taxonomy import load_vocabulary
 from appsec_review.retrieval.core import RetrievalCore, retrieval_caller
@@ -74,6 +77,7 @@ from appsec_review.retrieval.model import EntityKind
 from appsec_review.review import obligations
 from appsec_review.review.capability import (
     EXPAND_TOOL,
+    SCANNER_BLIND_FORBIDDEN_INDEXES,
     TOOL_OBSERVATION_PREFIX,
     AuthorityDenied,
     CellCapability,
@@ -1055,6 +1059,417 @@ def build_inline_dfd_threat_context(
     return items
 
 
+_RECOGNIZED_DOC_DRIFT_KINDS: frozenset[str] = frozenset({
+    "missing_auth_middleware",
+    "undocumented_route",
+    "unmapped_declared_operation",
+    "parameter_constraint_drift",
+    "role_or_scope_mismatch",
+})
+_MAX_CLUB_DOC_DRIFT_ITEMS = 6
+_MAX_CLUB_DOC_DRIFT_CHARS = 2_400
+_MAX_CLUB_OWASP_GAP_ITEMS = 6
+_MAX_CLUB_OWASP_GAP_CHARS = 2_400
+_SAST_PROSE_TOKEN_RE = re.compile(
+    r"(?i)\b(?:"
+    + "|".join(re.escape(name) for name in sorted(_SAST_PRODUCER_NAMES | set(SAST_PRODUCER_JOBS)))
+    + r")\b"
+)
+
+
+def audit_sast_blind_read_view(payload: Any) -> tuple[str, ...]:
+    """Return sorted field paths in ``payload`` that leak SAST observations or scanner metadata."""
+    leaks: set[str] = set()
+
+    def _walk(val: Any, cur_path: str) -> None:
+        if isinstance(val, str):
+            if TOOL_OBSERVATION_PREFIX in val:
+                leaks.add(cur_path)
+            elif val == "observations" or val in SAST_PRODUCER_JOBS or val.lower() in _SAST_PRODUCER_NAMES:
+                leaks.add(cur_path)
+            return
+        if isinstance(val, Mapping):
+            if val.get("kind") == "tool_observation" or val.get("index") == "observations":
+                leaks.add(cur_path or "root")
+            for rk, rv in val.items():
+                k = str(rk)
+                child = f"{cur_path}.{k}" if cur_path else k
+                if k in {"tool_observation", "sast_findings"} or TOOL_OBSERVATION_PREFIX in k:
+                    leaks.add(child)
+                _walk(rv, child)
+            return
+        if isinstance(val, (list, tuple)):
+            for i, elem in enumerate(val):
+                _walk(elem, f"{cur_path}[{i}]")
+
+    _walk(payload, "")
+    return tuple(sorted(leaks))
+
+
+def _text_mentions_sast_scanner(text: str) -> bool:
+    if not text:
+        return False
+    return TOOL_OBSERVATION_PREFIX in text or bool(_SAST_PROSE_TOKEN_RE.search(text))
+
+
+def build_inline_doc_drift_context(
+    raw_core: Any,
+    source_paths: Sequence[str],
+    *,
+    area_entities: Sequence[str] = (),
+    max_items: int = _MAX_CLUB_DOC_DRIFT_ITEMS,
+    max_total_chars: int = _MAX_CLUB_DOC_DRIFT_CHARS,
+    meta_out: dict[str, dict[str, Any]] | None = None,
+) -> tuple[list[dict[str, Any]], tuple[str, ...]]:
+    """Fetch compact, 100% SAST-blind architectural/spec ``doc_drift`` facts matching an area."""
+    if raw_core is None or max_items <= 0 or max_total_chars <= 0:
+        return [], ()
+    blind = bind_cell_core(raw_core, scanner_blind=True)
+    if not hasattr(blind, "query_doc_drift"):
+        return [], ()
+
+    area_path_variants: set[str] = set()
+    norm_paths: list[str] = []
+    for raw_sp in source_paths:
+        norm_sp = _normalize_rel_path(raw_sp)
+        if norm_sp and not _is_excluded_target_path(norm_sp) and not _is_excluded_guidance_or_eval_path(norm_sp):
+            if norm_sp not in norm_paths:
+                norm_paths.append(norm_sp)
+            area_path_variants.update(_norm_area_path_variants(norm_sp))
+    area_eid_set = {
+        str(eid)
+        for eid in area_entities
+        if isinstance(eid, str) and LOGICAL_ID_RE.fullmatch(eid) and not eid.startswith(TOOL_OBSERVATION_PREFIX)
+    }
+
+    records: list[dict[str, Any]] = []
+    out_eids: list[str] = []
+    seen_ids: set[str] = set()
+    total_chars = 0
+
+    def _ingest_rows(rows: Sequence[Any], *, require_area_match: bool) -> None:
+        nonlocal total_chars
+        for row in rows:
+            if len(records) >= max_items or total_chars >= max_total_chars:
+                break
+            if not isinstance(row, Mapping) or _row_has_sast_marker(row):
+                continue
+            if row.get("index") == "observations" or row.get("kind") == "tool_observation":
+                continue
+            eid = str(row.get("identity") or "").strip()
+            if not eid or eid in seen_ids or not LOGICAL_ID_RE.fullmatch(eid) or eid.startswith(TOOL_OBSERVATION_PREFIX):
+                continue
+            payload = row.get("payload") if isinstance(row.get("payload"), Mapping) else {}
+            res = payload.get("result") if isinstance(payload.get("result"), Mapping) else payload
+            dk = str(row.get("drift_kind") or res.get("drift_kind") or payload.get("drift_kind") or "").strip()
+            if dk not in _RECOGNIZED_DOC_DRIFT_KINDS:
+                continue
+
+            loc = row.get("location") if isinstance(row.get("location"), Mapping) else {}
+            cand_paths = [
+                loc.get("path"), row.get("path"), payload.get("subject_path"),
+                res.get("handler_path"), res.get("path"), res.get("spec_path"),
+            ]
+            matched_norm_path: str | None = None
+            spec_norm_path = _normalize_rel_path(res.get("spec_path")) if isinstance(res.get("spec_path"), str) else None
+            if spec_norm_path and (_is_excluded_target_path(spec_norm_path) or _is_excluded_guidance_or_eval_path(spec_norm_path)):
+                spec_norm_path = None
+            for cp in cand_paths:
+                if not isinstance(cp, str) or not cp.strip():
+                    continue
+                np = _normalize_rel_path(cp)
+                if np is None or _is_excluded_target_path(np) or _is_excluded_guidance_or_eval_path(np):
+                    continue
+                if matched_norm_path is None:
+                    matched_norm_path = np
+                if area_path_variants and (set(_norm_area_path_variants(np)) & area_path_variants):
+                    matched_norm_path = np
+                    break
+
+            subject_refs = {
+                str(ref)
+                for ref in (payload.get("subject_identity"), res.get("handler_source_id"), res.get("spec_source_id"))
+                if isinstance(ref, str) and LOGICAL_ID_RE.fullmatch(ref) and not ref.startswith(TOOL_OBSERVATION_PREFIX)
+            }
+            if require_area_match:
+                path_matched = bool(
+                    matched_norm_path and area_path_variants
+                    and (set(_norm_area_path_variants(matched_norm_path)) & area_path_variants)
+                )
+                eid_matched = bool(area_eid_set and (subject_refs & area_eid_set))
+                if not path_matched and not eid_matched:
+                    continue
+
+            raw_summary = str(
+                res.get("summary") or res.get("description") or res.get("rationale")
+                or payload.get("summary") or payload.get("message") or row.get("name") or dk
+            ).strip()
+            if _text_mentions_sast_scanner(raw_summary):
+                continue
+
+            entry: dict[str, Any] = {"label": f"A{len(records) + 1}", "drift_kind": dk}
+            if matched_norm_path:
+                entry["path"] = matched_norm_path
+            if spec_norm_path and spec_norm_path != matched_norm_path:
+                entry["spec_path"] = spec_norm_path
+            for field_key in ("route", "method", "operation_id"):
+                fval = res.get(field_key) or payload.get(field_key)
+                if isinstance(fval, str) and fval.strip() and not _text_mentions_sast_scanner(fval):
+                    entry[field_key] = fval.strip()[:120]
+            if raw_summary:
+                entry["summary"] = raw_summary[:280]
+
+            if audit_sast_blind_read_view(entry):
+                continue
+            rendered_len = len(json.dumps(entry, sort_keys=True))
+            if records and total_chars + rendered_len > max_total_chars:
+                break
+            seen_ids.add(eid)
+            total_chars += rendered_len
+            records.append(entry)
+            out_eids.append(eid)
+            if meta_out is not None:
+                m_entry = _extract_meta_from_row(row)
+                if matched_norm_path:
+                    m_entry.setdefault("path", matched_norm_path)
+                meta_out[eid] = m_entry
+
+    raw_max = getattr(getattr(raw_core, "limits", None), "max_results", 20)
+    max_limit = int(raw_max) if isinstance(raw_max, int) and not isinstance(raw_max, bool) and raw_max >= 1 else 20
+    for sp in norm_paths[:8]:
+        if len(records) >= max_items or total_chars >= max_total_chars:
+            break
+        with contextlib.suppress(Exception):
+            with retrieval_caller(job_id=JOB_ID, caller_kind="club_inline_doc_drift", if_unset=True):
+                resp = blind.query_doc_drift(path=sp, limit=min(6, max_limit))
+            _ingest_rows(resp.get("results", ()) if isinstance(resp, Mapping) else (), require_area_match=False)
+
+    if len(records) < max_items and total_chars < max_total_chars and (area_path_variants or area_eid_set):
+        with contextlib.suppress(Exception):
+            with retrieval_caller(job_id=JOB_ID, caller_kind="club_inline_doc_drift", if_unset=True):
+                resp = blind.query_doc_drift(limit=min(20, max_limit))
+            _ingest_rows(resp.get("results", ()) if isinstance(resp, Mapping) else (), require_area_match=True)
+
+    return records, tuple(out_eids)
+
+
+def build_inline_owasp_gaps_context(
+    raw_core: Any,
+    source_paths: Sequence[str],
+    *,
+    component_id: str = "",
+    area_entities: Sequence[str] = (),
+    max_items: int = _MAX_CLUB_OWASP_GAP_ITEMS,
+    max_total_chars: int = _MAX_CLUB_OWASP_GAP_CHARS,
+    meta_out: dict[str, dict[str, Any]] | None = None,
+) -> tuple[list[dict[str, Any]], tuple[str, ...]]:
+    """Fetch compact, 100% SAST-blind ``not_satisfied`` OWASP control gaps matching an area."""
+    if raw_core is None or max_items <= 0 or max_total_chars <= 0:
+        return [], ()
+    blind = bind_cell_core(raw_core, scanner_blind=True)
+    if not hasattr(blind, "query_owasp_gaps"):
+        return [], ()
+
+    area_path_variants: set[str] = set()
+    for raw_sp in source_paths:
+        norm_sp = _normalize_rel_path(raw_sp)
+        if norm_sp and not _is_excluded_target_path(norm_sp) and not _is_excluded_guidance_or_eval_path(norm_sp):
+            area_path_variants.update(_norm_area_path_variants(norm_sp))
+    area_eid_set = {
+        str(eid)
+        for eid in area_entities
+        if isinstance(eid, str) and LOGICAL_ID_RE.fullmatch(eid) and not eid.startswith(TOOL_OBSERVATION_PREFIX)
+    }
+    clean_comp_id = str(component_id or "").strip()
+
+    records: list[dict[str, Any]] = []
+    out_eids: list[str] = []
+    seen_ids: set[str] = set()
+    total_chars = 0
+
+    def _ingest_rows(rows: Sequence[Any], *, require_area_match: bool) -> None:
+        nonlocal total_chars
+        for row in rows:
+            if len(records) >= max_items or total_chars >= max_total_chars:
+                break
+            if not isinstance(row, Mapping):
+                continue
+            if row.get("index") == "observations" or row.get("kind") == "tool_observation":
+                continue
+            eid = str(row.get("identity") or "").strip()
+            if not eid or eid in seen_ids or not LOGICAL_ID_RE.fullmatch(eid) or eid.startswith(TOOL_OBSERVATION_PREFIX):
+                continue
+            if _row_has_sast_marker(row.get("producer")):
+                continue
+            payload = row.get("payload") if isinstance(row.get("payload"), Mapping) else {}
+            if _row_has_sast_marker(payload.get("producer")):
+                continue
+            res = payload.get("result") if isinstance(payload.get("result"), Mapping) else payload
+            status = str(res.get("control_status") or row.get("control_status") or "").strip()
+            if status != "not_satisfied":
+                continue
+
+            raw_evidence = res.get("evidence")
+            blind_paths: list[str] = []
+            blind_ev_ids: set[str] = set()
+            if isinstance(raw_evidence, (list, tuple)) and raw_evidence:
+                for ev in raw_evidence:
+                    if not isinstance(ev, Mapping) or _row_has_sast_marker(ev):
+                        continue
+                    src_id = str(ev.get("source_identity") or "").strip()
+                    if src_id.startswith(TOOL_OBSERVATION_PREFIX):
+                        continue
+                    ev_loc = ev.get("locator") if isinstance(ev.get("locator"), Mapping) else {}
+                    if str(ev_loc.get("kind") or "").lower() == "observation":
+                        continue
+                    if src_id and LOGICAL_ID_RE.fullmatch(src_id):
+                        blind_ev_ids.add(src_id)
+                    ev_path = _normalize_rel_path(ev_loc.get("path")) if isinstance(ev_loc.get("path"), str) else None
+                    if ev_path and not _is_excluded_target_path(ev_path) and not _is_excluded_guidance_or_eval_path(ev_path):
+                        if ev_path not in blind_paths:
+                            blind_paths.append(ev_path)
+                if not blind_ev_ids and not blind_paths:
+                    continue
+
+            row_comp = str(res.get("component_id") or payload.get("component_id") or "").strip()
+            subj_id = str(payload.get("subject_identity") or "").strip()
+            if subj_id.startswith(TOOL_OBSERVATION_PREFIX):
+                continue
+
+            if require_area_match:
+                comp_matched = bool(clean_comp_id and row_comp == clean_comp_id)
+                path_matched = bool(
+                    area_path_variants
+                    and any(set(_norm_area_path_variants(bp)) & area_path_variants for bp in blind_paths)
+                )
+                eid_matched = bool(area_eid_set and ((blind_ev_ids & area_eid_set) or (subj_id in area_eid_set)))
+                if not (comp_matched or path_matched or eid_matched):
+                    continue
+
+            control_id = str(res.get("control_identity") or res.get("control_id") or res.get("asvs_id") or row.get("name") or "").strip()
+            if not control_id or _text_mentions_sast_scanner(control_id):
+                continue
+            raw_summary = str(
+                res.get("summary") or res.get("rationale") or res.get("description")
+                or res.get("title") or payload.get("summary") or ""
+            ).strip()
+            if _text_mentions_sast_scanner(raw_summary):
+                raw_summary = ""
+
+            cwes: list[str] = []
+            for raw_cwe in (res.get("cwes") or res.get("cwe_ids") or ()):
+                norm_c = normalize_cwe(str(raw_cwe)) if raw_cwe is not None else None
+                if norm_c and norm_c not in cwes and len(cwes) < 4:
+                    cwes.append(norm_c)
+
+            entry: dict[str, Any] = {
+                "label": f"A{len(records) + 1}",
+                "control_id": control_id[:160],
+                "control_status": "not_satisfied",
+            }
+            asvs_id = str(res.get("asvs_id") or "").strip()
+            if asvs_id and asvs_id != control_id and not _text_mentions_sast_scanner(asvs_id):
+                entry["asvs_id"] = asvs_id[:64]
+            if row_comp:
+                entry["component_id"] = row_comp[:128]
+            if cwes:
+                entry["cwes"] = cwes
+            if blind_paths:
+                entry["paths"] = blind_paths[:4]
+            if raw_summary:
+                entry["summary"] = raw_summary[:280]
+
+            if audit_sast_blind_read_view(entry):
+                continue
+            rendered_len = len(json.dumps(entry, sort_keys=True))
+            if records and total_chars + rendered_len > max_total_chars:
+                break
+            seen_ids.add(eid)
+            total_chars += rendered_len
+            records.append(entry)
+            out_eids.append(eid)
+            if meta_out is not None:
+                m_entry = _extract_meta_from_row(row)
+                if blind_paths:
+                    m_entry.setdefault("path", blind_paths[0])
+                meta_out[eid] = m_entry
+
+    raw_max = getattr(getattr(raw_core, "limits", None), "max_results", 20)
+    max_limit = int(raw_max) if isinstance(raw_max, int) and not isinstance(raw_max, bool) and raw_max >= 1 else 20
+    if clean_comp_id:
+        with contextlib.suppress(Exception):
+            with retrieval_caller(job_id=JOB_ID, caller_kind="club_inline_owasp_gaps", if_unset=True):
+                resp = blind.query_owasp_gaps(component_id=clean_comp_id, status="not_satisfied", limit=min(12, max_limit))
+            _ingest_rows(resp.get("results", ()) if isinstance(resp, Mapping) else (), require_area_match=False)
+
+    if len(records) < max_items and total_chars < max_total_chars and (clean_comp_id or area_path_variants or area_eid_set):
+        with contextlib.suppress(Exception):
+            with retrieval_caller(job_id=JOB_ID, caller_kind="club_inline_owasp_gaps", if_unset=True):
+                resp = blind.query_owasp_gaps(status="not_satisfied", limit=min(20, max_limit))
+            _ingest_rows(resp.get("results", ()) if isinstance(resp, Mapping) else (), require_area_match=True)
+
+    return records, tuple(out_eids)
+
+
+def build_area_read_view(
+    raw_core: Any,
+    area: ComponentBoardItem,
+    *,
+    extra_entities: Sequence[str] = (),
+    extra_source_paths: Sequence[str] = (),
+    include_excerpts: bool = True,
+) -> dict[str, Any]:
+    """Assemble a bounded, 100% SAST-blind inline area read-view for tool-free Hunt Club turns."""
+    all_paths = tuple(sorted(set((*area.source_paths, *extra_source_paths))))
+    meta_found: dict[str, dict[str, Any]] = {}
+    raw_doc_drift, doc_drift_eids = build_inline_doc_drift_context(
+        raw_core,
+        all_paths,
+        area_entities=(*area.entity_ids, *extra_entities),
+        meta_out=meta_found,
+    )
+    raw_owasp_gaps, owasp_gap_eids = build_inline_owasp_gaps_context(
+        raw_core,
+        all_paths,
+        component_id=area.component_id,
+        area_entities=(*area.entity_ids, *extra_entities),
+        meta_out=meta_found,
+    )
+    merged_extra = tuple(sorted({*extra_entities, *doc_drift_eids, *owasp_gap_eids}))
+    all_entities = _ordered_area_entities(area.entity_ids, merged_extra)
+    meta_map = lookup_sast_blind_entity_meta(raw_core, all_entities, cache=meta_found)
+    _view, labelled_entities = _build_area_view(all_entities, all_paths, entity_meta=meta_map)
+    label_by_eid = {str(ent["entity_id"]): str(ent["label"]) for ent in labelled_entities if "entity_id" in ent}
+
+    doc_drift_facts = [
+        {**rec, "label": label_by_eid.get(eid, rec["label"])}
+        for eid, rec in zip(doc_drift_eids, raw_doc_drift, strict=True)
+    ]
+    owasp_control_gaps = [
+        {**rec, "label": label_by_eid.get(eid, rec["label"])}
+        for eid, rec in zip(owasp_gap_eids, raw_owasp_gaps, strict=True)
+    ]
+    dfd_context = build_inline_dfd_threat_context(raw_core, all_paths, area.shared_boundaries)
+    inline_excerpts = (
+        build_inline_module_excerpts(raw_core, labelled_entities, area_paths=all_paths)
+        if include_excerpts
+        else []
+    )
+    read_view: dict[str, Any] = {
+        "area": relabel_for_model(area.to_dict(), label_by_eid),
+        "area_entities": model_facing_area_entities(labelled_entities),
+        "locator_paths": list(all_paths[:64]),
+        "sast_blind": True,
+        **({"module_dfd_threat_boundaries": dfd_context} if dfd_context else {}),
+        **({"module_doc_drift_facts": doc_drift_facts} if doc_drift_facts else {}),
+        **({"module_owasp_control_gaps": owasp_control_gaps} if owasp_control_gaps else {}),
+        **({"module_source_excerpts": inline_excerpts} if inline_excerpts else {}),
+    }
+    leaks = audit_sast_blind_read_view(read_view)
+    read_view["leaked_sast_fields"] = list(leaks)
+    return read_view
+
+
 _API_ROUTE_TOKEN_RE = re.compile(
     r"""(?:https?://[^\s"'`/]+|(?<![A-Za-z0-9_.-]))(?P<route>/(?:api|v[1-9][0-9]*)/[A-Za-z0-9_./<>:{}-]+)"""
 )
@@ -1222,17 +1637,20 @@ def _core_singleflight_memo(
     key: tuple[Any, ...],
     compute: Callable[[], Any],
 ) -> Any:
-    if not isinstance(raw_core, RetrievalCore):
+    if raw_core is None or getattr(raw_core, "_disable_club_memo", False):
         return compute()
     guard = getattr(raw_core, "_club_memo_guard", None)
     if guard is None:
         with _CORE_MEMO_INIT_LOCK:
             guard = getattr(raw_core, "_club_memo_guard", None)
             if guard is None:
-                guard = threading.Lock()
-                setattr(raw_core, "_club_memo_locks", {})
-                setattr(raw_core, "_club_memo_store", {})
-                setattr(raw_core, "_club_memo_guard", guard)
+                try:
+                    guard = threading.Lock()
+                    setattr(raw_core, "_club_memo_locks", {})
+                    setattr(raw_core, "_club_memo_store", {})
+                    setattr(raw_core, "_club_memo_guard", guard)
+                except (AttributeError, TypeError):
+                    return compute()
     locks: dict[tuple[Any, ...], threading.Lock] = getattr(raw_core, "_club_memo_locks")
     store: dict[tuple[Any, ...], Any] = getattr(raw_core, "_club_memo_store")
     with guard:
@@ -2547,15 +2965,153 @@ def _normalize_callable_query_name(raw_name: Any) -> str | None:
     return name
 
 
+_MEMBER_ACCESS_FIELD_RE = re.compile(
+    r"(?:->|\.)(?P<field>[A-Za-z_][A-Za-z0-9_]{2,63})\b"
+)
+_STATE_PREFIX_IDENT_RE = re.compile(
+    r"\b(?P<field>(?:m_|g_|s_)[A-Za-z0-9_]{2,63})\b"
+)
+_BACKTICK_OR_SNAKE_IDENT_RE = re.compile(
+    r"(?:`(?P<bt>[A-Za-z_][A-Za-z0-9_]{3,63})`|\b(?P<sn>[a-z][a-z0-9]*_[a-z0-9_]{2,55})\b)"
+)
+_FIELD_STOPWORDS: frozenset[str] = frozenset({
+    "c_str", "size", "length", "data", "begin", "end", "find", "rfind", "substr",
+    "push_back", "emplace_back", "pop_back", "append", "insert", "erase", "clear",
+    "empty", "front", "back", "first", "second", "value", "value_or", "has_value",
+    "reset", "release", "get", "set", "strip", "lstrip", "rstrip", "split", "rsplit",
+    "lower", "upper", "format", "encode", "decode", "read", "write", "close", "open",
+    "cpp", "hpp", "cxx", "hxx", "cc", "hh", "json", "toml", "yaml", "yml", "xml",
+    "html", "txt", "sql", "ini", "cfg", "conf", "lock", "java", "py", "rs", "go",
+    "js", "ts", "tsx", "jsx", "exe", "dll", "elf", "bin", "out",
+    "memory_corruption", "command_injection", "sql_injection", "path_traversal",
+    "input_validation", "privilege_escalation", "authentication_bypass",
+    "authorization_bypass", "information_disclosure", "denial_of_service",
+    "race_condition", "use_after_free", "integer_overflow", "buffer_overflow",
+    "format_string", "untrusted_input", "attacker_controlled", "source_file",
+    "entry_point", "sink_site", "call_site", "ast_node", "source_span",
+    "size_t", "ssize_t", "uint8_t", "uint16_t", "uint32_t", "uint64_t",
+    "int8_t", "int16_t", "int32_t", "int64_t", "uintptr_t", "ptrdiff_t",
+})
+
+
+def _extract_second_order_field_tokens(
+    texts: Sequence[str],
+    *,
+    exclude_names: set[str] | None = None,
+    max_tokens: int = 4,
+) -> tuple[str, ...]:
+    excluded = {n.lower() for n in (exclude_names or set()) if n}
+    high_prio: list[str] = []
+    low_prio: list[str] = []
+    seen_low: set[str] = set()
+
+    def _push(target: list[str], raw_tok: str) -> None:
+        tok = raw_tok.strip()
+        low = tok.lower()
+        if (
+            len(tok) < 3
+            or len(tok) > 64
+            or low in seen_low
+            or low in _FIELD_STOPWORDS
+            or low in excluded
+            or low.startswith("asr_")
+        ):
+            return
+        seen_low.add(low)
+        target.append(tok)
+
+    for text in texts:
+        if not isinstance(text, str) or not text:
+            continue
+        for m in _MEMBER_ACCESS_FIELD_RE.finditer(text):
+            end_pos = m.end()
+            if end_pos < len(text) and text[end_pos] == "(":
+                continue
+            _push(high_prio, m.group("field"))
+        for m in _STATE_PREFIX_IDENT_RE.finditer(text):
+            _push(high_prio, m.group("field"))
+        for m in _BACKTICK_OR_SNAKE_IDENT_RE.finditer(text):
+            cand = m.group("bt") or m.group("sn")
+            if cand:
+                _push(low_prio, cand)
+
+    return tuple([*high_prio, *low_prio][:max_tokens])
+
+
+def _clone_caller_edges(edges: Sequence[Mapping[str, Any]]) -> list[dict[str, Any]]:
+    return [copy.deepcopy(dict(edge)) for edge in edges]
+
+
 def lookup_sast_blind_caller_entities(
     raw_core: Any,
     affected_entities: Sequence[str],
     *,
     max_callers: int = 8,
+    proposition_texts: Sequence[str] = (),
+    cache: dict[Any, Any] | None = None,
+    lock: threading.RLock | threading.Lock | None = None,
 ) -> tuple[tuple[str, ...], list[dict[str, Any]]]:
-    """Deterministically look up SAST-blind incoming 1-hop caller entities and call paths."""
+    """Deterministically look up SAST-blind 1-hop callers and 2nd-order field/member writers."""
     if raw_core is None:
         return (), []
+    clean_targets: list[str] = []
+    for eid in affected_entities[:8]:
+        if not isinstance(eid, str) or eid.startswith(TOOL_OBSERVATION_PREFIX) or not LOGICAL_ID_RE.fullmatch(eid):
+            continue
+        if eid not in clean_targets:
+            clean_targets.append(eid)
+    if not clean_targets:
+        return (), []
+
+    norm_prop_tokens = _extract_second_order_field_tokens(proposition_texts)
+    sorted_targets_key = tuple(sorted(clean_targets))
+    cache_key = (sorted_targets_key, norm_prop_tokens, int(max_callers))
+
+    if cache is not None:
+        hit = cache.get(cache_key) if lock is None else None
+        if lock is not None:
+            with lock:
+                hit = cache.get(cache_key)
+        if hit is not None:
+            return hit[0], _clone_caller_edges(hit[1])
+
+    core_dict = getattr(raw_core, "__dict__", {}) if hasattr(raw_core, "__dict__") else {}
+    memo_key = (
+        "club_caller_entities",
+        sorted_targets_key,
+        norm_prop_tokens,
+        int(max_callers),
+        core_dict.get("find"),
+        core_dict.get("search"),
+        core_dict.get("query_code_graph"),
+        core_dict.get("query_call_paths"),
+    )
+    cached_ids, cached_edges = _core_singleflight_memo(
+        raw_core,
+        memo_key,
+        lambda: _lookup_sast_blind_caller_entities_uncached(
+            raw_core,
+            tuple(clean_targets),
+            max_callers=max_callers,
+            prop_field_tokens=norm_prop_tokens,
+        ),
+    )
+    if cache is not None:
+        if lock is not None:
+            with lock:
+                cache.setdefault(cache_key, (cached_ids, cached_edges))
+        else:
+            cache.setdefault(cache_key, (cached_ids, cached_edges))
+    return cached_ids, _clone_caller_edges(cached_edges)
+
+
+def _lookup_sast_blind_caller_entities_uncached(
+    raw_core: Any,
+    clean_targets: tuple[str, ...],
+    *,
+    max_callers: int = 8,
+    prop_field_tokens: tuple[str, ...] = (),
+) -> tuple[tuple[str, ...], tuple[dict[str, Any], ...]]:
     blind = bind_cell_core(raw_core, scanner_blind=True)
     caller_ids: list[str] = []
     caller_edges: list[dict[str, Any]] = []
@@ -2569,15 +3125,6 @@ def lookup_sast_blind_caller_entities(
             and len(caller_ids) < max_callers
         ):
             caller_ids.append(cand)
-
-    clean_targets: list[str] = []
-    for eid in affected_entities[:8]:
-        if not isinstance(eid, str) or eid.startswith(TOOL_OBSERVATION_PREFIX) or not LOGICAL_ID_RE.fullmatch(eid):
-            continue
-        if eid not in clean_targets:
-            clean_targets.append(eid)
-    if not clean_targets:
-        return (), []
 
     resolved_rows: dict[str, Mapping[str, Any]] = {}
     with contextlib.suppress(Exception):
@@ -2912,7 +3459,165 @@ def lookup_sast_blind_caller_entities(
                 elif "hops" in row:
                     edge_entry["hops"] = row["hops"]
                 caller_edges.append(edge_entry)
-    return tuple(caller_ids), caller_edges
+
+    # 2nd-order struct-field / member / state-variable writer lookup (strictly SAST-blind).
+    callable_names = {q.rsplit("::", 1)[-1] for q, _ in cpg_sink_queries if not q.startswith("asr:")}
+    span_texts: list[str] = []
+    target_paths: set[str] = set()
+    for eid in clean_targets:
+        r_row = resolved_rows.get(eid)
+        if not isinstance(r_row, Mapping):
+            continue
+        r_loc = r_row.get("location") if isinstance(r_row.get("location"), Mapping) else {}
+        r_path = _normalize_rel_path(r_loc.get("path")) if isinstance(r_loc.get("path"), str) else None
+        if r_path:
+            target_paths.add(r_path)
+        for text_key in ("text", "excerpt"):
+            t_val = r_row.get(text_key) or (
+                r_row["payload"].get(text_key) if isinstance(r_row.get("payload"), Mapping) else None
+            )
+            if isinstance(t_val, str) and t_val.strip():
+                span_texts.append(t_val)
+        if (
+            not prop_field_tokens
+            and len(span_texts) < 2
+            and r_path
+            and isinstance(r_loc.get("start_line"), int)
+            and r_loc["start_line"] >= 1
+            and hasattr(blind, "read_source_lines")
+        ):
+            s_ln = max(1, int(r_loc["start_line"]) - 2)
+            e_ln = min(s_ln + 28, max(s_ln, int(r_loc.get("end_line") or (s_ln + 24))))
+            with contextlib.suppress(Exception):
+                with retrieval_caller(job_id=JOB_ID, caller_kind="club_verifier_callers", if_unset=True):
+                    sl_res = blind.read_source_lines(path=r_path, start_line=s_ln, end_line=e_ln)
+                sl_doc = sl_res[0] if isinstance(sl_res, tuple) else sl_res
+                if isinstance(sl_doc, Mapping) and isinstance(sl_doc.get("lines"), (list, tuple)):
+                    span_texts.append("\n".join(str(ln) for ln in sl_doc["lines"][:30]))
+
+    field_tokens = _extract_second_order_field_tokens(
+        (*prop_field_tokens, *span_texts),
+        exclude_names=callable_names,
+        max_tokens=4,
+    )
+    if field_tokens and len(caller_ids) < max_callers:
+        blind_indexes = getattr(blind, "indexes", None)
+        sast_blind_search_indexes = tuple(
+            idx
+            for idx in ("source", "symbols", "ast", "graph")
+            if idx not in SCANNER_BLIND_FORBIDDEN_INDEXES
+            and (not isinstance(blind_indexes, (Mapping, set, frozenset, list, tuple)) or idx in blind_indexes)
+        )
+        sast_blind_find_indexes = tuple(
+            idx
+            for idx in ("symbols", "ast", "graph", "source")
+            if idx not in SCANNER_BLIND_FORBIDDEN_INDEXES
+            and (not isinstance(blind_indexes, (Mapping, set, frozenset, list, tuple)) or idx in blind_indexes)
+        )
+        target_set = set(clean_targets)
+        seen_writer_keys: set[tuple[str, str]] = set()
+
+        def _record_field_writer(writer_eid: str, field_tok: str, writer_path: str | None) -> None:
+            if (
+                not isinstance(writer_eid, str)
+                or not LOGICAL_ID_RE.fullmatch(writer_eid)
+                or writer_eid.startswith(TOOL_OBSERVATION_PREFIX)
+                or writer_eid in target_set
+            ):
+                return
+            _add_caller_id(writer_eid)
+            if writer_eid not in caller_ids:
+                return
+            wkey = (writer_eid, field_tok)
+            if wkey not in seen_writer_keys and len(caller_edges) < max_callers:
+                seen_writer_keys.add(wkey)
+                edge_doc: dict[str, Any] = {
+                    "source_id": writer_eid,
+                    "target_id": clean_targets[0],
+                    "edge_kind": "second_order_field_writer",
+                    "field": field_tok,
+                }
+                if writer_path:
+                    edge_doc["path"] = writer_path
+                caller_edges.append(edge_doc)
+
+        for field_tok in field_tokens:
+            if len(caller_ids) >= max_callers:
+                break
+            candidate_rows: list[Mapping[str, Any]] = []
+            if hasattr(blind, "find") and sast_blind_find_indexes:
+                for find_kwargs in (
+                    {"kind": "symbol", "name": field_tok, "indexes": sast_blind_find_indexes, "limit": 4},
+                    {"name": field_tok, "indexes": sast_blind_find_indexes, "limit": 4},
+                ):
+                    with contextlib.suppress(Exception):
+                        with retrieval_caller(job_id=JOB_ID, caller_kind="club_verifier_callers", if_unset=True):
+                            f_resp = blind.find(**find_kwargs)
+                        for f_row in (f_resp.get("results") or ()) if isinstance(f_resp, Mapping) else ():
+                            if isinstance(f_row, Mapping):
+                                candidate_rows.append(f_row)
+                    if candidate_rows:
+                        break
+            if hasattr(blind, "search") and sast_blind_search_indexes:
+                with contextlib.suppress(Exception):
+                    with retrieval_caller(job_id=JOB_ID, caller_kind="club_verifier_callers", if_unset=True):
+                        s_resp = blind.search(query=field_tok, indexes=sast_blind_search_indexes, limit=6)
+                    for s_row in (s_resp.get("results") or ()) if isinstance(s_resp, Mapping) else ():
+                        if isinstance(s_row, Mapping):
+                            candidate_rows.append(s_row)
+
+            writer_files_seen: list[str] = []
+            for crow in candidate_rows:
+                if len(caller_ids) >= max_callers:
+                    break
+                if _row_has_sast_marker(crow):
+                    continue
+                ceid = str(crow.get("identity") or "").strip()
+                ckind = str(crow.get("kind") or "").strip()
+                if (
+                    not LOGICAL_ID_RE.fullmatch(ceid)
+                    or ceid.startswith(TOOL_OBSERVATION_PREFIX)
+                    or ckind == "tool_observation"
+                    or crow.get("index") == "observations"
+                ):
+                    continue
+                cloc = crow.get("location") if isinstance(crow.get("location"), Mapping) else {}
+                raw_cp = cloc.get("path") or (
+                    crow["payload"].get("path") if isinstance(crow.get("payload"), Mapping) else None
+                ) or (crow.get("name") if ckind == "source_file" else None)
+                norm_cp = _normalize_rel_path(raw_cp) if isinstance(raw_cp, str) else None
+                if norm_cp is not None and (
+                    _is_excluded_target_path(norm_cp)
+                    or _is_excluded_guidance_or_eval_path(norm_cp)
+                    or is_vendor_source_path(norm_cp)
+                ):
+                    continue
+                if norm_cp and norm_cp not in writer_files_seen and len(writer_files_seen) < 3:
+                    writer_files_seen.append(norm_cp)
+                if ckind != "source_file":
+                    _record_field_writer(ceid, field_tok, norm_cp)
+                elif norm_cp and norm_cp not in target_paths:
+                    _record_field_writer(ceid, field_tok, norm_cp)
+
+            if hasattr(blind, "find") and sast_blind_find_indexes:
+                sym_idxs = tuple(i for i in ("symbols", "graph") if i in sast_blind_find_indexes) or sast_blind_find_indexes
+                for w_path in writer_files_seen[:2]:
+                    if len(caller_ids) >= max_callers:
+                        break
+                    with contextlib.suppress(Exception):
+                        with retrieval_caller(job_id=JOB_ID, caller_kind="club_verifier_callers", if_unset=True):
+                            sym_resp = blind.find(kind="symbol", path=w_path, indexes=sym_idxs, limit=6)
+                        for srow in (sym_resp.get("results") or ()) if isinstance(sym_resp, Mapping) else ():
+                            if not isinstance(srow, Mapping) or _row_has_sast_marker(srow):
+                                continue
+                            seid = str(srow.get("identity") or "").strip()
+                            sname = _normalize_callable_query_name(srow.get("name")) or ""
+                            if seid and seid not in target_set and sname.rsplit("::", 1)[-1] not in callable_names:
+                                _record_field_writer(seid, field_tok, w_path)
+                                if len(caller_ids) >= max_callers:
+                                    break
+
+    return tuple(caller_ids), tuple(caller_edges)
 
 
 def _clamp_str(val: Any, max_len: int, default: str = "unspecified") -> str:
@@ -4269,6 +4974,7 @@ class _AssignmentOutcome:
 class _TeamDiscoveryTurn:
     team: TeamRegistration
     iteration: int
+    empty_retries: int = 0
 
 
 @dataclass(slots=True)
@@ -4412,10 +5118,14 @@ class ClubManager:
         self._excerpts_cache: dict[tuple[Any, ...], list[dict[str, Any]]] = {}
         self._raw_seed_excerpts_cache: dict[tuple[tuple[str, ...], tuple[str, ...]], list[dict[str, Any]]] = {}
         self._dfd_context_cache: dict[tuple[tuple[str, ...], tuple[str, ...]], list[dict[str, Any]]] = {}
+        self._doc_drift_cache: dict[tuple[Any, ...], tuple[list[dict[str, Any]], tuple[str, ...]]] = {}
+        self._owasp_gaps_cache: dict[tuple[Any, ...], tuple[list[dict[str, Any]], tuple[str, ...]]] = {}
+        self._caller_entities_cache: dict[Any, Any] = {}
         self._dfd_route_peers_cache: dict[str | tuple[str, ...], tuple[tuple[str, ...], tuple[dict[str, Any], ...]]] = {}
         self._contract_excerpts_cache: dict[tuple[str, ...], tuple[list[dict[str, Any]], tuple[str, ...]]] = {}
         self._selecting_areas: set[str] = set()
         self._answering_message_ids: set[str] = set()
+        self._stealable_runners: dict[str, tuple[str, Callable[[ExecutionToken, AssignmentLease], _AssignmentOutcome], Future[_AssignmentOutcome]]] = {}
 
         self._reconciliations_by_key: dict[tuple[str, str], dict[str, Any]] = {}
         self._blue_challenges: list[BlueChallengeRecord] = []
@@ -4442,6 +5152,11 @@ class ClubManager:
         self._teams: tuple[TeamRegistration, ...] = tuple(
             self._store.register_team(idx) for idx in range(settings.teams)
         )
+        self._participant_tokens: dict[str, ExecutionToken] = {
+            tok.participant_id: tok
+            for t in self._teams
+            for tok in t.tokens()
+        }
 
     @property
     def settings(self) -> IndependentClubSettings:
@@ -4607,6 +5322,143 @@ class ClubManager:
             with self._lock:
                 self._dfd_context_cache[key] = computed
             return [dict(item) for item in computed]
+
+    def _cached_doc_drift_context(
+        self,
+        all_paths: tuple[str, ...],
+        area_entities: Sequence[str],
+        *,
+        area_id: str = "",
+    ) -> tuple[list[dict[str, Any]], tuple[str, ...]]:
+        key = ("doc_drift", area_id, all_paths)
+        with self._lock:
+            hit = self._doc_drift_cache.get(key)
+        if hit is not None:
+            return [dict(item) for item in hit[0]], hit[1]
+        with self._key_lock(("doc_drift_context", key)):
+            with self._lock:
+                hit = self._doc_drift_cache.get(key)
+            if hit is not None:
+                return [dict(item) for item in hit[0]], hit[1]
+            meta_found: dict[str, dict[str, Any]] = {}
+            records, eids = build_inline_doc_drift_context(
+                self._core,
+                all_paths,
+                area_entities=area_entities,
+                meta_out=meta_found,
+            )
+            with self._lock:
+                if meta_found:
+                    self._entity_meta_cache.update(meta_found)
+                self._doc_drift_cache[key] = (records, eids)
+            return [dict(item) for item in records], eids
+
+    def _cached_owasp_gaps_context(
+        self,
+        all_paths: tuple[str, ...],
+        component_id: str,
+        area_entities: Sequence[str],
+        *,
+        area_id: str = "",
+    ) -> tuple[list[dict[str, Any]], tuple[str, ...]]:
+        key = ("owasp_gaps", area_id, component_id, all_paths)
+        with self._lock:
+            hit = self._owasp_gaps_cache.get(key)
+        if hit is not None:
+            return [dict(item) for item in hit[0]], hit[1]
+        with self._key_lock(("owasp_gaps_context", key)):
+            with self._lock:
+                hit = self._owasp_gaps_cache.get(key)
+            if hit is not None:
+                return [dict(item) for item in hit[0]], hit[1]
+            meta_found: dict[str, dict[str, Any]] = {}
+            records, eids = build_inline_owasp_gaps_context(
+                self._core,
+                all_paths,
+                component_id=component_id,
+                area_entities=area_entities,
+                meta_out=meta_found,
+            )
+            with self._lock:
+                if meta_found:
+                    self._entity_meta_cache.update(meta_found)
+                self._owasp_gaps_cache[key] = (records, eids)
+            return [dict(item) for item in records], eids
+
+    def _register_stealable_assignment(
+        self,
+        owner_token: ExecutionToken,
+        *,
+        logical_key: str,
+        area_id: str,
+        phase_name: str,
+        runner: Callable[[ExecutionToken, AssignmentLease], _AssignmentOutcome],
+    ) -> tuple[str, Future[_AssignmentOutcome]]:
+        asg_id = self._store.create_planned_assignment(
+            owner_token,
+            logical_key=logical_key,
+            area_id=area_id,
+            phase_name=phase_name,
+        )
+        fut: Future[_AssignmentOutcome] = Future()
+        with self._lock:
+            existing = self._stealable_runners.get(asg_id)
+            if existing is not None:
+                return asg_id, existing[2]
+            self._stealable_runners[asg_id] = (phase_name, runner, fut)
+        return asg_id, fut
+
+    def _claim_and_execute_one_stealable(
+        self,
+        team: TeamRegistration,
+        *,
+        allow_cross_team: bool = True,
+    ) -> bool:
+        if self._store.is_expired() or not self._budget.can_reserve_turn()[0]:
+            return False
+        with self._lock:
+            if not self._stealable_runners:
+                return False
+            active_phases = tuple({entry[0] for entry in self._stealable_runners.values()})
+        lease = self._store.claim_next_runnable_assignment(
+            team,
+            allow_cross_team=allow_cross_team,
+            phase_names=active_phases,
+        )
+        if lease is None:
+            return False
+        with self._lock:
+            entry = self._stealable_runners.pop(lease.assignment_id, None)
+        if entry is None:
+            return False
+        _phase, runner, fut = entry
+        claimant_token = self._participant_tokens.get(
+            lease.participant_id,
+            team.token_for_role(Role(lease.role)),
+        )
+        try:
+            outcome = runner(claimant_token, lease)
+        except BaseException as exc:
+            if not fut.done():
+                fut.set_exception(exc)
+            raise
+        if not fut.done():
+            fut.set_result(outcome)
+        return True
+
+    def _drain_stealable_assignments_for_team(
+        self,
+        team: TeamRegistration,
+        *,
+        allow_cross_team: bool = True,
+        max_claims: int = 32,
+    ) -> int:
+        claimed_total = 0
+        for _ in range(max_claims):
+            if not self._claim_and_execute_one_stealable(team, allow_cross_team=allow_cross_team):
+                break
+            claimed_total += 1
+        return claimed_total
 
     def _cached_area_constructs(
         self,
@@ -4986,6 +5838,7 @@ class ClubManager:
         reasoning_override: str | None = None,
         on_lease_acquired: Callable[[], None] | None = None,
         record_failure_gap: bool = True,
+        preclaimed_lease: AssignmentLease | None = None,
     ) -> _AssignmentOutcome:
         model_cfg = (
             model_cfg_override
@@ -4999,11 +5852,15 @@ class ClubManager:
         )
         with self.acquire_model_inflight_slot(model_cfg.model):
             try:
-                lease = self._store.begin_assignment(
-                    token,
-                    logical_key=logical_key,
-                    area_id=area.area_id,
-                    phase_name=phase_name,
+                lease = (
+                    preclaimed_lease
+                    if preclaimed_lease is not None
+                    else self._store.begin_assignment(
+                        token,
+                        logical_key=logical_key,
+                        area_id=area.area_id,
+                        phase_name=phase_name,
+                    )
                 )
             finally:
                 if on_lease_acquired is not None:
@@ -5099,9 +5956,22 @@ class ClubManager:
                     base_seed_excerpts,
                     area_id=area.area_id,
                 )
+                raw_doc_drift, doc_drift_eids = self._cached_doc_drift_context(
+                    all_paths,
+                    (*area.entity_ids, *extra_entities),
+                    area_id=area.area_id,
+                )
+                raw_owasp_gaps, owasp_gap_eids = self._cached_owasp_gaps_context(
+                    all_paths,
+                    area.component_id,
+                    (*area.entity_ids, *extra_entities),
+                    area_id=area.area_id,
+                )
             else:
                 raw_contract_excerpts, contract_entity_ids = [], ()
                 peer_entity_ids, raw_dfd_route_peers = (), []
+                raw_doc_drift, doc_drift_eids = [], ()
+                raw_owasp_gaps, owasp_gap_eids = [], ()
             eff_extra_entities = (
                 tuple(sorted({
                     *extra_entities,
@@ -5109,8 +5979,17 @@ class ClubManager:
                     *bin_entity_ids,
                     *contract_entity_ids,
                     *peer_entity_ids,
+                    *doc_drift_eids,
+                    *owasp_gap_eids,
                 }))
-                if (area_construct_ids or bin_entity_ids or contract_entity_ids or peer_entity_ids)
+                if (
+                    area_construct_ids
+                    or bin_entity_ids
+                    or contract_entity_ids
+                    or peer_entity_ids
+                    or doc_drift_eids
+                    or owasp_gap_eids
+                )
                 else extra_entities
             )
             eff_max_turns_override = (
@@ -5215,6 +6094,14 @@ class ClubManager:
                 {**rec, "label": label_by_eid.get(eid, rec["label"])}
                 for eid, rec in zip(contract_entity_ids, raw_contract_excerpts, strict=True)
             ]
+            doc_drift_facts = [
+                {**rec, "label": label_by_eid.get(eid, rec["label"])}
+                for eid, rec in zip(doc_drift_eids, raw_doc_drift, strict=True)
+            ]
+            owasp_control_gaps = [
+                {**rec, "label": label_by_eid.get(eid, rec["label"])}
+                for eid, rec in zip(owasp_gap_eids, raw_owasp_gaps, strict=True)
+            ]
             dfd_route_peers: list[dict[str, Any]] = []
             for peer_rec in relabel_for_model(raw_dfd_route_peers, label_by_eid):
                 clean_peer = {k: v for k, v in peer_rec.items() if not (isinstance(v, str) and v.startswith("asr:"))}
@@ -5239,6 +6126,8 @@ class ClubManager:
                 **({"module_dfd_threat_boundaries": dfd_context} if dfd_context else {}),
                 **({"module_dfd_route_peers": dfd_route_peers} if dfd_route_peers else {}),
                 **({"module_contract_excerpts": contract_excerpts} if contract_excerpts else {}),
+                **({"module_doc_drift_facts": doc_drift_facts} if doc_drift_facts else {}),
+                **({"module_owasp_control_gaps": owasp_control_gaps} if owasp_control_gaps else {}),
                 **({"asvs_mitre_crosswalk": asvs_crosswalk} if asvs_crosswalk else {}),
                 **({"module_binary_dissection": bin_dissection} if bin_dissection else {}),
                 **({"compiled_debug_layouts": compiled_debug_layouts} if compiled_debug_layouts else {}),
@@ -5696,7 +6585,11 @@ class ClubManager:
                     output_schema=LEAD_SELECTION_OUTPUT_SCHEMA,
                     expander=_make_selection_expander(
                         self._schemas,
-                        allowed_area_ids=[str(entry["area_id"]) for entry in available],
+                        allowed_area_ids=(
+                            [str(entry["area_id"]) for entry in candidate_entries[:8]]
+                            if attempt_idx == 0 and candidate_entries
+                            else [str(entry["area_id"]) for entry in available]
+                        ),
                     ),
                     extra_entities=union_entities,
                     extra_source_paths=union_paths,
@@ -6884,15 +7777,19 @@ class ClubManager:
             finally:
                 outside_lease_ready.set()
 
-        def _run_inside() -> _AssignmentOutcome:
-            outside_lease_ready.wait()
+        inside_logical_key = f"inside_out|{team.team_id}|{area.area_id}"
+
+        def _exec_inside_claimed(
+            claimant_tok: ExecutionToken,
+            claimed_lease: AssignmentLease | None = None,
+        ) -> _AssignmentOutcome:
             return self._execute_assignment(
-                token=team.inside_out,
-                team_id=team.team_id,
+                token=claimant_tok,
+                team_id=claimant_tok.team_id or team.team_id,
                 role=Role.CLUB_INSIDE_OUT_REVIEWER,
                 persona=inside_persona,
                 area=area,
-                logical_key=f"inside_out|{team.team_id}|{area.area_id}",
+                logical_key=inside_logical_key,
                 phase_name="inside_out_reading",
                 task=TASK_INSIDE_OUT,
                 round_num=0,
@@ -6911,7 +7808,36 @@ class ClubManager:
                 ),
                 max_turns_override=1,
                 max_queries_override=0,
+                preclaimed_lease=claimed_lease,
             )
+
+        inside_asg_id, inside_fut = self._register_stealable_assignment(
+            team.inside_out,
+            logical_key=inside_logical_key,
+            area_id=area.area_id,
+            phase_name="inside_out_reading",
+            runner=_exec_inside_claimed,
+        )
+
+        def _run_inside() -> _AssignmentOutcome:
+            outside_lease_ready.wait()
+            if not inside_fut.done():
+                self._claim_and_execute_one_stealable(team, allow_cross_team=False)
+            if not inside_fut.done():
+                with self._lock:
+                    popped = self._stealable_runners.pop(inside_asg_id, None)
+                if popped is not None:
+                    _ph, runner_fn, f_obj = popped
+                    direct_lease = self._store.begin_assignment(
+                        team.inside_out,
+                        logical_key=inside_logical_key,
+                        area_id=area.area_id,
+                        phase_name="inside_out_reading",
+                    )
+                    res_direct = runner_fn(team.inside_out, direct_lease)
+                    if not f_obj.done():
+                        f_obj.set_result(res_direct)
+            return inside_fut.result()
 
         if self._helper_pool is not None:
             f_in = self._helper_pool.submit(_run_inside)
@@ -6923,10 +7849,13 @@ class ClubManager:
                 out_res = _run_outside()
                 in_res = f_in.result()
 
+        out_exec_token = self._participant_tokens.get(out_res.lease.participant_id, team.outside_in)
+        in_exec_token = self._participant_tokens.get(in_res.lease.participant_id, team.inside_out)
+
         # Seal each valid directional observation immediately before any peer exchange!
         for rev_token, rev_res, rev_persona, rev_dir in (
-            (team.outside_in, out_res, outside_persona, ReadingDirection.OUTSIDE_IN),
-            (team.inside_out, in_res, inside_persona, ReadingDirection.INSIDE_OUT),
+            (out_exec_token, out_res, outside_persona, ReadingDirection.OUTSIDE_IN),
+            (in_exec_token, in_res, inside_persona, ReadingDirection.INSIDE_OUT),
         ):
             if rev_res.succeeded and rev_res.payload is not None and rev_res.lease.attempt_id is not None:
                 raw_obs = rev_res.payload
@@ -6966,7 +7895,7 @@ class ClubManager:
 
         if not self._store.are_both_observations_sealed(team.team_id, area.area_id):
             # One or both directional readers failed; never turn reader failure into NO_CLAIM!
-            for rev_token, rev_res in ((team.outside_in, out_res), (team.inside_out, in_res)):
+            for rev_token, rev_res in ((out_exec_token, out_res), (in_exec_token, in_res)):
                 if rev_res.succeeded and rev_res.lease.attempt_id is not None and not rev_res.returned_before_cutoff:
                     self._store.finalize_assignment(
                         rev_token,
@@ -7005,7 +7934,7 @@ class ClubManager:
         }))
 
         # Mark both reviewer returns included in Lead's reconciliation dispatch and finalize them.
-        for rev_token, rev_res in ((team.outside_in, out_res), (team.inside_out, in_res)):
+        for rev_token, rev_res in ((out_exec_token, out_res), (in_exec_token, in_res)):
             if rev_res.lease.attempt_id is not None:
                 self._store.mark_included_in_dispatch(
                     team.lead,
@@ -7422,23 +8351,28 @@ class ClubManager:
         team: TeamRegistration,
         next_iteration: int,
         handle: PipelineHandle,
+        *,
+        empty_retries: int = 0,
     ) -> None:
         if self._store.is_expired() or not self._budget.can_reserve_turn()[0]:
             return
+        can_claim_more = True
         with self._lock:
             if self._claimed_areas_count >= self._settings.max_areas_per_run:
+                can_claim_more = False
+        if can_claim_more:
+            board_now = self._store.list_board()
+            if any(entry.get("state") == AreaState.AVAILABLE.value for entry in board_now):
+                handle.submit_discovery(
+                    _TeamDiscoveryTurn(team=team, iteration=next_iteration, empty_retries=empty_retries),
+                    spool_payload={
+                        "kind": "discovery",
+                        "team_id": team.team_id,
+                        "iteration": next_iteration,
+                    },
+                )
                 return
-        board_now = self._store.list_board()
-        if not any(entry.get("state") == AreaState.AVAILABLE.value for entry in board_now):
-            return
-        handle.submit_discovery(
-            _TeamDiscoveryTurn(team=team, iteration=next_iteration),
-            spool_payload={
-                "kind": "discovery",
-                "team_id": team.team_id,
-                "iteration": next_iteration,
-            },
-        )
+        self._drain_stealable_assignments_for_team(team, allow_cross_team=True)
 
     def _compute_area_propositions_digest(self, props_list: Sequence[Mapping[str, Any]]) -> str:
         """Compute prose-invariant canonical structural digest of propositions (claim_id, affected, citations)."""
@@ -7582,6 +8516,8 @@ class ClubManager:
                 extra_id_markers.append(ch_rec.challenge_id)
                 extra_id_markers.append(ch_rec.assignment_id)
                 extra_id_markers.append(ch_rec.attempt_id)
+                extra_id_markers.append(ch_rec.participant_id)
+                extra_id_markers.append(ch_rec.team_id)
             if state.reanalysis_ticket is not None:
                 extra_id_markers.append(state.reanalysis_ticket.ticket_id)
 
@@ -7638,14 +8574,28 @@ class ClubManager:
         iteration = turn.iteration
         if self._store.is_expired() or not self._budget.can_reserve_turn()[0]:
             return
+        can_claim_more = True
         with self._lock:
             if self._claimed_areas_count >= self._settings.max_areas_per_run:
-                return
+                can_claim_more = False
+        if not can_claim_more:
+            self._drain_stealable_assignments_for_team(team, allow_cross_team=True)
+            return
         board_now = self._store.list_board()
         if not any(entry.get("state") == AreaState.AVAILABLE.value for entry in board_now):
+            self._drain_stealable_assignments_for_team(team, allow_cross_team=True)
             return
         claimed_area, sel_payload, sel_outcome = self._select_and_claim_area(team, iteration)
         if claimed_area is None or sel_payload is None:
+            if turn.empty_retries < 2:
+                self._enqueue_next_discovery_if_eligible(
+                    team,
+                    iteration + 1,
+                    handle,
+                    empty_retries=turn.empty_retries + 1,
+                )
+            else:
+                self._drain_stealable_assignments_for_team(team, allow_cross_team=True)
             return
 
         handle.record_transition(
@@ -7809,61 +8759,96 @@ class ClubManager:
             )
             blue_outcomes.append(single_out)
         else:
-            lease_ready = [threading.Event() for _ in range(len(batches))]
-            lease_ready[0].set()
+            batch_specs: list[tuple[str, str, Future[_AssignmentOutcome]]] = []
+            for batch_idx in range(len(batches)):
+                b_key = f"{blue_logical_key}|batch{batch_idx}"
 
-            def _run_blue_batch(batch_idx: int) -> _AssignmentOutcome:
-                batch_indices = batches[batch_idx]
-                batch_prop_ids = {pidx: prop_ids_by_idx[pidx] for pidx in batch_indices}
-                next_event = lease_ready[batch_idx + 1] if batch_idx + 1 < len(batches) else None
-                try:
-                    if batch_idx > 0:
-                        lease_ready[batch_idx].wait()
-                    return self._execute_assignment(
-                        token=team.blue,
-                        team_id=team.team_id,
-                        role=Role.CLUB_BLUE_CHALLENGER,
-                        persona=blue_persona,
-                        area=area,
-                        logical_key=f"{blue_logical_key}|batch{batch_idx}",
-                        phase_name=blue_phase_name,
-                        task=TASK_BLUE_CHALLENGE,
-                        round_num=bounce_index,
-                        task_input=_build_blue_batch_input(batch_indices),
-                        output_schema=BLUE_CHALLENGE_OUTPUT_SCHEMA,
-                        expander=_make_blue_expander(
-                            self._schemas,
-                            len(props_list),
-                            single_proposition_index=batch_indices[0] if len(batch_indices) == 1 else None,
-                            allowed_indices=batch_indices,
-                            proposition_ids_by_index=batch_prop_ids,
-                        ),
-                        extra_entities=tuple(sorted({
-                            *state.rec_extra_entities,
-                            *(c for pidx in batch_indices for c in _prop_cites_for(props_list[pidx])),
-                        })),
-                        extra_source_paths=state.extra_source_paths,
-                        auto_finalize_lifecycle=AssignmentLifecycle.SIGNED_OFF_FINAL,
-                        max_turns_override=1,
-                        max_queries_override=0,
-                        on_lease_acquired=next_event.set if next_event is not None else None,
-                    )
-                finally:
-                    if next_event is not None:
-                        next_event.set()
+                def _make_batch_runner(b_idx: int, l_key: str) -> Callable[[ExecutionToken, AssignmentLease], _AssignmentOutcome]:
+                    b_indices = batches[b_idx]
+                    b_prop_ids = {pidx: prop_ids_by_idx[pidx] for pidx in b_indices}
+
+                    def _exec_batch(claimant_tok: ExecutionToken, claimed_lease: AssignmentLease) -> _AssignmentOutcome:
+                        return self._execute_assignment(
+                            token=claimant_tok,
+                            team_id=claimant_tok.team_id or team.team_id,
+                            role=Role.CLUB_BLUE_CHALLENGER,
+                            persona=blue_persona,
+                            area=area,
+                            logical_key=l_key,
+                            phase_name=blue_phase_name,
+                            task=TASK_BLUE_CHALLENGE,
+                            round_num=bounce_index,
+                            task_input=_build_blue_batch_input(b_indices),
+                            output_schema=BLUE_CHALLENGE_OUTPUT_SCHEMA,
+                            expander=_make_blue_expander(
+                                self._schemas,
+                                len(props_list),
+                                single_proposition_index=b_indices[0] if len(b_indices) == 1 else None,
+                                allowed_indices=b_indices,
+                                proposition_ids_by_index=b_prop_ids,
+                            ),
+                            extra_entities=tuple(sorted({
+                                *state.rec_extra_entities,
+                                *(c for pidx in b_indices for c in _prop_cites_for(props_list[pidx])),
+                            })),
+                            extra_source_paths=state.extra_source_paths,
+                            auto_finalize_lifecycle=AssignmentLifecycle.SIGNED_OFF_FINAL,
+                            max_turns_override=1,
+                            max_queries_override=0,
+                            preclaimed_lease=claimed_lease,
+                        )
+
+                    return _exec_batch
+
+                asg_id_b, fut_b = self._register_stealable_assignment(
+                    team.blue,
+                    logical_key=b_key,
+                    area_id=area.area_id,
+                    phase_name=blue_phase_name,
+                    runner=_make_batch_runner(batch_idx, b_key),
+                )
+                batch_specs.append((asg_id_b, b_key, fut_b))
+
+            stealer_teams = [*[t for t in self._teams if t.team_id != team.team_id], team]
+
+            def _steal_worker(worker_slot: int) -> None:
+                cand_team = stealer_teams[worker_slot % len(stealer_teams)]
+                self._drain_stealable_assignments_for_team(cand_team, allow_cross_team=True)
 
             if self._helper_pool is not None:
-                tail_futures = [self._helper_pool.submit(_run_blue_batch, idx) for idx in range(1, len(batches))]
-                first_out = _run_blue_batch(0)
-                blue_outcomes = [first_out, *(fut.result() for fut in tail_futures)]
+                helper_futs = [
+                    self._helper_pool.submit(_steal_worker, idx)
+                    for idx in range(min(len(batches) - 1, max(1, len(self._teams))))
+                ]
+                self._drain_stealable_assignments_for_team(team, allow_cross_team=True)
+                for h_fut in helper_futs:
+                    h_fut.result()
             else:
                 with PublicationThreadPoolExecutor(
-                    max_workers=max(1, min(len(batches) - 1, 3)),
+                    max_workers=max(1, min(len(batches) - 1, max(3, len(self._teams)))),
                     thread_name_prefix=f"club-blue-{team.team_index}",
                 ) as blue_pool:
-                    tail_futures = [blue_pool.submit(_run_blue_batch, idx) for idx in range(1, len(batches))]
-                    first_out = _run_blue_batch(0)
-                    blue_outcomes = [first_out, *(fut.result() for fut in tail_futures)]
+                    helper_futs = [blue_pool.submit(_steal_worker, idx) for idx in range(len(batches) - 1)]
+                    self._drain_stealable_assignments_for_team(team, allow_cross_team=True)
+                    for h_fut in helper_futs:
+                        h_fut.result()
+
+            for asg_id_b, b_key, fut_b in batch_specs:
+                if not fut_b.done():
+                    with self._lock:
+                        rem_entry = self._stealable_runners.pop(asg_id_b, None)
+                    if rem_entry is not None:
+                        _ph, runner_fn, f_obj = rem_entry
+                        direct_lease = self._store.begin_assignment(
+                            team.blue,
+                            logical_key=b_key,
+                            area_id=area.area_id,
+                            phase_name=blue_phase_name,
+                        )
+                        res_b = runner_fn(team.blue, direct_lease)
+                        if not f_obj.done():
+                            f_obj.set_result(res_b)
+            blue_outcomes = [fut_b.result() for _asg, _k, fut_b in batch_specs]
 
         state.origin_outcomes.extend(blue_outcomes)
 
@@ -7876,6 +8861,7 @@ class ClubManager:
             citations: tuple[str, ...],
             assignment_id: str,
             attempt_id: str,
+            exec_participant_id: str = team.blue.participant_id,
         ) -> None:
             prop_id = prop_ids_by_idx[pidx]
             lead_pos = str(props_list[pidx]["lead_position"])
@@ -7890,7 +8876,7 @@ class ClubManager:
                 proposition_id=prop_id,
                 team_id=team.team_id,
                 area_id=area.area_id,
-                participant_id=team.blue.participant_id,
+                participant_id=exec_participant_id,
                 assignment_id=assignment_id,
                 attempt_id=attempt_id,
                 disposition=disp,
@@ -7926,6 +8912,7 @@ class ClubManager:
                         citations=tuple(ch["citations"]),
                         assignment_id=blue_outcome.lease.assignment_id,
                         attempt_id=blue_outcome.lease.attempt_id,
+                        exec_participant_id=blue_outcome.lease.participant_id,
                     )
             for pidx in batch_indices:
                 if pidx in blue_by_idx:
@@ -7945,6 +8932,7 @@ class ClubManager:
                     citations=fallback_cites,
                     assignment_id=blue_outcome.lease.assignment_id,
                     attempt_id=blue_outcome.lease.attempt_id,
+                    exec_participant_id=blue_outcome.lease.participant_id,
                 )
 
         state.latest_blue_by_idx = dict(blue_by_idx)
@@ -8181,7 +9169,13 @@ class ClubManager:
             ])
             if LOGICAL_ID_RE.fullmatch(eid) and not eid.startswith(TOOL_OBSERVATION_PREFIX)
         )
-        caller_ids, caller_edges = lookup_sast_blind_caller_entities(self._core, prioritized_targets)
+        caller_ids, caller_edges = lookup_sast_blind_caller_entities(
+            self._core,
+            prioritized_targets,
+            proposition_texts=tuple(str(p.get("neutral_predicate") or "") for p in state.props_list[:4]),
+            cache=self._caller_entities_cache,
+            lock=self._lock,
+        )
         self._process_new_reanalysis_followups(
             state,
             ticket.pending_requests,
@@ -8512,10 +9506,13 @@ class ClubManager:
                 grouped.values(),
                 key=lambda item: (item[0].team_index, item[1].area_id),
             )
-            for responder_team, target_area, group_msgs in ordered_groups:
-                if self._store.is_expired() or not self._budget.can_reserve_turn()[0]:
-                    break
 
+            def _settle_one_group(
+                group_item: tuple[TeamRegistration, ComponentBoardItem, list[dict[str, Any]]],
+            ) -> None:
+                responder_team, target_area, group_msgs = group_item
+                if self._store.is_expired() or not self._budget.can_reserve_turn()[0]:
+                    return
                 queued_ids: list[str] = []
                 stranded_dispatched: list[dict[str, Any]] = []
                 for gmsg in group_msgs:
@@ -8588,7 +9585,7 @@ class ClubManager:
                 )
                 batch_msgs = [*delivered, *stranded_dispatched]
                 if not batch_msgs:
-                    continue
+                    return
 
                 allowed_msg_citations: list[str] = []
                 for msg in batch_msgs:
@@ -8605,7 +9602,7 @@ class ClubManager:
                             )
 
                 if self._store.is_expired() or not self._budget.can_reserve_turn()[0]:
-                    break
+                    return
 
                 batch_ids = sorted(str(m["message_id"]) for m in batch_msgs)
                 batch_digest = canonical_digest({"messages": batch_ids, "area_id": target_area.area_id})[:16]
@@ -8765,6 +9762,21 @@ class ClubManager:
                                 answer_body=ans_summary,
                                 answer_citations=ans_cites,
                             )
+            if len(ordered_groups) <= 1:
+                for grp in ordered_groups:
+                    _settle_one_group(grp)
+            elif self._helper_pool is not None:
+                futs = [self._helper_pool.submit(_settle_one_group, grp) for grp in ordered_groups]
+                for fut in futs:
+                    fut.result()
+            else:
+                with PublicationThreadPoolExecutor(
+                    max_workers=min(len(ordered_groups), max(1, self._settings.teams)),
+                    thread_name_prefix="irc-inbox",
+                ) as inbox_pool:
+                    futs = [inbox_pool.submit(_settle_one_group, grp) for grp in ordered_groups]
+                    for fut in futs:
+                        fut.result()
         finally:
             with self._lock:
                 self._answering_message_ids.difference_update(claimed_msg_ids)
@@ -8987,11 +9999,16 @@ __all__ = [
     "ClubManager",
     "ClubRunResult",
     "ClubSchemaSet",
+    "audit_sast_blind_read_view",
+    "build_area_read_view",
     "build_inline_binary_dissection_context",
     "build_inline_contract_excerpts",
+    "build_inline_doc_drift_context",
     "build_inline_module_excerpts",
+    "build_inline_owasp_gaps_context",
     "lookup_sast_blind_area_constructs",
     "lookup_sast_blind_area_source_spans",
+    "lookup_sast_blind_caller_entities",
     "lookup_sast_blind_dfd_peer_entities",
     "shutdown_copilot_worker_pool",
 ]

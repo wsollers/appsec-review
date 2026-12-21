@@ -1137,6 +1137,278 @@ class ClubCoordinationStore:
             )
             return assignment_id
 
+    @staticmethod
+    def _is_assignment_runnable_in_tx(
+        conn: sqlite3.Connection,
+        row: sqlite3.Row,
+        *,
+        is_cross_team: bool,
+    ) -> bool:
+        phase = str(row["phase_name"])
+        board_state = str(row["board_state"])
+        area_id = str(row["area_id"])
+        owner_team = row["board_claimed_by_team"] or row["team_id"]
+
+        if phase.startswith("answer_cross_team_inbox"):
+            return not is_cross_team
+
+        if board_state != AreaState.ASSIGNED.value:
+            return False
+
+        if phase.startswith(("select_and_frame_area", "reconcile")):
+            if is_cross_team:
+                return False
+            if phase.startswith("reconcile"):
+                sealed_rows = conn.execute(
+                    """
+                    SELECT direction, seal_sha256
+                      FROM sealed_observations
+                     WHERE team_id = ? AND area_id = ?
+                    """,
+                    (owner_team, area_id),
+                ).fetchall()
+                dirs = {
+                    str(r["direction"])
+                    for r in sealed_rows
+                    if isinstance(r["seal_sha256"], str) and len(r["seal_sha256"]) == 64
+                }
+                return {
+                    ReadingDirection.OUTSIDE_IN.value,
+                    ReadingDirection.INSIDE_OUT.value,
+                } <= dirs
+            return True
+
+        if phase in {"outside_in_reading", "inside_out_reading"}:
+            target_dir = (
+                ReadingDirection.OUTSIDE_IN.value
+                if phase == "outside_in_reading"
+                else ReadingDirection.INSIDE_OUT.value
+            )
+            already_sealed = conn.execute(
+                """
+                SELECT 1 FROM sealed_observations
+                 WHERE team_id = ? AND area_id = ? AND direction = ?
+                """,
+                (owner_team, area_id, target_dir),
+            ).fetchone()
+            return already_sealed is None
+
+        if phase.startswith("embedded_blue_challenge"):
+            blocking_rec = conn.execute(
+                """
+                SELECT 1 FROM assignments
+                 WHERE area_id = ?
+                   AND phase_name LIKE 'reconcile%'
+                   AND lifecycle IN (?, ?)
+                """,
+                (
+                    area_id,
+                    AssignmentLifecycle.UNSTARTED.value,
+                    AssignmentLifecycle.DISPATCHED_NO_RESULT.value,
+                ),
+            ).fetchone()
+            return blocking_rec is None
+
+        return True
+
+    def has_runnable_assignments(
+        self,
+        claimant: TeamRegistration | ExecutionToken,
+        *,
+        allow_cross_team: bool = True,
+        phase_names: Sequence[str] | None = None,
+    ) -> bool:
+        if self.is_expired() or self.effective_worker_timeout() <= 0:
+            return False
+        phase_filter = frozenset(str(p) for p in phase_names) if phase_names is not None else None
+        if isinstance(claimant, TeamRegistration):
+            role_set = {_role_str(t.role) for t in claimant.tokens()}
+            claimant_team_id = claimant.team_id
+        else:
+            role_set = {_role_str(claimant.role)}
+            claimant_team_id = claimant.team_id
+        with self._read_tx() as conn:
+            rows = conn.execute(
+                """
+                SELECT a.*, b.state AS board_state, b.claimed_by_team AS board_claimed_by_team
+                  FROM assignments a
+                  JOIN component_board b ON b.area_id = a.area_id
+                 WHERE a.lifecycle = ?
+                 ORDER BY CASE WHEN a.team_id = ? THEN 0 ELSE 1 END ASC,
+                          a.created_at_ns ASC,
+                          a.assignment_id ASC
+                """,
+                (AssignmentLifecycle.UNSTARTED.value, claimant_team_id or ""),
+            ).fetchall()
+            for row in rows:
+                is_cross = row["team_id"] != claimant_team_id
+                if is_cross and not allow_cross_team:
+                    continue
+                if str(row["role"]) not in role_set:
+                    continue
+                if phase_filter is not None and str(row["phase_name"]) not in phase_filter:
+                    continue
+                if self._is_assignment_runnable_in_tx(conn, row, is_cross_team=is_cross):
+                    return True
+            return False
+
+    def claim_next_runnable_assignment(
+        self,
+        claimant: TeamRegistration | ExecutionToken,
+        *,
+        allow_cross_team: bool = True,
+        phase_names: Sequence[str] | None = None,
+    ) -> AssignmentLease | None:
+        """Atomically claim the next runnable ``unstarted`` participant assignment.
+
+        Own-team assignments are always claimed first; when the claimant's own team has no
+        runnable assignments and ``allow_cross_team`` is True, steals a runnable assignment
+        for a matching role from another still-open board area/team inside a single SQLite
+        write transaction without ever duplicating execution.
+        """
+        phase_filter = frozenset(str(p) for p in phase_names) if phase_names is not None else None
+
+        with self._write_tx() as conn:
+            role_tokens: dict[str, ExecutionToken] = {}
+            if isinstance(claimant, TeamRegistration):
+                claimant_team_id: str | None = claimant.team_id
+                for tok in claimant.tokens():
+                    self._authenticate_token(conn, tok, require_team=True)
+                    role_tokens[_role_str(tok.role)] = tok
+            else:
+                self._authenticate_token(conn, claimant)
+                claimant_team_id = claimant.team_id
+                role_tokens[_role_str(claimant.role)] = claimant
+
+            eff_timeout = self.effective_worker_timeout()
+            rem_seconds = self.remaining_seconds()
+            if self.is_expired() or eff_timeout <= 0:
+                return None
+
+            rows = conn.execute(
+                """
+                SELECT a.*, b.state AS board_state, b.claimed_by_team AS board_claimed_by_team
+                  FROM assignments a
+                  JOIN component_board b ON b.area_id = a.area_id
+                 WHERE a.lifecycle = ?
+                 ORDER BY CASE WHEN a.team_id = ? THEN 0 ELSE 1 END ASC,
+                          a.created_at_ns ASC,
+                          a.assignment_id ASC
+                """,
+                (AssignmentLifecycle.UNSTARTED.value, claimant_team_id or ""),
+            ).fetchall()
+
+            for row in rows:
+                is_cross = row["team_id"] != claimant_team_id
+                if is_cross and not allow_cross_team:
+                    continue
+                role_str = str(row["role"])
+                chosen_token = role_tokens.get(role_str)
+                if chosen_token is None:
+                    continue
+                if phase_filter is not None and str(row["phase_name"]) not in phase_filter:
+                    continue
+                if not self._is_assignment_runnable_in_tx(conn, row, is_cross_team=is_cross):
+                    continue
+
+                assignment_id = str(row["assignment_id"])
+                attempt_num = int(row["attempt_count"]) + 1
+                seq = self._next_seq(conn)
+                execution_attempt_id = self._derive_id(
+                    "att",
+                    24,
+                    f"attempt|{assignment_id}|{attempt_num}|{seq}",
+                )
+                if not OPAQUE_ASSIGNMENT_RE.fullmatch(assignment_id) or not OPAQUE_ATTEMPT_RE.fullmatch(
+                    execution_attempt_id
+                ):
+                    raise IntegrityError("generated assignment or attempt identifier violated opaque format")
+
+                now_ns = int(self._clock_ns())
+                claimed_cur = conn.execute(
+                    """
+                    UPDATE assignments
+                       SET participant_id = ?,
+                           team_id = ?,
+                           lifecycle = ?,
+                           failure_layer = ?,
+                           attempt_count = ?,
+                           latest_attempt_id = ?,
+                           error_detail = NULL,
+                           updated_at_ns = ?
+                     WHERE assignment_id = ? AND lifecycle = ?
+                    """,
+                    (
+                        chosen_token.participant_id,
+                        chosen_token.team_id,
+                        AssignmentLifecycle.DISPATCHED_NO_RESULT.value,
+                        FailureLayer.NONE.value,
+                        attempt_num,
+                        execution_attempt_id,
+                        now_ns,
+                        assignment_id,
+                        AssignmentLifecycle.UNSTARTED.value,
+                    ),
+                )
+                if claimed_cur.rowcount == 0:
+                    continue
+
+                conn.execute(
+                    """
+                    INSERT INTO assignment_attempts (
+                        execution_attempt_id,
+                        assignment_id,
+                        attempt_number,
+                        participant_id,
+                        lifecycle,
+                        failure_layer,
+                        effective_timeout_seconds,
+                        inflight_active,
+                        dispatched_at_ns
+                    ) VALUES (?, ?, ?, ?, ?, ?, ?, 1, ?)
+                    """,
+                    (
+                        execution_attempt_id,
+                        assignment_id,
+                        attempt_num,
+                        chosen_token.participant_id,
+                        AssignmentLifecycle.DISPATCHED_NO_RESULT.value,
+                        FailureLayer.NONE.value,
+                        eff_timeout,
+                        now_ns,
+                    ),
+                )
+                conn.execute(
+                    """
+                    UPDATE club_session
+                       SET inflight_count = inflight_count + 1,
+                           max_concurrent_inflight_observed = MAX(
+                               max_concurrent_inflight_observed,
+                               inflight_count + 1
+                           )
+                     WHERE session_id = 1
+                    """
+                )
+                return AssignmentLease(
+                    assignment_id=assignment_id,
+                    execution_attempt_id=execution_attempt_id,
+                    logical_key=str(row["logical_key"]),
+                    participant_id=chosen_token.participant_id,
+                    team_id=chosen_token.team_id,
+                    role=chosen_token.role,
+                    area_id=str(row["area_id"]),
+                    phase_name=str(row["phase_name"]),
+                    allowed=True,
+                    lifecycle=AssignmentLifecycle.DISPATCHED_NO_RESULT,
+                    effective_timeout_seconds=eff_timeout,
+                    remaining_club_seconds=rem_seconds,
+                    attempt_number=attempt_num,
+                    deduplicated=False,
+                    cached_payload=None,
+                    failure_layer=FailureLayer.NONE,
+                )
+            return None
+
     def begin_assignment(
         self,
         token: ExecutionToken,
@@ -1526,10 +1798,18 @@ class ClubCoordinationStore:
             if asg is None or att is None:
                 raise IntegrityError("unknown assignment_id or execution_attempt_id")
 
+            board_owner_row = conn.execute(
+                "SELECT claimed_by_team FROM component_board WHERE area_id = ?",
+                (asg["area_id"],),
+            ).fetchone()
+            area_owner_team = board_owner_row["claimed_by_team"] if board_owner_row is not None else None
             authorized = (
                 token.participant_id == asg["participant_id"]
                 or _role_str(token.role) == CLUB_MANAGER_ROLE
-                or (token.role is Role.CLUB_TEAM_LEAD and token.team_id == asg["team_id"])
+                or (
+                    token.role is Role.CLUB_TEAM_LEAD
+                    and token.team_id in {asg["team_id"], area_owner_team}
+                )
             )
             if not authorized:
                 raise IntegrityError("ExecutionToken is not authorized to mark this return included")
@@ -1790,8 +2070,26 @@ class ClubCoordinationStore:
                 raise IntegrityError(
                     f"reviewer role {reviewer_token.role.value} cannot seal {obs.direction.value} observation"
                 )
-            if obs.team_id != reviewer_token.team_id or obs.participant_id != reviewer_token.participant_id:
+            if obs.participant_id != reviewer_token.participant_id:
                 raise IntegrityError("SealedObservation identity disagrees with authenticated reviewer_token")
+            if obs.team_id != reviewer_token.team_id:
+                board_owner = conn.execute(
+                    "SELECT claimed_by_team FROM component_board WHERE area_id = ?",
+                    (obs.area_id,),
+                ).fetchone()
+                stolen_asg = conn.execute(
+                    "SELECT participant_id, area_id FROM assignments WHERE assignment_id = ?",
+                    (obs.assignment_id,),
+                ).fetchone()
+                valid_cross_team_seal = (
+                    board_owner is not None
+                    and board_owner["claimed_by_team"] == obs.team_id
+                    and stolen_asg is not None
+                    and stolen_asg["participant_id"] == reviewer_token.participant_id
+                    and stolen_asg["area_id"] == obs.area_id
+                )
+                if not valid_cross_team_seal:
+                    raise IntegrityError("SealedObservation identity disagrees with authenticated reviewer_token")
 
             existing_row = conn.execute(
                 """

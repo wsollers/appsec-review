@@ -42,6 +42,7 @@ from appsec_review.retrieval.observations import (
 )
 from appsec_review.review import advisories as advisory_reference
 from appsec_review.review.dispositions import EXCLUDED_DISPOSITIONS, FIRST_PARTY
+from appsec_review.review.identity import sha256_hex
 from appsec_review.review.lead_filters import STYLISTIC, LeadFilters, StylisticRuleClass
 from appsec_review.review.models import IntegrityError
 from appsec_review.review.scope import AcceptedScope, ScopeGap, sorted_gaps
@@ -395,17 +396,265 @@ class LeadCollection:
         return {family: {severity: found[family][severity] for severity in SEVERITY_ORDER} for family in FAMILIES}
 
 
+DANGEROUS_SINK_CWES: frozenset[str] = frozenset({"CWE-78", "CWE-120", "CWE-134", "CWE-787"})
+DANGEROUS_SINK_RULE_VERSION = "dangerous-sink-review-signal/1"
+_DANGEROUS_SINK_CWE_ORDER: tuple[str, ...] = ("CWE-134", "CWE-78", "CWE-787", "CWE-120")
+_DANGEROUS_SINK_CWE_REASON: Mapping[str, str] = {
+    "CWE-134": "Externally-controlled format string or format-sink review signal (CWE-134): memory read/write risk.",
+    "CWE-78": "Command-processor or shell-execution sink review signal (CWE-78): arbitrary command execution risk.",
+    "CWE-787": "Out-of-bounds write or narrow-allocation sink review signal (CWE-787): memory corruption risk.",
+    "CWE-120": "Unbounded or unverified buffer/memory-copy sink review signal (CWE-120): memory corruption risk.",
+}
+_BANNED_CALL_RE = re.compile(r"\bCall to\s+(?:std::|::)?([A-Za-z_][A-Za-z0-9_]*)\b")
+_FORMAT_SINK_CALLS: frozenset[str] = frozenset({
+    "printf", "fprintf", "dprintf", "snprintf", "sprintf", "vprintf", "vfprintf", "vdprintf",
+    "vsprintf", "vsnprintf", "swprintf", "vswprintf", "wsprintf", "wsprintfa", "wsprintfw",
+    "wvsprintf", "wvsprintfa", "wvsprintfw", "wnsprintf", "wnsprintfa", "wnsprintfw",
+    "wvnsprintf", "wvnsprintfa", "wvnsprintfw", "_snprintf", "_snwprintf", "_sntprintf",
+    "_vsnprintf", "_vsnwprintf", "_vsntprintf", "_stprintf", "_vstprintf", "syslog", "vsyslog",
+    "fscanf", "vscanf", "scanf", "sscanf", "wscanf", "swscanf", "_tscanf", "_stscanf",
+    "snscanf", "snwscanf", "_sntscanf", "err", "errx", "warn", "warnx", "verr", "verrx",
+    "vwarn", "vwarnx",
+})
+_COMMAND_SINK_CALLS: frozenset[str] = frozenset({
+    "system", "_wsystem", "_tsystem", "popen", "_popen", "_wpopen", "_tpopen",
+    "execl", "execlp", "execle", "execv", "execvp", "execvpe",
+    "shellexecute", "shellexecutea", "shellexecutew", "winexec",
+})
+_MEMORY_COPY_SINK_CALLS: frozenset[str] = frozenset({
+    "memcpy", "memmove", "bcopy", "wmemcpy", "wmemmove", "copymemory", "rtlcopymemory",
+    "strcpy", "strcpya", "strcpyw", "wcscpy", "_tcscpy", "_mbscpy", "strcpua",
+    "lstrcpy", "lstrcpya", "lstrcpyw", "_tccpy", "_mbccpy", "_ftcscpy",
+    "strcat", "strcata", "strcatw", "wcscat", "_tcscat", "_mbscat",
+    "strcatbuff", "strcatbuffa", "strcatbuffw", "strcatchainw",
+    "lstrcat", "lstrcata", "lstrcatw", "_tccat", "_mbccat", "_ftcscat",
+    "gets", "_getts", "_gettws",
+})
+_NON_SINK_REVIEW_CALLS: frozenset[str] = frozenset({
+    "malloc", "calloc", "realloc", "reallocarray", "free", "aligned_alloc", "posix_memalign",
+    "strdup", "strndup", "memset", "memcmp", "memchr", "bzero",
+    "strcmp", "strncmp", "strcasecmp", "strncasecmp", "strcoll", "strchr", "strrchr",
+    "strstr", "strcspn", "strspn", "atoi", "atol", "atoll", "atof", "getenv", "rand",
+    "strlen", "wcslen", "_mbslen", "_mbstrlen", "lstrlen", "strtok", "wcstok", "_tcstok",
+    "_mbstok", "alloca", "_alloca", "changewindowmessagefilter",
+    "isbadwriteptr", "isbadhugewriteptr", "isbadreadptr", "isbadhugereadptr",
+    "isbadcodeptr", "isbadstringptr",
+})
+_FORMAT_RULE_TOKENS: tuple[str, ...] = (
+    "fio30-c",
+    "non-constant-format",
+    "nonliteral-format",
+    "tainted-format",
+    "uncontrolled-format",
+    "format-security",
+    "format-nonliteral",
+    "suspicious-format-string",
+    "format-string",
+    "format_string",
+    "formatstring",
+)
+_COMMAND_RULE_TOKENS: tuple[str, ...] = (
+    "env33-c",
+    "command-processor-call",
+    "exec-shell-command-string",
+    "csharp-process-shell",
+    "command-line-injection",
+    "command-injection",
+)
+_COPY_RULE_TOKENS: tuple[str, ...] = (
+    "cpp-copy-length-not-bounded",
+    "str31-c",
+)
+_WRITE_SIZE_RULE_TOKENS: tuple[str, ...] = (
+    "cpp-allocation-size-from-narrow-product",
+    "cpp-narrow-size-product",
+    "unbounded-write",
+)
+_GENERIC_CERT_QUALITY_RE = re.compile(
+    r"(?i)(?:^|[./_-])(?:cert-(?:dcl|err|msc|con|oop|mem5[0-9]|exp5[0-9]|str51)|"
+    r"sei-cert\.[a-z0-9_]+\.(?:dcl|err|msc|con)[0-9]{2}-|"
+    r"bugprone-easily-swappable|concurrency-mt-unsafe)"
+)
+
+
+def _matches_builtin_stylistic(scanner: str, native_severity: str | None, rule_id: str) -> bool:
+    return any(item.matches(scanner, native_severity, rule_id) for item in BUILTIN_STYLISTIC_CLASSES)
+
+
+def _extract_banned_call_name(rule_id: str, message: str | None) -> str | None:
+    if message:
+        match = _BANNED_CALL_RE.search(message)
+        if match:
+            return match.group(1).strip().lower()
+    low_rule = rule_id.strip().lower()
+    for prefix in ("cpp-banned-function-", "banned-function-"):
+        if prefix in low_rule:
+            tail = low_rule.split(prefix, 1)[1].strip("._-")
+            if tail and tail not in {"high", "warning", "review"}:
+                return tail
+    return None
+
+
+def infer_dangerous_sink_cwes(
+    scanner: str,
+    rule_id: str,
+    message: str | None,
+    existing_cwes: Sequence[str] = (),
+    *,
+    native_severity: str | None = None,
+) -> tuple[str, ...]:
+    """Return canonical sorted CWEs enriched with deterministic sink CWEs for format/command/copy review signals."""
+    found: set[str] = {
+        f"CWE-{int(c[4:])}"
+        for c in existing_cwes
+        if isinstance(c, str) and c.startswith("CWE-") and c[4:].isdigit()
+    }
+    if _matches_builtin_stylistic(scanner, native_severity, rule_id):
+        return tuple(sorted(found, key=lambda item: int(item[4:])))
+
+    low_rule = str(rule_id or "").strip().lower()
+    if not low_rule:
+        return tuple(sorted(found, key=lambda item: int(item[4:])))
+
+    if "banned-function-" in low_rule:
+        fn_name = _extract_banned_call_name(low_rule, message)
+        if fn_name is not None:
+            if fn_name in _FORMAT_SINK_CALLS:
+                found.add("CWE-134")
+            elif fn_name in _COMMAND_SINK_CALLS:
+                found.add("CWE-78")
+            elif fn_name in _MEMORY_COPY_SINK_CALLS or fn_name.startswith(("strcpy", "strcat", "strc", "wcsc")):
+                found.add("CWE-120")
+            elif fn_name in _NON_SINK_REVIEW_CALLS or fn_name.startswith(("path", "chartooem", "oemtochar")):
+                return tuple(sorted(found, key=lambda item: int(item[4:])))
+            elif low_rule.endswith("-high"):
+                found.add("CWE-120")
+        else:
+            low_msg = (message or "").lower()
+            if "format" in low_msg or low_rule.endswith("-review"):
+                found.add("CWE-134" if "format" in low_msg else "CWE-120")
+            elif low_rule.endswith("-high"):
+                found.add("CWE-120")
+        return tuple(sorted(found, key=lambda item: int(item[4:])))
+
+    if any(tok in low_rule for tok in _FORMAT_RULE_TOKENS):
+        found.add("CWE-134")
+    if any(tok in low_rule for tok in _COMMAND_RULE_TOKENS):
+        found.add("CWE-78")
+    if any(tok in low_rule for tok in _COPY_RULE_TOKENS):
+        found.add("CWE-120")
+    if any(tok in low_rule for tok in _WRITE_SIZE_RULE_TOKENS):
+        found.add("CWE-787")
+    return tuple(sorted(found, key=lambda item: int(item[4:])))
+
+
+def is_generic_informational_rule(
+    scanner: str,
+    rule_id: str,
+    rule_cwe: Sequence[str] = (),
+) -> bool:
+    """True when ``rule_id`` is a generic non-sink CERT / code-quality rule without dangerous-sink CWEs."""
+    if set(rule_cwe) & DANGEROUS_SINK_CWES:
+        return False
+    if _matches_builtin_stylistic(scanner, None, rule_id):
+        return True
+    return bool(_GENERIC_CERT_QUALITY_RE.search(str(rule_id or "")))
+
+
+def is_dangerous_sink_lead(lead: Lead) -> bool:
+    """True when ``lead`` represents a non-stylistic dangerous-sink or format-string review signal."""
+    if lead.family not in {"source_sast", "codeql"}:
+        return False
+    if _matches_builtin_stylistic(lead.scanner, lead.native_severity, lead.rule_id):
+        return False
+    enriched = infer_dangerous_sink_cwes(
+        lead.scanner,
+        lead.rule_id,
+        lead.message,
+        lead.rule_cwe,
+        native_severity=lead.native_severity,
+    )
+    return bool(set(enriched) & DANGEROUS_SINK_CWES)
+
+
+def dangerous_sink_assessment(lead: Lead) -> AssessedSeverity | None:
+    """Deterministic ``AssessedSeverity`` promoting 1st-party dangerous-sink / format-string signals for admission."""
+    if lead.family not in {"source_sast", "codeql"}:
+        return None
+    if _matches_builtin_stylistic(lead.scanner, lead.native_severity, lead.rule_id):
+        return None
+    enriched = infer_dangerous_sink_cwes(
+        lead.scanner,
+        lead.rule_id,
+        lead.message,
+        lead.rule_cwe,
+        native_severity=lead.native_severity,
+    )
+    sink_cwes = set(enriched) & DANGEROUS_SINK_CWES
+    if not sink_cwes:
+        return None
+    primary_cwe = next(cwe for cwe in _DANGEROUS_SINK_CWE_ORDER if cwe in sink_cwes)
+    version = f"{DANGEROUS_SINK_RULE_VERSION}#{primary_cwe}"
+    reason = _DANGEROUS_SINK_CWE_REASON[primary_cwe]
+    triage_id = f"triage-{sha256_hex({'lead_id': lead.observation_id, 'source': 'rule_table', 'entry': primary_cwe, 'value': 'high', 'version': version})}"
+    return AssessedSeverity("high", "rule_table", "rule_semantics", reason, version, triage_id)
+
+
+def lead_priority_key(lead: Lead) -> tuple[int, int, int, str]:
+    """Deterministic priority key ranking dangerous-sink / format-string leads ahead of generic informational rules."""
+    eff_rank = SEVERITY_ORDER.get(lead.effective_severity, SEVERITY_ORDER["unknown"])
+    assessed_rank = (
+        SEVERITY_ORDER.get(lead.assessed_value, eff_rank)
+        if lead.assessed_value is not None
+        else eff_rank
+    )
+    best_rank = min(eff_rank, assessed_rank)
+    if is_dangerous_sink_lead(lead):
+        signal_tier = 0
+    elif is_generic_informational_rule(lead.scanner, lead.rule_id, lead.rule_cwe):
+        signal_tier = 2
+    else:
+        signal_tier = 1
+    return (best_rank, signal_tier, eff_rank, lead.observation_id)
+
+
+def prioritize_leads(leads: Iterable[Lead]) -> tuple[Lead, ...]:
+    """Order leads by actionable dangerous-sink / severity priority, then canonical identity."""
+    return tuple(sorted(leads, key=lead_priority_key))
+
+
 def with_triage(lead: Lead, outcome: LeadTriage | None) -> Lead:
     """``lead`` carrying its triage outcome; ``reported_severity`` is never touched.
 
     A lead with a known reported severity and no outcome had no deterministic basis (``not_needed``: the
     scanner's value stands alone); an unknown lead without an outcome is a missing result, a named gap.
     """
+    sink_assessed = (
+        dangerous_sink_assessment(lead)
+        if lead.reported_severity not in {"critical", "high"}
+        else None
+    )
     if outcome is None:
+        if sink_assessed is not None:
+            return replace(lead, triage_state="assessed", assessed_severity=sink_assessed,
+                           triage_gap=None, triage_reason=None)
+        if lead.assessed_severity is not None:
+            return replace(lead, triage_state=lead.triage_state or "assessed")
         if lead.reported_severity != "unknown":
             return replace(lead, triage_state="not_needed")
         return replace(lead, triage_state="unresolved", triage_gap="triage_failed:missing_result",
                        triage_reason="the triage step produced no result for this lead")
+    if sink_assessed is not None and (
+        outcome.assessed is None or outcome.assessed.value not in {"critical", "high"}
+    ):
+        return replace(
+            lead,
+            triage_state="assessed",
+            assessed_severity=sink_assessed,
+            triage_gap=None,
+            triage_reason=None,
+            severity_references=tuple(outcome.references),
+        )
     return replace(lead, triage_state=outcome.state, assessed_severity=outcome.assessed, triage_gap=outcome.gap,
                    triage_reason=outcome.reason, severity_references=tuple(outcome.references))
 
@@ -757,6 +1006,14 @@ def collect_leads(scope: AcceptedScope, triage: Mapping[str, LeadTriage] | None 
             reported, native, basis = severity_for(family, payload, context)
             path, line, exact = _location(row)
             rule_id, message, rule_cwe = rule_of(payload), _message(payload), _cwes(payload)
+            if family in {"source_sast", "codeql"}:
+                rule_cwe = infer_dangerous_sink_cwes(
+                    scanner_of(payload),
+                    rule_id,
+                    message,
+                    rule_cwe,
+                    native_severity=native,
+                )
             if family == "secret":
                 # The sanitized index blanks rule ids that name a key ("generic-api-key"); the entity name keeps it.
                 if rule_id in {"unknown", "<redacted>"} and row.get("name"):
@@ -1009,6 +1266,20 @@ def scope_leads(scope: AcceptedScope, leads: Iterable[Lead], filters: LeadFilter
                                          f"{lead.native_severity}) matches lead_filters.stylistic scanner "
                                          f"{rule_class.scanner}"))
             continue
+        if lead.family in {"source_sast", "codeql"}:
+            enriched_cwes = infer_dangerous_sink_cwes(
+                lead.scanner,
+                lead.rule_id,
+                lead.message,
+                lead.rule_cwe,
+                native_severity=lead.native_severity,
+            )
+            if enriched_cwes != lead.rule_cwe:
+                lead = replace(lead, rule_cwe=enriched_cwes)
+            if lead.reported_severity not in {"critical", "high"} and lead.assessed_severity is None:
+                sink_assessed = dangerous_sink_assessment(lead)
+                if sink_assessed is not None:
+                    lead = replace(lead, assessed_severity=sink_assessed, triage_state="assessed")
         kept.append(lead)
     return tuple(kept), tuple(excluded)
 
