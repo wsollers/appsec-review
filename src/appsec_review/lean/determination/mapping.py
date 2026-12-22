@@ -1,0 +1,325 @@
+"""From a claim and a choice to one frozen proposition, or to a recorded reason why there is none.
+
+Someone else, usually a model, reads the claim and makes a ``Choice``: a function, a property and
+its expressions. ``freeze`` checks that the choice can answer the claim, renders the statement and
+returns the proposition. It refuses a choice whose proof would leave room for the claimed failure:
+
+* a rule for which no statement here is honest
+* a proof of no undefined behaviour for a claim about a number that wrapped around, which is defined
+* a property that a wrapped value would also have
+* a function that does not cover all claimed code, or not every way that code is reached
+* a failure the model could never report, so that its absence says nothing
+
+An explanation says what to change, so it can be given back to whoever chose.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from types import MappingProxyType
+
+from .acceptance import undecided
+from .claims import Claim
+from .component import ComponentContract
+from .dependencies import proposition_dependencies
+from .expressions import Term, has_input, has_output, show
+from .identity import Agent
+from .inventory import CallGraph
+from .model import ModelFunction, ModelManifest, assumption_index, check_manifest
+from .proposition import ClaimMapping, FrozenProposition, Property, check_proposition, used_assumptions
+from .render import NotRendered, Question, read_question, render_statement
+from .result import DeterminationResult
+from .rules import hint_for
+from .tracing import functions_at, may_be_generated
+from .vocabulary import (
+    DependencyKind,
+    FunctionRole,
+    ModelErrorKind,
+    PropertyTemplate,
+    UndecidedReason,
+)
+
+_POLICY = "whether an access should have been allowed is a policy that the code does not state"
+_ONE_CALL = "a statement covers what one call does, and this is about what many calls add up to"
+_NOT_HONEST = MappingProxyType({
+    **dict.fromkeys(("CWE-284", "CWE-285", "CWE-639", "CWE-862", "CWE-863"), _POLICY),
+    "CWE-306": "a missing check has no expression in the code, and which operations need one is a policy",
+    "CWE-294": "a replay takes two calls, and a statement covers one",
+    "CWE-400": _ONE_CALL,
+    "CWE-770": _ONE_CALL,
+})
+
+# How a returned or stored number has to relate to the exact one for a wrapped value to be excluded.
+_WRAPAROUND = MappingProxyType({
+    "CWE-190": ("=", "≥"),
+    "CWE-191": ("=", "≤"),
+    **dict.fromkeys((
+        "CWE-197", "CWE-681", "CWE-682", "cpp/arithmetic-with-extreme-values", "cpp/bad-addition-overflow-check",
+        "cpp/integer-multiplication-cast-to-long", "cpp/integer-overflow-tainted", "cpp/tainted-arithmetic",
+        "cpp/uncontrolled-arithmetic"), ("=",)),
+})
+_TURNED = MappingProxyType({"=": "=", "≥": "≤", "≤": "≥"})
+_AT_LEAST = ("readable", "writable", "initialized", "plain")
+
+
+@dataclass(frozen=True, slots=True)
+class Choice:
+    """What has to be decided about a claim before its statement can be written."""
+
+    function_id: str
+    property: Property
+    rationale: str
+    author: Agent
+    claimed_error_kinds: tuple[ModelErrorKind, ...] = ()
+    derived_failure: str | None = None
+    disputed_assumption_ids: tuple[str, ...] = ()
+
+
+def freeze(claim: Claim, choice: Choice, contract: ComponentContract, manifest: ModelManifest,
+           graph: CallGraph) -> FrozenProposition | DeterminationResult:
+    """The one proposition the choice stands for, or an undecided result that says what is wrong with it."""
+    try:
+        return _freeze(claim, choice, contract, manifest, graph)
+    except NotRendered as error:
+        return undecided(claim, error.reason, error.explanation, subject=error.subject, contract=contract.ref,
+                         model=manifest.ref)
+
+
+def rule_of(claim: Claim) -> str | None:
+    """The rule that says what kind of failure is claimed. An alert is judged by its rule alone."""
+    return claim.alert.rule_id if claim.alert is not None else claim.cwe
+
+
+def templates_for(claim: Claim) -> tuple[PropertyTemplate, ...]:
+    """The templates that can answer the claim. Raises ``NotRendered`` when none can."""
+    rule = rule_of(claim)
+    if rule is not None and rule in _NOT_HONEST:
+        raise NotRendered(UndecidedReason.RULE_NOT_MAPPED, f"{rule} has no template: {_NOT_HONEST[rule]}", rule)
+    hint = claim.hint or hint_for(claim.alert.rule_id if claim.alert is not None else None, claim.cwe)
+    if hint is None:
+        if rule is not None:
+            raise NotRendered(UndecidedReason.RULE_NOT_MAPPED, f"{rule} has no template", rule)
+        return tuple(PropertyTemplate)
+    if PropertyTemplate.POSTCONDITION in hint.templates:
+        return tuple(row for row in hint.templates if row is not PropertyTemplate.NO_UNDEFINED_BEHAVIOR)
+    return hint.templates
+
+
+def _freeze(claim: Claim, choice: Choice, contract: ComponentContract, manifest: ModelManifest,
+            graph: CallGraph) -> FrozenProposition:
+    _same_snapshot(claim, contract, manifest, graph)
+    allowed = templates_for(claim)
+    if claim.statement is None and choice.derived_failure is None:
+        raise NotRendered(UndecidedReason.NO_CLAIMED_FAILURE,
+                          "the claim names no failure, and none was chosen for it in derived_failure")
+    if claim.statement is not None and choice.derived_failure is not None:
+        raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
+                          "the claim names its own failure, so derived_failure has to be left out")
+    if choice.property.template not in allowed:
+        wrapped = rule_of(claim) in _WRAPAROUND
+        raise NotRendered(
+            UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
+            f"{choice.property.template.value} cannot answer {rule_of(claim) or 'this claim'}; use "
+            + " or ".join(row.value for row in allowed)
+            + (". A number that wraps around or loses bits is defined behaviour in many cases, so it has to be "
+               "compared with the exact value" if wrapped else ""))
+    kinds = _claimed_kinds(claim, choice)
+    function = _function(choice.function_id, contract, manifest, graph)
+    question = read_question(choice.property, function, contract, manifest)
+    claimed = _claimed_functions(claim, graph)
+    _check_reached(claimed, function, contract, manifest, graph)
+    if question.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR:
+        _check_reportable(kinds, claimed, manifest)
+    if question.template is PropertyTemplate.POSTCONDITION:
+        _check_postcondition(rule_of(claim), question)
+    try:
+        result = FrozenProposition.from_mapping(FrozenProposition(
+            f"proposition:{claim.claim_id}", claim.ref, manifest.snapshot, contract.ref, manifest.ref,
+            function.function_id, tuple(row.function_id for row in manifest.closure(function.function_id)),
+            question.property, kinds, tuple(row.precondition_id for row, _ in question.preconditions),
+            used_assumptions(function.function_id, contract, manifest), _disputed(choice, kinds, question),
+            render_statement(question),
+            ClaimMapping(choice.author, choice.rationale, choice.derived_failure),
+            proposition_dependencies(claim, function.function_id, contract, manifest, graph)).to_dict())
+    except NotRendered:
+        raise
+    except ValueError as error:
+        raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
+                          f"the choice cannot be recorded: {error}") from error
+    problems = check_proposition(result, claim, contract, manifest)
+    if problems:
+        raise NotRendered(UndecidedReason.TOOL_FAILURE, "; ".join(problems))
+    return result
+
+
+def _same_snapshot(claim: Claim, contract: ComponentContract, manifest: ModelManifest, graph: CallGraph) -> None:
+    if claim.snapshot is None or not claim.locations:
+        raise NotRendered(UndecidedReason.INCOMPLETE_CLAIM,
+                          f"the claim names no {'snapshot' if claim.snapshot is None else 'location'}")
+    others = {"contract": contract.snapshot, "model": manifest.snapshot, "inventory": graph.inventory.snapshot}
+    different = [name for name, row in others.items() if not row.same_source(claim.snapshot)]
+    if different:
+        raise NotRendered(UndecidedReason.SNAPSHOT_MISMATCH,
+                          f"the {' and '.join(different)} describe other source than the claim")
+    problems = list(check_manifest(manifest, contract))
+    if manifest.inventory != graph.inventory.ref:
+        problems.append("the model was made from a different inventory")
+    if problems:
+        raise NotRendered(UndecidedReason.SNAPSHOT_MISMATCH, "; ".join(problems))
+
+
+def _claimed_kinds(claim: Claim, choice: Choice) -> tuple[ModelErrorKind, ...]:
+    """The faults that confirm the claim. A rule that names them leaves nothing to choose."""
+    hint = claim.hint or hint_for(claim.alert.rule_id if claim.alert is not None else None, claim.cwe)
+    chosen = tuple(sorted(set(choice.claimed_error_kinds)))
+    if hint is not None:
+        if chosen and set(chosen) != set(hint.error_kinds):
+            raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
+                              f"{hint.basis} reports {', '.join(hint.error_kinds) or 'no fault of the model'}, "
+                              f"not {', '.join(chosen)}")
+        chosen = tuple(sorted(set(hint.error_kinds)))
+    if not chosen and choice.property.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR:
+        raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
+                          "claimed_error_kinds has to name the fault that the claim reports")
+    return chosen
+
+
+def _function(function_id: str, contract: ComponentContract, manifest: ModelManifest,
+              graph: CallGraph) -> ModelFunction:
+    function = manifest.function(function_id)
+    if contract.function(function_id) is None or function is None:
+        raise NotRendered(UndecidedReason.FUNCTION_NOT_IN_SCOPE,
+                          f"{function_id} is not a function of the component contract and its model", function_id)
+    if not function.in_target or function.compiler_generated or function.key not in graph.rows:
+        raise NotRendered(UndecidedReason.FUNCTION_NOT_IN_SCOPE,
+                          f"{function.qualified_name} is not written in the target's own source", function_id)
+    for row in manifest.closure(function_id):
+        if not row.modeled:
+            raise NotRendered(UndecidedReason.FUNCTION_NOT_MODELED,
+                              f"{row.qualified_name} has no model: {row.not_modeled_detail}", row.function_id)
+    return function
+
+
+def _claimed_functions(claim: Claim, graph: CallGraph) -> frozenset[str]:
+    """The keys of every compiled function at a place the claim names."""
+    found: set[str] = set()
+    for place in claim.locations:
+        where = f"{place.path}:{place.start_line}"
+        keys = functions_at(place, graph)
+        if not keys or may_be_generated(place, graph):
+            raise NotRendered(UndecidedReason.CODE_NOT_TRACEABLE,
+                              f"no compiled function of the target is known to hold {where}" if not keys else
+                              f"{where} may run as part of a function that the compiler generated", where)
+        found |= keys
+    return frozenset(found)
+
+
+def _check_reached(claimed: frozenset[str], function: ModelFunction, contract: ComponentContract,
+                   manifest: ModelManifest, graph: CallGraph) -> None:
+    """The statement covers all claimed code and every call that reaches it.
+
+    The chosen function is covered for all inputs the contract allows. Other claimed code is
+    covered only as the chosen function calls it, so it must not be reached any other way. A
+    later version could add another way in, so an assumption has to record who calls that code.
+    """
+    covered = {row.key: row for row in manifest.closure(function.function_id)}
+    recorded = {pin for item in used_assumptions(function.function_id, contract, manifest)
+                for pin in assumption_index(contract, manifest)[item].describes if pin.sha256 is not None}
+
+    def refused(what: str, key: str) -> NotRendered:
+        return NotRendered(UndecidedReason.FUNCTION_NOT_IN_SCOPE,
+                           f"a statement about {function.qualified_name} does not cover {name}: {what}", key)
+
+    for start in sorted(claimed - {function.key}):
+        name = graph.rows[start].qualified_name
+        if start not in covered:
+            raise refused(f"{function.qualified_name} does not call it", start)
+        if graph.inventory.incomplete_units:
+            raise refused("part of the target did not compile, so its other callers are unknown", start)
+        everywhere = {graph.dependency(DependencyKind.PROGRAM, "program"),
+                      graph.dependency(DependencyKind.TRANSITIVE_CALLERS, start)}
+        seen, pending = {function.key, start}, [start]
+        while pending:
+            key = pending.pop()
+            at = graph.rows[key].qualified_name
+            scoped = contract.function(covered[key].function_id)
+            if graph.rows[key].address_taken:
+                raise refused(f"{at} can be called through a pointer", key)
+            if scoped is not None and scoped.role is FunctionRole.ENTRY:
+                raise refused(f"{at} can also be called from outside the component", key)
+            for caller in sorted(graph.callers(key)):
+                if caller not in covered:
+                    raise refused(f"{at} is also called by {graph.rows[caller].qualified_name}", caller)
+                if caller not in seen:
+                    seen.add(caller)
+                    pending.append(caller)
+            if not recorded & {*everywhere, graph.dependency(DependencyKind.DIRECT_CALLERS, key)}:
+                raise refused(f"no assumption it uses records the callers of {at}. Add an assumption that describes "
+                              f"direct_callers of {key} to a precondition", key)
+
+
+def _check_reportable(kinds: tuple[ModelErrorKind, ...], claimed: frozenset[str], manifest: ModelManifest) -> None:
+    """Compiled code can lack an operation the source has. The model then has no such fault to find."""
+    for row in manifest.functions:
+        if row.key in claimed:
+            possible = {kind for item in manifest.closure(row.function_id) for kind in item.possible_errors}
+            if not possible & set(kinds):
+                raise NotRendered(
+                    UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
+                    f"the model of {row.qualified_name} has no operation that could report {' or '.join(kinds)}, so "
+                    "it cannot show whether the claimed failure happens", row.function_id)
+
+
+def _is_exact(term: Term, signs: tuple[str, ...]) -> bool:
+    """Whether a wrapped value breaks the condition, unless the call reports a failure instead.
+
+    A condition or an alternative may only be about what the call returned or stored, such as an
+    error code. One about the input would be a precondition that no assumption stands behind.
+    """
+    def signal(row: Term) -> bool:
+        return has_output(row) and not has_input(row)
+
+    if term.op == "∧":
+        return any(_is_exact(row, signs) for row in term.args)
+    if term.op == "→":
+        return signal(term.args[0]) and _is_exact(term.args[1], signs)
+    if term.op == "∨":
+        exact = [_is_exact(row, signs) for row in term.args]
+        return any(exact) and all(done or signal(row) for done, row in zip(exact, term.args))
+    if term.op in _TURNED:
+        left, right = term.args
+        ways = [(term.op, left, right), (_TURNED[term.op], right, left)]
+    elif term.op == "fact" and term.name in _AT_LEAST:
+        place, size = term.args
+        ways = [("≥", place, size)]
+    else:
+        return False
+    # A negative number that wraps becomes large, so "at least" excludes nothing below zero.
+    return any(sign in signs and has_output(output) and has_input(exact) and not has_output(exact)
+               and (sign != "≥" or exact.low is not None and exact.low >= 0) for sign, output, exact in ways)
+
+
+def _check_postcondition(rule: str | None, question: Question) -> None:
+    ensures = question.term("ensures")
+    signs = _WRAPAROUND.get(rule or "")
+    if signs is None:
+        if not has_input(ensures):
+            raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
+                              f"ensures: {show(ensures, False)} does not depend on the input")
+        return
+    if _is_exact(ensures, signs):
+        return
+    also = {"≥": " or at least it, where it cannot be negative", "≤": " or at most it"}
+    raise NotRendered(
+        UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
+        f"ensures: for {rule} the result, or memory after the call, has to equal the exact value computed from the "
+        f"input{''.join(also[row] for row in signs if row in also)}. Only a condition on the result alone, such as an "
+        f"error code, may excuse it. A limit on the input belongs in the contract, as a precondition with an assumption "
+        f"behind it. A value that wrapped around could satisfy {show(ensures, False)}")
+
+
+def _disputed(choice: Choice, kinds: tuple[ModelErrorKind, ...], question: Question) -> tuple[str, ...]:
+    """The chosen ones, and the assumption that memory never runs out when a null pointer is claimed."""
+    rows = set(choice.disputed_assumption_ids)
+    if ModelErrorKind.NULL_DEREFERENCE in kinds:
+        rows.update(item for need, term in question.preconditions if term is None for item in need.assumption_ids)
+    return tuple(sorted(rows))

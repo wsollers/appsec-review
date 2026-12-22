@@ -275,6 +275,7 @@
     "tool-clangd-indexer": "symbols_and_calls",
     "tool-cppcheck": "scanner_observations",
     "tool-cve-bin-tool": "dependencies_and_advisories",
+    "tool-esbmc": "scanner_observations",
     "tool-exe-viewer": "artifacts_and_binary",
     "tool-ghidra": "artifacts_and_binary",
     "tool-git": "history",

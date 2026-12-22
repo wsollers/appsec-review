@@ -1,0 +1,29 @@
+schema = "appsec-review/tool/1"
+id = "tool-esbmc"
+name = "esbmc"
+version = "8.9"
+license = "Apache-2.0 AND BSD-4-Clause AND BSD-3-Clause AND MIT AND BSL-1.0 AND LGPL-3.0-or-later"
+project = "https://github.com/esbmc/esbmc"
+purpose = "Bounded C/C++ model checking with a Clang front end; conditional witnesses, not Lean proofs or pipeline verdicts."
+architecture = "linux/amd64"
+network = "none"
+user = "10001:10001"
+root_filesystem = "read-only"
+target_mount = "read-only"
+scratch_mount = "read-write"
+capabilities = "drop-all"
+security_opt = "no-new-privileges"
+# Central packaging baseline values below match containers/runtime-policy.toml. Real sources need
+# more memory than this; a caller sets its own limit for each invocation.
+memory = "1g"
+cpus = "2"
+pids_limit = 256
+timeout_seconds = 600
+output_bytes = 16777216
+executable = "/usr/bin/esbmc"
+additional_executables = ["/usr/bin/timeout"]
+version_argv = ["/usr/bin/esbmc", "--version"]
+version_expect = "{version}"
+dependency = "ubuntu:24.04@sha256:008173c23f95b170204355c12626cb5a965d779a7e1283b09e9cffbb1bf33ca3"
+static_adapter = false
+update = "Select an upstream Linux release, confirm its bundled solvers exclude MathSAT and Yices, refresh assets.lock.json, acquire the dependency closure, record its hash/size and packages.manifest, then validate/build and explicitly smoke tool-esbmc."

@@ -123,6 +123,52 @@ def test_cbmc_smoke_rejects_incomplete_or_inconsistent_results(cbmc_smoke, defec
         )
 
 
+@pytest.fixture
+def esbmc_smoke():
+    path = ROOT / "containers" / "fixtures" / "esbmc" / "smoke.py"
+    spec = importlib.util.spec_from_file_location("esbmc_smoke", path)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+_ESBMC_ROWS = {
+    "safe": ("PASSED", "Access to object out of bounds"),
+    "unsafe": ("FAILED", "Access to object out of bounds"),
+    "incomplete": ("FAILED", "unwinding assertion loop 3"),
+}
+_ESBMC_STEPS = {"violations": [{"steps": [{"type": "violation"}]}]}
+
+
+def _esbmc_output(expected: str, *, rows: bool = True, verdict: str | None = None, code: int | None = None):
+    status, description = _ESBMC_ROWS[expected]
+    row = f"  {status} [check_lookup.assertion.1]  line   9  {description}\n" if rows else ""
+    word = verdict or ("SUCCESSFUL" if expected == "safe" else "FAILED")
+    default = 0 if expected == "safe" else 1
+    return subprocess.CompletedProcess(
+        ["esbmc"], default if code is None else code, f"{row}\nVERIFICATION {word}\n", "")
+
+
+@pytest.mark.parametrize("expected", ["safe", "unsafe", "incomplete"])
+def test_esbmc_smoke_accepts_the_result_each_case_should_give(esbmc_smoke, expected: str) -> None:
+    esbmc_smoke.check_result(_esbmc_output(expected), expected=expected, report=_ESBMC_STEPS)
+
+
+@pytest.mark.parametrize("defect", ["exit", "verdict", "empty", "bound-as-bug", "bug-as-bound", "no-steps"])
+def test_esbmc_smoke_rejects_incomplete_or_inconsistent_results(esbmc_smoke, defect: str) -> None:
+    expected, completed, report = {
+        "exit": ("safe", _esbmc_output("safe", code=6), None),
+        "verdict": ("safe", _esbmc_output("safe", verdict="UNKNOWN"), None),
+        "empty": ("safe", _esbmc_output("safe", rows=False), None),
+        "bound-as-bug": ("unsafe", _esbmc_output("incomplete"), _ESBMC_STEPS),
+        "bug-as-bound": ("incomplete", _esbmc_output("unsafe"), _ESBMC_STEPS),
+        "no-steps": ("unsafe", _esbmc_output("unsafe"), {"violations": []}),
+    }[defect]
+    with pytest.raises(RuntimeError):
+        esbmc_smoke.check_result(completed, expected=expected, report=report)
+
+
 def test_android_buildenv_recipe_is_hash_locked_and_its_identity_is_host_owned() -> None:
     catalog = container_build.load_catalog()
     image = catalog["by_id"]["audit-buildenv-android"]
@@ -601,7 +647,7 @@ def test_selected_ids_skips_manual_images_on_all_unless_include_manual() -> None
         for item in catalog["images"]
         if item.get("state") == "enabled" and item.get("manual") and item["architectures"] == ["linux/amd64"]
     }
-    assert {"tool-report-latex", "tool-svf", "tool-joern"} <= manual_enabled
+    assert {"tool-esbmc", "tool-report-latex", "tool-svf", "tool-joern"} <= manual_enabled
     assert default_all.isdisjoint(manual_enabled)
     assert with_manual - default_all == manual_enabled
     assert "audit-buildenv-msvc" not in with_manual
