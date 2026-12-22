@@ -3359,6 +3359,72 @@ LEAN_VERIFICATION_CELLS = Artifact(
     description='Obligation formulation transcripts, candidate .lean files, and tool-lean kernel check receipts.',
 )
 
+# 43c. job_lean_proposition_freeze
+LEAN_FROZEN_PROPOSITION = Artifact(
+    job='job_lean_proposition_freeze',
+    name='lean_frozen_proposition',
+    pattern='*.json',
+    kind='json',
+    optional=True,
+    schema='appsec-review/lean-frozen-proposition/1',
+    step='publish',
+    family='formal_verification',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='Lean statements frozen before any proof or counterexample search, one file for each claim that has one.',
+)
+LEAN_UNFROZEN_RESULT = Artifact(
+    job='job_lean_proposition_freeze',
+    name='lean_unfrozen_result',
+    pattern='*.json',
+    kind='json',
+    optional=True,
+    schema='appsec-review/lean-determination-result/1',
+    step='publish',
+    family='formal_verification',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='Finished undecided results for claims that did not get a Lean statement, one file for each.',
+)
+LEAN_FREEZE_ROUND_ITEMS = Artifact(
+    job='job_lean_proposition_freeze',
+    name='lean_freeze_round_items',
+    pattern='lean-freeze-round-items.json',
+    kind='json',
+    optional=True,
+    schema='appsec-review/lean-freeze-round-items/1',
+    step='publish',
+    family='formal_verification',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='What happened to each statement in this round, with every try, its time and its model use.',
+)
+LEAN_PROPOSITION_FREEZE_TOOL_IO = Artifact(
+    job='job_lean_proposition_freeze',
+    name='lean_proposition_freeze_tool_io',
+    pattern='**/*',
+    kind='file',
+    optional=True,
+    schema='appsec-review/container-execution/1',
+    step='state',
+    family='formal_verification',
+    disposition='protected',
+    authority='producer_evidence',
+    sensitivity='sensitive',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='Model requests and answers, compiled statements and Lean container receipts for each try.',
+)
+
 # 44. job_poc_generation
 POC_GENERATION_SUMMARY = Artifact(
     job='job_poc_generation',
@@ -3942,6 +4008,12 @@ ARTIFACTS_BY_JOB: Mapping[str, tuple[Artifact, ...]] = MappingProxyType({
         LEAN_FINDING_RESULTS,
         LEAN_FINDING_WITNESSES,
         LEAN_VERIFICATION_CELLS,
+    ),
+    "job_lean_proposition_freeze": (
+        LEAN_FROZEN_PROPOSITION,
+        LEAN_UNFROZEN_RESULT,
+        LEAN_FREEZE_ROUND_ITEMS,
+        LEAN_PROPOSITION_FREEZE_TOOL_IO,
     ),
     "job_poc_generation": (
         POC_GENERATION_SUMMARY,
