@@ -924,9 +924,14 @@
           "codeql_predecessor_import",
           "corroborated_sast_evidence",
           "infer_observations",
+          "lean_component_contract",
           "lean_formalization_coverage",
           "lean_formalization_summary",
           "lean_formalization_tool_io",
+          "lean_model_generation_tool_io",
+          "lean_model_manifest",
+          "lean_model_package",
+          "lean_model_round_items",
           "static_tool_evidence",
           "static_tool_io",
           "static_tool_observations",
@@ -989,6 +994,7 @@
           "job_cpp_compiled_analysis",
           "job_evidence_collection",
           "job_lean_formalization",
+          "job_lean_model_generation",
           "job_threat_model_generation"
         ]
       },
@@ -1136,6 +1142,9 @@
           "clangd_tool_io",
           "debug_symbol_summary",
           "declaration_symbols",
+          "lean_model_source_map",
+          "lean_snapshot_inventory",
+          "lean_source_regions",
           "llvm_ir",
           "normalized_symbols",
           "raw_artifact_refs",
@@ -1178,6 +1187,7 @@
           "job_cpp_compiled_analysis",
           "job_cpp_symbol_index",
           "job_debug_symbol_indexing",
+          "job_lean_model_generation",
           "job_target_catalog"
         ]
       },
@@ -11970,6 +11980,276 @@
       "target_access": "checkout"
     },
     {
+      "access": "sanitized_metadata_only",
+      "authority": "producer_evidence",
+      "bucket": "scanner_observations",
+      "dataset": "lean_component_contract",
+      "description": "The component contract moved to this run's source, one folder for each component.",
+      "family": "formal_verification",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": false,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_lean_model_generation",
+      "producer_languages": {
+        "basis": "job_lean_model_generation: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=artifact_only; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/lean-component-contract/1",
+      "sensitivity": "internal",
+      "source": "docs/generated/inventory.json: jobs.job_lean_model_generation.datasets",
+      "stage": "artifact_only",
+      "store": "retrieval",
+      "target_access": "accepted_evidence"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "producer_evidence",
+      "bucket": "scanner_observations",
+      "dataset": "lean_model_generation_tool_io",
+      "description": "Compiler output, compiled Lean modules and container receipts.",
+      "family": "formal_verification",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": false,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_lean_model_generation",
+      "producer_languages": {
+        "basis": "job_lean_model_generation: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=protected; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/container-execution/1",
+      "sensitivity": "sensitive",
+      "source": "docs/generated/inventory.json: jobs.job_lean_model_generation.datasets",
+      "stage": "protected",
+      "store": "retrieval",
+      "target_access": "accepted_evidence"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "producer_evidence",
+      "bucket": "scanner_observations",
+      "dataset": "lean_model_manifest",
+      "description": "What was modeled, what was not and why, one folder for each component.",
+      "family": "formal_verification",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": false,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_lean_model_generation",
+      "producer_languages": {
+        "basis": "job_lean_model_generation: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=artifact_only; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/lean-model-manifest/1",
+      "sensitivity": "internal",
+      "source": "docs/generated/inventory.json: jobs.job_lean_model_generation.datasets",
+      "stage": "artifact_only",
+      "store": "retrieval",
+      "target_access": "accepted_evidence"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "producer_evidence",
+      "bucket": "scanner_observations",
+      "dataset": "lean_model_package",
+      "description": "Generated Lean modules and the support library they import, one source folder for each component.",
+      "family": "formal_verification",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": false,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_lean_model_generation",
+      "producer_languages": {
+        "basis": "job_lean_model_generation: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=artifact_only; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/lean-source/1",
+      "sensitivity": "internal",
+      "source": "docs/generated/inventory.json: jobs.job_lean_model_generation.datasets",
+      "stage": "artifact_only",
+      "store": "retrieval",
+      "target_access": "accepted_evidence"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "producer_evidence",
+      "bucket": "scanner_observations",
+      "dataset": "lean_model_round_items",
+      "description": "What happened to each model and assumption in this round, one folder for each component.",
+      "family": "formal_verification",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": false,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_lean_model_generation",
+      "producer_languages": {
+        "basis": "job_lean_model_generation: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=artifact_only; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/lean-model-round-items/1",
+      "sensitivity": "internal",
+      "source": "docs/generated/inventory.json: jobs.job_lean_model_generation.datasets",
+      "stage": "artifact_only",
+      "store": "retrieval",
+      "target_access": "accepted_evidence"
+    },
+    {
       "access": "indexed_evidence",
       "authority": "routing_context",
       "bucket": "scanner_observations",
@@ -13148,6 +13428,168 @@
       "stage": "artifact_only",
       "store": "retrieval",
       "target_access": "checkout"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "producer_evidence",
+      "bucket": "symbols_and_calls",
+      "dataset": "lean_model_source_map",
+      "description": "The source position of each step of each modeled function, one folder for each component.",
+      "family": "formal_verification",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": false,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_lean_model_generation",
+      "producer_languages": {
+        "basis": "job_lean_model_generation: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=artifact_only; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/lean-model-source-map/1",
+      "sensitivity": "internal",
+      "source": "docs/generated/inventory.json: jobs.job_lean_model_generation.datasets",
+      "stage": "artifact_only",
+      "store": "retrieval",
+      "target_access": "accepted_evidence"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "producer_evidence",
+      "bucket": "symbols_and_calls",
+      "dataset": "lean_snapshot_inventory",
+      "description": "Every function compiled in this run and each unit that did not compile, one folder for each build profile.",
+      "family": "formal_verification",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": false,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_lean_model_generation",
+      "producer_languages": {
+        "basis": "job_lean_model_generation: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=artifact_only; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/lean-snapshot-inventory/1",
+      "sensitivity": "internal",
+      "source": "docs/generated/inventory.json: jobs.job_lean_model_generation.datasets",
+      "stage": "artifact_only",
+      "store": "retrieval",
+      "target_access": "accepted_evidence"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "producer_evidence",
+      "bucket": "symbols_and_calls",
+      "dataset": "lean_source_regions",
+      "description": "Lines each build profile leaves out through #if and #ifdef, one folder for each build profile.",
+      "family": "formal_verification",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": false,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_lean_model_generation",
+      "producer_languages": {
+        "basis": "job_lean_model_generation: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=artifact_only; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/lean-source-regions/1",
+      "sensitivity": "internal",
+      "source": "docs/generated/inventory.json: jobs.job_lean_model_generation.datasets",
+      "stage": "artifact_only",
+      "store": "retrieval",
+      "target_access": "accepted_evidence"
     },
     {
       "access": "indexed_evidence",
@@ -26478,6 +26920,11 @@
         "job_lean_formalization/lean_formalization_coverage",
         "job_lean_formalization/lean_formalization_summary",
         "job_lean_formalization/lean_formalization_tool_io",
+        "job_lean_model_generation/lean_component_contract",
+        "job_lean_model_generation/lean_model_generation_tool_io",
+        "job_lean_model_generation/lean_model_manifest",
+        "job_lean_model_generation/lean_model_package",
+        "job_lean_model_generation/lean_model_round_items",
         "job_threat_model_generation/threat_model_observations"
       ],
       "unbound_producers": [
@@ -26487,6 +26934,7 @@
         "job_cpp_compiled_analysis",
         "job_evidence_collection",
         "job_lean_formalization",
+        "job_lean_model_generation",
         "job_threat_model_generation"
       ]
     },
@@ -26599,6 +27047,11 @@
         "job_lean_formalization/lean_formalization_coverage",
         "job_lean_formalization/lean_formalization_summary",
         "job_lean_formalization/lean_formalization_tool_io",
+        "job_lean_model_generation/lean_component_contract",
+        "job_lean_model_generation/lean_model_generation_tool_io",
+        "job_lean_model_generation/lean_model_manifest",
+        "job_lean_model_generation/lean_model_package",
+        "job_lean_model_generation/lean_model_round_items",
         "job_threat_model_generation/threat_model_observations"
       ],
       "unbound_producers": [
@@ -26608,6 +27061,7 @@
         "job_cpp_compiled_analysis",
         "job_evidence_collection",
         "job_lean_formalization",
+        "job_lean_model_generation",
         "job_threat_model_generation"
       ]
     },
@@ -26720,6 +27174,11 @@
         "job_lean_formalization/lean_formalization_coverage",
         "job_lean_formalization/lean_formalization_summary",
         "job_lean_formalization/lean_formalization_tool_io",
+        "job_lean_model_generation/lean_component_contract",
+        "job_lean_model_generation/lean_model_generation_tool_io",
+        "job_lean_model_generation/lean_model_manifest",
+        "job_lean_model_generation/lean_model_package",
+        "job_lean_model_generation/lean_model_round_items",
         "job_threat_model_generation/threat_model_observations"
       ],
       "unbound_producers": [
@@ -26729,6 +27188,7 @@
         "job_cpp_compiled_analysis",
         "job_evidence_collection",
         "job_lean_formalization",
+        "job_lean_model_generation",
         "job_threat_model_generation"
       ]
     },
@@ -26841,6 +27301,11 @@
         "job_lean_formalization/lean_formalization_coverage",
         "job_lean_formalization/lean_formalization_summary",
         "job_lean_formalization/lean_formalization_tool_io",
+        "job_lean_model_generation/lean_component_contract",
+        "job_lean_model_generation/lean_model_generation_tool_io",
+        "job_lean_model_generation/lean_model_manifest",
+        "job_lean_model_generation/lean_model_package",
+        "job_lean_model_generation/lean_model_round_items",
         "job_threat_model_generation/threat_model_observations"
       ],
       "unbound_producers": [
@@ -26850,6 +27315,7 @@
         "job_cpp_compiled_analysis",
         "job_evidence_collection",
         "job_lean_formalization",
+        "job_lean_model_generation",
         "job_threat_model_generation"
       ]
     },
@@ -26962,6 +27428,11 @@
         "job_lean_formalization/lean_formalization_coverage",
         "job_lean_formalization/lean_formalization_summary",
         "job_lean_formalization/lean_formalization_tool_io",
+        "job_lean_model_generation/lean_component_contract",
+        "job_lean_model_generation/lean_model_generation_tool_io",
+        "job_lean_model_generation/lean_model_manifest",
+        "job_lean_model_generation/lean_model_package",
+        "job_lean_model_generation/lean_model_round_items",
         "job_threat_model_generation/threat_model_observations"
       ],
       "unbound_producers": [
@@ -26971,6 +27442,7 @@
         "job_cpp_compiled_analysis",
         "job_evidence_collection",
         "job_lean_formalization",
+        "job_lean_model_generation",
         "job_threat_model_generation"
       ]
     },
@@ -27083,6 +27555,11 @@
         "job_lean_formalization/lean_formalization_coverage",
         "job_lean_formalization/lean_formalization_summary",
         "job_lean_formalization/lean_formalization_tool_io",
+        "job_lean_model_generation/lean_component_contract",
+        "job_lean_model_generation/lean_model_generation_tool_io",
+        "job_lean_model_generation/lean_model_manifest",
+        "job_lean_model_generation/lean_model_package",
+        "job_lean_model_generation/lean_model_round_items",
         "job_threat_model_generation/threat_model_observations"
       ],
       "unbound_producers": [
@@ -27092,6 +27569,7 @@
         "job_cpp_compiled_analysis",
         "job_evidence_collection",
         "job_lean_formalization",
+        "job_lean_model_generation",
         "job_threat_model_generation"
       ]
     },
@@ -27204,6 +27682,11 @@
         "job_lean_formalization/lean_formalization_coverage",
         "job_lean_formalization/lean_formalization_summary",
         "job_lean_formalization/lean_formalization_tool_io",
+        "job_lean_model_generation/lean_component_contract",
+        "job_lean_model_generation/lean_model_generation_tool_io",
+        "job_lean_model_generation/lean_model_manifest",
+        "job_lean_model_generation/lean_model_package",
+        "job_lean_model_generation/lean_model_round_items",
         "job_threat_model_generation/threat_model_observations"
       ],
       "unbound_producers": [
@@ -27213,6 +27696,7 @@
         "job_cpp_compiled_analysis",
         "job_evidence_collection",
         "job_lean_formalization",
+        "job_lean_model_generation",
         "job_threat_model_generation"
       ]
     },
@@ -27325,6 +27809,11 @@
         "job_lean_formalization/lean_formalization_coverage",
         "job_lean_formalization/lean_formalization_summary",
         "job_lean_formalization/lean_formalization_tool_io",
+        "job_lean_model_generation/lean_component_contract",
+        "job_lean_model_generation/lean_model_generation_tool_io",
+        "job_lean_model_generation/lean_model_manifest",
+        "job_lean_model_generation/lean_model_package",
+        "job_lean_model_generation/lean_model_round_items",
         "job_threat_model_generation/threat_model_observations"
       ],
       "unbound_producers": [
@@ -27334,6 +27823,7 @@
         "job_cpp_compiled_analysis",
         "job_evidence_collection",
         "job_lean_formalization",
+        "job_lean_model_generation",
         "job_threat_model_generation"
       ]
     },
@@ -27446,6 +27936,11 @@
         "job_lean_formalization/lean_formalization_coverage",
         "job_lean_formalization/lean_formalization_summary",
         "job_lean_formalization/lean_formalization_tool_io",
+        "job_lean_model_generation/lean_component_contract",
+        "job_lean_model_generation/lean_model_generation_tool_io",
+        "job_lean_model_generation/lean_model_manifest",
+        "job_lean_model_generation/lean_model_package",
+        "job_lean_model_generation/lean_model_round_items",
         "job_threat_model_generation/threat_model_observations"
       ],
       "unbound_producers": [
@@ -27455,6 +27950,7 @@
         "job_cpp_compiled_analysis",
         "job_evidence_collection",
         "job_lean_formalization",
+        "job_lean_model_generation",
         "job_threat_model_generation"
       ]
     },
@@ -27560,6 +28056,11 @@
         "job_lean_formalization/lean_formalization_coverage",
         "job_lean_formalization/lean_formalization_summary",
         "job_lean_formalization/lean_formalization_tool_io",
+        "job_lean_model_generation/lean_component_contract",
+        "job_lean_model_generation/lean_model_generation_tool_io",
+        "job_lean_model_generation/lean_model_manifest",
+        "job_lean_model_generation/lean_model_package",
+        "job_lean_model_generation/lean_model_round_items",
         "job_threat_model_generation/threat_model_observations"
       ],
       "unbound_producers": [
@@ -27569,6 +28070,7 @@
         "job_cpp_compiled_analysis",
         "job_evidence_collection",
         "job_lean_formalization",
+        "job_lean_model_generation",
         "job_threat_model_generation"
       ]
     },
@@ -27674,6 +28176,11 @@
         "job_lean_formalization/lean_formalization_coverage",
         "job_lean_formalization/lean_formalization_summary",
         "job_lean_formalization/lean_formalization_tool_io",
+        "job_lean_model_generation/lean_component_contract",
+        "job_lean_model_generation/lean_model_generation_tool_io",
+        "job_lean_model_generation/lean_model_manifest",
+        "job_lean_model_generation/lean_model_package",
+        "job_lean_model_generation/lean_model_round_items",
         "job_threat_model_generation/threat_model_observations"
       ],
       "unbound_producers": [
@@ -27683,6 +28190,7 @@
         "job_cpp_compiled_analysis",
         "job_evidence_collection",
         "job_lean_formalization",
+        "job_lean_model_generation",
         "job_threat_model_generation"
       ]
     },
@@ -27795,6 +28303,11 @@
         "job_lean_formalization/lean_formalization_coverage",
         "job_lean_formalization/lean_formalization_summary",
         "job_lean_formalization/lean_formalization_tool_io",
+        "job_lean_model_generation/lean_component_contract",
+        "job_lean_model_generation/lean_model_generation_tool_io",
+        "job_lean_model_generation/lean_model_manifest",
+        "job_lean_model_generation/lean_model_package",
+        "job_lean_model_generation/lean_model_round_items",
         "job_threat_model_generation/threat_model_observations"
       ],
       "unbound_producers": [
@@ -27804,6 +28317,7 @@
         "job_cpp_compiled_analysis",
         "job_evidence_collection",
         "job_lean_formalization",
+        "job_lean_model_generation",
         "job_threat_model_generation"
       ]
     },
@@ -27916,6 +28430,11 @@
         "job_lean_formalization/lean_formalization_coverage",
         "job_lean_formalization/lean_formalization_summary",
         "job_lean_formalization/lean_formalization_tool_io",
+        "job_lean_model_generation/lean_component_contract",
+        "job_lean_model_generation/lean_model_generation_tool_io",
+        "job_lean_model_generation/lean_model_manifest",
+        "job_lean_model_generation/lean_model_package",
+        "job_lean_model_generation/lean_model_round_items",
         "job_threat_model_generation/threat_model_observations"
       ],
       "unbound_producers": [
@@ -27925,6 +28444,7 @@
         "job_cpp_compiled_analysis",
         "job_evidence_collection",
         "job_lean_formalization",
+        "job_lean_model_generation",
         "job_threat_model_generation"
       ]
     },
@@ -28037,6 +28557,11 @@
         "job_lean_formalization/lean_formalization_coverage",
         "job_lean_formalization/lean_formalization_summary",
         "job_lean_formalization/lean_formalization_tool_io",
+        "job_lean_model_generation/lean_component_contract",
+        "job_lean_model_generation/lean_model_generation_tool_io",
+        "job_lean_model_generation/lean_model_manifest",
+        "job_lean_model_generation/lean_model_package",
+        "job_lean_model_generation/lean_model_round_items",
         "job_threat_model_generation/threat_model_observations"
       ],
       "unbound_producers": [
@@ -28046,6 +28571,7 @@
         "job_cpp_compiled_analysis",
         "job_evidence_collection",
         "job_lean_formalization",
+        "job_lean_model_generation",
         "job_threat_model_generation"
       ]
     },
@@ -28151,6 +28677,11 @@
         "job_lean_formalization/lean_formalization_coverage",
         "job_lean_formalization/lean_formalization_summary",
         "job_lean_formalization/lean_formalization_tool_io",
+        "job_lean_model_generation/lean_component_contract",
+        "job_lean_model_generation/lean_model_generation_tool_io",
+        "job_lean_model_generation/lean_model_manifest",
+        "job_lean_model_generation/lean_model_package",
+        "job_lean_model_generation/lean_model_round_items",
         "job_threat_model_generation/threat_model_observations"
       ],
       "unbound_producers": [
@@ -28160,6 +28691,7 @@
         "job_cpp_compiled_analysis",
         "job_evidence_collection",
         "job_lean_formalization",
+        "job_lean_model_generation",
         "job_threat_model_generation"
       ]
     },
@@ -28265,6 +28797,11 @@
         "job_lean_formalization/lean_formalization_coverage",
         "job_lean_formalization/lean_formalization_summary",
         "job_lean_formalization/lean_formalization_tool_io",
+        "job_lean_model_generation/lean_component_contract",
+        "job_lean_model_generation/lean_model_generation_tool_io",
+        "job_lean_model_generation/lean_model_manifest",
+        "job_lean_model_generation/lean_model_package",
+        "job_lean_model_generation/lean_model_round_items",
         "job_threat_model_generation/threat_model_observations"
       ],
       "unbound_producers": [
@@ -28274,6 +28811,7 @@
         "job_cpp_compiled_analysis",
         "job_evidence_collection",
         "job_lean_formalization",
+        "job_lean_model_generation",
         "job_threat_model_generation"
       ]
     },
@@ -28386,6 +28924,11 @@
         "job_lean_formalization/lean_formalization_coverage",
         "job_lean_formalization/lean_formalization_summary",
         "job_lean_formalization/lean_formalization_tool_io",
+        "job_lean_model_generation/lean_component_contract",
+        "job_lean_model_generation/lean_model_generation_tool_io",
+        "job_lean_model_generation/lean_model_manifest",
+        "job_lean_model_generation/lean_model_package",
+        "job_lean_model_generation/lean_model_round_items",
         "job_threat_model_generation/threat_model_observations"
       ],
       "unbound_producers": [
@@ -28395,6 +28938,7 @@
         "job_cpp_compiled_analysis",
         "job_evidence_collection",
         "job_lean_formalization",
+        "job_lean_model_generation",
         "job_threat_model_generation"
       ]
     },
@@ -29792,12 +30336,16 @@
         "job_debug_symbol_indexing/reader_executions",
         "job_debug_symbol_indexing/symbol_coverage",
         "job_debug_symbol_indexing/target_decision",
+        "job_lean_model_generation/lean_model_source_map",
+        "job_lean_model_generation/lean_snapshot_inventory",
+        "job_lean_model_generation/lean_source_regions",
         "job_target_catalog/declaration_symbols"
       ],
       "unbound_producers": [
         "job_cpp_compiled_analysis",
         "job_cpp_symbol_index",
         "job_debug_symbol_indexing",
+        "job_lean_model_generation",
         "job_target_catalog"
       ]
     },
@@ -29869,12 +30417,16 @@
         "job_debug_symbol_indexing/reader_executions",
         "job_debug_symbol_indexing/symbol_coverage",
         "job_debug_symbol_indexing/target_decision",
+        "job_lean_model_generation/lean_model_source_map",
+        "job_lean_model_generation/lean_snapshot_inventory",
+        "job_lean_model_generation/lean_source_regions",
         "job_target_catalog/declaration_symbols"
       ],
       "unbound_producers": [
         "job_cpp_compiled_analysis",
         "job_cpp_symbol_index",
         "job_debug_symbol_indexing",
+        "job_lean_model_generation",
         "job_target_catalog"
       ]
     },
@@ -29946,12 +30498,16 @@
         "job_debug_symbol_indexing/reader_executions",
         "job_debug_symbol_indexing/symbol_coverage",
         "job_debug_symbol_indexing/target_decision",
+        "job_lean_model_generation/lean_model_source_map",
+        "job_lean_model_generation/lean_snapshot_inventory",
+        "job_lean_model_generation/lean_source_regions",
         "job_target_catalog/declaration_symbols"
       ],
       "unbound_producers": [
         "job_cpp_compiled_analysis",
         "job_cpp_symbol_index",
         "job_debug_symbol_indexing",
+        "job_lean_model_generation",
         "job_target_catalog"
       ]
     },
@@ -30023,12 +30579,16 @@
         "job_debug_symbol_indexing/reader_executions",
         "job_debug_symbol_indexing/symbol_coverage",
         "job_debug_symbol_indexing/target_decision",
+        "job_lean_model_generation/lean_model_source_map",
+        "job_lean_model_generation/lean_snapshot_inventory",
+        "job_lean_model_generation/lean_source_regions",
         "job_target_catalog/declaration_symbols"
       ],
       "unbound_producers": [
         "job_cpp_compiled_analysis",
         "job_cpp_symbol_index",
         "job_debug_symbol_indexing",
+        "job_lean_model_generation",
         "job_target_catalog"
       ]
     },
@@ -30100,12 +30660,16 @@
         "job_debug_symbol_indexing/reader_executions",
         "job_debug_symbol_indexing/symbol_coverage",
         "job_debug_symbol_indexing/target_decision",
+        "job_lean_model_generation/lean_model_source_map",
+        "job_lean_model_generation/lean_snapshot_inventory",
+        "job_lean_model_generation/lean_source_regions",
         "job_target_catalog/declaration_symbols"
       ],
       "unbound_producers": [
         "job_cpp_compiled_analysis",
         "job_cpp_symbol_index",
         "job_debug_symbol_indexing",
+        "job_lean_model_generation",
         "job_target_catalog"
       ]
     },
@@ -30177,12 +30741,16 @@
         "job_debug_symbol_indexing/reader_executions",
         "job_debug_symbol_indexing/symbol_coverage",
         "job_debug_symbol_indexing/target_decision",
+        "job_lean_model_generation/lean_model_source_map",
+        "job_lean_model_generation/lean_snapshot_inventory",
+        "job_lean_model_generation/lean_source_regions",
         "job_target_catalog/declaration_symbols"
       ],
       "unbound_producers": [
         "job_cpp_compiled_analysis",
         "job_cpp_symbol_index",
         "job_debug_symbol_indexing",
+        "job_lean_model_generation",
         "job_target_catalog"
       ]
     },
@@ -30254,12 +30822,16 @@
         "job_debug_symbol_indexing/reader_executions",
         "job_debug_symbol_indexing/symbol_coverage",
         "job_debug_symbol_indexing/target_decision",
+        "job_lean_model_generation/lean_model_source_map",
+        "job_lean_model_generation/lean_snapshot_inventory",
+        "job_lean_model_generation/lean_source_regions",
         "job_target_catalog/declaration_symbols"
       ],
       "unbound_producers": [
         "job_cpp_compiled_analysis",
         "job_cpp_symbol_index",
         "job_debug_symbol_indexing",
+        "job_lean_model_generation",
         "job_target_catalog"
       ]
     },
@@ -30331,12 +30903,16 @@
         "job_debug_symbol_indexing/reader_executions",
         "job_debug_symbol_indexing/symbol_coverage",
         "job_debug_symbol_indexing/target_decision",
+        "job_lean_model_generation/lean_model_source_map",
+        "job_lean_model_generation/lean_snapshot_inventory",
+        "job_lean_model_generation/lean_source_regions",
         "job_target_catalog/declaration_symbols"
       ],
       "unbound_producers": [
         "job_cpp_compiled_analysis",
         "job_cpp_symbol_index",
         "job_debug_symbol_indexing",
+        "job_lean_model_generation",
         "job_target_catalog"
       ]
     },
@@ -30408,12 +30984,16 @@
         "job_debug_symbol_indexing/reader_executions",
         "job_debug_symbol_indexing/symbol_coverage",
         "job_debug_symbol_indexing/target_decision",
+        "job_lean_model_generation/lean_model_source_map",
+        "job_lean_model_generation/lean_snapshot_inventory",
+        "job_lean_model_generation/lean_source_regions",
         "job_target_catalog/declaration_symbols"
       ],
       "unbound_producers": [
         "job_cpp_compiled_analysis",
         "job_cpp_symbol_index",
         "job_debug_symbol_indexing",
+        "job_lean_model_generation",
         "job_target_catalog"
       ]
     },
@@ -30485,12 +31065,16 @@
         "job_debug_symbol_indexing/reader_executions",
         "job_debug_symbol_indexing/symbol_coverage",
         "job_debug_symbol_indexing/target_decision",
+        "job_lean_model_generation/lean_model_source_map",
+        "job_lean_model_generation/lean_snapshot_inventory",
+        "job_lean_model_generation/lean_source_regions",
         "job_target_catalog/declaration_symbols"
       ],
       "unbound_producers": [
         "job_cpp_compiled_analysis",
         "job_cpp_symbol_index",
         "job_debug_symbol_indexing",
+        "job_lean_model_generation",
         "job_target_catalog"
       ]
     },
@@ -30562,12 +31146,16 @@
         "job_debug_symbol_indexing/reader_executions",
         "job_debug_symbol_indexing/symbol_coverage",
         "job_debug_symbol_indexing/target_decision",
+        "job_lean_model_generation/lean_model_source_map",
+        "job_lean_model_generation/lean_snapshot_inventory",
+        "job_lean_model_generation/lean_source_regions",
         "job_target_catalog/declaration_symbols"
       ],
       "unbound_producers": [
         "job_cpp_compiled_analysis",
         "job_cpp_symbol_index",
         "job_debug_symbol_indexing",
+        "job_lean_model_generation",
         "job_target_catalog"
       ]
     },
@@ -30639,12 +31227,16 @@
         "job_debug_symbol_indexing/reader_executions",
         "job_debug_symbol_indexing/symbol_coverage",
         "job_debug_symbol_indexing/target_decision",
+        "job_lean_model_generation/lean_model_source_map",
+        "job_lean_model_generation/lean_snapshot_inventory",
+        "job_lean_model_generation/lean_source_regions",
         "job_target_catalog/declaration_symbols"
       ],
       "unbound_producers": [
         "job_cpp_compiled_analysis",
         "job_cpp_symbol_index",
         "job_debug_symbol_indexing",
+        "job_lean_model_generation",
         "job_target_catalog"
       ]
     },
@@ -30716,12 +31308,16 @@
         "job_debug_symbol_indexing/reader_executions",
         "job_debug_symbol_indexing/symbol_coverage",
         "job_debug_symbol_indexing/target_decision",
+        "job_lean_model_generation/lean_model_source_map",
+        "job_lean_model_generation/lean_snapshot_inventory",
+        "job_lean_model_generation/lean_source_regions",
         "job_target_catalog/declaration_symbols"
       ],
       "unbound_producers": [
         "job_cpp_compiled_analysis",
         "job_cpp_symbol_index",
         "job_debug_symbol_indexing",
+        "job_lean_model_generation",
         "job_target_catalog"
       ]
     },
@@ -30793,12 +31389,16 @@
         "job_debug_symbol_indexing/reader_executions",
         "job_debug_symbol_indexing/symbol_coverage",
         "job_debug_symbol_indexing/target_decision",
+        "job_lean_model_generation/lean_model_source_map",
+        "job_lean_model_generation/lean_snapshot_inventory",
+        "job_lean_model_generation/lean_source_regions",
         "job_target_catalog/declaration_symbols"
       ],
       "unbound_producers": [
         "job_cpp_compiled_analysis",
         "job_cpp_symbol_index",
         "job_debug_symbol_indexing",
+        "job_lean_model_generation",
         "job_target_catalog"
       ]
     },
@@ -30870,12 +31470,16 @@
         "job_debug_symbol_indexing/reader_executions",
         "job_debug_symbol_indexing/symbol_coverage",
         "job_debug_symbol_indexing/target_decision",
+        "job_lean_model_generation/lean_model_source_map",
+        "job_lean_model_generation/lean_snapshot_inventory",
+        "job_lean_model_generation/lean_source_regions",
         "job_target_catalog/declaration_symbols"
       ],
       "unbound_producers": [
         "job_cpp_compiled_analysis",
         "job_cpp_symbol_index",
         "job_debug_symbol_indexing",
+        "job_lean_model_generation",
         "job_target_catalog"
       ]
     },
@@ -30947,12 +31551,16 @@
         "job_debug_symbol_indexing/reader_executions",
         "job_debug_symbol_indexing/symbol_coverage",
         "job_debug_symbol_indexing/target_decision",
+        "job_lean_model_generation/lean_model_source_map",
+        "job_lean_model_generation/lean_snapshot_inventory",
+        "job_lean_model_generation/lean_source_regions",
         "job_target_catalog/declaration_symbols"
       ],
       "unbound_producers": [
         "job_cpp_compiled_analysis",
         "job_cpp_symbol_index",
         "job_debug_symbol_indexing",
+        "job_lean_model_generation",
         "job_target_catalog"
       ]
     },
@@ -31024,12 +31632,16 @@
         "job_debug_symbol_indexing/reader_executions",
         "job_debug_symbol_indexing/symbol_coverage",
         "job_debug_symbol_indexing/target_decision",
+        "job_lean_model_generation/lean_model_source_map",
+        "job_lean_model_generation/lean_snapshot_inventory",
+        "job_lean_model_generation/lean_source_regions",
         "job_target_catalog/declaration_symbols"
       ],
       "unbound_producers": [
         "job_cpp_compiled_analysis",
         "job_cpp_symbol_index",
         "job_debug_symbol_indexing",
+        "job_lean_model_generation",
         "job_target_catalog"
       ]
     },

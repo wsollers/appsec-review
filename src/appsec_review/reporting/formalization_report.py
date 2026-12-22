@@ -1,0 +1,132 @@
+"""The readable report of a formalization score, and the command that writes it.
+
+The output shows which findings are real, so it is only written outside a source repository.
+"""
+from __future__ import annotations
+
+import argparse
+from collections.abc import Iterable, Mapping, Sequence
+import json
+from pathlib import Path
+from typing import Any
+
+from appsec_review.reporting.formalization_score import score_manifest
+
+_QUESTIONS = {"value": "Does formalization have value? (DDNet fix-history list)",
+              "added_over_github": "Does it add value over GitHub's scan? (default alerts in UDP code)"}
+_NAMES = {"pipeline": "Lean pipeline", "best_non_lean": "Best non-Lean check", "cbmc": "CBMC", "esbmc": "ESBMC",
+          "sanitizers": "Sanitizers", "model_reading": "Model reading source", "existing_review": "Existing review"}
+
+
+def _table(head: Sequence[str], rows: Iterable[Sequence[object]]) -> list[str]:
+    return ["", f"| {' | '.join(head)} |", f"|{'---|' * len(head)}",
+            *(f"| {' | '.join(str(value) for value in row)} |" for row in rows), ""]
+
+
+def _share(row: Mapping[str, Any]) -> str:
+    """A count with its exact range, so that zero is not read as proof of none."""
+    if not row["of"]:
+        return "none judged"
+    return f"{row['count']} of {row['of']} (95% range {row['low']:.1%} to {row['high']:.1%})"
+
+
+def _minutes(wall_ms: float | None) -> str:
+    return "-" if wall_ms is None else f"{wall_ms / 60_000:.1f}"
+
+
+def _price(cost: Mapping[str, Any]) -> str:
+    return "unknown" if cost["cost_microusd"] is None else f"${cost['cost_microusd'] / 1e6:.2f}"
+
+
+def _verdict(name: str, row: Mapping[str, Any]) -> list[str]:
+    wider = row["with_judgment_calls"]["verdict"]
+    lines = [f"## {_QUESTIONS[name]}", "", f"**{row['verdict']}**" + (f" (rule {row['rule']})" if row["rule"] else ""),
+             "", *(f"- {note}" for note in row["notes"]),
+             f"- With judgment-call labels included, the result is: {wider}."]
+    lines += _table(("Needed for a positive verdict", "Met"), (
+        (check["needs"], "yes" if check["met"] else "no") for check in row["checks"])) if row["checks"] else [""]
+    return [*lines, *_table(("Figure", "Value"), (
+        (key.replace("_", " "), f"{value:.3f}" if isinstance(value, float) else value)
+        for key, value in row["figures"].items()))]
+
+
+def _list(row: Mapping[str, Any]) -> list[str]:
+    lines = [f"## {row['list_id']} ({row['target']}, round {row['round']})", "",
+             f"{row['findings']} findings, {row['cannot_tell']} that could not be labelled, "
+             f"{row['not_applicable']} whose code is gone."]
+    for view in row["views"]:
+        if not view["methods"]:
+            continue
+        lines += ["", f"### {view['view'].capitalize()}, {view['labels']} labels"]
+        lines += _table(("Method", "Right", "Of", "Real confirmed", "False positives removed", "Real wrongly refuted",
+                         "Undecided", "Refutations not checked", "Evidence failures"), (
+            (_NAMES[method], part["right"], part["findings"], f"{part['real_confirmed']} of {part['real']}",
+             f"{part['false_positives_removed']} of {part['not_real']}", _share(part["real_wrongly_refuted"]),
+             part["undecided"], part["refutations_not_checked"], part["evidence_failures"])
+            for method, part in view["methods"].items()))
+    measured = {method: cost for method, cost in row["cost"].items() if cost["measured"]}
+    unmeasured = ", ".join(_NAMES[method] for method in row["cost"] if method not in measured)
+    if not row["cost"]:
+        lines += ["", "No method has answered yet.", ""]
+    if unmeasured:
+        lines += [f"Cost not measured: {unmeasured}.", ""]
+    if measured:
+        lines += ["### Cost"]
+        lines += _table(("Method", "Decided", "Minutes", "Minutes per decision", "Model calls", "Price",
+                         "Minutes to build models"), (
+            (_NAMES[method], cost["settled"], _minutes(cost["total"]["wall_ms"]), _minutes(cost["wall_ms_per_settled"]),
+             cost["total"]["model_calls"], _price(cost["total"]),
+             _minutes(cost["build"]["wall_ms"]) if cost["build"] else "-") for method, cost in measured.items()))
+    if row["changes"]:
+        lines += ["### Earlier decisions after the change", "",
+                  f"{row['changes']['silent_carry_overs']} silently carried over, of which "
+                  f"{row['changes']['silent_carry_overs_now_wrong']} are now wrong. "
+                  f"{row['changes']['redone_without_need']} redone without need."]
+        lines += _table(("Earlier decision", "Findings"), row["changes"]["states"].items())
+        lines += _table(("Record", "What happened", "Items", "Minutes", "Model calls"), (
+            (item["kind"], item["disposition"], item["items"], _minutes(item["cost"]["wall_ms"]),
+             item["cost"]["model_calls"]) for item in row["changes"]["upkeep"]))
+    return lines
+
+
+def render(result: Mapping[str, Any]) -> str:
+    """The report as Markdown."""
+    lines = ["# Formalization evaluation", ""]
+    if result["corrections"]:
+        lines += [f"{len(result['corrections'])} labels were corrected after results existed. This report uses the "
+                  "original labels; the corrected result is in the JSON file.", ""]
+    for name, row in result["verdicts"].items():
+        lines += _verdict(name, row)
+    certain, tested = result["safety"]["certain"], result["planted_statements"]
+    lines += ["## Safety, over every list and round", "",
+              f"- Real issues wrongly refuted: {_share(certain['share_of_real_wrongly_refuted'])}",
+              f"- Decisions silently carried over: {certain['silent_carry_overs']}",
+              f"- Planted wrong statements: {tested['wrong']} tried"
+              + (f", {tested['wrong_accepted']} accepted by the checking agent" if tested["wrong"] else ""), ""]
+    if result["wrong_refutations"]:
+        lines += _table(("List", "Finding", "Label", "Statement check", "Cause"), (
+            (row["list_id"], row["finding_id"], "certain" if row["certain"] else "judgment call",
+             "accepted it" if row["accepted_by_check"] else "did not accept it", row["cause"].replace("_", " "))
+            for row in result["wrong_refutations"]))
+    for row in result["lists"]:
+        lines += _list(row)
+    return "\n".join(lines).rstrip() + "\n"
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Score the formalization pipeline and its baselines.")
+    parser.add_argument("manifest", type=Path, help="names the label and answer files; paths are relative to it")
+    parser.add_argument("--output", type=Path, required=True, help="folder outside any repository")
+    parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[3], help=argparse.SUPPRESS)
+    args = parser.parse_args(argv)
+    output = args.output.resolve()
+    if any((folder / ".git").exists() for folder in (output, *output.parents)):
+        parser.error("the output shows the labels, so --output must be outside a source repository")
+    result = score_manifest(args.manifest.resolve(), args.root)
+    output.mkdir(parents=True, exist_ok=True, mode=0o700)
+    (output / "score.json").write_text(json.dumps(result, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+    (output / "score.md").write_text(render(result), encoding="utf-8")
+    for name, row in result["verdicts"].items():
+        print(f"{name}: {row['verdict']}")
+    print(f"Wrote {output / 'score.md'}")
+    return 0
