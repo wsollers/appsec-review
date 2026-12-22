@@ -327,9 +327,9 @@ class ProofChecker:
         _check_model(model.manifest, proposition)
         statement = proposition.statement
         question = Question(proposition, model, _new_folder(self._work, "statement"), b"")
-        # Any command after the imports ends them, so the source cannot add imports of its own.
-        text = "".join(f"import {module}\n" for module in statement.imports) + (
-            f"\nset_option autoImplicit false\n\n{statement.source}\n")
+        # A rendered source repeats its imports. A command after them ends them, so it cannot add others.
+        header = "".join(f"import {module}\n" for module in statement.imports)
+        text = f"{header}\nset_option autoImplicit false\n\n{statement.source.removeprefix(header)}\n"
         names = [statement.constant, *sorted(ALLOWED_STANDARD_AXIOMS), *map(show, KERNEL_CONSTANTS)]
         with self._begin() as work:
             outcome = self._compile(work, question.folder, statement.module, text, _mounts(question)[:1])

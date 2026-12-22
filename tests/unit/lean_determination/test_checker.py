@@ -156,6 +156,7 @@ class FakeLean:
         self.status: dict[str, str] = {}
         self.printed: dict[str, str] = {}
         self.images: dict[str, str] = {}
+        self.compiled: list[str] = []
         self.replayed: list[bytes] = []
 
     def execute(self, argv: Sequence[str], *, target_mount_dir: Path, scratch_dir: Path, extra_mounts: Sequence[Mount],
@@ -166,6 +167,8 @@ class FakeLean:
         assert all(mount.read_only for mount in extra_mounts)
         assert environment["LEAN_PATH"].split(":")[0] == C.TOOLCHAIN
         status = "succeeded"
+        if step == "compile":
+            self.compiled += [path.read_text() for path in scratch_dir.rglob("*.lean")]
         if step == "export":
             (scratch_dir / C.EXPORT_FILE).write_bytes(self.exports[argv[4]])
         if step in C.KERNELS:
@@ -286,6 +289,18 @@ def test_a_statement_is_ready_only_if_both_kernels_can_tell_true_from_false(
     fake.status = {step: status}
     with pytest.raises(error):
         checker.prepare(asked.model, asked.proposition)
+
+
+@pytest.mark.parametrize("repeats", ["", "import Model.Packet\n"])
+def test_only_the_declared_imports_come_before_the_first_command(
+        repeats: str, lean: tuple[FakeLean, C.ProofChecker], tmp_path: Path) -> None:
+    fake, checker = lean
+    target = Target()
+    checker.prepare(C.CompiledModel(target.manifest, tmp_path), freeze(target, claim(target), statement=LeanStatement(
+        "Frozen.V1", "Frozen.V1.statement", ("Model.Packet",), f"{repeats}import Other\ndef x := 0")))
+    imports, _, rest = fake.compiled[0].partition("set_option")
+    assert imports.split("\n") == ["import Model.Packet", "", ""]
+    assert "import Model.Packet" not in rest and "import Other\ndef x := 0" in rest
 
 
 # The model and the statement must belong together

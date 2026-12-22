@@ -17,12 +17,20 @@ import subprocess
 import pytest
 
 from appsec_review.lean.contracts import ALLOWED_STANDARD_AXIOMS, LEAN_IMAGE_TAG_DEFAULT
-from appsec_review.lean.determination.checker import ProofCheck, ProofChecker, Question, Refusal
+from appsec_review.lean.determination.checker import (
+    CompiledModel,
+    ProofCheck,
+    ProofChecker,
+    Question,
+    Refusal,
+    UnusableQuestion,
+)
 from appsec_review.lean.determination.identity import Tool
 from appsec_review.lean.determination.model import LeanModule
 from appsec_review.lean.determination.proposition import LeanStatement
 from appsec_review.lean.extract.library import support_digest
 from tests.unit.lean_determination.examples import ROOT, Target, claim, freeze
+from tests.unit.lean_determination.scenes import Scene
 
 
 def _lean_ready() -> bool:
@@ -180,9 +188,21 @@ CASES: Mapping[str, tuple[str, Refusal]] = {
 }
 
 
+def listed(folder: Path, model: Mapping[str, str]) -> tuple[LeanModule, ...]:
+    """The model's files, written to ``folder``, as a manifest lists them."""
+    rows = []
+    for module, text in model.items():
+        path = Path(*module.split(".")).with_suffix(".lean")
+        (folder / path).parent.mkdir(parents=True, exist_ok=True)
+        (folder / path).write_bytes(text.encode())
+        rows.append(LeanModule(module, path.as_posix(), hashlib.sha256(text.encode()).hexdigest()))
+    return tuple(rows)
+
+
 @dataclass(frozen=True)
 class Asked:
     checker: ProofChecker
+    model: CompiledModel
     true: Question
     false: Question
 
@@ -190,27 +210,18 @@ class Asked:
         return self.checker.check(question or self.false, THEOREM, source)
 
 
-def prepared(checker: ProofChecker, folder: Path, model: Mapping[str, str], *statements: str,
-             support: Tool | None = None) -> list[Question]:
-    """The statements about this model, frozen and compiled. The last module is the one they import."""
-    target, rows = Target(), []
-    for module, text in model.items():
-        path = Path(*module.split(".")).with_suffix(".lean")
-        (folder / path).parent.mkdir(parents=True, exist_ok=True)
-        (folder / path).write_bytes(text.encode())
-        rows.append(LeanModule(module, path.as_posix(), hashlib.sha256(text.encode()).hexdigest()))
-    manifest = replace(target.manifest, modules=tuple(rows),
-                       support_library=support or target.manifest.support_library)
-    compiled = checker.compile_model(manifest, folder)
-    return [checker.prepare(compiled, freeze(target, claim(target), statement=LeanStatement(
-        "Frozen.V1", STATEMENT, (rows[-1].module,), statement))) for statement in statements]
+def ask(checker: ProofChecker, model: CompiledModel, source: str) -> Question:
+    target = Target()
+    return checker.prepare(model, freeze(target, claim(target), statement=LeanStatement(
+        "Frozen.V1", STATEMENT, ("Model.Packet",), source)))
 
 
 @pytest.fixture(scope="module")
 def asked(tmp_path_factory: pytest.TempPathFactory) -> Asked:
     root = tmp_path_factory.mktemp("checker")
     checker = ProofChecker(ROOT, root / "run")
-    return Asked(checker, *prepared(checker, root / "model", {"Model.Packet": MODEL}, TRUE, FALSE))
+    model = checker.compile_model(replace(Target().manifest, modules=listed(root, {"Model.Packet": MODEL})), root)
+    return Asked(checker, model, ask(checker, model, TRUE), ask(checker, model, FALSE))
 
 
 @pytest.mark.parametrize("case", sorted(CASES))
@@ -247,23 +258,39 @@ def test_links_left_for_the_host_lead_nowhere(asked: Asked, tmp_path: Path) -> N
     assert victim.read_text() == "untouched"
 
 
-def test_a_model_built_on_the_support_library_can_be_proved(tmp_path: Path) -> None:
-    model = """import CxxModel.Core
-def Model.Index.parse (i : Int) (n : Nat) : CxxModel.M Unit :=
-  if 0 ≤ i ∧ i < n then CxxModel.checkIndex i n false ⟨"parse", 0⟩ else pure ()
-"""
-    statement = f"def {STATEMENT} : Prop := ∀ (i : Int) (n : Nat) (m : CxxModel.Mem), " \
-                "(Model.Index.parse i n m).isUB = false"
-    checker = ProofChecker(ROOT, tmp_path / "run")
-    (question,) = prepared(checker, tmp_path / "model", {"Model.Index": model}, statement,
-                           support=Tool("CxxModel", "1", support_digest()))
-    done = checker.check(question, THEOREM, FROZEN + f"theorem {THEOREM} : {STATEMENT} := by\n" + """  intro i n m
-  unfold Model.Index.parse
-  split
-  · unfold CxxModel.checkIndex
-    rw [if_neg]
-    · rfl
-    · simp; omega
-  · rfl
+def test_a_statement_cannot_import_more_than_it_declares(asked: Asked) -> None:
+    with pytest.raises(UnusableQuestion, match="does not compile"):
+        ask(asked.checker, asked.model, f"import Model.Packet\nimport Lean\n{TRUE}")
+
+
+def test_a_rendered_statement_about_a_generated_model_can_be_proved(tmp_path: Path) -> None:
+    name, checker = "Model.t.pick", ProofChecker(ROOT, tmp_path / "run")
+    scene = Scene.of(parameters=(("i", "uint32_t", "BitVec 32"),), model=name)
+    scene = replace(scene, manifest=replace(
+        scene.manifest, support_library=Tool("CxxModel", "1", support_digest()), modules=listed(tmp_path, {name: f"""\
+import CxxModel
+open CxxModel
+def {name}.globals : List (String × Block) := []
+def {name}.run (i : BitVec 32) : M (BitVec 32) := do
+  if BitVec.ult i 4#32 then
+    checkIndex i.toNat 4 false ⟨"t", 0⟩
+  pure i
+"""})))
+    frozen = scene.frozen(claim(Target(), cwe="CWE-125", hint=None))
+    question = checker.prepare(checker.compile_model(scene.manifest, tmp_path), frozen)
+    statement = frozen.statement
+    done = checker.check(question, THEOREM, f"""\
+import {statement.module}
+open {statement.module} CxxModel
+theorem {THEOREM} : {statement.constant} := by
+  intro m i _
+  refine ⟨0, ?_⟩
+  unfold Holds outcome {name}.run
+  by_cases h : i.toNat < 4
+  · have low : ¬ (i.toNat : Int) < 0 := by omega
+    have high : ¬ (4 : Int) ≤ i.toNat := by omega
+    simp [BitVec.ult, h, low, high, checkIndex, bind, M.bind, pure, M.pure, returned', Claimed]
+  · simp [BitVec.ult, h, bind, M.bind, pure, M.pure, returned', Claimed]
 """)
     assert done.evidence is not None, done.detail
+    assert done.evidence.proposition_sha256 == frozen.ref.sha256
