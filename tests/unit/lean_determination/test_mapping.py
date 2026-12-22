@@ -6,7 +6,7 @@ from dataclasses import replace
 import pytest
 
 from appsec_review.lean.determination import vocabulary as V
-from appsec_review.lean.determination.claims import Alert, Claim
+from appsec_review.lean.determination.claims import Alert, Claim, PropertyHint
 from appsec_review.lean.determination.identity import SourceLocation
 from appsec_review.lean.determination.inventory import IncompleteUnit
 from appsec_review.lean.determination.proposition import FrozenProposition, Property, check_proposition
@@ -164,3 +164,65 @@ def test_records_of_different_source_are_not_combined() -> None:
 
 def test_choice_that_cannot_be_recorded_is_undecided() -> None:
     refused(Scene.of(*NEEDS).freeze(about(), disputed_assumption_ids=("no-such",)), R.PROPERTY_NOT_EXPRESSIBLE)
+
+
+THROWS = Property(T.NO_UNDEFINED_BEHAVIOR, may_throw=True)
+GRANTS = Property(T.GUARDED_EFFECT, effect="result.toInt = 0", guard="n.toNat ≥ 2", may_throw=True)
+
+
+def test_accepting_an_exception_is_part_of_the_frozen_statement() -> None:
+    scene, row = Scene.of(*NEEDS), about()
+    plain, chosen = scene.frozen(row), closed(scene.frozen(row, THROWS))
+    assert not plain.property.may_throw and chosen.property.may_throw
+    assert plain.ref != chosen.ref and plain.statement.source != chosen.statement.source
+    assert check_proposition(chosen, row, scene.contract, scene.manifest) == ()
+    with pytest.raises(ValueError, match="not what its property"):
+        scene.reading(row, replace(chosen, property=NO_UB))
+
+
+@pytest.mark.parametrize(("rule", "changes", "why"), [
+    ("CWE-248", {}, "CWE-248"),
+    ("CWE-617", {}, "CWE-617"),
+    ("CWE-703", {}, "CWE-703"),
+    ("CWE-755", {}, "CWE-755"),
+    ("CWE-400", {"alert": Alert("CodeQL", "2", None, (), None, "cpp/data-decompression-bomb", None, "warning", (),
+                                None, False, ())}, "CWE-400"),
+    ("CWE-125", {"statement": "A short packet makes parse throw std::out_of_range."}, "throw"),
+    ("CWE-125", {"statement": "Nothing catches the length_error for a long packet."}, "length_error"),
+    ("CWE-125", {"title": "Reachable assertion in parse"}, "assert"),
+    ("CWE-125", {"statement": "parse should never throw."}, "throw"),
+    (None, {"statement": "A short packet crashes the server."}, "crash"),
+    (None, {"statement": "A short packet is a denial of service."}, "denial of service"),
+    (None, {"property_class": "availability"}, "availability"),
+    (None, {"statement": None}, "names no failure"),
+    ("CWE-20", {"statement": None}, "names no failure"),
+    ("CWE-20", {"statement": "A bad length terminates the process."}, "terminates"),
+], ids=lambda value: value if isinstance(value, str) and value.startswith("CWE") else "")
+def test_exception_is_not_accepted_when_it_could_be_the_failure(rule: str | None, changes: dict, why: str) -> None:
+    row = about(rule, **changes)
+    row = replace(row, hint=PropertyHint((T.GUARDED_EFFECT,), (), "chosen"))
+    derived = {"derived_failure": "parse accepts a short packet"} if row.statement is None else {}
+    refused(Scene.of(*NEEDS).freeze(row, GRANTS, **derived), R.PROPERTY_NOT_EXPRESSIBLE, "may_throw", why)
+
+
+@pytest.mark.parametrize(("rule", "asked", "statement"), [
+    ("CWE-125", THROWS, "A short packet makes parse read past the buffer, which can crash the server."),
+    ("CWE-125", THROWS, "parse reads past the buffer. It does not throw an exception for a short packet."),
+    ("CWE-20", replace(ensures("result.toInt = 0 → n.toNat ≥ 2"), may_throw=True),
+     "parse accepts a packet without a check of its length."),
+    (None, GRANTS, "parse accepts a short packet instead of throwing."),
+], ids=["crash-of-a-bad-read", "missing-throw", "missing-check", "no-rule"])
+def test_exception_is_accepted_when_the_claimed_failure_is_something_else(
+        rule: str | None, asked: Property, statement: str) -> None:
+    changes = {} if rule else {"claimed_error_kinds": ()}
+    result = Scene.of(*NEEDS).freeze(about(rule, statement=statement), asked, **changes)
+    assert isinstance(result, FrozenProposition), result.explanation
+    assert result.property.may_throw
+
+
+def test_crash_can_be_the_exception_when_the_claim_is_not_undefined_behaviour() -> None:
+    asked = Property(T.BOUNDED_OUTPUT, measure="allocated()", bound="100", may_throw=True)
+    scene = Scene.of(*NEEDS)
+    assert isinstance(scene.freeze(about("CWE-789", statement="The size is not checked."), asked), FrozenProposition)
+    refused(scene.freeze(about("CWE-789", statement="A large size crashes the server."), asked),
+            R.PROPERTY_NOT_EXPRESSIBLE, "may_throw", "crash")

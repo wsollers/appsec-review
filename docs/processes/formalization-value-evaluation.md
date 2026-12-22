@@ -665,6 +665,38 @@ Results are reported for each round and across all rounds. A finding is counted 
 round results. Across rounds, safety counts add up and every other measure uses the latest decision
 for each finding.
 
+## Running the scorer
+
+`scripts/formalization-score.py` applies the rules in this plan:
+
+```bash
+python scripts/formalization-score.py <manifest.json> --output <folder>
+```
+
+The output shows which findings are real, so the script refuses a folder inside a source repository.
+It writes `score.md` for reading and `score.json` with every figure.
+
+The manifest (`appsec-review/formalization-scoring/1`) names the files. Paths are relative to it.
+
+| Field | Content |
+|---|---|
+| `sets` | One entry per list: `list_id`, its `labels` file, an optional `second_labels` file, `answers` files, and pipeline `bundles` with their hashes |
+| `planted` | Results of the test of the checking agent, if it has run |
+| `causes` | The cause given to each wrong refutation |
+| `corrections` | Labels corrected after results existed. They produce a second result beside the original |
+
+- **Pipeline answers** come straight from the saved round bundles. The scorer checks each bundle's hash
+  and records again, and refuses a bundle that read a different version of the published list.
+- **Baseline answers** use one file per method and list (`appsec-review/formalization-answers/1`), with
+  the outcome, the check answers, where the native failure started, and the cost.
+- **A check that was never made** is not treated as passed. In a verdict it counts in the way that makes
+  that verdict harder to reach.
+- **A price or time nobody measured** is shown as not measured, never as zero.
+
+The bundles do not yet hold the answers about input limits and test setup described in
+[What a confirmation needs](#what-a-confirmation-needs). Until they do, only a failure in the target's
+own program counts as a pipeline confirmation.
+
 ## Limits
 
 - The sample can detect large differences only.
@@ -699,3 +731,4 @@ for each finding.
 | 2026-12-22 | Fixed what a confirmation needs, for the pipeline and every tool-run baseline: the native failure must start at an entry function or be a run of the target's own program, and each entry function gets one answer, before any search, to whether its stated inputs leave out a limit. Yes on assumptions is not needed to confirm. The existing review and the model reading the source run no code, so they no longer count as confirming or refuting. They are shown beside each verdict, which must say if the pipeline did no better. Numeric thresholds are unchanged | No |
 | 2026-12-22 | Published the DDNet fix-history list with 37 findings instead of the planned 40, and its label hash. Recorded how snapshots are delivered, that an agent sees only one snapshot per finding, and which build the labels describe. The minimum of 30 is unchanged | No |
 | 2026-12-22 | Fixed how the first AI review of DDNet is used while that run was still in progress: only beside the verdict on GitHub's alerts, never in a decision rule, and not as a source of findings. Recorded the CodeQL image. Rules and thresholds are unchanged | No |
+| 2026-12-22 | Added the scoring script and how to run it. It applies the rules above; rules and thresholds are unchanged | No |

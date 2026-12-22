@@ -15,6 +15,7 @@ from appsec_review.lean.determination.bundle import (
     check_bundle,
     complete_bundle,
     load_bundle,
+    load_correspondence_part,
     save_bundle,
 )
 from appsec_review.lean.determination.identity import Cost
@@ -98,6 +99,31 @@ def test_unlisted_file_and_occupied_directory_are_refused(tmp_path: Path) -> Non
         load_bundle(tmp_path, ref.sha256)
     with pytest.raises(ValueError, match="not an empty directory"):
         save_bundle(tmp_path, bundle)
+
+
+def test_correspondence_part_is_read_without_opening_anything_else(tmp_path: Path) -> None:
+    one = Target()
+    first = first_round(one)
+    bundle = removal_round(without_parse(one, "two"), first, one)
+    ref = save_bundle(tmp_path, bundle)
+    needed = (bundle.contract, bundle.inventory, *bundle.correspondences, *bundle.kept_correspondences)
+    paths = {tmp_path / "documents" / f"{row.ref.sha256}.json" for row in needed}
+    others = {path for path in tmp_path.rglob("*") if path.is_file()} - paths - {tmp_path / INDEX_NAME}
+    assert bundle.kept_correspondences and others
+    for path in others:
+        path.write_bytes(b"not what the list says")
+    part = load_correspondence_part(tmp_path, ref.sha256)
+    assert (part.round_id, part.contract, part.inventory, part.correspondences, part.kept_correspondences) == (
+        bundle.record.round_id, bundle.contract, bundle.inventory, bundle.correspondences,
+        bundle.kept_correspondences)
+    for path in sorted(paths):
+        payload = path.read_bytes()
+        path.write_bytes(payload + b" ")
+        with pytest.raises(ValueError, match="was changed"):
+            load_correspondence_part(tmp_path, ref.sha256)
+        path.write_bytes(payload)
+    with pytest.raises(ValueError, match="was changed"):
+        load_correspondence_part(tmp_path, first.ref.sha256)
 
 
 def test_consistent_bundle_with_another_digest_is_refused(tmp_path: Path) -> None:
