@@ -1,7 +1,7 @@
 """One test for each kind of change to the target, and what must happen to the earlier records.
 
 ``planned`` also saves the outcome of every plan as the next round, so the bundle's own rules check
-the decisions that the planner kept or withdrew.
+the decisions that the planner kept or withdrew. It also asks ``plan_correspondences`` for its part.
 """
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ from appsec_review.lean.determination.inventory import FunctionFingerprint, Inco
 from appsec_review.lean.determination.result import DeterminationResult, EarlierDecision
 from appsec_review.lean.determination.rounds import RoundItem
 from appsec_review.lean.determination.upkeep import UpkeepAction as A
-from appsec_review.lean.determination.upkeep import UpkeepPlan, plan_upkeep
+from appsec_review.lean.determination.upkeep import UpkeepPlan, plan_correspondences, plan_upkeep
 from appsec_review.lean.determination.vocabulary import DependencyKind as K
 from appsec_review.lean.determination.vocabulary import ItemKind as I
 from tests.unit.lean_determination.examples import (
@@ -73,6 +73,10 @@ def saved(plan: UpkeepPlan, previous: RoundBundle, target: Target, *done: Determ
 def planned(previous: RoundBundle, target: Target) -> UpkeepPlan:
     plan = plan_for(previous, target)
     assert [row.followed.claim.claim_id for row in plan.claims] == [row.claim_id for row in previous.claims.claims]
+    items, kept = plan_correspondences((*previous.correspondences, *previous.kept_correspondences),
+                                       previous.inventory, replace(target.state, correspondences={}))
+    assert items == tuple(item for item in plan.items if item.kind is I.CORRESPONDENCE)
+    assert tuple(kept[key] for key in sorted(kept)) == plan.correspondences
     saved(plan, previous, target)
     return plan
 
@@ -356,6 +360,13 @@ def test_inputs_that_do_not_belong_together_are_refused() -> None:
              "caller-length was not moved to the current code")):
         with pytest.raises(ValueError, match=message):
             plan_upkeep(first, state)
+    for state, message in ((two.state, "must not be supplied"),
+                           (replace(current, graph=one.graph), "different inventory")):
+        with pytest.raises(ValueError, match=message):
+            plan_correspondences(first.correspondences, first.inventory, state)
+    elsewhere = replace(first.inventory, snapshot=replace(first.inventory.snapshot, target="another-target"))
+    with pytest.raises(ValueError, match="different target"):
+        plan_correspondences(first.correspondences, elsewhere, current)
 
 
 def test_a_decision_is_not_kept_once_its_statement_is_refused_or_its_checker_replaced() -> None:
