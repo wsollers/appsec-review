@@ -55,7 +55,7 @@ RECORDING_VARIABLE = "APPSEC_REVIEW_MODEL_RECORDING"
 PROFILE_VARIABLE = "APPSEC_REVIEW_PROFILE"
 DEFAULT_PROFILE = "dev"
 PROFILES = RUNTIME_PROFILES
-PROD_PROFILES = {"prod", "copilot-prod", "copilot-carbon-prod", "copilot-prod-astra-6.2", "copilot-prod-opus-5.5", "copilot-prod-hybrid", "copilot-prod-neon", "copilot-prod-neon-hydrogen", "copilot-prod-neon-no-build"}
+PROD_PROFILES = {"prod", "copilot-prod", "copilot-carbon-prod", "copilot-prod-astra-6.2", "copilot-prod-opus-5.5", "copilot-prod-opus-5.6", "copilot-prod-hybrid", "copilot-prod-neon", "copilot-prod-neon-hydrogen", "copilot-prod-neon-no-build"}
 COPILOT_DEV_PROFILES = {"copilot-dev", "copilot-dev-astra-6.2", "copilot-dev-gemini", "copilot-dev-opus-5.5"}
 FAST_TRIAGE_PROFILES = {"fast-triage", "copilot-fast-triage"}
 PROFILE_TAG = "appsec/profile"
@@ -73,6 +73,7 @@ PROFILE_NOTICE_MODELS = {
     "copilot-carbon-prod": "Gemini 4 Carbon high across all roles",
     "copilot-prod-astra-6.2": "GPT 6.2 Astra high across all roles",
     "copilot-prod-opus-5.5": "Claude Opus 5.5 high across all roles",
+    "copilot-prod-opus-5.6": "Claude Opus 5.6 high/medium across all roles with Gemini 4 Hydrogen cyber-refusal failover",
     "copilot-prod-neon": "Gemini 4 Neon discovery/synthesis + Claude Sonnet 5.5 verifier + GPT 6.3 Astra triage/blue",
     "copilot-prod-neon-hydrogen": "Gemini 4 Neon across all roles with Gemini 4 Hydrogen failover",
     "copilot-prod-neon-no-build": "Gemini 4 Neon discovery/synthesis + Claude Sonnet 5.5 verifier + GPT 6.3 Astra triage/blue; source-only (--no-build)",

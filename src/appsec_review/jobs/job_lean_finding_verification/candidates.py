@@ -816,24 +816,6 @@ def _build_candidates(
                         if sp is not None:
                             item["spans_by_path"].setdefault(p_str, set()).add(sp)
 
-    staged.sort(
-        key=lambda row: (
-            0 if row["state"] == "confirmed" else 1,
-            str(row["claim_id"]),
-            str(row["finding_package_id"] or ""),
-        )
-    )
-
-    if len(staged) > settings.max_candidates:
-        omitted = len(staged) - settings.max_candidates
-        record_lean_gap(
-            job_ctx,
-            f"candidate finding count ({len(staged)}) exceeded max_candidates ({settings.max_candidates}); omitted {omitted}",
-            unit_id=unit_id,
-            category="capacity_cap",
-        )
-        staged = staged[: settings.max_candidates]
-
     candidates: list[CandidateFinding] = []
     for item in staged:
         affected_files = tuple(sorted(item["paths_set"]))[:64]
@@ -927,6 +909,24 @@ def _build_candidates(
                 initial_summary=init_sum,
             )
         )
+
+    candidates.sort(
+        key=lambda cand: (
+            0 if cand.modeled else 1,
+            0 if cand.state == "confirmed" else 1,
+            cand.claim_id,
+        )
+    )
+
+    if len(candidates) > settings.max_candidates:
+        omitted = len(candidates) - settings.max_candidates
+        record_lean_gap(
+            job_ctx,
+            f"candidate finding count ({len(candidates)}) exceeded max_candidates ({settings.max_candidates}); omitted {omitted}",
+            unit_id=unit_id,
+            category="capacity_cap",
+        )
+        candidates = candidates[: settings.max_candidates]
 
     return candidates
 

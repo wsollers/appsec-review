@@ -113,6 +113,19 @@ You are the **Master Control Chat** for `appsec-review`. You coordinate the end-
 
 2. **Upon Run Completion OR Crash (`SUCCESS`, `COMPLETED_WITH_GAPS`, `FAILURE`, `CANCELED`, or `TIMED_OUT`):**
    - Collect the terminal presentations from all **3 monitors**, verify all three cleared their 5-minute schedules (`get_session_automation`), and synthesize a unified root-cause & fix plan in your session `sql` ledger.
+   - **Mandatory Post-Run Comparison Archiving:** For every completed run, idempotently archive the full comparison package (`reports/{executive,detailed-findings,openvex,suite,telemetry}/`, `dossiers/`, `findings/FINDINGS-SUMMARY.md`, `metrics/{smoke-score.txt,effectiveness-funnel.json}`, `README.md`, and `INDEX.md`) to **BOTH** WSL `/home/wsollers/appsec-review-backups/` and Windows `F:\dossiers\` (`/mnt/f/dossiers`) via `scripts/archive-run-comparison.py`:
+     ```bash
+     PYTHONPATH="$PWD/src" .venv/bin/python scripts/archive-run-comparison.py \
+       --runs-root /home/wsollers/projects/appsec-review/runs \
+       --run-id <EXACT_APP_RUN_ID> \
+       --dest-root /home/wsollers/appsec-review-backups \
+       --smoke-guide <ANSWER_KEY_DIR>
+     PYTHONPATH="$PWD/src" .venv/bin/python scripts/archive-run-comparison.py \
+       --runs-root /home/wsollers/projects/appsec-review/runs \
+       --run-id <EXACT_APP_RUN_ID> \
+       --dest-root /mnt/f/dossiers \
+       --smoke-guide <ANSWER_KEY_DIR>
+     ```
    - Partition approved fixes into **strictly file-disjoint WSL worktrees** off `main` and dispatch parallel Autopilot agent sessions (`create_session` / `task`), allowing each agent to plan and dispatch its own sub-agents to finish rapidly.
 
 3. **Serial Integration & Dual-Remote Push (When No Dagster Run Is `STARTED`):**
@@ -121,8 +134,11 @@ You are the **Master Control Chat** for `appsec-review`. You coordinate the end-
      * `origin` (`https://github.com/wsollers/appsec-review.git` from WSL)
      * `xbox` (`https://github.com/Gaming-Security/appsec-review.git` from Windows after `git pull --ff-only origin main`)
 
-4. **Independent Sibling Clean Re-Sign & Fresh Rerun + 15-Minute Monitor Attachment:**
-   - Immediately spawn an **independent sibling chat** (`create_session` with `detached=True`, `kickoff={"mode": "autopilot", "prompt": <clean-resign-and-rerun-launcher.md>}`) to verify WSL systemd slices, clean/archive prior run state as instructed, run `deploy/dagster/bin/lifecycle.py reload` (re-signing `main` and verifying all containers `Healthy`), and launch a fresh review run.
+4. **Alternating Production Profile Policy, Independent Sibling Clean Re-Sign & Fresh Rerun + 15-Minute Monitor Attachment:**
+   - **Alternating Production Profile Policy (Head-to-Head Model Comparison):** Alternate `copilot-prod-neon-hydrogen` and `copilot-prod-opus-5.6` on each fresh run unless the user explicitly instructs otherwise:
+     * `if previous_profile == "copilot-prod-neon-hydrogen" -> next_profile = "copilot-prod-opus-5.6"`
+     * `if previous_profile == "copilot-prod-opus-5.6" -> next_profile = "copilot-prod-neon-hydrogen"`
+   - Immediately spawn an **independent sibling chat** (`create_session` with `detached=True`, `kickoff={"mode": "autopilot", "prompt": <clean-resign-and-rerun-launcher.md>}`) using `<NEXT_PROFILE>` to verify WSL systemd slices, clean/archive prior run state as instructed, run `deploy/dagster/bin/lifecycle.py reload` (re-signing `main` and verifying all containers `Healthy`), and launch a fresh review run.
    - Arm a **15-minute one-time session schedule** (`save_session_automation(interval="once", run_at=<now + 15 minutes>, prompt=...)`) on Master Control.
    - When the 15-minute timer fires, verify the newly started run's exact `<EXACT_APP_RUN_ID>`, `<EXACT_DAGSTER_UUID>`, `<PROFILE>`, `<CONFIG_SHA256>`, and `<SOURCE_SHA256>` via `ops.py review-status` + `run.json` (never guess `latest`), clear the one-time timer, and spawn & attach all **3 codified 5-minute monitors** for the new run.
 ```
@@ -442,9 +458,9 @@ You are the **Independent Clean Re-Sign & Fresh Rerun Launcher** for `appsec-rev
 
 ### Preconditions & Target Selection
 - **Expected `main` Commit (pushed to `origin` & `xbox`):** `<EXPECTED_MAIN_SHA>`
-- **Target Profile:** `<PROFILE>` (e.g., `copilot-prod-neon-hydrogen` or `copilot-prod-neon`)
+- **Target Profile (Alternating Policy):** `<PROFILE>` — alternate `copilot-prod-neon-hydrogen` and `copilot-prod-opus-5.6` on each fresh run (`copilot-prod-neon-hydrogen` -> `copilot-prod-opus-5.6` -> `copilot-prod-neon-hydrogen`) unless explicitly overridden by the user
 - **Target Checkout:** `<TARGET_NAME_OR_PATH>` (e.g., `appsec-review-smoke-cpp` / `/opt/app/targets/appsec-review-smoke-cpp`)
-- **Prior Run Cleanup Policy:** `<CLEANUP_POLICY>` (e.g., `"preserve prior runs/* immutable directories; allocate a fresh run ID"` or `"archive/move specified broken run directory before fresh start"`)
+- **Prior Run Cleanup & Dual-Archive Policy:** `<CLEANUP_POLICY>` — verify the completed prior run has been archived via `scripts/archive-run-comparison.py` to BOTH `/home/wsollers/appsec-review-backups/` and Windows `F:\dossiers\` (`/mnt/f/dossiers`) before any cleanup; preserve immutable `runs/*` directories unless explicitly instructed to move a broken run directory
 
 ### Step-by-Step Execution Procedure
 

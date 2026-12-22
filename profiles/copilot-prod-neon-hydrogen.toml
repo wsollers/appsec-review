@@ -281,6 +281,9 @@ model_profile = "fast"
 [jobs.job_independent_review_club.settings.roles.club_blue_challenger]
 model_profile = "default"
 
+[jobs.job_lean_finding_verification.settings]
+max_candidates = 300
+
 [jobs.job_lean_finding_verification.settings.models.default]
 provider = "copilot-sdk"
 model = "gemini-4-neon"
