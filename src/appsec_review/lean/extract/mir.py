@@ -303,11 +303,16 @@ def _inline_lets(p: Program) -> bool:
 
 
 def _inline_joints(p: Program) -> bool:
+    """Put a block at its jumps. Blocks it dominates may use its parameters as well."""
     uses: dict[str, int] = {}
+    reads: dict[str, int] = {}
     for body in _bodies(p):
         for t in walk(body):
             if t.term[0] == "jump":
                 uses[t.term[1]] = uses.get(t.term[1], 0) + 1
+            for e in [a for s in t.stmts for a in s.args] + term_exprs(t):
+                for v in variables(e):
+                    reads[v.data] = reads.get(v.data, 0) + 1
     pick = None
     for label, j in p.joints.items():
         if j.loop:
@@ -315,6 +320,12 @@ def _inline_joints(p: Program) -> bool:
         nodes = list(walk(j.body))
         small = all(not n.stmts for n in nodes) and len(nodes) <= SMALL_JOINT
         small = small and all(n.term[0] not in ("tail", "invoke") for n in nodes[:1])
+        if uses.get(label, 0) > 1 and small:
+            inside: dict[str, int] = {}
+            for e in [e for n in nodes for e in term_exprs(n)]:
+                for v in variables(e):
+                    inside[v.data] = inside.get(v.data, 0) + 1
+            small = all(inside.get(name, 0) == reads.get(name, 0) for name, _ in j.params)
         if uses.get(label, 0) <= 1 or small:
             pick = j
             break
@@ -326,22 +337,23 @@ def _inline_joints(p: Program) -> bool:
         if t.term[1] != target.label:
             return None
         lets = []
-        env = {}
-        many: dict[str, int] = {}
-        for n in walk(target.body):
-            for e in [a for s in n.stmts for a in s.args] + term_exprs(n):
-                for v in variables(e):
-                    many[v.data] = many.get(v.data, 0) + 1
+        env: dict[str, E] = {}
+        once = uses[target.label] == 1
         for (name, ty), a in zip(target.params, t.term[2], strict=True):
-            if a.atom or many.get(name, 0) <= 1 or uses.get(target.label, 0) > 1:
+            if a.atom or reads.get(name, 0) <= 1 or not once:
                 env[name] = a
+                if once:
+                    everywhere[name] = a
             else:
                 lets.append(S("let", name, ty, (a,)))
         body = map_exprs(target.body, lambda e: rebuild(e, lambda v: env.get(v.data)))
         return T(lets + body.stmts, body.term)
 
+    everywhere: dict[str, E] = {}
     del p.joints[target.label]
     _map_program(p, lambda t: rewrite_leaves(t, expand))
+    if everywhere:
+        _map_program(p, lambda t: map_exprs(t, lambda e: rebuild(e, lambda v: everywhere.get(v.data))))
     return True
 
 

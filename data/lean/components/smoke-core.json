@@ -151,10 +151,18 @@
         },
         {
           "precondition_id": "object-content",
-          "statement": "When buf_ is not null, 8 ≤ len_ ≤ cap_ < 2^47 and the first len_ bytes are written.",
-          "lean_expr": "ptr(this_) = null ∨ (8 ≤ u64(this_ + 16) ∧ u64(this_ + 16) ≤ u64(this_ + 8) ∧ u64(this_ + 8) < 0x800000000000 ∧ plain(ptr(this_), u64(this_ + 16)))",
+          "statement": "When buf_ is not null, 8 ≤ len_ ≤ cap_ and the first len_ bytes are written.",
+          "lean_expr": "ptr(this_) = null ∨ (8 ≤ u64(this_ + 16) ∧ u64(this_ + 16) ≤ u64(this_ + 8) ∧ plain(ptr(this_), u64(this_ + 16)))",
           "assumption_ids": [
             "assembler-content"
+          ]
+        },
+        {
+          "precondition_id": "object-size-limit",
+          "statement": "When buf_ is not null, cap_ is below 2^47.",
+          "lean_expr": "ptr(this_) = null ∨ u64(this_ + 8) < 0x800000000000",
+          "assumption_ids": [
+            "assembler-size-limit"
           ]
         },
         {
@@ -210,10 +218,18 @@
         },
         {
           "precondition_id": "object-content",
-          "statement": "When buf_ is not null, 8 ≤ len_ ≤ cap_ < 2^47 and the first len_ bytes are written.",
-          "lean_expr": "ptr(this_) = null ∨ (8 ≤ u64(this_ + 16) ∧ u64(this_ + 16) ≤ u64(this_ + 8) ∧ u64(this_ + 8) < 0x800000000000 ∧ plain(ptr(this_), u64(this_ + 16)))",
+          "statement": "When buf_ is not null, 8 ≤ len_ ≤ cap_ and the first len_ bytes are written.",
+          "lean_expr": "ptr(this_) = null ∨ (8 ≤ u64(this_ + 16) ∧ u64(this_ + 16) ≤ u64(this_ + 8) ∧ plain(ptr(this_), u64(this_ + 16)))",
           "assumption_ids": [
             "assembler-content"
+          ]
+        },
+        {
+          "precondition_id": "object-size-limit",
+          "statement": "When buf_ is not null, cap_ is below 2^47.",
+          "lean_expr": "ptr(this_) = null ∨ u64(this_ + 8) < 0x800000000000",
+          "assumption_ids": [
+            "assembler-size-limit"
           ]
         }
       ]
@@ -428,7 +444,7 @@
     {
       "assumption_id": "assembler-storage",
       "kind": "caller_obligation",
-      "statement": "Every StreamAssembler is an aligned C++ object of 32 bytes that stays alive from its constructor to the end of its destructor. handle_request declares it as a local variable of the FRAME branch, so the compiler provides the storage and the destructor runs when that branch ends.",
+      "statement": "Every StreamAssembler is an aligned C++ object of 32 bytes that stays alive from its constructor to the end of its destructor, and no member function or destructor runs before the constructor has finished. handle_request declares it as a local variable of the FRAME branch, so the compiler provides the storage, runs the constructor first and runs the destructor when that branch ends.",
       "guarantor": "caller",
       "guarantor_detail": "handle_request, the only code that creates a StreamAssembler",
       "formal_role": "hypothesis",
@@ -474,16 +490,15 @@
     {
       "assumption_id": "assembler-constructed",
       "kind": "caller_obligation",
-      "statement": "Member functions and the destructor run only on an object whose constructor has finished. The constructor sets all four private fields, and no code outside the class can write them.",
+      "statement": "After the constructor and after every member function, all 32 bytes of the object are set. The constructor sets the four 8-byte fields, which leave no gaps, and later writes replace whole fields. The fields are private, so no code outside the class writes them.",
       "guarantor": "component_owner",
-      "guarantor_detail": "StreamAssembler keeps its fields private; handle_request constructs the object before use",
+      "guarantor_detail": "The StreamAssembler constructor and member functions; the fields are private",
       "formal_role": "hypothesis",
       "lean_expr": "initialized(this_, 32)",
       "origin": "model",
       "source_refs": [
         "src/protocol.cpp StreamAssembler::StreamAssembler",
-        "src/protocol.h private section",
-        "src/request.cpp handle_request: FRAME branch"
+        "src/protocol.h private section"
       ],
       "describes": [
         {
@@ -541,9 +556,9 @@
     {
       "assumption_id": "assembler-buffer",
       "kind": "caller_obligation",
-      "statement": "buf_ is null, or it is the start of a live malloc block of at least cap_ bytes that is separate from the object. The constructor sets buf_ to null. begin_frame stores a new malloc block with its size in cap_, or null with cap_ 0. append_segment replaces buf_ and cap_ together after a successful realloc and changes neither when realloc fails. No other code releases or replaces the buffer before the destructor, and the class cannot be copied.",
+      "statement": "After the constructor and after every member function, buf_ is null, or it is the start of a live malloc block of at least cap_ bytes that is separate from the object. The constructor sets buf_ to null. begin_frame stores a new malloc block with its size in cap_, or null with cap_ 0. append_segment replaces buf_ and cap_ together after a successful realloc and changes neither when realloc fails. No other code releases or replaces the buffer before the destructor: the fields are private, data() is read-only, and the class cannot be copied.",
       "guarantor": "component_owner",
-      "guarantor_detail": "StreamAssembler member functions; the fields are private and copying is deleted",
+      "guarantor_detail": "The StreamAssembler constructor and member functions; the fields are private",
       "formal_role": "hypothesis",
       "lean_expr": "ptr(this_) = null ∨ (from_malloc(ptr(this_)) ∧ writable(ptr(this_), u64(this_ + 8)) ∧ separate(this_, 32, ptr(this_), u64(this_ + 8)))",
       "origin": "model",
@@ -608,16 +623,82 @@
     {
       "assumption_id": "assembler-content",
       "kind": "caller_obligation",
-      "statement": "While buf_ is not null, len_ is at least 8 and at most cap_, and the first len_ bytes of the buffer have been written with ordinary data. begin_frame writes the 8 header bytes and sets len_ to 8. append_segment grows the buffer first when it is too small, then writes the segment and adds its length. cap_ stays below 2^47 because the block is live heap memory and x86-64 Linux gives a process less than 2^47 bytes of addresses.",
+      "statement": "After the constructor and after every member function, buf_ is null, or len_ is at least 8 and at most cap_ and the first len_ bytes of the buffer have been written with ordinary data. begin_frame writes the 8 header bytes and sets len_ to 8. append_segment grows the buffer first when it is too small, then writes the segment and adds its length. finalize_frame changes neither len_ nor cap_.",
       "guarantor": "component_owner",
-      "guarantor_detail": "StreamAssembler member functions; segments are bytes of the request line",
+      "guarantor_detail": "The StreamAssembler constructor and member functions; the fields are private",
       "formal_role": "hypothesis",
-      "lean_expr": "ptr(this_) = null ∨ (8 ≤ u64(this_ + 16) ∧ u64(this_ + 16) ≤ u64(this_ + 8) ∧ u64(this_ + 8) < 0x800000000000 ∧ plain(ptr(this_), u64(this_ + 16)))",
+      "lean_expr": "ptr(this_) = null ∨ (8 ≤ u64(this_ + 16) ∧ u64(this_ + 16) ≤ u64(this_ + 8) ∧ plain(ptr(this_), u64(this_ + 16)))",
       "origin": "model",
       "source_refs": [
         "src/protocol.cpp StreamAssembler::begin_frame",
         "src/protocol.cpp StreamAssembler::append_segment",
-        "src/request.cpp handle_request: FRAME branch"
+        "src/protocol.cpp StreamAssembler::finalize_frame"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN15StreamAssembler11begin_frameEj",
+          "sha256": "c2419a79a294f10d6a3a82860e5153ccbb3ff0e3767f87f5c4738b00f7790339"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN15StreamAssembler14append_segmentEPKhm",
+          "sha256": "c2419a79a294f10d6a3a82860e5153ccbb3ff0e3767f87f5c4738b00f7790339"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN15StreamAssembler14finalize_frameEv",
+          "sha256": "c2419a79a294f10d6a3a82860e5153ccbb3ff0e3767f87f5c4738b00f7790339"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN15StreamAssemblerC2Ev",
+          "sha256": "c2419a79a294f10d6a3a82860e5153ccbb3ff0e3767f87f5c4738b00f7790339"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN15StreamAssemblerD2Ev",
+          "sha256": "c2419a79a294f10d6a3a82860e5153ccbb3ff0e3767f87f5c4738b00f7790339"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN15StreamAssembler11begin_frameEj",
+          "sha256": "7af282e7a4e1fe03ad08bb6da3c589abea0edc7882db71943e3c0fabc924e5bd"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN15StreamAssembler14append_segmentEPKhm",
+          "sha256": "6e5d07fa9c2a243d286f45de1ddb8210ba63d08cd61c5badd3edd22f9f7c6cd5"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN15StreamAssembler14finalize_frameEv",
+          "sha256": "7027d5d1800476980a9aa756435332a4d7e278fb273eaee65faa2dfbaee688b7"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN15StreamAssemblerC2Ev",
+          "sha256": "38cd0f57a0191ad7fbb68cda752f39288553291d9b660eca3cf0216a7e81edc6"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN15StreamAssemblerD2Ev",
+          "sha256": "c82873cfe613a80e1252e3711b91d892e092a52920c799d5ed2edb446432173c"
+        }
+      ]
+    },
+    {
+      "assumption_id": "assembler-size-limit",
+      "kind": "environment",
+      "statement": "While buf_ is not null, cap_ is below 2^47. cap_ is the size of a block that malloc or realloc returned, and x86-64 Linux gives a process less than 2^47 bytes of addresses, so a larger request fails.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "x86-64 Linux, through the size of the user address space",
+      "formal_role": "hypothesis",
+      "lean_expr": "ptr(this_) = null ∨ u64(this_ + 8) < 0x800000000000",
+      "origin": "model",
+      "source_refs": [
+        "src/protocol.cpp StreamAssembler::begin_frame: malloc",
+        "src/protocol.cpp StreamAssembler::append_segment: realloc"
       ],
       "describes": [
         {
@@ -644,31 +725,6 @@
           "kind": "function_closure",
           "subject": "_ZN15StreamAssemblerD2Ev",
           "sha256": "c82873cfe613a80e1252e3711b91d892e092a52920c799d5ed2edb446432173c"
-        },
-        {
-          "kind": "transitive_callers",
-          "subject": "_ZN15StreamAssembler11begin_frameEj",
-          "sha256": "9b745576505a52cf68ca3e650b1395088404998554a7faa3b8dc240f91b2cf01"
-        },
-        {
-          "kind": "transitive_callers",
-          "subject": "_ZN15StreamAssembler14append_segmentEPKhm",
-          "sha256": "9b745576505a52cf68ca3e650b1395088404998554a7faa3b8dc240f91b2cf01"
-        },
-        {
-          "kind": "transitive_callers",
-          "subject": "_ZN15StreamAssembler14finalize_frameEv",
-          "sha256": "9b745576505a52cf68ca3e650b1395088404998554a7faa3b8dc240f91b2cf01"
-        },
-        {
-          "kind": "transitive_callers",
-          "subject": "_ZN15StreamAssemblerC2Ev",
-          "sha256": "9b745576505a52cf68ca3e650b1395088404998554a7faa3b8dc240f91b2cf01"
-        },
-        {
-          "kind": "transitive_callers",
-          "subject": "_ZN15StreamAssemblerD2Ev",
-          "sha256": "9b745576505a52cf68ca3e650b1395088404998554a7faa3b8dc240f91b2cf01"
         }
       ]
     },

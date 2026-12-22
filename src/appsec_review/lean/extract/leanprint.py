@@ -96,15 +96,23 @@ def lean_string(text: str) -> str:
     return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
 
 
+#: Module names become file names, and template and lambda names can be longer than a file name may be.
+NAME_LIMIT = 96
+
+
+def _bounded(name: str, full: str) -> str:
+    return name if len(name) <= NAME_LIMIT else f"{name[:NAME_LIMIT]}_{hashlib.sha256(full.encode()).hexdigest()[:8]}"
+
+
 def unit_name(path: str) -> str:
-    return ident(path)
+    return _bounded(ident(path), path)
 
 
 def function_name(short: str, symbol: str) -> str:
     """Stable under adding overloads: every mangled symbol gets a hash of its full name."""
     if short == symbol:
-        return ident(short)
-    return f"{ident(short)}_{hashlib.sha256(symbol.encode()).hexdigest()[:8]}"
+        return _bounded(ident(short), symbol)
+    return f"{ident(short)[:NAME_LIMIT]}_{hashlib.sha256(symbol.encode()).hexdigest()[:8]}"
 
 
 class _FunctionPrinter:
@@ -214,6 +222,8 @@ class _FunctionPrinter:
             return "none" if e.data is None else f"(some {e.data})"
         if op == "raw":
             return str(e.data)
+        if op == "str":
+            return lean_string(e.data)
         if op == "tuple":
             return "(" + ", ".join(self.expr(a) for a in e.args) + ")"
         if op == "proj":
