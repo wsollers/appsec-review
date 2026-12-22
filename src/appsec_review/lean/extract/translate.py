@@ -520,7 +520,14 @@ class _Translator:
         for e, bound, past in checks:
             self.emit("checkIndex", "u", e, nat(bound), raw("true" if past else "false"), dbg=ins.dbg)
         if not dyn and off == 0:
-            return base
+            member = len(args) > 2 and self.m.expand(ins.info["source"])[0] == "struct"
+            known = base.op in ("glob", "null") or (base.op == "var" and base.data in self.nonnull)
+            if not member or known or self.defer(name):
+                return base
+            # Naming a member of a null object is undefined even where the address does not change.
+            r = self.bind(name, "ptrField", "p", base, nat(0), dbg=ins.dbg)
+            self.nonnull.add(r.data)
+            return r
         if base.op == "glob" and not dyn and 0 <= base.data[1] + off <= len(self.out.globals[base.data[0]].data):
             return E("glob", "p", (), (base.data[0], base.data[1] + off))
         z = const(off, "Z") if off or not dyn else None

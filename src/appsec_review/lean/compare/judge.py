@@ -10,6 +10,11 @@ import json
 from collections.abc import Callable, Set
 from dataclasses import dataclass, field
 
+#: Reports of an access outside every live block. A far-off address can hit anything.
+WILD = (
+    *("-buffer-overflow", "negative-size-param", "insufficient space", "SEGV"),
+    *("use-after-poison", "unknown-crash"),
+)
 #: What each kind of undefined behaviour looks like in a sanitizer report.
 REPORTS: dict[str, tuple[str, ...]] = {
     "signedOverflow": ("signed integer overflow", "negation of"),
@@ -19,8 +24,8 @@ REPORTS: dict[str, tuple[str, ...]] = {
     "shiftBase": ("left shift of",),
     "nullDeref": ("null pointer", "SEGV"),
     "nullArith": ("to null pointer", "null pointer"),
-    "oobRead": ("-buffer-overflow", "negative-size-param", "insufficient space", "SEGV", "use-after-poison"),
-    "oobWrite": ("-buffer-overflow", "negative-size-param", "insufficient space", "SEGV", "use-after-poison"),
+    "oobRead": WILD,
+    "oobWrite": WILD,
     "indexOob": ("out of bounds",),
     "subobjectOob": ("out of bounds", "-buffer-overflow"),
     "ptrArith": ("pointer index expression", "addition of unsigned offset", "subtraction of unsigned offset"),
@@ -225,6 +230,8 @@ def judge(native: Run, model: Run, relaxed: Run | None, case: Case) -> Verdict:
     """Compare one case. ``relaxed`` is the model run without the checks sanitizers cannot make."""
     if native.status == "harness" or model.status == "harness":
         return Verdict("failed", native.detail or model.detail)
+    if native.status == "report" and native.report.get("tool") == "broken":
+        return Verdict("inconclusive", "the sanitizer failed one of its own checks")
     timed_out = native.status == "report" and native.report.get("code") in (1014, 1024)
     if model.status == "fuel" or timed_out:
         if model.status == "fuel" and timed_out:

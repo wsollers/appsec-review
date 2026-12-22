@@ -403,5 +403,3 @@ def print_function(
     printer: Printer | None = None,
 ) -> LeanModule:
     return _FunctionPrinter(f, module, name_of, printer or Printer()).module_text()
-
-

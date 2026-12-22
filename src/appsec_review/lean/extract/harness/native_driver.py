@@ -19,6 +19,7 @@ SYMBOLIZER = "/usr/bin/llvm-symbolizer-18"
 FRAME = re.compile(r"^\s*#(\d+) 0x[0-9a-f]+ .*?\(([^()]+)\+0x([0-9a-f]+)\)")
 UBSAN = re.compile(r"^(.+?):(\d+):(\d+): runtime error: (.*)$", re.M)
 REPORT = re.compile(r"^\s*([0-9a-f]+):\s+(?:call|jmp)\w*\s+[0-9a-f]+ <__ubsan_handle_")
+BROKEN = re.compile(r"Sanitizer: CHECK failed")
 ASAN = re.compile(r"^==\d+==ERROR: AddressSanitizer: (.*)$", re.M)
 
 
@@ -106,6 +107,8 @@ def build(request: dict) -> dict | None:
 def report(text: str, code: int, binary: str) -> dict:
     u = UBSAN.search(text)
     a = ASAN.search(text)
+    if BROKEN.search(text):
+        return {"tool": "broken", "message": text[:300], "frames": []}
     if u:
         return {"tool": "ubsan", "message": u.group(4)[:300], "frames": [], "file": u.group(1), "line": int(u.group(2))}
     frames = []

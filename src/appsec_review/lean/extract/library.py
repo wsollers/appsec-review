@@ -147,7 +147,9 @@ one() {
   mkdir -p "out/$(dirname "$p")"
   rm -f "out/$p.failed"
   if /opt/lean/bin/lean $LEAN_FLAGS -R . -o "out/$p.olean" -i "out/$p.ilean" "$p.lean" > "out/$p.log" 2>&1; then
-    mv "out/$p.want" "out/$p.stamp"
+    # The digest guards against a file that a crash or a full disk left damaged.
+    { cat "out/$p.want"; echo; sha256sum < "out/$p.olean" | cut -c1-64; } > "out/$p.new"
+    mv "out/$p.new" "out/$p.stamp"
   else
     touch "out/$p.failed"
   fi
@@ -167,6 +169,7 @@ class LeanBuild:
         self.runner, self.folder = runner, folder
         self.texts: dict[str, str] = {}
         self.stamps: dict[str, str] = {}
+        self.checked: dict[str, list[str]] = {}
         folder.mkdir(parents=True, exist_ok=True)
         (folder / "target").mkdir(exist_ok=True)
         self.add(support_modules())
@@ -202,8 +205,19 @@ class LeanBuild:
         return self.stamps[name]
 
     def ready(self, name: str) -> bool:
-        file = self.folder / "out" / (self.path(name) + ".stamp")
-        return file.is_file() and file.read_text() == self.stamp(name)
+        """Whether the compiled module is present, undamaged and up to date."""
+        base = self.folder / "out" / self.path(name)
+        stamp, compiled = (base.with_name(base.name + s) for s in (".stamp", ".olean"))
+        if not stamp.is_file() or not compiled.is_file():
+            return False
+        said = stamp.read_text().split()
+        if said[:1] != [self.stamp(name)]:
+            return False
+        if self.checked.get(name) != said:
+            if [hashlib.sha256(compiled.read_bytes()).hexdigest()] != said[1:]:
+                return False
+            self.checked[name] = said
+        return True
 
     def run(self, argv: Sequence[str]) -> LeanCommandOutcome:
         """One command in the Lean image, limited to `COMMAND_SECONDS`, with this folder as /scratch."""
