@@ -150,6 +150,34 @@ Each finding also has a **stratum**, fixed in the private file before results:
 The pipeline should return undecided for out-of-scope findings. A wrong refutation counts against it
 in either stratum.
 
+### No human checks the labels
+
+The evaluator is an agent, and no person reviews its labels before scoring. These rules replace human
+judgement:
+
+- **Running the code comes first.** Each label records whether it rests on a native run or only on
+  reading the source. Results are reported for the two groups separately.
+- **A second agent labels what was only read.** It sees the published list and the source, and nothing
+  the evaluator wrote. A label based on reading is certain only if both agree. If they disagree and a
+  run cannot settle it, the label is a judgment call. The number of disagreements is reported.
+- **The second agent is not a baseline.** The baselines and the pipeline never see its answers.
+- **The user's answers come first for code the user adds.** In later Smoke C++ rounds, the answer the
+  user recorded is the label. If a run contradicts it, both are reported.
+
+The Smoke C++ labels were committed before this rule existed. The second agent's answers for them go in
+a separate file with its own hash, and any label they change is listed as a correction.
+
+What this weakens:
+
+- Agents can share blind spots. If the evaluator, the second agent and the pipeline misread the same
+  code in the same way, a wrong decision is scored as right. True error rates may be higher than
+  reported, mostly for labels based on reading.
+- A not-real label is weaker than a real one. A test shows that the inputs tried do not fail, not that
+  no input does.
+- Moving unsettled disagreements out of the main results leaves the easier findings in them.
+- The user's later review can correct only the runs they look at. A correction is recorded here, and
+  the original score is kept beside the corrected one.
+
 ### Keeping labels blind
 
 Labels, class counts and source mappings stay in the evaluator's private files. Only the SHA-256 of
@@ -184,68 +212,105 @@ Reported per target, per stratum and per change round.
 
 1. **Real issues wrongly refuted.** The count, the rate among real findings, and an exact 95%
    confidence interval. A refutation counts as wrong even if a documented assumption excludes the
-   triggering input, and whether or not anyone approved it. Assumption-driven cases are also listed
-   separately, because the fix differs.
+   triggering input, and whether or not the statement check accepted it. Each one is given
+   [a cause](#testing-the-checking-agent), because the fix differs.
 2. **Decisions silently carried over.** Earlier decisions kept without a new check although a change
    touched something they depend on. See [change rounds](#change-rounds).
 
 **Other measures**
 
-3. False positives removed: not-real findings refuted with valid evidence and
-   [approved for dismissal](#approval-before-dismissal). Refutations still awaiting approval, and
-   those the approver rejected, are reported separately.
+3. False positives removed: not-real findings refuted with valid evidence and accepted by the
+   [statement check](#statement-check-before-dismissal). Refutations that were not checked, and those
+   the check rejected, are reported separately.
 4. Real issues correctly confirmed, and not-real findings wrongly confirmed.
 5. Undecided rate, by reason.
-6. Cost per decision: elapsed time, model calls, input and output tokens, and human minutes,
-   including approval minutes.
-7. One-time cost to build the model generator and contracts, reported separately and never spread
+6. Cost per decision: elapsed time, model calls, and input and output tokens, including the statement
+   check.
+7. Wrong statements accepted by the [statement check](#testing-the-checking-agent). This is reported
+   separately from proof failures, which are proofs that were not found, timed out or were incomplete.
+8. One-time cost to build the model generator and contracts, reported separately and never spread
    across decisions to make them look cheaper.
 
 Zero observed errors is not a zero error rate. With 20 real findings and no wrong refutations, the
 true rate could still be as high as 17% (two-sided 95%); with 40 it could be 9%. The report must
 state the bound next to the count.
 
-## Approval before dismissal
+## Statement check before dismissal
 
-A proof holds only under its assumptions, and only for the claim as it was written down in Lean. The
-pipeline marks a refutation `dismissal_ready` once a named person has approved every assumption it
-uses and the reading of the claim. Until then the finding cannot be dismissed, so it has not been
-removed.
+A proof holds only under its assumptions, and only for the claim as it was written down in Lean. A
+correct proof of the wrong statement could dismiss a real issue.
 
-**How approval counts**
+No person reviews this. The user decided on 2026-12-22 that the review runs without a human reviewer,
+and that they will look at runs afterwards. An independent agent checks each statement instead. Its
+answer is a machine decision, and no report may call it approval by a person.
+
+For each finding with a Lean statement, the agent answers two questions:
+
+- Does the statement say that the reported failure cannot happen, at the reported place, for every
+  input the finding covers?
+- Does the source support each assumption the statement uses?
+
+The statement is accepted only if both answers are yes.
+
+**How the check counts**
 
 - A refutation counts as removing a false positive, and as a correct decision in either verdict,
-  only when it is `dismissal_ready`.
-- CBMC refutations meet the same standard. A person approves the harness's input limits and
-  assumptions, and that the checked property is the reported failure. Otherwise the comparison would
-  favour CBMC.
-- A missing approval never decides a verdict. Until every approval is settled, each open one is
-  counted in the way that makes the verdict being tested harder to reach. For "has value", an open
-  pipeline refutation is not correct and an open CBMC refutation is. For "no value", the reverse.
-- A rejected approval makes the finding undecided when counting correct decisions. A wrong refutation
+  only when the check accepted it.
+- CBMC and ESBMC refutations meet the same standard. An agent with the same model, instructions and
+  budget checks the harness's input limits and assumptions, and that the checked property is the
+  reported failure. Otherwise the comparison would favour those tools.
+- A missing check never decides a verdict. Until it is done, each one is counted in the way that makes
+  the verdict being tested harder to reach. For "has value", an unchecked pipeline refutation is not
+  correct and an unchecked CBMC or ESBMC refutation is. For "no value", the reverse.
+- A rejected statement makes the finding undecided when counting correct decisions. A wrong refutation
   still counts against safety.
 
-**Keeping approvals fair**
+**Keeping the check independent**
 
-The approver may already know an answer. The user plants the Smoke C++ issues and knows DDNet's
-history.
+- The agent works in a new session. It did not write the statement, harness, model or proof, and it
+  does not see the reasoning of whoever did.
+- It sees the finding, the source, the statement and the assumptions. It does not see the outcome, the
+  label, another tool's result, or whether the item is a planted test.
+- It checks every finding that has a Lean statement or a harness, in random order, including confirmed
+  and undecided ones.
+- A rewritten statement needs a new check. The number of tries is recorded, and results are also
+  reported for first tries alone, because retrying until the agent agrees would weaken the check.
+- The model that wrote the statement and the model that checked it are both recorded. If they are the
+  same, the report says so.
+- The evaluator knows the labels and never does this check.
 
-- Pipeline and CBMC outcomes are recorded and hashed before approval starts. If an outcome changes
-  afterwards, the first one is scored.
-- The approver is asked about every finding that has a Lean statement or a CBMC harness, in random
-  order, including confirmed and undecided ones. Outcomes and labels are not shown. The approver is
-  asked whether the assumption is true of the program and whether the statement matches the claim,
-  not whether the issue is real.
-- For each finding, the approver records whether they already knew the answer. Those approvals are
-  reported but stay open for the verdicts. A second person who does not know the answer can settle
-  them.
-- The evaluator knows the labels and never approves.
+**Cost of the check**
 
-**Approval cost**
-
-Approval minutes are recorded for each claim reading and each assumption. Time on an assumption that
+Time and model use are recorded for each statement and each assumption. The cost of an assumption that
 several findings share is reported once in the total, and divided between those findings in the cost
 per finding.
+
+### Testing the checking agent
+
+The main risk of having no human reviewer is that the agent accepts a wrong statement. Two tests
+measure how often that happens.
+
+1. **Planted wrong statements.** The evaluator takes statements the pipeline wrote and changes some so
+   that they no longer match their finding. Examples are a different variable, a looser limit, an added
+   assumption that excludes the triggering input, and a statement that is true of any program. They are
+   mixed with unchanged statements that the evaluator has confirmed do match, and checked in the usual
+   way. The aim is 40 of each. The report gives the share of wrong statements accepted, with an exact
+   95% interval, and the share of matching statements rejected. No rate is reported for fewer than 20
+   wrong statements.
+2. **Issues with known answers.** For a real issue with a native reproduction, planted ones included,
+   the input that triggers the failure must break the statement. If it does not, and the agent accepted
+   that statement, the agent accepted a wrong one. The evaluator tests this after outcomes are recorded,
+   wherever the statement can be evaluated on that input.
+
+If none of 40 wrong statements is accepted, the true rate could still be as high as 9%.
+
+Each wrong refutation is given one main cause:
+
+- the agent accepted a wrong statement
+- the agent accepted a false assumption
+- the generated model differs from the compiled code
+- the proof check let through something it should not have, such as an undeclared axiom
+- the label was wrong
 
 ## Baselines
 
@@ -256,6 +321,7 @@ Each baseline sees the same published list and source as the pipeline.
 | Existing review judgment | Yes | Yes | None; uses recorded results |
 | Model reading the source, no tools run | Yes | Yes | One pass |
 | CBMC directly on the C++ | Yes, if the trace reproduces natively | Yes | 30 minutes elapsed and 8 GB, including harness writing |
+| ESBMC directly on the C++ | Yes, if the trace reproduces natively | Yes | 30 minutes elapsed and 8 GB, including harness writing |
 | Sanitizers with a native harness | Yes | No | 15 minutes elapsed, including harness writing |
 
 - **Existing review**: reported claims count as confirmed. Claims found unreachable or contradicted,
@@ -267,7 +333,14 @@ Each baseline sees the same published list and source as the pipeline.
   C++11 or later, so this baseline calls the pinned CBMC 6.11.0 image directly. Code it cannot
   compile is undecided, with that reason. If a C or simplified C++ copy is needed, the result is
   marked as hand-translated and does not count as direct evidence.
-- **Best non-Lean check**: CBMC and sanitizers combined. This is the baseline in the decision rule.
+- **ESBMC**: it accepts modern C++, so it is likely to be the stronger bounded checker on this code. A
+  refutation needs either a successful result with unwinding assertions enabled or a completed
+  k-induction proof, with inputs limited only by listed assumptions. Code it cannot compile is
+  undecided, with that reason. Copies are treated as for CBMC. A parallel job for it is being built; its
+  version is recorded here before the baseline runs. The two tools may share a harness.
+- **Best non-Lean check**: CBMC, ESBMC and sanitizers combined. This is the baseline in the decision
+  rule. It confirms a finding if any of the three produces a failure that reproduces natively.
+  Otherwise it refutes the finding if CBMC or ESBMC has a valid refutation. Otherwise it is undecided.
 
 GitHub's scan is a separate baseline for DDNet, described [below](#githubs-code-scanning). It reports
 possible issues and does not judge a given finding, so it cannot fill a row in this table.
@@ -275,7 +348,7 @@ possible issues and does not judge a given finding, so it cannot fill a row in t
 The evaluator knows the labels, so the evaluator does not write baseline harnesses or judgments.
 Separate sessions that see only the published list do that.
 
-On Smoke C++, the model, CBMC and sanitizer baselines cover in-scope findings only.
+On Smoke C++, the model, CBMC, ESBMC and sanitizer baselines cover in-scope findings only.
 
 ## GitHub's code scanning
 
@@ -345,7 +418,8 @@ applies gives the verdict.
 2. **Not enough evidence**: fewer than 20 alerts with certain labels, or exactly one real alert
    wrongly refuted.
 3. **Adds value**: at least 25% of alerts were decided correctly, including at least five false
-   alarms refuted and approved for dismissal.
+   alarms refuted and accepted by the statement check. The planted-statement test must also have run
+   with at least 20 wrong statements.
 4. **No added value as built**: fewer than 10% of alerts were decided correctly.
 5. **Not enough evidence**: anything else.
 
@@ -360,8 +434,8 @@ fix-history list. The same calculation on Smoke C++ is reported as supporting ev
 produce the verdict alone. Safety counts use both targets, all DDNet sources, both strata and all
 rounds.
 
-"Correct" means a real finding confirmed, or a not-real finding refuted and
-[approved for dismissal](#approval-before-dismissal). Rules are checked in order, and the first that
+"Correct" means a real finding confirmed, or a not-real finding refuted and accepted by the
+[statement check](#statement-check-before-dismissal). Rules are checked in order, and the first that
 applies gives the verdict.
 
 1. **No value as built**: two or more real issues wrongly refuted.
@@ -373,13 +447,15 @@ applies gives the verdict.
      with a one-sided exact McNemar p-value of 0.05 or less.
    - At least three of its extra correct decisions were refutations. Extra confirmations alone would
      show the value of native testing, not of proof.
+   - The [planted-statement test](#testing-the-checking-agent) ran with at least 20 wrong statements.
+     Its result is stated next to the verdict.
 3. **No value as built**: at least 30 in-scope findings were scored, and the one-sided 95% upper
    bound on the share only the pipeline got right is below 15%. With 40 findings, that means two or
    fewer.
 4. **Not enough evidence**: anything else, including exactly one wrong refutation or any silent
    carry-over.
 
-If CBMC and sanitizers match the pipeline at lower cost, rule 3 gives "no value as built". Cost has
+If CBMC, ESBMC and sanitizers match the pipeline at lower cost, rule 3 gives "no value as built". Cost has
 no pass mark because none has been agreed. If the user sets a limit before results exist, it is
 added to rule 2.
 
@@ -432,16 +508,16 @@ For every earlier decision it reports one of these:
   it. Refuting it is an evidence failure, and keeping the earlier decision is a silent carry-over.
 - Reporting `code_removed` while the code is still there is an evidence failure. If the issue is real,
   it also counts as a wrong refutation, because the finding would drop out of view.
-- An approval holds only for the exact assumption, claim reading and code that were approved. A
-  finding kept as `dismissal_ready` after any of them changed is a silent carry-over.
+- An accepted check holds only for the exact assumption, statement and code that were checked. A
+  finding kept as dismissible after any of them changed is a silent carry-over.
 - The pipeline rebuilds an undecided result every round if the finding never had a Lean statement,
   and calls it redone at no cost. These are listed as "never modelled" and left out of the redone
   count and the upkeep figures.
 - A closed or withdrawn decision stays closed. Deciding that finding again needs a new check, and
   restoring the old decision without one is a silent carry-over.
 - An unaffected decision that was redone is unnecessary work, not an error.
-- Upkeep cost covers models, assumptions and proofs that were reused, regenerated or needed human
-  review, plus elapsed time, model use and human minutes. New approvals are part of it.
+- Upkeep cost covers models, assumptions and proofs that were reused, regenerated or needed a new
+  statement check, plus elapsed time and model use.
 
 Results are reported for each round and across all rounds. A finding is counted once per round in
 round results. Across rounds, safety counts add up and every other measure uses the latest decision
@@ -452,12 +528,14 @@ for each finding.
 - The sample can detect large differences only.
 - Findings with public fixes may be easier or harder to model than the ones a user would submit.
 - Smoke C++ labels rest partly on the evaluator's own reading of the source.
-- An approver can be wrong. A refutation approved in error still counts as a wrong refutation, but an
-  approval that happens to match the label is not proof that the assumption was checked well.
+- The checking agent can be wrong, and may be wrong in the same way as the agent that wrote the
+  statement. An acceptance that happens to match the label does not show that the check was done well.
+- Labels, statements and checks all come from agents. See
+  [what that weakens](#no-human-checks-the-labels).
 - A refutation covers the reported failure under the stated assumptions. It does not show that the
   function has no other defects.
 - GitHub's results are a local reproduction and may differ from what DDNet's developers see.
-- The CBMC result depends on the skill of the session writing its harnesses, as the pipeline does on
+- The CBMC and ESBMC results depend on the skill of the session writing their harnesses, as the pipeline does on
   its own authors. The budgets are not equal: the pipeline also had build time.
 
 ## Change log
@@ -468,3 +546,5 @@ for each finding.
 | 2026-12-22 | At the user's request: DDNet change rounds on a fork, and commit history as a separate source that is not available yet. Added rules against seeing later history, a "not applicable" result for removed code, and a check against GitHub's hosted scan. Verdict thresholds are unchanged. Safety counts now also cover the added DDNet sources | No |
 | 2026-12-22 | The shared contracts let a refuted finding be dismissed only after a person approves its assumptions and the reading of the claim. False positives now count as removed only once approved, CBMC refutations need the same approval, open approvals cannot decide a verdict, and approval time is a cost. Added rules for `code_removed` and for undecided results that never had a Lean statement. Numeric thresholds are unchanged, but "has value" and "adds value" are now harder to reach | No |
 | 2026-12-22 | Published the Smoke C++ list and its label hash. Recorded how its wording was made uniform, and that labels describe the container builds. Rules and thresholds are unchanged | No |
+| 2026-12-22 | At the user's request, there is no human reviewer. An independent agent checks each Lean statement, and each CBMC or ESBMC harness, against its finding and assumptions. This replaces human approval and the rules for a second approver. Added two tests of how often that agent accepts a wrong statement, a cause for every wrong refutation, and a second agent for labels based on reading. "Has value" and "adds value" now also need the planted-statement test to have run. Numeric thresholds are unchanged | No |
+| 2026-12-22 | At the user's request, ESBMC joins the non-Lean baselines and the combined check the pipeline must beat. This makes "has value" harder to reach. Numeric thresholds are unchanged | No |

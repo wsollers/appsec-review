@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from hashlib import sha256
 
 from ._fields import Document, Fields
 from .vocabulary import DependencyKind
@@ -79,9 +80,22 @@ class FileRef:
         return result
 
 
+def lines_sha256(content: bytes, start_line: int, end_line: int) -> str | None:
+    """The ``line_sha256`` of lines in a file, or ``None`` when the file does not have them.
+
+    The file's bytes are split at LF. Leading and trailing ASCII whitespace, which includes the CR
+    of a CRLF ending, is removed from each located line. The lines are joined with one LF and no
+    final LF. Blank lines in the range stay as empty lines.
+    """
+    lines = content.removesuffix(b"\n").split(b"\n") if content else []
+    if not 1 <= start_line <= end_line <= len(lines):
+        return None
+    return sha256(b"\n".join(line.strip() for line in lines[start_line - 1:end_line])).hexdigest()
+
+
 @dataclass(frozen=True, slots=True)
 class SourceLocation:
-    """A place in the snapshot. ``line_sha256`` hashes the stripped text of the located lines."""
+    """A place in the snapshot. ``line_sha256`` is defined by :func:`lines_sha256`."""
 
     path: str
     start_line: int | None = None

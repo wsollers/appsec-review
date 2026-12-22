@@ -77,7 +77,7 @@
   "$defs": {
     "location": {
       "type": "object",
-      "description": "line_sha256 hashes the stripped text of the located lines.",
+      "description": "line_sha256: split the file's bytes at LF, strip ASCII whitespace from both ends of each located line, join with one LF and no final LF, then SHA-256.",
       "additionalProperties": false,
       "required": [
         "path"

@@ -48,7 +48,7 @@ def _history(read: Fields) -> HistoryLead | None:
 
 @dataclass(frozen=True, slots=True)
 class ListedFinding:
-    """One vulnerability to decide. Only the ID, title and snapshot are mandatory.
+    """One vulnerability to decide. Its ID, title and snapshot are mandatory; ``locations`` may be empty.
 
     ``statement`` is the specific failure claimed. A lead without one has to be made precise
     before anything can be proved about it.
@@ -294,6 +294,8 @@ class ExcludedRecord:
 
 @dataclass(frozen=True, slots=True)
 class ClaimSource:
+    """One input. ``sha256`` is the digest of its bytes, or of its file list for an earlier run."""
+
     source_id: str
     kind: ClaimSourceKind
     sha256: str
