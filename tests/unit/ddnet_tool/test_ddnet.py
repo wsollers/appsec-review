@@ -91,11 +91,12 @@ def test_the_repository_configuration_still_accepts_every_override(ddnet, monkey
     (["python", "-B", "-X", "utf8", "-m", "appsec_review.cli", "resume", "r"], True),
     (["python", "-B", "tools/ddnet/ddnet.py", "facts", "20.2.1"], True),
     (["python", "tools/ddnet/ddnet.py", "github-scan", "20.2.1"], True),
+    (["python", "tools/ddnet/ddnet.py", "history", "20.2.1"], True),
     (["python", "tools/ddnet/ddnet.py", "facts", "20.2.1", "--check"], False),
     (["python", "tools/ddnet/ddnet.py", "github-scan", "20.2.1", "--build-only"], False),
     (["appsec-review", "logs", "r"], False),
     (["bash", "start"], False),
-], ids=["start", "module-resume", "facts", "scan", "check", "build-only", "logs", "unrelated"])
+], ids=["start", "module-resume", "facts", "scan", "history", "check", "build-only", "logs", "unrelated"])
 def test_only_commands_that_start_work_count_as_an_active_run(ddnet, argv, expected):
     assert ddnet.starts_work(argv) is expected
 
@@ -151,6 +152,27 @@ def test_facts_starts_this_snapshot_as_a_collection_run(ready):
     [argv] = ready.started
     assert argv[1] == str(ready.tool.config_path(ready.name)) and argv[-1] == "--collection-only"
     assert argv[argv.index("--target") + 1] == str(ready.tool.checkout_path(ready.name))
+
+
+def test_history_runs_only_the_jobs_it_needs_in_order_in_one_run(ready, monkeypatch):
+    from appsec_review.config import load_config
+    from appsec_review.runtime import launch, runner
+
+    config, launched = load_config(ROOT / "appsec-review.toml", profile="dev", collection_only=True), []
+    monkeypatch.setattr(ready.tool, "load", lambda _: config)
+    monkeypatch.setattr(runner, "JobRunner", lambda used: used)
+    monkeypatch.setattr(launch, "launch_inputs", lambda job, *, target: target)
+    monkeypatch.setattr(launch, "launch", lambda used, job, target, *, run_id: (
+        launched.append((job.job_id, used is config, target, run_id))
+        or {"run_id": "r1", "status": {"status": "SUCCEEDED"}}))
+
+    assert ready.tool.facts(ready.name, ready.document, True, history_only=True) == 0 and launched == []
+    assert ready.tool.facts(ready.name, ready.document, False, history_only=True) == 0
+    assert ready.started == []
+    target = ready.tool.checkout_path(ready.name)
+    assert launched == [(job_id, True, target, None if index == 0 else "r1") for index, job_id in enumerate((
+        "job_model_connectivity", "job_image_pin_verification", "job_target_acquisition", "job_review_intake",
+        "job_target_catalog", "job_source_history_analysis"))]
 
 
 @pytest.mark.parametrize("blocker", ["unavailable_images", "active_reviews"])

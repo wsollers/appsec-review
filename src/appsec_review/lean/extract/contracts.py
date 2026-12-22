@@ -124,3 +124,21 @@ UBSAN_TRAPS = {5: "floatCast", 10: "badBool", 11: "missingReturn", 20: "shiftBas
 
 def lookup(symbol: str) -> Contract | None:
     return LIBC.get(symbol)
+
+
+#: Handled without a table entry, because the compiler emits a special form for them.
+SPECIAL = {
+    "memcpy": ("Libc.memcpy", "copies n bytes; the regions must not overlap unless they are equal"),
+    "memmove": ("Libc.memmove", "copies n bytes; the regions may overlap"),
+    "memset": ("Libc.memset", "fills n bytes"),
+    "__cxa_throw": ("Libc.cxaThrow", "throws the given exception object and does not return"),
+}
+#: Functions that access no memory when their length is zero.
+BLOCK = frozenset({"memcpy", "memmove", "memset", "memcmp", "bcmp"})
+
+
+def statement(symbol: str) -> str:
+    """What the model takes for granted about a function it does not translate."""
+    c = LIBC.get(symbol)
+    op, about = (c.op, c.about) if c else SPECIAL[symbol]
+    return f"{symbol} behaves as the support library rule CxxModel.{op} describes: {about}."

@@ -4,6 +4,7 @@
     python tools/ddnet/ddnet.py image 20.2.1
     python tools/ddnet/ddnet.py config 20.2.1 [--codeql-source sha256:...]
     python tools/ddnet/ddnet.py facts 20.2.1 --check     # drop --check to start the run
+    python tools/ddnet/ddnet.py history 2026-03-05 --check
     python tools/ddnet/ddnet.py github-scan 20.2.1 [--build-only]
 
 Snapshots and limits come from snapshots.toml. Run it with the repository's Python environment.
@@ -31,6 +32,7 @@ BASE, BASE_USER = "audit-buildenv-cpp:local", "10001:10001"
 CODEQL_SOURCE = "audit-codeql:custom-2.27.0"
 MODEL_JOBS = ("job_target_analysis_plan", "job_project_build", "job_dependency_intelligence",
               "job_owasp_control_assessment")
+HISTORY_JOB = "job_source_history_analysis"
 
 
 def snapshots() -> dict[str, Any]:
@@ -89,7 +91,7 @@ def starts_work(argv: Sequence[str]) -> bool:
         if Path(item).name == "appsec-review" or item in ("appsec_review", "appsec_review.cli"):
             return bool({"run", "start", "quick-review", "resume"} & set(rest))
         if Path(item).name == "ddnet.py":
-            return ("facts" in rest and "--check" not in rest) or (
+            return ("--check" not in rest and bool({"facts", "history"} & set(rest))) or (
                 "github-scan" in rest and "--build-only" not in rest)
     return False
 
@@ -266,7 +268,26 @@ def unavailable_images(resolved: Mapping[str, Any]) -> list[str]:
                    or pin["image_id"] not in (None, image_id(pin["tag"] or pin["image_id"]))})
 
 
-def facts(name: str, document: Mapping[str, Any], check: bool) -> int:
+def run_history(config: Any, target: Path) -> int:
+    """Run the commit-history job after only the jobs it needs, under the facts run's configuration."""
+    from appsec_review.orchestration.topology import upstream_closure
+    from appsec_review.runtime.launch import launch, launch_inputs
+    from appsec_review.runtime.registry import builtin_registry
+    from appsec_review.runtime.runner import JobRunner
+
+    graph, registry, run_id = config.collection_graph, builtin_registry(), None
+    pending = {HISTORY_JOB, *upstream_closure(HISTORY_JOB, graph, set(graph))}
+    while pending:
+        job_id = min(item for item in pending if not pending & set(graph[item]))
+        pending.remove(job_id)
+        job = registry.build(job_id)
+        outcome = launch(JobRunner(config), job, launch_inputs(job, target=target), run_id=run_id)
+        run_id = outcome["run_id"]
+        print(json.dumps({"run_id": run_id, "job": job_id, "status": outcome["status"]["status"]}), flush=True)
+    return 0
+
+
+def facts(name: str, document: Mapping[str, Any], check: bool, history_only: bool = False) -> int:
     if config_path(name).read_text(encoding="utf-8") != config_text(name, document):
         raise SystemExit(f"{config_path(name).name} is out of date; run `ddnet.py config {name}` again")
     config = load(name)
@@ -295,13 +316,14 @@ def facts(name: str, document: Mapping[str, Any], check: bool) -> int:
     argv = ["--config", str(config_path(name)), "--profile", "dev", "start", "--target",
             str(checkout_path(name)), "--collection-only"]
     print(json.dumps({"snapshot": name, **identity, "runs_dir": str(config.runtime.runs_dir), "first_run_serial": first,
-                      "jobs": len(config.collection_graph), "unavailable_images": missing,
-                      "active_reviews": active, "command": ["appsec-review", *argv]}, indent=1))
+                      **({"job": HISTORY_JOB} if history_only else
+                         {"jobs": len(config.collection_graph), "command": ["appsec-review", *argv]}),
+                      "unavailable_images": missing, "active_reviews": active}, indent=1))
     if check or missing or active:
         return 1 if missing or active else 0
     RunStore.create = create  # type: ignore[method-assign]
     try:
-        return int(cli.main(argv) or 0)
+        return run_history(config, checkout_path(name)) if history_only else int(cli.main(argv) or 0)
     finally:
         RunStore.create = original  # type: ignore[method-assign]
         for path in created:
@@ -366,14 +388,14 @@ def main() -> int:
     document = snapshots()
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
-    for command in ("checkout", "image", "config", "facts", "github-scan"):
+    for command in ("checkout", "image", "config", "facts", "history", "github-scan"):
         sub = commands.add_parser(command)
         sub.add_argument("snapshot", choices=sorted(document["snapshots"]))
         if command == "checkout":
             sub.add_argument("--from", dest="source", help="local clone to copy from instead of the URL")
         elif command == "config":
             sub.add_argument("--codeql-source", metavar="IMAGE_ID", help="ID of a rebuilt CodeQL source image")
-        elif command == "facts":
+        elif command in ("facts", "history"):
             sub.add_argument("--check", action="store_true", help="validate everything without starting the run")
         elif command == "github-scan":
             sub.add_argument("--build-only", action="store_true", help="test the build without CodeQL")
@@ -384,8 +406,8 @@ def main() -> int:
         image(args.snapshot)
     elif args.command == "config":
         write_config(args.snapshot, document, args.codeql_source)
-    elif args.command == "facts":
-        return facts(args.snapshot, document, args.check)
+    elif args.command in ("facts", "history"):
+        return facts(args.snapshot, document, args.check, history_only=args.command == "history")
     else:
         github_scan(args.snapshot, document, args.build_only)
     return 0
