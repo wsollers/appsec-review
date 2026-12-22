@@ -88,8 +88,12 @@ def source_name(row: FunctionFingerprint) -> str | None:
     operator = _OPERATOR.search(row.qualified_name)
     if operator:
         return _spelling(operator[1])
-    name = _without_arguments(row.qualified_name).rpartition("::")[2]
-    return name if _NAME.fullmatch(name) and not name.startswith("operator") else None
+    plain = _without_arguments(row.qualified_name)
+    if re.search(r"(?:^|::)operator\b", plain):
+        # A conversion can be written with another name of its type, so its definition may be missed.
+        return None
+    name = plain.rpartition("::")[2]
+    return name if _NAME.fullmatch(name) else None
 
 
 def _closing(text: str, start: int, opening: str, closing: str) -> int | None:
