@@ -88,4 +88,5 @@ last reconciled: "5c9ed7fb2b00d37d161e309252a99b0868c28035"
 | [Effective worker prompt contracts](worker-prompt-contracts.md) | review inference and guidance | current |
 | [Bounded static deployment inventory](../deployment-inventory.md) | scanners and evidence collection | current |
 | [How an appsec-review run works](../overview.md) | overview | current |
+| [Work plan: deciding vulnerabilities on generated Lean models](../plans/lean-vulnerability-determination.md) | scanners and evidence collection | current |
 | [Deliver native Windows/MSVC builds](../plans/windows-msvc-build.md) | target acquisition and build | current |
