@@ -2,10 +2,19 @@
 //
 // The generated file "shims.inc" supplies `lx_functions`. judge.py reads the result lines. Nothing here is
 // instrumented for coverage, so the guard table holds target code only.
+//
+// It is built twice. The address build finds bad accesses and reports the resulting memory. The
+// memory build only answers whether the function loads an indeterminate value, and where.
 
 #include <sanitizer/allocator_interface.h>
-#include <sanitizer/asan_interface.h>
 #include <sanitizer/common_interface_defs.h>
+#if __has_feature(memory_sanitizer)
+#include <sanitizer/msan_interface.h>
+#define LX_MEMORY 1
+#else
+#include <sanitizer/asan_interface.h>
+#define LX_MEMORY 0
+#endif
 
 #include <cerrno>
 #include <csignal>
@@ -25,7 +34,7 @@
 #include <typeinfo>
 #include <unistd.h>
 
-#define RAW __attribute__((no_sanitize("address", "undefined")))
+#define RAW __attribute__((no_sanitize("address", "undefined", "memory")))
 
 union LxValue {
   uint64_t i;
@@ -42,7 +51,9 @@ static void bad(const char *why);
 #include "shims.inc"
 
 // A failed request must throw as the standard says, rather than end the process as ASan does. The
-// nothrow form keeps the allocation tagged as `operator new` for mismatch checks.
+// nothrow form keeps the allocation tagged as `operator new` for mismatch checks. MemorySanitizer
+// does not allow the operators to be replaced, so there such a case ends without an answer.
+#if !LX_MEMORY
 void *operator new(size_t n) {
   void *p = ::operator new(n, std::nothrow);
   if (!p) throw std::bad_alloc();
@@ -53,6 +64,7 @@ void *operator new[](size_t n) {
   if (!p) throw std::bad_alloc();
   return p;
 }
+#endif
 
 // ---- heap layout
 //
@@ -61,11 +73,17 @@ void *operator new[](size_t n) {
 
 static bool g_spacing;
 
+static void forbid(void *p, size_t n) {
+#if !LX_MEMORY
+  __asan_poison_memory_region(p, n);
+#endif
+}
 static void space_after(size_t size) {
+  if (LX_MEMORY) return;
   if (!g_spacing || size > (1 << 16)) return;
   g_spacing = false;
   for (int i = 0; i < 8; i++)
-    if (void *p = malloc(size)) __asan_poison_memory_region(p, size ? size : 1);
+    if (void *p = malloc(size)) forbid(p, size ? size : 1);
   g_spacing = true;
 }
 extern "C" void __sanitizer_malloc_hook(const volatile void *, size_t size) { space_after(size); }
@@ -90,6 +108,25 @@ extern "C" void __sanitizer_cov_pcs_init(const uintptr_t *beg, const uintptr_t *
 extern "C" RAW void __sanitizer_cov_trace_pc_guard(uint32_t *guard) {
   if (g_active && *guard && *guard < MAX_GUARDS) g_hits[*guard - 1] = 1;
 }
+
+// ---- indeterminate values
+
+#if LX_MEMORY
+// MemorySanitizer waits until a value decides a branch. The model stops at the load, so check there.
+RAW static void loaded(const void *p, size_t n) {
+  if (!g_active || __msan_test_shadow(p, n) < 0) return;
+  g_active = false;
+  static const char text[] = "==1==ERROR: MemorySanitizer: load of an indeterminate value\n";
+  if (write(2, text, sizeof text - 1) < 0) _exit(76);
+  __sanitizer_print_stack_trace();
+  _exit(77);
+}
+extern "C" RAW void __sanitizer_cov_load1(uint8_t *p) { loaded(p, 1); }
+extern "C" RAW void __sanitizer_cov_load2(uint16_t *p) { loaded(p, 2); }
+extern "C" RAW void __sanitizer_cov_load4(uint32_t *p) { loaded(p, 4); }
+extern "C" RAW void __sanitizer_cov_load8(uint64_t *p) { loaded(p, 8); }
+extern "C" RAW void __sanitizer_cov_load16(__uint128_t *p) { loaded(p, 16); }
+#endif
 
 // ---- output
 
@@ -188,7 +225,11 @@ RAW static int region_of(uintptr_t v, int64_t *off) {
   char name[256] = "";
   void *base = nullptr;
   size_t size = 0;
+#if LX_MEMORY
+  const char *what = nullptr;
+#else
   const char *what = __asan_locate_address(reinterpret_cast<void *>(v), name, sizeof name, &base, &size);
+#endif
   if (!what || !base) return -1;
   char kind = !strcmp(what, "heap") ? 'h' : !strcmp(what, "global") ? 'g' : 0;
   if (!kind) return -1;
@@ -270,7 +311,7 @@ static void run_case() {
         if (content[i][2 * k] != '?')
           b.base[k] = uint8_t(nibble(content[i][2 * k]) << 4 | nibble(content[i][2 * k + 1]));
     // ASan rounds an empty block up to one readable byte.
-    if (!b.size) __asan_poison_memory_region(b.base, 1);
+    if (!b.size) forbid(b.base, 1);
     g_region[i] = {b.base, b.size, 'b'};
   }
   g_nregion = g_nbuf;
@@ -294,6 +335,7 @@ static void run_case() {
     f.call(args, result);
     g_active = false;
     put("ok");
+    if (LX_MEMORY) _exit(0);
     if (!*f.result) put(" u");
     for (int k = 0; f.result[k]; k++) {
       int64_t off = 0;
@@ -311,7 +353,7 @@ static void run_case() {
     for (char *c = name; c && *c; c++)
       if (*c == ' ') *c = '_';
     put("threw %s", name ? name : "unknown");
-    dump_state();
+    if (!LX_MEMORY) dump_state();
     _exit(0);
   }
   dump_state();

@@ -29,10 +29,18 @@ from .inputs import Generator, NoGenerator
 from .judge import Case, Run, Verdict, judge, parse, same_outcome
 
 RUNTIME = Path(__file__).resolve().parent / "native_runtime.cpp"
-SANITIZE = (
-    *("-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fsanitize-address-use-after-scope"),
-    *("-fsanitize-coverage=trace-pc-guard,pc-table", "-fno-omit-frame-pointer", "-g", "-w"),
-)
+#: Flags of the two native builds. The first two of each are also used to link.
+SANITIZE = {
+    "address": [
+        *("-fsanitize=address,undefined", "-fsanitize-coverage=trace-pc-guard,pc-table"),
+        *("-fno-sanitize-recover=all", "-fsanitize-address-use-after-scope", "-fno-omit-frame-pointer", "-g", "-w"),
+    ],
+    # The macro compiles the standard string templates into the unit, where their stores are tracked.
+    "memory": [
+        *("-fsanitize=memory", "-fsanitize-coverage=trace-pc-guard,trace-loads"),
+        *("-D_GLIBCXX_EXTERN_TEMPLATE=0", "-fno-omit-frame-pointer", "-g", "-w"),
+    ],
+}
 LIBRARIES = ("-lz", "-lcrypto", "-lpthread", "-ldl")
 ALLOCATION_LIMIT_MB = 1
 FUEL = 1_000_000
@@ -130,6 +138,8 @@ class Comparer:
     ) -> None:
         self.library, self.capture, self.executor = library, capture, executor
         self.build, self.work = build, work
+        #: Problems that made the evidence weaker without preventing a comparison.
+        self.notes: list[str] = []
 
     # -- preparation
 
@@ -188,7 +198,7 @@ class Comparer:
             rows.append(
                 {
                     "name": name,
-                    "argv": [*u.argv, *SANITIZE],
+                    "argv": list(u.argv),
                     "cwd": u.cwd,
                     "output": f"unit{n}.o",
                     "globalize": internal if name == unit else [],
@@ -206,6 +216,7 @@ class Comparer:
             {
                 "operation": "compare",
                 "units": rows,
+                "sanitize": SANITIZE,
                 "runtime": "native_runtime.cpp",
                 "libraries": list(LIBRARIES),
                 "cases": "cases.txt",
@@ -218,7 +229,15 @@ class Comparer:
         )
         if "error" in result:
             raise RuntimeError(f"{result['error']}: {result['detail'][-1500:]}")
-        runs = dict(parse(x) for x in (folder / "native.out").read_text().splitlines())
+        def read(name: str) -> dict[str, Run]:
+            return dict(parse(x) for x in (folder / f"{name}.out").read_text().splitlines())
+
+        runs = read("address")
+        if e := result["memory_error"]:
+            self.notes.append(f"{unit}: {e['error']}: {e['detail'][-600:]}")
+        else:
+            memory = read("memory")
+            runs = {cid: replace(r, memory=memory.get(cid)) for cid, r in runs.items()}
         return runs, Coverage(result["blocks"], result["paths"], result["taken"])
 
     def linked_units(self, unit: str, plans: Sequence[_Plan]) -> list[str]:
@@ -350,7 +369,8 @@ class Comparer:
             context = Case(len(case.buffers), private, contracts, locate)
 
             def verdict(k: int, there: Run = there, i: int = i, context: Case = context) -> Verdict:
-                return judge(there, model.get(f"{n}.{i}.{k}", missing), model.get(f"{n}.{i}.{k}~"), context)
+                mine = model.get(f"{n}.{i}.{k}", missing)
+                return judge(there, mine, model.get(f"{n}.{i}.{k}~"), context)
 
             v = verdict(0)
             r.cases += 1

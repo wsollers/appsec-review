@@ -81,6 +81,8 @@ class Run:
     kind: str = ""
     site: tuple[str, int] | None = None
     report: dict = field(default_factory=dict)
+    #: The same case in the native build that stops at the first load of an indeterminate value.
+    memory: Run | None = None
 
 
 @dataclass(frozen=True)
@@ -221,7 +223,7 @@ def report_location(report: dict, contracts: Set[str]) -> tuple[str, int] | None
     frames = report.get("frames", [])
     inner = max((i + 1 for i, f in enumerate(frames) if f[0] in contracts), default=0)
     for _, file, line in frames[inner:]:
-        if file and "compiler-rt" not in file and "/lx/" not in file and file != "??":
+        if file and "compiler-rt" not in file and not file.endswith("native_runtime.cpp") and file != "??":
             return file, line
     return None
 
@@ -250,12 +252,34 @@ def judge(native: Run, model: Run, relaxed: Run | None, case: Case) -> Verdict:
     if model.status == "threw" and model.detail != native.detail:
         return Verdict("mismatch", f"model throws {model.detail}, native {native.detail}")
     why = same_memory(native, model, case.buffers, case.private)
-    return Verdict("mismatch", why) if why else Verdict("value")
+    if why:
+        return Verdict("mismatch", why)
+    memory = native.memory
+    if memory is not None and memory.report.get("tool") == "memory":
+        there = report_location(memory.report, case.contracts)
+        return Verdict("mismatch", f"native reads an indeterminate value at {there}, model does not")
+    return Verdict("value")
+
+
+def judge_load(model: Run, memory: Run | None, case: Case) -> Verdict:
+    """The model stopped at a load of an indeterminate value. Only the memory build can confirm it."""
+    assert model.site is not None
+    here = case.locate(model.site)
+    if memory is not None and memory.report.get("tool") == "memory":
+        there = report_location(memory.report, case.contracts)
+        if there == here:
+            return Verdict("error", model.kind)
+        return Verdict("mismatch", f"indeterminate value read at {here} in the model, at {there} in native")
+    if memory is not None and memory.status in ("ok", "threw"):
+        return Verdict("mismatch", f"model reads an indeterminate value at {here}, native does not")
+    return Verdict("inconclusive", UNOBSERVED[model.kind])
 
 
 def judge_error(native: Run, model: Run, relaxed: Run | None, case: Case) -> Verdict:
     kind = model.kind
     assert model.site is not None
+    if kind == "uninitRead":
+        return judge_load(model, native.memory, case)
     if native.status == "report":
         text = native.report.get("message", "")
         if any(x in text for x in REPORTS.get(kind, ())):
@@ -266,7 +290,8 @@ def judge_error(native: Run, model: Run, relaxed: Run | None, case: Case) -> Ver
                 return Verdict("mismatch", f"{kind} at {here} in the model, {there} in native")
     if kind in UNOBSERVED:
         if relaxed is not None and relaxed.status == "ub" and relaxed.kind in UNOBSERVED:
-            return Verdict("inconclusive", UNOBSERVED[kind])
+            if relaxed.kind != "uninitRead":
+                return Verdict("inconclusive", UNOBSERVED[kind])
         if relaxed is not None:
             after = judge(native, relaxed, None, case)
             if after.result in ("mismatch", "failed"):

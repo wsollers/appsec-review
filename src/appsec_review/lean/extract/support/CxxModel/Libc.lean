@@ -15,9 +15,11 @@ open CxxModel
 /-- Pointer arguments declared nonnull are checked before anything is read. -/
 def nonnull (p : Ptr) (s : Site) : M Unit := if p.isNull then M.ub .nonnullArg s else pure ()
 
-/-- Null, member-bound and access checks for a library access of `n` bytes. -/
+/-- Null, member-bound and access checks for a library access of `n` bytes. As in LLVM, an
+access of no bytes needs only a non-null pointer; C++ also requires it to be valid. -/
 def region (p : Ptr) (n : Nat) (lim : Option Nat) (write : Bool) (s : Site) : M Unit := fun m =>
   if p.isNull then .ub .nonnullArg s
+  else if n == 0 then .ok () m
   else match m.access p n 1 write with
     | .error (.ub k) => .ub k s
     | .error (.stuck w) => .stuck w s
@@ -37,7 +39,8 @@ def memcpy (d src : Ptr) (n : BitVec 64) (dlim slim : Option Nat) (s : Site) : M
   nonnull src s
   region src n.toNat slim false s
   region d n.toNat dlim true s
-  if d != src && overlaps d src n.toNat n.toNat then M.ub .overlap s
+  if n == 0#64 then pure ()
+  else if d != src && overlaps d src n.toNat n.toNat then M.ub .overlap s
   else
     let bs ← readBytes src n.toNat 1 s
     writeBytes d 1 bs s
@@ -47,12 +50,14 @@ def memmove (d src : Ptr) (n : BitVec 64) (dlim slim : Option Nat) (s : Site) : 
   nonnull src s
   region src n.toNat slim false s
   region d n.toNat dlim true s
-  let bs ← readBytes src n.toNat 1 s
-  writeBytes d 1 bs s
+  if n == 0#64 then pure ()
+  else
+    let bs ← readBytes src n.toNat 1 s
+    writeBytes d 1 bs s
 
 def memset (d : Ptr) (c : BitVec 8) (n : BitVec 64) (dlim : Option Nat) (s : Site) : M Unit := do
   region d n.toNat dlim true s
-  writeBytes d 1 (List.replicate n.toNat (.val c)) s
+  if n == 0#64 then pure () else writeBytes d 1 (List.replicate n.toNat (.val c)) s
 
 def cmpBytes : List Byte → List Byte → Except Mem.Fault (BitVec 32)
   | [], _ | _, [] => .ok 0#32
@@ -66,9 +71,11 @@ def memcmp (a b : Ptr) (n : BitVec 64) (s : Site) : M (BitVec 32) := do
   nonnull b s
   region a n.toNat none false s
   region b n.toNat none false s
-  let x ← readBytes a n.toNat 1 s
-  let y ← readBytes b n.toNat 1 s
-  liftFault (cmpBytes x y) s
+  if n == 0#64 then pure 0#32
+  else
+    let x ← readBytes a n.toNat 1 s
+    let y ← readBytes b n.toNat 1 s
+    liftFault (cmpBytes x y) s
 
 /-- Bytes before the first NUL in `bs`; running out of storage first is an out-of-bounds read. -/
 def untilNul : List Byte → Except Mem.Fault (List (BitVec 8))

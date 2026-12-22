@@ -20,6 +20,7 @@ FRAME = re.compile(r"^\s*#(\d+) 0x[0-9a-f]+ .*?\(([^()]+)\+0x([0-9a-f]+)\)")
 UBSAN = re.compile(r"^(.+?):(\d+):(\d+): runtime error: (.*)$", re.M)
 REPORT = re.compile(r"^\s*([0-9a-f]+):\s+(?:call|jmp)\w*\s+[0-9a-f]+ <__ubsan_handle_")
 BROKEN = re.compile(r"Sanitizer: CHECK failed")
+MEMORY = re.compile(r"^==\d+==(?:ERROR|WARNING): MemorySanitizer: (load of an indeterminate.*|use-of-uninit.*)$", re.M)
 ASAN = re.compile(r"^==\d+==ERROR: AddressSanitizer: (.*)$", re.M)
 
 
@@ -78,12 +79,12 @@ def layout(binary: str) -> tuple[dict[int, set[str]], list[int]]:
     return functions, sorted(calls)
 
 
-def build(request: dict) -> dict | None:
+def build(request: dict, name: str, sanitize: list[str]) -> dict | None:
     """Compile the target units and link them with the runtime. Returns an error record on failure."""
     objects = []
     for item in request["units"]:
-        out = str(Path(item["output"]).resolve())
-        code, text = run([*item["argv"], "-c", "-o", out], item["cwd"])
+        out = str(Path(f"{name}-{item['output']}").resolve())
+        code, text = run([*item["argv"], *sanitize, "-c", "-o", out], item["cwd"])
         if code:
             return {"error": f"native build of {item['name']} failed", "detail": text}
         edits = ["--redefine-sym", "main=lx_target_main"]
@@ -93,10 +94,10 @@ def build(request: dict) -> dict | None:
             return {"error": "objcopy failed", "detail": text}
         objects.append(out)
     for argv in (
-        ["clang++-18", "-std=gnu++17", "-O1", "-g", "-fno-omit-frame-pointer", "-fsanitize=address,undefined",
-         "-I.", "-c", request["runtime"], "-o", "runtime.o"],
-        ["clang++-18", "-no-pie", "-fsanitize=address,undefined", "-fsanitize-coverage=trace-pc-guard,pc-table",
-         "-Wl,--unresolved-symbols=ignore-all", "-o", "runner", *objects, "runtime.o", *request["libraries"]],
+        ["clang++-18", "-std=gnu++17", "-O1", "-g", "-fno-omit-frame-pointer", sanitize[0],
+         "-I.", "-c", request["runtime"], "-o", f"{name}-runtime.o"],
+        ["clang++-18", "-no-pie", *sanitize[:2], "-Wl,--unresolved-symbols=ignore-all", "-o", name, *objects,
+         f"{name}-runtime.o", *request["libraries"]],
     ):
         code, text = run(argv, ".")
         if code:
@@ -106,7 +107,8 @@ def build(request: dict) -> dict | None:
 
 def report(text: str, code: int, binary: str) -> dict:
     u = UBSAN.search(text)
-    a = ASAN.search(text)
+    memory = MEMORY.search(text)
+    a = memory or ASAN.search(text)
     if BROKEN.search(text):
         return {"tool": "broken", "message": text[:300], "frames": []}
     if u:
@@ -120,47 +122,66 @@ def report(text: str, code: int, binary: str) -> dict:
             frames.append((m.group(2), m.group(3)))
     if a:
         inside = [x for f, x in frames if os.path.basename(f) == os.path.basename(binary)]
-        return {"tool": "asan", "message": a.group(1)[:300], "frames": inside[:16]}
+        return {"tool": "memory" if memory else "asan", "message": a.group(1)[:300], "frames": inside[:16]}
     return {"tool": "signal" if code >= 1000 else "exit", "message": text[-300:], "code": code, "frames": []}
 
 
-def compare(request: dict) -> dict:
-    failed = build(request)
-    if failed:
-        return failed
+def execute(request: dict, name: str) -> dict | None:
+    """Run every case. Results go to ``<name>.out`` with report frames resolved to source lines."""
     env = dict(os.environ)
-    limit = request["allocation_limit_mb"]
-    env["ASAN_OPTIONS"] = (
-        "symbolize=0:detect_leaks=0:redzone=512:max_redzone=2048:exitcode=77:strict_string_checks=1:"
-        f"allocator_may_return_null=1:max_allocation_size_mb={limit}:detect_stack_use_after_return=1:"
-        "max_malloc_fill_size=2097152:malloc_fill_byte=190:malloc_context_size=2:print_scariness=0:print_legend=0:print_full_thread_history=0"
+    common = (
+        "symbolize=0:exitcode=77:strict_string_checks=1:allocator_may_return_null=1:malloc_context_size=2:"
+        f"max_allocation_size_mb={request['allocation_limit_mb']}"
     )
+    env["ASAN_OPTIONS"] = (
+        f"{common}:detect_leaks=0:redzone=512:max_redzone=2048:detect_stack_use_after_return=1:"
+        "max_malloc_fill_size=2097152:malloc_fill_byte=190:print_scariness=0:print_legend=0:print_full_thread_history=0"
+    )
+    env["MSAN_OPTIONS"] = common
     env["UBSAN_OPTIONS"] = "print_stacktrace=0:symbolize=0:halt_on_error=1:exitcode=78"
-    p = subprocess.run(["./runner", request["cases"], "native.raw", "coverage.raw", "stderr.tmp"],
+    p = subprocess.run([f"./{name}", request["cases"], f"{name}.raw", f"{name}.coverage", f"{name}.stderr"],
                        env=env, capture_output=True, timeout=request["timeout"], check=False)
     if p.returncode:
-        return {"error": f"native runner exited {p.returncode}", "detail": p.stderr.decode("utf-8", "replace")[-2000:]}
-
+        text = p.stderr.decode("utf-8", "replace")[-2000:]
+        return {"error": f"native runner {name} exited {p.returncode}", "detail": text}
     lines, wanted = [], set()
-    for line in Path("native.raw").read_text().splitlines():
-        cid, status, rest = line.split(" ", 2)
+    for line in Path(f"{name}.raw").read_text().splitlines():
+        cid, status, *rest = line.split(" ", 2)
         if status == "died":
-            code, _, blob = rest.partition(" ")
-            rep = report(bytes.fromhex(blob).decode("utf-8", "replace"), int(code), "runner")
+            code, _, blob = rest[0].partition(" ")
+            rep = report(bytes.fromhex(blob).decode("utf-8", "replace"), int(code), name)
             wanted.update(rep["frames"])
             lines.append((cid, rep))
         else:
-            lines.append((cid, f"{status} {rest}"))
+            lines.append((cid, " ".join([status, *rest])))
+    table = symbolize(name, sorted(wanted))
+    with open(f"{name}.out", "w") as f:
+        for cid, rep in lines:
+            if isinstance(rep, dict):
+                rep["frames"] = [table[x] for x in rep["frames"]]
+                f.write(f"{cid} report {json.dumps(rep, sort_keys=True)}\n")
+            else:
+                f.write(f"{cid} {rep}\n")
+    return None
 
+
+def compare(request: dict) -> dict:
+    def one(name: str) -> dict | None:
+        return build(request, name, request["sanitize"][name]) or execute(request, name)
+
+    with ThreadPoolExecutor(2) as pool:
+        failed, memory = pool.map(one, ("address", "memory"))
+    if failed:
+        return failed
     guards, paths, taken = [], [], {}
-    for word, *rest in (ln.split() for ln in Path("coverage.raw").read_text().splitlines()):
+    for word, *rest in (ln.split() for ln in Path("address.coverage").read_text().splitlines()):
         if word == "pc":
             guards.append(rest)
         elif word == "path":
             paths.append({int(x) for x in rest})
         else:
             taken[rest[0]] = int(rest[1])
-    functions, reports = layout("runner")
+    functions, reports = layout("address")
     interesting = {a for a, names in functions.items() if names & set(request["coverage_functions"])}
     named = {a: min(functions[a] & set(request["coverage_functions"])) for a in interesting}
     kept, current = {}, 0
@@ -174,17 +195,10 @@ def compare(request: dict) -> dict:
         end = min((x for x in starts[i + 1 : i + 2]), default=starts[i] + 4096)
         if not any(starts[i] <= r < end for r in reports[bisect_left(reports, starts[i]) :][:1]):
             kept[i] = (named[current], pc)
-    table = symbolize("runner", sorted(wanted | {pc for _, pc in kept.values()}))
-    with open("native.out", "w") as f:
-        for cid, rep in lines:
-            if isinstance(rep, dict):
-                rep["frames"] = [table[x] for x in rep["frames"]]
-                f.write(f"{cid} report {json.dumps(rep, sort_keys=True)}\n")
-            else:
-                f.write(f"{cid} {rep}\n")
+    table = symbolize("address", sorted({pc for _, pc in kept.values()}))
     order = {i: k for k, i in enumerate(kept)}
     return {
-        "cases": len(lines),
+        "memory_error": memory,
         # One row per basic block of the requested functions, then which of them each case ran.
         "blocks": [[fn, table[pc][1], table[pc][2]] for fn, pc in kept.values()],
         "paths": [sorted(order[i] for i in p & kept.keys()) for p in paths],
