@@ -24,7 +24,7 @@ from appsec_review.inference.response_contract import compile_response_contract
 from appsec_review.lean import validate_lean_document
 from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.claims import Claim
-from appsec_review.lean.determination.expressions import FACTS
+from appsec_review.lean.determination.expressions import FACTS, Sort
 from appsec_review.lean.determination.identity import Agent, Cost
 from appsec_review.lean.determination.model import assumption_index
 from appsec_review.lean.determination.proposition import Property, used_assumptions
@@ -42,7 +42,6 @@ ANSWER_SCHEMA = "appsec-review/lean-statement-choice/1"
 ANSWER_FILE = "lean-statement-choice.schema.json"
 WORKER_ID = "lean_statement_author"
 AGENT_NAME = "statement-author"
-_FACT_ARGUMENTS = {"aligned": ("p", "k"), "same": ("p", "q", "n"), "separate": ("p", "n", "q", "k")}
 
 
 @dataclass(frozen=True, slots=True)
@@ -89,7 +88,8 @@ def memory_facts() -> list[dict[str, Any]]:
     """What an expression may say about memory, taken from the statement library itself."""
     rows = []
     for name, fact in FACTS.items():
-        names = _FACT_ARGUMENTS.get(name, ("p", "n")[:len(fact.takes)])
+        letters = {Sort.POINTER: iter("pq"), Sort.NUMBER: iter("k" if name == "aligned" else "nk")}
+        names = [next(letters[sort]) for sort in fact.takes]
         rows.append({"write": f"{name}({', '.join(names)})", "gives": fact.gives.value, "means": fact.means,
                      **({"only_after_the_call": True} if fact.after_only else {})})
     return rows
