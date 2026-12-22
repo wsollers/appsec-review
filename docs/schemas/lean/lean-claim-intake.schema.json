@@ -1,0 +1,624 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://appsec-review.local/schemas/lean/lean-claim-intake.schema.json",
+  "title": "How a Claim Set Was Collected",
+  "description": "Accounts for every record of every source, and for every claim of the previous round. It contains no judgement about whether a claim is right.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "run_id",
+    "target",
+    "claim_set",
+    "snapshot",
+    "commit",
+    "inventories",
+    "previous_rounds",
+    "sources",
+    "claims",
+    "source_searches"
+  ],
+  "properties": {
+    "schema": {
+      "const": "appsec-review/lean-claim-intake/1"
+    },
+    "run_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+    },
+    "target": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+    },
+    "claim_set": {
+      "$ref": "#/$defs/reference"
+    },
+    "snapshot": {
+      "$ref": "#/$defs/snapshot"
+    },
+    "commit": {
+      "type": "object",
+      "description": "Which record of the run shows the target tree to be one commit. files_matched of files_in_commit were compared; the rest are not catalogued files.",
+      "additionalProperties": false,
+      "required": [
+        "basis",
+        "detail",
+        "files_matched",
+        "files_in_commit"
+      ],
+      "properties": {
+        "basis": {
+          "type": "string",
+          "enum": [
+            "target_acquisition",
+            "source_history",
+            "not_established"
+          ]
+        },
+        "detail": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 2000,
+          "pattern": "\\S"
+        },
+        "files_matched": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "files_in_commit": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        }
+      }
+    },
+    "inventories": {
+      "type": "array",
+      "maxItems": 1024,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "build_profile",
+          "id",
+          "sha256"
+        ],
+        "properties": {
+          "build_profile": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      },
+      "description": "The function inventory of each build profile that the claims were compared with."
+    },
+    "previous_rounds": {
+      "type": "array",
+      "maxItems": 1024,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "contract_id",
+          "id",
+          "sha256"
+        ],
+        "properties": {
+          "contract_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      },
+      "description": "The earlier round of each component. sha256 is the digest of its bundle.json."
+    },
+    "sources": {
+      "type": "array",
+      "maxItems": 1024,
+      "items": {
+        "$ref": "#/$defs/source"
+      },
+      "minItems": 1
+    },
+    "claims": {
+      "type": "array",
+      "maxItems": 100000,
+      "items": {
+        "$ref": "#/$defs/claim"
+      }
+    },
+    "source_searches": {
+      "type": "array",
+      "maxItems": 1024,
+      "items": {
+        "$ref": "#/$defs/source_search"
+      }
+    }
+  },
+  "$defs": {
+    "snapshot": {
+      "type": "object",
+      "description": "One source state. snapshot_id is a label; a content hash with its algorithm, or a full Git object ID, is required.",
+      "additionalProperties": false,
+      "required": [
+        "target",
+        "snapshot_id"
+      ],
+      "properties": {
+        "target": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "snapshot_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "content_algorithm": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "content_sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "git_sha": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{40}(?:[0-9a-f]{24})?$"
+        }
+      }
+    },
+    "reference": {
+      "type": "object",
+      "description": "Another record by ID and identity digest.",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "sha256"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "location": {
+      "type": "object",
+      "description": "line_sha256: split the file's bytes at LF, strip ASCII whitespace from both ends of each located line, join with one LF and no final LF, then SHA-256.",
+      "additionalProperties": false,
+      "required": [
+        "path"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
+        },
+        "start_line": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "maximum": 9223372036854775807
+        },
+        "end_line": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "maximum": 9223372036854775807
+        },
+        "start_column": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "maximum": 9223372036854775807
+        },
+        "function": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 1000,
+          "pattern": "\\S"
+        },
+        "line_sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "source": {
+      "type": "object",
+      "description": "records = new + continued + carried + excluded.",
+      "additionalProperties": false,
+      "required": [
+        "source_id",
+        "kind",
+        "sha256",
+        "records",
+        "file",
+        "new",
+        "continued",
+        "carried",
+        "excluded",
+        "ignored_fields",
+        "scanned_commit"
+      ],
+      "properties": {
+        "source_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "kind": {
+          "type": "string",
+          "enum": [
+            "vulnerability_list",
+            "review_run",
+            "sarif",
+            "history"
+          ]
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "records": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "file": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 4096
+        },
+        "new": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "continued": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "carried": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "excluded": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "ignored_fields": {
+          "type": "array",
+          "maxItems": 100000,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "pattern": "\\S"
+          },
+          "description": "Names of list fields that are not in the list contract. Their values were not read."
+        },
+        "scanned_commit": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "this_commit",
+            "another_commit",
+            "not_comparable",
+            "not_stated",
+            null
+          ]
+        }
+      }
+    },
+    "claim": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "claim_id",
+        "source_id",
+        "origin",
+        "compiled_in",
+        "reported",
+        "changed_fields",
+        "followed",
+        "definitions_in_source",
+        "may_repeat",
+        "note"
+      ],
+      "properties": {
+        "claim_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "source_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "origin": {
+          "type": "string",
+          "enum": [
+            "new",
+            "continued",
+            "carried"
+          ],
+          "description": "carried: a claim of the previous round that no source reported this round."
+        },
+        "compiled_in": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "description": "The build profiles in which every place of the claim is in a compiled function."
+        },
+        "reported": {
+          "oneOf": [
+            {
+              "type": "object",
+              "description": "The finding as its source reported it this round.",
+              "additionalProperties": false,
+              "required": [
+                "claim_id",
+                "source_finding_id",
+                "locations"
+              ],
+              "properties": {
+                "claim_id": {
+                  "type": "string",
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+                },
+                "source_finding_id": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 1000,
+                  "pattern": "\\S"
+                },
+                "locations": {
+                  "type": "array",
+                  "maxItems": 100000,
+                  "items": {
+                    "$ref": "#/$defs/location"
+                  }
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "changed_fields": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 200,
+            "pattern": "\\S"
+          },
+          "description": "Fields in which that report differs from the claim it continues."
+        },
+        "followed": {
+          "oneOf": [
+            {
+              "type": "object",
+              "description": "removed means that the code is compiled nowhere now. It is confirmed only when definitions_in_source is 0.",
+              "additionalProperties": false,
+              "required": [
+                "status",
+                "functions",
+                "reason"
+              ],
+              "properties": {
+                "status": {
+                  "type": "string",
+                  "enum": [
+                    "present",
+                    "moved",
+                    "removed",
+                    "unknown"
+                  ]
+                },
+                "functions": {
+                  "type": "array",
+                  "maxItems": 100000,
+                  "items": {
+                    "type": "string",
+                    "minLength": 1,
+                    "maxLength": 20000
+                  }
+                },
+                "reason": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "minLength": 1,
+                  "maxLength": 2000,
+                  "pattern": "\\S"
+                }
+              }
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "definitions_in_source": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "description": "For removed code, how many definitions the source still has outside compiled code. null: not searched, or the search could not tell."
+        },
+        "may_repeat": {
+          "type": "array",
+          "maxItems": 100000,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "description": "Claims that may be the same finding. Each is kept and decided on its own."
+        },
+        "note": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 2000,
+          "pattern": "\\S"
+        }
+      }
+    },
+    "source_search": {
+      "type": "object",
+      "description": "One search of every file of the target for functions of the inventory named by before. links counts symbolic links, which are not followed.",
+      "additionalProperties": false,
+      "required": [
+        "before",
+        "names",
+        "files",
+        "links",
+        "unreadable",
+        "definitions",
+        "mentions"
+      ],
+      "properties": {
+        "before": {
+          "$ref": "#/$defs/reference"
+        },
+        "names": {
+          "type": "array",
+          "maxItems": 100000,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 20000,
+            "pattern": "\\S"
+          }
+        },
+        "files": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "links": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "unreadable": {
+          "type": "array",
+          "maxItems": 1000000,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 4096
+          }
+        },
+        "definitions": {
+          "type": "array",
+          "maxItems": 1000000,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "name",
+              "path",
+              "line",
+              "other_function"
+            ],
+            "properties": {
+              "name": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 20000,
+                "pattern": "\\S"
+              },
+              "path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 4096
+              },
+              "line": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "other_function": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "minLength": 1,
+                "maxLength": 20000,
+                "description": "Set when this is a different function that was there before."
+              }
+            }
+          }
+        },
+        "mentions": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      }
+    }
+  }
+}
