@@ -9,9 +9,11 @@ correspondence records hold that.
 from __future__ import annotations
 
 import hashlib
+import inspect
 import json
+import posixpath
 import re
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
 from functools import cache
 from pathlib import Path
@@ -47,8 +49,8 @@ from .debuginfo import parameter_types
 from .inventory import Origins, Places, Program, digest, printable, tool
 from .leanprint import lean_type
 from .library import Key, Library, support_digest
-from .outcomes import error_kinds, model_errors, refusal_reason
-from .translate import Reason, Refused, Translated
+from .outcomes import error_kinds, model_errors, plain, refusal_reason, short_name
+from .translate import Reason, Refused, Translated, _Translator
 
 #: The shared format lists at most this many modules, assumptions and callees.
 LIMIT = 1024
@@ -93,9 +95,17 @@ def function_id(row: FunctionFingerprint) -> str:
 
 @cache
 def translator_tool() -> Tool:
+    """Everything that decides the Lean text of a model. Code that only describes models is left out."""
     here = Path(__file__).resolve().parent
-    files = [p for p in here.glob("*.py") if p.name not in ("__init__.py", "regions.py")]
-    return tool("lean-extract", "1", files)
+    names = ("capture", "contracts", "leanprint", "library", "llir", "mir", "ssa", "translate")
+    return tool("lean-extract", "1", [here / f"{name}.py" for name in names])
+
+
+@cache
+def _member_rule() -> Dependency:
+    """The code that decides how far a pointer to a member may reach, so other edits don't reopen the question."""
+    parts = (_Translator.gep, _Translator.member_limit, _Translator.offsets)
+    return Dependency(DependencyKind.TRANSLATOR, "lean-extract/member-bounds", digest(*map(inspect.getsource, parts)))
 
 
 def support_tool() -> Tool:
@@ -183,7 +193,7 @@ def _assumption(
 
 def base_assumptions(chain: Toolchain, graph: CallGraph) -> list[ExternalAssumption]:
     """What every generated model leaves out, whatever function it is about."""
-    translator = Dependency(DependencyKind.TRANSLATOR, "lean-extract", translator_tool().sha256)
+    support = support_tool()
     return [
         _assumption(
             "model:front-end-ir",
@@ -208,7 +218,7 @@ def base_assumptions(chain: Toolchain, graph: CallGraph) -> list[ExternalAssumpt
             "The thread has enough stack for every call the function makes.",
             Guarantor.DEPLOYMENT,
             "The model has no stack limit, so it never reports a stack overflow.",
-            [translator],
+            [Dependency(DependencyKind.SUPPORT_LIBRARY, support.name, support.sha256)],
         ),
         _assumption(
             "model:member-bounds",
@@ -217,7 +227,7 @@ def base_assumptions(chain: Toolchain, graph: CallGraph) -> list[ExternalAssumpt
             "when the compiled access names the member's array.",
             Guarantor.TRANSLATOR,
             "A pointer to a member that was stored or passed on is bounded by its whole allocation.",
-            [translator],
+            [_member_rule()],
         ),
     ]
 
@@ -287,34 +297,100 @@ class _Outside:
             rows,
         )
 
+    def ending(self, unit: str, symbol: str, signature: str) -> ExternalAssumption:
+        rows, detail = self.pins(unit, symbol)
+        return _assumption(
+            _external_id("external", symbol),
+            AssumptionKind.LIBRARY_BEHAVIOR,
+            f"{symbol}, compiled as {signature}, ends the program. It never returns and never throws.",
+            Guarantor.LIBRARY,
+            f"The code declares it as a function that does not return. {detail}",
+            rows,
+        )
+
+    def unread(self, unit: str, symbol: str, caller: Dependency) -> ExternalAssumption:
+        """The model stops at the call, so it cannot notice that an argument is bad."""
+        rows, _ = self.pins(unit, symbol)
+        return _assumption(
+            _external_id("arguments", symbol),
+            AssumptionKind.MODEL_ABSTRACTION,
+            f"Every pointer passed to {symbol} is valid for what that function reads, including the end of each text.",
+            Guarantor.TRANSLATOR,
+            "The model ends at this call and does not check its arguments. Reading a bad one would be an error of its own.",
+            [*rows, caller],
+        )
+
 
 # -- the manifest ------------------------------------------------------------------
 
 
-def refusal_detail(reasons: Iterable[Reason], origins: Origins) -> tuple[NotModeledReason, str]:
-    """The reason code and every distinct construct, the function's own before those of its callees."""
-    rows = []
-    for r in reasons:
-        where = ""
-        if r.file:
-            try:
-                path = origins.locate(r.file)[0]
-            except ValueError:
-                path = r.file
-            where = f" at {path}:{r.line}:{r.column}"
-        code = refusal_reason(r.construct)
-        text = f"{r.construct}{': ' + r.detail if r.detail else ''}{where}".replace(origins.target + "/", "")
-        rows.append((code is NotModeledReason.DEPENDS_ON_UNMODELED, code, text))
-    rows.sort(key=lambda row: row[0])
-    lines = list(dict.fromkeys(text for _, _, text in rows))
+def refusal_detail(
+    refused: Refused,
+    done: Mapping[Key, Translated | Refused],
+    name_of: Callable[[Key], str],
+    readable: Callable[[str], str],
+    origins: Origins,
+) -> tuple[NotModeledReason, str]:
+    """The reason code, and a sentence for each thing that stopped the translation.
+
+    What the function does itself comes before what the functions it calls do. A call is followed
+    down to the first function that is refused for something of its own.
+    """
+
+    def place(r: Reason) -> str:
+        if not r.file:
+            return ""
+        try:
+            path = origins.locate(r.file)[0]
+        except ValueError:
+            path = r.file
+        return f"{posixpath.normpath(path)}:{r.line}"
+
+    def cause(key: Key, seen: frozenset[Key]) -> tuple[list[Key], Reason] | None:
+        """The calls from ``key`` to the function that causes the refusal, and its first own reason."""
+        found = done.get(key)
+        if not isinstance(found, Refused) or key in seen:
+            return None
+        own = next((r for r in found.reasons if r.callee is None), None)
+        if own is not None:
+            return [key], own
+        for r in found.reasons:
+            assert r.callee is not None
+            deeper = cause(r.callee, seen | {key})
+            if deeper is not None:
+                return [key, *deeper[0]], deeper[1]
+        return None
+
+    said: dict[tuple[bool, str], list[str]] = {}
+    for r in refused.reasons:
+        if r.callee is None:
+            said.setdefault((False, f"It {plain(r.construct, readable(r.detail))}"), []).append(place(r))
+            continue
+        chain = cause(r.callee, frozenset())
+        name = name_of(r.callee)
+        if chain is None:
+            text = f"It calls {name}, which is not modeled"
+        else:
+            keys, own = chain
+            last = name_of(keys[-1])
+            where = place(own)
+            text = f"It calls {name}, which " if len(keys) == 1 else f"It calls {name}, which needs {last}. {last} "
+            text += plain(own.construct, readable(own.detail)) + (f" ({where})" if where else "")
+        said.setdefault((True, text), []).append(place(r))
+    lines = []
+    for (called, text), places in sorted(said.items(), key=lambda row: row[0][0]):
+        first = next((p for p in places if p), "")
+        more = f", and in {len(places) - 1} more places" if len(places) > 2 else ", and in 1 more place" * (len(places) == 2)
+        lines.append(f"{text}. Called at {first}{more}." if called and first else f"{text} ({first}{more})." if first else f"{text}.")
     shown: list[str] = []
     for i, line in enumerate(lines):
         line = line if len(line) <= 600 else line[:597] + "..."
         if sum(len(x) + 1 for x in shown) + len(line) > DETAIL_LIMIT - 40:
-            shown.append(f"and {len(lines) - i} more")
+            shown.append(f"And {len(lines) - i} more reasons.")
             break
         shown.append(line)
-    return rows[0][1], printable("\n".join(shown), DETAIL_LIMIT)
+    own_reasons = [r for r in refused.reasons if r.callee is None] or refused.reasons
+    return refusal_reason(own_reasons[0].construct), printable("\n".join(shown), DETAIL_LIMIT)
 
 
 @dataclass
@@ -347,10 +423,14 @@ class _Builder:
             )
         return item.assumption_id
 
-    def assumption_ids(self, t: Translated) -> tuple[str, ...]:
+    def assumption_ids(self, key: str, t: Translated) -> tuple[str, ...]:
         used = set(self.base)
         used |= {self.note(self.outside.library(t.unit, s)) for s in t.contracts}
         used |= {self.note(self.outside.external(t.unit, s, sig)) for s, sig in t.externals.items()}
+        for s, sig in t.endings.items():
+            used.add(self.note(self.outside.ending(t.unit, s, sig)))
+            if s in t.unread:
+                used.add(self.note(self.outside.unread(t.unit, s, self.graph.dependency(DependencyKind.FUNCTION_CLOSURE, key))))
         if contracts.BLOCK.intersection(t.contracts):
             used.add(self.note(_zero_length()))
         return tuple(sorted(used))
@@ -383,7 +463,7 @@ class _Builder:
             )  # fmt: skip
         module = self.library.module(definition)
         closure = [self.library.module(k) for k in self.library.closure(definition)]
-        names = self.assumption_ids(t)
+        names = self.assumption_ids(key, t)
         errors: set[str] = set()
         for m in closure:
             errors |= self.errors(m.name, m.text)
@@ -397,7 +477,7 @@ class _Builder:
 
     def not_modeled(self, t: Translated | Refused, key: Key) -> tuple[NotModeledReason, str] | None:
         if isinstance(t, Refused):
-            return refusal_detail(t.reasons, self.origins)
+            return refusal_detail(t, self.program.project.done, self.called, self.readable(t), self.origins)
         own = self.library.module(key).name
         for name in [own, *(self.library.module(k).name for k in self.library.closure(key))]:
             if name in self.rejected:
@@ -405,6 +485,19 @@ class _Builder:
                 code = NotModeledReason.TRANSLATOR_FAILURE if name == own else NotModeledReason.DEPENDS_ON_UNMODELED
                 return code, printable(f"Lean rejected the generated module {name}: {first}"[:DETAIL_LIMIT])
         return None
+
+    def called(self, key: Key) -> str:
+        found = self.program.keys.get(key)
+        return short_name(self.graph.rows[found].qualified_name) if found else key[1]
+
+    def readable(self, t: Refused) -> Callable[[str], str]:
+        """Replaces the linker names in a detail, as far as the build defines the functions."""
+
+        def name(m: re.Match[str]) -> str:
+            found = self.program.project.body(t.unit, m[0])
+            return self.called(found) if found else m[0]
+
+        return lambda detail: re.sub(r"\b_Z\w+", name, detail)
 
     def errors(self, name: str, text: str) -> frozenset[str]:
         if not hasattr(self, "_errors"):
@@ -458,6 +551,11 @@ def build_manifest(
         raise ManifestError("the inventory and the contract name different build profiles")
     if not graph.inventory.snapshot.same_source(contract.snapshot):
         raise ManifestError("the inventory and the contract describe different source")
+    named = {s for unit in program.digests.values() for s in (*unit.m.defines, *unit.m.declares, *unit.m.aliases)}
+    if unknown := sorted(program.project.boundary - named):
+        raise ManifestError(f"no compiled code names these boundary functions: {', '.join(unknown[:10])}")
+    if inside := sorted(program.project.boundary.intersection(f.linkage_name for f in contract.functions)):
+        raise ManifestError(f"the contract also asks for models of these boundary functions: {', '.join(inside[:10])}")
     library = library or Library(program.project, program.canonical)
     make = _Builder(program, library, graph, contract, chain, origins, rejected or {})
     scoped, missing = scoped_functions(contract, graph)

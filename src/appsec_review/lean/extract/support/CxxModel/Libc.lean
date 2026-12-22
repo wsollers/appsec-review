@@ -227,6 +227,8 @@ def opDeleteSized (k : Kind) (p : Ptr) (n : BitVec 64) (s : Site) : M Unit :=
 
 def abort (_ : Site) : M α := M.aborted "abort"
 def terminate (_ : Site) : M α := M.aborted "std::terminate"
+/-- A call to a function outside the model that is assumed to end the program. -/
+def noreturn (name : String) (_ : Site) : M α := M.aborted name
 
 /-! ## Exceptions -/
 

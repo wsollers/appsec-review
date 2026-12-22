@@ -43,6 +43,7 @@ from appsec_review.reporting.formalization_score import (
     score,
     settle,
     upper_bound,
+    views,
     wrongly_dismissed,
 )
 from tests.unit.lean_determination.examples import Target, claim, confirmed, finished, freeze, refuted, sha
@@ -86,6 +87,15 @@ def group(real: int, false: int, pipeline_right: int, tool_right: int = 0, **too
 
 def value(rows: list[Case], planted: int = 20) -> dict[str, Any]:
     return decide_value(rows, safety([FindingSet("L", "T", "fix_history", 0, tuple(rows), {})], certain=True), planted)
+
+
+def test_a_baseline_has_no_row_where_it_was_not_run_but_the_pipeline_does() -> None:
+    reading = Answer("A", "says_real")
+    rows = [Case(label("A"), {"pipeline": says_confirmed("A"), "model_reading": reading}),
+            Case(label("B", in_scope=False), {})]
+    shown = {view["view"]: set(view["methods"]) for view in views(rows, 0, ("pipeline", "best_non_lean", "model_reading"))}
+    assert shown["in scope"] == {"pipeline", "model_reading"}
+    assert shown["out of scope"] == {"pipeline"}
 
 
 def test_statistics_match_the_figures_in_the_plan() -> None:

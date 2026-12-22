@@ -52,12 +52,27 @@ DEALLOCATORS = {"_ZdlPv": "n", "_ZdlPvm": "n", "_ZdaPv": "a", "_ZdaPvm": "a", "f
 @dataclass
 class ControlResult:
     """A deliberately wrong model. ``differs`` is false when no case told it from the real model,
-    which says that the inputs never exercised the rule, or that the change makes no difference."""
+    which says that the inputs never exercised the rule, or that the change makes no difference.
+    ``unseen`` marks one that did behave differently, but only where the native run cannot tell."""
 
     name: str
     detected: bool
     differs: bool
     example: str = ""
+    unseen: bool = False
+
+
+def read_runs(file: Path) -> dict[str, Run]:
+    """Result lines of one run. A last line without its line end was cut short and is no answer."""
+    lines = file.read_text().split("\n")[:-1]
+    return dict(parse(x) for x in lines)
+
+
+def all_answered(who: str, wanted: Sequence[str], got: Mapping[str, Run], detail: str = "") -> None:
+    """A run that stops early says nothing about the cases it did not reach, so its results are not used."""
+    missing = [w for w in wanted if w not in got]
+    if missing:
+        raise RuntimeError(f"{who} answered {len(wanted) - len(missing)} of {len(wanted)} cases. {detail[-1500:]}".strip())
 
 
 @dataclass
@@ -245,30 +260,28 @@ class Comparer:
         )
         if "error" in result:
             raise RuntimeError(f"{result['error']}: {result['detail'][-1500:]}")
-        def read(name: str) -> dict[str, Run]:
-            return dict(parse(x) for x in (folder / f"{name}.out").read_text().splitlines())
-
-        runs = read("address")
+        wanted = [f"{n}.{i}" for n, p in enumerate(plans) for i in range(len(p.cases))]
+        runs = read_runs(folder / "address.out")
+        all_answered("the native address build", wanted, runs)
         if e := result["memory_error"]:
             self.notes.append(f"{unit}: {e['error']}: {e['detail'][-600:]}")
         else:
-            memory = read("memory")
+            memory = read_runs(folder / "memory.out")
+            all_answered("the native memory build", wanted, memory)
             runs = {cid: replace(r, memory=memory.get(cid)) for cid, r in runs.items()}
         return runs, Coverage(result["blocks"], result["paths"], result["taken"])
 
     def linked_units(self, unit: str, plans: Sequence[_Plan]) -> list[str]:
         """Other units whose code the functions reach, including code a contract stands in for."""
-        project = self.library.project
         out: set[str] = set()
+        replaced: list[Key] = []
         for p in plans:
             for k in self.library.closure(p.result.key):
                 t = self.library.translated(k)
                 assert isinstance(t, Translated)
-                for symbol in (*t.contracts, *(c for _, c in t.callees)):
-                    found = project.find(t.unit, symbol)
-                    if found and found[0] != unit:
-                        out.add(found[0])
-        return sorted(out)
+                out.add(k[0])
+                replaced += [(k[0], symbol) for symbol in (*t.contracts, *t.endings)]
+        return sorted((out | self.library.project.reached(replaced)) - {unit})
 
     def model(self, plans: Sequence[_Plan], folder: Path) -> tuple[dict[str, Run], dict[str, str]]:
         """Run the models. The second result holds modules that Lean rejected."""
@@ -313,10 +326,8 @@ class Comparer:
             done = self.build.run(["/bin/bash", "-c", f"{script} ; wait"])
             for part in (0, 1):
                 file = self.build.folder / f"model{part}.txt"
-                text = file.read_text() if file.is_file() else ""
-                out |= dict(parse(x) for x in text.splitlines())
-                if half and not text:
-                    raise RuntimeError(f"the Lean driver failed: {(done.stdout + done.stderr)[-1500:]}")
+                out |= read_runs(file) if file.is_file() else {}
+            all_answered("the Lean driver", [r.split(" ", 1)[0] for r in chunk], out, f"{done.status}: {done.stdout}{done.stderr}")
         return out, rejected
 
     # -- comparison
@@ -382,6 +393,7 @@ class Comparer:
         transcript = [{"function": list(r.key), "seed": r.seed, "native": r.binaries}]
         contracts = self.library.contracts(r.key)
         differs: set[int] = set()
+        unseen: set[int] = set()
         detected: dict[int, str] = {}
         counted: list[str] = []
         for i, case in enumerate(p.cases):
@@ -416,17 +428,19 @@ class Comparer:
             # Only agreement is evidence, so no other case adds to the coverage.
             if v.result in ("value", "error"):
                 counted.append(f"{n}.{i}")
-            differs |= {k for k in range(1, len(p.variants) + 1) if not same_outcome(here, model.get(f"{n}.{i}.{k}", missing))}
-            if v.result in ("value", "error"):
-                for k in [k for k in range(1, len(p.variants) + 1) if k not in detected]:
-                    w = verdict(k)
-                    if w.result == "mismatch":
-                        detected[k] = w.why
+            for k in [k for k in range(1, len(p.variants) + 1) if k not in detected]:
+                other = not same_outcome(here, model.get(f"{n}.{i}.{k}", missing))
+                w = verdict(k).result if v.result in ("value", "error") else v.result
+                if w == "mismatch" and v.result != "mismatch":
+                    detected[k] = verdict(k).why
+                elif other:
+                    (unseen if w == "inconclusive" else differs).add(k)
         for k, (name, m) in enumerate(p.variants, 1):
             if m.name in rejected:
                 r.controls.append(ControlResult(name, False, True, "Lean rejected the wrong model"))
             else:
-                r.controls.append(ControlResult(name, k in detected, k in differs, detected.get(k, "")))
+                seen = k in detected or k in differs
+                r.controls.append(ControlResult(name, k in detected, seen, detected.get(k, ""), k in unseen and not seen))
         r.covered, r.regions, r.lines_missed = coverage.of(p.translated.symbol, counted)
         summary = describe(r)
         transcript.append({"summary": {k: x for k, x in summary.items() if k not in ("unit", "symbol", "examples")}})
@@ -452,6 +466,7 @@ def describe(r: Comparison) -> dict:
         "controls": [len(r.wrong_models), sum(c.detected for c in r.wrong_models)],
         "missed": [c.name for c in r.wrong_models if not c.detected],
         "unexercised": r.unexercised,
+        "unseen": [c.name for c in r.controls if c.unseen],
         "coverage": [r.covered, r.regions],
         "lines_missed": r.lines_missed,
     }
