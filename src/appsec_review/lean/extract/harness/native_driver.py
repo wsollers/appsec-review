@@ -15,6 +15,8 @@ from bisect import bisect_left
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+import skipped
+
 SYMBOLIZER = "/usr/bin/llvm-symbolizer-18"
 FRAME = re.compile(r"^\s*#(\d+) 0x[0-9a-f]+ .*?\(([^()]+)\+0x([0-9a-f]+)\)")
 UBSAN = re.compile(r"^(.+?):(\d+):(\d+): runtime error: (.*)$", re.M)
@@ -213,7 +215,7 @@ def compare(request: dict) -> dict:
 
 def main() -> int:
     request = json.loads(Path("request.json").read_text())
-    result = {"capture": capture, "compare": compare}[request["operation"]](request)
+    result = {"capture": capture, "compare": compare, "regions": skipped.regions}[request["operation"]](request)
     Path("result.json").write_text(json.dumps(result, sort_keys=True))
     return 0
 
