@@ -17,6 +17,7 @@ from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination._fields import Document
 from appsec_review.lean.determination.acceptance import (
     assumption_uses,
+    code_removed,
     correspondence_use,
     result_id,
 )
@@ -24,6 +25,7 @@ from appsec_review.lean.determination.approvals import (
     ApprovalLedger,
     HarnessReading,
 )
+from appsec_review.lean.determination.bundle import RoundBundle, complete_bundle
 from appsec_review.lean.determination.claims import (
     Claim,
     ClaimSet,
@@ -82,11 +84,20 @@ from appsec_review.lean.determination.proposition import (
 from appsec_review.lean.determination.result import (
     Counterexample,
     DeterminationResult,
+    EarlierDecision,
     NativeReproduction,
     ProofEvidence,
     SatisfiabilityCheck,
     SensitivityCheck,
 )
+from appsec_review.lean.determination.reuse import follow_on
+from appsec_review.lean.determination.rounds import (
+    MaintenanceRound,
+    RoundItem,
+    count_items,
+    total_cost,
+)
+from appsec_review.lean.determination.tracing import follow_claim, removal_evidence
 
 ROOT = Path(__file__).resolve().parents[3]
 PATH = "src/packet.cpp"
@@ -135,6 +146,7 @@ class Target:
     describes: V.DependencyKind | None = V.DependencyKind.DIRECT_CALLERS
     checker: Tool = field(default_factory=lambda: tool("checker"))
     earlier: Target | None = None
+    scope: tuple[str, str] = ("parse", "read_u16")
 
     def changed(self, name: str, *changed: FunctionFingerprint, removed: tuple[str, ...] = (),
                 **settings: Any) -> Target:
@@ -156,7 +168,7 @@ class Target:
     @property
     def assumption(self) -> ExternalAssumption:
         pins = () if self.describes is None else (
-            self.graph.dependency(self.describes, "parse" if self.describes is not V.DependencyKind.PROGRAM
+            self.graph.dependency(self.describes, self.scope[0] if self.describes is not V.DependencyKind.PROGRAM
                                   else "program"),)
         return ExternalAssumption("caller-length", V.AssumptionKind.CALLER_OBLIGATION,
                                  "Callers pass the real buffer length.", V.Guarantor.CALLER, "serve",
@@ -169,8 +181,8 @@ class Target:
         return closed(ComponentContract(
             "packet", "Packet parsing", self.snapshot, "release",
             tuple(ContractFunction(name, role, name, name, PATH, rows[name].start_line, rows[name].end_line,
-                                   needs if name == "parse" else ())
-                  for name, role in (("parse", V.FunctionRole.ENTRY), ("read_u16", V.FunctionRole.INTERNAL))
+                                   needs if name == self.scope[0] else ())
+                  for name, role in zip(self.scope, (V.FunctionRole.ENTRY, V.FunctionRole.INTERNAL))
                   if name in rows),
             (self.assumption,), ()))
 
@@ -318,6 +330,37 @@ def answered(ledger: ApprovalLedger, asked: ApprovalPacket, decision: V.Approval
     return closed(ledger.add(*(
         asked.answer(row.item_id, decision, decided_on="2026-12-23", seconds_spent=30, knew_answer=knew_answer)
         for row in (*asked.assumptions, *asked.findings))))
+
+
+def removed(target: Target, row: Claim, last: Target) -> DeterminationResult:
+    """The result for a claim whose code is gone. ``last`` is the last snapshot that had it."""
+    followed = follow_claim(row, last.graph, target.graph)
+    evidence = removal_evidence(followed, last.graph, target.graph, definitions_in_source=0,
+                                search_log_sha256=sha("search log"))
+    return code_removed(followed.claim, evidence, Cost(wall_ms=1))
+
+
+def follows(result: DeterminationResult, previous: RoundBundle,
+            evidence: EarlierDecision | None = None) -> DeterminationResult:
+    """The result, recorded as the successor of the same claim's decision in an earlier round."""
+    before = next(row for row in previous.results if row.claim.id == result.claim.id)
+    return follow_on(result, EarlierDecision.of(before, previous.record.round_id), "See the plan.", evidence)
+
+
+def finished(target: Target, claims: tuple[Claim, ...], propositions: tuple[FrozenProposition, ...],
+             results: tuple[DeterminationResult, ...], previous: RoundBundle | None = None) -> RoundBundle:
+    """The bundle of a round that made these records, with what it still needs from the previous one."""
+    state, listed = target.state, claim_set(target, *claims)
+    items = tuple(RoundItem.for_decision(row) for row in results)
+    before = previous.inventory if previous else None
+    record = closed(MaintenanceRound(
+        f"round-{target.name}", "demo", before.snapshot if before else None, target.snapshot,
+        before.ref if before else None, target.graph.inventory.ref, previous.claims.ref if previous else None,
+        listed.ref, 0, (), items, count_items(items), total_cost(items)))
+    return complete_bundle(RoundBundle(
+        record, state.contract, target.graph.inventory, state.manifest, listed, tuple(state.correspondences.values()),
+        propositions, results, sources={sha("proof source"): b"proof source"} if any(
+            row.proof for row in results) else {}), previous)
 
 
 def dependency(rows: tuple[Dependency, ...], kind: V.DependencyKind) -> Dependency:
