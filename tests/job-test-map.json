@@ -582,6 +582,14 @@
       "acceptance": [],
       "live": []
     },
+    "job_lean_model_generation": {
+      "unit": [
+        "tests/unit/job_lean_model_generation/test_contract.py"
+      ],
+      "integration": [],
+      "acceptance": [],
+      "live": []
+    },
     "job_lean_formalization": {
       "unit": [
         "tests/unit/job_lean_formalization/test_lean_formalization.py",
