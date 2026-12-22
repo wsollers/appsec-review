@@ -60,13 +60,15 @@ deriving Repr, Inhabited
 
 /-- `strict := false` disables only the checks that sanitizers cannot observe, so the comparison
 can continue past them. Every claim is made with the default, `true`.
-`oom i n` decides whether the `i`-th heap request, of `n` bytes, fails. -/
+`oom i n` decides whether the `i`-th heap request, of `n` bytes, fails.
+`calls` counts calls to external functions, so that two equal calls can have different answers. -/
 structure Mem where
   dyn : Array Block := #[]
   glob : List (String × Block) := []
   strict : Bool := true
   allocs : Nat := 0
   oom : Nat → Nat → Bool := fun _ _ => false
+  calls : Nat := 0
 deriving Inhabited
 
 inductive Outcome (α : Type) where
@@ -465,14 +467,25 @@ inductive Val where
 deriving Repr, Inhabited
 
 /-- Interpretation of external functions that have no built-in contract. A theorem that depends
-on one must state its assumption about this function explicitly. -/
+on one must state its assumption about this function explicitly.
+
+The memory it receives holds the number of earlier external calls, so `recv`, `time` or a random
+source can answer differently each time even when they change nothing else. -/
 def Ext := String → List Val → M Val
 
 /-- The interpretation that knows nothing: every external call is outside the model. -/
 def Ext.none : Ext := fun f _ => M.stuck ("external function without an assumption: " ++ f) default
 
+/-- One external call. The count goes up by one whatever the interpretation does to it, so an
+assumption can say that a function leaves memory as it was without making its answers repeat. -/
+def Ext.call (e : Ext) (f : String) (args : List Val) : M Val := fun m =>
+  match e f args m with
+  | .ok v m' => .ok v { m' with calls := m.calls + 1 }
+  | .threw p m' => .threw p { m' with calls := m.calls + 1 }
+  | other => other
+
 def Ext.int (e : Ext) (w : Nat) (f : String) (args : List Val) (s : Site) : M (BitVec w) := do
-  match ← e f args with
+  match ← e.call f args with
   | .int w' v => if h : w' = w then pure (h ▸ v) else M.stuck ("result width of " ++ f) s
   | _ => M.stuck ("result type of " ++ f) s
 
@@ -480,12 +493,12 @@ def Ext.bool (e : Ext) (f : String) (args : List Val) (s : Site) : M Bool := do
   pure ((← e.int 1 f args s) == 1#1)
 
 def Ext.ptr (e : Ext) (f : String) (args : List Val) (s : Site) : M Ptr := do
-  match ← e f args with
+  match ← e.call f args with
   | .ptr p => pure p
   | _ => M.stuck ("result type of " ++ f) s
 
 def Ext.unit (e : Ext) (f : String) (args : List Val) (_ : Site) : M Unit := do
-  let _ ← e f args
+  let _ ← e.call f args
   pure ()
 
 end CxxModel
