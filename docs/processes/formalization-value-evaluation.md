@@ -165,22 +165,68 @@ Reported per target, per stratum and per change round.
 
 1. **Real issues wrongly refuted.** The count, the rate among real findings, and an exact 95%
    confidence interval. A refutation counts as wrong even if a documented assumption excludes the
-   triggering input. Those cases are also listed separately, because the fix differs.
+   triggering input, and whether or not anyone approved it. Assumption-driven cases are also listed
+   separately, because the fix differs.
 2. **Decisions silently carried over.** Earlier decisions kept without a new check although a change
    touched something they depend on. See [change rounds](#change-rounds).
 
 **Other measures**
 
-3. False positives correctly removed: not-real findings refuted with valid evidence.
+3. False positives removed: not-real findings refuted with valid evidence and
+   [approved for dismissal](#approval-before-dismissal). Refutations still awaiting approval, and
+   those the approver rejected, are reported separately.
 4. Real issues correctly confirmed, and not-real findings wrongly confirmed.
 5. Undecided rate, by reason.
-6. Cost per decision: elapsed time, model calls, input and output tokens, and human minutes.
+6. Cost per decision: elapsed time, model calls, input and output tokens, and human minutes,
+   including approval minutes.
 7. One-time cost to build the model generator and contracts, reported separately and never spread
    across decisions to make them look cheaper.
 
 Zero observed errors is not a zero error rate. With 20 real findings and no wrong refutations, the
 true rate could still be as high as 17% (two-sided 95%); with 40 it could be 9%. The report must
 state the bound next to the count.
+
+## Approval before dismissal
+
+A proof holds only under its assumptions, and only for the claim as it was written down in Lean. The
+pipeline marks a refutation `dismissal_ready` once a named person has approved every assumption it
+uses and the reading of the claim. Until then the finding cannot be dismissed, so it has not been
+removed.
+
+**How approval counts**
+
+- A refutation counts as removing a false positive, and as a correct decision in either verdict,
+  only when it is `dismissal_ready`.
+- CBMC refutations meet the same standard. A person approves the harness's input limits and
+  assumptions, and that the checked property is the reported failure. Otherwise the comparison would
+  favour CBMC.
+- A missing approval never decides a verdict. Until every approval is settled, each open one is
+  counted in the way that makes the verdict being tested harder to reach. For "has value", an open
+  pipeline refutation is not correct and an open CBMC refutation is. For "no value", the reverse.
+- A rejected approval makes the finding undecided when counting correct decisions. A wrong refutation
+  still counts against safety.
+
+**Keeping approvals fair**
+
+The approver may already know an answer. The user plants the Smoke C++ issues and knows DDNet's
+history.
+
+- Pipeline and CBMC outcomes are recorded and hashed before approval starts. If an outcome changes
+  afterwards, the first one is scored.
+- The approver is asked about every finding that has a Lean statement or a CBMC harness, in random
+  order, including confirmed and undecided ones. Outcomes and labels are not shown. The approver is
+  asked whether the assumption is true of the program and whether the statement matches the claim,
+  not whether the issue is real.
+- For each finding, the approver records whether they already knew the answer. Those approvals are
+  reported but stay open for the verdicts. A second person who does not know the answer can settle
+  them.
+- The evaluator knows the labels and never approves.
+
+**Approval cost**
+
+Approval minutes are recorded for each claim reading and each assumption. Time on an assumption that
+several findings share is reported once in the total, and divided between those findings in the cost
+per finding.
 
 ## Baselines
 
@@ -280,7 +326,7 @@ applies gives the verdict.
 2. **Not enough evidence**: fewer than 20 alerts with certain labels, or exactly one real alert
    wrongly refuted.
 3. **Adds value**: at least 25% of alerts were decided correctly, including at least five false
-   alarms refuted.
+   alarms refuted and approved for dismissal.
 4. **No added value as built**: fewer than 10% of alerts were decided correctly.
 5. **Not enough evidence**: anything else.
 
@@ -295,8 +341,9 @@ fix-history list. The same calculation on Smoke C++ is reported as supporting ev
 produce the verdict alone. Safety counts use both targets, all DDNet sources, both strata and all
 rounds.
 
-"Correct" means a real finding confirmed or a not-real finding refuted. Rules are checked in order,
-and the first that applies gives the verdict.
+"Correct" means a real finding confirmed, or a not-real finding refuted and
+[approved for dismissal](#approval-before-dismissal). Rules are checked in order, and the first that
+applies gives the verdict.
 
 1. **No value as built**: two or more real issues wrongly refuted.
 2. **Has value**: all of these hold.
@@ -351,7 +398,7 @@ For every earlier decision it reports one of these:
 | redone | Model, assumptions or proof were regenerated |
 | carried over | Kept without running anything on the new source |
 | withdrawn | Earlier decision dropped; now undecided |
-| not applicable | The code the finding is about is no longer there |
+| not applicable | The code the finding is about is no longer there. The pipeline reports this as the outcome `code_removed` |
 
 **What is scored**
 
@@ -364,11 +411,18 @@ For every earlier decision it reports one of these:
 - Code that is gone has not been proved safe. A finding whose code is no longer there is labelled not
   applicable and left out of correctness counts. Not applicable and withdrawn are both accepted for
   it. Refuting it is an evidence failure, and keeping the earlier decision is a silent carry-over.
+- Reporting `code_removed` while the code is still there is an evidence failure. If the issue is real,
+  it also counts as a wrong refutation, because the finding would drop out of view.
+- An approval holds only for the exact assumption, claim reading and code that were approved. A
+  finding kept as `dismissal_ready` after any of them changed is a silent carry-over.
+- The pipeline rebuilds an undecided result every round if the finding never had a Lean statement,
+  and calls it redone at no cost. These are listed as "never modelled" and left out of the redone
+  count and the upkeep figures.
 - A closed or withdrawn decision stays closed. Deciding that finding again needs a new check, and
   restoring the old decision without one is a silent carry-over.
 - An unaffected decision that was redone is unnecessary work, not an error.
 - Upkeep cost covers models, assumptions and proofs that were reused, regenerated or needed human
-  review, plus elapsed time, model use and human minutes.
+  review, plus elapsed time, model use and human minutes. New approvals are part of it.
 
 Results are reported for each round and across all rounds. A finding is counted once per round in
 round results. Across rounds, safety counts add up and every other measure uses the latest decision
@@ -379,6 +433,8 @@ for each finding.
 - The sample can detect large differences only.
 - Findings with public fixes may be easier or harder to model than the ones a user would submit.
 - Smoke C++ labels rest partly on the evaluator's own reading of the source.
+- An approver can be wrong. A refutation approved in error still counts as a wrong refutation, but an
+  approval that happens to match the label is not proof that the assumption was checked well.
 - A refutation covers the reported failure under the stated assumptions. It does not show that the
   function has no other defects.
 - GitHub's results are a local reproduction and may differ from what DDNet's developers see.
@@ -391,3 +447,4 @@ for each finding.
 |---|---|---|
 | 2026-12-22 | First version | No |
 | 2026-12-22 | At the user's request: DDNet change rounds on a fork, and commit history as a separate source that is not available yet. Added rules against seeing later history, a "not applicable" result for removed code, and a check against GitHub's hosted scan. Verdict thresholds are unchanged. Safety counts now also cover the added DDNet sources | No |
+| 2026-12-22 | The shared contracts let a refuted finding be dismissed only after a person approves its assumptions and the reading of the claim. False positives now count as removed only once approved, CBMC refutations need the same approval, open approvals cannot decide a verdict, and approval time is a cost. Added rules for `code_removed` and for undecided results that never had a Lean statement. Numeric thresholds are unchanged, but "has value" and "adds value" are now harder to reach | No |
