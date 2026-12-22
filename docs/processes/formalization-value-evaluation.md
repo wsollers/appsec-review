@@ -428,7 +428,7 @@ possible issues and does not judge a given finding, so it cannot fill a row in t
 
 | Baseline | Covers | Budget per finding |
 |---|---|---|
-| Existing AI review | Smoke C++ only; no review run exists for DDNet | None; uses recorded results |
+| Existing AI review | Smoke C++, and GitHub's alerts at DDNet 20.2.1 | None; uses recorded results |
 | Model reading the source, no tools run | Both targets | One pass |
 
 These run no native code, so they cannot confirm or refute anything. Their answers are recorded as
@@ -449,6 +449,9 @@ pipeline did no better than that baseline.
   examined and dropped, say not real. Claims with insufficient evidence are undecided. For a merged
   finding, any reported record makes it "says real".
 
+A first AI review of DDNet, run `2026-12-22-0003` on 20.2.1, was in progress when this was written.
+[How it is used](#the-existing-review-of-ddnet) was fixed before anyone on the evaluation saw its results.
+
 ### Who writes them
 
 The evaluator knows the labels, so the evaluator does not write baseline harnesses or judgments.
@@ -460,7 +463,9 @@ On Smoke C++, the model, CBMC, ESBMC and sanitizer baselines cover in-scope find
 
 DDNet runs GitHub CodeQL on every pull request with the default queries. DDNet's own alerts are not
 readable by us, so the scan is reproduced locally. This is not GitHub's hosted result: the CodeQL
-version, query version and build differences are recorded with the results.
+version, query version and build differences are recorded with the results. The scan uses image
+`audit-codeql:custom-2.27.0`, ID
+`sha256:67cf3e2775ed0327cdb96937ada36ac58a3db14bda9e242b5cf6d306f6d911f6`.
 
 | Suite | Role |
 |---|---|
@@ -492,6 +497,34 @@ because the pipeline judges findings and does not discover them.
 
 **Question D: what does each cost?** Build time, scan time, and pipeline time and model use per
 alert.
+
+### The existing review of DDNet
+
+Run `2026-12-22-0003` reviews DDNet 20.2.1, the commit GitHub's alerts come from. Its results are used
+for one thing: they are shown beside the verdict on GitHub's alerts, by the rules in
+[Judgments made by reading](#judgments-made-by-reading). They never enter that verdict or the best
+non-Lean check.
+
+- **Matching**: a review record matches an alert if it is about the same function and the same defect. An
+  agent that sees the alerts and the review's records, but no labels, does the matching. Its result is
+  hashed before it is compared with the labels.
+- **Alerts with no matching record** count as "not judged". They are left out of the comparison and
+  their number is reported. Counting them as undecided would flatter the pipeline.
+- **Which result counts**: the first one the run completes. A later rerun does not replace it. If the
+  run never completes, the comparison is reported as missing.
+- **Order**: nobody on the evaluation opens the review's findings until the hashes of the alert labels and
+  of the second agent's labels are committed.
+
+It is not used for:
+
+- **The fix-history list.** The review covers a different commit, in which those issues are already
+  fixed.
+- **New findings for the pipeline.** The review may report issues that are not fixed yet, and this
+  repository is public. Judging them would need a list that is not published, its own labels, and an
+  entry in the change log before the pipeline runs on it.
+
+The review runs CodeQL itself, so it may have seen the same alerts. It may also have read DDNet's commit
+history, which the pipeline does not get.
 
 ### Checking against a hosted scan
 
@@ -665,3 +698,4 @@ for each finding.
 | 2026-12-22 | At the user's request, ESBMC joins the non-Lean baselines and the combined check the pipeline must beat. This makes "has value" harder to reach. Numeric thresholds are unchanged | No |
 | 2026-12-22 | Fixed what a confirmation needs, for the pipeline and every tool-run baseline: the native failure must start at an entry function or be a run of the target's own program, and each entry function gets one answer, before any search, to whether its stated inputs leave out a limit. Yes on assumptions is not needed to confirm. The existing review and the model reading the source run no code, so they no longer count as confirming or refuting. They are shown beside each verdict, which must say if the pipeline did no better. Numeric thresholds are unchanged | No |
 | 2026-12-22 | Published the DDNet fix-history list with 37 findings instead of the planned 40, and its label hash. Recorded how snapshots are delivered, that an agent sees only one snapshot per finding, and which build the labels describe. The minimum of 30 is unchanged | No |
+| 2026-12-22 | Fixed how the first AI review of DDNet is used while that run was still in progress: only beside the verdict on GitHub's alerts, never in a decision rule, and not as a source of findings. Recorded the CodeQL image. Rules and thresholds are unchanged | No |

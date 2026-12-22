@@ -5,6 +5,7 @@ import importlib.util
 import json
 from pathlib import Path
 import subprocess
+import tomllib
 from types import SimpleNamespace
 
 import pytest
@@ -216,3 +217,30 @@ def test_the_github_scan_checks_its_source_and_yields_to_another_run(ddnet, tmp_
     with pytest.raises(SystemExit, match="source is not a clean checkout"):
         ddnet.github_scan("20.2.1", document, True)
     assert len(containers) == 1
+
+
+def test_only_the_pinned_base_is_built_on_when_the_shared_tag_moves(ddnet, monkeypatch):
+    kept = f"audit-buildenv-cpp:base-{ddnet.BASE_ID[7:19]}"
+    installed = {ddnet.BASE: "sha256:moved", kept: ddnet.BASE_ID}
+    monkeypatch.setattr(ddnet, "present", installed.__contains__)
+    monkeypatch.setattr(ddnet, "image_id", installed.__getitem__)
+    assert ddnet.base_tag() == kept
+    installed[kept] = "sha256:other"
+    with pytest.raises(SystemExit, match="no audit-buildenv-cpp tag holds the pinned base"):
+        ddnet.base_tag()
+
+
+@pytest.mark.parametrize("holds, accepted", [("sha256:snapshot", True), ("sha256:unknown", False)])
+def test_a_moved_shared_tag_is_accepted_only_for_a_snapshot_image(ddnet, tmp_path, monkeypatch, holds, accepted):
+    (tmp_path / "deploy/dagster").mkdir(parents=True)
+    (tmp_path / "deploy/dagster/host-pins.toml").write_text(
+        f'schema = "s"\npreinstalled_runtimes = []\n[images]\n"{ddnet.BASE}" = "{ddnet.BASE_ID}"\n'
+        f'"{ddnet.CODEQL_SOURCE}" = "sha256:c"\n')
+    installed = {ddnet.BASE: holds, ddnet.image_tag("20.2.1"): "sha256:snapshot",
+                 ddnet.image_tag("2026-03-05"): "sha256:second"}
+    monkeypatch.setattr(ddnet, "present", installed.__contains__)
+    monkeypatch.setattr(ddnet, "image_id", installed.__getitem__)
+    monkeypatch.setattr(ddnet, "config_text", lambda *_: "")
+    ddnet.write_config("2026-03-05", ddnet.snapshots(), None)
+    pins = tomllib.loads(ddnet.pins_path("2026-03-05").read_text())["images"]
+    assert pins[ddnet.BASE] == (holds if accepted else ddnet.BASE_ID)
