@@ -48462,7 +48462,7 @@
     "src/appsec_review/reporting/findings_summary.py": "07cd5412435d309b86ca73e52f5fb09df401cd75b18b239cf4b499d7e1ff9148",
     "src/appsec_review/reporting/formalization_answers.py": "c70f4cdbf01fcb3ec8e4f1201c6397bda5dac27630d369e3f5f066f932f6dac5",
     "src/appsec_review/reporting/formalization_report.py": "36e01e297a7576162e0e7e148696dd1448381ad94faa52a8bf1bb8ae1c91bbe0",
-    "src/appsec_review/reporting/formalization_score.py": "3d5dd0c62b74e2c0e54c538df363352d27fff3f637ae0ce472e8acd5991bc6bb",
+    "src/appsec_review/reporting/formalization_score.py": "897b16ee564f13cf5cbfe5cb60f389b20b77075f6b839c1e44d892cccb922f84",
     "src/appsec_review/reporting/github_export.py": "b373e5521cc9135df3b8294b16096c5c4d66e17886321d34f1be1dbfcd565f6e",
     "src/appsec_review/reporting/graph_quality.py": "0c94a8cc6bb647bb3e5d9baa520b14cdeb1114567659f16dba67dc504e9cf863",
     "src/appsec_review/reporting/html.py": "3ab4d356bf347e7a7c85cfc6124170d21547a04d3efd0dd9d3cfbbdaaf26c080",
