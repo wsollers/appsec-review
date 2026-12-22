@@ -21,6 +21,7 @@ UBSAN = re.compile(r"^(.+?):(\d+):(\d+): runtime error: (.*)$", re.M)
 REPORT = re.compile(r"^\s*([0-9a-f]+):\s+(?:call|jmp)\w*\s+[0-9a-f]+ <__ubsan_handle_")
 BROKEN = re.compile(r"Sanitizer: CHECK failed")
 MEMORY = re.compile(r"^==\d+==(?:ERROR|WARNING): MemorySanitizer: (load of an indeterminate.*|use-of-uninit.*)$", re.M)
+ACCESS = re.compile(r"^(READ|WRITE) of size |The signal is caused by a (READ|WRITE) memory access", re.M)
 ASAN = re.compile(r"^==\d+==ERROR: AddressSanitizer: (.*)$", re.M)
 
 
@@ -122,7 +123,11 @@ def report(text: str, code: int, binary: str) -> dict:
             frames.append((m.group(2), m.group(3)))
     if a:
         inside = [x for f, x in frames if os.path.basename(f) == os.path.basename(binary)]
-        return {"tool": "memory" if memory else "asan", "message": a.group(1)[:300], "frames": inside[:16]}
+        found = {"tool": "memory" if memory else "asan", "message": a.group(1)[:300], "frames": inside[:16]}
+        access = ACCESS.search(text, a.end())
+        if access:
+            found["access"] = (access.group(1) or access.group(2)).lower()
+        return found
     return {"tool": "signal" if code >= 1000 else "exit", "message": text[-300:], "code": code, "frames": []}
 
 
