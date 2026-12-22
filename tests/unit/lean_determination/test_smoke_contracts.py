@@ -81,5 +81,16 @@ def test_pointers_are_never_used_without_a_condition(contract: ComponentContract
 
 
 @contracts
+def test_what_the_component_guarantees_can_be_restated_after_a_call(contract: ComponentContract) -> None:
+    """Such a fact is to be proved, not assumed, so it may only be about the object the functions share."""
+    own = {row.assumption_id for row in contract.assumptions if row.guarantor is V.Guarantor.COMPONENT_OWNER}
+    for function in contract.functions:
+        for need in function.preconditions:
+            if own & set(need.assumption_ids):
+                assert set(need.assumption_ids) <= own, need.precondition_id
+                assert parameters_of(condition(need.lean_expr, scope(function.qualified_name))) == {"this_"}
+
+
+@contracts
 def test_nothing_private_is_published(contract: ComponentContract) -> None:
     assert not re.search(r"/home/|/mnt/|/runs/|[A-Z]:\\", json.dumps(plain(contract)))
