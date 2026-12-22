@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Any, ClassVar
 
 from appsec_review.storage.atomic import canonical_json_sha256
@@ -16,7 +16,6 @@ from .vocabulary import (
     FormalRole,
     FunctionRole,
     Guarantor,
-    ReviewStatus,
 )
 
 COMPONENT_CONTRACT_SCHEMA = "appsec-review/lean-component-contract/1"
@@ -32,39 +31,12 @@ _PINS = {
 
 
 @dataclass(frozen=True, slots=True)
-class Review:
-    """A human decision bound to the exact content it covered."""
-
-    status: ReviewStatus = ReviewStatus.PROPOSED
-    reviewer: str | None = None
-    reviewed_on: str | None = None
-    content_sha256: str | None = None
-
-    @classmethod
-    def from_mapping(cls, raw: object, where: str, content_sha256: str) -> Review:
-        read = Fields(raw, where)
-        result = cls(read.enum("status", ReviewStatus),
-                     read.optional("reviewer", lambda name: read.text(name, 200)),
-                     read.optional("reviewed_on", lambda name: read.text(name, 32)),
-                     read.optional("content_sha256", read.sha256))
-        read.done()
-        details = (result.reviewer, result.reviewed_on, result.content_sha256)
-        if result.status is ReviewStatus.PROPOSED:
-            if any(item is not None for item in details):
-                raise ValueError(f"{where} is proposed and must not name a reviewer")
-        elif None in details:
-            raise ValueError(f"{where} is reviewed and requires reviewer, reviewed_on and content_sha256")
-        elif result.content_sha256 != content_sha256:
-            raise ValueError(f"{where} covers different content; review {content_sha256} instead")
-        return result
-
-
-@dataclass(frozen=True, slots=True)
 class ExternalAssumption:
     """Something the model or proof relies on that this component does not establish.
 
-    ``describes`` pins the code the statement is about. It is part of the reviewed content, so a
-    change to that code, or to the callers of a caller obligation, voids the review.
+    ``describes`` pins the code the statement is about. It is part of what a person approves, so a
+    change to that code, or to the callers of a caller obligation, needs a new approval. Approvals
+    are kept in the approval ledger and never appear in this record.
     """
 
     assumption_id: str
@@ -77,7 +49,6 @@ class ExternalAssumption:
     origin: AuthorKind
     source_refs: tuple[str, ...]
     describes: tuple[Dependency, ...]
-    review: Review
 
     @classmethod
     def from_mapping(cls, raw: object, where: str = "assumption") -> ExternalAssumption:
@@ -87,23 +58,18 @@ class ExternalAssumption:
             read.text("statement"), read.enum("guarantor", Guarantor),
             read.text("guarantor_detail", 500), read.enum("formal_role", FormalRole),
             read.optional("lean_expr", read.text), read.enum("origin", AuthorKind),
-            read.scalars("source_refs", "text", limit=64), read_dependencies(read, "describes"), Review(),
+            read.scalars("source_refs", "text", limit=64), read_dependencies(read, "describes"),
         )
-        review = Review.from_mapping(read.take("review"), f"{where}.review", result.content_sha256)
         read.done()
         if (result.formal_role is FormalRole.HYPOTHESIS) != (result.lean_expr is not None):
             raise ValueError(f"{where} requires lean_expr exactly when formal_role is hypothesis")
-        if review.status is ReviewStatus.REVIEWED and not result.pinned:
-            needed = sorted(item.value for item in _PINS.get(result.kind, ()))
-            raise ValueError(f"{where} is a reviewed {result.kind.value} and must pin everything it describes"
-                             + (f", including one of {needed}" if needed else ""))
-        return replace(result, review=review)
+        return result
 
     @property
     def pinned(self) -> bool:
         """Whether a change to the code this is about would be noticed.
 
-        A decision that uses an unpinned assumption is never carried over, reviewed or not.
+        An unpinned assumption cannot be approved, and a decision that uses one is never carried over.
         """
         needed = _PINS.get(self.kind)
         return (bool(self.describes) and all(item.sha256 is not None for item in self.describes)

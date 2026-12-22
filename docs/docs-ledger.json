@@ -3267,6 +3267,14 @@
     {
       "decision_record": true,
       "disposition": "keep",
+      "kind": "architecture",
+      "path": "docs/plans/lean-vulnerability-determination.md",
+      "reason": "Active chunk plan for deciding reported vulnerabilities on generated Lean models.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": true,
+      "disposition": "keep",
       "kind": "history",
       "path": "docs/plans/native-compiler-profiles.md",
       "reason": "Preserve Native admission from builder-image compiler profiles as a planning and decision record linked from the current subsystem view.",

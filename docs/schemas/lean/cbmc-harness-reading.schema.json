@@ -1,0 +1,94 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://appsec-review.local/schemas/lean/cbmc-harness-reading.schema.json",
+  "title": "What a CBMC Harness Checks",
+  "description": "Shape only. Rules between fields and between records are enforced by appsec_review.lean.determination (approvals).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "harness_id",
+    "claim",
+    "function",
+    "checked_property",
+    "input_limits",
+    "assumptions",
+    "harness_sha256",
+    "code_sha256"
+  ],
+  "properties": {
+    "schema": {
+      "const": "appsec-review/cbmc-harness-reading/1"
+    },
+    "harness_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+    },
+    "claim": {
+      "$ref": "#/$defs/reference"
+    },
+    "function": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1000,
+      "pattern": "\\S"
+    },
+    "checked_property": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000,
+      "pattern": "\\S"
+    },
+    "input_limits": {
+      "type": "array",
+      "maxItems": 256,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 2000,
+        "pattern": "\\S"
+      },
+      "uniqueItems": true
+    },
+    "assumptions": {
+      "type": "array",
+      "maxItems": 256,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 2000,
+        "pattern": "\\S"
+      },
+      "uniqueItems": true
+    },
+    "harness_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "code_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  },
+  "$defs": {
+    "reference": {
+      "type": "object",
+      "description": "Another record by ID and identity digest.",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "sha256"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    }
+  }
+}

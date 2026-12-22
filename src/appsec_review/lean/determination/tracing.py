@@ -15,14 +15,54 @@ from .result import RemovalEvidence
 from .vocabulary import ClaimGap, TraceStatus
 
 
+def _last_line(place: SourceLocation) -> int | None:
+    return place.end_line or place.start_line
+
+
+def _on_lines(place: SourceLocation, graph: CallGraph) -> list[FunctionFingerprint]:
+    first, last = place.start_line, _last_line(place)
+    return [row for row in graph.inventory.functions
+            if row.in_target and row.source_path == place.path and first is not None and last is not None
+            and row.start_line is not None and row.end_line is not None
+            and row.start_line <= last and first <= row.end_line]
+
+
 def functions_at(place: SourceLocation, graph: CallGraph) -> set[str]:
-    """Every compiled definition at a location, including each instantiation of a template."""
-    if place.start_line is None:
-        return {row.key for row in graph.inventory.functions if place.function is not None
-                and row.source_path == place.path and row.qualified_name == place.function}
-    last = place.end_line or place.start_line
-    return {row.key for row in graph.inventory.functions if row.source_path == place.path
-            and row.start_line <= last and place.start_line <= row.end_line}
+    """Every compiled target definition at a location, including each instantiation of a template.
+
+    A function the location names is included even when its lines do not match, because the claim
+    may be about either. One without lines can be found only by name.
+    """
+    rows = _on_lines(place, graph)
+    elsewhere = place.function is not None and all(row.qualified_name != place.function for row in rows)
+    named = [row for row in graph.inventory.functions
+             if row.in_target and place.function is not None and row.qualified_name == place.function
+             and row.source_path in (place.path, None) and (elsewhere or row.start_line is None)]
+    return {row.key for row in (*rows, *named)}
+
+
+def may_be_generated(place: SourceLocation, graph: CallGraph) -> bool:
+    """Whether a compiler-generated function without lines could hold the code at a location.
+
+    Such a function runs code written elsewhere, for example a member's initial value. It is ruled
+    out when the location names its function, or lies inside a function that spans several lines
+    and has no generated function of its own.
+    """
+    first, last = place.start_line, _last_line(place)
+    if first is None or last is None:
+        return False
+    hidden = [row for row in graph.inventory.functions
+              if row.in_target and row.start_line is None and row.source_path in (place.path, None)]
+    rows = _on_lines(place, graph)
+    if not hidden or place.function is not None and any(
+            row.qualified_name == place.function for row in (*rows, *hidden)):
+        return False
+    for row in rows:
+        assert row.start_line is not None and row.end_line is not None
+        if row.start_line <= first and last <= row.end_line and row.start_line < row.end_line:
+            return any(item.qualified_name.startswith((f"{row.qualified_name}::", f"{row.qualified_name}("))
+                       for item in hidden)
+    return True
 
 
 @dataclass(frozen=True, slots=True)
@@ -32,6 +72,9 @@ class Trace:
     reason: str
 
 
+_OUTSIDE = "the same function may now be compiled from outside the target"
+
+
 def _same_code(left: FunctionFingerprint, right: FunctionFingerprint) -> bool:
     return left.representation_sha256 == right.representation_sha256 or (
         left.source_text_sha256 is not None and left.source_text_sha256 == right.source_text_sha256)
@@ -39,6 +82,8 @@ def _same_code(left: FunctionFingerprint, right: FunctionFingerprint) -> bool:
 
 def trace_function(key: str, old: CallGraph, new: CallGraph) -> Trace:
     """Where one function of the old snapshot is in the new one."""
+    if key in new.rows and not new.rows[key].in_target:
+        return Trace(TraceStatus.UNKNOWN, None, _OUTSIDE)
     if key in new.rows:
         return Trace(TraceStatus.PRESENT, key, "a function with the same linkage name is compiled")
     before = old.rows[key]
@@ -47,6 +92,8 @@ def trace_function(key: str, old: CallGraph, new: CallGraph) -> Trace:
     added = [row for item, row in new.rows.items() if item not in old.rows]
     named = [row for row in added if row.qualified_name == before.qualified_name]
     matches = named or [row for row in added if _same_code(before, row)]
+    if any(not row.in_target for row in matches):
+        return Trace(TraceStatus.UNKNOWN, None, _OUTSIDE)
     if len(matches) == 1:
         return Trace(TraceStatus.MOVED, matches[0].key,
                      "one new function has the same " + ("qualified name" if named else "code"))
@@ -72,14 +119,16 @@ class FollowedClaim:
 
 def _relocated(place: SourceLocation, before: FunctionFingerprint, after: FunctionFingerprint) -> SourceLocation:
     """Shift the lines when the function's text is unchanged, otherwise name the whole function."""
-    if (place.start_line is not None and before.source_text_sha256 is not None
+    path, last = after.source_path or place.path, _last_line(place)
+    if (place.start_line is not None and last is not None and before.source_text_sha256 is not None
             and before.source_text_sha256 == after.source_text_sha256
-            and before.start_line <= place.start_line and (place.end_line or place.start_line) <= before.end_line):
+            and before.start_line is not None and before.end_line is not None and after.start_line is not None
+            and before.start_line <= place.start_line and last <= before.end_line):
         shift = after.start_line - before.start_line
-        return replace(place, path=after.source_path, start_line=place.start_line + shift,
+        return replace(place, path=path, start_line=place.start_line + shift,
                        end_line=None if place.end_line is None else place.end_line + shift,
                        function=place.function if place.function is None else after.qualified_name)
-    return SourceLocation(after.source_path, function=after.qualified_name)
+    return SourceLocation(path, function=after.qualified_name)
 
 
 def follow_claim(claim: Claim, old: CallGraph, new: CallGraph) -> FollowedClaim:
@@ -112,6 +161,8 @@ def follow_claim(claim: Claim, old: CallGraph, new: CallGraph) -> FollowedClaim:
             places[_relocated(place, old.rows[key], new.rows[target])] = None
     if removed and found:
         return unknown("only part of the claimed code still exists")
+    if removed and any(may_be_generated(place, old) for place in claim.locations):
+        return unknown("the claimed code may have been in a compiler-generated function")
     if removed:
         return FollowedClaim(gone, TraceStatus.REMOVED, tuple(sorted(removed)), "none of the claimed code exists")
     if not found:

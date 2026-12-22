@@ -12,7 +12,6 @@ from .acceptance import (
     assumption_uses,
     check_determination,
     correspondence_use,
-    is_dismissal_ready,
     result_id,
 )
 from .claims import Claim, ClaimSet
@@ -131,7 +130,7 @@ def carry_forward(previous: DeterminationResult, claim: Claim, proposition: Froz
         contract=state.contract.ref, model=state.manifest.ref,
         assumptions=assumption_uses(proposition, state),
         correspondence=tuple(correspondence_use(item, state) for item in sorted(proposition.model_functions)),
-        dismissal_ready=is_dismissal_ready(previous.outcome, proposition, state), depends_on=current,
+        depends_on=current,
         basis=DecisionBasis.CARRIED_OVER, basis_reason=reason, previous=earlier, evidence_from=earlier,
         cost=Cost())
     problems = check_determination(carried, claim, proposition, state)
