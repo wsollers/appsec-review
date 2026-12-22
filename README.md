@@ -26,9 +26,9 @@ Missing, skipped, or failed coverage is recorded as a named gap in `gaps.jsonl`,
 ### Documentation Entrypoints
 
 - **[User Guide (`docs/user-guide.md`)](docs/user-guide.md)** — operator and engineering guide:
-  problem statement, 6-stage pipeline walkthrough, analyzer and language matrices, all 17 model
+  problem statement, 6-stage pipeline walkthrough, analyzer and language matrices, all 18 model
   profiles (including `copilot-prod-neon`, `copilot-prod-neon-hydrogen`,
-  `copilot-prod-neon-no-build`, `copilot-prod-hybrid`, `fast-triage`, and
+  `copilot-prod-opus-5.6`, `copilot-prod-neon-no-build`, `copilot-prod-hybrid`, `fast-triage`, and
   `copilot-fast-triage`), Day-1 host setup, Day-2 operations/monitoring/recovery, and deliverable
   triage.
 - **[Developer Guide PDF (`docs/developer-guide.pdf`)](docs/developer-guide.pdf)** — architecture,
@@ -897,7 +897,8 @@ provider family (Claude or Copilot) for one run, and a family switch needs a sta
 | `prod` | [Production profile](profiles/prod.toml) | Claude CLI 3-way production profile (`claude-fable-5-2` discovery/judge + `claude-sonnet-5-5` `blue` + `claude-opus-5-5` `verifier`; `ship_blocking` eligible) |
 | `fast-triage` | [Claude fast-triage profile](profiles/fast-triage.toml) | Bounded 45-minute (`2,700s`), `1,500`-turn, `50M`-token Claude CLI triage (`4` teams, `40` packages, Club disabled, 3-way Fable/Sonnet/Opus `ship_blocking` distinctness) |
 | **`copilot-prod-neon`** | [Copilot tri-family Neon/Sonnet/Astra](profiles/copilot-prod-neon.toml) | **Recommended tri-family Copilot production profile:** `gemini-4-neon` (`high` on discovery, `inside_out`, reconciliation, conflict-gated `adjudication_judge`, PoC; `medium` on hunt `planner`, OWASP `direct` assessment & remediation writer; `<=200K` in / `32768` out, `300-360s`, 3-tier timeout ladder + `gemini-4-hydrogen` `high` refusal/timeout rescue) + `claude-sonnet-5.5` (`high`, `<=200K` in / `32768` out, `300s`) for true 3rd-family blind `independent_verifier` (`ship_blocking` eligible across both Neon & Astra origins) + `gpt-6.3-astra` (`high`, `<=256K` in / `128K` out, `<=300s`) for target/build planning, post-build, SCA, triage, Club `outside_in`, Blue falsification, and blinded review |
-| **`copilot-prod-neon-hydrogen`** | [Copilot Neon-primary / Hydrogen-failover](profiles/copilot-prod-neon-hydrogen.toml) | **Astra-free Copilot production profile:** `gemini-4-neon` across every AI-calling role (`high` on analytical/discovery/adversarial/verifier/judge/reviewer/PoC, `medium` on build repair, OWASP worker, Club `outside_in`, triage, hunt planner, and remediation writer; `<=200K` in / `32768` out, `300-360s`, `max_attempts = 3`) with automatic `gemini-4-hydrogen` (`high`) failover on Attempt-3 deliberation timeouts and Attempt-2 hard/JSON cyber refusals (`models.fallback = gemini-4-hydrogen` verified at intake preflight; `require_distinct_model_for_ship_blocking = false`) |
+| **`copilot-prod-neon-hydrogen`** | [Copilot Neon-primary / Hydrogen-failover](profiles/copilot-prod-neon-hydrogen.toml) | **Astra-free Copilot production profile:** `gemini-4-neon` across primary/discovery/adversarial/judge/Club/PoC/remediation/Lean roles + `gemini-4-hydrogen` (`high`) on `independent_verifier`, OWASP `reviewer`, and automatic Attempt-3 timeout / Attempt-2 cyber-refusal failover (`<=200K` in / `32768` out, `300-360s`, `max_attempts = 3`, `require_distinct_model_for_ship_blocking = true`, Lean `max_candidates = 300`) |
+| **`copilot-prod-opus-5.6`** | [Copilot Claude Opus 5.6 prod](profiles/copilot-prod-opus-5.6.toml) | **Apples-to-apples Opus 5.6 production counterpart to `copilot-prod-neon-hydrogen`:** `claude-opus-5.6` across every primary, analytical, reviewer, Club, PoC, remediation, and Lean role (`high` on analytical/adversarial/verifier/judge/reviewer/PoC/Lean, `medium` on build, OWASP worker, triage, hunt planner, Club `fast`, and remediation writer; `<=200K` in / `32768` out, `360-480s`, `max_attempts = 3`, Lean `max_candidates = 300`) with `gemini-4-hydrogen` (`high`) on `models.fallback` for Attempt-2 cyber-refusal failover and `require_distinct_model_for_ship_blocking = false` |
 | **`copilot-prod-neon-no-build`** | [Copilot tri-family Neon source-only](profiles/copilot-prod-neon-no-build.toml) | Controlled source-only (`[build_capture] mode = "disabled"`, equivalent to `--profile copilot-prod-neon --no-build`) A/B counterpart to `copilot-prod-neon` for measuring the security value added by building |
 | **`copilot-prod-hybrid`** | [Copilot role-specialized hybrid](profiles/copilot-prod-hybrid.toml) | Tri-family Copilot production alias sharing the same `gemini-4-neon` discovery/planner + `claude-sonnet-5.5` `independent_verifier` + `gpt-6.3-astra` triage/blue/reviewer routing as `copilot-prod-neon` |
 | `copilot-fast-triage` | [Copilot fast-triage profile](profiles/copilot-fast-triage.toml) | Bounded 45-minute (`2,700s`), `1,500`-turn, `50M`-token Copilot triage (`4` teams, `40` packages, Club disabled; `gemini-4-carbon` discovery + `gpt-6.3-astra` `blue`/`verifier`, `ship_blocking` eligible) |
@@ -914,7 +915,7 @@ For Copilot installation, separate-account login, catalog verification and deplo
 [Copilot with a separate GitHub identity](docs/operations/model-profiles.md#copilot-with-a-separate-github-identity)
 and [Section 4 of the User Guide](docs/user-guide.md#4-runtime-model-profiles-and-selection-guide).
 `dev`, `wsollers1-dev`, `prod`, and `fast-triage` use `claude-cli`. `copilot-prod-neon`,
-`copilot-prod-neon-hydrogen`, `copilot-prod-neon-no-build`, `copilot-prod-hybrid`,
+`copilot-prod-neon-hydrogen`, `copilot-prod-opus-5.6`, `copilot-prod-neon-no-build`, `copilot-prod-hybrid`,
 `copilot-fast-triage`, `copilot-carbon-prod`, `copilot-prod-astra-6.2`,
 `copilot-prod-opus-5.5`, and all three `copilot-dev-*` comparison profiles resolve 100% of active
 model slots through `copilot-sdk` (`10B` input / `1B` output aggregate token ceilings on full

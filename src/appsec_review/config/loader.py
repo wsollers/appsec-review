@@ -840,7 +840,7 @@ PROFILE_ENVIRONMENT = "APPSEC_REVIEW_PROFILE"
 PROFILE_LAYER = "runtime_profile"
 DEFAULT_PROFILE = "dev"
 PROFILES: tuple[str, ...] = ("dev", "prod", "fast-triage", "copilot-dev", "copilot-prod", "copilot-carbon-prod",
-                            "copilot-prod-astra-6.2", "copilot-prod-opus-5.5", "copilot-prod-hybrid", "copilot-prod-neon",
+                            "copilot-prod-astra-6.2", "copilot-prod-opus-5.5", "copilot-prod-opus-5.6", "copilot-prod-hybrid", "copilot-prod-neon",
                             "copilot-prod-neon-hydrogen", "copilot-prod-neon-no-build",
                             "copilot-fast-triage",
                             "copilot-dev-astra-6.2", "copilot-dev-gemini", "copilot-dev-opus-5.5", "wsollers1-dev")
@@ -1030,10 +1030,19 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
                         )
             continue
         if job_id in PROFILE_NAMED_MODEL_JOBS:
-            allowed_named = {"models", "retry", "enabled"} if job_id == "job_lean_finding_verification" else {"models", "retry"}
+            allowed_named = (
+                {"models", "retry", "enabled", "max_candidates", "max_excerpt_lines", "formulation_workers"}
+                if job_id == "job_lean_finding_verification"
+                else {"models", "retry"}
+            )
             settings = table(job["settings"], f"{field}.settings", allowed_named)
             if "enabled" in settings:
                 keys += typed({"enabled": settings["enabled"]}, f"{field}.settings", {"enabled": bool})
+            for int_key in ("max_candidates", "max_excerpt_lines", "formulation_workers"):
+                if int_key in settings:
+                    keys += typed({int_key: settings[int_key]}, f"{field}.settings", {int_key: int})
+                    if settings[int_key] == 0:
+                        raise ValueError(f"configuration profile {field}.settings.{int_key} must be >= 1")
             if "models" in settings:
                 models = table(settings["models"], f"{field}.settings.models")
                 for name in sorted(models):
@@ -1238,6 +1247,9 @@ def _apply_profile(document: dict[str, Any], profile: Mapping[str, Any]) -> None
                 target.update(values)
             continue
         if job_id in PROFILE_NAMED_MODEL_JOBS:
+            for scalar_key in ("enabled", "max_candidates", "max_excerpt_lines", "formulation_workers"):
+                if scalar_key in settings:
+                    base_table(("jobs", job_id, "settings"))[scalar_key] = settings[scalar_key]
             if "models" in settings:
                 named = ("jobs", job_id, "settings", "models")
                 for name, values in settings["models"].items():

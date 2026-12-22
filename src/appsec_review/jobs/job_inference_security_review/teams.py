@@ -1174,6 +1174,7 @@ def resolve_verifier_profile_for_distinct(
     origin_red_actors: Sequence[ActorRecord] | None = None,
     lane: Lane | None = None,
     verifier_profile: ModelProfileSettings | None = None,
+    require_distinct: bool | None = None,
 ) -> tuple[ModelProfileSettings, ModelProfileSettings | None, bool]:
     """Resolve ``independent_verifier`` profile, promoting to ``models.fallback`` when needed for distinctness."""
     base_verifier = (
@@ -1212,10 +1213,21 @@ def resolve_verifier_profile_for_distinct(
     else:
         origin_reds = []
 
+    effective_require_distinct = (
+        require_distinct
+        if require_distinct is not None
+        else bool(
+            getattr(
+                getattr(settings, "verification", None),
+                "require_distinct_model_for_ship_blocking",
+                True,
+            )
+        )
+    )
     selected_profile = base_verifier
     effective_fallback = fallback_profile
     promoted_for_distinct = False
-    if fallback_profile is not None and origin_reds:
+    if effective_require_distinct and fallback_profile is not None and origin_reds:
         primary_probe = ActorRecord("probe-primary", base_verifier.provider, base_verifier.model, "probe-primary")
         fallback_probe = ActorRecord("probe-fallback", fallback_profile.provider, fallback_profile.model, "probe-fallback")
         if not model_distinct(primary_probe, origin_reds) and model_distinct(

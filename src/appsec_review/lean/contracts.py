@@ -99,6 +99,7 @@ class LeanObligationKind(StrEnum):
 
 
 class LeanFileCoverageStatus(StrEnum):
+    MODELED = "Modeled"
     PARTIAL = "Partial"
     EXCLUDED = "Excluded"
     UNSUPPORTED = "Unsupported"
@@ -273,8 +274,9 @@ class LeanFindingVerificationSettings:
     enabled: bool = True
     tool_id: str = LEAN_TOOL_ID
     workers: int = 2
+    formulation_workers: int = 6
     max_candidates: int = 64
-    max_excerpt_lines: int = 120
+    max_excerpt_lines: int = 240
     max_lean_module_bytes: int = 65536
     memory: str = DEFAULT_MEMORY_LIMIT
     memory_swap: str = DEFAULT_MEMORY_SWAP_LIMIT
@@ -294,6 +296,7 @@ class LeanFindingVerificationSettings:
             "enabled",
             "tool_id",
             "workers",
+            "formulation_workers",
             "max_candidates",
             "max_excerpt_lines",
             "max_lean_module_bytes",
@@ -323,12 +326,19 @@ class LeanFindingVerificationSettings:
             str(name): LeanModelProfile.from_mapping(profile, field=f"models.{name}")
             for name, profile in sorted(raw_models.items())
         })
+        workers_val = _pos_int(data.get("workers", 2), "workers", maximum=8)
+        formulation_workers_val = _pos_int(
+            data.get("formulation_workers", max(workers_val, 6)),
+            "formulation_workers",
+            maximum=16,
+        )
         return cls(
             enabled=_bool(data.get("enabled", True), "enabled"),
             tool_id=tool_id,
-            workers=_pos_int(data.get("workers", 2), "workers", maximum=8),
+            workers=workers_val,
+            formulation_workers=formulation_workers_val,
             max_candidates=_pos_int(data.get("max_candidates", 64), "max_candidates", maximum=10000),
-            max_excerpt_lines=_pos_int(data.get("max_excerpt_lines", 120), "max_excerpt_lines", maximum=1000),
+            max_excerpt_lines=_pos_int(data.get("max_excerpt_lines", 240), "max_excerpt_lines", maximum=1000),
             max_lean_module_bytes=_pos_int(data.get("max_lean_module_bytes", 65536), "max_lean_module_bytes", maximum=1_048_576),
             memory=_mem(data.get("memory", DEFAULT_MEMORY_LIMIT), "memory"),
             memory_swap=_mem(data.get("memory_swap", DEFAULT_MEMORY_SWAP_LIMIT), "memory_swap"),

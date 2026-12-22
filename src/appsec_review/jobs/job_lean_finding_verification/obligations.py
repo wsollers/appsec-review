@@ -6,6 +6,7 @@ from dataclasses import replace
 import json
 from pathlib import Path
 import re
+import tomllib
 from typing import Any
 
 from appsec_review.guidance.workers import publish_worker_guidance
@@ -63,6 +64,8 @@ _IMPORT_LINE_RE = re.compile(r"^\s*import\s+\S+", re.MULTILINE)
 _UNSAFE_LEAN_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
     ("#eval", re.compile(r"#eval\b")),
     ("#reduce", re.compile(r"#reduce\b")),
+    ("#print", re.compile(r"#print\b")),
+    ("#check", re.compile(r"#check\b")),
     ("System.FilePath", re.compile(r"\bSystem\.FilePath\b")),
     ("System.Process", re.compile(r"\bSystem\.Process\b")),
     ("IO.", re.compile(r"\bIO\.[A-Za-z_]")),
@@ -212,23 +215,79 @@ def locate_lake_package_root(cache_dir: Path) -> Path | None:
     return None
 
 
+_NON_LIBRARY_LEAN_DIRS = frozenset({
+    ".lake",
+    "build",
+    "counterexamples",
+    "examples",
+    "scripts",
+    "test",
+    "tests",
+})
+_SPEC_DECL_RE = re.compile(
+    r"(?:^|\n)\s*(?:private\s+|protected\s+|noncomputable\s+)*(?:def|abbrev|theorem|lemma|structure|inductive|class|opaque)\s+[A-Za-z_]"
+)
+
+
+def _declared_lake_roots(lake_root: Path) -> tuple[frozenset[str], Path]:
+    """Return ``(declared_root_prefixes, src_base_dir)`` from ``lakefile.toml`` or ``lakefile.lean``."""
+    roots: set[str] = set()
+    src_base = lake_root
+    toml_path = lake_root / "lakefile.toml"
+    if toml_path.is_file():
+        try:
+            doc = tomllib.loads(toml_path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            doc = {}
+        if isinstance(doc, Mapping):
+            raw_src = doc.get("srcDir")
+            if isinstance(raw_src, str) and raw_src.strip():
+                cand_src = (lake_root / raw_src.strip()).resolve()
+                if cand_src.is_dir() and lake_root in (cand_src, *cand_src.parents):
+                    src_base = cand_src
+            libs = doc.get("lean_lib")
+            if isinstance(libs, Sequence) and not isinstance(libs, (str, bytes)):
+                for lib in libs:
+                    if not isinstance(lib, Mapping):
+                        continue
+                    lib_roots = lib.get("roots")
+                    if isinstance(lib_roots, Sequence) and not isinstance(lib_roots, (str, bytes)):
+                        for r in lib_roots:
+                            if isinstance(r, str) and _LEAN_IDENT_RE.fullmatch(r.strip()):
+                                roots.add(r.strip())
+                    elif isinstance(lib.get("name"), str) and _LEAN_IDENT_RE.fullmatch(lib["name"].strip()):
+                        roots.add(lib["name"].strip())
+    return frozenset(roots), src_base
+
+
 def discover_lean_modules(
     lake_root: Path | None,
     *,
     max_module_bytes: int,
 ) -> dict[str, str]:
-    """Return `{module_name: source_text}` for `.lean` source modules inside `lake_root`."""
+    """Return `{module_name: source_text}` for Lake-importable `.lean` library modules inside `lake_root`."""
     if lake_root is None or not lake_root.is_dir():
         return {}
+    resolved_root = lake_root.resolve()
+    declared_roots, src_base = _declared_lake_roots(resolved_root)
     modules: dict[str, str] = {}
-    for path in sorted(lake_root.rglob("*.lean")):
+    for path in sorted(src_base.rglob("*.lean")):
         if not path.is_file():
             continue
-        rel = path.relative_to(lake_root)
-        if ".lake" in rel.parts or path.name in {"lakefile.lean"} or path.name.startswith("_Appsec"):
+        rel = path.relative_to(src_base)
+        if (
+            any(part in _NON_LIBRARY_LEAN_DIRS or part.startswith(".") for part in rel.parts[:-1])
+            or path.name in {"lakefile.lean"}
+            or path.name.startswith("_Appsec")
+        ):
             continue
         mod_name = ".".join((*rel.parts[:-1], rel.stem))
         if not _LEAN_IDENT_RE.fullmatch(mod_name):
+            continue
+        if declared_roots and not any(
+            mod_name == root_pfx or mod_name.startswith(f"{root_pfx}.")
+            for root_pfx in declared_roots
+        ):
             continue
         try:
             raw = path.read_bytes()
@@ -239,13 +298,145 @@ def discover_lean_modules(
     return modules
 
 
-def _read_bounded_source_excerpts(
-    job_ctx: JobContext,
-    candidates: Sequence[CandidateFinding],
+def _extract_valid_ranges(raw_ranges: Any) -> list[tuple[int, int]]:
+    out: list[tuple[int, int]] = []
+    if not isinstance(raw_ranges, Sequence) or isinstance(raw_ranges, (str, bytes)):
+        return out
+    for item in raw_ranges:
+        if isinstance(item, Sequence) and not isinstance(item, (str, bytes)) and len(item) == 2:
+            try:
+                s_val, e_val = int(item[0]), int(item[1])
+            except (TypeError, ValueError):
+                continue
+            if s_val >= 1 and e_val >= s_val:
+                out.append((s_val, e_val))
+    return out
+
+
+def slice_bounded_source_windows(
+    lines: Sequence[str],
     *,
-    max_excerpt_lines: int,
-) -> dict[str, list[dict[str, Any]]]:
-    wanted_paths = sorted({path for cand in candidates if cand.modeled for path in cand.affected_files})
+    path: str,
+    line_spans: Sequence[Sequence[int]] = (),
+    modeled_line_ranges: Sequence[Sequence[int]] = (),
+    max_excerpt_lines: int = 240,
+    context_lines: int | None = None,
+    candidate_context_lines: int = 15,
+    modeled_context_lines: int = 5,
+) -> list[dict[str, Any]]:
+    """Slice 1-based source excerpt windows covering ``modeled_line_ranges`` union ``line_spans``."""
+    total_lines = len(lines)
+    if total_lines == 0 or max_excerpt_lines < 1:
+        return []
+
+    eff_cand_ctx = context_lines if context_lines is not None else candidate_context_lines
+    eff_mod_ctx = context_lines if context_lines is not None else modeled_context_lines
+
+    cand_ranges = [
+        (max(1, min(s, total_lines)), max(1, min(e, total_lines)))
+        for s, e in _extract_valid_ranges(line_spans)
+        if s <= total_lines
+    ]
+    mod_ranges = [
+        (max(1, min(s, total_lines)), max(1, min(e, total_lines)))
+        for s, e in _extract_valid_ranges(modeled_line_ranges)
+        if s <= total_lines
+    ]
+
+    if not cand_ranges and not mod_ranges:
+        end_line = min(total_lines, max_excerpt_lines)
+        return [
+            {
+                "path": path,
+                "start_line": 1,
+                "end_line": end_line,
+                "excerpt": "\n".join(
+                    f"{line_no}: {lines[line_no - 1]}"
+                    for line_no in range(1, end_line + 1)
+                ),
+            }
+        ]
+
+    selected: set[int] = set()
+    for s_val, e_val in sorted(set(cand_ranges), key=lambda pair: (pair[1] - pair[0], pair[0])):
+        for line_no in range(s_val, e_val + 1):
+            if len(selected) >= max_excerpt_lines:
+                break
+            selected.add(line_no)
+        if len(selected) >= max_excerpt_lines:
+            break
+
+    if len(selected) < max_excerpt_lines:
+        for s_val, e_val in sorted(set(mod_ranges), key=lambda pair: (pair[1] - pair[0], pair[0])):
+            for line_no in range(s_val, e_val + 1):
+                if len(selected) >= max_excerpt_lines:
+                    break
+                selected.add(line_no)
+            if len(selected) >= max_excerpt_lines:
+                break
+
+    cand_unique = sorted(set(cand_ranges))
+    mod_unique = [r for r in sorted(set(mod_ranges)) if r not in set(cand_ranges)]
+    max_dist = max(max(0, eff_cand_ctx), max(0, eff_mod_ctx))
+    for dist in range(1, max_dist + 1):
+        if len(selected) >= max_excerpt_lines:
+            break
+        if dist <= eff_cand_ctx:
+            for s_val, e_val in cand_unique:
+                before = s_val - dist
+                if before >= 1 and len(selected) < max_excerpt_lines:
+                    selected.add(before)
+                after = e_val + dist
+                if after <= total_lines and len(selected) < max_excerpt_lines:
+                    selected.add(after)
+                if len(selected) >= max_excerpt_lines:
+                    break
+        if len(selected) >= max_excerpt_lines:
+            break
+        if dist <= eff_mod_ctx:
+            for s_val, e_val in mod_unique:
+                before = s_val - dist
+                if before >= 1 and len(selected) < max_excerpt_lines:
+                    selected.add(before)
+                after = e_val + dist
+                if after <= total_lines and len(selected) < max_excerpt_lines:
+                    selected.add(after)
+                if len(selected) >= max_excerpt_lines:
+                    break
+
+    if not selected:
+        return []
+
+    sorted_lines = sorted(selected)
+    windows: list[tuple[int, int]] = []
+    w_start = sorted_lines[0]
+    w_end = sorted_lines[0]
+    for line_no in sorted_lines[1:]:
+        if line_no == w_end + 1:
+            w_end = line_no
+        else:
+            windows.append((w_start, w_end))
+            w_start = w_end = line_no
+    windows.append((w_start, w_end))
+
+    return [
+        {
+            "path": path,
+            "start_line": s_line,
+            "end_line": e_line,
+            "excerpt": "\n".join(
+                f"{line_no}: {lines[line_no - 1]}"
+                for line_no in range(s_line, e_line + 1)
+            ),
+        }
+        for s_line, e_line in windows
+    ]
+
+
+def _read_source_lines_by_path(
+    job_ctx: JobContext,
+    wanted_paths: Sequence[str],
+) -> dict[str, list[str]]:
     if not wanted_paths:
         return {}
 
@@ -262,6 +453,87 @@ def _read_bounded_source_excerpts(
     if manifest_arg is None:
         return {}
 
+    lines_by_path: dict[str, list[str]] = {}
+    core = None
+    try:
+        core = open_source_context_core(job_ctx.run_root, manifest_arg)
+        fallback_target_roots: list[Path] = []
+        raw_troot = getattr(core, "target_root", None)
+        if isinstance(raw_troot, Path) and not raw_troot.is_dir():
+            tname = raw_troot.name
+            for cand_troot in (
+                getattr(job_ctx, "target_root", None),
+                Path(job_ctx.repository_root) / "targets" / tname if getattr(job_ctx, "repository_root", None) else None,
+                Path(job_ctx.run_root).resolve().parents[1] / "targets" / tname,
+            ):
+                if isinstance(cand_troot, Path) and cand_troot.is_dir():
+                    resolved_ct = cand_troot.resolve()
+                    if resolved_ct not in fallback_target_roots:
+                        fallback_target_roots.append(resolved_ct)
+
+        for path in wanted_paths:
+            try:
+                found = core.find(kind="source_file", path=path, indexes=("source",), limit=1)
+                rows = found.get("results") if isinstance(found, Mapping) else None
+                if not rows or not isinstance(rows[0], Mapping):
+                    continue
+                src_id = str(rows[0].get("identity") or "")
+                if not src_id:
+                    continue
+                ex_resp = core.read_excerpt(identity=src_id, context_lines=0)
+                ex_rows = ex_resp.get("results") if isinstance(ex_resp, Mapping) else None
+                full_text = (
+                    str(ex_rows[0].get("excerpt") or "")
+                    if ex_rows and isinstance(ex_rows[0], Mapping)
+                    else ""
+                )
+                if not full_text and fallback_target_roots:
+                    loc = rows[0].get("location")
+                    expected_sha = str(loc.get("file_sha256") or "") if isinstance(loc, Mapping) else ""
+                    if len(expected_sha) == 64:
+                        import hashlib
+
+                        for fb_root in fallback_target_roots:
+                            cand_file = fb_root.joinpath(*path.split("/"))
+                            try:
+                                if not cand_file.is_file() or cand_file.is_symlink():
+                                    continue
+                                if not cand_file.resolve().is_relative_to(fb_root):
+                                    continue
+                                raw_b = cand_file.read_bytes()
+                            except OSError:
+                                continue
+                            if hashlib.sha256(raw_b).hexdigest() == expected_sha:
+                                full_text = raw_b.decode("utf-8", errors="replace")
+                                break
+                if not full_text:
+                    continue
+                lines_by_path[path] = full_text.splitlines()
+            except Exception:  # noqa: BLE001
+                continue
+    except Exception:  # noqa: BLE001
+        return lines_by_path
+    finally:
+        if core is not None and callable(getattr(core, "close", None)):
+            try:
+                core.close()
+            except Exception:  # noqa: BLE001
+                pass
+    return lines_by_path
+
+
+def _read_bounded_source_excerpts(
+    job_ctx: JobContext,
+    candidates: Sequence[CandidateFinding],
+    *,
+    max_excerpt_lines: int,
+    coverage_by_path: Mapping[str, Mapping[str, Any]] | None = None,
+) -> dict[str, list[dict[str, Any]]]:
+    wanted_paths = sorted({path for cand in candidates if cand.modeled for path in cand.affected_files})
+    lines_by_path = _read_source_lines_by_path(job_ctx, wanted_paths)
+    if not lines_by_path:
+        return {}
+
     spans_needed: dict[str, list[tuple[int, int]]] = {}
     for cand in candidates:
         if not cand.modeled:
@@ -274,53 +546,16 @@ def _read_bounded_source_excerpts(
                 spans_needed.setdefault(path, [])
 
     excerpts_by_path: dict[str, list[dict[str, Any]]] = {}
-    core = None
-    try:
-        core = open_source_context_core(job_ctx.run_root, manifest_arg)
-        for path in wanted_paths:
-            try:
-                found = core.find(kind="source_file", path=path, indexes=("source",), limit=1)
-                rows = found.get("results") if isinstance(found, Mapping) else None
-                if not rows or not isinstance(rows[0], Mapping):
-                    continue
-                src_id = str(rows[0].get("identity") or "")
-                if not src_id:
-                    continue
-                ex_resp = core.read_excerpt(identity=src_id, context_lines=0)
-                ex_rows = ex_resp.get("results") if isinstance(ex_resp, Mapping) else None
-                if not ex_rows or not isinstance(ex_rows[0], Mapping):
-                    continue
-                full_text = str(ex_rows[0].get("excerpt") or "")
-                if not full_text:
-                    continue
-                lines = full_text.splitlines()
-                req_spans = spans_needed.get(path) or []
-                if req_spans:
-                    min_s = max(1, min(s for s, _ in req_spans) - 8)
-                    max_e = min(len(lines), min_s + max_excerpt_lines - 1)
-                else:
-                    min_s = 1
-                    max_e = min(len(lines), max_excerpt_lines)
-                window = "\n".join(
-                    f"{line_no}: {lines[line_no - 1]}"
-                    for line_no in range(min_s, max_e + 1)
-                )
-                excerpts_by_path[path] = [{
-                    "path": path,
-                    "start_line": min_s,
-                    "end_line": max_e,
-                    "excerpt": window,
-                }]
-            except Exception:  # noqa: BLE001
-                continue
-    except Exception:  # noqa: BLE001
-        return excerpts_by_path
-    finally:
-        if core is not None and callable(getattr(core, "close", None)):
-            try:
-                core.close()
-            except Exception:  # noqa: BLE001
-                pass
+    cov_map = coverage_by_path or {}
+    for path, lines in sorted(lines_by_path.items()):
+        mod_ranges = (cov_map.get(path) or {}).get("modeled_line_ranges") or ()
+        excerpts_by_path[path] = slice_bounded_source_windows(
+            lines,
+            path=path,
+            line_spans=spans_needed.get(path) or (),
+            modeled_line_ranges=mod_ranges,
+            max_excerpt_lines=max_excerpt_lines,
+        )
     return excerpts_by_path
 
 
@@ -332,18 +567,28 @@ def _select_modules_for_candidate(
 ) -> dict[str, str]:
     selected: dict[str, str] = {}
     used_bytes = 0
+    cand_mod_set = set(cand.lean_modules)
+    other_spec_mods = [
+        m
+        for m in sorted(all_modules)
+        if m not in cand_mod_set and _SPEC_DECL_RE.search(strip_lean_comments(all_modules[m]))
+    ]
+    other_audit_mods = [
+        m for m in sorted(all_modules) if m not in cand_mod_set and m not in set(other_spec_mods)
+    ]
     ordered_names = [
         *(m for m in cand.lean_modules if m in all_modules),
-        *(m for m in sorted(all_modules) if m not in cand.lean_modules),
+        *other_spec_mods,
+        *other_audit_mods,
     ]
     for mod_name in ordered_names:
         text = all_modules[mod_name]
         b_len = len(text.encode("utf-8"))
-        if selected and used_bytes + b_len > max_lean_module_bytes * 2:
+        if selected and used_bytes + b_len > max_lean_module_bytes * 3:
             continue
         selected[mod_name] = text
         used_bytes += b_len
-        if len(selected) >= 12:
+        if len(selected) >= 24:
             break
     return selected
 
@@ -451,11 +696,21 @@ def formulate_obligations_unit(
             WORKER_ID,
             model=model_meta,
         )
-        excerpts_by_path = _read_bounded_source_excerpts(
-            job_ctx,
-            candidates,
-            max_excerpt_lines=settings.max_excerpt_lines,
+        cov_files_by_path = {
+            str(entry.get("path")): dict(entry)
+            for entry in (cov_doc.get("files") or ())
+            if isinstance(entry, Mapping) and isinstance(entry.get("path"), str)
+        }
+        laws_by_id = {
+            str(entry.get("law_id")): dict(entry)
+            for entry in (cov_doc.get("laws") or ())
+            if isinstance(entry, Mapping) and isinstance(entry.get("law_id"), str)
+        }
+        wanted_source_paths = sorted(
+            {path for cand in candidates if cand.modeled for path in cand.affected_files}
         )
+        source_lines_by_path = _read_source_lines_by_path(job_ctx, wanted_source_paths)
+
         raw_job_settings = (
             job_ctx.config.settings if isinstance(job_ctx.config.settings, Mapping) else {}
         )
@@ -476,17 +731,6 @@ def formulate_obligations_unit(
         if settings.retry.retry_on_invalid_output and max_remediation == 0 and not safety.active():
             max_remediation = settings.retry.max_attempts
 
-        cov_files_by_path = {
-            str(entry.get("path")): dict(entry)
-            for entry in (cov_doc.get("files") or ())
-            if isinstance(entry, Mapping) and isinstance(entry.get("path"), str)
-        }
-        laws_by_id = {
-            str(entry.get("law_id")): dict(entry)
-            for entry in (cov_doc.get("laws") or ())
-            if isinstance(entry, Mapping) and isinstance(entry.get("law_id"), str)
-        }
-
         def _formulate_one(idx: int, cand: CandidateFinding) -> dict[str, Any]:
             slug = safe_claim_slug(idx, cand.claim_id)
             selected_mods = _select_modules_for_candidate(
@@ -494,10 +738,24 @@ def formulate_obligations_unit(
                 all_modules,
                 max_lean_module_bytes=settings.max_lean_module_bytes,
             )
+            ordered_paths = [
+                *(p for p in cand.modeled_files if p in source_lines_by_path),
+                *(
+                    p
+                    for p in cand.affected_files
+                    if p not in set(cand.modeled_files) and p in source_lines_by_path
+                ),
+            ]
             cand_excerpts = [
                 ex
-                for path in cand.affected_files
-                for ex in excerpts_by_path.get(path, ())
+                for path in ordered_paths
+                for ex in slice_bounded_source_windows(
+                    source_lines_by_path[path],
+                    path=path,
+                    line_spans=cand.line_spans.get(path) or (),
+                    modeled_line_ranges=(cov_files_by_path.get(path) or {}).get("modeled_line_ranges") or (),
+                    max_excerpt_lines=settings.max_excerpt_lines,
+                )
             ]
             cand_cov = [
                 cov_files_by_path[p]
@@ -751,7 +1009,7 @@ def formulate_obligations_unit(
                 },
             )
 
-        worker_count = max(1, min(settings.workers, len(modeled_indices)))
+        worker_count = max(1, min(settings.formulation_workers, len(modeled_indices)))
         if worker_count == 1 or len(modeled_indices) == 1:
             for idx in modeled_indices:
                 outcomes_by_index[idx] = _dispatch_safe(idx)

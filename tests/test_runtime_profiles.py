@@ -476,7 +476,7 @@ def test_model_preflight_and_connectivity_list_the_active_profiles_models(tmp_pa
     path = _checkout(tmp_path)
     target = _target(tmp_path)
     for name, expected in (
-        ("dev", ("claude-haiku-5-5", "claude-sonnet-5-5")),
+        ("dev", ("claude-haiku-5-5", "claude-sonnet-4-6", "claude-sonnet-5-5")),
         ("prod", ("claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5")),
     ):
         config = load_config(path, profile=name)
@@ -516,7 +516,7 @@ def test_review_intake_freezes_the_profile_layer(tmp_path: Path) -> None:
     assert manifest["resolved_sha256"] == config.resolved_sha256
     intake = json.loads(next(run_root.rglob("review-intake.json")).read_text(encoding="utf-8"))["configuration"]
     assert intake["profile"] == "prod"
-    assert [layer.get("layer") for layer in intake["layers"]] == ["base", "runtime_profile", "host-pins"]
+    assert [layer.get("layer") for layer in intake["layers"]] == [None, "runtime_profile", "host-pins"]
     assert intake["layers"][1]["sha256"] == config.profile_sha256
 
 
@@ -535,14 +535,14 @@ def test_review_intake_with_profile_and_overlay_and_with_dev(tmp_path: Path) -> 
     intake = json.loads(next((config.runtime.runs_dir / outcome["run_id"]).rglob("review-intake.json")).read_text(
         encoding="utf-8"))["configuration"]
     assert [layer.get("layer") for layer in intake["layers"]] == [
-        "base", "runtime_profile", "capacity_overlay", "host-pins"]
+        None, "runtime_profile", "capacity_overlay", "host-pins"]
     dev = load_config(path, profile="dev")
     outcome = GraphRunner(dev, [acq, build_intake()]).run(
         target_root=target, source_fingerprint=source_fingerprint(target))
     intake = json.loads(next((dev.runtime.runs_dir / outcome["run_id"]).rglob("review-intake.json")).read_text(
         encoding="utf-8"))["configuration"]
     assert intake["profile"] == "dev"
-    assert [layer.get("layer") for layer in intake["layers"]] == ["base", "host-pins"]
+    assert [layer.get("layer") for layer in intake["layers"]] == [None, "host-pins"]
 
 
 # ---------------------------------------------------------------- the model contract
@@ -580,7 +580,7 @@ def test_run_profile_reads_the_frozen_configuration(tmp_path: Path) -> None:
 @pytest.mark.parametrize("profile", [
     "dev", "prod", "wsollers1-dev",
     "copilot-dev", "copilot-prod", "copilot-carbon-prod",
-    "copilot-prod-astra-6.2", "copilot-prod-opus-5.5", "copilot-prod-hybrid", "copilot-prod-neon",
+    "copilot-prod-astra-6.2", "copilot-prod-opus-5.5", "copilot-prod-opus-5.6", "copilot-prod-hybrid", "copilot-prod-neon",
     "copilot-prod-neon-hydrogen",
     "copilot-dev-astra-6.2", "copilot-dev-gemini", "copilot-dev-opus-5.5",
 ])
@@ -614,11 +614,11 @@ def test_all_runtime_profiles_pass_enabled_wave1_job_config_validators(
     deps = enabled_wave1_dependencies(set(active_job_ids(config, config.jobs)), set(registry.job_ids()))
     assert deps is not None
     enabled = sorted(deps)
-    assert len(enabled) == 46
+    assert len(enabled) == 48
     assert "job_cbmc_analysis" not in enabled
     cbmc_loaded = load_config(ROOT / "appsec-review.toml", profile=profile, cbmc=True)
     cbmc_deps = enabled_wave1_dependencies(set(active_job_ids(cbmc_loaded, cbmc_loaded.jobs)), set(registry.job_ids()))
-    assert cbmc_deps is not None and len(cbmc_deps) == 47 and 'job_cbmc_analysis' in cbmc_deps
+    assert cbmc_deps is not None and len(cbmc_deps) == 49 and 'job_cbmc_analysis' in cbmc_deps
 
     class _ValidatorContextProxy:
         def __init__(self, inner, upstream_handoffs):

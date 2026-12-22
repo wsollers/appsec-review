@@ -5253,6 +5253,16 @@ def _load_run_source_texts_ro(
     if still_missing and cfg_target_root:
         try:
             cand_root = Path(cfg_target_root)
+            if not cand_root.is_dir() and str(cfg_target_root).startswith("/opt/app/"):
+                rel_from_app = str(cfg_target_root).removeprefix("/opt/app/").strip("/")
+                for host_base in (
+                    run_root.resolve().parents[1],
+                    Path(__file__).resolve().parents[4],
+                ):
+                    alt = host_base.joinpath(*rel_from_app.split("/"))
+                    if alt.is_dir() and not alt.is_symlink():
+                        cand_root = alt
+                        break
             if cand_root.is_dir() and not cand_root.is_symlink():
                 resolved_troot = cand_root.resolve()
                 for rel_p in still_missing:

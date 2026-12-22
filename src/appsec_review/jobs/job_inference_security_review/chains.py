@@ -245,6 +245,7 @@ def _cell(
         profile, effective_fallback, promoted = resolve_verifier_profile_for_distinct(
             ctx.settings,
             origin_red_actors=peers,
+            require_distinct=True,
         )
     else:
         profile = ctx.settings.profile_for(role)

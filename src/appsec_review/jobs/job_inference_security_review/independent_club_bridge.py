@@ -3094,7 +3094,11 @@ def preverify_independent_club_propositions(
             selected_profile = verifier_profile
             effective_fallback = fallback_profile
             promoted_for_distinct = False
-            if fallback_profile is not None and origin_reds_for_prop:
+            if (
+                settings.verification.require_distinct_model_for_ship_blocking
+                and fallback_profile is not None
+                and origin_reds_for_prop
+            ):
                 primary_probe = ActorRecord("probe-primary", verifier_profile.provider, verifier_profile.model, "probe-primary")
                 fallback_probe = ActorRecord("probe-fallback", fallback_profile.provider, fallback_profile.model, "probe-fallback")
                 if not model_distinct(primary_probe, origin_reds_for_prop) and model_distinct(
