@@ -9,6 +9,15 @@
       "list_path": "data/lean/evaluation/smoke-cpp-r0.json",
       "list_sha256": "706b70f64c15848f49c9881b7c0fb257678bf9e19b302bba442d0b2befcb733f",
       "labels_sha256": "9ef1c329515d5027f0a2a418a2756d26aa88f42fc43115d92ada314266cac969"
+    },
+    {
+      "list_id": "ddnet-fix-history-r0",
+      "target": "ddnet",
+      "source": "fix_history",
+      "round": 0,
+      "list_path": "data/lean/evaluation/ddnet-fix-history-r0.json",
+      "list_sha256": "e2ff69ae0cb01822d76bc51e014ee8476d9e642a806f5ca88dadd90cd50734e0",
+      "labels_sha256": "a79380f7a92667ce5b6a3edc9adb0a2a7b91a59dffff25d33e5530d26e0be2d5"
     }
   ]
 }

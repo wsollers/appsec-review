@@ -1,0 +1,819 @@
+"""The small language that preconditions and properties are written in.
+
+A contract author or a model writes an expression as text. It never reaches Lean as text. It is
+parsed, checked against the function's parameters, and printed again by code, so an expression can
+only say what this file gives a meaning to, and every one of them can be decided on a given input.
+
+Values
+  ``n.toNat`` / ``n.toInt``   an integer parameter read as unsigned / signed. A bare ``n`` is refused.
+  ``flag``                    a ``Bool`` parameter is a condition.
+  ``result``                  the returned value, read the same way. A pair is ``result.1``, ``result.2``.
+  ``0x1F``, ``31``, ``-1``    numbers. All arithmetic is exact, so nothing wraps or saturates.
+  ``null``, ``p + n``         pointers. ``p + n`` is n bytes further. ``null + n`` is null.
+
+Operators, loosest first
+  ``→``  ``∨``  ``∧``  ``¬``  then ``= ≠ < ≤ > ≥`` (not chained), then ``+ -``, then ``*``.
+  ASCII forms: ``->  \\/  /\\  !  !=  <=  >=``.
+
+Facts about memory are in ``FACTS`` below. In a precondition, ``guard`` or ``bound`` they describe
+memory before the call. In ``ensures``, ``effect`` or ``measure`` they describe memory after it, and
+``old(...)`` describes memory before it.
+
+Reading a number or pointer that is not there makes the surrounding condition false, whichever way
+round the condition is written. It never yields a default value.
+"""
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable, Iterator
+from dataclasses import dataclass, replace
+from enum import StrEnum
+from itertools import product
+import re
+from types import MappingProxyType
+
+# Everything taken from the Lean support library is named here or in ``HELPERS``.
+MEM, POINTER, NULL, BYTE, BLOCK, KIND = (
+    f"CxxModel.{name}" for name in ("Mem", "Ptr", "Ptr.null", "Byte", "Block", "Kind"))
+BEFORE, AFTER, RESULT = "mem'", "after'", "result'"
+
+_MAX_TERMS, _MAX_DEPTH, _MAX_CASES = 200, 40, 20_000
+
+
+class ExpressionError(ValueError):
+    """The text has no exact meaning in this language."""
+
+
+class Sort(StrEnum):
+    CONDITION = "a condition"
+    NUMBER = "a number"
+    POINTER = "a pointer"
+    BITS = "a machine integer"
+    PAIR = "a pair"
+
+
+C, N, P = Sort.CONDITION, Sort.NUMBER, Sort.POINTER
+
+
+@dataclass(frozen=True, slots=True)
+class Term:
+    """One node. ``before`` is set on a memory fact that describes memory before the call."""
+
+    op: str
+    sort: Sort
+    args: tuple[Term, ...] = ()
+    name: str = ""
+    value: int = 0
+    before: bool = True
+    low: int | None = None
+    high: int | None = None
+
+    def walk(self) -> Iterator[Term]:
+        yield self
+        for item in self.args:
+            yield from item.walk()
+
+
+@dataclass(frozen=True, slots=True)
+class Fact:
+    """``lean`` and ``defined`` use {m} for the memory and {0}, {1} for the arguments."""
+
+    takes: tuple[Sort, ...]
+    gives: Sort
+    lean: str
+    words: str
+    means: str
+    defined: str = ""
+    needs: tuple[str, ...] = ()
+    low: int | None = None
+    high: int | None = None
+    memory: bool = True
+    after_only: bool = False
+
+
+# Lean definitions a statement may need, in the order they are printed. Each is copied into the
+# statements that use it, so a statement can be read without any other file of this project.
+HELPERS = MappingProxyType({
+    "moved'": (f"""\
+/-- The pointer `n` bytes after `p`. -/
+def moved' (p : {POINTER}) (n : Int) : {POINTER} :=
+  match p with
+  | .null => .null
+  | .loc b i => .loc b (i + n)""", ()),
+    "object'": (f"""\
+/-- The live object `p` points into, and where in it. Nothing if `p` is null or the object is gone. -/
+def object' (m : {MEM}) (p : {POINTER}) : Option ({BLOCK} × Int) :=
+  match p with
+  | .null => none
+  | .loc b i => match m.block? b with
+    | some o => if o.live then some (o, i) else none
+    | none => none""", ()),
+    "readable'": (f"""\
+def readable' (m : {MEM}) (p : {POINTER}) (n : Int) : Bool :=
+  match object' m p with
+  | some (o, i) => decide (0 ≤ n) && decide (0 ≤ i) && decide (i + n ≤ o.data.size)
+  | none => false""", ("object'",)),
+    "writable'": (f"""\
+def writable' (m : {MEM}) (p : {POINTER}) (n : Int) : Bool :=
+  readable' m p n && match object' m p with
+  | some (o, _) => o.kind.writable
+  | none => false""", ("readable'",)),
+    "aligned'": (f"""\
+def aligned' (m : {MEM}) (p : {POINTER}) (k : Int) : Bool :=
+  match object' m p with
+  | some (o, i) => (o.align : Int) % k == 0 && i % k == 0
+  | none => false""", ("object'",)),
+    "bytes'": (f"""\
+def bytes' (m : {MEM}) (p : {POINTER}) (n : Int) : List {BYTE} :=
+  match object' m p with
+  | some (o, i) => (List.range n.toNat).map fun k => o.data.getD (i.toNat + k) .undef
+  | none => []""", ("object'",)),
+    "initialized'": (f"""\
+def initialized' (m : {MEM}) (p : {POINTER}) (n : Int) : Bool :=
+  readable' m p n && (bytes' m p n).all fun | .undef => false | _ => true""", ("readable'", "bytes'")),
+    "plain'": (f"""\
+def plain' (m : {MEM}) (p : {POINTER}) (n : Int) : Bool :=
+  readable' m p n && (bytes' m p n).all fun | .val _ => true | _ => false""", ("readable'", "bytes'")),
+    "number'": (f"""\
+/-- The unsigned little-endian number in the `n` bytes at `p`, if they are all there and plain. -/
+def number' (m : {MEM}) (p : {POINTER}) (n : Nat) : Option Nat :=
+  if readable' m p n then (CxxModel.leNat (bytes' m p n)).toOption else none""", ("readable'", "bytes'")),
+    "pointer'": (f"""\
+/-- The pointer stored at `p`, if one is. -/
+def pointer' (m : {MEM}) (p : {POINTER}) : Option {POINTER} :=
+  if readable' m p 8 then (CxxModel.decodePtr (bytes' m p 8)).toOption else none""", ("readable'", "bytes'")),
+    "untilZero'": (f"""\
+def untilZero' (n : Nat) : List {BYTE} → Option Nat
+  | .val v :: rest => if v = 0#8 then some n else untilZero' (n + 1) rest
+  | _ => none""", ()),
+    "length'": (f"""\
+/-- How many bytes precede the first zero byte at or after `p`, if there is one in the object. -/
+def length' (m : {MEM}) (p : {POINTER}) : Option Nat :=
+  match object' m p with
+  | some (o, i) => if 0 ≤ i then untilZero' 0 (o.data.toList.drop i.toNat) else none
+  | none => none""", ("object'", "untilZero'")),
+    "same'": (f"""\
+def same' (m : {MEM}) (p q : {POINTER}) (n : Int) : Bool := bytes' m p n == bytes' m q n""", ("bytes'",)),
+    "separate'": (f"""\
+def separate' (p : {POINTER}) (n : Int) (q : {POINTER}) (k : Int) : Bool :=
+  match p, q with
+  | .loc b i, .loc c j => b != c || decide (n ≤ 0) || decide (k ≤ 0) || decide (i + n ≤ j) || decide (j + k ≤ i)
+  | _, _ => true""", ()),
+    "unchanged'": (f"""\
+def unchanged' (m a : {MEM}) (p : {POINTER}) (n : Int) : Bool :=
+  readable' m p n && readable' a p n && bytes' m p n == bytes' a p n""", ("readable'", "bytes'")),
+    "owned'": (f"""\
+def owned' (k : {KIND}) (m : {MEM}) (p : {POINTER}) : Bool :=
+  match object' m p with
+  | some (o, i) => o.kind == k && i == 0
+  | none => false""", ("object'",)),
+    "allocated'": (f"""\
+/-- The total size of the heap objects created between two memories, also if released since. -/
+def allocated' (m a : {MEM}) : Nat :=
+  (a.dyn.toList.drop m.dyn.size).foldl (fun n o =>
+    if o.kind == .malloc || o.kind == .new || o.kind == .newArray then n + o.data.size else n) 0""", ()),
+})
+
+
+def _number(size: int, signed: bool) -> Fact:
+    bits, read = 8 * size, f"number' {{m}} {{0}} {size}"
+    value = f"(BitVec.toInt (BitVec.ofNat {bits} (({read}).getD 0)))" if signed else f"((({read}).getD 0 : Nat) : Int)"
+    kind = "signed" if signed else "unsigned"
+    return Fact((P,), N, value, f"the {kind} {bits}-bit number stored at {{0}}",
+                f"the {size} bytes from p as a little-endian {kind} number. They have to be readable and plain.",
+                f"(({read}).isSome = true)", ("number'",),
+                -(1 << bits - 1) if signed else 0, (1 << bits - signed) - 1)
+
+
+def _owned(kind: str, call: str) -> Fact:
+    return Fact((P,), C, f"(owned' .{kind} {{m}} {{0}} = true)", f"{{0}} is the start of a live object from {call}",
+                f"p points to the first byte of an object that {call} returned and that has not been released.",
+                needs=("owned'",))
+
+
+FACTS = MappingProxyType({
+    "readable": Fact((P, N), C, "(readable' {m} {0} {1} = true)", "{0} points to at least {1} bytes of live memory",
+                     "n is not negative, p is not null, the object p points into has not been released, and the "
+                     "n bytes from p are inside it. They may be uninitialized.", needs=("readable'",)),
+    "writable": Fact((P, N), C, "(writable' {m} {0} {1} = true)",
+                     "{0} points to at least {1} bytes of live memory that may be written",
+                     "readable(p, n), and the object is not a constant.", needs=("writable'",)),
+    "initialized": Fact((P, N), C, "(initialized' {m} {0} {1} = true)", "the {1} bytes at {0} are all initialized",
+                        "readable(p, n), and every one of the bytes has been written.", needs=("initialized'",)),
+    "plain": Fact((P, N), C, "(plain' {m} {0} {1} = true)", "the {1} bytes at {0} all hold ordinary data",
+                  "initialized(p, n), and none of the bytes is part of a stored pointer.", needs=("plain'",)),
+    "aligned": Fact((P, N), C, "(aligned' {m} {0} {1} = true)", "{0} is aligned to {1} bytes",
+                    "p points into a live object at an address that is a multiple of k.", needs=("aligned'",)),
+    "terminated": Fact((P,), C, "((length' {m} {0}).isSome = true)", "{0} points to a zero-terminated string",
+                       "a zero byte follows at or after p inside the same live object, with only ordinary data "
+                       "before it.", needs=("length'",)),
+    "strlen": Fact((P,), N, "(((length' {m} {0}).getD 0 : Nat) : Int)", "the length of the string at {0}",
+                   "the number of bytes before the first zero byte. terminated(p) has to hold.",
+                   "((length' {m} {0}).isSome = true)", ("length'",), low=0),
+    **{f"{'i' if signed else 'u'}{8 * size}": _number(size, signed)
+       for signed in (False, True) for size in (1, 2, 4, 8)},
+    "ptr": Fact((P,), P, "((pointer' {m} {0}).getD .null)", "the pointer stored at {0}",
+                "the 8 bytes from p, which have to be readable and hold one whole pointer.",
+                "((pointer' {m} {0}).isSome = true)", ("pointer'",)),
+    "same": Fact((P, P, N), C, "(same' {m} {0} {1} {2} = true)", "the {2} bytes at {0} and at {1} are equal",
+                 "the n bytes from p equal the n bytes from q. Both ranges have to be initialized.",
+                 "(initialized' {m} {0} {2} = true ∧ initialized' {m} {1} {2} = true)", ("initialized'", "same'")),
+    "separate": Fact((P, N, P, N), C, "(separate' {0} {1} {2} {3} = true)",
+                     "the {1} bytes at {0} and the {3} bytes at {2} do not overlap",
+                     "no byte belongs to both the n bytes from p and the k bytes from q.",
+                     needs=("separate'",), memory=False),
+    "unchanged": Fact((P, N), C, "(unchanged' {before} {m} {0} {1} = true)",
+                      "the {1} bytes at {0} are the same after the call as before it",
+                      "readable(p, n) both before and after the call, with the same n bytes.",
+                      needs=("unchanged'",), after_only=True),
+    "allocated": Fact((), N, "((allocated' {before} {m} : Nat) : Int)", "the heap memory the call allocated, in bytes",
+                      "the total size of all heap objects the call created, including those it released again.",
+                      needs=("allocated'",), low=0, after_only=True),
+    "from_malloc": _owned("malloc", "malloc"),
+    "from_new": _owned("new", "new"),
+    "from_new_array": _owned("newArray", "new[]"),
+})
+
+
+# Reading the text
+
+@dataclass(frozen=True, slots=True)
+class Scope:
+    """What an expression may name. ``result`` is a Lean type, or None before the call."""
+
+    parameters: tuple[tuple[str, str], ...]
+    result: str | None = None
+
+    @property
+    def after(self) -> bool:
+        return self.result is not None
+
+
+def value_types(lean_type: str) -> tuple[str, ...]:
+    """The scalar types of a Lean type the generator can produce: none, one or two of them."""
+    text = re.sub(r"\bCxxModel\.", "", lean_type).strip()
+    if text == "Unit":
+        return ()
+    parts = text[1:-1].split(" × ") if text.startswith("(") and text.endswith(")") else [text]
+    if len(parts) > 2 or any(row not in _TYPES for row in parts):
+        raise ExpressionError(f"values of type {lean_type} are not supported")
+    return tuple(parts)
+
+
+_TYPES = MappingProxyType({"Bool": Sort.CONDITION, "Ptr": Sort.POINTER,
+                           **{f"BitVec {bits}": Sort.BITS for bits in (8, 16, 32, 64)}})
+_TOKEN = re.compile(r"\s*(?:(0[xX][0-9a-fA-F]+|[0-9]+)(?![A-Za-z0-9_])|([A-Za-z_][A-Za-z0-9_]*)"
+                    r"|(->|→|\\/|∨|/\\|∧|!=|≠|<=|≤|>=|≥|[!¬=<>+\-*().,]))")
+_SPELLING = MappingProxyType({"->": "→", "\\/": "∨", "/\\": "∧", "!": "¬", "!=": "≠", "<=": "≤", ">=": "≥"})
+_COMPARE = ("=", "≠", "<", "≤", ">", "≥")
+_OPPOSITE = MappingProxyType({"=": "≠", "≠": "=", "<": "≥", "≥": "<", ">": "≤", "≤": ">"})
+_KEYWORDS = ("result", "null", "old")
+
+
+def _tokens(text: str) -> list[tuple[str, str]]:
+    rows, at, end = [], 0, len(text.rstrip())
+    while at < end:
+        found = _TOKEN.match(text, at)
+        if found is None:
+            raise ExpressionError(f"cannot read {text[at:at + 20].strip()!r}")
+        which = found.lastindex or 0
+        rows.append((("number", "name", "sign")[which - 1], _SPELLING.get(found[which], found[which])))
+        at = found.end()
+    return [*rows, ("end", "the end")]
+
+
+class _Parser:
+    def __init__(self, text: str, scope: Scope) -> None:
+        self.rows, self.at, self.scope = _tokens(text), 0, scope
+        self.types, self.before = dict(scope.parameters), not scope.after
+        self.depth = self.count = 0
+
+    def take(self, *wanted: str) -> str | None:
+        kind, text = self.rows[self.at]
+        if kind == "sign" and text in wanted:
+            self.at += 1
+            return text
+        return None
+
+    def need(self, text: str) -> None:
+        if self.take(text) is None:
+            raise ExpressionError(f"expected {text!r} but found {self.rows[self.at][1]!r}")
+
+    def make(self, op: str, sort: Sort, args: tuple[Term, ...] = (), **more: object) -> Term:
+        self.count += 1
+        if self.count > _MAX_TERMS:
+            raise ExpressionError(f"the expression has more than {_MAX_TERMS} parts")
+        return Term(op, sort, args, **more)  # type: ignore[arg-type]
+
+    def want(self, term: Term, sort: Sort) -> Term:
+        if term.sort is sort:
+            return term
+        if term.sort is Sort.BITS:
+            raise ExpressionError(f"write {show(term)}.toNat for its unsigned value or {show(term)}.toInt for its "
+                                  "signed value")
+        raise ExpressionError(f"{show(term)!r} is {term.sort.value}, but {sort.value} is needed here")
+
+    def implication(self) -> Term:
+        self.depth += 1
+        if self.depth > _MAX_DEPTH:
+            raise ExpressionError(f"the expression is nested more than {_MAX_DEPTH} deep")
+        left = self.joined("∨", lambda: self.joined("∧", self.negation))
+        if self.take("→"):
+            left = self.make("→", C, (self.want(left, C), self.want(self.implication(), C)))
+        self.depth -= 1
+        return left
+
+    def joined(self, sign: str, part: Callable[[], Term]) -> Term:
+        left = part()
+        while self.take(sign):
+            left = self.make(sign, C, (self.want(left, C), self.want(part(), C)))
+        return left
+
+    def negation(self) -> Term:
+        signs = 0
+        while self.take("¬"):
+            signs += 1
+        term = self.comparison()
+        for _ in range(signs):
+            term = self.make("¬", C, (self.want(term, C),))
+        return term
+
+    def comparison(self) -> Term:
+        left = self.total()
+        sign = self.take(*_COMPARE)
+        if sign is None:
+            return left
+        right = self.total()
+        if self.take(*_COMPARE):
+            raise ExpressionError("comparisons cannot be chained; join two with ∧")
+        if left.sort is Sort.POINTER and sign in ("=", "≠"):
+            return self.make(sign, C, (left, self.want(right, P)))
+        if left.sort is Sort.POINTER:
+            raise ExpressionError(f"pointers can be compared only with = and ≠, not {sign}")
+        return self.make(sign, C, (self.want(left, N), self.want(right, N)))
+
+    def total(self) -> Term:
+        left = self.term()
+        while sign := self.take("+", "-"):
+            right = self.want(self.term(), N)
+            if left.sort is Sort.POINTER:
+                left = self.make("move" + sign, P, (left, right))
+            else:
+                if sign == "-" and left == right:
+                    raise ExpressionError(f"{show(left)} - {show(right)} is always 0")
+                left = _arithmetic(self.make(sign, N, (self.want(left, N), right)))
+        return left
+
+    def term(self) -> Term:
+        left = self.value()
+        while self.take("*"):
+            left = _arithmetic(self.make("*", N, (self.want(left, N), self.want(self.value(), N))))
+            if left.low == left.high == 0:
+                raise ExpressionError(f"{show(left)} is always 0")
+        return left
+
+    def value(self) -> Term:
+        if self.take("("):
+            inside = self.implication()
+            self.need(")")
+            return inside
+        negative = self.take("-") is not None
+        kind, text = self.rows[self.at]
+        self.at += 1
+        if kind == "number":
+            number = int(text, 16) if text[:2] in ("0x", "0X") else int(text)
+            if number >= 1 << 128:
+                raise ExpressionError(f"{text} is too large")
+            number = -number if negative else number
+            return self.make("number", N, value=number, low=number, high=number)
+        if negative:
+            raise ExpressionError("a minus sign can only negate a number; write 0 - x")
+        if kind != "name":
+            raise ExpressionError(f"expected a value but found {text!r}")
+        if self.rows[self.at] == ("sign", "("):
+            self.at += 1
+            return self.old() if text == "old" else self.fact(text)
+        if text == "allocations_succeed":
+            raise ExpressionError("allocations_succeed has to be a whole precondition of its own")
+        return self.named(text)
+
+    def old(self) -> Term:
+        if self.before:
+            raise ExpressionError("old(...) has no meaning where only memory before the call is described")
+        self.before = True
+        inside = self.implication()
+        self.before = False
+        self.need(")")
+        if any(row.op == "result" for row in inside.walk()):
+            raise ExpressionError("the result does not exist before the call, so it cannot be inside old(...)")
+        if not any(_is_memory(row) for row in inside.walk()):
+            raise ExpressionError(f"old({show(inside)}) reads no memory; parameters never change")
+        return inside
+
+    def fact(self, name: str) -> Term:
+        fact = FACTS.get(name)
+        if fact is None:
+            raise ExpressionError(f"{name}(...) is not a known fact; known are {', '.join(sorted(FACTS))}")
+        if fact.after_only and self.before:
+            raise ExpressionError(f"{name}(...) describes the call, so it cannot be used about memory before it")
+        args: list[Term] = []
+        for number, sort in enumerate(fact.takes):
+            if number:
+                self.need(",")
+            args.append(self.want(self.implication(), sort))
+        self.need(")")
+        if name == "aligned" and not (args[1].op == "number" and args[1].value in (1, 2, 4, 8, 16, 32, 64)):
+            raise ExpressionError("the alignment has to be 1, 2, 4, 8, 16, 32 or 64")
+        return self.make("fact", fact.gives, tuple(args), name=name, before=self.before or not fact.memory,
+                         low=fact.low, high=fact.high)
+
+    def named(self, name: str) -> Term:
+        if name in _KEYWORDS and name in self.types:
+            raise ExpressionError(f"{name} is also a parameter of this function, so its meaning is unclear")
+        if name == "null":
+            return self.make("null", P)
+        if name == "result":
+            if self.scope.result is None:
+                raise ExpressionError("the result does not exist before the call")
+            types = value_types(self.scope.result)
+            if not types:
+                raise ExpressionError("the function returns nothing")
+            if len(types) == 1:
+                return self.read(self.make("result", _TYPES[types[0]]), types[0])
+            if self.take(".") and self.rows[self.at][1] in ("1", "2"):
+                self.at += 1
+                part = self.rows[self.at - 1][1]
+                return self.read(self.make("result", _TYPES[types[int(part) - 1]], name=part), types[int(part) - 1])
+            raise ExpressionError("the function returns two values; write result.1 or result.2")
+        if name not in self.types:
+            raise ExpressionError(f"{name} is not a parameter; the parameters are {', '.join(self.types) or 'none'}")
+        lean_type = value_types(self.types[name])
+        if len(lean_type) != 1:
+            raise ExpressionError(f"parameter {name} has no single value")
+        return self.read(self.make("parameter", _TYPES[lean_type[0]], name=name), lean_type[0])
+
+    def read(self, term: Term, lean_type: str) -> Term:
+        """``x.toNat`` or ``x.toInt``, or the value itself."""
+        if self.rows[self.at] != ("sign", "."):
+            return term
+        self.at += 1
+        kind, text = self.rows[self.at]
+        self.at += 1
+        if term.sort is not Sort.BITS or kind != "name" or text not in ("toNat", "toInt"):
+            raise ExpressionError(f"{show(term)}.{text} has no meaning here")
+        bits = int(lean_type.split()[1])
+        signed = text == "toInt"
+        return self.make("signed" if signed else "unsigned", N, (term,), value=bits,
+                         low=-(1 << bits - 1) if signed else 0, high=(1 << bits - signed) - 1)
+
+
+def parse(text: str, scope: Scope) -> Term:
+    """The condition or number the text stands for. Raises ``ExpressionError`` if it has no exact meaning."""
+    parser = _Parser(text, scope)
+    term = parser.implication()
+    if parser.rows[parser.at][0] != "end":
+        raise ExpressionError(f"did not expect {parser.rows[parser.at][1]!r}")
+    if term.sort is Sort.BITS:
+        parser.want(term, N)
+    return term
+
+
+def condition(text: str, scope: Scope) -> Term:
+    term = parse(text, scope)
+    if term.sort is not C:
+        raise ExpressionError(f"{show(term)!r} is {term.sort.value}, not a condition")
+    return term
+
+
+def amount(text: str, scope: Scope) -> Term:
+    term = parse(text, scope)
+    if term.sort is not N:
+        raise ExpressionError(f"{show(term)!r} is {term.sort.value}, not a number")
+    return term
+
+
+def _arithmetic(term: Term) -> Term:
+    """The term with the range its value can have."""
+    (a, b), low, high = term.args, None, None
+    if term.op == "+":
+        low = None if a.low is None or b.low is None else a.low + b.low
+        high = None if a.high is None or b.high is None else a.high + b.high
+    elif term.op == "-":
+        low = None if a.low is None or b.high is None else a.low - b.high
+        high = None if a.high is None or b.low is None else a.high - b.low
+    elif None not in (a.low, a.high, b.low, b.high):
+        corners = [x * y for x in (a.low, a.high) for y in (b.low, b.high)]  # type: ignore[operator]
+        low, high = min(corners), max(corners)
+    elif a.low is not None and b.low is not None and a.low >= 0 and b.low >= 0:
+        low = a.low * b.low
+    return replace(term, low=low, high=high)
+
+
+# Building and examining conditions
+
+def both(*parts: Term) -> Term:
+    result = parts[0]
+    for part in parts[1:]:
+        result = Term("∧", C, (result, part))
+    return result
+
+
+def implies(left: Term, right: Term) -> Term:
+    return Term("→", C, (left, right))
+
+
+def negated(term: Term) -> Term:
+    return term.args[0] if term.op == "¬" else Term("¬", C, (term,))
+
+
+def at_most(left: Term, right: Term) -> Term:
+    return Term("≤", C, (left, right))
+
+
+def at_least_one(term: Term) -> Term:
+    return Term("<", C, (Term("number", N, low=0, high=0), term))
+
+
+def _is_memory(term: Term) -> bool:
+    return term.op == "fact" and FACTS[term.name].memory
+
+
+def has_output(term: Term) -> bool:
+    """Whether the call can influence the value: the result, or memory after the call."""
+    return any(row.op == "result" or _is_memory(row) and not row.before for row in term.walk())
+
+
+def has_input(term: Term, place: bool = False) -> bool:
+    """Whether a value the caller supplies takes part. A pointer that only says where to look does not."""
+    if term.op == "parameter":
+        return not (place and term.sort is P)
+    if _is_memory(term) and term.before:
+        return True
+    return any(has_input(row, place or term.op == "fact" and row.sort is P) for row in term.args)
+
+
+def parameters_of(term: Term) -> frozenset[str]:
+    return frozenset(row.name for row in term.walk() if row.op == "parameter")
+
+
+def _spread(term: Term) -> Term:
+    """The same condition with ``¬`` moved inwards until only facts are negated."""
+    if term.op in ("∧", "∨", "→"):
+        return replace(term, args=tuple(_spread(row) for row in term.args))
+    if term.op != "¬":
+        return term
+    inner = term.args[0]
+    if inner.op == "¬":
+        return _spread(inner.args[0])
+    if inner.op == "∧":
+        return Term("∨", C, tuple(_spread(negated(row)) for row in inner.args))
+    if inner.op == "∨":
+        return Term("∧", C, tuple(_spread(negated(row)) for row in inner.args))
+    if inner.op == "→":
+        return Term("∧", C, (_spread(inner.args[0]), _spread(negated(inner.args[1]))))
+    return replace(inner, op=_OPPOSITE[inner.op]) if inner.op in _OPPOSITE else term
+
+
+def _parts(term: Term, op: str) -> list[Term]:
+    return [part for row in term.args for part in _parts(row, op)] if term.op == op else [term]
+
+
+def conclusions(term: Term) -> Iterator[Term]:
+    """The comparisons and facts a condition can be met by, leaving out what it only asks about."""
+    term = _spread(term)
+    if term.op in ("∧", "∨"):
+        for row in term.args:
+            yield from conclusions(row)
+    elif term.op == "→":
+        yield from conclusions(term.args[1])
+    else:
+        yield term
+
+
+def openings(term: Term) -> Iterator[Term]:
+    """The conditional parts and alternatives of a condition: where it can hold without saying much."""
+    term = _spread(term)
+    if term.op in ("→", "∨"):
+        yield term
+    for row in _parts(term, term.op) if term.op in ("∧", "∨") else term.args[1:] if term.op == "→" else ():
+        yield from openings(row)
+
+
+def situations(term: Term, given: tuple[Term, ...] = ()) -> tuple[Term, ...]:
+    """Conditions that have to occur somewhere, or the claim is true for want of a case.
+
+    An implication says something only when its left side happens. With alternatives, if one of
+    them always holds, the others are never needed and may be hiding that.
+    """
+    term = _spread(term)
+    if term.op == "∧":
+        rows = [item for row in term.args for item in situations(row, given)]
+    elif term.op == "→":
+        rows = [both(*given, term.args[0]), *situations(term.args[1], (*given, term.args[0]))]
+    elif term.op == "∨":
+        rows = [both(*given, negated(row)) for row in _parts(term, "∨")]
+    else:
+        rows = []
+    return tuple(dict.fromkeys(rows))
+
+
+def truth(term: Term, given: Iterable[Term] = ()) -> frozenset[bool]:
+    """The truth values the term can have when its comparisons and facts are otherwise unrelated.
+
+    ``{True}`` or ``{False}`` means it says nothing about the code. The empty set means that
+    ``given`` contradicts itself. Both values are returned when there are too many cases to try.
+    """
+    choices: dict[object, tuple[int, ...]] = {}
+    known, decide = [_table(row, choices) for row in given], _table(term, choices)
+    size = 1
+    for options in choices.values():
+        size *= len(options)
+        if size > _MAX_CASES:
+            return frozenset((True, False))
+    cases = (dict(zip(choices, case)) for case in product(*choices.values()))
+    return frozenset(decide(case) for case in cases if all(row(case) for row in known))
+
+
+_ORDER = MappingProxyType({"=": (0,), "≠": (-1, 1), "<": (-1,), "≤": (-1, 0), ">": (1,), "≥": (0, 1)})
+
+
+def _table(term: Term, choices: dict[object, tuple[int, ...]]) -> Callable[[dict[object, int]], bool]:
+    """A function from the outcome of every comparison and fact to the truth of the term.
+
+    ``choices`` collects those outcomes. A comparison has -1, 0 or 1 as its left side is less than,
+    equal to or more than its right side, without the outcomes the ranges of both sides rule out.
+    """
+    if term.op in ("∧", "∨", "→", "¬"):
+        first, *rest = (_table(row, choices) for row in term.args)
+        if term.op == "¬":
+            return lambda case: not first(case)
+        second = rest[0]
+        if term.op == "∧":
+            return lambda case: first(case) and second(case)
+        if term.op == "∨":
+            return lambda case: first(case) or second(case)
+        return lambda case: not first(case) or second(case)
+    if term.op not in _COMPARE:
+        choices[term] = (0, 1)
+        return lambda case: case[term] == 1
+    left, right = term.args
+    turned = repr(left) > repr(right)
+    key = (right, left) if turned else (left, right)
+    choices[key] = tuple(sorted(-row if turned else row for row in _outcomes(left, right)))
+    wanted = {-row if turned else row for row in _ORDER[term.op]}
+    return lambda case: case[key] in wanted
+
+
+def _outcomes(left: Term, right: Term) -> tuple[int, ...]:
+    if left == right:
+        return (0,)
+    if left.sort is P:
+        return (0, 1)
+    below = left.low is None or right.high is None or left.low < right.high
+    above = left.high is None or right.low is None or left.high > right.low
+    meet = (left.low is None or right.high is None or left.low <= right.high) and (
+        left.high is None or right.low is None or left.high >= right.low)
+    return (*((-1,) if below else ()), *((0,) if meet else ()), *((1,) if above else ()))
+
+
+# Printing
+
+_LEVEL = MappingProxyType({"→": 1, "∨": 2, "∧": 3, "¬": 4, **dict.fromkeys(_COMPARE, 5),
+                           "+": 6, "-": 6, "move+": 6, "move-": 6, "*": 7})
+
+
+def show(term: Term, before: bool = True) -> str:
+    """The one spelling of a term. ``before`` says whether facts describe memory before the call here."""
+    def part(row: Term, level: int) -> str:
+        text = show(row, before)
+        return f"({text})" if _LEVEL.get(row.op, 9) < level else text
+
+    if term.op == "number":
+        return str(term.value)
+    if term.op == "null":
+        return "null"
+    if term.op == "parameter":
+        return term.name
+    if term.op == "result":
+        return f"result.{term.name}" if term.name else "result"
+    if term.op in ("signed", "unsigned"):
+        return f"{show(term.args[0])}.{'toInt' if term.op == 'signed' else 'toNat'}"
+    if term.op == "fact":
+        if _is_memory(term) and term.before and not before:
+            return f"old({show(term, True)})"
+        return f"{term.name}({', '.join(show(row, before) for row in term.args)})"
+    if term.op == "¬":
+        return f"¬{part(term.args[0], 6 if term.args[0].op in _COMPARE else 4)}"
+    level = _LEVEL[term.op]
+    left, right = (level + 1, level) if term.op == "→" else (level, level + 1)
+    return f"{part(term.args[0], left)} {term.op.removeprefix('move')} {part(term.args[1], right)}"
+
+
+def lean(term: Term) -> str:
+    """The value in Lean. It means something only where ``defined`` holds."""
+    args = [lean(row) for row in term.args]
+    if term.op == "number":
+        return f"({term.value} : Int)"
+    if term.op == "null":
+        return NULL
+    if term.op in ("parameter", "result"):
+        text = term.name if term.op == "parameter" else f"{RESULT}.{term.name}" if term.name else RESULT
+        return f"({text} = true)" if term.sort is C else text
+    if term.op == "unsigned":
+        return f"(BitVec.toNat {args[0]} : Int)"
+    if term.op == "signed":
+        return f"(BitVec.toInt {args[0]})"
+    if term.op == "fact":
+        return FACTS[term.name].lean.format(*args, m=BEFORE if term.before else AFTER, before=BEFORE)
+    if term.op == "¬":
+        return f"(¬{args[0]})"
+    if term.op.startswith("move"):
+        return f"(moved' {args[0]} {args[1] if term.op == 'move+' else f'(-{args[1]})'})"
+    return f"({args[0]} {term.op} {args[1]})"
+
+
+def _all(*parts: str | None) -> str | None:
+    rows = [row for row in parts if row is not None]
+    return None if not rows else rows[0] if len(rows) == 1 else f"({' ∧ '.join(rows)})"
+
+
+def defined(term: Term) -> str | None:
+    """That everything the term reads is there, or None when it reads nothing that could be missing."""
+    if term.op in ("∧", "→", "∨"):
+        *earlier, last = term.args if term.op == "→" else _parts(term, term.op)
+        needed = defined(last)
+        for row in reversed(earlier):
+            if needed is not None:
+                needed = f"({lean(negated(row) if term.op == '∨' else row)} → {needed})"
+            needed = _all(defined(row), needed)
+        return needed
+    own = FACTS[term.name].defined if term.op == "fact" else ""
+    return _all(*(defined(row) for row in term.args),
+                own.format(*(lean(row) for row in term.args), m=BEFORE if term.before else AFTER) if own else None)
+
+
+def lean_condition(term: Term) -> str:
+    """The condition in Lean, false also when something it reads is not there."""
+    text = _all(defined(term), lean(term))
+    assert text is not None
+    return text
+
+
+def helpers(terms: Iterable[Term]) -> tuple[str, ...]:
+    """The Lean definitions the terms use, in a fixed order."""
+    wanted = {name for term in terms for row in term.walk()
+              for name in (("moved'",) if row.op.startswith("move") else
+                           FACTS[row.name].needs if row.op == "fact" else ())}
+    pending = list(wanted)
+    while pending:
+        for name in HELPERS[pending.pop()][1]:
+            if name not in wanted:
+                wanted.add(name)
+                pending.append(name)
+    return tuple(text for name, (text, _) in HELPERS.items() if name in wanted)
+
+
+_WORDS = MappingProxyType({"=": "equals", "≠": "is different from", "<": "is less than", "≤": "is at most",
+                           ">": "is more than", "≥": "is at least"})
+
+
+def say(term: Term, before: bool = True) -> str:
+    """The term in plain words."""
+    args = [say(row, before) for row in term.args]
+    if term.op == "number":
+        return f"{term.value} ({term.value:#x})" if term.value >= 4096 else str(term.value)
+    if term.op == "null":
+        return "null"
+    if term.op == "parameter":
+        return f"{term.name} is true" if term.sort is C else term.name
+    if term.op == "result":
+        text = {"": "the returned value", "1": "the first returned value", "2": "the second returned value"}[term.name]
+        return f"{text} is true" if term.sort is C else text
+    if term.op in ("signed", "unsigned"):
+        return f"{args[0]} ({term.op})"
+    if term.op == "fact":
+        text = FACTS[term.name].words.format(*args).replace("the the ", "the ")
+        if before or not _is_memory(term) or FACTS[term.name].after_only:
+            return text
+        return f"{text} ({'before' if term.before else 'after'} the call)"
+    if term.op == "¬":
+        return f"it is not true that [{args[0]}]"
+    if term.op == "→":
+        return f"if [{args[0]}] then [{args[1]}]"
+    if term.op in ("∧", "∨"):
+        rows = [say(row, before) for row in _parts(term, term.op)]
+        return (" and " if term.op == "∧" else " or ").join(f"[{row}]" for row in rows)
+    if term.op in _WORDS:
+        return f"{args[0]} {_WORDS[term.op]} {args[1]}"
+    sign = {"*": "×", "move+": "+", "move-": "-"}.get(term.op, term.op)
+    return f"({args[0]} {sign} {args[1]}{' bytes' if term.op.startswith('move') else ''})"
+
+
+def glossary(terms: Iterable[Term]) -> tuple[str, ...]:
+    """What each fact in the terms means exactly, and each fact those meanings mention."""
+    used = {row.name for term in terms for row in term.walk() if row.op == "fact"}
+    for name in reversed(FACTS):
+        if name in used:
+            used.update(re.findall(r"(\w+)\(p", FACTS[name].means))
+    letters = {name: {4: "p, n, q, k", 3: "p, q, n", 2: "p, k" if name == "aligned" else "p, n", 1: "p", 0: ""}[
+        len(fact.takes)] for name, fact in FACTS.items()}
+    return tuple(f"{name}({letters[name]}): {fact.means}" for name, fact in FACTS.items() if name in used)

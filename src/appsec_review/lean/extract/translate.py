@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import re
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -86,6 +87,8 @@ class Project:
         self.units: dict[str, Unit] = {}
         self.done: dict[tuple[str, str], Translated | Refused] = {}
         self._active: list[tuple[str, str]] = []
+        #: Whether a call from a unit could reach bodies that differ. Set when the whole build is known.
+        self.ambiguous: Callable[[str, str], bool] = lambda unit, symbol: False  # noqa: E731
 
     def add_unit(self, name: str, text: str) -> Unit:
         module = Module(text)
@@ -264,7 +267,7 @@ class _Translator:
                     if ins.name:
                         self.env[ins.name] = E("tainted")
                 except (Refuse, IRSyntaxError) as r:
-                    self.record(r if isinstance(r, Refuse) else Refuse(str(r)), ins.dbg)
+                    self.record(r if isinstance(r, Refuse) else Refuse("compiled form that could not be read", detail=str(r)), ins.dbg)
                     t = None
                     if ins.name:
                         self.env[ins.name] = E("tainted")
@@ -824,7 +827,7 @@ class _Translator:
         assert ins.args is not None and ins.ty is not None
         name = callee_name(ins)
         if not name:
-            raise Refuse("indirect call")
+            raise Refuse("inline assembly" if ins.info["callee"].kind == "asm" else "indirect call")
         if name.startswith("llvm."):
             return self.intrinsic(name, ins)
         if name == "__cxa_throw":
@@ -844,6 +847,8 @@ class _Translator:
         args = []
         target = self.p.find(self.u.name, name)
         if target is not None:
+            if target[0] != self.u.name and self.p.ambiguous(self.u.name, name):
+                raise Refuse("call to a function with several different definitions", detail=name)
             sub = self.p.translate(*target)
             if isinstance(sub, Refused):
                 r = sub.reasons[0]

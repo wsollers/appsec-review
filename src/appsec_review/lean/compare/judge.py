@@ -7,6 +7,7 @@ the result, so blocks are matched by how they are reached and never by address.
 from __future__ import annotations
 
 import json
+import re
 from collections.abc import Callable, Set
 from dataclasses import dataclass, field
 
@@ -111,6 +112,9 @@ def parse(line: str) -> tuple[str, Run]:
     if status == "ub":
         kind, fn, site = text.split(" ")
         return cid, Run("ub", kind=kind, site=(fn, int(site)))
+    if status == "stuck":
+        fn, site, why = text.split(" ", 2)
+        return cid, Run("stuck", why, site=(fn, int(site)))
     if status not in ("ok", "threw"):
         return cid, Run(status, text)
     words = text.split()
@@ -216,6 +220,31 @@ def same_outcome(a: Run, b: Run) -> bool:
     return (a.status, a.detail, a.values, a.regions, a.kind, sa) == (b.status, b.detail, b.values, b.regions, b.kind, sb)
 
 
+_ADDRESS = re.compile(r"0x[0-9a-f]+")
+_KIND_END = re.compile(r" on (?:unknown )?address\b|: | \(")
+
+
+def _said(report: dict) -> str:
+    """The start of a report without addresses, which change from run to run."""
+    return _ADDRESS.sub("0x?", report.get("message", ""))[:200]
+
+
+def native_kind(run: Run) -> str:
+    """What the native run reported, such as ``heap-buffer-overflow (write)``; empty without a report.
+
+    Use this, not the model's kind, to say which fault an input shows. A call can break two rules at
+    once, and the model and the sanitizer do not check them in the same order.
+    """
+    from_run = run if run.status == "report" else run.memory
+    if from_run is None or from_run.status != "report":
+        return ""
+    report = from_run.report
+    if report.get("tool") in ("signal", "exit", "broken"):
+        return str(report["tool"])
+    kind = re.sub(r"\d+", "N", _KIND_END.split(_said(report))[0]).strip()[:120]
+    return f"{kind} ({report['access']})" if "access" in report else kind
+
+
 def report_location(report: dict, contracts: Set[str]) -> tuple[str, int] | None:
     """The source line a report blames. Frames of code that a contract stands in for are skipped."""
     if report.get("file"):
@@ -246,7 +275,7 @@ def judge(native: Run, model: Run, relaxed: Run | None, case: Case) -> Verdict:
     if native.status == "report":
         if model.status == "aborted" and native.report.get("tool") in ("signal", "exit"):
             return Verdict("error")
-        return Verdict("mismatch", f"native reports {native.report.get('message', '')[:200]!r}, model does not")
+        return Verdict("mismatch", f"native reports {_said(native.report)!r}, model does not")
     if model.status != native.status:
         return Verdict("mismatch", f"model {model.status}, native {native.status}")
     if model.status == "threw" and model.detail != native.detail:
@@ -304,5 +333,5 @@ def judge_error(native: Run, model: Run, relaxed: Run | None, case: Case) -> Ver
         # The model checks bounds first and the sanitizer checks overlap first; the call breaks both.
         if report_location(native.report, case.contracts) == case.locate(model.site):
             return Verdict("error", f"{kind}, reported as overlap")
-    said = native.report.get("message", "")[:200] if native.status == "report" else "no error"
+    said = _said(native.report) if native.status == "report" else "no error"
     return Verdict("mismatch", f"model reports {kind} at {case.locate(model.site)}, native reports {said!r}")

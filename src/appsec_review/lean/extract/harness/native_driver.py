@@ -24,7 +24,11 @@ REPORT = re.compile(r"^\s*([0-9a-f]+):\s+(?:call|jmp)\w*\s+[0-9a-f]+ <__ubsan_ha
 BROKEN = re.compile(r"Sanitizer: CHECK failed")
 MEMORY = re.compile(r"^==\d+==(?:ERROR|WARNING): MemorySanitizer: (load of an indeterminate.*|use-of-uninit.*)$", re.M)
 ACCESS = re.compile(r"^(READ|WRITE) of size |The signal is caused by a (READ|WRITE) memory access", re.M)
-ASAN = re.compile(r"^==\d+==ERROR: AddressSanitizer: (.*)$", re.M)
+#: MemorySanitizer needs fixed address ranges. When the random layout occupies one, it restarts itself
+#: without randomization, which the container forbids. No case has run then, so another start is safe.
+NO_ROOM = re.compile(rb"CHECK failed: msan_linux\.cpp:\d+ .*personality")
+STARTS = 20
+ASAN = re.compile(r"^==\d+==ERROR: (?:Address|Memory)Sanitizer: (.*)$", re.M)
 
 
 def run(argv: list[str], cwd: str, timeout: int = 300) -> tuple[int, str]:
@@ -146,8 +150,11 @@ def execute(request: dict, name: str) -> dict | None:
     )
     env["MSAN_OPTIONS"] = common
     env["UBSAN_OPTIONS"] = "print_stacktrace=0:symbolize=0:halt_on_error=1:exitcode=78"
-    p = subprocess.run([f"./{name}", request["cases"], f"{name}.raw", f"{name}.coverage", f"{name}.stderr"],
-                       env=env, capture_output=True, timeout=request["timeout"], check=False)
+    argv = [f"./{name}", request["cases"], f"{name}.raw", f"{name}.coverage", f"{name}.stderr"]
+    for _ in range(STARTS):
+        p = subprocess.run(argv, env=env, capture_output=True, timeout=request["timeout"], check=False)
+        if not (p.returncode and NO_ROOM.search(p.stderr)):
+            break
     if p.returncode:
         text = p.stderr.decode("utf-8", "replace")[-2000:]
         return {"error": f"native runner {name} exited {p.returncode}", "detail": text}
