@@ -273,6 +273,20 @@ class Places:
             self._files[scope] = where[0] if where else ""
         return self._files[scope]
 
+    def start(self, name: str, internal: bool) -> tuple[str, int] | None:
+        """File and line of the definition, or None when other units can give the same one another line.
+
+        That is so for implicit members, which clang places where a unit first uses them.
+        """
+        ref = re.search(r" !dbg !(\d+)", self.m.defines[name][0])
+        node = self.m.di(int(ref[1])) if ref else None
+        where = self.m.location(int(ref[1])) if ref else None
+        if node is None or not where or not where[0] or where[1] < 1:
+            return None
+        if not internal and "DIFlagArtificial" in str(node.get("flags", "")):
+            return None
+        return posixpath.normpath(where[0]), where[1]
+
     def of(self, name: str) -> Place:
         lines = self.m.defines[name]
         ref = re.search(r" !dbg !(\d+)", lines[0])
@@ -324,6 +338,7 @@ class _Body:
     internal: bool
     definition: Definition
     build: str
+    start: tuple[str, int] | None
     own: int = 0
     targets: list[Key] = field(default_factory=list)
     external: tuple[str, ...] = ()
@@ -333,7 +348,8 @@ class Program:
     """All compiled bodies of a capture, with inline functions compiled many times counted once.
 
     ``keys`` maps every body to its inventory key and ``stands_for`` to the body that represents
-    it. Copies are merged only when they and everything they call are the same.
+    it. Copies are merged only when they have one definition in the source, and they and everything
+    they call are the same.
     """
 
     def __init__(self, capture: Capture, project: Project | None = None) -> None:
@@ -341,6 +357,7 @@ class Program:
         self.project = project or Project()
         self.incomplete: dict[str, str] = {}
         self.digests: dict[str, UnitDigests] = {}
+        self.places: dict[str, Places] = {}
         for path, unit in sorted(capture.units.items()):
             if unit.ir_path is None:
                 self.incomplete[path] = unit.error or "the unit did not compile"
@@ -348,6 +365,7 @@ class Program:
             try:
                 module = (self.project.units.get(path) or self.project.add_unit(path, unit.text())).module
                 self.digests[path] = UnitDigests(module, self._constant_elsewhere)
+                self.places[path] = Places(module)
             except (IRSyntaxError, IndexError) as e:
                 self.incomplete[path] = f"the compiled form could not be read: {e}"
         self._constants: dict[str, str | None] = {}
@@ -379,7 +397,8 @@ class Program:
             )  # fmt: skip
             for name, lines in m.defines.items():
                 internal = re.match(r"define (?:dso_local )?(?:internal|private) ", lines[0]) is not None
-                self.bodies[(path, name)] = _Body((path, name), name, internal, unit.function(name), build)
+                start = self.places[path].start(name, internal)
+                self.bodies[(path, name)] = _Body((path, name), name, internal, unit.function(name), build, start)
                 if not internal:
                     self._where.setdefault(name, []).append((path, name))
             for alias in m.aliases:
@@ -411,7 +430,7 @@ class Program:
         group: dict[Key, int] = {}
         for key, b in self.bodies.items():
             d = b.definition
-            own = (b.symbol, d.representation, d.types, b.build, b.external, d.indirect, b.internal)
+            own = (b.symbol, d.representation, d.types, b.build, b.external, d.indirect, b.internal, b.start)
             b.own = group[key] = numbers.setdefault(own, len(numbers))
         count = len(set(group.values()))
         while True:
@@ -492,14 +511,11 @@ def extractor_tool() -> Tool:
 
 
 def fingerprints(program: Program, origins: Origins) -> Iterator[FunctionFingerprint]:
-    places: dict[str, Places] = {}
     content: dict[str, bytes] = {}
     for name in sorted(program.by_key):
         key = program.by_key[name]
         body = program.bodies[key]
-        if key[0] not in places:
-            places[key[0]] = Places(program.digests[key[0]].m)
-        place = places[key[0]].of(key[1])
+        place = program.places[key[0]].of(key[1])
         path, outside = origins.locate(place.file) if place.file else (None, None)
         text = None
         if path is not None and outside is None and place.start is not None and place.end is not None:

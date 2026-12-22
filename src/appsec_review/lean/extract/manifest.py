@@ -324,18 +324,12 @@ class _Builder:
     def __post_init__(self) -> None:
         self.translator, self.support = translator_tool(), support_tool()
         self.outside = _Outside(self.program, self.graph, self.chain, self.origins)
-        self.places: dict[str, Places] = {}
         self.assumptions = {a.assumption_id: a for a in base_assumptions(self.chain, self.graph)}
         self.base = tuple(self.assumptions)
 
     def ids(self, keys: Iterable[str], scoped: Mapping[str, str]) -> dict[str, str]:
         given = {key: name for name, key in scoped.items()}
         return {key: given.get(key) or function_id(self.graph.rows[key]) for key in keys}
-
-    def place(self, unit: str) -> Places:
-        if unit not in self.places:
-            self.places[unit] = Places(self.program.digests[unit].m)
-        return self.places[unit]
 
     def note(self, item: ExternalAssumption) -> str:
         old = self.assumptions.setdefault(item.assumption_id, item)
