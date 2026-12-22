@@ -21,21 +21,24 @@ from appsec_review.jobs.artifacts import (
     INDEPENDENT_CLUB_VERIFICATION,
     LEAN_CLAIM_INTAKE,
     LEAN_CLAIM_SET,
+    LEAN_SNAPSHOT_INVENTORY,
     REVIEW_INTAKE,
 )
 from appsec_review.jobs.cataloging import source_fingerprint
 from appsec_review.jobs.job_lean_finding_verification.run_claims import read_run_claims, run_snapshot
+from appsec_review.jobs.job_lean_model_generation.settings import JOB_ID as MODEL_JOB_ID
+from appsec_review.jobs.job_lean_model_generation.settings import ModelGenerationSettings, PreviousRound
 from appsec_review.lean.claim_intake_settings import LeanClaimIntakeSettings
 from appsec_review.lean.contracts import validate_lean_document
-from appsec_review.lean.determination.bundle import INDEX_NAME, RoundBundle, is_located, load_bundle
+from appsec_review.lean.determination.bundle import INDEX_NAME, is_located, load_bundle
 from appsec_review.lean.determination.claims import ClaimSet
-from appsec_review.lean.determination.continuity import ClaimOrigin, JoinedClaim, join_claims
+from appsec_review.lean.determination.continuity import ClaimOrigin, FollowedRound, JoinedClaim, join_claims
 from appsec_review.lean.determination.identity import SnapshotRef
 from appsec_review.lean.determination.intake import SourceTree, combine
 from appsec_review.lean.determination.inventory import CallGraph, SnapshotInventory
-from appsec_review.lean.determination.upkeep import follow_claims
 from appsec_review.lean.determination.vocabulary import ClaimGap, ExclusionReason, TraceStatus
 from appsec_review.runtime import Artifact, Job, JobContext, TargetAccess, Unit, UnitContext, UnitExecutor
+from appsec_review.runtime.configuration import configuration_snapshot
 from appsec_review.storage.atomic import canonical_json_sha256
 
 from .current_code import (
@@ -46,11 +49,11 @@ from .current_code import (
     read_inventory,
     search_removed,
 )
-from .sources import ScannedCommit, SourceReading, pinned_path, read_list, read_pinned, read_scan
+from .sources import ScannedCommit, SourceReading, outside_target, read_list, read_pinned, read_scan
 
 JOB_ID = "job_lean_claim_intake"
 CONSUMES = dedup_artifacts(*SOURCE_CONTEXT_ARTIFACTS, REVIEW_INTAKE, HISTORY_DOCUMENTS, CLAIM_LEDGER,
-                           INDEPENDENT_CLUB_VERIFICATION)
+                           INDEPENDENT_CLUB_VERIFICATION, LEAN_SNAPSHOT_INVENTORY)
 PRODUCES = (LEAN_CLAIM_SET, LEAN_CLAIM_INTAKE)
 TOPOLOGY = {"collect": ("claims",)}
 UNIT_ID = "collect.claims"
@@ -113,21 +116,43 @@ def _read_sources(context: JobContext, settings: LeanClaimIntakeSettings, source
     return found
 
 
-def _previous_round(context: JobContext, settings: LeanClaimIntakeSettings, target: str) -> RoundBundle | None:
-    if settings.previous_round is None:
-        return None
-    path = pinned_path(context.repository_root, _target_root(context), settings.previous_round)
-    previous = load_bundle(path.parent if path.name == INDEX_NAME else path, settings.previous_round.sha256)
-    if previous.claims.target != target:
-        raise ValueError(f"the previous round is about target {previous.claims.target}, not {target}")
-    return previous
+def _model_settings(context: JobContext) -> ModelGenerationSettings:
+    """The settings every Lean job shares: the target's name and the previous rounds."""
+    document = configuration_snapshot(context.run_root, context.resolved_config_sha256).document
+    return ModelGenerationSettings.from_mapping(document["jobs"][MODEL_JOB_ID]["settings"])
 
 
-def _claim_row(row: JoinedClaim, graph: CallGraph | None, definitions: Mapping[str, int | None]) -> dict[str, Any]:
+def _inventories(context: JobContext, source: _Source) -> dict[str, SnapshotInventory]:
+    """The function inventory of each build profile, in the order of their names."""
+    rows = [read_inventory(raw, source.snapshot, source.tree, source.commit)
+            for _, raw in context.read_json_inputs(LEAN_SNAPSHOT_INVENTORY)]
+    result = {row.build_profile: row for row in sorted(rows, key=lambda row: row.build_profile)}
+    if len(result) != len(rows):
+        raise ValueError("two function inventories are of the same build profile")
+    return result
+
+
+def _previous_round(context: JobContext, configured: PreviousRound, target: str, graphs: Mapping[str, CallGraph]
+                    ) -> FollowedRound:
+    path = outside_target(context.repository_root, _target_root(context), configured.path)
+    bundle = load_bundle(path.parent if path.name == INDEX_NAME else path, configured.sha256)
+    if bundle.claims.target != target:
+        raise ValueError(f"the previous round is about target {bundle.claims.target}, not {target}")
+    if bundle.contract.contract_id != configured.contract_id:
+        raise ValueError(f"the previous round configured for {configured.contract_id} is about component "
+                         f"{bundle.contract.contract_id}")
+    profile = bundle.inventory.build_profile
+    if profile not in graphs:
+        raise ValueError(f"the claims of round {bundle.record.round_id} cannot be followed to the current code: "
+                         f"the run has no function inventory of build profile {profile}")
+    return FollowedRound.of(bundle, graphs[profile])
+
+
+def _claim_row(row: JoinedClaim, graphs: Iterable[CallGraph], definitions: Mapping[str, int | None]) -> dict[str, Any]:
     reported, followed = row.reported, row.followed
     return {
         "claim_id": row.claim.claim_id, "source_id": row.claim.source_id, "origin": row.origin.value,
-        "in_compiled_code": None if graph is None else is_located(row.claim, graph),
+        "compiled_in": [graph.inventory.build_profile for graph in graphs if is_located(row.claim, graph)],
         "reported": None if reported is None else {
             "claim_id": reported.claim_id, "source_finding_id": reported.source_finding_id,
             "locations": [asdict(place) for place in reported.locations]},
@@ -165,15 +190,15 @@ def _search_row(row: RemovalSearch) -> dict[str, Any]:
 
 
 def _gaps(claims: ClaimSet, rows: Sequence[JoinedClaim], readings: Iterable[SourceReading], source: _Source,
-          inventory: SnapshotInventory | None, definitions: Mapping[str, int | None]) -> list[dict[str, Any]]:
+          inventories: Mapping[str, SnapshotInventory], definitions: Mapping[str, int | None]) -> list[dict[str, Any]]:
     """What keeps claims from being decided. The records concerned are named in the intake document."""
     found: list[tuple[GapCode, str, str | None]] = []
     if source.commit.commit is None:
         found.append((GapCode.PROVENANCE_UNAVAILABLE,
                       f"the target's commit is not established: {source.commit.detail}", None))
-    if inventory is None:
+    if not inventories:
         found.append((GapCode.INPUT_UNAVAILABLE,
-                      "no function inventory is configured, so claims were not matched to compiled code", None))
+                      "no function inventory was published, so claims were not matched to compiled code", None))
     for reading in readings:
         name = reading.part.source.source_id
         if reading.ignored_fields:
@@ -206,24 +231,20 @@ def _gaps(claims: ClaimSet, rows: Sequence[JoinedClaim], readings: Iterable[Sour
 def _collect(unit: UnitContext) -> Mapping[str, Any]:
     context = unit.job
     settings = LeanClaimIntakeSettings.from_mapping(context.config.settings)
-    target = settings.target or _target_root(context).name
+    shared = _model_settings(context)
+    target = shared.target or _target_root(context).name
     source = _source(context, target)
-    inventory = None if settings.inventory is None else read_inventory(
-        read_pinned(context.repository_root, source.root, settings.inventory), source.snapshot, source.tree,
-        source.commit)
+    inventories = _inventories(context, source)
     # New and followed claims then name the same snapshot, with both of its identities.
-    graph = None if inventory is None else CallGraph(replace(inventory, snapshot=source.snapshot))
+    graphs = {name: CallGraph(replace(row, snapshot=source.snapshot)) for name, row in inventories.items()}
     readings = _read_sources(context, settings, source)
-    previous = _previous_round(context, settings, target)
-    followed = follow_claims(previous, graph) if previous is not None and graph is not None else {}
-    rows, parts = join_claims([row.part for row in readings], previous, followed, graph)
+    previous = [_previous_round(context, row, target, graphs) for row in shared.previous_rounds]
+    if not readings and not previous:
+        raise ValueError("no source of findings is configured")
+    rows, parts = join_claims([row.part for row in readings], previous, tuple(graphs.values()))
     unnamed = combine("claims", target, parts)
     claims = replace(unnamed, claim_set_id=f"claims-{unnamed.identity_sha256[:16]}")
-    searches: tuple[RemovalSearch, ...] = ()
-    definitions: dict[str, int | None] = {}
-    if previous is not None and graph is not None:
-        searches, definitions = search_removed(rows, (previous.inventory, *previous.kept_inventories),
-                                               graph.inventory, TargetFiles(source.root))
+    searches, definitions = search_removed(rows, previous, TargetFiles(source.root))
     of_source = {row.part.source.source_id: row for row in readings}
     document = {
         "schema": LEAN_CLAIM_INTAKE.schema, "run_id": context.run_id, "target": target,
@@ -231,13 +252,14 @@ def _collect(unit: UnitContext) -> Mapping[str, Any]:
         "snapshot": asdict(source.snapshot),
         "commit": {"basis": source.commit.basis.value, "detail": source.commit.detail,
                    "files_matched": source.commit.files_matched, "files_in_commit": source.commit.files_in_commit},
-        "inventory": None if inventory is None else {"id": inventory.ref.id, "sha256": inventory.ref.sha256},
-        "previous_round": None if previous is None else {"id": previous.ref.id, "sha256": previous.ref.sha256},
+        "inventories": [{"build_profile": name, **asdict(row.ref)} for name, row in inventories.items()],
+        "previous_rounds": [{"contract_id": row.bundle.contract.contract_id, **asdict(row.bundle.ref)}
+                            for row in previous],
         "sources": [_source_row(row.source_id, claims, rows, of_source.get(row.source_id)) for row in claims.sources],
-        "claims": [_claim_row(row, graph, definitions) for row in rows],
+        "claims": [_claim_row(row, graphs.values(), definitions) for row in rows],
         "source_searches": [_search_row(row) for row in searches],
     }
-    gaps = _gaps(claims, rows, readings, source, inventory, definitions)
+    gaps = _gaps(claims, rows, readings, source, inventories, definitions)
     context.write_json(LEAN_CLAIM_SET, LEAN_CLAIM_SET.pattern, claims.to_dict())
     context.write_json(LEAN_CLAIM_INTAKE, LEAN_CLAIM_INTAKE.pattern, document)
     return {

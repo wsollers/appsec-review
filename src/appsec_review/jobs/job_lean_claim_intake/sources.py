@@ -56,17 +56,19 @@ class SourceReading:
     scanned_commit: ScannedCommit | None = None
 
 
-def pinned_path(repository_root: Path, target_root: Path, file: PinnedPath) -> Path:
-    """Where the file is. The target is untrusted, so nothing is configured from inside it."""
-    root = Path(repository_root).resolve()
-    path = (root / file.path).resolve()
-    if not path.is_relative_to(root) or path.is_relative_to(Path(target_root).resolve()):
-        raise ValueError(f"{file.path} must be inside the repository and outside the target")
-    return path
+def outside_target(repository_root: Path, target_root: Path, path: str) -> Path:
+    """Where a configured path is. The target is untrusted, so nothing is configured from inside it."""
+    found = (Path(repository_root) / path).resolve()
+    if found.is_relative_to(Path(target_root).resolve()):
+        raise ValueError(f"{path} must be outside the target")
+    return found
 
 
 def read_pinned(repository_root: Path, target_root: Path, file: PinnedPath) -> bytes:
-    content = pinned_path(repository_root, target_root, file).read_bytes()
+    path = outside_target(repository_root, target_root, file.path)
+    if not path.is_relative_to(Path(repository_root).resolve()):
+        raise ValueError(f"{file.path} must be inside the repository")
+    content = path.read_bytes()
     if sha256(content).hexdigest() != file.sha256:
         raise ValueError(f"{file.path} does not have the configured SHA-256")
     return content

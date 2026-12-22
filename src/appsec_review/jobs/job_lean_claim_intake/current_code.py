@@ -5,15 +5,14 @@ have to be known for one snapshot before the two can be compared.
 """
 from __future__ import annotations
 
-from collections.abc import Iterable, Iterator, Mapping
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
-import json
 from pathlib import Path
 from typing import Any
 
 from appsec_review.jobs.cataloging import _walk_files
-from appsec_review.lean.determination.continuity import JoinedClaim
+from appsec_review.lean.determination.continuity import FollowedRound, JoinedClaim
 from appsec_review.lean.determination.identity import DocumentRef, SnapshotRef, lines_sha256
 from appsec_review.lean.determination.intake import SourceTree
 from appsec_review.lean.determination.inventory import SnapshotInventory
@@ -77,10 +76,10 @@ def established_commit(review_intake: Mapping[str, Any], history: Iterable[objec
                         row["tree_entry_count"])
 
 
-def read_inventory(content: bytes, snapshot: SnapshotRef, tree: SourceTree, commit: CommitRecord
+def read_inventory(raw: Mapping[str, Any], snapshot: SnapshotRef, tree: SourceTree, commit: CommitRecord
                    ) -> SnapshotInventory:
     """The inventory, refused unless it is of this source and every function's text is where it says."""
-    inventory = SnapshotInventory.from_mapping(json.loads(content))
+    inventory = SnapshotInventory.from_mapping(raw)
     if not inventory.snapshot.same_source(snapshot):
         about = inventory.snapshot.git_sha or inventory.snapshot.content_sha256
         raise ValueError(f"the function inventory is of {inventory.snapshot.target} {about}, and this run is not "
@@ -123,25 +122,25 @@ class RemovalSearch:
     links: int
 
 
-def search_removed(rows: Iterable[JoinedClaim], before: Iterable[SnapshotInventory], after: SnapshotInventory,
-                   files: TargetFiles) -> tuple[tuple[RemovalSearch, ...], dict[str, int | None]]:
+def search_removed(rows: Iterable[JoinedClaim], rounds: Sequence[FollowedRound], files: TargetFiles
+                   ) -> tuple[tuple[RemovalSearch, ...], dict[str, int | None]]:
     """Look in the source for code that is compiled nowhere now, and say how many definitions remain.
 
-    ``before`` holds the inventories that may have the code, in the order to try them. A claim whose
-    count is ``None`` or above zero must not be called removed.
+    A claim whose count is ``None`` or above zero must not be called removed.
     """
     lost = {row.claim.claim_id: row.followed.functions for row in rows
             if row.followed is not None and row.followed.status is TraceStatus.REMOVED}
     remaining: dict[str, int | None] = {}
     searches = []
-    for inventory in before if lost else ():
+    for earlier, inventory in ((row, item) for row in rounds
+                               for item in (row.bundle.inventory, *row.bundle.kept_inventories)):
         by_key = {row.key: row for row in inventory.functions}
         names = {claim_id: {source_name(by_key[key]) for key in functions} for claim_id, functions in lost.items()
-                 if functions and by_key.keys() >= set(functions)}
+                 if claim_id in earlier.claims and functions and by_key.keys() >= set(functions)}
         if not names:
             continue
         found = find_definitions((name for row in names.values() for name in row if name is not None), files,
-                                 before=inventory, after=after)
+                                 before=inventory, after=earlier.graph.inventory)
         searches.append(RemovalSearch(inventory.ref, found, files.links))
         for claim_id, wanted in names.items():
             remaining[claim_id] = found.remaining(wanted)

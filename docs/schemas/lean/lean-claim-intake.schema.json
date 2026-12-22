@@ -12,8 +12,8 @@
     "claim_set",
     "snapshot",
     "commit",
-    "inventory",
-    "previous_round",
+    "inventories",
+    "previous_rounds",
     "sources",
     "claims",
     "source_searches"
@@ -80,25 +80,61 @@
         }
       }
     },
-    "inventory": {
-      "oneOf": [
-        {
-          "$ref": "#/$defs/reference"
-        },
-        {
-          "type": "null"
+    "inventories": {
+      "type": "array",
+      "maxItems": 1024,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "build_profile",
+          "id",
+          "sha256"
+        ],
+        "properties": {
+          "build_profile": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
         }
-      ]
+      },
+      "description": "The function inventory of each build profile that the claims were compared with."
     },
-    "previous_round": {
-      "oneOf": [
-        {
-          "$ref": "#/$defs/reference"
-        },
-        {
-          "type": "null"
+    "previous_rounds": {
+      "type": "array",
+      "maxItems": 1024,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "contract_id",
+          "id",
+          "sha256"
+        ],
+        "properties": {
+          "contract_id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "id": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
         }
-      ]
+      },
+      "description": "The earlier round of each component. sha256 is the digest of its bundle.json."
     },
     "sources": {
       "type": "array",
@@ -335,7 +371,7 @@
         "claim_id",
         "source_id",
         "origin",
-        "in_compiled_code",
+        "compiled_in",
         "reported",
         "changed_fields",
         "followed",
@@ -361,12 +397,14 @@
           ],
           "description": "carried: a claim of the previous round that no source reported this round."
         },
-        "in_compiled_code": {
-          "type": [
-            "boolean",
-            "null"
-          ],
-          "description": "Whether the current inventory has a function at the claim's place; null without an inventory."
+        "compiled_in": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "description": "The build profiles in which every place of the claim is in a compiled function."
         },
         "reported": {
           "oneOf": [

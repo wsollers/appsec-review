@@ -18,6 +18,7 @@ from .identity import SnapshotRef, SourceLocation
 from .intake import SourceClaims
 from .inventory import CallGraph
 from .tracing import FollowedClaim, functions_at
+from .upkeep import follow_claims
 from .vocabulary import TraceStatus
 
 CARRIED_SOURCE_PREFIX = "previous-round-"
@@ -30,6 +31,19 @@ class ClaimOrigin(StrEnum):
     NEW = "new"
     CONTINUED = "continued"
     CARRIED = "carried"
+
+
+@dataclass(frozen=True, slots=True)
+class FollowedRound:
+    """A saved round, and each of its claims by ID in the current code that ``graph`` describes."""
+
+    bundle: RoundBundle
+    graph: CallGraph
+    claims: Mapping[str, FollowedClaim]
+
+    @classmethod
+    def of(cls, bundle: RoundBundle, graph: CallGraph) -> FollowedRound:
+        return cls(bundle, graph, follow_claims(bundle, graph))
 
 
 @dataclass(frozen=True, slots=True)
@@ -88,15 +102,17 @@ def _weaknesses(claim: Claim) -> set[str]:
 
 
 class _Joiner:
-    def __init__(self, parts: Sequence[SourceClaims], previous: RoundBundle | None,
-                 followed: Mapping[str, FollowedClaim], graph: CallGraph | None) -> None:
-        self.parts, self.followed, self.graph = parts, followed, graph
-        self.earlier = {row.claim_id: row for row in previous.claims.claims} if previous else {}
-        if set(self.earlier) != set(followed):
-            raise ValueError("every claim of the previous round must be followed to the current code")
-        self.earlier_sources = {row.source_id: row for row in previous.claims.sources} if previous else {}
+    def __init__(self, parts: Sequence[SourceClaims], previous: Sequence[FollowedRound],
+                 graphs: Sequence[CallGraph]) -> None:
+        self.parts, self.graphs = parts, graphs
+        self.earlier: dict[str, Claim] = {}
+        self.followed: dict[str, FollowedClaim] = {}
+        self.earlier_sources: dict[str, ClaimSource] = {}
+        self.earlier_sets: dict[str, str] = {}
+        for row in previous:
+            self._add_round(row)
         self.sources = {row.source.source_id: row.source for row in parts}
-        self.old_functions = {row.key for row in previous.inventory.functions} if previous else frozenset()
+        self.old_functions = {item.key for row in previous for item in row.bundle.inventory.functions}
         self.reported_ids = {claim.claim_id for row in parts for claim in row.claims}
         self.assigned: set[str] = set()
         self.continued: set[str] = set()
@@ -104,25 +120,38 @@ class _Joiner:
         self.by_content: defaultdict[str, list[Claim]] = defaultdict(list)
         for claim in self.earlier.values():
             self.families[_stem(claim.claim_id)].append(claim)
-            for digest in {claim.content_sha256, followed[claim.claim_id].claim.content_sha256}:
+            for digest in {claim.content_sha256, self.followed[claim.claim_id].claim.content_sha256}:
                 self.by_content[digest].append(claim)
+
+    def _add_round(self, row: FollowedRound) -> None:
+        """Rounds of several components share their claims, and each planner needs its own followed claim."""
+        sources = {source.source_id: source for source in row.bundle.claims.sources}
+        for claim in row.bundle.claims.claims:
+            claim_id, followed = claim.claim_id, row.claims[claim.claim_id]
+            known = self.followed.setdefault(claim_id, followed)
+            if known.claim.content_sha256 != followed.claim.content_sha256:
+                raise ValueError(f"the previous rounds disagree about claim {claim_id}, so no single claim "
+                                 "can continue it")
+            if known is followed:
+                self.earlier[claim_id] = claim
+                self.earlier_sources[claim_id] = sources[claim.source_id]
+                self.earlier_sets[claim_id] = row.bundle.claims.identity_sha256
 
     def functions(self, claim: Claim) -> frozenset[str]:
         """The compiled functions a report is about, when it is about the current code."""
-        if self.graph is None or not _same_source(claim.snapshot, self.graph.inventory.snapshot):
-            return frozenset()
-        return frozenset(key for place in claim.locations for key in functions_at(place, self.graph))
+        return frozenset(key for graph in self.graphs if _same_source(claim.snapshot, graph.inventory.snapshot)
+                         for place in claim.locations for key in functions_at(place, graph))
 
     def _is_same_record(self, report: Claim, earlier: Claim) -> bool:
         """Whether both were read from the same entry of the same file."""
-        now, then = self.sources[report.source_id], self.earlier_sources[earlier.source_id]
+        now, then = self.sources[report.source_id], self.earlier_sources[earlier.claim_id]
         return now == then and report.source_finding_id == earlier.source_finding_id
 
     def _continues(self, report: Claim, earlier: Claim, functions: frozenset[str]) -> bool:
         followed = self.followed[earlier.claim_id]
         if _wording(report) != _wording(earlier):
             return False
-        if _is_lost(followed) and self.graph is not None and is_located(report, self.graph):
+        if _is_lost(followed) and any(is_located(report, graph) for graph in self.graphs):
             # Only this report can still be decided, so it must not disappear into a lost claim.
             return False
         return (self._is_same_record(report, earlier)
@@ -185,7 +214,10 @@ class _Joiner:
         for claim_id in self.earlier:
             if claim_id not in self.continued:
                 followed = self.followed[claim_id]
-                source_id = f"{CARRIED_SOURCE_PREFIX}{followed.claim.source_kind.value}"
+                source_id = (f"{CARRIED_SOURCE_PREFIX}{self.earlier_sets[claim_id][:12]}-"
+                             f"{followed.claim.source_kind.value}")
+                self.sources[source_id] = ClaimSource(source_id, followed.claim.source_kind,
+                                                      self.earlier_sets[claim_id], 0)
                 rows.append(JoinedClaim(replace(followed.claim, source_id=source_id), ClaimOrigin.CARRIED,
                                         followed=followed))
         return self._name_repeats(rows)
@@ -219,23 +251,22 @@ class _Joiner:
         return named
 
 
-def join_claims(parts: Sequence[SourceClaims], previous: RoundBundle | None = None,
-                followed: Mapping[str, FollowedClaim] | None = None,
-                graph: CallGraph | None = None) -> tuple[tuple[JoinedClaim, ...], tuple[SourceClaims, ...]]:
+def join_claims(parts: Sequence[SourceClaims], previous: Sequence[FollowedRound] = (),
+                graphs: Sequence[CallGraph] = ()) -> tuple[tuple[JoinedClaim, ...], tuple[SourceClaims, ...]]:
     """Every claim of the new round, and the same claims by source, ready for ``combine``.
 
-    ``followed`` comes from ``follow_claims``. Earlier claims that no source reports are carried
-    under a source of their own, so that each is decided again and none ends silently.
+    ``previous`` has one round for each component and ``graphs`` one graph for each build profile of
+    the current source. Earlier claims that no source reports are carried under a source of their
+    own, so that each is decided again and none ends silently.
     """
     if any(row.source.source_id.startswith(CARRIED_SOURCE_PREFIX) for row in parts):
         raise ValueError(f"a source ID must not start with {CARRIED_SOURCE_PREFIX}")
-    rows = _Joiner(parts, previous, followed or {}, graph).join()
+    joiner = _Joiner(parts, previous, graphs)
+    rows = joiner.join()
     of_source: defaultdict[str, list[Claim]] = defaultdict(list)
     for row in rows:
         of_source[row.claim.source_id].append(row.claim)
     result = [replace(part, claims=tuple(of_source.pop(part.source.source_id, ()))) for part in parts]
-    for source_id, claims in of_source.items():
-        assert previous is not None
-        result.append(SourceClaims(ClaimSource(source_id, claims[0].source_kind, previous.claims.identity_sha256,
-                                               len(claims)), tuple(claims)))
+    result += [SourceClaims(replace(joiner.sources[source_id], records=len(claims)), tuple(claims))
+               for source_id, claims in of_source.items()]
     return tuple(rows), tuple(result)

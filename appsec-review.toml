@@ -4121,15 +4121,10 @@ workers = 1
 
 [jobs.job_lean_claim_intake.settings]
 enabled = false
-target = ""
 run_findings = true
 run_states = []
 lists = []
 sarif = []
-inventory = ""
-inventory_sha256 = ""
-previous_round = ""
-previous_round_sha256 = ""
 
 [jobs.job_lean_claim_intake.steps.collect]
 workers = 1
