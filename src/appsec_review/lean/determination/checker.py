@@ -161,9 +161,10 @@ class ProofCheck:
 class _GuardedExecutor(ContainerExecutor):
     """Runs containers whose code may be hostile.
 
-    The executor saves a container's output inside its scratch folder, where the container could have
-    left a link. What it left under those names is moved aside once it has stopped, before the host
-    writes there.
+    The executor saves a container's output in ``raw`` inside its scratch folder. A proof that takes
+    the permissions away from either folder would stop the host from writing, and would be reported as
+    a broken checker instead of being refused. So once the container has stopped, the scratch folder is
+    made writable again and whatever is called ``raw`` is moved aside.
     """
 
     def __init__(self, catalog: ContainerCatalog, run_root: Path) -> None:
@@ -187,16 +188,10 @@ class _GuardedExecutor(ContainerExecutor):
             if not stopped:
                 _default_runner(("docker", "kill", container), 60)
             assert self._scratch is not None
-            _move_aside(self._scratch, "raw", "execution.json")
+            self._scratch.chmod(0o700)
+            if os.path.lexists(self._scratch / "raw"):
+                os.rename(self._scratch / "raw", self._scratch / f"left-{uuid.uuid4().hex}")
         return outcome
-
-
-def _move_aside(folder: Path, *names: str) -> None:
-    folder.chmod(0o700)
-    for name in names:
-        if os.path.lexists(folder / name):
-            os.rename(folder / name, folder / f"left-{uuid.uuid4().hex}")
-    (folder / "raw").mkdir()
 
 
 def examine(reference: bytes, exported: bytes, statement: Name, theorem: Name) -> tuple[bytes, tuple[str, ...]]:
