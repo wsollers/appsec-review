@@ -17,6 +17,7 @@ from appsec_review.lean.contracts import (
 )
 
 JOB_ID = "job_lean_model_generation"
+DEFAULT_CONTRACTS_DIR = "data/lean/components"
 _SHA256 = re.compile(r"[0-9a-f]{64}")
 _MEMORY = re.compile(r"[1-9][0-9]{0,5}[mg]")
 
@@ -70,7 +71,7 @@ class PreviousRound:
 @dataclass(frozen=True, slots=True)
 class ModelGenerationSettings:
     enabled: bool = False
-    contracts_dir: str = "data/lean/components"
+    contracts_dir: str = DEFAULT_CONTRACTS_DIR
     target: str = ""
     previous_rounds: tuple[PreviousRound, ...] = ()
     memory: str = DEFAULT_MEMORY_LIMIT
@@ -88,7 +89,7 @@ class ModelGenerationSettings:
         enabled = raw.get("enabled", False)
         if type(enabled) is not bool:
             raise _refuse("enabled", "must be a boolean")
-        contracts_dir = _text(raw, "contracts_dir", cls.contracts_dir)
+        contracts_dir = _text(raw, "contracts_dir", DEFAULT_CONTRACTS_DIR)
         folder = PurePosixPath(contracts_dir)
         if not contracts_dir or "\\" in contracts_dir or folder.is_absolute() or ".." in folder.parts:
             raise _refuse("contracts_dir", "must be a folder inside the repository")
