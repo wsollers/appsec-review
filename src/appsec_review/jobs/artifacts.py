@@ -3359,6 +3359,37 @@ LEAN_VERIFICATION_CELLS = Artifact(
     description='Obligation formulation transcripts, candidate .lean files, and tool-lean kernel check receipts.',
 )
 
+# 43c. job_lean_claim_intake
+LEAN_CLAIM_SET = Artifact(
+    job='job_lean_claim_intake',
+    name='lean_claim_set',
+    pattern='lean-claim-set.json',
+    kind='json',
+    schema='appsec-review/lean-claim-set/1',
+    step='collect',
+    family='formal_verification',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='Every supplied, scanned, reviewed or earlier finding, as a claim to decide or a listed exclusion.',
+)
+LEAN_CLAIM_INTAKE = Artifact(
+    job='job_lean_claim_intake',
+    name='lean_claim_intake',
+    pattern='lean-claim-intake.json',
+    kind='json',
+    schema='appsec-review/lean-claim-intake/1',
+    step='collect',
+    family='formal_verification',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='Where each claim came from, how it was followed to this source and what remains of removed code.',
+)
 # 44. job_poc_generation
 POC_GENERATION_SUMMARY = Artifact(
     job='job_poc_generation',
@@ -3942,6 +3973,10 @@ ARTIFACTS_BY_JOB: Mapping[str, tuple[Artifact, ...]] = MappingProxyType({
         LEAN_FINDING_RESULTS,
         LEAN_FINDING_WITNESSES,
         LEAN_VERIFICATION_CELLS,
+    ),
+    "job_lean_claim_intake": (
+        LEAN_CLAIM_SET,
+        LEAN_CLAIM_INTAKE,
     ),
     "job_poc_generation": (
         POC_GENERATION_SUMMARY,

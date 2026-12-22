@@ -311,6 +311,22 @@ def _follow(claim: Claim, row: DeterminationResult, history: ClaimHistory | None
     return _Case(row, history, followed, code)
 
 
+def _cases(previous: RoundBundle, code: _Code) -> list[_Case]:
+    history = {row.claim_id: row for row in previous.history}
+    decided = {row.claim.id: row for row in previous.results}
+    return [_follow(row, decided[row.claim_id], history.get(row.claim_id), previous, code)
+            for row in previous.claims.claims]
+
+
+def follow_claims(previous: RoundBundle, graph: CallGraph) -> dict[str, FollowedClaim]:
+    """Each claim of the previous round, by ID, in the code ``graph`` describes.
+
+    ``plan_upkeep`` works out the same claims, so a claim set made from these must hold them unchanged.
+    """
+    code = _Code(CallGraph(previous.inventory), graph)
+    return {row.claim_id: case.followed for row, case in zip(previous.claims.claims, _cases(previous, code))}
+
+
 def _can_run_again(result: DeterminationResult, sources: Mapping[str, bytes]) -> bool:
     if result.outcome is Outcome.REFUTED:
         return result.proof is not None and result.proof.proof_source_sha256 in sources
@@ -456,10 +472,7 @@ def plan_upkeep(previous: RoundBundle, current: DecisionState,
     records, kept = _plan_correspondences(previous, code, current)
     models = [_plan_model(row, code, current) for row in previous.manifest.functions]
 
-    history = {row.claim_id: row for row in previous.history}
-    decided = {row.claim.id: row for row in previous.results}
-    cases = [_follow(row, decided[row.claim_id], history.get(row.claim_id), previous, code)
-             for row in previous.claims.claims]
+    cases = _cases(previous, code)
     repeated = repeated_claims(previous.claims, replace(
         previous.claims, claims=tuple(row.followed.claim for row in cases)))
     propositions, results = by_ref(previous.propositions), by_ref(previous.kept_results, previous.results)
