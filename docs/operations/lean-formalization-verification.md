@@ -3,7 +3,7 @@ title: "Lean formalization verification operations"
 kind: "operations"
 subsystem: "scanners and evidence collection"
 status: "current"
-jobs: ["job_lean_finding_verification", "job_lean_formalization"]
+jobs: ["job_lean_finding_verification", "job_lean_formalization", "job_lean_history"]
 last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 # Lean formalization verification operations
@@ -70,6 +70,13 @@ Both jobs are enabled by default in `appsec-review.toml` and parsed fail-closed 
 | `max_source_excerpt_files` | `512` | `1..10000` | Maximum `check-sources.sh` excerpt entries verified in Python. |
 | `max_negative_controls` | `32` | `1..512` | Maximum negative-control Lean modules checked for expected rejection. |
 | `require_leanchecker` | `true` | `bool` | Requires fresh `leanchecker` kernel environment replay on built `.olean` outputs. |
+
+### `[jobs.job_lean_history.settings]`
+
+Off by default. Keep baseline formalization enabled and submit explicit `assumptions` and
+`declarations` in the central configuration. See the [history guide](job_lean_history.md) for
+the contract, prior digest workflow and gap meanings. This job uses no Lean container and
+cannot substitute external evidence for the package axiom audit.
 
 ### `[jobs.job_lean_finding_verification.settings]`
 

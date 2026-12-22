@@ -231,7 +231,7 @@
 \vspace{7mm}
 
 \noindent
-\statcard{53}{Registered semantic jobs\\(49 enabled in review graph)}{evidence-accent}\hfill
+\statcard{54}{Registered semantic jobs\\(48 enabled in dev graph)}{evidence-accent}\hfill
 \statcard{31}{Read-only retrieval tools\\(MCP + in-process)}{result-accent}\hfill
 \statcard{51}{Enabled catalog images\\(4 bases, 11 build, 36 tools)}{response-accent}\hfill
 \statcard{16}{Runtime worker skills\\(41 registered roles)}{feedback-accent}
@@ -316,7 +316,7 @@ Authoritative repository sources: \code{AGENTS.md}, \code{docs/architecture/*}, 
     Build tool images, CodeQL, or sign & Sec.\ \ref{sec:containers-signing} & \code{containers/catalog.toml}, \code{docs/operations/signing.md} \\
     Run quality gates, pytest, or repair & Sec.\ \ref{sec:quality-testing} & \code{docs/development/quality-gates.md}, \code{docs/operations/recovery-repair.md} \\
     Sync docs or record deferred TODOs & Sec.\ \ref{sec:docs-prose} & \code{docs/docs-sync.json}, \code{docs/TODO.md}, \code{scripts/generate-docs.sh} \\
-    Inspect per-job visual dossiers (53) & Sec.\ \ref{sec:job-dossiers} & \code{docs/jobs/README.md}, \code{docs/jobs/markdown/*.md}, \code{docs/jobs/pdf/*.pdf} \\
+    Inspect per-job visual dossiers (54) & Sec.\ \ref{sec:job-dossiers} & \code{docs/jobs/README.md}, \code{docs/jobs/markdown/*.md}, \code{docs/jobs/pdf/*.pdf} \\
   \end{tabularx}
 \end{tcolorbox}
 
@@ -332,15 +332,15 @@ Authoritative repository sources: \code{AGENTS.md}, \code{docs/architecture/*}, 
 
 \subsection{Registered Jobs and Pipeline Stages}
 
-The runtime registry (\code{src/appsec\_review/runtime/registry.py}) registers \textbf{53 semantic jobs} partitioned into three dispatch classes (\code{DispatchClass} in \code{src/appsec\_review/runtime/job.py}):
+The runtime registry (\code{src/appsec\_review/runtime/registry.py}) registers \textbf{54 semantic jobs} partitioned into three dispatch classes (\code{DispatchClass} in \code{src/appsec\_review/runtime/job.py}):
 
 \begin{itemize}
-  \item \textbf{51 \code{review\_graph} jobs:} 49 enabled by default in the Dagster \code{wave1\_review} graph (including asynchronous \code{job\_lean\_formalization} and forked \code{job\_lean\_finding\_verification}), plus 2 opt-in C/C++ graph analyzers disabled by default in \code{appsec-review.toml} (\code{job\_cpg\_analysis} and \code{job\_svf\_alias\_analysis}; \code{job\_cbmc\_analysis} also opts in via \code{--cbmc}).
+  \item \textbf{52 \code{review\_graph} jobs:} 48 enabled in the dev recipe, plus four opt-in jobs: \code{job\_cpg\_analysis}, \code{job\_svf\_alias\_analysis}, \code{job\_cbmc\_analysis} and \code{job\_lean\_history}.
   \item \textbf{1 \code{internal\_transaction} job:} \code{job\_build\_iteration}, invoked as a bounded transaction inside \code{job\_project\_build} to execute iterative compile-fix attempts inside a selected build environment container.
   \item \textbf{1 \code{maintenance} job:} \code{job\_third\_party\_data\_sync}, which refreshes local vulnerability feeds (CWE, OSV, KEV, EPSS) outside the review DAG before offline runs.
 \end{itemize}
 
-The Dagster adapter (\code{src/appsec\_review/orchestration/dagster/adapter.py}) exposes four composite review pipelines: \code{wave1\_review} (full 49-job default review graph), \code{wave1\_collection} (deterministic collection prefix terminating at \code{job\_review\_data\_indexing}), \code{project\_build\_review} (build-focused slice), and \code{ci\_configuration\_review} (CI/workflow security slice), alongside \code{wave1\_error\_state} for explicit failure-state testing.
+The Dagster adapter (\code{src/appsec\_review/orchestration/dagster/adapter.py}) exposes four composite review pipelines: \code{wave1\_review} (full enabled review graph), \code{wave1\_collection} (deterministic collection prefix terminating at \code{job\_review\_data\_indexing}), \code{project\_build\_review} (build-focused slice), and \code{ci\_configuration\_review} (CI/workflow security slice), alongside \code{wave1\_error\_state} for explicit failure-state testing.
 
 \begin{table}[htbp]
   \centering
@@ -357,7 +357,7 @@ The Dagster adapter (\code{src/appsec\_review/orchestration/dagster/adapter.py})
     6 & Validate \& Report & Parallel \code{job\_poc\_generation} $\parallel$ \code{job\_remediation\_planning} $\to$ \code{job\_remediation\_validation}, then \code{job\_dossier\_publication}, \code{job\_final\_publication\_gate}, \code{job\_final\_report\_publication} (with \code{suite/truth\_audit.py} HTML parity gate), \code{job\_detailed\_finding\_report}, and \code{job\_openvex\_export}. \\
     \bottomrule
   \end{tabularx}
-  \caption{Six pipeline stages across the 51 \code{review\_graph} jobs.}
+  \caption{Six pipeline stages across the 52 \code{review\_graph} jobs, including optional Lean history after baseline formalization in stage 3.}
   \label{tab:pipeline-stages}
 \end{table}
 
@@ -634,8 +634,16 @@ Key top-level sections in \code{appsec-review.toml}:
   \item \code{[review\_policy]}: Evidence-adjudication gates, independent-family corroboration rules for \code{ship\_blocking}, and cost/turn bounds.
   \item \code{[turn\_limits]}: Retrieval window caps and \code{response\_remediation\_attempts = 3} (governing in-place validation-feedback retries across all 12 structured LLM jobs).
   \item \code{[signing]}: Image launch enforcement (\code{image\_enforcement = "disabled"} by default, or \code{"required"}), trust anchor directories, and statement stores.
-  \item \code{[jobs.<job\_id>]}: Typed configuration table for each of the 53 registered jobs (including \code{enabled = false} for opt-in \code{job\_cpg\_analysis}, \code{job\_svf\_alias\_analysis}, and \code{job\_cbmc\_analysis}).
+  \item \code{[jobs.<job\_id>]}: Typed configuration for each of the 54 registered jobs. Opt-in jobs use \code{enabled = false} in the base recipe.
 \end{itemize}
+
+\paragraph{Incremental Lean metadata.}
+\code{job\_lean\_history} reads only accepted baseline summary and coverage JSON plus the frozen
+owner contract. In \code{lean/history.py}, validate unique IDs and acyclic dependencies before
+hashing each declaration with its referenced assumptions, dependency digests and matched law
+metadata. Exclude previous digests and run IDs so independent declarations remain comparable.
+Keep the package axiom audit separate. Never use the resulting states to skip Lean replay or
+claim equivalence. See \code{docs/operations/job\_lean\_history.md} for the TOML submission.
 
 \subsection{Closed-Allowlist Profile Overlays (\code{profiles/*.toml})}
 
@@ -1086,7 +1094,7 @@ The build script mounts \code{docs/developer-guide.tex}, \code{docs/generated/de
 \end{notebox}
 
 % ============================================================================
-% SECTION 10: PER-JOB VISUAL ARCHITECTURE AND DATAFLOW DOSSIERS (53 JOBS)
+% SECTION 10: PER-JOB VISUAL ARCHITECTURE AND DATAFLOW DOSSIERS (54 JOBS)
 % ============================================================================
 \input{developer-guide-jobs.tex}
 

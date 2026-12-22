@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: ["job_lean_formalization"]
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "5c9ed7fb2b00d37d161e309252a99b0868c28035"
 ---
 
 # job_lean_formalization — Visual Architecture & Dataflow Dossier
@@ -21,7 +21,7 @@ last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 | **Steps / Tasks** | 4 steps / 4 tasks (max workers: `2`) |
 | **Accepted Inputs** | 5 artifacts (5 required, 0 optional) from 2 upstream producer(s) |
 | **Published Datasets** | 4 datasets (0 indexed, 4 artifact-only) |
-| **Downstream Consumers** | 2 job(s) consume sealed `current/out/` artifacts |
+| **Downstream Consumers** | 3 job(s) consume sealed `current/out/` artifacts |
 | **Retrieval Indexes / MCP** | None / `coverage`, `query_dataset_inventory` |
 | **Bound Tools** | Container: None · Internal: None |
 | **Model / Guidance** | None (deterministic / non-LLM) |
@@ -71,11 +71,13 @@ flowchart LR
   subgraph DOWN["Downstream Consumers"]
     DN0["job_final_publication_gate<br/>1 artifact(s)"]:::down
     DN1["job_lean_finding_verification<br/>3 artifact(s)"]:::down
+    DN2["job_lean_history<br/>2 artifact(s)"]:::down
   end
   UP0 --> ENGINE
   UP1 --> ENGINE
   SEAL --> DN0
   SEAL --> DN1
+  SEAL --> DN2
 ```
 
 ---
@@ -319,7 +321,8 @@ zero gaps:
 (`SUCCEEDED`, `NOT_APPLICABLE`, or `COMPLETED_WITH_GAPS` as admitted by policy) matches
 `source_fingerprint`, `job_config_sha256`, `input_identity`, and upstream `job_target_catalog`
 `current` bindings. Running `--restart-from-job job_lean_formalization` unlinks `current` on
-`job_lean_formalization`, `job_lean_finding_verification`, and their transitive downstream
+`job_lean_formalization`, `job_lean_finding_verification`, enabled
+[`job_lean_history`](../../operations/job_lean_history.md), and their transitive downstream
 consumers while preserving upstream catalog/build/review outputs and historical `attempt_<NNNN>`
 directories; the rerun rebuilds the entire formalization cleanly in a fresh `attempt_<NNNN>/`
 directory without partial module salvage. See [recovery and repair](../../operations/recovery-repair.md) and

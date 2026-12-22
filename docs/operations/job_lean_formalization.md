@@ -200,6 +200,7 @@ flowchart LR
   cache --> acc["acceptance.publish_handoff -> out/lean_formalization_summary/"]
   acc --> seal["chmod a-w + current -> attempt_<NNNN> + status.json + gaps.jsonl"]
   seal -. "optional=True" .-> fork["job_lean_finding_verification"]
+  seal -. "Summary and coverage only" .-> history["job_lean_history (opt-in)"]
 ```
 
 ## Model usage
@@ -254,7 +255,8 @@ zero gaps:
 (`SUCCEEDED`, `NOT_APPLICABLE`, or `COMPLETED_WITH_GAPS` as admitted by policy) matches
 `source_fingerprint`, `job_config_sha256`, `input_identity`, and upstream `job_target_catalog`
 `current` bindings. Running `--restart-from-job job_lean_formalization` unlinks `current` on
-`job_lean_formalization`, `job_lean_finding_verification`, and their transitive downstream
+`job_lean_formalization`, `job_lean_finding_verification`, enabled
+[`job_lean_history`](job_lean_history.md), and their transitive downstream
 consumers while preserving upstream catalog/build/review outputs and historical `attempt_<NNNN>`
 directories; the rerun rebuilds the entire formalization cleanly in a fresh `attempt_<NNNN>/`
 directory without partial module salvage. See [recovery and repair](recovery-repair.md) and

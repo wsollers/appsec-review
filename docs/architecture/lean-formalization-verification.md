@@ -3,7 +3,7 @@ title: "Lean formalization and forked finding verification"
 kind: "architecture"
 subsystem: "scanners and evidence collection"
 status: "current"
-jobs: ["job_lean_finding_verification", "job_lean_formalization"]
+jobs: ["job_lean_finding_verification", "job_lean_formalization", "job_lean_history"]
 last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 # Lean formalization and forked finding verification
@@ -46,6 +46,25 @@ troubleshooting commands, see the
 [Lean operations runbook](../operations/lean-formalization-verification.md). Historical pre-buildout
 explorations remain archived under [`docs/formal-verification/`](../formal-verification/sast-to-lean-and-proof-directed-fuzzing.md).
 
+## Optional metadata branch (`job_lean_history`)
+
+[Declaration history](../operations/job_lean_history.md) is a separate, disabled-by-default
+leaf. `TargetAccess.ACCEPTED_EVIDENCE` allows only the declared baseline summary and coverage
+as upstream artifacts. The other input is a typed contract in the frozen configuration.
+There is no target, compiled cache, model or container input. The job records canonical JSON
+digests of the two same-run documents and copies the package audit separately from owner
+assertions. It does not infer dependencies from Lean or treat an audit as evidence of an
+external premise.
+
+`lean/history.py` orders the authored dependency graph before hashing. Each digest includes the
+declaration and revision, sorted reference lists, complete referenced assumption records,
+dependency digests, package and toolchain, matched law summary and sorted fingerprints of
+linked excerpt metadata. Run IDs, unrelated laws, package-wide counts and previous digests do
+not enter the per-declaration hash. Only metadata covered by these inputs can invalidate it.
+The baseline provides no declaration-level proof identity; owners must revise the submission
+for unobserved changes. Missing takes precedence over stale, then unknown, then current.
+The [report schema](../schemas/lean/lean-history.schema.json) has no source verdict.
+
 ## 1. Baseline formalization verification (`job_lean_formalization`)
 
 Targets that maintain a first-party or companion Lean 4 study under `formalization/` bind their
@@ -86,6 +105,9 @@ that package without trusting target scripts or executing target code:
 ```mermaid
 flowchart LR
   cat["job_target_catalog"] --> form["job_lean_formalization (async off indexing path)"]
+  form -. "Summary and coverage" .-> history["job_lean_history (opt-in)"]
+  contract["Owner contract and prior digests"] --> history
+  history --> metadata["Declaration metadata only"]
   isr["job_inference_security_review"] --> fork["job_lean_finding_verification"]
   form --> fork
   isr --> rem["job_remediation_planning -> job_remediation_validation"]

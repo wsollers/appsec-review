@@ -557,6 +557,7 @@
           "history_documents",
           "history_signals",
           "history_tool_io",
+          "lean_history",
           "operator_exports",
           "raw_git_history"
         ]
@@ -593,6 +594,7 @@
         "state": "declared",
         "values": [
           "job_change_context_analysis",
+          "job_lean_history",
           "job_source_history_analysis"
         ]
       },
@@ -6022,6 +6024,60 @@
       "stage": "protected",
       "store": "retrieval",
       "target_access": "checkout"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "producer_evidence",
+      "bucket": "history",
+      "dataset": "lean_history",
+      "description": "External assumptions and incremental declaration provenance, not proof results.",
+      "family": "formal_verification",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": false,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_lean_history",
+      "producer_languages": {
+        "basis": "job_lean_history: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=artifact_only; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/lean-history/1",
+      "sensitivity": "internal",
+      "source": "docs/generated/inventory.json: jobs.job_lean_history.datasets",
+      "stage": "artifact_only",
+      "store": "retrieval",
+      "target_access": "accepted_evidence"
     },
     {
       "access": "sanitized_metadata_only",
@@ -21324,6 +21380,7 @@
         "job_change_context_analysis/change_context_documents",
         "job_change_context_analysis/change_context_tool_io",
         "job_change_context_analysis/operator_exports",
+        "job_lean_history/lean_history",
         "job_source_history_analysis/history_documents",
         "job_source_history_analysis/history_signals",
         "job_source_history_analysis/history_tool_io",
@@ -21331,6 +21388,7 @@
       ],
       "unbound_producers": [
         "job_change_context_analysis",
+        "job_lean_history",
         "job_source_history_analysis"
       ]
     },
@@ -21394,6 +21452,7 @@
         "job_change_context_analysis/change_context_documents",
         "job_change_context_analysis/change_context_tool_io",
         "job_change_context_analysis/operator_exports",
+        "job_lean_history/lean_history",
         "job_source_history_analysis/history_documents",
         "job_source_history_analysis/history_signals",
         "job_source_history_analysis/history_tool_io",
@@ -21401,6 +21460,7 @@
       ],
       "unbound_producers": [
         "job_change_context_analysis",
+        "job_lean_history",
         "job_source_history_analysis"
       ]
     },
@@ -21464,6 +21524,7 @@
         "job_change_context_analysis/change_context_documents",
         "job_change_context_analysis/change_context_tool_io",
         "job_change_context_analysis/operator_exports",
+        "job_lean_history/lean_history",
         "job_source_history_analysis/history_documents",
         "job_source_history_analysis/history_signals",
         "job_source_history_analysis/history_tool_io",
@@ -21471,6 +21532,7 @@
       ],
       "unbound_producers": [
         "job_change_context_analysis",
+        "job_lean_history",
         "job_source_history_analysis"
       ]
     },
@@ -21534,6 +21596,7 @@
         "job_change_context_analysis/change_context_documents",
         "job_change_context_analysis/change_context_tool_io",
         "job_change_context_analysis/operator_exports",
+        "job_lean_history/lean_history",
         "job_source_history_analysis/history_documents",
         "job_source_history_analysis/history_signals",
         "job_source_history_analysis/history_tool_io",
@@ -21541,6 +21604,7 @@
       ],
       "unbound_producers": [
         "job_change_context_analysis",
+        "job_lean_history",
         "job_source_history_analysis"
       ]
     },
@@ -21604,6 +21668,7 @@
         "job_change_context_analysis/change_context_documents",
         "job_change_context_analysis/change_context_tool_io",
         "job_change_context_analysis/operator_exports",
+        "job_lean_history/lean_history",
         "job_source_history_analysis/history_documents",
         "job_source_history_analysis/history_signals",
         "job_source_history_analysis/history_tool_io",
@@ -21611,6 +21676,7 @@
       ],
       "unbound_producers": [
         "job_change_context_analysis",
+        "job_lean_history",
         "job_source_history_analysis"
       ]
     },
@@ -21674,6 +21740,7 @@
         "job_change_context_analysis/change_context_documents",
         "job_change_context_analysis/change_context_tool_io",
         "job_change_context_analysis/operator_exports",
+        "job_lean_history/lean_history",
         "job_source_history_analysis/history_documents",
         "job_source_history_analysis/history_signals",
         "job_source_history_analysis/history_tool_io",
@@ -21681,6 +21748,7 @@
       ],
       "unbound_producers": [
         "job_change_context_analysis",
+        "job_lean_history",
         "job_source_history_analysis"
       ]
     },
@@ -21744,6 +21812,7 @@
         "job_change_context_analysis/change_context_documents",
         "job_change_context_analysis/change_context_tool_io",
         "job_change_context_analysis/operator_exports",
+        "job_lean_history/lean_history",
         "job_source_history_analysis/history_documents",
         "job_source_history_analysis/history_signals",
         "job_source_history_analysis/history_tool_io",
@@ -21751,6 +21820,7 @@
       ],
       "unbound_producers": [
         "job_change_context_analysis",
+        "job_lean_history",
         "job_source_history_analysis"
       ]
     },
@@ -21814,6 +21884,7 @@
         "job_change_context_analysis/change_context_documents",
         "job_change_context_analysis/change_context_tool_io",
         "job_change_context_analysis/operator_exports",
+        "job_lean_history/lean_history",
         "job_source_history_analysis/history_documents",
         "job_source_history_analysis/history_signals",
         "job_source_history_analysis/history_tool_io",
@@ -21821,6 +21892,7 @@
       ],
       "unbound_producers": [
         "job_change_context_analysis",
+        "job_lean_history",
         "job_source_history_analysis"
       ]
     },
@@ -21884,6 +21956,7 @@
         "job_change_context_analysis/change_context_documents",
         "job_change_context_analysis/change_context_tool_io",
         "job_change_context_analysis/operator_exports",
+        "job_lean_history/lean_history",
         "job_source_history_analysis/history_documents",
         "job_source_history_analysis/history_signals",
         "job_source_history_analysis/history_tool_io",
@@ -21891,6 +21964,7 @@
       ],
       "unbound_producers": [
         "job_change_context_analysis",
+        "job_lean_history",
         "job_source_history_analysis"
       ]
     },
@@ -21954,6 +22028,7 @@
         "job_change_context_analysis/change_context_documents",
         "job_change_context_analysis/change_context_tool_io",
         "job_change_context_analysis/operator_exports",
+        "job_lean_history/lean_history",
         "job_source_history_analysis/history_documents",
         "job_source_history_analysis/history_signals",
         "job_source_history_analysis/history_tool_io",
@@ -21961,6 +22036,7 @@
       ],
       "unbound_producers": [
         "job_change_context_analysis",
+        "job_lean_history",
         "job_source_history_analysis"
       ]
     },
@@ -22024,6 +22100,7 @@
         "job_change_context_analysis/change_context_documents",
         "job_change_context_analysis/change_context_tool_io",
         "job_change_context_analysis/operator_exports",
+        "job_lean_history/lean_history",
         "job_source_history_analysis/history_documents",
         "job_source_history_analysis/history_signals",
         "job_source_history_analysis/history_tool_io",
@@ -22031,6 +22108,7 @@
       ],
       "unbound_producers": [
         "job_change_context_analysis",
+        "job_lean_history",
         "job_source_history_analysis"
       ]
     },
@@ -22094,6 +22172,7 @@
         "job_change_context_analysis/change_context_documents",
         "job_change_context_analysis/change_context_tool_io",
         "job_change_context_analysis/operator_exports",
+        "job_lean_history/lean_history",
         "job_source_history_analysis/history_documents",
         "job_source_history_analysis/history_signals",
         "job_source_history_analysis/history_tool_io",
@@ -22101,6 +22180,7 @@
       ],
       "unbound_producers": [
         "job_change_context_analysis",
+        "job_lean_history",
         "job_source_history_analysis"
       ]
     },
@@ -22164,6 +22244,7 @@
         "job_change_context_analysis/change_context_documents",
         "job_change_context_analysis/change_context_tool_io",
         "job_change_context_analysis/operator_exports",
+        "job_lean_history/lean_history",
         "job_source_history_analysis/history_documents",
         "job_source_history_analysis/history_signals",
         "job_source_history_analysis/history_tool_io",
@@ -22171,6 +22252,7 @@
       ],
       "unbound_producers": [
         "job_change_context_analysis",
+        "job_lean_history",
         "job_source_history_analysis"
       ]
     },
@@ -22234,6 +22316,7 @@
         "job_change_context_analysis/change_context_documents",
         "job_change_context_analysis/change_context_tool_io",
         "job_change_context_analysis/operator_exports",
+        "job_lean_history/lean_history",
         "job_source_history_analysis/history_documents",
         "job_source_history_analysis/history_signals",
         "job_source_history_analysis/history_tool_io",
@@ -22241,6 +22324,7 @@
       ],
       "unbound_producers": [
         "job_change_context_analysis",
+        "job_lean_history",
         "job_source_history_analysis"
       ]
     },
@@ -22304,6 +22388,7 @@
         "job_change_context_analysis/change_context_documents",
         "job_change_context_analysis/change_context_tool_io",
         "job_change_context_analysis/operator_exports",
+        "job_lean_history/lean_history",
         "job_source_history_analysis/history_documents",
         "job_source_history_analysis/history_signals",
         "job_source_history_analysis/history_tool_io",
@@ -22311,6 +22396,7 @@
       ],
       "unbound_producers": [
         "job_change_context_analysis",
+        "job_lean_history",
         "job_source_history_analysis"
       ]
     },
@@ -22374,6 +22460,7 @@
         "job_change_context_analysis/change_context_documents",
         "job_change_context_analysis/change_context_tool_io",
         "job_change_context_analysis/operator_exports",
+        "job_lean_history/lean_history",
         "job_source_history_analysis/history_documents",
         "job_source_history_analysis/history_signals",
         "job_source_history_analysis/history_tool_io",
@@ -22381,6 +22468,7 @@
       ],
       "unbound_producers": [
         "job_change_context_analysis",
+        "job_lean_history",
         "job_source_history_analysis"
       ]
     },
@@ -22444,6 +22532,7 @@
         "job_change_context_analysis/change_context_documents",
         "job_change_context_analysis/change_context_tool_io",
         "job_change_context_analysis/operator_exports",
+        "job_lean_history/lean_history",
         "job_source_history_analysis/history_documents",
         "job_source_history_analysis/history_signals",
         "job_source_history_analysis/history_tool_io",
@@ -22451,6 +22540,7 @@
       ],
       "unbound_producers": [
         "job_change_context_analysis",
+        "job_lean_history",
         "job_source_history_analysis"
       ]
     },

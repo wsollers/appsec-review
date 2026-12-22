@@ -253,7 +253,7 @@
 \vspace{7mm}
 
 \noindent
-\statcard{53}{Registered semantic jobs\\(49 enabled in review graph)}{evidence-accent}\hfill
+\statcard{54}{Registered semantic jobs\\(48 enabled in dev graph)}{evidence-accent}\hfill
 \statcard{51}{Enabled catalog images\\(4 base, 11 build, 36 tool)}{result-accent}\hfill
 \statcard{31}{Bounded retrieval tools\\(in-process + MCP stdio)}{response-accent}\hfill
 \statcard{17}{Shipped model profiles\\(4 Claude CLI, 13 Copilot SDK)}{feedback-accent}
@@ -408,10 +408,10 @@ Engineering and security teams face two opposite failure modes when reviewing la
 
 \subsection{Registered Job Inventory and Dispatch Boundaries}
 
-The central registry (\code{src/appsec\_review/runtime/registry.py}) and typed configuration (\code{appsec-review.toml}) register \textbf{53 semantic jobs} across three dispatch classes:
+The central registry (\code{src/appsec\_review/runtime/registry.py}) and typed configuration (\code{appsec-review.toml}) register \textbf{54 semantic jobs} across three dispatch classes:
 
 \begin{itemize}
-  \item \textbf{\code{review\_graph} (51 jobs; 49 enabled by default, 2 manual opt-in):} Projected directly from each job's Python \code{Artifact} \code{PRODUCES}/\code{CONSUMES} declarations and \code{schedule\_after} barriers into the composite \code{wave1\_review} DAG (\code{src/appsec\_review/orchestration/topology.py}), including asynchronous baseline \code{job\_lean\_formalization} and forked post-review \code{job\_lean\_finding\_verification}. Two legacy C/C++ graph producers---\code{job\_cpg\_analysis} (Joern CPG) and \code{job\_svf\_alias\_analysis} (SVF pointer-alias sets)---ship with \code{enabled = false} because universal \code{job\_tree\_sitter\_ast} CFGs and \code{job\_code\_graph\_index} Alternate CPG synthesis cover the default graph; both remain available for opt-in seeded C/C++ runs. Note that \code{job\_cbmc\_analysis} also ships disabled by default (\code{settings.enabled = false}) and opts in via \code{--cbmc} or \code{APPSEC\_REVIEW\_CBMC=true}.
+  \item \textbf{\code{review\_graph} (52 jobs; 48 enabled in the dev recipe, 4 opt-in):} The \code{wave1\_review} DAG follows each job's \code{Artifact} declarations and scheduling barriers. The opt-in jobs are \code{job\_cpg\_analysis}, \code{job\_svf\_alias\_analysis}, \code{job\_cbmc\_analysis} (\code{--cbmc} or \code{APPSEC\_REVIEW\_CBMC=true}) and \code{job\_lean\_history}.
   \item \textbf{\code{internal\_transaction} (1 job):} \code{job\_build\_iteration} executes bounded internal build-probe iterations on behalf of project build discovery rather than as a standalone top-level review node.
   \item \textbf{\code{maintenance} (1 job):} \code{job\_third\_party\_data\_sync} refreshes offline NVD, CISA KEV, OSV, EPSS, MITRE CWE/CAPEC/ATT\&CK, Grype, and \code{cve-bin-tool} snapshots (nightly at \code{00:00 UTC} under Dagster or on demand via \code{appsec-review run job\_third\_party\_data\_sync --trigger manual}).
 \end{itemize}
@@ -425,7 +425,7 @@ In Dagster (\code{src/appsec\_review/orchestration/dagster/adapter.py}), the sam
     \toprule
     \rowcolor{panel} \textbf{\color{brand}Composite Dagster Job} & \textbf{\color{brand}Scope} & \textbf{\color{brand}When to Use} \\
     \midrule
-    \code{wave1\_review} & All 49 enabled \code{review\_graph} jobs through final gate, reports, dossiers, and OpenVEX & Standard end-to-end application security review \\
+    \code{wave1\_review} & All enabled \code{review\_graph} jobs through final gate, reports, dossiers, and OpenVEX & Standard end-to-end application security review \\
     \code{wave1\_collection} & Deterministic collection prefix ending at \code{job\_review\_data\_indexing} (\code{collection\_only}) & Build, static/formal/SCA analysis, threat modeling, OWASP workbench, and index assembly without AI inference or post-review reporting \\
     \code{project\_build\_review} & Gates + intake, catalog, build-env, planning, project/language builds, artifact \& debug-symbol indexing, artifact security & Validating target build capture and binary artifact extraction before launching a full review \\
     \code{ci\_configuration\_review} & Gates + intake, catalog, and \code{job\_ci\_configuration\_analysis} & Fast standalone CI/CD workflow and pipeline posture review \\
@@ -601,6 +601,12 @@ Before inference workers launch, Stage 4 builds explicit architectural and contr
 \end{itemize}
 
 \subsection{Lean 4 Formalization, Forked Finding Verification, Non-Executing PoC, and Remediation (Stage 6)}
+
+For external assumptions, opt into \code{job\_lean\_history} alongside baseline formalization.
+Submit owners, scope, evidence status, revisions and declaration dependencies as shown in
+\code{docs/operations/job\_lean\_history.md}. Review the \code{lean-history.json} rows before
+carrying their digests into the next submission as \code{previous\_sha256}. Current, stale,
+missing and unknown describe metadata only, not proof or source equivalence.
 
 \begin{itemize}
   \item \textbf{Lean 4 Formalization \& Forked Finding Verification (\code{job\_lean\_formalization}, \code{job\_lean\_finding\_verification}):} Targets carrying a \code{formalization/} Lake study are verified asynchronously off the indexing critical path by \code{job\_lean\_formalization}, which checks \code{check-sources.sh} SHA-256 source-excerpt digests in Python (never executing target shell scripts), parses \code{coverage.md} (\code{Partial}/\code{Excluded}/\code{Unsupported} and \code{whole\_value\_model} vs.\ \code{projection} boundaries), replays \code{lake build} + \code{leanchecker} + \code{\#print axioms} inside offline \code{tool-lean} (\code{2 CPU / 4 GiB}, \code{-M 3072}, \code{-T 200000}, pre-compiled stdlib + Mathlib \code{.olean} cache), and seals \code{lean\_build\_cache} (\code{NOT\_APPLICABLE} when absent). Post-review \code{job\_lean\_finding\_verification} forks candidate and adjudicated findings through \code{lean\_obligation\_writer} (under the global 3-retry \code{compile\_request\_response\_contract} + \code{enum\_meanings.py} contract) and \code{tool-lean} under a 3-layer non-halting \code{COMPLETED\_WITH\_GAPS} fault barrier, producing \code{COUNTEREXAMPLE\_CHECKED} concrete witnesses (\code{lean\_finding\_witnesses}) and distinguishing \code{SOURCE\_PROPERTY\_PROVEN} (\code{EXCERPT\_SHA256\_VERIFIED} whole-value models, zero \code{sorryAx}, no \code{native\_decide}/\code{bv\_decide}) from \code{MODEL\_PROVEN} (\code{SOURCE\_CORRESPONDENCE\_ASSUMED}) projections (\code{docs/architecture/lean-formalization-verification.md}).

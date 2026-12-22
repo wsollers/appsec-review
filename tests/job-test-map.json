@@ -574,6 +574,14 @@
       "acceptance": [],
       "live": []
     },
+    "job_lean_history": {
+      "unit": [
+        "tests/unit/job_lean_history/test_history.py"
+      ],
+      "integration": [],
+      "acceptance": [],
+      "live": []
+    },
     "job_lean_formalization": {
       "unit": [
         "tests/unit/job_lean_formalization/test_lean_formalization.py",

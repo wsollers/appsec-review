@@ -1935,6 +1935,22 @@ LEAN_FORMALIZATION_TOOL_IO = Artifact(
     description='Offline tool-lean container execution receipts and replay logs.',
 )
 
+LEAN_HISTORY = Artifact(
+    job='job_lean_history',
+    name='lean_history',
+    pattern='lean-history.json',
+    kind='json',
+    schema='appsec-review/lean-history/1',
+    step='compare',
+    family='formal_verification',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='External assumptions and incremental declaration provenance, not proof results.',
+)
+
 # 29. job_cpg_analysis
 CPG_GRAPH_COVERAGE = Artifact(
     job='job_cpg_analysis',
@@ -3811,6 +3827,7 @@ ARTIFACTS_BY_JOB: Mapping[str, tuple[Artifact, ...]] = MappingProxyType({
         LEAN_BUILD_CACHE,
         LEAN_FORMALIZATION_TOOL_IO,
     ),
+    "job_lean_history": (LEAN_HISTORY,),
     "job_cpg_analysis": (
         CPG_GRAPH_COVERAGE,
         CPG_SCOPE_COVERAGE,

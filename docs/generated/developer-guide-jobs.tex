@@ -3,7 +3,7 @@
 \section{Per-Job Visual Architecture and Dataflow Dossiers}
 \label{sec:job-dossiers}
 
-This section collects the complete \textbf{Style 03 (Visual Architecture \& Dataflow Dossier)} for every registered semantic job in \code{appsec-review} (53 jobs total), ordered by pipeline stage. Each dossier is projected directly from \code{docs/generated/inventory.json} and its authored contract under \code{docs/operations/job\_*.md}, and is also available individually as Markdown (\code{docs/jobs/markdown/<job\_id>.md}) and Letter Landscape PDF (\code{docs/jobs/pdf/<job\_id>.pdf}).
+This section collects the complete \textbf{Style 03 (Visual Architecture \& Dataflow Dossier)} for every registered semantic job in \code{appsec-review} (54 jobs total), ordered by pipeline stage. Each dossier is projected directly from \code{docs/generated/inventory.json} and its authored contract under \code{docs/operations/job\_*.md}, and is also available individually as Markdown (\code{docs/jobs/markdown/<job\_id>.md}) and Letter Landscape PDF (\code{docs/jobs/pdf/<job\_id>.pdf}).
 
 {\fontsize{7.4}{9.3}\selectfont
 \setlength{\tabcolsep}{3.5pt}
@@ -48,6 +48,7 @@ This section collects the complete \textbf{Style 03 (Visual Architecture \& Data
   Stage 3 & \hyperref[job:job_clang_static_analysis]{\code{job\_clang\_static\_analysis}} & 3/3 & 18/4 & Deterministic & yes & \pageref{job:job_clang_static_analysis} \\
   Stage 3 & \hyperref[job:job_cbmc_analysis]{\code{job\_cbmc\_analysis}} & 3/3 & 6/5 & Deterministic & opt-in & \pageref{job:job_cbmc_analysis} \\
   Stage 3 & \hyperref[job:job_lean_formalization]{\code{job\_lean\_formalization}} & 4/4 & 5/4 & Deterministic & yes & \pageref{job:job_lean_formalization} \\
+  Stage 3 & \hyperref[job:job_lean_history]{\code{job\_lean\_history}} & 1/1 & 2/1 & Deterministic & opt-in & \pageref{job:job_lean_history} \\
   Stage 3 & \hyperref[job:job_sanitizer_build]{\code{job\_sanitizer\_build}} & 3/3 & 5/3 & Deterministic & yes & \pageref{job:job_sanitizer_build} \\
   Stage 3 & \hyperref[job:job_cpp_symbol_index]{\code{job\_cpp\_symbol\_index}} & 3/3 & 18/4 & Index + Deterministic & yes & \pageref{job:job_cpp_symbol_index} \\
   Stage 3 & \hyperref[job:job_binary_evidence_indexing]{\code{job\_binary\_evidence\_indexing}} & 3/3 & 7/3 & Index + Deterministic & yes & \pageref{job:job_binary_evidence_indexing} \\
@@ -107,6 +108,7 @@ This section collects the complete \textbf{Style 03 (Visual Architecture \& Data
 \includepdf[pages=-, fitpaper=true, pagecommand={\thispagestyle{empty}}, addtotoc={1,subsection,2,{\code{job\_clang\_static\_analysis}},job:job_clang_static_analysis}]{/dossiers/job_clang_static_analysis.pdf}
 \includepdf[pages=-, fitpaper=true, pagecommand={\thispagestyle{empty}}, addtotoc={1,subsection,2,{\code{job\_cbmc\_analysis}},job:job_cbmc_analysis}]{/dossiers/job_cbmc_analysis.pdf}
 \includepdf[pages=-, fitpaper=true, pagecommand={\thispagestyle{empty}}, addtotoc={1,subsection,2,{\code{job\_lean\_formalization}},job:job_lean_formalization}]{/dossiers/job_lean_formalization.pdf}
+\includepdf[pages=-, fitpaper=true, pagecommand={\thispagestyle{empty}}, addtotoc={1,subsection,2,{\code{job\_lean\_history}},job:job_lean_history}]{/dossiers/job_lean_history.pdf}
 \includepdf[pages=-, fitpaper=true, pagecommand={\thispagestyle{empty}}, addtotoc={1,subsection,2,{\code{job\_sanitizer\_build}},job:job_sanitizer_build}]{/dossiers/job_sanitizer_build.pdf}
 \includepdf[pages=-, fitpaper=true, pagecommand={\thispagestyle{empty}}, addtotoc={1,subsection,2,{\code{job\_cpp\_symbol\_index}},job:job_cpp_symbol_index}]{/dossiers/job_cpp_symbol_index.pdf}
 \includepdf[pages=-, fitpaper=true, pagecommand={\thispagestyle{empty}}, addtotoc={1,subsection,2,{\code{job\_binary\_evidence\_indexing}},job:job_binary_evidence_indexing}]{/dossiers/job_binary_evidence_indexing.pdf}

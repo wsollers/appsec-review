@@ -1548,6 +1548,14 @@
       "decision_record": false,
       "disposition": "generated",
       "kind": "generated",
+      "path": "docs/jobs/markdown/job_lean_history.md",
+      "reason": "Generated job_lean_history dataflow dossier from scripts/generate-job-dossiers.py.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
       "path": "docs/jobs/markdown/job_model_connectivity.md",
       "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Markdown) for job_model_connectivity produced by scripts/generate-job-dossiers.py.",
       "subsystem": "review inference and guidance"
@@ -1966,6 +1974,14 @@
       "kind": "generated",
       "path": "docs/jobs/pdf/job_lean_formalization.pdf",
       "reason": "Generated Style 03 Visual Architecture & Dataflow Dossier (Letter Landscape PDF) for job_cbmc_analysis produced by scripts/generate-job-dossiers.py.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "generated",
+      "kind": "generated",
+      "path": "docs/jobs/pdf/job_lean_history.pdf",
+      "reason": "Offline Letter Landscape rendering of the Lean history dossier and generated Lean flow using tool-report-latex.",
       "subsystem": "scanners and evidence collection"
     },
     {
@@ -2630,6 +2646,14 @@
       "kind": "operations",
       "path": "docs/operations/job_lean_formalization.md",
       "reason": "Canonical operational job contract for job_lean_formalization.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
+      "path": "docs/operations/job_lean_history.md",
+      "reason": "Canonical operational job contract for job_lean_history.",
       "subsystem": "scanners and evidence collection"
     },
     {
@@ -4406,6 +4430,14 @@
       "kind": "schema",
       "path": "docs/schemas/lean/lean-formalization-summary.schema.json",
       "reason": "Closed JSON Schema contract (lean-formalization-summary.schema.json) for Lean formalization and finding verification.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
+      "path": "docs/schemas/lean/lean-history.schema.json",
+      "reason": "Closed declaration history and external assumption metadata contract.",
       "subsystem": "scanners and evidence collection"
     },
     {

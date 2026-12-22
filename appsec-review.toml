@@ -1987,6 +1987,21 @@ workers = 1
 workers = 1
 [jobs.job_lean_formalization.steps.acceptance.tasks.publish_handoff]
 
+# Authored metadata only. See docs/operations/job_lean_history.md for the submission format.
+[jobs.job_lean_history]
+name = "lean_history"
+description = "Compare authored external assumptions and Lean declaration dependencies with baseline metadata."
+workers = 1
+
+[jobs.job_lean_history.settings]
+enabled = false
+assumptions = []
+declarations = []
+
+[jobs.job_lean_history.steps.compare]
+workers = 1
+[jobs.job_lean_history.steps.compare.tasks.declaration_history]
+
 # SVF points-to cross-check producer (docs/architecture/svf-alias-producer.md). Opt-in: its records
 # only add doubt to graph facts, and large C++ modules may exceed the central 1 GiB/600 s tool policy,
 # which is then reported as a module gap.

@@ -4,7 +4,7 @@ kind: "generated"
 subsystem: "testing and operations"
 status: "current"
 jobs: []
-last reconciled: "c97f47ad0e9f3c5f115c90eab82dc98e239f2919"
+last reconciled: "5c9ed7fb2b00d37d161e309252a99b0868c28035"
 ---
 
 <!-- generated from: document frontmatter by scripts/generate-docs.py; do not edit -->
@@ -121,6 +121,7 @@ last reconciled: "c97f47ad0e9f3c5f115c90eab82dc98e239f2919"
 | [language_build](job_language_build.md) | target acquisition and build | current |
 | [Forked Lean finding verification](job_lean_finding_verification.md) | review inference and guidance | current |
 | [Lean formalization baseline verification](job_lean_formalization.md) | scanners and evidence collection | current |
+| [Tracking external assumptions and Lean declaration history](job_lean_history.md) | scanners and evidence collection | current |
 | [model_connectivity](job_model_connectivity.md) | review inference and guidance | current |
 | [openvex_export](job_openvex_export.md) | reporting and metrics | current |
 | [owasp_control_assessment](job_owasp_control_assessment.md) | review inference and guidance | current |

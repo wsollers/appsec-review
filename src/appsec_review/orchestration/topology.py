@@ -64,6 +64,8 @@ def wave1_dependencies(registered: Set[str]) -> dict[str, tuple[str, ...]] | Non
         raise ValueError("job_remediation_validation requires enabled job_remediation_planning")
     if "job_threat_model_report" in registered and "job_threat_model_generation" not in registered:
         raise ValueError("job_threat_model_report requires enabled job_threat_model_generation")
+    if "job_lean_history" in registered and "job_lean_formalization" not in registered:
+        raise ValueError("job_lean_history requires enabled job_lean_formalization")
 
     edges = {
         name: tuple(dict.fromkeys((*job.schedule_after, *job.consumed_jobs)))

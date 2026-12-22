@@ -4,12 +4,12 @@ kind: "operations"
 subsystem: "runtime interchange"
 status: "current"
 jobs: []
-last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
+last reconciled: "5c9ed7fb2b00d37d161e309252a99b0868c28035"
 ---
 
 # Job Visual Architecture & Dataflow Dossiers (Style 03)
 
-Generated per-job **Style 03 (Visual Architecture & Dataflow Dossier)** documentation for all **53 registered semantic jobs**, projected from [`docs/generated/inventory.json`](../generated/inventory.json) and the authored operational contracts under [`docs/operations/`](../operations/README.md). Every job PDF is also collected into Section 10 of [`docs/developer-guide.pdf`](../developer-guide.pdf).
+Generated per-job **Style 03 (Visual Architecture & Dataflow Dossier)** documentation for all **54 registered semantic jobs**, projected from [`docs/generated/inventory.json`](../generated/inventory.json) and the authored operational contracts under [`docs/operations/`](../operations/README.md). Every job PDF is also collected into Section 10 of [`docs/developer-guide.pdf`](../developer-guide.pdf).
 
 Regenerate all Markdown dossiers, PDF dossiers, and the Developer Guide collection fragment with:
 
@@ -46,7 +46,7 @@ scripts/build-developer-guide.sh
 | `job_profile_data` | 4 / 4 | 16 / 2 | 12 | Index + Deterministic | `true` | [MD](markdown/job_profile_data.md) | [PDF](pdf/job_profile_data.pdf) | [Contract](../operations/job_profile_data.md) |
 | `job_post_build_security_assessment` | 7 / 7 | 28 / 2 | 13 | LLM + Index + Deterministic | `true` | [MD](markdown/job_post_build_security_assessment.md) | [PDF](pdf/job_post_build_security_assessment.pdf) | [Contract](../operations/job_post_build_security_assessment.md) |
 
-## Stage 3 — Analyze (15 jobs)
+## Stage 3 — Analyze (16 jobs)
 
 | Job ID | Steps / Tasks | Inputs / Outputs | Consumers | Mode | Enabled | Markdown | PDF | Canonical Contract |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -57,7 +57,8 @@ scripts/build-developer-guide.sh
 | `job_cpp_compiled_analysis` | 9 / 9 | 18 / 8 | 23 | Container + Deterministic | `true` | [MD](markdown/job_cpp_compiled_analysis.md) | [PDF](pdf/job_cpp_compiled_analysis.pdf) | [Contract](../operations/job_cpp_compiled_analysis.md) |
 | `job_clang_static_analysis` | 3 / 3 | 18 / 4 | 15 | Deterministic | `true` | [MD](markdown/job_clang_static_analysis.md) | [PDF](pdf/job_clang_static_analysis.pdf) | [Contract](../operations/job_clang_static_analysis.md) |
 | `job_cbmc_analysis` | 3 / 3 | 6 / 5 | 8 | Deterministic | `false` | [MD](markdown/job_cbmc_analysis.md) | [PDF](pdf/job_cbmc_analysis.pdf) | [Contract](../operations/job_cbmc_analysis.md) |
-| `job_lean_formalization` | 4 / 4 | 5 / 4 | 2 | Deterministic | `true` | [MD](markdown/job_lean_formalization.md) | [PDF](pdf/job_lean_formalization.pdf) | [Contract](../operations/job_lean_formalization.md) |
+| `job_lean_formalization` | 4 / 4 | 5 / 4 | 3 | Deterministic | `true` | [MD](markdown/job_lean_formalization.md) | [PDF](pdf/job_lean_formalization.pdf) | [Contract](../operations/job_lean_formalization.md) |
+| `job_lean_history` | 1 / 1 | 2 / 1 | 0 | Deterministic | `false` | [MD](markdown/job_lean_history.md) | [PDF](pdf/job_lean_history.pdf) | [Contract](../operations/job_lean_history.md) |
 | `job_sanitizer_build` | 3 / 3 | 5 / 3 | 1 | Deterministic | `true` | [MD](markdown/job_sanitizer_build.md) | [PDF](pdf/job_sanitizer_build.pdf) | [Contract](../operations/job_sanitizer_build.md) |
 | `job_cpp_symbol_index` | 3 / 3 | 18 / 4 | 14 | Index + Deterministic | `true` | [MD](markdown/job_cpp_symbol_index.md) | [PDF](pdf/job_cpp_symbol_index.pdf) | [Contract](../operations/job_cpp_symbol_index.md) |
 | `job_binary_evidence_indexing` | 3 / 3 | 7 / 3 | 12 | Index + Deterministic | `true` | [MD](markdown/job_binary_evidence_indexing.md) | [PDF](pdf/job_binary_evidence_indexing.pdf) | [Contract](../operations/job_binary_evidence_indexing.md) |

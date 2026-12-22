@@ -81,10 +81,10 @@ mechanisms:
 ### Registered Job Inventory and Dispatch Boundaries
 
 The central registry (`src/appsec_review/runtime/registry.py`) and typed configuration
-([`appsec-review.toml`](../appsec-review.toml)) register **53 semantic jobs** across three dispatch
+([`appsec-review.toml`](../appsec-review.toml)) register **54 semantic jobs** across three dispatch
 classes:
 
-- **`review_graph` (51 jobs; 49 enabled by default, 2 manual opt-in):** Projected directly from
+- **`review_graph` (52 jobs; 48 enabled in the dev recipe, 4 opt-in):** Projected directly from
   each job's Python `Artifact` `PRODUCES`/`CONSUMES` declarations and `schedule_after` barriers
   into the composite `wave1_review` DAG (`src/appsec_review/orchestration/topology.py`), including
   asynchronous baseline `job_lean_formalization` and forked post-review
@@ -92,7 +92,8 @@ classes:
   and `job_svf_alias_analysis` (SVF pointer-alias sets)—ship with `enabled = false` because
   universal `job_tree_sitter_ast` CFGs and `job_code_graph_index` Alternate CPG synthesis cover the
   default graph; both remain available for opt-in seeded C/C++ runs (and `job_cbmc_analysis` opts
-  in via `--cbmc` or `APPSEC_REVIEW_CBMC=true`).
+  in via `--cbmc` or `APPSEC_REVIEW_CBMC=true`). The fourth opt-in is
+  [Lean declaration history](operations/job_lean_history.md).
 - **`internal_transaction` (1 job):** `job_build_iteration` executes bounded internal build-probe
   iterations on behalf of project build discovery rather than as a standalone top-level review node.
 - **`maintenance` (1 job):** `job_third_party_data_sync` refreshes offline NVD, CISA KEV, OSV,
@@ -103,7 +104,7 @@ In Dagster (`src/appsec_review/orchestration/dagster/adapter.py`), the same cont
 
 | Composite Dagster Job | Scope | When to Use |
 | --- | --- | --- |
-| `wave1_review` | All 49 enabled `review_graph` jobs through final gate, reports, dossiers, and OpenVEX | Standard end-to-end application security review |
+| `wave1_review` | All enabled `review_graph` jobs through final gate, reports, dossiers, and OpenVEX | Standard end-to-end application security review |
 | `wave1_collection` | Deterministic collection prefix ending at `job_review_data_indexing` (`collection_only`) | Build, static/formal/SCA analysis, threat modeling, OWASP workbench, and index assembly without running multi-agent inference review or post-review reporting |
 | `project_build_review` | Gates + intake, catalog, build-env, planning, project/language builds, artifact & debug-symbol indexing, artifact security | Validating target build capture and binary artifact extraction before a full review |
 | `ci_configuration_review` | Gates + intake, catalog, and `job_ci_configuration_analysis` | Fast standalone CI/CD workflow and pipeline posture review |
@@ -143,6 +144,9 @@ flowchart TB
     aidx --> asec["job_artifact_security_analysis (Blint, cve-bin-tool)"]
     cat --> bin["job_binary_evidence_indexing (Ghidra pseudo-C)"]
     cat --> leanf["job_lean_formalization (async SHA-256 excerpt check + coverage.md + offline tool-lean .olean cache)"]
+    leanf -. "Summary and coverage only" .-> histlean["job_lean_history (opt-in)"]
+    authored["External assumptions and prior digests"] --> histlean
+    histlean --> historyout["lean-history.json (metadata only)"]
     lb --> cpp["job_cpp_compiled_analysis (Clang AST, LLVM IR, Infer)"]
     cpp --> csa["job_clang_static_analysis (CSA + clang-tidy)"]
     cpp --> sym["job_cpp_symbol_index (clangd)"]
@@ -342,6 +346,10 @@ verification and deterministic adjudication contract:
 
 ### Lean 4 Formalization, Forked Finding Verification, Non-Executing PoC & Exact-Patch Remediation (Stage 6)
 
+- **Tracking changes to external assumptions:** Use the [submission example and flow](operations/job_lean_history.md)
+  to bind declaration IDs to baseline laws, modules and explicit dependencies. Keep each reviewed
+  digest as `previous_sha256` for the next submission. Read `lean-history.json` for `current`,
+  `stale`, `missing` or `unknown` metadata. This opt-in comparison does not replay proofs.
 - **Baseline Lean 4 Formalization & Forked Finding Verification (`job_lean_formalization`, `job_lean_finding_verification`):**
   When a target contains a `formalization/` Lake study, `job_lean_formalization` runs asynchronously
   off the indexing critical path, verifying `check-sources.sh` SHA-256 source-excerpt digests in
