@@ -590,6 +590,17 @@
       "acceptance": [],
       "live": []
     },
+    "job_lean_correspondence": {
+      "unit": [
+        "tests/unit/job_lean_correspondence/test_comparing.py",
+        "tests/unit/job_lean_correspondence/test_contract.py",
+        "tests/unit/job_lean_correspondence/test_correspond.py",
+        "tests/unit/job_lean_correspondence/test_job.py"
+      ],
+      "integration": [],
+      "acceptance": [],
+      "live": []
+    },
     "job_lean_formalization": {
       "unit": [
         "tests/unit/job_lean_formalization/test_lean_formalization.py",

@@ -1506,12 +1506,15 @@
       "lead_triage",
       "lean_build_cache",
       "lean_component_contract",
+      "lean_correspondence_round_items",
+      "lean_correspondence_tool_io",
       "lean_finding_results",
       "lean_finding_verification_summary",
       "lean_finding_witnesses",
       "lean_formalization_coverage",
       "lean_formalization_summary",
       "lean_formalization_tool_io",
+      "lean_function_correspondence",
       "lean_history",
       "lean_model_generation_tool_io",
       "lean_model_manifest",
@@ -1694,6 +1697,7 @@
       "job_independent_review_club",
       "job_inference_security_review",
       "job_language_build",
+      "job_lean_correspondence",
       "job_lean_finding_verification",
       "job_lean_formalization",
       "job_lean_history",
@@ -2288,6 +2292,7 @@
       "appsec-review/lead-triage/1",
       "appsec-review/lean-claim-set/1",
       "appsec-review/lean-component-contract/1",
+      "appsec-review/lean-correspondence-round-items/1",
       "appsec-review/lean-counterexample-witness/1",
       "appsec-review/lean-determination-result/1",
       "appsec-review/lean-finding-result/1",
@@ -3351,6 +3356,7 @@
       "lead-triage/1",
       "lean-claim-set/1",
       "lean-component-contract/1",
+      "lean-correspondence-round-items/1",
       "lean-counterexample-witness/1",
       "lean-determination-result/1",
       "lean-finding-result/1",
@@ -4024,6 +4030,7 @@
       "collection.observation_facts",
       "collection.source_facts",
       "compare.declaration_history",
+      "compare.function_correspondence",
       "compile.build_check",
       "compiled.projects",
       "completeness.audit",
@@ -5950,12 +5957,15 @@
       "lead_triage": "review_products",
       "lean_build_cache": "build_and_deployment",
       "lean_component_contract": "scanner_observations",
+      "lean_correspondence_round_items": "scanner_observations",
+      "lean_correspondence_tool_io": "scanner_observations",
       "lean_finding_results": "review_products",
       "lean_finding_verification_summary": "review_products",
       "lean_finding_witnesses": "review_products",
       "lean_formalization_coverage": "scanner_observations",
       "lean_formalization_summary": "scanner_observations",
       "lean_formalization_tool_io": "scanner_observations",
+      "lean_function_correspondence": "scanner_observations",
       "lean_history": "history",
       "lean_model_generation_tool_io": "scanner_observations",
       "lean_model_manifest": "scanner_observations",
@@ -6136,6 +6146,7 @@
     "job_lean_finding_verification",
     "job_lean_history",
     "job_lean_model_generation",
+    "job_lean_correspondence",
     "job_lean_formalization",
     "job_model_connectivity",
     "job_openvex_export",
@@ -25586,6 +25597,184 @@
         ]
       },
       "workers": 8
+    },
+    "job_lean_correspondence": {
+      "contract": {
+        "always_execute": false,
+        "dispatch": "review_graph",
+        "inputs": [
+          {
+            "availability": "optional",
+            "channel": "current_out",
+            "kind": "json",
+            "missing": "gap",
+            "output_kind": "lean_component_contract",
+            "pattern": "*/component-contract.json",
+            "producer": "job_lean_model_generation",
+            "schema": "appsec-review/lean-component-contract/1"
+          },
+          {
+            "availability": "optional",
+            "channel": "current_out",
+            "kind": "json",
+            "missing": "gap",
+            "output_kind": "lean_snapshot_inventory",
+            "pattern": "*/snapshot-inventory.json",
+            "producer": "job_lean_model_generation",
+            "schema": "appsec-review/lean-snapshot-inventory/1"
+          },
+          {
+            "availability": "optional",
+            "channel": "current_out",
+            "kind": "json",
+            "missing": "gap",
+            "output_kind": "lean_model_manifest",
+            "pattern": "*/model-manifest.json",
+            "producer": "job_lean_model_generation",
+            "schema": "appsec-review/lean-model-manifest/1"
+          },
+          {
+            "availability": "optional",
+            "channel": "current_out",
+            "kind": "file",
+            "missing": "gap",
+            "output_kind": "lean_model_generation_tool_io",
+            "pattern": "**/*",
+            "producer": "job_lean_model_generation",
+            "schema": "appsec-review/container-execution/1"
+          }
+        ],
+        "job": "job_lean_correspondence",
+        "schedule_after": [],
+        "schema": "appsec-review/job-contract/2",
+        "target_access": "accepted_evidence"
+      },
+      "dagster": {
+        "declared_after": [
+          "job_lean_model_generation"
+        ],
+        "dispatch": "review_graph",
+        "enabled_after": [],
+        "enabled_review_graph_member": false,
+        "review_graph_member": true
+      },
+      "datasets": [
+        {
+          "authority": "producer_evidence",
+          "description": "Which correspondence records were made, kept or dropped in this round and why, one folder for each component.",
+          "disposition": "artifact_only",
+          "family": "formal_verification",
+          "indexes": [],
+          "kind": "json",
+          "mcp_tools": [
+            "coverage",
+            "query_dataset_inventory"
+          ],
+          "optional": true,
+          "output_kind": "lean_correspondence_round_items",
+          "pattern": "*/correspondence-round-items.json",
+          "query_route": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+          "route_gap": null,
+          "schema": "appsec-review/lean-correspondence-round-items/1",
+          "sensitivity": "internal",
+          "step": "publish",
+          "store": "retrieval"
+        },
+        {
+          "authority": "producer_evidence",
+          "description": "Transcripts of the comparisons and container receipts.",
+          "disposition": "protected",
+          "family": "formal_verification",
+          "indexes": [],
+          "kind": "file",
+          "mcp_tools": [
+            "coverage",
+            "query_dataset_inventory"
+          ],
+          "optional": true,
+          "output_kind": "lean_correspondence_tool_io",
+          "pattern": "**/*",
+          "query_route": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+          "route_gap": null,
+          "schema": "appsec-review/container-execution/1",
+          "sensitivity": "sensitive",
+          "step": "state",
+          "store": "retrieval"
+        },
+        {
+          "authority": "producer_evidence",
+          "description": "How well each model matches its native code: one record for each modeled function, one folder for each component.",
+          "disposition": "artifact_only",
+          "family": "formal_verification",
+          "indexes": [],
+          "kind": "json",
+          "mcp_tools": [
+            "coverage",
+            "query_dataset_inventory"
+          ],
+          "optional": true,
+          "output_kind": "lean_function_correspondence",
+          "pattern": "*/*.json",
+          "query_route": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+          "route_gap": null,
+          "schema": "appsec-review/lean-function-correspondence/1",
+          "sensitivity": "internal",
+          "step": "publish",
+          "store": "retrieval"
+        }
+      ],
+      "description": "Compare generated Lean models with their native code and keep the records that still hold.",
+      "enabled": false,
+      "guidance_gap": "T-147",
+      "model_configuration": {},
+      "name": "lean_correspondence",
+      "page": "docs/operations/job_lean_correspondence.md",
+      "schedule": null,
+      "settings": {
+        "cases": 500,
+        "controls": 12,
+        "enabled": false,
+        "group_size": 6,
+        "seed": 1,
+        "total_seconds": 7200
+      },
+      "specialized_workers": {},
+      "steps": {
+        "compare": {
+          "settings": {},
+          "tasks": {
+            "function_correspondence": {
+              "dependencies": [],
+              "guidance_binding": "not_declared",
+              "guidance_gap": "T-147",
+              "handler": "appsec_review.jobs.job_lean_correspondence.job._compare",
+              "id": "compare.function_correspondence",
+              "internal_tools": [],
+              "line": 202,
+              "pool": "application",
+              "settings": {},
+              "source": "src/appsec_review/jobs/job_lean_correspondence/job.py",
+              "tool_binding": "not_declared",
+              "tool_gap": "T-147",
+              "tools": [],
+              "workers": 1
+            }
+          },
+          "workers": 1
+        }
+      },
+      "strict_gaps": true,
+      "tests": {
+        "acceptance": [],
+        "integration": [],
+        "live": [],
+        "unit": [
+          "tests/unit/job_lean_correspondence/test_contract.py",
+          "tests/unit/job_lean_correspondence/test_correspond.py",
+          "tests/unit/job_lean_correspondence/test_job.py"
+        ]
+      },
+      "workers": 1
     },
     "job_lean_finding_verification": {
       "contract": {
@@ -47734,9 +47923,9 @@
   },
   "schema": "appsec-review/docs-inventory/1",
   "source_hashes": {
-    "appsec-review.toml": "09a3e513fcd304afcd069531930e86e727d4fcbda7567cde36d0dd9d6d1a5af3",
+    "appsec-review.toml": "3956f7c63db4a12c402f748ae5c8b6dc0b45bcf333d93a049235494f408e292e",
     "containers/catalog.toml": "04576198f6fbff36e95d6e8ddd7d0e286be0fe970b215fb75fe32a365cf6138c",
-    "docs/intelligence-buckets.json": "7441f865df9bf150ed6f0ddfbaa294336178cf32c0b289f9865c969f430ab46e",
+    "docs/intelligence-buckets.json": "95fe9088cf33d64c1c779fb03b14197c0ce56903952c348ad60496d1576ffa0f",
     "pipeline/guidance/registry.json": "7f7f18d032eac781b1d4467a06753197cb34ed2d32ae8156f701142daadbb172",
     "src/appsec_review/__init__.py": "e8ee360d5e72b7f3ad9bf9b84ca9b734b76a9f9d2cf9730e4eabb11121ce692c",
     "src/appsec_review/__main__.py": "6eb6f048c25e857f17755bbc341b70b7184cb4026b743fba3eaecc6951f65fc3",
@@ -47802,7 +47991,7 @@
     "src/appsec_review/config/image_pin_verification.py": "ebc74bd6cef04001bef7237939e73f72f585fe34f1328f4caadae845616a240a",
     "src/appsec_review/config/independent_club.py": "de80e674e43331ddf7dcecc696dffa3f0790cd5e18a5efb606c865f1b270901a",
     "src/appsec_review/config/inference_review.py": "7cf0900560a72863f62b7dd7ec6de083ade1bff4af612589dabb367d6f98a7d0",
-    "src/appsec_review/config/loader.py": "840e5b3cff8f17b1421957315205d224b4e0847cfd9fb1b157e71fd2d500c776",
+    "src/appsec_review/config/loader.py": "aaa36003d69562a7f9b050398c73543314336b72f96c3a6f304745e790c55ec8",
     "src/appsec_review/config/native_dagster.py": "b1be8153fa77a1a565ceff7449adc5a2e01adc031ce356abaf50c0d26bbc3bb7",
     "src/appsec_review/config/native_engine.py": "b21229a3ffafb5e87e4f339b7b0e6dc3489ee6611bc06c348e310da09d189fab",
     "src/appsec_review/config/operational.py": "7ec62a4482420228a5e41782299a9927bd963d38f146f8d5406e44d416dc4bf0",
@@ -47889,7 +48078,7 @@
     "src/appsec_review/indexing/derive.py": "0923ef13588ffe258d2875ddade93283006092f38853472c2c39d4e536bb29dd",
     "src/appsec_review/indexing/document_interfaces.py": "5c3ea137df4976a35f434a1ad8e8a0480adca0b1279b2d0f25e6fb682f099f1f",
     "src/appsec_review/indexing/fts_worker.py": "a818fe49bac184fce472bda729f43029a3301bb2e00f0d7e63afcb2f32068ce1",
-    "src/appsec_review/indexing/input_matrix.py": "b1b75f1a76a4d3f0390fcc2fb797058efbbdb8fb822a9746d023635d872d2e14",
+    "src/appsec_review/indexing/input_matrix.py": "bfddda6b9534a84d26d6f4515f3b776c66111b2507c548e362ecc6bd6c0f2de7",
     "src/appsec_review/indexing/inventory.py": "3589b426ba6ef193ec3b5ca0c0db684f50d1881d965c5614c6077e01d3d67de7",
     "src/appsec_review/indexing/links.py": "70de55cb0a87be9dc953b640cb8fb6a08a3aeaed552fc008433b4551d918ac27",
     "src/appsec_review/indexing/matrix.py": "16faddf007c4ce42905a2fb5c996ea3a507b75b287974861b139b8edf01fed51",
@@ -47921,7 +48110,7 @@
     "src/appsec_review/jobs/__init__.py": "fa204c0a8c018dea722fc544c0690911aa316cb72e6b03d0189414614242cb62",
     "src/appsec_review/jobs/accepted_review.py": "88bae3a5fe66cb09edd225ea630cb3e8d49bcf4dcf3b86ca1bf56f58350e6655",
     "src/appsec_review/jobs/artifact_kinds.py": "876074b46762d992707a7abfea80942cd8f16a10b8687763b60fdfa88cf365db",
-    "src/appsec_review/jobs/artifacts.py": "247090ff7738547ee0d65263675ff68735c897a0dfeb8b3b99749a936da3e9a0",
+    "src/appsec_review/jobs/artifacts.py": "f77440556035a0480bd7c0c81e0a7a2c0f4a5a7cfb2993ba95336eba15a35ec3",
     "src/appsec_review/jobs/bound_artifacts.py": "e89b1333bf5d64b876d1905d13da396f5d5f58d5a3998b5b2dcfe4322d5de849",
     "src/appsec_review/jobs/build_bookkeeping.py": "f0a7a5e9bf3eaf21dbfb33f9d60888727f5f99a5fa3628fc244e8dad36deda88",
     "src/appsec_review/jobs/build_discovery.py": "0056d8eb62b6b96347ae33e7e1271afc6d8e739e224275e2f72148629044b7f8",
@@ -48094,6 +48283,11 @@
     "src/appsec_review/jobs/job_language_build/rust.py": "b477c8adf0554dce49c2b8eac2bcbcac9ea5e293153f9f3624eb6466b60e3f88",
     "src/appsec_review/jobs/job_language_build/wasm.py": "291dfffb95c933906a066bef1b54b3b070e6ced6ec26304a3fdabae6bea95e02",
     "src/appsec_review/jobs/job_language_build/windows.py": "1a1a9214bf2699e95f5f6051934ddbbd5ffa5508fff8d7db4a19c9e08bde4243",
+    "src/appsec_review/jobs/job_lean_correspondence/__init__.py": "21e4e3a960fa93ca04ec0d57df010f12fd563ab1efa0c690ae3a265db8d1d37b",
+    "src/appsec_review/jobs/job_lean_correspondence/comparing.py": "ecb14f3a90e01b7064f251e3c29742288da836a17d915b070cc5df049589d4cc",
+    "src/appsec_review/jobs/job_lean_correspondence/correspond.py": "e1f77707f12bdd28ccf0a75d77e1017848d6586b844b9436fa80580e14abe652",
+    "src/appsec_review/jobs/job_lean_correspondence/job.py": "c428641ca326cfef2d0654a3c36c9b8925ee06bee6375648483d9f5c174d95c3",
+    "src/appsec_review/jobs/job_lean_correspondence/settings.py": "134202d4ed0a46ee606bbed5b6ca33c72107fecdfd72d4b05f2274f87a5fb57e",
     "src/appsec_review/jobs/job_lean_finding_verification/__init__.py": "cad854a77277ccbbad5e77233b3706bacdc67c2eb3fe0a2eb78dd4dffe81b8c7",
     "src/appsec_review/jobs/job_lean_finding_verification/candidates.py": "fe2f45bdec191d674e057845836efb96908cf257c1fc701210d88b9c8924238e",
     "src/appsec_review/jobs/job_lean_finding_verification/job.py": "10f51bdc48af1add976e94d46530c0d360ad8b1e63ab90752599539a2b71f1ec",
@@ -48327,6 +48521,7 @@
     "src/appsec_review/lean/extract/translate.py": "f42a4d73851034fa11a8cbad8659d99b0be3434924304b55ce0db346cd72b7c1",
     "src/appsec_review/lean/fault_barrier.py": "f5d8c0803b096cd8eeab12ae82df7a335b6c5f88f87c86339703f1b10a222c2d",
     "src/appsec_review/lean/history.py": "f2425cf5a72d4cd75cc1fb5c5b78dd3e3fa75246408f99b2588f0b75849dbe8f",
+    "src/appsec_review/lean/images.py": "d09475d7d27c658fd15d391ffebbc3d6cfb2b1121519eadd707da814d822a39a",
     "src/appsec_review/lean/runner.py": "850564a79912f5c01632162637f55a8aa4ce57e3e559736987681ee6d7683e67",
     "src/appsec_review/lean/saved_capture.py": "097d10724eb4d7a5994e1b2629a50a4dd1864b3ab1dc2b70931e7d3f7bfa8548",
     "src/appsec_review/mcp/__init__.py": "805084dfe26a84993e97e00fe1fe20321bddc1e753503f1a89e5d3a52fb58e58",
@@ -48643,7 +48838,7 @@
     "src/appsec_review/runtime/launch.py": "32829a3f8eaaee336e6e8f5e392f31da029d69b27ad08aa15216a8a1e2a2ec1c",
     "src/appsec_review/runtime/oom_guard.py": "b6971244a5620d2feabd96deaf99ec149ef2c99aa55c36767b0e2624e9e16583",
     "src/appsec_review/runtime/plan.py": "c78999d58efb92fda76b294dc6806ef0f5b819a53e32340b0090236782638116",
-    "src/appsec_review/runtime/registry.py": "9dd9eb492e662e267cd3dc5514095557d7b988a83f318f4d025adbe8e9b073d2",
+    "src/appsec_review/runtime/registry.py": "ffc254611d5cf648ddde7d2bd20d3936cdbb69929fc738b946a3b18b9a2883ca",
     "src/appsec_review/runtime/release.py": "cccf1a40856ab013eda36d22a31c2cf4f2743a24ec12d848669100f281a73c97",
     "src/appsec_review/runtime/release_cli.py": "4bff24882aaf404579f1ec3dff029059e2552be245ff017b0f61590ea7887150",
     "src/appsec_review/runtime/repair.py": "1634a1f76f29a2bc8cd00658002ef20f6746f02a881b888602c767c3f0dcb5ae",
@@ -48710,7 +48905,7 @@
     "src/appsec_review/threat_model/view.py": "977fe251e2fe3199d94ab7e8b92592d1495432099f43001c34c82abd8c0fc4da",
     "src/appsec_review/tool_inputs.py": "922bb60a37a3571ff36643ed23dd164b9cdc4752390924dc19c30897ba03b038",
     "tests/acceptance_review_stages.py": "4ebdaf2e6a7c9918d38ee55194962a8ab8472b4aa72d24fbd4eb322b670c57d1",
-    "tests/job-test-map.json": "db8e4aafd0b9c095030af815795c30967ad6778cc2109cbf3c70c6797c097d1f"
+    "tests/job-test-map.json": "d32d0b3b13b446a97d1255e642f4c541d6eaa4f287b36977ac838a3708937908"
   },
   "tool_policy": {
     "disable_grype": true,

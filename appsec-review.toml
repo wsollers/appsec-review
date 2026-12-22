@@ -2026,6 +2026,25 @@ lean_max_heartbeats = 200000
 workers = 1
 [jobs.job_lean_model_generation.steps.generate.tasks.component_models]
 
+# Compares each generated model with its native code. Opt-in; see docs/operations/job_lean_correspondence.md.
+# Changing cases, seed or controls makes every earlier record out of date.
+[jobs.job_lean_correspondence]
+name = "lean_correspondence"
+description = "Compare generated Lean models with their native code and keep the records that still hold."
+workers = 1
+
+[jobs.job_lean_correspondence.settings]
+enabled = false
+total_seconds = 7200
+group_size = 6
+cases = 500
+seed = 1
+controls = 12
+
+[jobs.job_lean_correspondence.steps.compare]
+workers = 1
+[jobs.job_lean_correspondence.steps.compare.tasks.function_correspondence]
+
 # SVF points-to cross-check producer (docs/architecture/svf-alias-producer.md). Opt-in: its records
 # only add doubt to graph facts, and large C++ modules may exceed the central 1 GiB/600 s tool policy,
 # which is then reported as a module gap.

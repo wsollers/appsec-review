@@ -925,9 +925,12 @@
           "corroborated_sast_evidence",
           "infer_observations",
           "lean_component_contract",
+          "lean_correspondence_round_items",
+          "lean_correspondence_tool_io",
           "lean_formalization_coverage",
           "lean_formalization_summary",
           "lean_formalization_tool_io",
+          "lean_function_correspondence",
           "lean_model_generation_tool_io",
           "lean_model_manifest",
           "lean_model_package",
@@ -993,6 +996,7 @@
           "job_codeql_analysis",
           "job_cpp_compiled_analysis",
           "job_evidence_collection",
+          "job_lean_correspondence",
           "job_lean_formalization",
           "job_lean_model_generation",
           "job_threat_model_generation"
@@ -11816,6 +11820,168 @@
       "stage": "indexed",
       "store": "retrieval",
       "target_access": "checkout"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "producer_evidence",
+      "bucket": "scanner_observations",
+      "dataset": "lean_correspondence_round_items",
+      "description": "Which correspondence records were made, kept or dropped in this round and why, one folder for each component.",
+      "family": "formal_verification",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": false,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_lean_correspondence",
+      "producer_languages": {
+        "basis": "job_lean_correspondence: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=artifact_only; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/lean-correspondence-round-items/1",
+      "sensitivity": "internal",
+      "source": "docs/generated/inventory.json: jobs.job_lean_correspondence.datasets",
+      "stage": "artifact_only",
+      "store": "retrieval",
+      "target_access": "accepted_evidence"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "producer_evidence",
+      "bucket": "scanner_observations",
+      "dataset": "lean_correspondence_tool_io",
+      "description": "Transcripts of the comparisons and container receipts.",
+      "family": "formal_verification",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": false,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_lean_correspondence",
+      "producer_languages": {
+        "basis": "job_lean_correspondence: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=protected; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/container-execution/1",
+      "sensitivity": "sensitive",
+      "source": "docs/generated/inventory.json: jobs.job_lean_correspondence.datasets",
+      "stage": "protected",
+      "store": "retrieval",
+      "target_access": "accepted_evidence"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "producer_evidence",
+      "bucket": "scanner_observations",
+      "dataset": "lean_function_correspondence",
+      "description": "How well each model matches its native code: one record for each modeled function, one folder for each component.",
+      "family": "formal_verification",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": false,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_lean_correspondence",
+      "producer_languages": {
+        "basis": "job_lean_correspondence: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=artifact_only; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/lean-function-correspondence/1",
+      "sensitivity": "internal",
+      "source": "docs/generated/inventory.json: jobs.job_lean_correspondence.datasets",
+      "stage": "artifact_only",
+      "store": "retrieval",
+      "target_access": "accepted_evidence"
     },
     {
       "access": "sanitized_metadata_only",
@@ -26917,6 +27083,9 @@
         "job_evidence_collection/static_tool_evidence",
         "job_evidence_collection/static_tool_io",
         "job_evidence_collection/static_tool_observations",
+        "job_lean_correspondence/lean_correspondence_round_items",
+        "job_lean_correspondence/lean_correspondence_tool_io",
+        "job_lean_correspondence/lean_function_correspondence",
         "job_lean_formalization/lean_formalization_coverage",
         "job_lean_formalization/lean_formalization_summary",
         "job_lean_formalization/lean_formalization_tool_io",
@@ -26933,6 +27102,7 @@
         "job_clang_static_analysis",
         "job_cpp_compiled_analysis",
         "job_evidence_collection",
+        "job_lean_correspondence",
         "job_lean_formalization",
         "job_lean_model_generation",
         "job_threat_model_generation"
@@ -27044,6 +27214,9 @@
         "job_evidence_collection/static_tool_evidence",
         "job_evidence_collection/static_tool_io",
         "job_evidence_collection/static_tool_observations",
+        "job_lean_correspondence/lean_correspondence_round_items",
+        "job_lean_correspondence/lean_correspondence_tool_io",
+        "job_lean_correspondence/lean_function_correspondence",
         "job_lean_formalization/lean_formalization_coverage",
         "job_lean_formalization/lean_formalization_summary",
         "job_lean_formalization/lean_formalization_tool_io",
@@ -27060,6 +27233,7 @@
         "job_clang_static_analysis",
         "job_cpp_compiled_analysis",
         "job_evidence_collection",
+        "job_lean_correspondence",
         "job_lean_formalization",
         "job_lean_model_generation",
         "job_threat_model_generation"
@@ -27171,6 +27345,9 @@
         "job_evidence_collection/static_tool_evidence",
         "job_evidence_collection/static_tool_io",
         "job_evidence_collection/static_tool_observations",
+        "job_lean_correspondence/lean_correspondence_round_items",
+        "job_lean_correspondence/lean_correspondence_tool_io",
+        "job_lean_correspondence/lean_function_correspondence",
         "job_lean_formalization/lean_formalization_coverage",
         "job_lean_formalization/lean_formalization_summary",
         "job_lean_formalization/lean_formalization_tool_io",
@@ -27187,6 +27364,7 @@
         "job_clang_static_analysis",
         "job_cpp_compiled_analysis",
         "job_evidence_collection",
+        "job_lean_correspondence",
         "job_lean_formalization",
         "job_lean_model_generation",
         "job_threat_model_generation"
@@ -27298,6 +27476,9 @@
         "job_evidence_collection/static_tool_evidence",
         "job_evidence_collection/static_tool_io",
         "job_evidence_collection/static_tool_observations",
+        "job_lean_correspondence/lean_correspondence_round_items",
+        "job_lean_correspondence/lean_correspondence_tool_io",
+        "job_lean_correspondence/lean_function_correspondence",
         "job_lean_formalization/lean_formalization_coverage",
         "job_lean_formalization/lean_formalization_summary",
         "job_lean_formalization/lean_formalization_tool_io",
@@ -27314,6 +27495,7 @@
         "job_clang_static_analysis",
         "job_cpp_compiled_analysis",
         "job_evidence_collection",
+        "job_lean_correspondence",
         "job_lean_formalization",
         "job_lean_model_generation",
         "job_threat_model_generation"
@@ -27425,6 +27607,9 @@
         "job_evidence_collection/static_tool_evidence",
         "job_evidence_collection/static_tool_io",
         "job_evidence_collection/static_tool_observations",
+        "job_lean_correspondence/lean_correspondence_round_items",
+        "job_lean_correspondence/lean_correspondence_tool_io",
+        "job_lean_correspondence/lean_function_correspondence",
         "job_lean_formalization/lean_formalization_coverage",
         "job_lean_formalization/lean_formalization_summary",
         "job_lean_formalization/lean_formalization_tool_io",
@@ -27441,6 +27626,7 @@
         "job_clang_static_analysis",
         "job_cpp_compiled_analysis",
         "job_evidence_collection",
+        "job_lean_correspondence",
         "job_lean_formalization",
         "job_lean_model_generation",
         "job_threat_model_generation"
@@ -27552,6 +27738,9 @@
         "job_evidence_collection/static_tool_evidence",
         "job_evidence_collection/static_tool_io",
         "job_evidence_collection/static_tool_observations",
+        "job_lean_correspondence/lean_correspondence_round_items",
+        "job_lean_correspondence/lean_correspondence_tool_io",
+        "job_lean_correspondence/lean_function_correspondence",
         "job_lean_formalization/lean_formalization_coverage",
         "job_lean_formalization/lean_formalization_summary",
         "job_lean_formalization/lean_formalization_tool_io",
@@ -27568,6 +27757,7 @@
         "job_clang_static_analysis",
         "job_cpp_compiled_analysis",
         "job_evidence_collection",
+        "job_lean_correspondence",
         "job_lean_formalization",
         "job_lean_model_generation",
         "job_threat_model_generation"
@@ -27679,6 +27869,9 @@
         "job_evidence_collection/static_tool_evidence",
         "job_evidence_collection/static_tool_io",
         "job_evidence_collection/static_tool_observations",
+        "job_lean_correspondence/lean_correspondence_round_items",
+        "job_lean_correspondence/lean_correspondence_tool_io",
+        "job_lean_correspondence/lean_function_correspondence",
         "job_lean_formalization/lean_formalization_coverage",
         "job_lean_formalization/lean_formalization_summary",
         "job_lean_formalization/lean_formalization_tool_io",
@@ -27695,6 +27888,7 @@
         "job_clang_static_analysis",
         "job_cpp_compiled_analysis",
         "job_evidence_collection",
+        "job_lean_correspondence",
         "job_lean_formalization",
         "job_lean_model_generation",
         "job_threat_model_generation"
@@ -27806,6 +28000,9 @@
         "job_evidence_collection/static_tool_evidence",
         "job_evidence_collection/static_tool_io",
         "job_evidence_collection/static_tool_observations",
+        "job_lean_correspondence/lean_correspondence_round_items",
+        "job_lean_correspondence/lean_correspondence_tool_io",
+        "job_lean_correspondence/lean_function_correspondence",
         "job_lean_formalization/lean_formalization_coverage",
         "job_lean_formalization/lean_formalization_summary",
         "job_lean_formalization/lean_formalization_tool_io",
@@ -27822,6 +28019,7 @@
         "job_clang_static_analysis",
         "job_cpp_compiled_analysis",
         "job_evidence_collection",
+        "job_lean_correspondence",
         "job_lean_formalization",
         "job_lean_model_generation",
         "job_threat_model_generation"
@@ -27933,6 +28131,9 @@
         "job_evidence_collection/static_tool_evidence",
         "job_evidence_collection/static_tool_io",
         "job_evidence_collection/static_tool_observations",
+        "job_lean_correspondence/lean_correspondence_round_items",
+        "job_lean_correspondence/lean_correspondence_tool_io",
+        "job_lean_correspondence/lean_function_correspondence",
         "job_lean_formalization/lean_formalization_coverage",
         "job_lean_formalization/lean_formalization_summary",
         "job_lean_formalization/lean_formalization_tool_io",
@@ -27949,6 +28150,7 @@
         "job_clang_static_analysis",
         "job_cpp_compiled_analysis",
         "job_evidence_collection",
+        "job_lean_correspondence",
         "job_lean_formalization",
         "job_lean_model_generation",
         "job_threat_model_generation"
@@ -28053,6 +28255,9 @@
         "job_evidence_collection/static_tool_evidence",
         "job_evidence_collection/static_tool_io",
         "job_evidence_collection/static_tool_observations",
+        "job_lean_correspondence/lean_correspondence_round_items",
+        "job_lean_correspondence/lean_correspondence_tool_io",
+        "job_lean_correspondence/lean_function_correspondence",
         "job_lean_formalization/lean_formalization_coverage",
         "job_lean_formalization/lean_formalization_summary",
         "job_lean_formalization/lean_formalization_tool_io",
@@ -28069,6 +28274,7 @@
         "job_clang_static_analysis",
         "job_cpp_compiled_analysis",
         "job_evidence_collection",
+        "job_lean_correspondence",
         "job_lean_formalization",
         "job_lean_model_generation",
         "job_threat_model_generation"
@@ -28173,6 +28379,9 @@
         "job_evidence_collection/static_tool_evidence",
         "job_evidence_collection/static_tool_io",
         "job_evidence_collection/static_tool_observations",
+        "job_lean_correspondence/lean_correspondence_round_items",
+        "job_lean_correspondence/lean_correspondence_tool_io",
+        "job_lean_correspondence/lean_function_correspondence",
         "job_lean_formalization/lean_formalization_coverage",
         "job_lean_formalization/lean_formalization_summary",
         "job_lean_formalization/lean_formalization_tool_io",
@@ -28189,6 +28398,7 @@
         "job_clang_static_analysis",
         "job_cpp_compiled_analysis",
         "job_evidence_collection",
+        "job_lean_correspondence",
         "job_lean_formalization",
         "job_lean_model_generation",
         "job_threat_model_generation"
@@ -28300,6 +28510,9 @@
         "job_evidence_collection/static_tool_evidence",
         "job_evidence_collection/static_tool_io",
         "job_evidence_collection/static_tool_observations",
+        "job_lean_correspondence/lean_correspondence_round_items",
+        "job_lean_correspondence/lean_correspondence_tool_io",
+        "job_lean_correspondence/lean_function_correspondence",
         "job_lean_formalization/lean_formalization_coverage",
         "job_lean_formalization/lean_formalization_summary",
         "job_lean_formalization/lean_formalization_tool_io",
@@ -28316,6 +28529,7 @@
         "job_clang_static_analysis",
         "job_cpp_compiled_analysis",
         "job_evidence_collection",
+        "job_lean_correspondence",
         "job_lean_formalization",
         "job_lean_model_generation",
         "job_threat_model_generation"
@@ -28427,6 +28641,9 @@
         "job_evidence_collection/static_tool_evidence",
         "job_evidence_collection/static_tool_io",
         "job_evidence_collection/static_tool_observations",
+        "job_lean_correspondence/lean_correspondence_round_items",
+        "job_lean_correspondence/lean_correspondence_tool_io",
+        "job_lean_correspondence/lean_function_correspondence",
         "job_lean_formalization/lean_formalization_coverage",
         "job_lean_formalization/lean_formalization_summary",
         "job_lean_formalization/lean_formalization_tool_io",
@@ -28443,6 +28660,7 @@
         "job_clang_static_analysis",
         "job_cpp_compiled_analysis",
         "job_evidence_collection",
+        "job_lean_correspondence",
         "job_lean_formalization",
         "job_lean_model_generation",
         "job_threat_model_generation"
@@ -28554,6 +28772,9 @@
         "job_evidence_collection/static_tool_evidence",
         "job_evidence_collection/static_tool_io",
         "job_evidence_collection/static_tool_observations",
+        "job_lean_correspondence/lean_correspondence_round_items",
+        "job_lean_correspondence/lean_correspondence_tool_io",
+        "job_lean_correspondence/lean_function_correspondence",
         "job_lean_formalization/lean_formalization_coverage",
         "job_lean_formalization/lean_formalization_summary",
         "job_lean_formalization/lean_formalization_tool_io",
@@ -28570,6 +28791,7 @@
         "job_clang_static_analysis",
         "job_cpp_compiled_analysis",
         "job_evidence_collection",
+        "job_lean_correspondence",
         "job_lean_formalization",
         "job_lean_model_generation",
         "job_threat_model_generation"
@@ -28674,6 +28896,9 @@
         "job_evidence_collection/static_tool_evidence",
         "job_evidence_collection/static_tool_io",
         "job_evidence_collection/static_tool_observations",
+        "job_lean_correspondence/lean_correspondence_round_items",
+        "job_lean_correspondence/lean_correspondence_tool_io",
+        "job_lean_correspondence/lean_function_correspondence",
         "job_lean_formalization/lean_formalization_coverage",
         "job_lean_formalization/lean_formalization_summary",
         "job_lean_formalization/lean_formalization_tool_io",
@@ -28690,6 +28915,7 @@
         "job_clang_static_analysis",
         "job_cpp_compiled_analysis",
         "job_evidence_collection",
+        "job_lean_correspondence",
         "job_lean_formalization",
         "job_lean_model_generation",
         "job_threat_model_generation"
@@ -28794,6 +29020,9 @@
         "job_evidence_collection/static_tool_evidence",
         "job_evidence_collection/static_tool_io",
         "job_evidence_collection/static_tool_observations",
+        "job_lean_correspondence/lean_correspondence_round_items",
+        "job_lean_correspondence/lean_correspondence_tool_io",
+        "job_lean_correspondence/lean_function_correspondence",
         "job_lean_formalization/lean_formalization_coverage",
         "job_lean_formalization/lean_formalization_summary",
         "job_lean_formalization/lean_formalization_tool_io",
@@ -28810,6 +29039,7 @@
         "job_clang_static_analysis",
         "job_cpp_compiled_analysis",
         "job_evidence_collection",
+        "job_lean_correspondence",
         "job_lean_formalization",
         "job_lean_model_generation",
         "job_threat_model_generation"
@@ -28921,6 +29151,9 @@
         "job_evidence_collection/static_tool_evidence",
         "job_evidence_collection/static_tool_io",
         "job_evidence_collection/static_tool_observations",
+        "job_lean_correspondence/lean_correspondence_round_items",
+        "job_lean_correspondence/lean_correspondence_tool_io",
+        "job_lean_correspondence/lean_function_correspondence",
         "job_lean_formalization/lean_formalization_coverage",
         "job_lean_formalization/lean_formalization_summary",
         "job_lean_formalization/lean_formalization_tool_io",
@@ -28937,6 +29170,7 @@
         "job_clang_static_analysis",
         "job_cpp_compiled_analysis",
         "job_evidence_collection",
+        "job_lean_correspondence",
         "job_lean_formalization",
         "job_lean_model_generation",
         "job_threat_model_generation"

@@ -995,7 +995,7 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
         table(root["jobs"], "jobs", {
             *PROFILE_MODEL_JOBS, *PROFILE_NAMED_MODEL_JOBS, *PROFILE_COMPLETION_MODEL_JOBS,
             JOB_ID, "job_independent_review_club", "job_cbmc_analysis", "job_lean_formalization",
-            "job_lean_history", "job_lean_model_generation"})
+            "job_lean_history", "job_lean_model_generation", "job_lean_correspondence"})
         if "jobs" in root else {}
     )
     for job_id in sorted(jobs):
@@ -1070,7 +1070,7 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
             keys += typed(settings[model_field], f"{field}.settings.{model_field}", PROFILE_REVIEW_MODEL_KEYS)
             continue
         if job_id in {"job_cbmc_analysis", "job_lean_formalization", "job_lean_history",
-                      "job_lean_model_generation"}:
+                      "job_lean_model_generation", "job_lean_correspondence"}:
             settings = table(job["settings"], f"{field}.settings", {"enabled"})
             keys += typed(settings, f"{field}.settings", {"enabled": bool})
             continue
@@ -1264,7 +1264,7 @@ def _apply_profile(document: dict[str, Any], profile: Mapping[str, Any]) -> None
             base_table(("jobs", job_id, "settings", model_field)).update(settings[model_field])
             continue
         if job_id in {"job_cbmc_analysis", "job_lean_formalization", "job_lean_history",
-                      "job_lean_model_generation"}:
+                      "job_lean_model_generation", "job_lean_correspondence"}:
             job_settings = base_table(("jobs", job_id, "settings"))
             if "enabled" in settings:
                 job_settings["enabled"] = settings["enabled"]
@@ -2149,6 +2149,9 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
         elif job_id == "job_lean_model_generation":
             from appsec_review.jobs.job_lean_model_generation.settings import ModelGenerationSettings
             typed_settings = ModelGenerationSettings.from_mapping(settings)
+        elif job_id == "job_lean_correspondence":
+            from appsec_review.jobs.job_lean_correspondence.settings import CorrespondenceSettings
+            typed_settings = CorrespondenceSettings.from_mapping(settings)
         elif job_id == "job_lean_finding_verification":
             from appsec_review.lean.contracts import LeanFindingVerificationSettings
             typed_settings = LeanFindingVerificationSettings.from_mapping(settings)
@@ -2282,6 +2285,10 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
     if (history_job is not None and history_job.settings["enabled"]
             and (baseline is None or not baseline.settings.get("enabled", True))):
         raise ValueError("job_lean_history requires enabled job_lean_formalization")
+    correspondence, models = jobs.get("job_lean_correspondence"), jobs.get("job_lean_model_generation")
+    if (correspondence is not None and correspondence.settings["enabled"]
+            and (models is None or not models.settings["enabled"])):
+        raise ValueError("job_lean_correspondence requires enabled job_lean_model_generation")
     validation = jobs.get("job_remediation_validation")
     planning = jobs.get("job_remediation_planning")
     if (validation is not None and validation.settings["enabled"]
