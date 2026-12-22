@@ -1,0 +1,241 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://appsec-review.local/schemas/lean/lean-round-bundle.schema.json",
+  "title": "The Files of One Saved Round",
+  "description": "The list of files in one saved round. Shape only. Rules between fields and between records are enforced by appsec_review.lean.determination (bundle).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "round_id",
+    "record",
+    "contract",
+    "inventory",
+    "manifest",
+    "claims",
+    "correspondences",
+    "propositions",
+    "results",
+    "history",
+    "kept_inventories",
+    "kept_correspondences",
+    "kept_results",
+    "sources"
+  ],
+  "properties": {
+    "schema": {
+      "const": "appsec-review/lean-round-bundle/1"
+    },
+    "round_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+    },
+    "record": {
+      "$ref": "#/$defs/reference"
+    },
+    "contract": {
+      "$ref": "#/$defs/reference"
+    },
+    "inventory": {
+      "$ref": "#/$defs/reference"
+    },
+    "manifest": {
+      "$ref": "#/$defs/reference"
+    },
+    "claims": {
+      "$ref": "#/$defs/reference"
+    },
+    "correspondences": {
+      "type": "array",
+      "description": "One record for each function with correspondence evidence.",
+      "items": {
+        "$ref": "#/$defs/reference"
+      }
+    },
+    "propositions": {
+      "type": "array",
+      "description": "Includes older statements that a kept or carried decision still names.",
+      "items": {
+        "$ref": "#/$defs/reference"
+      }
+    },
+    "results": {
+      "type": "array",
+      "description": "Exactly one for each claim.",
+      "items": {
+        "$ref": "#/$defs/reference"
+      }
+    },
+    "history": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/claim_history"
+      }
+    },
+    "kept_inventories": {
+      "type": "array",
+      "description": "Earlier inventories named by history.",
+      "items": {
+        "$ref": "#/$defs/reference"
+      }
+    },
+    "kept_correspondences": {
+      "type": "array",
+      "description": "Earlier records named by a kept decision.",
+      "items": {
+        "$ref": "#/$defs/reference"
+      }
+    },
+    "kept_results": {
+      "type": "array",
+      "description": "Earlier decisions named by history.",
+      "items": {
+        "$ref": "#/$defs/reference"
+      }
+    },
+    "sources": {
+      "type": "array",
+      "description": "Digests of the proof sources stored beside the documents.",
+      "items": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$"
+      }
+    }
+  },
+  "$defs": {
+    "snapshot": {
+      "type": "object",
+      "description": "One source state. snapshot_id is a label; a content hash with its algorithm, or a full Git object ID, is required.",
+      "additionalProperties": false,
+      "required": [
+        "target",
+        "snapshot_id"
+      ],
+      "properties": {
+        "target": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "snapshot_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "content_algorithm": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "content_sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "git_sha": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{40}(?:[0-9a-f]{24})?$"
+        }
+      }
+    },
+    "reference": {
+      "type": "object",
+      "description": "Another record by ID and identity digest.",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "sha256"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "earlier_decision": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "result",
+        "outcome",
+        "round_id"
+      ],
+      "properties": {
+        "result": {
+          "$ref": "#/$defs/reference"
+        },
+        "outcome": {
+          "type": "string",
+          "enum": [
+            "confirmed",
+            "refuted",
+            "undecided",
+            "code_removed"
+          ]
+        },
+        "snapshot": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/snapshot"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "round_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        }
+      }
+    },
+    "claim_history": {
+      "type": "object",
+      "description": "What later rounds still need about a claim without code or without a decision.",
+      "additionalProperties": false,
+      "required": [
+        "claim_id",
+        "inventory",
+        "decision"
+      ],
+      "properties": {
+        "claim_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "inventory": {
+          "description": "The last inventory that had the claimed code; null while the current one has it.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/reference"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "decision": {
+          "description": "The last decision that confirmed or refuted the claim; null while it is decided.",
+          "oneOf": [
+            {
+              "$ref": "#/$defs/earlier_decision"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    }
+  }
+}
