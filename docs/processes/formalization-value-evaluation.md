@@ -157,6 +157,25 @@ each label file is committed. The published lists contain location, type, descri
 failure, with random IDs and order. If a label proves wrong after results exist, the correction and
 its reason are recorded here and results are reported under both labels.
 
+### Published lists
+
+Lists are in `data/lean/evaluation/`. `registry.json` there records the SHA-256 of each list and of its
+private label file. The scoring script refuses a label file whose hash is not registered.
+
+| List | Findings | Records before deduplication |
+|---|---|---|
+| `smoke-cpp-r0.json`, at `60a3030c` | 188 | 382 (378 distinct) |
+
+- Every record from run 2026-12-22-0001 is covered once: reported, rejected and dropped scanner alerts.
+- The evaluator rewrote the in-scope findings into one format, because the original wording showed
+  where a finding came from. Each names one line, what it does and how it can fail. Out-of-scope
+  findings keep more varied wording, which is acceptable because they do not decide a verdict.
+- Weakness types are not evenly spread between labels, and that cannot be fixed without dropping
+  findings. A method that guesses from the weakness type alone would beat chance on this list.
+- Original record IDs stay in the private file, because they show what the review decided.
+- The offline CMake build and the container images use different versions of some libraries. Labels
+  describe the container images. A finding whose answer differs between the two is a judgment call.
+
 ## Measures
 
 Reported per target, per stratum and per change round.
@@ -448,3 +467,4 @@ for each finding.
 | 2026-12-22 | First version | No |
 | 2026-12-22 | At the user's request: DDNet change rounds on a fork, and commit history as a separate source that is not available yet. Added rules against seeing later history, a "not applicable" result for removed code, and a check against GitHub's hosted scan. Verdict thresholds are unchanged. Safety counts now also cover the added DDNet sources | No |
 | 2026-12-22 | The shared contracts let a refuted finding be dismissed only after a person approves its assumptions and the reading of the claim. False positives now count as removed only once approved, CBMC refutations need the same approval, open approvals cannot decide a verdict, and approval time is a cost. Added rules for `code_removed` and for undecided results that never had a Lean statement. Numeric thresholds are unchanged, but "has value" and "adds value" are now harder to reach | No |
+| 2026-12-22 | Published the Smoke C++ list and its label hash. Recorded how its wording was made uniform, and that labels describe the container builds. Rules and thresholds are unchanged | No |

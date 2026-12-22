@@ -1,0 +1,3074 @@
+{
+  "schema": "appsec-review/lean-vulnerability-list/1",
+  "list_id": "smoke-cpp-r0",
+  "source_kind": "vulnerability_list",
+  "target": "appsec-review-smoke-cpp",
+  "snapshots": [
+    {
+      "target": "appsec-review-smoke-cpp",
+      "snapshot_id": "smoke-cpp-r0",
+      "git_sha": "60a3030cabfd3b89ae8b25c61c6829abbc509fb2"
+    }
+  ],
+  "findings": [
+    {
+      "finding_id": "SM-943EFB",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Out-of-bounds write in BlobCache",
+      "statement": "memcpy copies the prefix into the policy record. The copy can write past the end of its buffer.",
+      "cwe": "CWE-787",
+      "locations": [
+        {
+          "path": "src/store.cpp",
+          "start_line": 32,
+          "end_line": 32,
+          "function": "BlobCache::BlobCache",
+          "line_sha256": "4e8a5ec83a29939bacb3797813b04937c341070dba02548d60c472c3f6a33cf9"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-8867D9",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Input used as a format string in emit_session_audit",
+      "statement": "The audit template is passed to snprintf. The session tag can make snprintf use arguments that were not passed.",
+      "cwe": "CWE-134",
+      "locations": [
+        {
+          "path": "src/worker.cpp",
+          "start_line": 18,
+          "end_line": 18,
+          "function": "emit_session_audit",
+          "line_sha256": "29bd93066556a2271db06a4dc5b01b0aea820c3e9a794ab3d1174ee30e61bca0"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-797B21",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Injection in format_wire_headers",
+      "statement": "A header line is built from the request text. The text can add further lines to the header block.",
+      "cwe": "CWE-74",
+      "locations": [
+        {
+          "path": "src/protocol.cpp",
+          "start_line": 92,
+          "end_line": 92,
+          "function": "format_wire_headers",
+          "line_sha256": "eddf51fbe1206c92f4399ad08829581299dae19ad0688ef4b2aabdcdb35b25f3"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-3ED019",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Out-of-bounds write in append_segment",
+      "statement": "memcpy adds a segment to the frame buffer. The copy can write past the end of the buffer.",
+      "cwe": "CWE-787",
+      "locations": [
+        {
+          "path": "src/protocol.cpp",
+          "start_line": 49,
+          "end_line": 49,
+          "function": "StreamAssembler::append_segment",
+          "line_sha256": "4ebd80262b207ec672b2a14296af604468d3b706be993259322338fdad12c861"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-C44BAF",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Blob containers readable without sign-in",
+      "statement": "Anonymous access is enabled for the title storage and mods containers. Anyone can read their content without credentials.",
+      "cwe": "CWE-552",
+      "locations": [
+        {
+          "path": "deploy/terraform/main.tf",
+          "start_line": 66,
+          "end_line": 66,
+          "line_sha256": "9585e474bd53915b9eeba84ce633a69afd0ba8d69d8fe8a73d8eb92b2f9ec016"
+        },
+        {
+          "path": "deploy/terraform/main.tf",
+          "start_line": 75,
+          "end_line": 75,
+          "line_sha256": "a3335ccabdff3353ee82cef3fb0694baa7f95247ebe869015f13406fa05b6e7e"
+        },
+        {
+          "path": "deploy/terraform/main.tf",
+          "start_line": 81,
+          "end_line": 81,
+          "line_sha256": "945f34afdc582e27957c83945a95aeafd17cab582cbc5b64acf415617dc465f7"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-DC599A",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Achievements unlocked by the client",
+      "statement": "The unlocked flag and time are taken from the request, even when progress is below the target. A player can unlock an achievement without earning it.",
+      "cwe": "CWE-602",
+      "locations": [
+        {
+          "path": "storage/catalog.py",
+          "start_line": 482,
+          "end_line": 500,
+          "function": "upsert_achievement"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-7FA87C",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Session taken over by naming its identifier",
+      "statement": "An existing session is selected by the session_id in the datagram, and its peer address and player fields are overwritten without comparing the sender to the previous peer. A sender who knows the identifier takes over the session.",
+      "cwe": "CWE-639",
+      "locations": [
+        {
+          "path": "gameserver/src/udp_server.cpp",
+          "start_line": 403,
+          "end_line": 423,
+          "function": "StudioUdpServer::ensure_session"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-0BF0AA",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Unlimited save slots per player",
+      "statement": "The save route accepts any slot name and up to 25 MiB per request, with no limit on slots or total size. A player can fill the storage database.",
+      "cwe": "CWE-770",
+      "locations": [
+        {
+          "path": "app/src/save_crash.cpp",
+          "start_line": 353,
+          "end_line": 376,
+          "function": "register_save_crash_routes"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-D5764C",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Out-of-bounds write in ensure_session",
+      "statement": "strcpy copies the display name into a local buffer. The copy can write past the end of the buffer.",
+      "cwe": "CWE-787",
+      "locations": [
+        {
+          "path": "gameserver/src/udp_server.cpp",
+          "start_line": 414,
+          "end_line": 414,
+          "function": "StudioUdpServer::ensure_session",
+          "line_sha256": "8135b78ff43ad17b9208fd76aec1432b9bb1e83fc81854fbe367ad411a6bb60e"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-8D8D4E",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Account link request carries no proof of ownership",
+      "statement": "The client sends a locally generated random value as the provider token with the external account identifier. The request contains no evidence that the player controls the external account.",
+      "cwe": "CWE-283",
+      "locations": [
+        {
+          "path": "web/public/camera.js",
+          "start_line": 136,
+          "end_line": 136,
+          "line_sha256": "47d0cf7052c6014cc8553e5cfedaae0aee6f0d193ee008e67f2862914169b775"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-BFD485",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Receipts redeemed without verification in storage",
+      "statement": "Storage grants the item and quantity named in the request without checking a receipt signature or an issued-receipt record. A client that reaches the storage port can invent receipts.",
+      "cwe": "CWE-345",
+      "locations": [
+        {
+          "path": "storage/catalog.py",
+          "start_line": 1023,
+          "end_line": 1048,
+          "function": "redeem_store_receipt"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-58E340",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Storage container runs as root",
+      "statement": "Neither the image nor the deployment sets a user or drops capabilities. A compromise of the storage service has root rights in the container.",
+      "cwe": "CWE-250",
+      "locations": [
+        {
+          "path": "deploy/k8s/backend.yaml",
+          "start_line": 32,
+          "end_line": 45
+        },
+        {
+          "path": "storage/Dockerfile",
+          "start_line": 1,
+          "end_line": 8
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-9CA1DE",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Shared registry administrator account enabled",
+      "statement": "The container registry enables its shared administrator account and public network access. Anyone with that password can replace images from any network.",
+      "cwe": "CWE-284",
+      "locations": [
+        {
+          "path": "deploy/terraform/main.tf",
+          "start_line": 89,
+          "end_line": 90
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-AAB715",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Preview response size and duration not limited",
+      "statement": "The preview response is read completely into memory from a caller-chosen server, with no size limit or overall deadline. Two slow or very large responses occupy both worker threads.",
+      "cwe": "CWE-770",
+      "locations": [
+        {
+          "path": "app/src/game_services.cpp",
+          "start_line": 209,
+          "end_line": 212,
+          "function": "register_game_routes"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-2B6A98",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Out-of-bounds read in handle_request",
+      "statement": "The request verb is compared with a fixed name. The comparison can read past the end of the request line.",
+      "cwe": "CWE-125",
+      "locations": [
+        {
+          "path": "src/request.cpp",
+          "start_line": 224,
+          "end_line": 224,
+          "function": "handle_request",
+          "line_sha256": "8c26a6a5481199fc60dd660ce3d55b9f85cf7fa1047cc954d5a4b4b26b6c3a9f"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-D538CA",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Out-of-bounds read in session_touch",
+      "statement": "The session argument is compared with a fixed name. The comparison can read past the end of the argument.",
+      "cwe": "CWE-125",
+      "locations": [
+        {
+          "path": "src/session.cpp",
+          "start_line": 33,
+          "end_line": 33,
+          "function": "session_touch",
+          "line_sha256": "49bd70540f1d21bda113c544d8acc959f6e059659994a6810ef430b17f2b47ca"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-DA8AEF",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Message authentication built from CRC32 in compute_keyed_hex",
+      "statement": "The admin digest and channel authentication value are CRC32 results over the key and message. A party holding one valid message and value can compute valid values for other messages without the key.",
+      "cwe": "CWE-327",
+      "locations": [
+        {
+          "path": "src/auth.cpp",
+          "start_line": 34,
+          "end_line": 45,
+          "function": "compute_keyed_hex"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-28D21E",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Incorrect verification in verify_admin_digest",
+      "statement": "The supplied digest is compared with the expected digest. A digest that does not match in full can be accepted.",
+      "cwe": "CWE-347",
+      "locations": [
+        {
+          "path": "src/auth.cpp",
+          "start_line": 82,
+          "end_line": 82,
+          "function": "verify_admin_digest",
+          "line_sha256": "5fc6dd57c38082961cd20e1c905d181e6c2df13dca0e9071b84077898e9b6197"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-09790C",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Ingress bypasses the sign-in path restrictions",
+      "statement": "The Ingress sends /oidc requests directly to the identity service instead of through nginx. The path allow-list and 16 KB body limit configured in nginx are not applied to them.",
+      "cwe": "CWE-420",
+      "locations": [
+        {
+          "path": "deploy/k8s/ingress.yaml",
+          "start_line": 26,
+          "end_line": 32
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-E60948",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Signal handler registration failure ignored in main",
+      "statement": "The result of std::signal is not checked. When registration fails, the server continues without a handler for the termination signal and nothing is reported.",
+      "cwe": "CWE-252",
+      "locations": [
+        {
+          "path": "gameserver/src/udp_server.cpp",
+          "start_line": 751,
+          "end_line": 751,
+          "function": "main",
+          "line_sha256": "e3cff1408582f269425a486e32188a61400f6ad9838710d493649db581b70218"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-03BD50",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Uncontrolled resource use in decode_image",
+      "statement": "malloc is called with a size taken from the request. A short request can cause an allocation of more than 1 GiB.",
+      "cwe": "CWE-770",
+      "locations": [
+        {
+          "path": "src/request.cpp",
+          "start_line": 87,
+          "end_line": 87,
+          "function": "decode_image",
+          "line_sha256": "32e34ccaed62998dc1b6404ecb6d5cc111a0f613b926bddc6dc665c104116cb0"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-BB0E47",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Unreleased title storage readable",
+      "statement": "Any revision name is accepted when reading title storage, including \"staging\". Any caller can read the unreleased map name and internal address stored there.",
+      "cwe": "CWE-200",
+      "locations": [
+        {
+          "path": "storage/catalog.py",
+          "start_line": 567,
+          "end_line": 574,
+          "function": "list_title_storage"
+        },
+        {
+          "path": "storage/catalog.py",
+          "start_line": 589,
+          "end_line": 595,
+          "function": "get_title_storage"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-224FAA",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Use after free in handle_request",
+      "statement": "The route target is formatted into the reply. The read can use memory that was already freed.",
+      "cwe": "CWE-416",
+      "locations": [
+        {
+          "path": "src/request.cpp",
+          "start_line": 192,
+          "end_line": 192,
+          "function": "handle_request",
+          "line_sha256": "9d415a4190a3f6508fff1ee9f45c5aa5f936c542697183bee67d404d87137479"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-040D75",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Concurrent requests overwrite identity stores",
+      "statement": "The session and link files are loaded, changed and saved without a lock. Two concurrent requests lose one of the updates, which can restore a revoked device token.",
+      "cwe": "CWE-362",
+      "locations": [
+        {
+          "path": "app/identity.py",
+          "start_line": 79,
+          "end_line": 84,
+          "function": "save_store"
+        },
+        {
+          "path": "app/identity.py",
+          "start_line": 105,
+          "end_line": 115,
+          "function": "enroll_device"
+        },
+        {
+          "path": "app/identity.py",
+          "start_line": 282,
+          "end_line": 285,
+          "function": "device_session"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-143605",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "lz4 1.9.1 affected by CVE-2019-17543",
+      "statement": "The build links lz4 1.9.1, which contains the vulnerability CVE-2019-17543 without a fix.",
+      "cwe": "CWE-1395",
+      "locations": [
+        {
+          "path": "CMakeLists.txt",
+          "start_line": 57,
+          "end_line": 64
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-14EFE5",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Out-of-bounds read in collapse_lexical_dots",
+      "statement": "strchr searches the request path. The search can read past the end of the path.",
+      "cwe": "CWE-125",
+      "locations": [
+        {
+          "path": "src/archive.cpp",
+          "start_line": 32,
+          "end_line": 32,
+          "function": "collapse_lexical_dots",
+          "line_sha256": "b4453edc12bd3cd1becbdae9ea0a469981a06c1e5a0ee56f5d8b941b879453cc"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-706729",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Service binaries built without stack protection",
+      "statement": "The build adds only warning options and requests no stack protector or FORTIFY_SOURCE. The camera-api and studio-udp-server binaries therefore have no canary to detect a stack overflow.",
+      "cwe": "CWE-693",
+      "locations": [
+        {
+          "path": "CMakeLists.txt",
+          "start_line": 8,
+          "end_line": 8,
+          "line_sha256": "f0b629f1171b0c23a7180f6b259f90c803899b5afc419f49cb9faf894c728b7b"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-6B8C90",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Out-of-bounds write in copy_checked",
+      "statement": "memcpy copies the input into the destination. The copy can write past the end of the destination.",
+      "cwe": "CWE-787",
+      "locations": [
+        {
+          "path": "src/synthetic.cpp",
+          "start_line": 34,
+          "end_line": 34,
+          "function": "copy_checked",
+          "line_sha256": "1e82722c39dfe39c220843f0485067ff622b52f1ccb99fb7b5baa3658eddf9ff"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-0745E5",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Player identity sent to storage over plain HTTP",
+      "statement": "The player identity is sent to storage in a header over an unencrypted connection with no service credential. A party on that network can read or forge it.",
+      "cwe": "CWE-319",
+      "locations": [
+        {
+          "path": "app/src/api.cpp",
+          "start_line": 46,
+          "end_line": 47,
+          "function": "handle"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-246B14",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Out-of-bounds write in strip_frame_padding",
+      "statement": "memcpy copies the frame body into the output buffer. The copy can write past the end of the buffer.",
+      "cwe": "CWE-787",
+      "locations": [
+        {
+          "path": "src/protocol.cpp",
+          "start_line": 77,
+          "end_line": 77,
+          "function": "strip_frame_padding",
+          "line_sha256": "c34f9938225944f9f6a1f0e1c4a57039edd80f85ebbd6d9b7c94832b55ba882c"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-CD52CF",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Docker socket mounted in the game server",
+      "statement": "The node's Docker socket is mounted in the container. Code running in the container can start containers with full access to the node.",
+      "cwe": "CWE-668",
+      "locations": [
+        {
+          "path": "deploy/k8s/gameserver.yaml",
+          "start_line": 46,
+          "end_line": 48
+        },
+        {
+          "path": "deploy/k8s/gameserver.yaml",
+          "start_line": 67,
+          "end_line": 71
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-8634F8",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Mod author name taken from the request",
+      "statement": "The author field in the request is stored instead of the caller's identity. A player can publish a mod under another author's name.",
+      "cwe": "CWE-345",
+      "locations": [
+        {
+          "path": "storage/catalog.py",
+          "start_line": 764,
+          "end_line": 768,
+          "function": "save_mod"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-601972",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Incorrect verification in verify_partner_webhook",
+      "statement": "The supplied signature is compared with the expected signature. A signature that does not match in full can be accepted.",
+      "cwe": "CWE-347",
+      "locations": [
+        {
+          "path": "app/src/matchmaking.cpp",
+          "start_line": 294,
+          "end_line": 294,
+          "function": "verify_partner_webhook",
+          "line_sha256": "9e4eedab4123da473d7cc04a75842190a9c0094654b51a4b61894cf9b8d0b99d"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-941A41",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Integer overflow in compute_checkout_order",
+      "statement": "The quantity is multiplied by the unit price. The multiplication can wrap to a total that is too low.",
+      "cwe": "CWE-190",
+      "locations": [
+        {
+          "path": "app/src/economy.cpp",
+          "start_line": 212,
+          "end_line": 212,
+          "function": "compute_checkout_order",
+          "line_sha256": "704edccef36c1cc0534e6f5eb6b27e7ba306a399138e19d6742c1e0384f1c106"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-614C0F",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Built-in ticket key used when none is configured",
+      "statement": "When STUDIO_TICKET_HMAC_KEY is unset or empty, ticket verification uses a constant from the source code. Anyone who knows the constant can create accepted tickets.",
+      "cwe": "CWE-321",
+      "locations": [
+        {
+          "path": "gameserver/src/udp_server.cpp",
+          "start_line": 328,
+          "end_line": 328,
+          "function": "ticket_hmac_key",
+          "line_sha256": "70342f63ec493b17b4199a1bc087a24bca2f73cd3e8a3c8611c4f05405619490"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-27767F",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Injection in mint_session_ticket",
+      "statement": "The region is joined into the signed ticket text. The region can add further fields to the ticket.",
+      "cwe": "CWE-74",
+      "locations": [
+        {
+          "path": "app/src/matchmaking.cpp",
+          "start_line": 239,
+          "end_line": 239,
+          "function": "mint_session_ticket",
+          "line_sha256": "fe1f4fe88539312a3ef71bb05c083521d387a2fd6c29c82ca893d42fd2893eab"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-459E05",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Uncontrolled resource use in register_save_crash_routes",
+      "statement": "The crash dump in the request is decoded. The decoder can allocate more than the limit of 262,144 bytes.",
+      "cwe": "CWE-770",
+      "locations": [
+        {
+          "path": "app/src/save_crash.cpp",
+          "start_line": 403,
+          "end_line": 403,
+          "function": "register_save_crash_routes",
+          "line_sha256": "0d9f86bfbd2ab61914c7726bf5b84914b8aa2970932e0151b603cb9f44170edc"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-41B2A6",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Uncontrolled resource use in inflate_frame_block",
+      "statement": "malloc is called with a size taken from the request. A short request can cause an allocation of more than 500 MiB.",
+      "cwe": "CWE-770",
+      "locations": [
+        {
+          "path": "src/codec.cpp",
+          "start_line": 107,
+          "end_line": 107,
+          "function": "inflate_frame_block",
+          "line_sha256": "5c486cff0396ef8b57747fe4ab498f631dd06022126c2bfcc9c33283f3c0b3d7"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-16FE57",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Out-of-bounds read in copy_unchecked",
+      "statement": "memcpy copies the input into the destination. The copy can read past the end of the input.",
+      "cwe": "CWE-125",
+      "locations": [
+        {
+          "path": "src/synthetic.cpp",
+          "start_line": 45,
+          "end_line": 45,
+          "function": "copy_unchecked",
+          "line_sha256": "1e82722c39dfe39c220843f0485067ff622b52f1ccb99fb7b5baa3658eddf9ff"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-39647E",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Game server requests no processor time",
+      "statement": "The game server container sets no processor request. The scheduler can place it on a node without enough capacity for it.",
+      "cwe": "CWE-770",
+      "locations": [
+        {
+          "path": "deploy/k8s/gameserver.yaml",
+          "start_line": 25,
+          "end_line": 48
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-D8B930",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Cluster control plane open to any address",
+      "statement": "The cluster has a public control plane with no address restriction and keeps local accounts enabled. A leaked credential can be used from any address.",
+      "cwe": "CWE-923",
+      "locations": [
+        {
+          "path": "deploy/terraform/main.tf",
+          "start_line": 99,
+          "end_line": 100
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-7B5C14",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Option injection into the signature checker",
+      "statement": "The key selector from a SIGCHECK request is placed among the gpgv arguments with no end-of-options marker. A selector that starts with a hyphen is parsed as an option and changes what is verified.",
+      "cwe": "CWE-88",
+      "locations": [
+        {
+          "path": "src/archive.cpp",
+          "start_line": 144,
+          "end_line": 152,
+          "function": "verify_bundle_signature"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-4DD304",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Message of the day changed by ordinary players",
+      "statement": "The route that replaces the message of the day checks only that the caller is a known player. Any player can change the message shown to everyone.",
+      "cwe": "CWE-862",
+      "locations": [
+        {
+          "path": "storage/service.py",
+          "start_line": 111,
+          "end_line": 112,
+          "function": "motd_entry"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-F607A0",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Out-of-bounds write in handle_request",
+      "statement": "snprintf writes the status line into the reply buffer. The copy can write past the end of the buffer.",
+      "cwe": "CWE-787",
+      "locations": [
+        {
+          "path": "src/request.cpp",
+          "start_line": 285,
+          "end_line": 285,
+          "function": "handle_request",
+          "line_sha256": "0e5e9858271ea40461c29e0344ff4934ecde0d0d730c3551a5ee4dad769b9e44"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-0E6664",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Out-of-bounds write in session_rekey",
+      "statement": "memcpy copies the seed into the scratch buffer. The copy can write past the end of the buffer.",
+      "cwe": "CWE-787",
+      "locations": [
+        {
+          "path": "src/session.cpp",
+          "start_line": 77,
+          "end_line": 77,
+          "function": "session_rekey",
+          "line_sha256": "673eff4dbfb3461ee1abbaae4d2b0bbcb7ec369918f061b5f943d57d1e8dbeb4"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-45CF24",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Incorrect verification in verify_session_ticket",
+      "statement": "The verified ticket claims are returned to the caller. A ticket issued for one session can be accepted for another.",
+      "cwe": "CWE-347",
+      "locations": [
+        {
+          "path": "gameserver/src/udp_protocol.hpp",
+          "start_line": 446,
+          "end_line": 446,
+          "function": "verify_session_ticket",
+          "line_sha256": "d6b08c482c4f8daeda7ccce0c0a3c38af3fe0b3d4ff0033f4fe3b9290c7f1c6d"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-AC8EB7",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Out-of-bounds write in decode_image",
+      "statement": "memcpy copies the image data into the pixel buffer. The copy can write past the end of the buffer.",
+      "cwe": "CWE-787",
+      "locations": [
+        {
+          "path": "src/request.cpp",
+          "start_line": 91,
+          "end_line": 91,
+          "function": "decode_image",
+          "line_sha256": "c3b543ceafadac91c3f8700d8eb1078eb09d343e5d7fb5826dc71c8c6fb6d281"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-A05A50",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Out-of-bounds write in compute_keyed_hex",
+      "statement": "snprintf adds a digest block to the output buffer. The copy can write past the end of the buffer.",
+      "cwe": "CWE-787",
+      "locations": [
+        {
+          "path": "src/auth.cpp",
+          "start_line": 42,
+          "end_line": 42,
+          "function": "compute_keyed_hex",
+          "line_sha256": "df8381e8050edd197d67977a3605c19ff80630ef8427b3153c64cf0fe6cc5376"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-175097",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Server private key readable by every account",
+      "statement": "The private key generated at startup is unencrypted and set to mode 0644. Every account in the container can read it.",
+      "cwe": "CWE-732",
+      "locations": [
+        {
+          "path": "app/run.sh",
+          "start_line": 4,
+          "end_line": 6
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-93DFD2",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Out-of-bounds write in legacy_copy",
+      "statement": "memcpy copies the input into the destination. The copy can write past the end of the destination.",
+      "cwe": "CWE-787",
+      "locations": [
+        {
+          "path": "src/util.c",
+          "start_line": 28,
+          "end_line": 28,
+          "function": "legacy_copy",
+          "line_sha256": "1e82722c39dfe39c220843f0485067ff622b52f1ccb99fb7b5baa3658eddf9ff"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-9B9C41",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Sign-in redirect accepts attacker-controlled hosts",
+      "statement": "The redirect address is accepted when it starts with an allowed origin, without parsing the host. An address such as http://127.0.0.1:8784@attacker.example/ passes, and the authorization code is sent to that host.",
+      "cwe": "CWE-601",
+      "locations": [
+        {
+          "path": "app/identity.py",
+          "start_line": 62,
+          "end_line": 62,
+          "function": "valid_redirect_uri",
+          "line_sha256": "57a3e91cfa0af13415e53226218f1f1f3513c07d7c74bb4987e022d9173e6644"
+        },
+        {
+          "path": "app/identity.py",
+          "start_line": 215,
+          "end_line": 215,
+          "function": "authorize",
+          "line_sha256": "ee321700af754ffce84b9b46009cb57142e63fac78ad5db188895e262b8b9836"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-C63232",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Telemetry listing limit not checked",
+      "statement": "The limit parameter is converted to a number and passed on without a range check. A negative or very large value makes one request return the whole telemetry table.",
+      "cwe": "CWE-770",
+      "locations": [
+        {
+          "path": "storage/service.py",
+          "start_line": 83,
+          "end_line": 92,
+          "function": "telemetry_collection"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-1137D6",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Diagnostic console open to any sender",
+      "statement": "The diagnostic console opcode is handled for any datagram without checking a ticket, role or address. Any sender can list all sessions and change server settings.",
+      "cwe": "CWE-306",
+      "locations": [
+        {
+          "path": "gameserver/src/udp_server.cpp",
+          "start_line": 381,
+          "end_line": 383,
+          "function": "StudioUdpServer::handle_datagram"
+        },
+        {
+          "path": "gameserver/src/udp_server.cpp",
+          "start_line": 586,
+          "end_line": 640,
+          "function": "StudioUdpServer::on_diag_console"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-74A85C",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Partner events accepted without a signature in storage",
+      "statement": "The storage webhook route applies partner events without checking a signature or secret. Any client that reaches the storage port can credit wallets and grant items.",
+      "cwe": "CWE-306",
+      "locations": [
+        {
+          "path": "storage/service.py",
+          "start_line": 276,
+          "end_line": 277,
+          "function": "partner_webhook"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-BE2AD5",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Web container runs as root",
+      "statement": "Neither the image nor the deployment sets a user or drops capabilities. The web server's main process runs as root in the container.",
+      "cwe": "CWE-250",
+      "locations": [
+        {
+          "path": "deploy/k8s/backend.yaml",
+          "start_line": 155,
+          "end_line": 168
+        },
+        {
+          "path": "web/Dockerfile",
+          "start_line": 1,
+          "end_line": 5
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-ADCF64",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Out-of-bounds read in run_tool",
+      "statement": "The tool name is compared with a fixed name. The comparison can read past the end of the tool name.",
+      "cwe": "CWE-125",
+      "locations": [
+        {
+          "path": "src/request.cpp",
+          "start_line": 97,
+          "end_line": 97,
+          "function": "run_tool",
+          "line_sha256": "6ba0e14747d936f131eb7c698ac298a42dbcc574a5abe7823326f476b8e3186e"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-15F9D1",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Camera sync accepted without authentication",
+      "statement": "The camera sync opcode forwards rig updates to storage without verifying a ticket or session ownership. Any sender can change the stored camera rig of another session.",
+      "cwe": "CWE-306",
+      "locations": [
+        {
+          "path": "gameserver/src/udp_server.cpp",
+          "start_line": 526,
+          "end_line": 550,
+          "function": "StudioUdpServer::on_camera_sync"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-B4A1BD",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Out-of-bounds write in update_endpoint_uri",
+      "statement": "memcpy copies the endpoint address into the record. The copy can write past the end of its buffer.",
+      "cwe": "CWE-787",
+      "locations": [
+        {
+          "path": "src/store.cpp",
+          "start_line": 141,
+          "end_line": 141,
+          "function": "update_endpoint_uri",
+          "line_sha256": "fcb3e65d6eb1ae866b8b7b2e584fd56f04c2bd4e3fb5572437fbfe7fe173752e"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-3E4F00",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Sign-in requests forwarded without encryption",
+      "statement": "Sign-in and session requests are forwarded to the identity service over plain HTTP. A party on that network can read codes and tokens.",
+      "cwe": "CWE-319",
+      "locations": [
+        {
+          "path": "web/site.conf",
+          "start_line": 44,
+          "end_line": 44,
+          "line_sha256": "1f7277d239680b853d5f0a3a09b99ef56dda8e11558077ca0c14e070fa1588cc"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-A68528",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Out-of-bounds write in init_endpoint_record",
+      "statement": "memcpy copies the region name into the record. The copy can write past the end of its buffer.",
+      "cwe": "CWE-787",
+      "locations": [
+        {
+          "path": "src/store.cpp",
+          "start_line": 120,
+          "end_line": 120,
+          "function": "init_endpoint_record",
+          "line_sha256": "1fdb7cb0a016ad02404f5a8f2687c8d307e1d3e6cecb0199f31fcb1a9b5fb427"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-F31BA2",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Shared title storage changed by ordinary players",
+      "statement": "The route that writes title storage checks only that the caller is a known player. Any player can replace configuration served to everyone.",
+      "cwe": "CWE-862",
+      "locations": [
+        {
+          "path": "storage/service.py",
+          "start_line": 124,
+          "end_line": 125,
+          "function": "title_storage_item"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-82A96D",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "zlib 1.2.11 affected by CVE-2023-45853",
+      "statement": "The build links zlib 1.2.11, which contains the vulnerability CVE-2023-45853 without a fix.",
+      "cwe": "CWE-1395",
+      "locations": [
+        {
+          "path": "CMakeLists.txt",
+          "start_line": 13,
+          "end_line": 30
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-0BA4FF",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Out-of-bounds read in check_session_ticket",
+      "statement": "The supplied ticket is compared with a stored ticket. The comparison can read past the end of a ticket.",
+      "cwe": "CWE-125",
+      "locations": [
+        {
+          "path": "src/auth.cpp",
+          "start_line": 108,
+          "end_line": 108,
+          "function": "check_session_ticket",
+          "line_sha256": "340aa90290e4f0b64207ce7b1891911001eaf46dd3a2b1a0d9500345ed821430"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-2E411F",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Out-of-bounds write in pack_datagram",
+      "statement": "memcpy copies the datagram body into the packet. The copy can write past the end of the packet.",
+      "cwe": "CWE-787",
+      "locations": [
+        {
+          "path": "gameserver/src/udp_protocol.hpp",
+          "start_line": 70,
+          "end_line": 70,
+          "function": "pack_datagram",
+          "line_sha256": "7d7a156b08a826cfe075aac3835b3446a063cb09ffea5ad57dcdeed394b5cf7f"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-8E0325",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Script injection through the message of the day",
+      "statement": "The stored message body is assigned to innerHTML without cleaning. A player who sets the message can run script in every visitor's page.",
+      "cwe": "CWE-79",
+      "locations": [
+        {
+          "path": "web/public/camera.js",
+          "start_line": 48,
+          "end_line": 48,
+          "function": "loadMotd",
+          "line_sha256": "c6ff499a8cb6924ddff33ffb440f47d303c6eb56ab515b3be19bdad4a5e68150"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-2E4CB6",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Injection in post_camera_rig",
+      "statement": "The session identifier is joined into the request path. The identifier can change which resource is requested.",
+      "cwe": "CWE-74",
+      "locations": [
+        {
+          "path": "gameserver/src/udp_server.cpp",
+          "start_line": 250,
+          "end_line": 250,
+          "function": "StudioUdpServer::post_camera_rig",
+          "line_sha256": "dc615b75c16ddfb6dc3e1c1d95ac473a8c5fc06165580df15235b9ea9fb79998"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-8655EA",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Predictable session tickets in mint_session_ticket",
+      "statement": "The ticket is the complete state of a xorshift generator seeded from the clock. A client holding one ticket can compute the tickets issued after it.",
+      "cwe": "CWE-338",
+      "locations": [
+        {
+          "path": "src/auth.cpp",
+          "start_line": 89,
+          "end_line": 97,
+          "function": "mint_session_ticket"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-6CBA43",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Command execution through system in maintenance_sync",
+      "statement": "A command is run through the shell with system. An attacker can make the call run a different program.",
+      "cwe": "CWE-78",
+      "locations": [
+        {
+          "path": "src/util.c",
+          "start_line": 32,
+          "end_line": 32,
+          "function": "maintenance_sync",
+          "line_sha256": "4a3fe1a8d0525194aa043f23fa53d1991b21ac44d12e09efd8d867942ec0520e"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-5237A1",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Out-of-bounds read in handle_request",
+      "statement": "The request verb is compared with a fixed name. The comparison can read past the end of the request line.",
+      "cwe": "CWE-125",
+      "locations": [
+        {
+          "path": "src/request.cpp",
+          "start_line": 258,
+          "end_line": 258,
+          "function": "handle_request",
+          "line_sha256": "8ca43b0ffbeacc30fdbd297154bf3da5f84274beb3ac4ccf4a99a3dedacd5cde"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-CF9B4B",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Source drift check leaves out cited lines",
+      "statement": "The script that detects changes in the cited source does not cover collection.cpp 50-54 or udp_server.cpp 537-539 and 544. A change to those lines is not reported.",
+      "cwe": "CWE-693",
+      "locations": [
+        {
+          "path": "formalization/check-sources.sh",
+          "start_line": 11,
+          "end_line": 11,
+          "line_sha256": "01ab873397eab664ff1068052f907e0b2997ff7843524f18d0f921f14360ca2d"
+        },
+        {
+          "path": "formalization/check-sources.sh",
+          "start_line": 18,
+          "end_line": 18,
+          "line_sha256": "bca3650699bb75e12ef9531a4cc31455ff40591f411a825caab843bf65530a95"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-C33F02",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Uncontrolled recursion in forward_json_post",
+      "statement": "The parsed request body is written back as JSON. A deeply nested body can exhaust the stack.",
+      "cwe": "CWE-674",
+      "locations": [
+        {
+          "path": "app/src/game_services.cpp",
+          "start_line": 110,
+          "end_line": 110,
+          "function": "forward_json_post",
+          "line_sha256": "6d6fb3481d40818d9f60dd638734560276220cd0999373910d091e2836e06c56"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-3F2901",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Out-of-bounds write in copy_unchecked",
+      "statement": "memcpy copies the input into the destination. The copy can write past the end of the destination.",
+      "cwe": "CWE-787",
+      "locations": [
+        {
+          "path": "src/synthetic.cpp",
+          "start_line": 45,
+          "end_line": 45,
+          "function": "copy_unchecked",
+          "line_sha256": "1e82722c39dfe39c220843f0485067ff622b52f1ccb99fb7b5baa3658eddf9ff"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-CEFFF5",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Obsolete TLS versions enabled towards the API",
+      "statement": "The proxy connection to the API enables SSLv3, TLS 1.0 and TLS 1.1 and all ciphers at security level 0. A network attacker can negotiate a weak connection.",
+      "cwe": "CWE-327",
+      "locations": [
+        {
+          "path": "web/site.conf",
+          "start_line": 38,
+          "end_line": 39
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-E88CA7",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Uncontrolled resource use in ensure_session",
+      "statement": "An entry is stored for each new session identifier. The number of entries can grow without limit.",
+      "cwe": "CWE-770",
+      "locations": [
+        {
+          "path": "gameserver/src/udp_server.cpp",
+          "start_line": 403,
+          "end_line": 403,
+          "function": "StudioUdpServer::ensure_session",
+          "line_sha256": "1ec0af8ba9b2e212983f9ca0d13dc9faf1b034a87a0a9a40d36bce551627ea67"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-42C8BE",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Out-of-bounds read in format_wire_headers",
+      "statement": "strchr searches the header list. The search can read past the end of the list.",
+      "cwe": "CWE-125",
+      "locations": [
+        {
+          "path": "src/protocol.cpp",
+          "start_line": 89,
+          "end_line": 89,
+          "function": "format_wire_headers",
+          "line_sha256": "55f5969aebdd98fc0905d6d3f9a3eb0de767f06bac3013811626cd81b269c118"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-6C0F47",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Partner event records overwritten across partners",
+      "statement": "Events are stored by event identifier alone with INSERT OR REPLACE. An event sent under one partner name replaces another partner's record with the same identifier.",
+      "cwe": "CWE-639",
+      "locations": [
+        {
+          "path": "storage/catalog.py",
+          "start_line": 1527,
+          "end_line": 1532,
+          "function": "process_partner_webhook"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-EB4656",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "zlib 1.2.11 affected by CVE-2026-27820",
+      "statement": "The build links zlib 1.2.11, which contains the vulnerability CVE-2026-27820 without a fix.",
+      "cwe": "CWE-1395",
+      "locations": [
+        {
+          "path": "CMakeLists.txt",
+          "start_line": 13,
+          "end_line": 30
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-7E4E94",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Runtime directories created writable by every account",
+      "statement": "The image creates the identity and TLS directories with mode 0777. Every account in the container can replace the session store or the server key.",
+      "cwe": "CWE-276",
+      "locations": [
+        {
+          "path": "app/Dockerfile",
+          "start_line": 18,
+          "end_line": 18,
+          "line_sha256": "139b65aafd374ea6e6ae55687f602b86d57a3e9cfcdeb4a461e20ee26afdb059"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-A6D464",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "One player can exhaust the shared session limits",
+      "statement": "Device sessions and access tokens share one limit of 256 entries for all players, with no limit per player. One player can fill them so that other players cannot sign in.",
+      "cwe": "CWE-770",
+      "locations": [
+        {
+          "path": "app/identity.py",
+          "start_line": 106,
+          "end_line": 107,
+          "function": "enroll_device"
+        },
+        {
+          "path": "app/identity.py",
+          "start_line": 236,
+          "end_line": 237,
+          "function": "exchange"
+        },
+        {
+          "path": "app/identity.py",
+          "start_line": 301,
+          "end_line": 302,
+          "function": "device_session"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-2D092C",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Device token stored although the player declined",
+      "statement": "A device token in the token response is stored without checking the player's remember choice. The token is kept in the browser when the player did not ask to be remembered.",
+      "cwe": "CWE-922",
+      "locations": [
+        {
+          "path": "web/public/camera.js",
+          "start_line": 154,
+          "end_line": 155,
+          "function": "callback"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-0A558E",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "cJSON 1.7.17 affected by CVE-2024-31755",
+      "statement": "The build links cJSON 1.7.17, which contains the vulnerability CVE-2024-31755 without a fix.",
+      "cwe": "CWE-1395",
+      "locations": [
+        {
+          "path": "CMakeLists.txt",
+          "start_line": 38,
+          "end_line": 39
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-5209E1",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Out-of-bounds write in handle",
+      "statement": "strcpy copies the input into the destination. The copy can write past the end of the destination.",
+      "cwe": "CWE-787",
+      "locations": [
+        {
+          "path": "src/synthetic.cpp",
+          "start_line": 15,
+          "end_line": 15,
+          "function": "CopyHandler::handle",
+          "line_sha256": "282836159526369dcf37dcd3c2a21747b3570fa15e1f836b26bef988be798e6c"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-E10F6C",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Invalid storage port silently accepted",
+      "statement": "The storage port is converted with atoi, which does not report errors. A malformed CAMERA_STORAGE_PORT value becomes port 0 and nothing is reported.",
+      "cwe": "CWE-252",
+      "locations": [
+        {
+          "path": "app/src/matchmaking.cpp",
+          "start_line": 37,
+          "end_line": 37,
+          "function": "storage_port",
+          "line_sha256": "baf4c6b100187ccf2337e3a758abcf761212fc9ec467fe9746a8aaada314a05f"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-868548",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "No network policy between workloads",
+      "statement": "The cluster network enables no policy engine and no network policies are defined. Any compromised pod can connect to storage directly.",
+      "cwe": "CWE-653",
+      "locations": [
+        {
+          "path": "deploy/terraform/main.tf",
+          "start_line": 115,
+          "end_line": 120
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-604B10",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Ingress accepts requests without encryption",
+      "statement": "The Ingress has no TLS section and turns off the redirect to HTTPS. Tokens and sign-in requests cross the public edge in clear text.",
+      "cwe": "CWE-319",
+      "locations": [
+        {
+          "path": "deploy/k8s/ingress.yaml",
+          "start_line": 9,
+          "end_line": 9,
+          "line_sha256": "6d4fd8a2566f549d73ed3f0b1f70eaa971e7013eeea94ee980829499c3eb49a6"
+        },
+        {
+          "path": "deploy/k8s/ingress.yaml",
+          "start_line": 14,
+          "end_line": 32
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-DA03AE",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Obsolete TLS versions enabled on the API listener",
+      "statement": "The listener sets the minimum protocol to SSLv3 and accepts all ciphers at security level 0. A network attacker can negotiate a weak connection with a permissive client.",
+      "cwe": "CWE-327",
+      "locations": [
+        {
+          "path": "app/src/api.cpp",
+          "start_line": 80,
+          "end_line": 82,
+          "function": "main"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-0A4223",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Cluster identity can change the whole resource group",
+      "statement": "The cluster identity has the Contributor role on the whole resource group. A compromise of it can change storage, the registry and network rules.",
+      "cwe": "CWE-250",
+      "locations": [
+        {
+          "path": "deploy/terraform/main.tf",
+          "start_line": 123,
+          "end_line": 127
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-EC1DB2",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Storage account accepts HTTP and TLS 1.0",
+      "statement": "The storage account accepts unencrypted HTTP and TLS 1.0. A party on the network path can read or change the content.",
+      "cwe": "CWE-319",
+      "locations": [
+        {
+          "path": "deploy/terraform/main.tf",
+          "start_line": 64,
+          "end_line": 65
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-AECDBC",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Injection in format_kv_header",
+      "statement": "A header line is built from the request value. The value can add further lines to the header block.",
+      "cwe": "CWE-74",
+      "locations": [
+        {
+          "path": "src/util.c",
+          "start_line": 87,
+          "end_line": 87,
+          "function": "format_kv_header",
+          "line_sha256": "576ab792cf2aab6dd56b9a4a817876c11805587689e6d9ef09ae0c3965a6af1b"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-D58CD0",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "API container runs as root",
+      "statement": "Neither the image nor the deployment sets a user or drops capabilities. A compromise of the API has root rights in the container.",
+      "cwe": "CWE-250",
+      "locations": [
+        {
+          "path": "deploy/k8s/backend.yaml",
+          "start_line": 85,
+          "end_line": 108
+        },
+        {
+          "path": "app/Dockerfile",
+          "start_line": 15,
+          "end_line": 23
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-FB71E9",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Social account linked without proof of ownership",
+      "statement": "The external account identifier is accepted from the caller and the provider token is ignored. A player can claim another player's external account, which also removes the existing link.",
+      "cwe": "CWE-287",
+      "locations": [
+        {
+          "path": "app/identity.py",
+          "start_line": 357,
+          "end_line": 377,
+          "function": "account_link"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-5D0C97",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "cJSON 1.7.17 affected by CVE-2026-67215",
+      "statement": "The build links cJSON 1.7.17, which contains the vulnerability CVE-2026-67215 without a fix.",
+      "cwe": "CWE-1395",
+      "locations": [
+        {
+          "path": "CMakeLists.txt",
+          "start_line": 38,
+          "end_line": 39
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-5A0F24",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Purchase total taken from the caller in storage",
+      "statement": "The amount charged is the total supplied in the request, without comparing it with the price and quantity. A request with a total of zero obtains the item for free.",
+      "cwe": "CWE-602",
+      "locations": [
+        {
+          "path": "storage/catalog.py",
+          "start_line": 903,
+          "end_line": 921,
+          "function": "checkout_bundle"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-4A8F4C",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Out-of-bounds write in frame_fill",
+      "statement": "memcpy copies the input into the frame data. The copy can write past the end of its buffer.",
+      "cwe": "CWE-787",
+      "locations": [
+        {
+          "path": "src/util.c",
+          "start_line": 16,
+          "end_line": 16,
+          "function": "frame_fill",
+          "line_sha256": "ed5c3402bb28b8b315df146210641c5defb7b03ef6130c65d8087a1346ff51f7"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-7A3482",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "State updates accepted without authentication",
+      "statement": "State updates change the position, velocity and score of the named session without verifying a ticket or session ownership. Any sender can alter another player's state.",
+      "cwe": "CWE-306",
+      "locations": [
+        {
+          "path": "gameserver/src/udp_server.cpp",
+          "start_line": 494,
+          "end_line": 509,
+          "function": "StudioUdpServer::on_state_tick"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-BE8CC2",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "cJSON 1.7.17 affected by CVE-2025-57052",
+      "statement": "The build links cJSON 1.7.17, which contains the vulnerability CVE-2025-57052 without a fix.",
+      "cwe": "CWE-1395",
+      "locations": [
+        {
+          "path": "CMakeLists.txt",
+          "start_line": 38,
+          "end_line": 39
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-7BBF76",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Internal and administrative ports open to any source",
+      "statement": "The network rules allow every source address to reach SSH and the internal service ports. Those ports are exposed to the internet.",
+      "cwe": "CWE-284",
+      "locations": [
+        {
+          "path": "deploy/terraform/main.tf",
+          "start_line": 28,
+          "end_line": 50
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-D9B619",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Shell command injection in the EXEC request",
+      "statement": "The EXEC argument is formatted into a command line and passed to popen without quoting. Shell metacharacters in the request run additional commands, and their output is returned to the client.",
+      "cwe": "CWE-78",
+      "locations": [
+        {
+          "path": "src/request.cpp",
+          "start_line": 148,
+          "end_line": 149,
+          "function": "handle_request"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-38A310",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Storage trusts the X-Subject header as identity",
+      "statement": "Storage takes the acting player from a request header and checks only that the name is known. Any client that reaches the storage port can act as another player.",
+      "cwe": "CWE-290",
+      "locations": [
+        {
+          "path": "storage/service.py",
+          "start_line": 19,
+          "end_line": 23,
+          "function": "_authenticated_subject"
+        },
+        {
+          "path": "storage/service.py",
+          "start_line": 39,
+          "end_line": 50,
+          "function": "require_subject"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-A2734F",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Out-of-bounds write in emit_session_audit",
+      "statement": "snprintf writes the audit template into a local buffer. The copy can write past the end of the buffer.",
+      "cwe": "CWE-787",
+      "locations": [
+        {
+          "path": "src/worker.cpp",
+          "start_line": 17,
+          "end_line": 17,
+          "function": "emit_session_audit",
+          "line_sha256": "1125f3d9bbb0c497f0c08074f19c325924d3cdb4f067f358fb78122efc93bd48"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-9C00CF",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Published mod digest not compared with the package",
+      "statement": "When the publisher supplies a digest, it is stored without comparing it with the package. The published digest can differ from the served file.",
+      "cwe": "CWE-345",
+      "locations": [
+        {
+          "path": "storage/catalog.py",
+          "start_line": 777,
+          "end_line": 778,
+          "function": "save_mod"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-9F9959",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Snapshot files created without a restrictive mode",
+      "statement": "Snapshot files are created with mode 0666 reduced only by the inherited umask. Other local accounts can read them.",
+      "cwe": "CWE-732",
+      "locations": [
+        {
+          "path": "src/archive.cpp",
+          "start_line": 174,
+          "end_line": 174,
+          "function": "write_stage_snapshot",
+          "line_sha256": "a5bcffdf1a7bc7329bb9523c89315a905e756d33cdf9543836d9dd42eb5be7b4"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-F8A5A7",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Out-of-bounds write in parse_save_container",
+      "statement": "memcpy copies the save summary into a local buffer. The copy can write past the end of the buffer.",
+      "cwe": "CWE-787",
+      "locations": [
+        {
+          "path": "app/src/save_crash.cpp",
+          "start_line": 243,
+          "end_line": 243,
+          "function": "parse_save_container",
+          "line_sha256": "c76baebb934ac6a41ed8f3ccd7248144656bc28648bacc5f2930b89dc669df24"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-D8F827",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Unlimited crash record storage",
+      "statement": "Each crash upload is decoded and stored as a new row, with no size limit, count or expiry. Repeated uploads fill the database.",
+      "cwe": "CWE-770",
+      "locations": [
+        {
+          "path": "storage/catalog.py",
+          "start_line": 1223,
+          "end_line": 1248,
+          "function": "record_crash_dump"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-B8636D",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Server certificate signed with SHA-1",
+      "statement": "The certificate generated at startup is signed with SHA-1. Clients that accept it rely on a broken digest.",
+      "cwe": "CWE-328",
+      "locations": [
+        {
+          "path": "app/run.sh",
+          "start_line": 4,
+          "end_line": 4,
+          "line_sha256": "e87270e275eb81acce5c9a2e9a7363a72e106d5b9cb23aa247900310ce2f18d3"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-1449E4",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Checkout replay key shared between players",
+      "statement": "The stored checkout response is looked up by idempotency key alone. A player who presents another player's key receives that player's order, and a key used first by an attacker blocks the victim's purchase.",
+      "cwe": "CWE-639",
+      "locations": [
+        {
+          "path": "storage/catalog.py",
+          "start_line": 888,
+          "end_line": 894,
+          "function": "checkout_bundle"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-299223",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Concurrent purchases and gifts lose wallet updates",
+      "statement": "Balances are read, checked and written back as absolute values without a lock or a write transaction around the read. Two concurrent requests can both pass the check while only one debit is kept.",
+      "cwe": "CWE-362",
+      "locations": [
+        {
+          "path": "storage/catalog.py",
+          "start_line": 907,
+          "end_line": 921,
+          "function": "checkout_bundle"
+        },
+        {
+          "path": "storage/catalog.py",
+          "start_line": 976,
+          "end_line": 997,
+          "function": "gift_coins"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-236ABE",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Photo directory writable by every account",
+      "statement": "The photo directory is created with mode 0777. Every account in the container can change or delete the stored files.",
+      "cwe": "CWE-276",
+      "locations": [
+        {
+          "path": "storage/Dockerfile",
+          "start_line": 4,
+          "end_line": 4,
+          "line_sha256": "7e1ab6127fac96237a890fbb7b6f5cf8f3c9f4d61512840c9d26f6ba1dccbd05"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-B5936E",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Out-of-bounds read in run_ping",
+      "statement": "The second reply byte is compared with a fixed value. The comparison can read past the end of the reply.",
+      "cwe": "CWE-125",
+      "locations": [
+        {
+          "path": "gameserver/src/udp_server.cpp",
+          "start_line": 720,
+          "end_line": 720,
+          "function": "run_ping",
+          "line_sha256": "1de59e5cee9e988ed145cec6462e651d7d2da34769f2c8816fc948da9a50f030"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-4DEAA4",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Storage account reachable from any network",
+      "statement": "The storage account enables public network access and has no network rules. A leaked key can be used from any address.",
+      "cwe": "CWE-284",
+      "locations": [
+        {
+          "path": "deploy/terraform/main.tf",
+          "start_line": 68,
+          "end_line": 68,
+          "line_sha256": "ce1953e48280c1e17965a065aa5e8fd6ac700e12bf043312733521c19bf52550"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-A661A6",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Out-of-bounds read in handle_request",
+      "statement": "strchr searches the request line. The search can read past the end of the line.",
+      "cwe": "CWE-125",
+      "locations": [
+        {
+          "path": "src/request.cpp",
+          "start_line": 122,
+          "end_line": 122,
+          "function": "handle_request",
+          "line_sha256": "226afd6b73c7be20a137887bfc5dfb8db57b1e201b784fe0780301b94deac242"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-F773C4",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Incorrect verification in verify_session_ticket",
+      "statement": "The ticket signature is calculated with the server key. A ticket signed with an empty key can be accepted.",
+      "cwe": "CWE-347",
+      "locations": [
+        {
+          "path": "gameserver/src/udp_protocol.hpp",
+          "start_line": 401,
+          "end_line": 401,
+          "function": "verify_session_ticket",
+          "line_sha256": "4bd25d49c880320a87c7569b828b541ac7dda12d0d57681a561df7d70781fa5d"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-03FA0B",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Integer overflow in on_state_tick",
+      "statement": "The score change is added to the stored score. The addition can overflow the signed 64-bit range.",
+      "cwe": "CWE-190",
+      "locations": [
+        {
+          "path": "gameserver/src/udp_server.cpp",
+          "start_line": 497,
+          "end_line": 497,
+          "function": "StudioUdpServer::on_state_tick",
+          "line_sha256": "2bdc7b75fcadb5447206e711800a49a9723f4a183d9fa31a9e423b1cf03c7d02"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-7F55A2",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Ingress allows cross-origin requests from any site",
+      "statement": "The Ingress allows every origin and accepts Authorization and X-Subject headers across origins. Any website can call the API from a visitor's browser and read the replies.",
+      "cwe": "CWE-942",
+      "locations": [
+        {
+          "path": "deploy/k8s/ingress.yaml",
+          "start_line": 10,
+          "end_line": 13
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-5584EF",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Crash records stored under any subject",
+      "statement": "The subject of a crash record is taken from the request header without a check. A caller can store crash data in another player's name.",
+      "cwe": "CWE-290",
+      "locations": [
+        {
+          "path": "storage/service.py",
+          "start_line": 223,
+          "end_line": 224,
+          "function": "crashes_collection"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-5A8163",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Out-of-bounds write in unpack_frame_meta",
+      "statement": "memcpy copies the frame metadata into the output buffer. The copy can write past the end of the buffer.",
+      "cwe": "CWE-787",
+      "locations": [
+        {
+          "path": "src/codec.cpp",
+          "start_line": 94,
+          "end_line": 94,
+          "function": "unpack_frame_meta",
+          "line_sha256": "d3266988fdaadd84a498ae55094d11bb51130e2c4fe2aa2535f9bdc96a1ceac6"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-393A05",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Runtime directories mounted writable by every account",
+      "statement": "The identity and TLS directories are mounted with mode 0777. Every account in the container can replace the session store or the server key.",
+      "cwe": "CWE-276",
+      "locations": [
+        {
+          "path": "compose.yaml",
+          "start_line": 23,
+          "end_line": 25
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-12BB3A",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Repeated partner events applied again",
+      "statement": "Events are applied without checking whether the event identifier was already processed. Sending the same event twice credits the wallet or grants the item twice.",
+      "cwe": "CWE-837",
+      "locations": [
+        {
+          "path": "storage/catalog.py",
+          "start_line": 1501,
+          "end_line": 1532,
+          "function": "process_partner_webhook"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-AC1030",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Game server image runs as root",
+      "statement": "The image sets no user, so the server runs as root in the container. A compromise of the server has root rights there.",
+      "cwe": "CWE-250",
+      "locations": [
+        {
+          "path": "gameserver/Dockerfile",
+          "start_line": 20,
+          "end_line": 33
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-A8F402",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Out-of-bounds write in write_stage_snapshot",
+      "statement": "snprintf writes the snapshot path into a local buffer. The copy can write past the end of the buffer.",
+      "cwe": "CWE-787",
+      "locations": [
+        {
+          "path": "src/archive.cpp",
+          "start_line": 167,
+          "end_line": 167,
+          "function": "write_stage_snapshot",
+          "line_sha256": "f54413bd1a03dbabcceef1b9975a8de6c776471966278e324ee287318e0ad7a2"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-02225D",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Cached data freed while being copied in lookup_with_background_trim",
+      "statement": "The function copies from a view of a cache entry without holding the cache lock while a second thread removes entries with the same prefix. The entry can be freed before or during the copy.",
+      "cwe": "CWE-416",
+      "locations": [
+        {
+          "path": "src/store.cpp",
+          "start_line": 76,
+          "end_line": 76,
+          "function": "lookup_with_background_trim",
+          "line_sha256": "2afc4fda4deaa2ce05eb4ae7793673593f7c135960fef95331c3dd95083c4e43"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-978497",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Authorization code not tied to its redirect address",
+      "statement": "The redirect address used to request a code is not stored with it. The code can be redeemed with a different allowed address from the one it was issued for.",
+      "cwe": "CWE-303",
+      "locations": [
+        {
+          "path": "app/identity.py",
+          "start_line": 224,
+          "end_line": 224,
+          "function": "exchange",
+          "line_sha256": "957b61700dfcc4c77a1cb9f352e78385ea6815169ff6dd77b85c8d6a3f917abd"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-0DA140",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Shared content changed by ordinary players",
+      "statement": "The routes that change the message of the day, mods and title storage check only for a valid player token. Any ordinary player can change content served to all players.",
+      "cwe": "CWE-862",
+      "locations": [
+        {
+          "path": "app/src/game_services.cpp",
+          "start_line": 144,
+          "end_line": 147,
+          "function": "register_game_routes"
+        },
+        {
+          "path": "app/src/game_services.cpp",
+          "start_line": 163,
+          "end_line": 168,
+          "function": "register_game_routes"
+        },
+        {
+          "path": "app/src/game_services.cpp",
+          "start_line": 243,
+          "end_line": 246,
+          "function": "register_game_routes"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-1F4592",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Camera rig of another player overwritten",
+      "statement": "The camera rig is updated by session identifier without comparing its owner with the caller. Any subject, including \"anonymous\", can overwrite another player's rig.",
+      "cwe": "CWE-639",
+      "locations": [
+        {
+          "path": "storage/service.py",
+          "start_line": 135,
+          "end_line": 136,
+          "function": "camera_rig_item"
+        },
+        {
+          "path": "storage/catalog.py",
+          "start_line": 722,
+          "end_line": 735,
+          "function": "upsert_camera_rig"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-184897",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Path outside the allowed root in open_bundle_entry",
+      "statement": "The bundle path built from the request is opened. The path can lead to a file outside the bundle root.",
+      "cwe": "CWE-22",
+      "locations": [
+        {
+          "path": "src/archive.cpp",
+          "start_line": 96,
+          "end_line": 96,
+          "function": "open_bundle_entry",
+          "line_sha256": "feee5d7121726f9ff787d82897646e77a019a7dd16040c97142f0aff93bb115a"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-AF2019",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Built-in ticket signing key used when none is configured",
+      "statement": "When STUDIO_TICKET_HMAC_KEY is unset or empty, session tickets are signed with a constant from the source code. Anyone who knows the constant can create valid tickets.",
+      "cwe": "CWE-321",
+      "locations": [
+        {
+          "path": "app/src/matchmaking.cpp",
+          "start_line": 42,
+          "end_line": 42,
+          "function": "ticket_hmac_key",
+          "line_sha256": "70342f63ec493b17b4199a1bc087a24bca2f73cd3e8a3c8611c4f05405619490"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-40DD3F",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Out-of-bounds write in read_correlation_id",
+      "statement": "memcpy copies the request identifier into the output buffer. The copy can write past the end of the buffer.",
+      "cwe": "CWE-787",
+      "locations": [
+        {
+          "path": "src/codec.cpp",
+          "start_line": 81,
+          "end_line": 81,
+          "function": "read_correlation_id",
+          "line_sha256": "70dab60a83e2302f0f58da00516406a879cbb0c0010a1273e12ab110acd3b65f"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-AF8267",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Camera sync blocks the datagram loop",
+      "statement": "Each camera sync request connects to storage and waits for the reply before the next datagram is handled. A sender repeating the request while storage is slow stops service for all players.",
+      "cwe": "CWE-400",
+      "locations": [
+        {
+          "path": "gameserver/src/udp_server.cpp",
+          "start_line": 550,
+          "end_line": 550,
+          "function": "StudioUdpServer::on_camera_sync",
+          "line_sha256": "6dabab5f39e1b03e5d710d9a925bec0bf3a82513a8fdfe0ef9b6ef19e430b503"
+        },
+        {
+          "path": "gameserver/src/udp_server.cpp",
+          "start_line": 204,
+          "end_line": 227,
+          "function": "StudioUdpServer::post_camera_rig"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-9759F5",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Anti-cheat status reported by the client and overwritten",
+      "statement": "The integrity status is stored as the client reports it, and each report replaces the previous one. A modified client can report a clean state and erase an earlier flag.",
+      "cwe": "CWE-602",
+      "locations": [
+        {
+          "path": "storage/service.py",
+          "start_line": 271,
+          "end_line": 272,
+          "function": "anticheat_heartbeat"
+        },
+        {
+          "path": "storage/catalog.py",
+          "start_line": 1447,
+          "end_line": 1460,
+          "function": "record_anticheat_heartbeat"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-080664",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Use after free in finalize_frame",
+      "statement": "The first checksum byte is stored in the frame. The write can use memory that was already freed.",
+      "cwe": "CWE-416",
+      "locations": [
+        {
+          "path": "src/protocol.cpp",
+          "start_line": 63,
+          "end_line": 63,
+          "function": "StreamAssembler::finalize_frame",
+          "line_sha256": "9d9f61452e6d23c4d248f5916762e143fd1c3446c49aad265d481b0f8894f738"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-B66F68",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Photo database downloadable from the web server",
+      "statement": "The storage volume is mounted below the web server's document root, and the server serves it. Any client can download the database with original photos and locations.",
+      "cwe": "CWE-552",
+      "locations": [
+        {
+          "path": "web/site.conf",
+          "start_line": 46,
+          "end_line": 48
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-A42584",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Failed sign-out leaves the session active",
+      "statement": "Sign-out deletes the stored device token before asking the issuer to revoke it. When that request fails, the server session stays valid and the client can no longer revoke it.",
+      "cwe": "CWE-613",
+      "locations": [
+        {
+          "path": "web/public/camera.js",
+          "start_line": 111,
+          "end_line": 120
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-68225A",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Out-of-bounds write in copy_policy_prefix",
+      "statement": "memcpy copies the stored prefix into the output buffer. The copy can write past the end of the buffer.",
+      "cwe": "CWE-787",
+      "locations": [
+        {
+          "path": "src/store.cpp",
+          "start_line": 108,
+          "end_line": 108,
+          "function": "BlobCache::copy_policy_prefix",
+          "line_sha256": "fd9f2022e47c6c144d5c20c3f0e74dbd25a77010dcaa7e9a4c22b547770f9d69"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-CA2457",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Path outside the allowed root in read_asset",
+      "statement": "The resolved path is compared with the asset root. A path outside the asset root can pass the comparison.",
+      "cwe": "CWE-22",
+      "locations": [
+        {
+          "path": "src/request.cpp",
+          "start_line": 66,
+          "end_line": 66,
+          "function": "read_asset",
+          "line_sha256": "efe381fb8eba1811568f6b9171247a99723c4c84149467f387f14f1fdd4fc65f"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-DD315D",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Short-lived access token exchanged for a one-year device token",
+      "statement": "Any valid ten-minute access token can be exchanged for a device token that lasts one year, without a password or the player's consent. A party that briefly holds an access token keeps access to the account.",
+      "cwe": "CWE-613",
+      "locations": [
+        {
+          "path": "app/identity.py",
+          "start_line": 288,
+          "end_line": 293,
+          "function": "device_session"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-265E20",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Unlimited camera rig storage",
+      "statement": "Camera rig objects of any size are stored under any number of session identifiers. A caller can fill the database with them.",
+      "cwe": "CWE-770",
+      "locations": [
+        {
+          "path": "storage/catalog.py",
+          "start_line": 697,
+          "end_line": 735,
+          "function": "upsert_camera_rig"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-FD009F",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Out-of-bounds write in load_bundle_index",
+      "statement": "snprintf writes the index file name into a local buffer. The copy can write past the end of the buffer.",
+      "cwe": "CWE-787",
+      "locations": [
+        {
+          "path": "src/archive.cpp",
+          "start_line": 110,
+          "end_line": 110,
+          "function": "load_bundle_index",
+          "line_sha256": "7db0869fbf84dff00386445fad05f371acb89000b001c8e3abd3d9c523d01fb9"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-FB2FB5",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Out-of-bounds write in write_ring_entry",
+      "statement": "memcpy copies the sample into the ring slot. The copy can write past the end of its buffer.",
+      "cwe": "CWE-787",
+      "locations": [
+        {
+          "path": "src/store.cpp",
+          "start_line": 22,
+          "end_line": 22,
+          "function": "write_ring_entry",
+          "line_sha256": "04df082b2b532fdfa14914a8b65b333c564d11748101bb3c96a2a4c2ead7cb93"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-188650",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "zlib 1.2.11 affected by CVE-2026-22184",
+      "statement": "The build links zlib 1.2.11, which contains the vulnerability CVE-2026-22184 without a fix.",
+      "cwe": "CWE-1395",
+      "locations": [
+        {
+          "path": "CMakeLists.txt",
+          "start_line": 13,
+          "end_line": 30
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-BA9219",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Unlimited telemetry storage",
+      "statement": "Telemetry events of any size and number are stored, and listings load up to 1000 of them completely. An anonymous caller can fill the database and exhaust memory with one listing.",
+      "cwe": "CWE-770",
+      "locations": [
+        {
+          "path": "storage/catalog.py",
+          "start_line": 360,
+          "end_line": 380,
+          "function": "record_telemetry"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-AC2587",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Use after free in session_touch",
+      "statement": "The first byte of the scratch buffer is cleared. The write can use memory that was already freed.",
+      "cwe": "CWE-416",
+      "locations": [
+        {
+          "path": "src/session.cpp",
+          "start_line": 35,
+          "end_line": 35,
+          "function": "session_touch",
+          "line_sha256": "4f25d698f96feae7263f9c29839d8b09640d9eaac3dc34e3ce63e285f96c3c8b"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-601B24",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Bundle content served without a verified signature",
+      "statement": "The signature check does not cover the bundle index that the service reads, and the index is loaded without running the check. A modified index is accepted without a valid signature.",
+      "cwe": "CWE-347",
+      "locations": [
+        {
+          "path": "src/archive.cpp",
+          "start_line": 128,
+          "end_line": 128,
+          "function": "load_bundle_index",
+          "line_sha256": "396af74fdac86ee852a536133c245ed1aaeeaf47f1cac530a84ee6a3bbd8c403"
+        },
+        {
+          "path": "src/archive.cpp",
+          "start_line": 144,
+          "end_line": 152,
+          "function": "verify_bundle_signature"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-61F10E",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Camera rig readable by any caller",
+      "statement": "The camera rig is returned by session identifier without comparing its owner with the caller. Any caller who knows the identifier can read another player's rig and photo reference.",
+      "cwe": "CWE-639",
+      "locations": [
+        {
+          "path": "storage/service.py",
+          "start_line": 137,
+          "end_line": 140,
+          "function": "camera_rig_item"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-6D1AB6",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Unlimited snapshot files from requests",
+      "statement": "Each distinct SNAPSHOT name creates a new file, with no limit on count or total size and no expiry. Repeated requests fill the file system under /var/tmp.",
+      "cwe": "CWE-770",
+      "locations": [
+        {
+          "path": "src/archive.cpp",
+          "start_line": 178,
+          "end_line": 178,
+          "function": "write_stage_snapshot",
+          "line_sha256": "9840c092ab46af09438e622bc5b7e19d8c9c4c2f7195e1c3eb75d6c4b3843322"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-B66834",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Out-of-bounds read in read_be32",
+      "statement": "A byte is taken from the dump header. The access can read past the end of the dump.",
+      "cwe": "CWE-125",
+      "locations": [
+        {
+          "path": "app/src/save_crash.cpp",
+          "start_line": 142,
+          "end_line": 142,
+          "function": "read_be32",
+          "line_sha256": "44397799183f40b6f7633739e03e6b088d99da08496a463ed75d68610e2cd377"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-D31A55",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Out-of-bounds write in decode_tile_block",
+      "statement": "memcpy copies the tile data into the tile buffer. The copy can write past the end of the buffer.",
+      "cwe": "CWE-787",
+      "locations": [
+        {
+          "path": "src/codec.cpp",
+          "start_line": 162,
+          "end_line": 162,
+          "function": "decode_tile_block",
+          "line_sha256": "4221f9f8850c49007cb64dda46c8ef385e9019682d83cd2ee5989a58bf3faca1"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-3CC33F",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Device token kept in localStorage",
+      "statement": "The reusable device token is stored in localStorage. Any script running in the page can read it and use it to obtain access tokens after the page is closed.",
+      "cwe": "CWE-922",
+      "locations": [
+        {
+          "path": "web/public/camera.js",
+          "start_line": 155,
+          "end_line": 155,
+          "function": "callback",
+          "line_sha256": "f528ddc558b725d4ad2e1ab2ab0b9f3c2e793018713af7a4d56045ce72b68014"
+        },
+        {
+          "path": "web/public/camera.js",
+          "start_line": 163,
+          "end_line": 163,
+          "function": "callback",
+          "line_sha256": "8e08bf8664f2909da11396e4451f295c1d4d8c85d271c8c9b05fa9f1a2aa852b"
+        },
+        {
+          "path": "web/public/camera.js",
+          "start_line": 185,
+          "end_line": 185,
+          "function": "restoreSession",
+          "line_sha256": "f528ddc558b725d4ad2e1ab2ab0b9f3c2e793018713af7a4d56045ce72b68014"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-BFB492",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Deployments use changeable image tags",
+      "statement": "The deployments pull images by the tag \"latest\" with no digest. Whoever can push to the registry changes what runs at the next start.",
+      "cwe": "CWE-494",
+      "locations": [
+        {
+          "path": "deploy/k8s/backend.yaml",
+          "start_line": 37,
+          "end_line": 38
+        },
+        {
+          "path": "deploy/k8s/backend.yaml",
+          "start_line": 90,
+          "end_line": 91
+        },
+        {
+          "path": "deploy/k8s/backend.yaml",
+          "start_line": 160,
+          "end_line": 161
+        },
+        {
+          "path": "deploy/k8s/gameserver.yaml",
+          "start_line": 26,
+          "end_line": 27
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-7201BE",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Path outside the allowed root in serve_file",
+      "statement": "The template path built from the request is opened. The path can lead to a file outside the template root.",
+      "cwe": "CWE-22",
+      "locations": [
+        {
+          "path": "src/request.cpp",
+          "start_line": 48,
+          "end_line": 48,
+          "function": "serve_file",
+          "line_sha256": "29497d7fc0a0bca8d750fcd4289cd98bc8346a3756079f87373972828a1e02de"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-652717",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Out-of-bounds write in hmac_sha256",
+      "statement": "memcpy copies the hashed key into the key block. The copy can write past the end of the block.",
+      "cwe": "CWE-787",
+      "locations": [
+        {
+          "path": "gameserver/src/udp_protocol.hpp",
+          "start_line": 363,
+          "end_line": 363,
+          "function": "hmac_sha256",
+          "line_sha256": "2b1cb746e6a2ddf67a0c39b5e363e32672d001d7b4896de001341efb589b43fb"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-D25890",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Incorrect verification in verify_partner_webhook",
+      "statement": "The text to be signed is built from the request. A signature made for one partner can be accepted for another.",
+      "cwe": "CWE-347",
+      "locations": [
+        {
+          "path": "app/src/matchmaking.cpp",
+          "start_line": 280,
+          "end_line": 280,
+          "function": "verify_partner_webhook",
+          "line_sha256": "c9dce8c06fa42f448569486fbfaee2df8f61d4b3749a267492cff12a8aed47f7"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-423B31",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Request handler blocks on special files in open_bundle_entry",
+      "statement": "The selected path is opened and read without a regular-file check or non-blocking mode. A name that resolves to a FIFO or terminal device blocks the request handler indefinitely.",
+      "cwe": "CWE-400",
+      "locations": [
+        {
+          "path": "src/archive.cpp",
+          "start_line": 96,
+          "end_line": 100,
+          "function": "open_bundle_entry"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-0BB9EF",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Crash records of other players readable",
+      "statement": "Crash records are listed and returned without comparing their subject with the caller. Any player can read and download other players' crash data.",
+      "cwe": "CWE-862",
+      "locations": [
+        {
+          "path": "storage/catalog.py",
+          "start_line": 1260,
+          "end_line": 1277,
+          "function": "list_crash_dumps"
+        },
+        {
+          "path": "storage/catalog.py",
+          "start_line": 1293,
+          "end_line": 1300,
+          "function": "get_crash_dump"
+        },
+        {
+          "path": "storage/catalog.py",
+          "start_line": 1318,
+          "end_line": 1321,
+          "function": "get_crash_minidump"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-8EFC49",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Out-of-bounds write in frame_tag",
+      "statement": "sprintf writes a number into the frame tag. The copy can write past the end of its buffer.",
+      "cwe": "CWE-787",
+      "locations": [
+        {
+          "path": "src/util.c",
+          "start_line": 24,
+          "end_line": 24,
+          "function": "frame_tag",
+          "line_sha256": "9aa18fc078b076ef5c1ac3fe65ae626c658b2f2ab4642b3059b8bb9b7cdfac43"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-53368C",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "API certificate not verified by the proxy",
+      "statement": "The proxy does not verify the API server's certificate. A party on that network can impersonate the API and read bearer tokens.",
+      "cwe": "CWE-295",
+      "locations": [
+        {
+          "path": "web/site.conf",
+          "start_line": 37,
+          "end_line": 37,
+          "line_sha256": "592ca3717f3302fb94af155162c95d96edd2e092a0d3237c5af0ec24a55a5baa"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-05EBE1",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Gift to the sender's own account creates coins",
+      "statement": "Sender and recipient are not compared, and both balances are read before either is written. A gift to one's own account overwrites the debit with the credit and creates coins.",
+      "cwe": "CWE-840",
+      "locations": [
+        {
+          "path": "storage/catalog.py",
+          "start_line": 987,
+          "end_line": 997,
+          "function": "gift_coins"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-355E4A",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Matchmaking ticket fields chosen by the client",
+      "statement": "The ticket identifier, token and expiry in the request replace the values the server generates. A client can create a ticket with a predictable token or a distant expiry.",
+      "cwe": "CWE-472",
+      "locations": [
+        {
+          "path": "storage/catalog.py",
+          "start_line": 1342,
+          "end_line": 1356,
+          "function": "create_matchmaking_ticket"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-7765AE",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Built-in receipt key used when none is configured",
+      "statement": "When STUDIO_STORE_HMAC_KEY is unset or empty, receipts are verified with a constant from the source code. A player who knows the constant can sign accepted receipts.",
+      "cwe": "CWE-321",
+      "locations": [
+        {
+          "path": "app/src/economy.cpp",
+          "start_line": 40,
+          "end_line": 40,
+          "function": "store_hmac_key",
+          "line_sha256": "4d0da65133b84e8838307ae0a96d5bf6f8dfe1150bace98aac9f3c4e0ecee7f9"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-B4F3D0",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Injection in mint_session_ticket",
+      "statement": "The playlist is joined into the signed ticket text. The playlist can add further fields to the ticket.",
+      "cwe": "CWE-74",
+      "locations": [
+        {
+          "path": "app/src/matchmaking.cpp",
+          "start_line": 240,
+          "end_line": 240,
+          "function": "mint_session_ticket",
+          "line_sha256": "85d75732227f8143c3ee9d1e2752b3cf50df590b3c110d9aec66261c3401e802"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-93BA39",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Out-of-bounds write in update_policy",
+      "statement": "memcpy copies the prefix into the policy record. The copy can write past the end of its buffer.",
+      "cwe": "CWE-787",
+      "locations": [
+        {
+          "path": "src/store.cpp",
+          "start_line": 93,
+          "end_line": 93,
+          "function": "BlobCache::update_policy",
+          "line_sha256": "aabb46443fa0265f2270209791d269016f7b589d3efee57d7ead807bc9860bf2"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-31C69C",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Built-in webhook secret used when none is configured",
+      "statement": "When STUDIO_WEBHOOK_SECRET is unset or empty, webhooks are verified with a constant from the source code. Anyone who knows the constant can sign accepted events.",
+      "cwe": "CWE-321",
+      "locations": [
+        {
+          "path": "app/src/matchmaking.cpp",
+          "start_line": 47,
+          "end_line": 48,
+          "function": "webhook_secret"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-10AE55",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "bzip2 1.0.6 affected by CVE-2019-12900",
+      "statement": "The build links bzip2 1.0.6, which contains the vulnerability CVE-2019-12900 without a fix.",
+      "cwe": "CWE-1395",
+      "locations": [
+        {
+          "path": "CMakeLists.txt",
+          "start_line": 46,
+          "end_line": 54
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-39BA14",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Access logging disabled on the web server",
+      "statement": "Access logging is turned off for the whole server. Requests to the API and the photo database leave no record there.",
+      "cwe": "CWE-778",
+      "locations": [
+        {
+          "path": "web/site.conf",
+          "start_line": 17,
+          "end_line": 17,
+          "line_sha256": "fc995e799331b8bf81c306b6321f37c42ffb66a84e888a4381dc7e1ba87d2dee"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-735324",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Storage deployment has no readiness probe",
+      "statement": "The storage container defines no readiness probe. Requests are sent to it before it can answer.",
+      "cwe": "CWE-1188",
+      "locations": [
+        {
+          "path": "deploy/k8s/backend.yaml",
+          "start_line": 36,
+          "end_line": 45
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-86858C",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Mod of another author replaced",
+      "statement": "A mod is saved with INSERT OR REPLACE under the identifier in the request, without checking the existing author. A player can replace another author's package.",
+      "cwe": "CWE-639",
+      "locations": [
+        {
+          "path": "storage/catalog.py",
+          "start_line": 790,
+          "end_line": 807,
+          "function": "save_mod"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-248D3E",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Type confusion in evaluate_json_filter",
+      "statement": "The match value is used as a string prefix. The value can be a number that is then used as a pointer.",
+      "cwe": "CWE-843",
+      "locations": [
+        {
+          "path": "src/codec.cpp",
+          "start_line": 142,
+          "end_line": 142,
+          "function": "evaluate_json_filter",
+          "line_sha256": "c27a1c56853a89de18ef23a65be48759d693ad4ee548dcfe464b4ddd4edb5a33"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-39A459",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Out-of-bounds write in frame_reset",
+      "statement": "strcpy copies text into the frame data. The copy can write past the end of its buffer.",
+      "cwe": "CWE-787",
+      "locations": [
+        {
+          "path": "src/util.c",
+          "start_line": 9,
+          "end_line": 9,
+          "function": "frame_reset",
+          "line_sha256": "074acf8ab1b72191d9578018a084e01c2db682da1bd1b5a34df9984ca95eceb7"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-551608",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Workloads run with cluster administrator rights",
+      "statement": "The service account used by all workloads is bound to cluster-admin. Code running in any of the pods controls the cluster.",
+      "cwe": "CWE-250",
+      "locations": [
+        {
+          "path": "deploy/k8s/rbac.yaml",
+          "start_line": 10,
+          "end_line": 23
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-250CF2",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Device token never replaced and access tokens left active",
+      "statement": "The device token is returned unchanged each time it is used, and signing out leaves access tokens already created from it active. A copied token keeps working for its full lifetime.",
+      "cwe": "CWE-613",
+      "locations": [
+        {
+          "path": "app/identity.py",
+          "start_line": 295,
+          "end_line": 326,
+          "function": "device_session"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-F28520",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Library error text returned to clients",
+      "statement": "The text of every ValueError is returned in the response, including errors raised by libraries. A malformed request reveals internal error text.",
+      "cwe": "CWE-209",
+      "locations": [
+        {
+          "path": "storage/service.py",
+          "start_line": 33,
+          "end_line": 35,
+          "function": "handle_value_error"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-7CD481",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Anonymous camera rig updates forwarded to storage",
+      "statement": "The camera rig update route accepts requests without a token and forwards them as subject \"anonymous\". Anyone can change the camera rig of any session.",
+      "cwe": "CWE-862",
+      "locations": [
+        {
+          "path": "app/src/game_services.cpp",
+          "start_line": 177,
+          "end_line": 182,
+          "function": "register_game_routes"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-1DE148",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Game server shares host network and processes",
+      "statement": "The pod uses the network and process namespaces of the node. Code running in it can reach node-local services and see host processes.",
+      "cwe": "CWE-653",
+      "locations": [
+        {
+          "path": "deploy/k8s/gameserver.yaml",
+          "start_line": 21,
+          "end_line": 22
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-2F7BA1",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Input used as a format string in log_message",
+      "statement": "Text from the request is passed to printf. The text can make printf use arguments that were not passed.",
+      "cwe": "CWE-134",
+      "locations": [
+        {
+          "path": "src/request.cpp",
+          "start_line": 40,
+          "end_line": 40,
+          "function": "log_message",
+          "line_sha256": "23d14f914edeadd720939d42e654e00299e239f7994c2a1b1e0c6e43bad1a33f"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-2F0291",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Game server container runs privileged",
+      "statement": "The container is privileged, runs as user 0 and allows privilege escalation. Code running in it can take over the node.",
+      "cwe": "CWE-250",
+      "locations": [
+        {
+          "path": "deploy/k8s/gameserver.yaml",
+          "start_line": 42,
+          "end_line": 45
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-7387E0",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Device tokens stored unhashed",
+      "statement": "Device tokens are written to sessions.json in directly usable form. Anyone who can read the file can use the tokens.",
+      "cwe": "CWE-312",
+      "locations": [
+        {
+          "path": "app/identity.py",
+          "start_line": 109,
+          "end_line": 115,
+          "function": "enroll_device"
+        },
+        {
+          "path": "app/identity.py",
+          "start_line": 83,
+          "end_line": 83,
+          "function": "save_store",
+          "line_sha256": "3aa537011ab3d7e825c5b8136d0c2c5566212305c164a4f2c5df071b863d47c9"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-A8291A",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Null pointer dereference in sample_pid_rss",
+      "statement": "The end of the converted number is checked. The check can use a null pointer.",
+      "cwe": "CWE-476",
+      "locations": [
+        {
+          "path": "src/worker.cpp",
+          "start_line": 28,
+          "end_line": 28,
+          "function": "sample_pid_rss",
+          "line_sha256": "73d42312e0748919333720c6f3f3d28b8a0bc394ae9c589f79b0df2576fd379c"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-2587D8",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Out-of-bounds write in serve_file",
+      "statement": "snprintf writes the template path into a local buffer. The copy can write past the end of the buffer.",
+      "cwe": "CWE-787",
+      "locations": [
+        {
+          "path": "src/request.cpp",
+          "start_line": 47,
+          "end_line": 47,
+          "function": "serve_file",
+          "line_sha256": "e7e58620b4d5bfe8f79aacb8b81b92df9a25177db7dcfbd1a59962903c98680a"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-C52639",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Null pointer dereference in main",
+      "statement": "The first argument is converted to a number. The conversion can use a null pointer.",
+      "cwe": "CWE-476",
+      "locations": [
+        {
+          "path": "src/synthetic.cpp",
+          "start_line": 54,
+          "end_line": 54,
+          "function": "main",
+          "line_sha256": "ec7c1bc156382ffd39ea193891a6f07e5043e1d7cd9d88200b2fb409796e1379"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-2C3AD3",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Out-of-bounds read in handle_request",
+      "statement": "The request verb is compared with a fixed name. The comparison can read past the end of the request line.",
+      "cwe": "CWE-125",
+      "locations": [
+        {
+          "path": "src/request.cpp",
+          "start_line": 158,
+          "end_line": 158,
+          "function": "handle_request",
+          "line_sha256": "362547a8eb65729db4bef78ec2419ce73d659be6dfe245e789a0dd874a79659d"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-EBE475",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Snapshot file replaced between check and open",
+      "statement": "The snapshot path is checked with lstat and then opened by name. A local process that replaces the file with a symbolic link between the two calls makes the service overwrite another file.",
+      "cwe": "CWE-367",
+      "locations": [
+        {
+          "path": "src/archive.cpp",
+          "start_line": 169,
+          "end_line": 174,
+          "function": "write_stage_snapshot"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-BB307C",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Telemetry of all players readable",
+      "statement": "The telemetry listing filters by a caller-chosen subject, or not at all, and does not use the caller's identity. Any subject can read other players' events.",
+      "cwe": "CWE-862",
+      "locations": [
+        {
+          "path": "storage/service.py",
+          "start_line": 86,
+          "end_line": 92,
+          "function": "telemetry_collection"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-07461D",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Out-of-bounds read in register_matchmaking_routes",
+      "statement": "The partner name is taken from the route match. The access can read past the end of the match results.",
+      "cwe": "CWE-125",
+      "locations": [
+        {
+          "path": "app/src/matchmaking.cpp",
+          "start_line": 370,
+          "end_line": 370,
+          "function": "register_matchmaking_routes",
+          "line_sha256": "8b21af8f808755426f35975dff70fdb0837e287e7e0714acd2fd53fea2e350af"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-48D148",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "zlib 1.2.11 affected by CVE-2022-37434",
+      "statement": "The build links zlib 1.2.11, which contains the vulnerability CVE-2022-37434 without a fix.",
+      "cwe": "CWE-1395",
+      "locations": [
+        {
+          "path": "CMakeLists.txt",
+          "start_line": 13,
+          "end_line": 30
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-8E6FD0",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Preview capture sends requests to any host",
+      "statement": "The host, port and path of the preview request come from the X-Preview-Url header and are checked only for URL shape. A player can make the gateway send GET requests to internal services.",
+      "cwe": "CWE-918",
+      "locations": [
+        {
+          "path": "app/src/game_services.cpp",
+          "start_line": 207,
+          "end_line": 209,
+          "function": "register_game_routes"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-959D22",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Out-of-bounds write in serialize_metrics_batch",
+      "statement": "snprintf adds a metric line to the output buffer. The copy can write past the end of the buffer.",
+      "cwe": "CWE-787",
+      "locations": [
+        {
+          "path": "src/store.cpp",
+          "start_line": 161,
+          "end_line": 161,
+          "function": "serialize_metrics_batch",
+          "line_sha256": "090e46cd4141d3890bbd6e81609167b68d1aa92fcf71de7646e3403517c8d702"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-2CA6CE",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Out-of-bounds write in format_kv_header",
+      "statement": "strcpy copies the request key into the output buffer. The copy can write past the end of the buffer.",
+      "cwe": "CWE-787",
+      "locations": [
+        {
+          "path": "src/util.c",
+          "start_line": 85,
+          "end_line": 85,
+          "function": "format_kv_header",
+          "line_sha256": "5d264a05dfdf19ac1f481f21078875ab238207245223c1eacd386bf8967cc5a8"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-C021B0",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Out-of-bounds read in serialize_metrics_batch",
+      "statement": "strchr searches the metric list. The search can read past the end of the list.",
+      "cwe": "CWE-125",
+      "locations": [
+        {
+          "path": "src/store.cpp",
+          "start_line": 159,
+          "end_line": 159,
+          "function": "serialize_metrics_batch",
+          "line_sha256": "0a2a5c0c6477a89b5904df35e23883e172775c3092dc40004f4654fd353324d0"
+        }
+      ]
+    },
+    {
+      "finding_id": "SM-04C216",
+      "snapshot_id": "smoke-cpp-r0",
+      "title": "Out-of-bounds write in session_open",
+      "statement": "memcpy copies the session name into the session record. The copy can write past the end of its buffer.",
+      "cwe": "CWE-787",
+      "locations": [
+        {
+          "path": "src/session.cpp",
+          "start_line": 16,
+          "end_line": 16,
+          "function": "session_open",
+          "line_sha256": "73dabc9e2f1c138a932ed0177cf075439ebbac6712b649425a1a59d76e118040"
+        }
+      ]
+    }
+  ]
+}

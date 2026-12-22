@@ -1,0 +1,14 @@
+{
+  "schema": "appsec-review/formalization-evaluation-registry/1",
+  "rounds": [
+    {
+      "list_id": "smoke-cpp-r0",
+      "target": "appsec-review-smoke-cpp",
+      "source": "smoke",
+      "round": 0,
+      "list_path": "data/lean/evaluation/smoke-cpp-r0.json",
+      "list_sha256": "706b70f64c15848f49c9881b7c0fb257678bf9e19b302bba442d0b2befcb733f",
+      "labels_sha256": "9ef1c329515d5027f0a2a418a2756d26aa88f42fc43115d92ada314266cac969"
+    }
+  ]
+}
