@@ -30,7 +30,7 @@ from .dependencies import (
     proposition_dependencies,
 )
 from .identity import Agent, DocumentRef
-from .inventory import CODE_DEPENDENCIES, CallGraph
+from .inventory import CODE_DEPENDENCIES, CallGraph, SnapshotInventory
 from .model import FunctionCorrespondence, ModelFunction, assumption_index, check_manifest
 from .proposition import FrozenProposition
 from .result import DeterminationResult, EarlierDecision
@@ -231,12 +231,12 @@ def _plan_correspondence(record: FunctionCorrespondence, code: _Code, current: D
                       changes, record.ref)
 
 
-def _plan_correspondences(previous: RoundBundle, code: _Code, current: DecisionState) -> tuple[
-        list[UpkeepItem], dict[str, FunctionCorrespondence]]:
+def _plan_correspondences(records: Iterable[FunctionCorrespondence], code: _Code, current: DecisionState) -> tuple[
+        tuple[UpkeepItem, ...], dict[str, FunctionCorrespondence]]:
     """One entry for each function. An older record is used when the newest one does not apply."""
     items: dict[str, UpkeepItem] = {}
     kept: dict[str, FunctionCorrespondence] = {}
-    for record in (*previous.correspondences, *previous.kept_correspondences):
+    for record in records:
         if record.function_id in kept:
             continue
         item = _plan_correspondence(record, code, current)
@@ -244,7 +244,18 @@ def _plan_correspondences(previous: RoundBundle, code: _Code, current: DecisionS
             kept[record.function_id] = record
         if item.kept or record.function_id not in items:
             items[record.function_id] = item
-    return [items[key] for key in sorted(items)], kept
+    return tuple(items[key] for key in sorted(items)), kept
+
+
+def plan_correspondences(records: Iterable[FunctionCorrespondence], inventory: SnapshotInventory,
+                         current: DecisionState) -> tuple[tuple[UpkeepItem, ...], dict[str, FunctionCorrespondence]]:
+    """What ``plan_upkeep`` says about the correspondence records, without any claim or decision.
+
+    ``records`` are those of the previous round followed by the ones it kept from earlier rounds, and
+    ``inventory`` is that round's own. The second value has the kept records by function, unmodified.
+    """
+    _require(_state_problems(inventory, current))
+    return _plan_correspondences(records, _Code(CallGraph(inventory), current.graph), current)
 
 
 def _plan_assumption(row: ExternalAssumption, now: ExternalAssumption | None, code: _Code,
@@ -416,23 +427,33 @@ def _plan_claim(case: _Case, previous: RoundBundle, state: DecisionState, assump
     return plan(UpkeepAction.REDO, first.reason, first.changes, statement=first.statement, reopened=first.reopened)
 
 
-def _require_current(previous: RoundBundle, current: DecisionState) -> None:
-    """Refuse inputs that were not made for each other, rather than report them as changes."""
-    contract, manifest, graph = current.contract, current.manifest, current.graph
-    problems = list(check_manifest(manifest, contract))
-    if manifest.inventory != graph.inventory.ref:
-        problems.append("the model was made from a different inventory")
-    if (previous.contract.contract_id, previous.inventory.snapshot.target) != (
-            contract.contract_id, graph.inventory.snapshot.target):
-        problems.append("the previous round is about a different component")
+def _require(problems: Iterable[str]) -> None:
+    found = tuple(problems)
+    if found:
+        raise ValueError("cannot plan the round: " + "; ".join(found[:16]))
+
+
+def _state_problems(inventory: SnapshotInventory, current: DecisionState) -> Iterable[str]:
+    """Inputs that were not made for each other. They are refused rather than reported as changes."""
+    yield from check_manifest(current.manifest, current.contract)
+    if current.manifest.inventory != current.graph.inventory.ref:
+        yield "the model was made from a different inventory"
+    if inventory.snapshot.target != current.graph.inventory.snapshot.target:
+        yield "the previous round is about a different target"
     if current.correspondences:
-        problems.append("correspondence records are chosen by the plan and must not be supplied")
+        yield "correspondence records are chosen by the plan and must not be supplied"
+
+
+def _require_current(previous: RoundBundle, current: DecisionState) -> None:
+    contract, manifest, graph = current.contract, current.manifest, current.graph
+    problems = list(_state_problems(previous.inventory, current))
+    if previous.contract.contract_id != contract.contract_id:
+        problems.append("the previous round is about a different component")
     pinned = replace(contract, assumptions=tuple(assumption_index(contract, manifest).values()))
     problems.extend(f"assumption {row.assumption_id} was not moved to the current code"
                     for row in rebind_contract(pinned, graph, {}).changed_assumptions
                     if any(item.kind in CODE_DEPENDENCIES and item.previous_sha256 for item in row.changes))
-    if problems:
-        raise ValueError("cannot plan the round: " + "; ".join(problems[:16]))
+    _require(problems)
 
 
 def plan_upkeep(previous: RoundBundle, current: DecisionState,
@@ -453,7 +474,8 @@ def plan_upkeep(previous: RoundBundle, current: DecisionState,
         replace(previous.contract, assumptions=tuple(before.values())), current.graph, measured).changed_assumptions}
     assumptions = {key: _plan_assumption(row, now.get(key), code, rebound.get(key, ()))
                    for key, row in sorted(before.items())}
-    records, kept = _plan_correspondences(previous, code, current)
+    records, kept = _plan_correspondences(
+        (*previous.correspondences, *previous.kept_correspondences), code, current)
     models = [_plan_model(row, code, current) for row in previous.manifest.functions]
 
     history = {row.claim_id: row for row in previous.history}
