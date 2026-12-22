@@ -111,6 +111,9 @@ def parse(line: str) -> tuple[str, Run]:
     if status == "ub":
         kind, fn, site = text.split(" ")
         return cid, Run("ub", kind=kind, site=(fn, int(site)))
+    if status == "stuck":
+        fn, site, why = text.split(" ", 2)
+        return cid, Run("stuck", why, site=(fn, int(site)))
     if status not in ("ok", "threw"):
         return cid, Run(status, text)
     words = text.split()

@@ -26,6 +26,7 @@
 #include <cxxabi.h>
 #include <fcntl.h>
 #include <map>
+#include <vector>
 #include <new>
 #include <string>
 #include <sys/mman.h>
@@ -375,7 +376,7 @@ int main(int argc, char **argv) {
   char *line = nullptr;
   size_t cap = 0;
   static char report[16384];
-  std::map<std::string, int> paths;
+  std::vector<std::vector<uint8_t>> paths;
   while (getline(&line, &cap, in) > 0) {
     memset(g_hits, 0, g_guards);
     g_cur = line;
@@ -411,14 +412,17 @@ int main(int argc, char **argv) {
       fputc('\n', out);
     }
     // Cases that took the same blocks share one path line.
-    auto [at, fresh] = paths.try_emplace(std::string(g_hits, g_hits + g_guards), int(paths.size()));
-    if (fresh) {
+    std::vector<uint8_t> path(g_hits, g_hits + g_guards);
+    size_t at = 0;
+    while (at < paths.size() && paths[at] != path) at++;
+    if (at == paths.size()) {
+      paths.push_back(path);
       fprintf(cov, "path");
       for (size_t i = 0; i < g_guards; i++)
         if (g_hits[i]) fprintf(cov, " %zu", i);
       fputc('\n', cov);
     }
-    fprintf(cov, "case %s %d\n", id, at->second);
+    fprintf(cov, "case %s %zu\n", id, at);
   }
   size_t n = size_t(g_pcs_end - g_pcs) / 2;
   for (size_t i = 0; i < n && i < g_guards; i++)
