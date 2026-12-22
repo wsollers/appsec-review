@@ -353,7 +353,7 @@ class _Builder:
         rows = [ModelParameter("ext", "behavior of functions that are not modeled", "Ext")] * needs_ext
         rows += [ModelParameter("fuel", "limit on loop iterations", "Nat")] * needs_fuel
         unit = self.program.project.units[t.unit]
-        shown = parameter_types(unit.module, unit.layout, t.function, self.place(t.unit).scope)
+        shown = parameter_types(unit.module, unit.layout, t.function, self.program.places[t.unit].scope)
         for (name, ty), text in zip(t.program.params, shown, strict=True):
             rows.append(ModelParameter(name, printable(text, 5000), lean_type(ty)))
         return tuple(rows)
