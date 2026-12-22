@@ -13,7 +13,8 @@ checkout and does not use the live Dagster stack. Pins and limits are in `snapsh
 | `history NAME [--check]` | Runs only the commit-history job and the five jobs it needs, under the same configuration |
 | `github-scan NAME [--build-only]` | Runs GitHub's default suite and then its extended suite as separate results |
 
-Run `config` again after `appsec-review.toml`, `snapshots.toml` or an image changes. `facts`, `history` and
+Run `config` again after `appsec-review.toml`, `snapshots.toml` or an image changes, including when
+`audit-buildenv-cpp:local` moves to or from a snapshot's image for a live review. `facts`, `history` and
 `github-scan` refuse to start while another review is active, or if the source, configuration or images are
 not the pinned ones. A collection-only run cannot be resumed; after a failure, start a new one.
 
