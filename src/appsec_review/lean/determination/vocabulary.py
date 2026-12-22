@@ -1,0 +1,285 @@
+"""Closed vocabularies for contracts, generated models, correspondence and determinations."""
+from __future__ import annotations
+
+from enum import StrEnum
+
+
+class AssumptionKind(StrEnum):
+    CALLER_OBLIGATION = "caller_obligation"
+    LIBRARY_BEHAVIOR = "library_behavior"
+    TOOLCHAIN_BEHAVIOR = "toolchain_behavior"
+    ENVIRONMENT = "environment"
+    CONCURRENCY = "concurrency"
+    DATA_INVARIANT = "data_invariant"
+    MODEL_ABSTRACTION = "model_abstraction"
+
+
+class Guarantor(StrEnum):
+    CALLER = "caller"
+    COMPONENT_OWNER = "component_owner"
+    LIBRARY = "library"
+    TOOLCHAIN = "toolchain"
+    OPERATING_SYSTEM = "operating_system"
+    DEPLOYMENT = "deployment"
+    TRANSLATOR = "translator"
+
+
+class FormalRole(StrEnum):
+    """Whether an assumption is a hypothesis of the proposition or only relied on around it."""
+
+    HYPOTHESIS = "hypothesis"
+    AMBIENT = "ambient"
+
+
+class ReviewStatus(StrEnum):
+    PROPOSED = "proposed"
+    REVIEWED = "reviewed"
+
+
+class AuthorKind(StrEnum):
+    DETERMINISTIC = "deterministic"
+    MODEL = "model"
+    HUMAN = "human"
+
+
+class FunctionRole(StrEnum):
+    ENTRY = "entry"
+    INTERNAL = "internal"
+
+
+class ModelGeneration(StrEnum):
+    MECHANICAL = "mechanical"
+    AUTHORED = "authored"
+
+
+class RepresentationKind(StrEnum):
+    LLVM_IR = "llvm_ir"
+    CLANG_AST = "clang_ast"
+    GOTO_PROGRAM = "goto_program"
+
+
+class ModelErrorKind(StrEnum):
+    """Undefined behaviour the generated model returns explicitly."""
+
+    OUT_OF_BOUNDS_READ = "out_of_bounds_read"
+    OUT_OF_BOUNDS_WRITE = "out_of_bounds_write"
+    NULL_DEREFERENCE = "null_dereference"
+    DANGLING_POINTER = "dangling_pointer"
+    INVALID_FREE = "invalid_free"
+    UNINITIALIZED_READ = "uninitialized_read"
+    MISALIGNED_ACCESS = "misaligned_access"
+    SIGNED_OVERFLOW = "signed_overflow"
+    DIVISION_BY_ZERO = "division_by_zero"
+    INVALID_SHIFT = "invalid_shift"
+    INVALID_CONVERSION = "invalid_conversion"
+    INVALID_POINTER_ARITHMETIC = "invalid_pointer_arithmetic"
+    UNREACHABLE_EXECUTED = "unreachable_executed"
+    CALLEE_PRECONDITION = "callee_precondition"
+
+
+class ModelLimitKind(StrEnum):
+    """The model stopped without an answer. A proposition never holds on these outcomes."""
+
+    STEP_LIMIT = "step_limit"
+    UNSUPPORTED_OPERATION = "unsupported_operation"
+    RESOURCE_LIMIT = "resource_limit"
+
+
+class FunctionModelStatus(StrEnum):
+    MODELED = "modeled"
+    NOT_MODELED = "not_modeled"
+
+
+class NotModeledReason(StrEnum):
+    UNSUPPORTED_INSTRUCTION = "unsupported_instruction"
+    UNSUPPORTED_TYPE = "unsupported_type"
+    UNSUPPORTED_CALL = "unsupported_call"
+    INDIRECT_CALL = "indirect_call"
+    EXCEPTION_HANDLING = "exception_handling"
+    CONCURRENCY = "concurrency"
+    FLOATING_POINT = "floating_point"
+    INLINE_ASSEMBLY = "inline_assembly"
+    UNBOUNDED_RECURSION = "unbounded_recursion"
+    SIZE_LIMIT = "size_limit"
+    SOURCE_UNAVAILABLE = "source_unavailable"
+    DEPENDS_ON_UNMODELED = "depends_on_unmodeled"
+    TRANSLATOR_FAILURE = "translator_failure"
+
+
+class CorrespondenceLevel(StrEnum):
+    NONE = "none"
+    TESTED = "tested"
+    BOUNDED = "bounded"
+    PROVEN = "proven"
+
+    @property
+    def rank(self) -> int:
+        return tuple(CorrespondenceLevel).index(self)
+
+
+class PropertyTemplate(StrEnum):
+    """What the frozen proposition says. Every template also requires a normal return."""
+
+    NO_UNDEFINED_BEHAVIOR = "no_undefined_behavior"
+    POSTCONDITION = "postcondition"
+    GUARDED_EFFECT = "guarded_effect"
+    BOUNDED_OUTPUT = "bounded_output"
+
+
+class VariantKind(StrEnum):
+    KNOWN_VULNERABLE_SNAPSHOT = "known_vulnerable_snapshot"
+    GUARD_REMOVED = "guard_removed"
+    SEEDED_FAULT = "seeded_fault"
+
+
+class ReproductionLevel(StrEnum):
+    FUNCTION_HARNESS = "function_harness"
+    COMPONENT_ENTRY = "component_entry"
+    PROGRAM = "program"
+
+
+class Outcome(StrEnum):
+    """``code_removed`` says only that the named code is gone, never that the issue was not real."""
+
+    CONFIRMED = "confirmed"
+    REFUTED = "refuted"
+    UNDECIDED = "undecided"
+    CODE_REMOVED = "code_removed"
+
+
+class DecisionBasis(StrEnum):
+    """How a decision relates to the previous one for the same claim."""
+
+    FRESH = "fresh"
+    RECHECKED = "rechecked"
+    REDONE = "redone"
+    CARRIED_OVER = "carried_over"
+    WITHDRAWN = "withdrawn"
+
+
+class UndecidedReason(StrEnum):
+    INCOMPLETE_CLAIM = "incomplete_claim"
+    NO_CLAIMED_FAILURE = "no_claimed_failure"
+    RULE_NOT_MAPPED = "rule_not_mapped"
+    NO_COMPONENT_CONTRACT = "no_component_contract"
+    SNAPSHOT_MISMATCH = "snapshot_mismatch"
+    CODE_NOT_TRACEABLE = "code_not_traceable"
+    FUNCTION_NOT_IN_SCOPE = "function_not_in_scope"
+    FUNCTION_NOT_MODELED = "function_not_modeled"
+    PROPERTY_NOT_EXPRESSIBLE = "property_not_expressible"
+    DISPUTED_ASSUMPTION = "disputed_assumption"
+    ASSUMPTIONS_NOT_SATISFIABLE = "assumptions_not_satisfiable"
+    CORRESPONDENCE_MISSING = "correspondence_missing"
+    CORRESPONDENCE_DISAGREES = "correspondence_disagrees"
+    NO_PROOF_OR_COUNTEREXAMPLE = "no_proof_or_counterexample"
+    RESOURCE_LIMIT = "resource_limit"
+    STATEMENT_NOT_BOUND = "statement_not_bound"
+    AXIOM_NOT_ALLOWED = "axiom_not_allowed"
+    SENSITIVITY_NOT_SHOWN = "sensitivity_not_shown"
+    COUNTEREXAMPLE_NOT_REPRODUCED = "counterexample_not_reproduced"
+    COUNTEREXAMPLE_OUTSIDE_CLAIM = "counterexample_outside_claim"
+    CONFLICTING_EVIDENCE = "conflicting_evidence"
+    TOOL_FAILURE = "tool_failure"
+
+
+class DependencyKind(StrEnum):
+    """What a record was derived from. A changed or unknown digest makes the record stale."""
+
+    CLAIM = "claim"
+    CONTRACT_FUNCTION = "contract_function"
+    ASSUMPTION_TEXT = "assumption_text"
+    ASSUMPTION = "assumption"
+    MODEL = "model"
+    FUNCTION_CLOSURE = "function_closure"
+    DIRECT_CALLERS = "direct_callers"
+    TRANSITIVE_CALLERS = "transitive_callers"
+    PROGRAM = "program"
+    LIBRARY = "library"
+    ENVIRONMENT = "environment"
+    TRANSLATOR = "translator"
+    SUPPORT_LIBRARY = "support_library"
+    LEAN_TOOLCHAIN = "lean_toolchain"
+    CORRESPONDENCE = "correspondence"
+    STATEMENT = "statement"
+    CHECKER = "checker"
+    SETTINGS = "settings"
+
+
+class DependencyChangeKind(StrEnum):
+    ADDED = "added"
+    REMOVED = "removed"
+    CHANGED = "changed"
+    UNKNOWN = "unknown"
+
+
+class FunctionChangeKind(StrEnum):
+    ADDED = "added"
+    REMOVED = "removed"
+    CHANGED = "changed"
+    AFFECTED = "affected"
+    UNCHANGED = "unchanged"
+
+
+class TraceStatus(StrEnum):
+    """Where a function of one snapshot is in a later one."""
+
+    PRESENT = "present"
+    MOVED = "moved"
+    REMOVED = "removed"
+    UNKNOWN = "unknown"
+
+
+class ChangeCause(StrEnum):
+    REPRESENTATION = "representation"
+    TYPES = "types"
+    BUILD = "build"
+    CALLEE = "callee"
+    DIRECT_CALLERS = "direct_callers"
+    INVENTORY_INCOMPLETE = "inventory_incomplete"
+    NORMALIZATION = "normalization"
+    SOURCE_TEXT_ONLY = "source_text_only"
+
+
+class ItemKind(StrEnum):
+    MODEL = "model"
+    CORRESPONDENCE = "correspondence"
+    ASSUMPTION = "assumption"
+    PROPOSITION = "proposition"
+    EVIDENCE = "evidence"
+    DECISION = "decision"
+
+
+class Disposition(StrEnum):
+    REUSED = "reused"
+    GENERATED = "generated"
+    REGENERATED = "regenerated"
+    INVALIDATED = "invalidated"
+    NEEDS_REVIEW = "needs_review"
+    RETIRED = "retired"
+
+
+class ClaimSourceKind(StrEnum):
+    VULNERABILITY_LIST = "vulnerability_list"
+    REVIEW_RUN = "review_run"
+    SARIF = "sarif"
+    HISTORY = "history"
+
+
+class ClaimGap(StrEnum):
+    """Something the source did not supply. A gap never removes the claim."""
+
+    NO_SNAPSHOT = "no_snapshot"
+    NO_LOCATION = "no_location"
+    NO_FUNCTION = "no_function"
+    NO_STATEMENT = "no_statement"
+    LOCATION_NOT_IN_SNAPSHOT = "location_not_in_snapshot"
+    RULE_NOT_MAPPED = "rule_not_mapped"
+
+
+class ExclusionReason(StrEnum):
+    """Why a source record is not a claim. Every excluded record is listed."""
+
+    NOT_A_FINDING = "not_a_finding"
+    ABSENT_IN_BASELINE = "absent_in_baseline"
+    STATE_NOT_ELIGIBLE = "state_not_eligible"
+    UNREADABLE = "unreadable"

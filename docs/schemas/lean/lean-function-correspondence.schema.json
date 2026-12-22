@@ -1,0 +1,527 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://appsec-review.local/schemas/lean/lean-function-correspondence.schema.json",
+  "title": "Evidence That a Model Function Matches the Native Function",
+  "description": "Shape only. Rules between fields and between records are enforced by appsec_review.lean.determination (model).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "correspondence_id",
+    "snapshot",
+    "model",
+    "function_id",
+    "level",
+    "depends_on",
+    "cost"
+  ],
+  "properties": {
+    "schema": {
+      "const": "appsec-review/lean-function-correspondence/1"
+    },
+    "correspondence_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+    },
+    "snapshot": {
+      "$ref": "#/$defs/snapshot"
+    },
+    "model": {
+      "$ref": "#/$defs/reference"
+    },
+    "function_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+    },
+    "model_sha256": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "level": {
+      "type": "string",
+      "enum": [
+        "none",
+        "tested",
+        "bounded",
+        "proven"
+      ]
+    },
+    "reason": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "minLength": 1,
+      "maxLength": 2000,
+      "pattern": "\\S"
+    },
+    "native_build": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/native_build"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "tested": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/tested"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "bounded": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/bounded"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "proven": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/proven"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "depends_on": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 4096,
+      "items": {
+        "$ref": "#/$defs/dependency"
+      }
+    },
+    "cost": {
+      "$ref": "#/$defs/cost"
+    }
+  },
+  "$defs": {
+    "snapshot": {
+      "type": "object",
+      "description": "One source state. snapshot_id is a label; a content hash with its algorithm, or a full Git object ID, is required.",
+      "additionalProperties": false,
+      "required": [
+        "target",
+        "snapshot_id"
+      ],
+      "properties": {
+        "target": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "snapshot_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "content_algorithm": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "content_sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "git_sha": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{40}(?:[0-9a-f]{24})?$"
+        }
+      }
+    },
+    "reference": {
+      "type": "object",
+      "description": "Another record by ID and identity digest. The digest leaves out review blocks.",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "sha256"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "dependency": {
+      "type": "object",
+      "description": "One input this record was derived from. A null digest means it could not be measured and is treated as changed.",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "subject"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "claim",
+            "contract_function",
+            "assumption_text",
+            "assumption",
+            "model",
+            "function_closure",
+            "direct_callers",
+            "transitive_callers",
+            "program",
+            "library",
+            "environment",
+            "translator",
+            "support_library",
+            "lean_toolchain",
+            "correspondence",
+            "statement",
+            "checker",
+            "settings"
+          ]
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 5000,
+          "pattern": "\\S"
+        },
+        "sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "tool": {
+      "type": "object",
+      "description": "A program pinned by the digest of what actually ran.",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "version",
+        "sha256"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "version": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "\\S"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "named_value": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "value"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "\\S"
+        },
+        "value": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 65536,
+          "pattern": "\\S"
+        }
+      }
+    },
+    "cost": {
+      "type": "object",
+      "description": "cost_microusd is null when the provider reported no price.",
+      "additionalProperties": false,
+      "required": [
+        "wall_ms",
+        "container_ms",
+        "model_calls",
+        "input_tokens",
+        "output_tokens"
+      ],
+      "properties": {
+        "wall_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854775807
+        },
+        "container_ms": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854775807
+        },
+        "model_calls": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854775807
+        },
+        "input_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854775807
+        },
+        "output_tokens": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854775807
+        },
+        "cost_microusd": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 9223372036854775807
+        }
+      }
+    },
+    "coverage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "metric",
+        "covered",
+        "total",
+        "uncovered"
+      ],
+      "properties": {
+        "metric": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "covered": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854775807
+        },
+        "total": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9223372036854775807
+        },
+        "uncovered": {
+          "type": "array",
+          "maxItems": 10000,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "pattern": "\\S"
+          },
+          "uniqueItems": true
+        }
+      }
+    },
+    "tested": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "generator",
+        "seed",
+        "compared",
+        "agreed",
+        "disagreed",
+        "failed",
+        "error_agreements",
+        "coverage",
+        "negative_controls",
+        "negative_controls_detected",
+        "transcript_sha256"
+      ],
+      "properties": {
+        "generator": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "seed": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854775807
+        },
+        "compared": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854775807
+        },
+        "agreed": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854775807
+        },
+        "disagreed": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854775807
+        },
+        "failed": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854775807
+        },
+        "error_agreements": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854775807
+        },
+        "coverage": {
+          "$ref": "#/$defs/coverage"
+        },
+        "negative_controls": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854775807
+        },
+        "negative_controls_detected": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854775807
+        },
+        "transcript_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "bounded": {
+      "type": "object",
+      "description": "equivalent is null when the check ended without a verdict.",
+      "additionalProperties": false,
+      "required": [
+        "tool",
+        "bounds",
+        "complete_within_bounds",
+        "log_sha256"
+      ],
+      "properties": {
+        "tool": {
+          "$ref": "#/$defs/tool"
+        },
+        "bounds": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/named_value"
+          }
+        },
+        "complete_within_bounds": {
+          "type": "boolean"
+        },
+        "equivalent": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "log_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "proven": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "theorem",
+        "axioms",
+        "checker",
+        "log_sha256"
+      ],
+      "properties": {
+        "theorem": {
+          "type": "string",
+          "maxLength": 4096,
+          "pattern": "^[A-Za-z_][A-Za-z0-9_'!?]*(?:\\.[A-Za-z_][A-Za-z0-9_'!?]*)*$"
+        },
+        "axioms": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "maxLength": 4096,
+            "pattern": "^[A-Za-z_][A-Za-z0-9_'!?]*(?:\\.[A-Za-z_][A-Za-z0-9_'!?]*)*$"
+          },
+          "uniqueItems": true
+        },
+        "checker": {
+          "$ref": "#/$defs/tool"
+        },
+        "log_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "native_build": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "compiler",
+        "arguments",
+        "image",
+        "binary_sha256"
+      ],
+      "properties": {
+        "compiler": {
+          "$ref": "#/$defs/tool"
+        },
+        "arguments": {
+          "type": "array",
+          "maxItems": 4096,
+          "items": {
+            "type": "string",
+            "maxLength": 32768
+          }
+        },
+        "image": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500,
+          "pattern": "\\S"
+        },
+        "binary_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    }
+  }
+}

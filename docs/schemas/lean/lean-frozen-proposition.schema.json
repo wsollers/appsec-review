@@ -1,0 +1,489 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://appsec-review.local/schemas/lean/lean-frozen-proposition.schema.json",
+  "title": "Proposition Frozen before Proof Search",
+  "description": "Shape only. Rules between fields and between records are enforced by appsec_review.lean.determination (proposition).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "proposition_id",
+    "claim",
+    "snapshot",
+    "contract",
+    "model",
+    "function_id",
+    "model_functions",
+    "property",
+    "claimed_error_kinds",
+    "precondition_ids",
+    "assumption_ids",
+    "disputed_assumption_ids",
+    "statement",
+    "mapping",
+    "depends_on"
+  ],
+  "properties": {
+    "schema": {
+      "const": "appsec-review/lean-frozen-proposition/1"
+    },
+    "proposition_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+    },
+    "claim": {
+      "$ref": "#/$defs/reference"
+    },
+    "snapshot": {
+      "$ref": "#/$defs/snapshot"
+    },
+    "contract": {
+      "$ref": "#/$defs/reference"
+    },
+    "model": {
+      "$ref": "#/$defs/reference"
+    },
+    "function_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+    },
+    "model_functions": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 100000,
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+      },
+      "uniqueItems": true
+    },
+    "property": {
+      "$ref": "#/$defs/property"
+    },
+    "claimed_error_kinds": {
+      "type": "array",
+      "maxItems": 1024,
+      "items": {
+        "type": "string",
+        "enum": [
+          "out_of_bounds_read",
+          "out_of_bounds_write",
+          "null_dereference",
+          "dangling_pointer",
+          "invalid_free",
+          "uninitialized_read",
+          "misaligned_access",
+          "signed_overflow",
+          "division_by_zero",
+          "invalid_shift",
+          "invalid_conversion",
+          "invalid_pointer_arithmetic",
+          "unreachable_executed",
+          "callee_precondition"
+        ]
+      },
+      "uniqueItems": true
+    },
+    "precondition_ids": {
+      "type": "array",
+      "maxItems": 1024,
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+      },
+      "uniqueItems": true
+    },
+    "assumption_ids": {
+      "type": "array",
+      "maxItems": 1024,
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+      },
+      "uniqueItems": true
+    },
+    "disputed_assumption_ids": {
+      "type": "array",
+      "maxItems": 1024,
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+      },
+      "uniqueItems": true
+    },
+    "statement": {
+      "$ref": "#/$defs/statement"
+    },
+    "mapping": {
+      "$ref": "#/$defs/mapping"
+    },
+    "depends_on": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 4096,
+      "items": {
+        "$ref": "#/$defs/dependency"
+      }
+    }
+  },
+  "$defs": {
+    "snapshot": {
+      "type": "object",
+      "description": "One source state. snapshot_id is a label; a content hash with its algorithm, or a full Git object ID, is required.",
+      "additionalProperties": false,
+      "required": [
+        "target",
+        "snapshot_id"
+      ],
+      "properties": {
+        "target": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "snapshot_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "content_algorithm": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "content_sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "git_sha": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{40}(?:[0-9a-f]{24})?$"
+        }
+      }
+    },
+    "reference": {
+      "type": "object",
+      "description": "Another record by ID and identity digest. The digest leaves out review blocks.",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "sha256"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "dependency": {
+      "type": "object",
+      "description": "One input this record was derived from. A null digest means it could not be measured and is treated as changed.",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "subject"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "claim",
+            "contract_function",
+            "assumption_text",
+            "assumption",
+            "model",
+            "function_closure",
+            "direct_callers",
+            "transitive_callers",
+            "program",
+            "library",
+            "environment",
+            "translator",
+            "support_library",
+            "lean_toolchain",
+            "correspondence",
+            "statement",
+            "checker",
+            "settings"
+          ]
+        },
+        "subject": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 5000,
+          "pattern": "\\S"
+        },
+        "sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "review": {
+      "type": "object",
+      "description": "A reviewed record names the reviewer, the date and the exact content digest that was approved.",
+      "additionalProperties": false,
+      "required": [
+        "status"
+      ],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": [
+            "proposed",
+            "reviewed"
+          ]
+        },
+        "reviewer": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "\\S"
+        },
+        "reviewed_on": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 32,
+          "pattern": "\\S"
+        },
+        "content_sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "property": {
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "template"
+          ],
+          "properties": {
+            "template": {
+              "const": "no_undefined_behavior"
+            },
+            "ensures": {
+              "type": "null"
+            },
+            "effect": {
+              "type": "null"
+            },
+            "guard": {
+              "type": "null"
+            },
+            "measure": {
+              "type": "null"
+            },
+            "bound": {
+              "type": "null"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "template",
+            "ensures"
+          ],
+          "properties": {
+            "template": {
+              "const": "postcondition"
+            },
+            "ensures": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2000,
+              "pattern": "\\S"
+            },
+            "effect": {
+              "type": "null"
+            },
+            "guard": {
+              "type": "null"
+            },
+            "measure": {
+              "type": "null"
+            },
+            "bound": {
+              "type": "null"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "template",
+            "effect",
+            "guard"
+          ],
+          "properties": {
+            "template": {
+              "const": "guarded_effect"
+            },
+            "effect": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2000,
+              "pattern": "\\S"
+            },
+            "guard": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2000,
+              "pattern": "\\S"
+            },
+            "ensures": {
+              "type": "null"
+            },
+            "measure": {
+              "type": "null"
+            },
+            "bound": {
+              "type": "null"
+            }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "template",
+            "measure",
+            "bound"
+          ],
+          "properties": {
+            "template": {
+              "const": "bounded_output"
+            },
+            "measure": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2000,
+              "pattern": "\\S"
+            },
+            "bound": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 2000,
+              "pattern": "\\S"
+            },
+            "ensures": {
+              "type": "null"
+            },
+            "effect": {
+              "type": "null"
+            },
+            "guard": {
+              "type": "null"
+            }
+          }
+        }
+      ]
+    },
+    "statement": {
+      "type": "object",
+      "description": "The rendered definition of the proposition. The checked theorem's type must be this constant.",
+      "additionalProperties": false,
+      "required": [
+        "module",
+        "constant",
+        "imports",
+        "source"
+      ],
+      "properties": {
+        "module": {
+          "type": "string",
+          "maxLength": 4096,
+          "pattern": "^[A-Za-z_][A-Za-z0-9_'!?]*(?:\\.[A-Za-z_][A-Za-z0-9_'!?]*)*$"
+        },
+        "constant": {
+          "type": "string",
+          "maxLength": 4096,
+          "pattern": "^[A-Za-z_][A-Za-z0-9_'!?]*(?:\\.[A-Za-z_][A-Za-z0-9_'!?]*)*$"
+        },
+        "imports": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "maxLength": 4096,
+            "pattern": "^[A-Za-z_][A-Za-z0-9_'!?]*(?:\\.[A-Za-z_][A-Za-z0-9_'!?]*)*$"
+          },
+          "uniqueItems": true
+        },
+        "source": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200000,
+          "pattern": "\\S"
+        }
+      }
+    },
+    "mapping": {
+      "type": "object",
+      "description": "Why this statement answers this claim. derived_failure is required exactly when the claim states no failure of its own.",
+      "additionalProperties": false,
+      "required": [
+        "author_kind",
+        "rationale",
+        "review"
+      ],
+      "properties": {
+        "author_kind": {
+          "type": "string",
+          "enum": [
+            "deterministic",
+            "model",
+            "human"
+          ]
+        },
+        "rationale": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000,
+          "pattern": "\\S"
+        },
+        "derived_failure": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 2000,
+          "pattern": "\\S"
+        },
+        "review": {
+          "$ref": "#/$defs/review"
+        }
+      }
+    }
+  }
+}

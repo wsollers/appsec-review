@@ -1,0 +1,212 @@
+"""The exact statement to decide, fixed before any proof or counterexample search."""
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
+from typing import Any, ClassVar
+
+from appsec_review.storage.atomic import canonical_json_sha256
+
+from ._fields import Document, Fields, plain
+from .claims import Claim
+from .component import ComponentContract, Review
+from .identity import Dependency, DocumentRef, SnapshotRef, read_dependencies, read_ref, read_snapshot
+from .model import ModelManifest, assumption_index
+from .vocabulary import AuthorKind, FormalRole, ModelErrorKind, PropertyTemplate
+
+FROZEN_PROPOSITION_SCHEMA = "appsec-review/lean-frozen-proposition/1"
+
+_EXPRESSIONS = {
+    PropertyTemplate.NO_UNDEFINED_BEHAVIOR: frozenset(),
+    PropertyTemplate.POSTCONDITION: frozenset({"ensures"}),
+    PropertyTemplate.GUARDED_EFFECT: frozenset({"effect", "guard"}),
+    PropertyTemplate.BOUNDED_OUTPUT: frozenset({"measure", "bound"}),
+}
+
+
+@dataclass(frozen=True, slots=True)
+class Property:
+    """A template and its Lean expressions. Expressions must be decidable so inputs can test them."""
+
+    template: PropertyTemplate
+    ensures: str | None = None
+    effect: str | None = None
+    guard: str | None = None
+    measure: str | None = None
+    bound: str | None = None
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> Property:
+        read = Fields(raw, where)
+        names = ("ensures", "effect", "guard", "measure", "bound")
+        result = cls(read.enum("template", PropertyTemplate), *(read.optional(name, read.text) for name in names))
+        read.done()
+        given = {name for name in names if getattr(result, name) is not None}
+        if given != _EXPRESSIONS[result.template]:
+            raise ValueError(f"{where} template {result.template.value} requires exactly "
+                             f"{sorted(_EXPRESSIONS[result.template])}")
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class LeanStatement:
+    """The rendered ``def <constant> : Prop``. The theorem's type must be this constant."""
+
+    module: str
+    constant: str
+    imports: tuple[str, ...]
+    source: str
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> LeanStatement:
+        read = Fields(raw, where)
+        result = cls(read.lean_name("module"), read.lean_name("constant"),
+                     read.scalars("imports", "lean_name", limit=64, minimum=1), read.text("source", 200_000))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class ClaimMapping:
+    """Why this statement answers this claim. The review covers ``mapping_sha256``.
+
+    ``derived_failure`` is the specific failure chosen when the claim did not state one. A
+    decision then answers that failure only, not whatever else the lead may point to.
+    """
+
+    author_kind: AuthorKind
+    rationale: str
+    derived_failure: str | None
+    review: Review
+
+
+@dataclass(frozen=True, slots=True)
+class FrozenProposition(Document):
+    """``for every input the contract allows, the model returns normally and the property holds``.
+
+    Every template is false when the model reports undefined behaviour or stops at a limit, so an
+    earlier fault can never make a later property hold vacuously.
+    """
+
+    SCHEMA: ClassVar[str] = FROZEN_PROPOSITION_SCHEMA
+
+    proposition_id: str
+    claim: DocumentRef
+    snapshot: SnapshotRef
+    contract: DocumentRef
+    model: DocumentRef
+    function_id: str
+    model_functions: tuple[str, ...]
+    property: Property
+    claimed_error_kinds: tuple[ModelErrorKind, ...]
+    precondition_ids: tuple[str, ...]
+    assumption_ids: tuple[str, ...]
+    disputed_assumption_ids: tuple[str, ...]
+    statement: LeanStatement
+    mapping: ClaimMapping
+    depends_on: tuple[Dependency, ...]
+
+    @classmethod
+    def from_mapping(cls, raw: Mapping[str, Any]) -> FrozenProposition:
+        read = Fields(raw, "proposition")
+        read.schema(cls.SCHEMA)
+        mapping = Fields(read.take("mapping"), "proposition.mapping")
+        author, rationale = mapping.enum("author_kind", AuthorKind), mapping.text("rationale")
+        failure = mapping.optional("derived_failure", mapping.text)
+        review = mapping.take("review")
+        mapping.done()
+        result = cls(
+            read.identifier("proposition_id"), read_ref(read, "claim"), read_snapshot(read),
+            read_ref(read, "contract"), read_ref(read, "model"), read.identifier("function_id"),
+            read.scalars("model_functions", "identifier", limit=100_000, minimum=1),
+            Property.from_mapping(read.take("property"), "proposition.property"),
+            read.enums("claimed_error_kinds", ModelErrorKind),
+            read.scalars("precondition_ids", "identifier"), read.scalars("assumption_ids", "identifier"),
+            read.scalars("disputed_assumption_ids", "identifier"),
+            LeanStatement.from_mapping(read.take("statement"), "proposition.statement"),
+            ClaimMapping(author, rationale, failure, Review()), read_dependencies(read, "depends_on", 1),
+        )
+        read.done()
+        checked = Review.from_mapping(review, "proposition.mapping.review", result.mapping_sha256)
+        if result.function_id not in result.model_functions:
+            raise ValueError("proposition.model_functions must include its own function")
+        if not set(result.disputed_assumption_ids) <= set(result.assumption_ids):
+            raise ValueError("proposition disputes an assumption it does not use")
+        return replace(result, mapping=ClaimMapping(author, rationale, failure, checked))
+
+    @property
+    def statement_sha256(self) -> str:
+        """The question alone. A code variant is tested against exactly this statement."""
+        return canonical_json_sha256({"property": plain(self.property), "statement": plain(self.statement)})
+
+    @property
+    def mapping_sha256(self) -> str:
+        """What a reviewer approves: this question, for this claim, about this function.
+
+        The model is left out, so regenerating it does not ask a person to approve the same
+        reading again.
+        """
+        return canonical_json_sha256({
+            "claim_sha256": self.claim.sha256, "function_id": self.function_id,
+            "statement_sha256": self.statement_sha256, "rationale": self.mapping.rationale,
+            "derived_failure": self.mapping.derived_failure,
+            "claimed_error_kinds": sorted(self.claimed_error_kinds),
+            "disputed_assumption_ids": sorted(self.disputed_assumption_ids),
+        })
+
+    @property
+    def ref(self) -> DocumentRef:
+        """The frozen identity. Evidence is accepted only when it names this digest."""
+        return DocumentRef.of(self.proposition_id, self)
+
+
+def used_assumptions(function_id: str, contract: ComponentContract, manifest: ModelManifest) -> tuple[str, ...]:
+    """Every assumption a statement about this function relies on.
+
+    That is what its preconditions name, what its modeled call tree relies on, and every ambient
+    assumption of the component, because ambient assumptions have no formal use to look for.
+    """
+    scoped = contract.function(function_id)
+    used = {item for row in (scoped.preconditions if scoped else ()) for item in row.assumption_ids}
+    used |= {item for row in manifest.closure(function_id) for item in row.assumption_ids}
+    used |= {key for key, row in assumption_index(contract, manifest).items()
+             if row.formal_role is FormalRole.AMBIENT}
+    return tuple(sorted(used))
+
+
+def check_proposition(proposition: FrozenProposition, claim: Claim, contract: ComponentContract,
+                      manifest: ModelManifest) -> tuple[str, ...]:
+    """Problems that stop a frozen proposition from answering its claim in its own snapshot."""
+    problems = []
+    if proposition.claim != claim.ref:
+        problems.append("proposition was frozen for a different claim")
+    if proposition.contract != contract.ref or proposition.model != manifest.ref:
+        problems.append("proposition was frozen for a different contract or model")
+    if claim.snapshot is None or not proposition.snapshot.same_source(claim.snapshot):
+        problems.append("proposition and claim name different snapshots")
+    if not proposition.snapshot.same_source(contract.snapshot):
+        problems.append("proposition and contract name different snapshots")
+    if (claim.statement is None) != (proposition.mapping.derived_failure is not None):
+        problems.append("proposition requires derived_failure exactly when the claim states no failure")
+    return (*problems, *check_coverage(proposition, contract, manifest))
+
+
+def check_coverage(proposition: FrozenProposition, contract: ComponentContract,
+                   manifest: ModelManifest) -> tuple[str, ...]:
+    """Problems with what a proposition assumes and covers, whichever snapshot it was frozen in."""
+    problems = []
+    scoped, modeled = contract.function(proposition.function_id), manifest.function(proposition.function_id)
+    if scoped is None or modeled is None or not modeled.modeled:
+        return (*problems, "proposition function is not in scope and modeled")
+    if set(proposition.precondition_ids) != {row.precondition_id for row in scoped.preconditions}:
+        problems.append("proposition must use exactly the contract's preconditions")
+    if any(row.lean_expr is None for row in scoped.preconditions):
+        problems.append("a precondition has no formal expression")
+    if set(proposition.model_functions) != {row.function_id for row in manifest.closure(modeled.function_id)}:
+        problems.append("proposition must list exactly the function's modeled call tree")
+    missing = set(used_assumptions(modeled.function_id, contract, manifest)) - set(proposition.assumption_ids)
+    problems.extend(f"proposition omits assumption {item}" for item in sorted(missing))
+    known = assumption_index(contract, manifest)
+    problems.extend(f"proposition names unknown assumption {item}"
+                    for item in proposition.assumption_ids if item not in known)
+    return tuple(problems)

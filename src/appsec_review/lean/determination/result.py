@@ -1,0 +1,364 @@
+"""Determination results and the evidence each outcome requires."""
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any, ClassVar
+
+from ._fields import Document, Fields, unique_by
+from .identity import (
+    Cost,
+    Dependency,
+    DocumentRef,
+    NamedValue,
+    SnapshotRef,
+    SourceLocation,
+    Tool,
+    read_cost,
+    read_dependencies,
+    read_ref,
+    read_tool,
+)
+from .vocabulary import (
+    ClaimSourceKind,
+    CorrespondenceLevel,
+    DecisionBasis,
+    ModelErrorKind,
+    Outcome,
+    ReproductionLevel,
+    ReviewStatus,
+    UndecidedReason,
+    VariantKind,
+)
+
+DETERMINATION_RESULT_SCHEMA = "appsec-review/lean-determination-result/1"
+
+
+@dataclass(frozen=True, slots=True)
+class ProofEvidence:
+    """What the checker read from the compiled environment, never from the proof's source text."""
+
+    proposition_sha256: str
+    theorem: str
+    proof_source_sha256: str
+    type_is_frozen_statement: bool
+    kernel_replayed: bool
+    axioms: tuple[str, ...]
+    checker: Tool
+    log_sha256: str
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> ProofEvidence:
+        read = Fields(raw, where)
+        result = cls(read.sha256("proposition_sha256"), read.lean_name("theorem"),
+                     read.sha256("proof_source_sha256"), read.boolean("type_is_frozen_statement"),
+                     read.boolean("kernel_replayed"),
+                     read.scalars("axioms", "lean_name"), read_tool(read, "checker"), read.sha256("log_sha256"))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class NativeReproduction:
+    level: ReproductionLevel
+    reproduced: bool
+    observation: str
+    binary_sha256: str
+    log_sha256: str
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> NativeReproduction:
+        read = Fields(raw, where)
+        result = cls(read.enum("level", ReproductionLevel), read.boolean("reproduced"), read.text("observation"),
+                     read.sha256("binary_sha256"), read.sha256("log_sha256"))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class Counterexample:
+    """Inputs on which the frozen statement is false. ``model_error`` is null when only the property fails."""
+
+    proposition_sha256: str
+    inputs: tuple[NamedValue, ...]
+    satisfies_preconditions: bool
+    model_error: ModelErrorKind | None
+    site: SourceLocation | None
+    log_sha256: str
+    native: NativeReproduction | None
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> Counterexample:
+        read = Fields(raw, where)
+        result = cls(
+            read.sha256("proposition_sha256"), read.items("inputs", NamedValue.from_mapping, limit=256),
+            read.boolean("satisfies_preconditions"),
+            read.optional("model_error", lambda name: read.enum(name, ModelErrorKind)),
+            read.optional("site", lambda name: SourceLocation.from_mapping(read.take(name), f"{where}.{name}")),
+            read.sha256("log_sha256"),
+            read.optional("native", lambda name: NativeReproduction.from_mapping(
+                read.take(name), f"{where}.{name}")),
+        )
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class SatisfiabilityCheck:
+    """An input that meets every precondition and hypothesis, so the statement is not vacuous."""
+
+    proposition_sha256: str
+    satisfiable: bool
+    inputs: tuple[NamedValue, ...]
+    log_sha256: str
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> SatisfiabilityCheck:
+        read = Fields(raw, where)
+        result = cls(read.sha256("proposition_sha256"), read.boolean("satisfiable"),
+                     read.items("inputs", NamedValue.from_mapping, limit=256), read.sha256("log_sha256"))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class SensitivityCheck:
+    """The same statement failing on code where the claimed issue is real."""
+
+    statement_sha256: str
+    variant: VariantKind
+    variant_snapshot: SnapshotRef | None
+    description: str
+    variant_model_sha256: str
+    statement_fails: bool
+    model_error: ModelErrorKind | None
+    native: NativeReproduction
+    log_sha256: str
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> SensitivityCheck:
+        read = Fields(raw, where)
+        result = cls(
+            read.sha256("statement_sha256"), read.enum("variant", VariantKind),
+            read.optional("variant_snapshot", lambda name: SnapshotRef.from_mapping(
+                read.take(name), f"{where}.{name}")),
+            read.text("description"), read.sha256("variant_model_sha256"), read.boolean("statement_fails"),
+            read.optional("model_error", lambda name: read.enum(name, ModelErrorKind)),
+            NativeReproduction.from_mapping(read.take("native"), f"{where}.native"), read.sha256("log_sha256"),
+        )
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class AssumptionUse:
+    assumption_id: str
+    content_sha256: str
+    status: ReviewStatus
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> AssumptionUse:
+        read = Fields(raw, where)
+        result = cls(read.identifier("assumption_id"), read.sha256("content_sha256"),
+                     read.enum("status", ReviewStatus))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class CorrespondenceUse:
+    function_id: str
+    level: CorrespondenceLevel
+    record: DocumentRef | None
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> CorrespondenceUse:
+        read = Fields(raw, where)
+        result = cls(read.identifier("function_id"), read.enum("level", CorrespondenceLevel),
+                     read.optional("record", lambda name: read_ref(read, name)))
+        read.done()
+        if result.record is None and result.level is not CorrespondenceLevel.NONE:
+            raise ValueError(f"{where} claims a level without a record")
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class RemovalEvidence:
+    """Why the claimed code is no longer in the target.
+
+    ``definitions_in_source`` counts definitions of the same name anywhere in the source tree,
+    compiled or not. ``former_callers`` still exist and ``successors`` are the new functions they
+    call. The removed behaviour may live on in either, so a reader has to be shown them.
+    """
+
+    previous_inventory: DocumentRef
+    inventory: DocumentRef
+    functions: tuple[str, ...]
+    former_callers: tuple[str, ...]
+    successors: tuple[str, ...]
+    definitions_in_source: int
+    search_log_sha256: str
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> RemovalEvidence:
+        read = Fields(raw, where)
+        result = cls(read_ref(read, "previous_inventory"), read_ref(read, "inventory"), read.keys("functions"),
+                     read.keys("former_callers"), read.keys("successors"), read.integer("definitions_in_source"),
+                     read.sha256("search_log_sha256"))
+        read.done()
+        if not result.functions or result.definitions_in_source:
+            raise ValueError(f"{where} requires the removed functions and no remaining definition")
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class EarlierDecision:
+    """A decision from an earlier round. ``round_id`` is the round that produced it."""
+
+    result: DocumentRef
+    outcome: Outcome
+    snapshot: SnapshotRef | None
+    round_id: str
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> EarlierDecision:
+        read = Fields(raw, where)
+        result = cls(read_ref(read, "result"), read.enum("outcome", Outcome),
+                     read.optional("snapshot", lambda name: SnapshotRef.from_mapping(
+                         read.take(name), f"{where}.{name}")), read.identifier("round_id"))
+        read.done()
+        return result
+
+    @classmethod
+    def of(cls, result: DeterminationResult, round_id: str) -> EarlierDecision:
+        return cls(result.ref, result.outcome, result.snapshot, round_id)
+
+
+def decision_basis(outcome: Outcome, previous: EarlierDecision | None, *, reused: bool,
+                   ran_again: bool) -> DecisionBasis:
+    """The only basis a decision may report, given the previous one and what was done this time."""
+    if previous is None:
+        return DecisionBasis.FRESH
+    if reused:
+        return DecisionBasis.RECHECKED if ran_again else DecisionBasis.CARRIED_OVER
+    dropped = {Outcome.CODE_REMOVED: previous.outcome is not Outcome.CODE_REMOVED,
+               Outcome.UNDECIDED: previous.outcome in (Outcome.CONFIRMED, Outcome.REFUTED)}
+    return DecisionBasis.WITHDRAWN if dropped.get(outcome) else DecisionBasis.REDONE
+
+
+@dataclass(frozen=True, slots=True)
+class DeterminationResult(Document):
+    """The decision for one claim. Every claim gets one, including claims nothing could examine.
+
+    ``previous`` is the latest earlier decision for the claim. ``evidence_from`` is the decision
+    whose evidence was kept or run again; it is older than ``previous`` when code was restored.
+    """
+
+    SCHEMA: ClassVar[str] = DETERMINATION_RESULT_SCHEMA
+
+    result_id: str
+    claim: DocumentRef
+    source_kind: ClaimSourceKind
+    snapshot: SnapshotRef | None
+    outcome: Outcome
+    undecided_reason: UndecidedReason | None
+    undecided_subject: str | None
+    explanation: str
+    contract: DocumentRef | None
+    model: DocumentRef | None
+    proposition: DocumentRef | None
+    assumptions: tuple[AssumptionUse, ...]
+    correspondence: tuple[CorrespondenceUse, ...]
+    satisfiability: SatisfiabilityCheck | None
+    proof: ProofEvidence | None
+    sensitivity: SensitivityCheck | None
+    counterexample: Counterexample | None
+    removal: RemovalEvidence | None
+    dismissal_ready: bool
+    depends_on: tuple[Dependency, ...]
+    basis: DecisionBasis
+    basis_reason: str
+    previous: EarlierDecision | None
+    evidence_from: EarlierDecision | None
+    cost: Cost
+
+    @classmethod
+    def from_mapping(cls, raw: Mapping[str, Any]) -> DeterminationResult:
+        read = Fields(raw, "result")
+        read.schema(cls.SCHEMA)
+
+        def part(name: str, kind: Any) -> Any:
+            return read.optional(name, lambda key: kind.from_mapping(read.take(key), f"result.{key}"))
+
+        result = cls(
+            read.identifier("result_id"), read_ref(read, "claim"), read.enum("source_kind", ClaimSourceKind),
+            part("snapshot", SnapshotRef),
+            read.enum("outcome", Outcome),
+            read.optional("undecided_reason", lambda name: read.enum(name, UndecidedReason)),
+            read.optional("undecided_subject", lambda name: read.text(name, 5000)),
+            read.text("explanation", 20_000), part("contract", DocumentRef), part("model", DocumentRef),
+            part("proposition", DocumentRef), read.items("assumptions", AssumptionUse.from_mapping),
+            read.items("correspondence", CorrespondenceUse.from_mapping, limit=100_000),
+            part("satisfiability", SatisfiabilityCheck), part("proof", ProofEvidence),
+            part("sensitivity", SensitivityCheck), part("counterexample", Counterexample),
+            part("removal", RemovalEvidence), read.boolean("dismissal_ready"),
+            read_dependencies(read, "depends_on", 1), read.enum("basis", DecisionBasis),
+            read.text("basis_reason"), part("previous", EarlierDecision), part("evidence_from", EarlierDecision),
+            read_cost(read),
+        )
+        read.done()
+        unique_by(result.assumptions, lambda row: row.assumption_id, "result.assumptions")
+        unique_by(result.correspondence, lambda row: row.function_id, "result.correspondence")
+        result._check_basis()
+        if (result.outcome is Outcome.UNDECIDED) != (result.undecided_reason is not None):
+            raise ValueError("result requires undecided_reason exactly when it is undecided")
+        if (result.outcome is Outcome.CODE_REMOVED) != (result.removal is not None):
+            raise ValueError("result requires removal evidence exactly when its code was removed")
+        if result.outcome is Outcome.CODE_REMOVED and (result.snapshot is None or any(
+                item is not None for item in (result.contract, result.model, result.proposition, result.proof,
+                                              result.counterexample))):
+            raise ValueError("a code_removed result requires a snapshot and decides nothing about the issue")
+        if result.outcome in (Outcome.CONFIRMED, Outcome.REFUTED) and None in (
+                result.snapshot, result.contract, result.model, result.proposition):
+            raise ValueError("a decided result requires a snapshot, contract, model and proposition")
+        if result.outcome is Outcome.REFUTED and (
+                None in (result.proof, result.satisfiability, result.sensitivity)
+                or result.counterexample is not None):
+            raise ValueError("a refuted result requires proof, satisfiability and sensitivity evidence, "
+                             "and no counterexample")
+        if result.outcome is Outcome.CONFIRMED and (result.counterexample is None or result.proof is not None):
+            raise ValueError("a confirmed result requires a counterexample and no proof")
+        if result.dismissal_ready and result.outcome is not Outcome.REFUTED:
+            raise ValueError("only a refuted result can be ready for dismissal")
+        return result
+
+    def _check_basis(self) -> None:
+        reused = self.evidence_from is not None
+        expected = decision_basis(self.outcome, self.previous, reused=reused, ran_again=self.cost.ran)
+        if self.basis is not expected or reused and self.previous is None:
+            raise ValueError(f"result basis must be {expected.value} for its earlier decision and cost")
+        decided = self.outcome in (Outcome.CONFIRMED, Outcome.REFUTED)
+        if decided and self.basis is not DecisionBasis.CARRIED_OVER and not self.cost.ran:
+            raise ValueError("a decision that was not carried over must record the container time its "
+                             "evidence took")
+        if self.evidence_from is None:
+            return
+        if self.evidence_from.outcome is not self.outcome:
+            raise ValueError("a result that keeps earlier evidence must keep its outcome")
+        if self.outcome is Outcome.CODE_REMOVED:
+            raise ValueError("a removal has to be searched for again in every snapshot")
+        if self.basis is DecisionBasis.CARRIED_OVER and (
+                self.evidence_from != self.previous or self.cost.model_calls):
+            raise ValueError("a carried result must repeat the previous decision at no cost")
+        if self.basis is DecisionBasis.RECHECKED and self.outcome is Outcome.UNDECIDED:
+            raise ValueError("an undecided result has no evidence to recheck")
+
+    @property
+    def level(self) -> CorrespondenceLevel:
+        """The weakest correspondence among the functions the decision covers."""
+        return min((row.level for row in self.correspondence), key=lambda level: level.rank,
+                   default=CorrespondenceLevel.NONE)
+
+    @property
+    def ref(self) -> DocumentRef:
+        return DocumentRef.of(self.result_id, self)

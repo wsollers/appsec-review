@@ -1,0 +1,213 @@
+"""Per-function fingerprints of one compiled snapshot, used to detect what a change affects."""
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass, field
+from typing import Any, ClassVar
+
+from appsec_review.storage.atomic import canonical_json_sha256
+
+from ._fields import Document, Fields, unique_by
+from .identity import Dependency, DocumentRef, SnapshotRef, Tool, read_snapshot, read_tool, symbol_key
+from .vocabulary import DependencyKind, RepresentationKind
+
+SNAPSHOT_INVENTORY_SCHEMA = "appsec-review/lean-snapshot-inventory/1"
+
+
+@dataclass(frozen=True, slots=True)
+class FunctionFingerprint:
+    """Digests of one compiled definition.
+
+    ``representation_sha256`` covers the normalized body and every constant it uses, so macro
+    changes appear here. ``types_sha256`` covers the layouts it uses and ``build_sha256`` the
+    compiler, target and arguments. Paths, line numbers and debug data are left out of all three,
+    and the function's own name is left out of ``representation_sha256``, so a renamed copy of a
+    function has the same one.
+    """
+
+    linkage_name: str
+    unit: str | None
+    qualified_name: str
+    source_path: str
+    start_line: int
+    end_line: int
+    representation_sha256: str
+    types_sha256: str
+    build_sha256: str
+    source_text_sha256: str | None
+    callees: tuple[str, ...]
+    external_callees: tuple[str, ...]
+    address_taken: bool
+    has_indirect_calls: bool
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> FunctionFingerprint:
+        read = Fields(raw, where)
+        result = cls(
+            read.symbol("linkage_name"), read.optional("unit", read.path), read.text("qualified_name", 5000),
+            read.path("source_path"), read.integer("start_line", 1), read.integer("end_line", 1),
+            read.sha256("representation_sha256"), read.sha256("types_sha256"), read.sha256("build_sha256"),
+            read.optional("source_text_sha256", read.sha256), read.keys("callees"),
+            read.keys("external_callees"), read.boolean("address_taken"), read.boolean("has_indirect_calls"),
+        )
+        read.done()
+        return result
+
+    @property
+    def key(self) -> str:
+        return symbol_key(self.linkage_name, self.unit)
+
+    @property
+    def own_digest(self) -> str:
+        return canonical_json_sha256([
+            self.key, self.representation_sha256, self.types_sha256, self.build_sha256,
+            sorted(self.callees), sorted(self.external_callees), self.has_indirect_calls,
+        ])
+
+
+@dataclass(frozen=True, slots=True)
+class IncompleteUnit:
+    path: str
+    reason: str
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> IncompleteUnit:
+        read = Fields(raw, where)
+        result = cls(read.path("path"), read.text("reason"))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class SnapshotInventory(Document):
+    """Every compiled function of a snapshot, including those outside any component contract.
+
+    ``normalization`` names the rules that turned a body into a digest. Digests made under
+    different rules are never equal, so changing the rules invalidates everything built on them.
+    """
+
+    SCHEMA: ClassVar[str] = SNAPSHOT_INVENTORY_SCHEMA
+
+    inventory_id: str
+    snapshot: SnapshotRef
+    build_profile: str
+    representation: RepresentationKind
+    normalization: str
+    extractor: Tool
+    functions: tuple[FunctionFingerprint, ...]
+    incomplete_units: tuple[IncompleteUnit, ...]
+
+    @classmethod
+    def from_mapping(cls, raw: Mapping[str, Any]) -> SnapshotInventory:
+        read = Fields(raw, "inventory")
+        read.schema(cls.SCHEMA)
+        result = cls(
+            read.identifier("inventory_id"), read_snapshot(read), read.identifier("build_profile"),
+            read.enum("representation", RepresentationKind), read.identifier("normalization"),
+            read_tool(read, "extractor"),
+            read.items("functions", FunctionFingerprint.from_mapping, limit=1_000_000),
+            read.items("incomplete_units", IncompleteUnit.from_mapping, limit=100_000),
+        )
+        read.done()
+        known = unique_by(result.functions, lambda row: row.key, "inventory.functions")
+        for row in result.functions:
+            missing = sorted(set(row.callees) - known.keys())
+            if missing:
+                raise ValueError(f"inventory function {row.key} calls {missing[0]}, which is not listed; "
+                                 "list functions without a body under external_callees")
+        return result
+
+    @property
+    def ref(self) -> DocumentRef:
+        return DocumentRef.of(self.inventory_id, self)
+
+
+@dataclass(slots=True)
+class CallGraph:
+    """Closure and caller digests over one inventory.
+
+    An indirect call may reach any function whose address is taken, and such a function may be
+    called from anywhere, so both cases widen the digest instead of being ignored. When a unit
+    failed to compile, callers cannot be enumerated and caller digests are unknown.
+    """
+
+    inventory: SnapshotInventory
+    rows: dict[str, FunctionFingerprint] = field(init=False)
+    _own: dict[str, str] = field(init=False)
+    _callers: dict[str, set[str]] = field(init=False)
+    _address_taken: tuple[str, ...] = field(init=False)
+    _program: str = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.rows = {row.key: row for row in self.inventory.functions}
+        self._own = {key: row.own_digest for key, row in self.rows.items()}
+        self._address_taken = tuple(sorted(row.key for row in self.inventory.functions if row.address_taken))
+        self._callers = {key: set() for key in self.rows}
+        for row in self.inventory.functions:
+            for callee in self.callees(row.key):
+                self._callers[callee].add(row.key)
+        self._program = self._digest(self.rows)
+
+    def callees(self, key: str) -> tuple[str, ...]:
+        row = self.rows[key]
+        return (*row.callees, *self._address_taken) if row.has_indirect_calls else row.callees
+
+    def _reach(self, start: str, step: Mapping[str, Iterable[str]] | None) -> set[str]:
+        seen, pending = {start}, [start]
+        while pending:
+            key = pending.pop()
+            for item in (self.callees(key) if step is None else step[key]):
+                if item not in seen:
+                    seen.add(item)
+                    pending.append(item)
+        return seen
+
+    def _digest(self, keys: Iterable[str]) -> str:
+        return canonical_json_sha256([
+            self.inventory.representation.value, self.inventory.normalization,
+            sorted((key, self._own[key]) for key in keys)])
+
+    def closure(self, key: str) -> set[str]:
+        """The function and everything it can call."""
+        return self._reach(key, None)
+
+    def affected_by(self, keys: Iterable[str]) -> set[str]:
+        """The given functions and everything that can reach them."""
+        result: set[str] = set()
+        for key in keys:
+            if key not in result:
+                result |= self._reach(key, self._callers)
+        return result
+
+    def callers(self, key: str) -> frozenset[str]:
+        return frozenset(self._callers[key])
+
+    def own_digest(self, key: str) -> str:
+        return self._own[key]
+
+    def digest(self, kind: DependencyKind, key: str) -> str | None:
+        """Current digest of a code dependency, or None when it is absent or cannot be measured."""
+        if kind is DependencyKind.PROGRAM:
+            return None if self.inventory.incomplete_units else self._program
+        if key not in self.rows:
+            return None
+        if kind is DependencyKind.FUNCTION_CLOSURE:
+            return self._digest(self.closure(key))
+        if self.inventory.incomplete_units:
+            return None
+        if kind is DependencyKind.DIRECT_CALLERS:
+            return self._program if self.rows[key].address_taken else self._digest(self._callers[key])
+        if kind is DependencyKind.TRANSITIVE_CALLERS:
+            reached = self._reach(key, self._callers)
+            return (self._program if any(self.rows[item].address_taken for item in reached)
+                    else self._digest(reached - {key}))
+        raise ValueError(f"{kind.value} is not a code dependency")
+
+    def dependency(self, kind: DependencyKind, key: str) -> Dependency:
+        return Dependency(kind, key, self.digest(kind, key))
+
+
+CODE_DEPENDENCIES = frozenset({
+    DependencyKind.FUNCTION_CLOSURE, DependencyKind.DIRECT_CALLERS,
+    DependencyKind.TRANSITIVE_CALLERS, DependencyKind.PROGRAM,
+})

@@ -1,0 +1,208 @@
+"""Snapshot identity, file and record references, dependencies and cost."""
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from ._fields import Document, Fields
+from .vocabulary import DependencyKind
+
+
+@dataclass(frozen=True, slots=True)
+class SnapshotRef:
+    """One source state of a target. ``snapshot_id`` is a label and never proves identity."""
+
+    target: str
+    snapshot_id: str
+    content_algorithm: str | None = None
+    content_sha256: str | None = None
+    git_sha: str | None = None
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str = "snapshot") -> SnapshotRef:
+        read = Fields(raw, where)
+        result = cls(read.identifier("target"), read.identifier("snapshot_id"),
+                     read.optional("content_algorithm", read.identifier),
+                     read.optional("content_sha256", read.sha256),
+                     read.optional("git_sha", read.git_sha))
+        read.done()
+        if (result.content_sha256 is None) != (result.content_algorithm is None):
+            raise ValueError(f"{where} requires content_algorithm and content_sha256 together")
+        if result.content_sha256 is None and result.git_sha is None:
+            raise ValueError(f"{where} requires a content hash or a Git object ID")
+        return result
+
+    def same_source(self, other: SnapshotRef) -> bool:
+        """True only when a shared strong identity agrees and none disagrees."""
+        if self.target != other.target:
+            return False
+        agreed = False
+        if self.git_sha is not None and other.git_sha is not None:
+            if self.git_sha != other.git_sha:
+                return False
+            agreed = True
+        if self.content_algorithm is not None and self.content_algorithm == other.content_algorithm:
+            if self.content_sha256 != other.content_sha256:
+                return False
+            agreed = True
+        return agreed
+
+
+@dataclass(frozen=True, slots=True)
+class DocumentRef:
+    """A record by ID and ``identity_sha256``."""
+
+    id: str
+    sha256: str
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> DocumentRef:
+        read = Fields(raw, where)
+        result = cls(read.identifier("id"), read.sha256("sha256"))
+        read.done()
+        return result
+
+    @classmethod
+    def of(cls, record_id: str, document: Document) -> DocumentRef:
+        return cls(record_id, document.identity_sha256)
+
+
+@dataclass(frozen=True, slots=True)
+class FileRef:
+    path: str
+    sha256: str
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> FileRef:
+        read = Fields(raw, where)
+        result = cls(read.path("path"), read.sha256("sha256"))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class SourceLocation:
+    """A place in the snapshot. ``line_sha256`` hashes the stripped text of the located lines."""
+
+    path: str
+    start_line: int | None = None
+    end_line: int | None = None
+    start_column: int | None = None
+    function: str | None = None
+    line_sha256: str | None = None
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> SourceLocation:
+        read = Fields(raw, where)
+        result = cls(read.path("path"), read.optional("start_line", lambda name: read.integer(name, 1)),
+                     read.optional("end_line", lambda name: read.integer(name, 1)),
+                     read.optional("start_column", lambda name: read.integer(name, 1)),
+                     read.optional("function", lambda name: read.text(name, 1000)),
+                     read.optional("line_sha256", read.sha256))
+        read.done()
+        if result.end_line is not None and (result.start_line is None or result.end_line < result.start_line):
+            raise ValueError(f"{where}.end_line requires an earlier or equal start_line")
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class Dependency:
+    """One input of a derived record. ``sha256`` is null when the input could not be measured."""
+
+    kind: DependencyKind
+    subject: str
+    sha256: str | None
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> Dependency:
+        read = Fields(raw, where)
+        result = cls(read.enum("kind", DependencyKind), read.text("subject", 5000),
+                     read.optional("sha256", read.sha256))
+        read.done()
+        return result
+
+    @property
+    def key(self) -> tuple[str, str]:
+        return self.kind.value, self.subject
+
+
+def read_dependencies(read: Fields, name: str, minimum: int = 0) -> tuple[Dependency, ...]:
+    rows = read.items(name, Dependency.from_mapping, limit=4096, minimum=minimum)
+    if len({row.key for row in rows}) != len(rows):
+        raise read.fail(name, "must not repeat a dependency")
+    return tuple(sorted(rows, key=lambda row: row.key))
+
+
+@dataclass(frozen=True, slots=True)
+class Tool:
+    """A program whose behaviour a record relies on, pinned by the digest of what actually ran."""
+
+    name: str
+    version: str
+    sha256: str
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> Tool:
+        read = Fields(raw, where)
+        result = cls(read.identifier("name"), read.text("version", 200), read.sha256("sha256"))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class NamedValue:
+    name: str
+    value: str
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> NamedValue:
+        read = Fields(raw, where)
+        result = cls(read.text("name", 200), read.text("value", 65536))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class Cost:
+    """Measured effort. ``cost_microusd`` is null when the provider reported no price."""
+
+    wall_ms: int = 0
+    container_ms: int = 0
+    model_calls: int = 0
+    input_tokens: int = 0
+    output_tokens: int = 0
+    cost_microusd: int | None = None
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> Cost:
+        read = Fields(raw, where)
+        result = cls(*(read.integer(name) for name in (
+            "wall_ms", "container_ms", "model_calls", "input_tokens", "output_tokens")),
+            read.optional("cost_microusd", read.integer))
+        read.done()
+        return result
+
+    @property
+    def ran(self) -> bool:
+        """Whether a proof checker or the native code was run."""
+        return self.container_ms > 0
+
+
+def read_snapshot(read: Fields, name: str = "snapshot") -> SnapshotRef:
+    return SnapshotRef.from_mapping(read.take(name), f"{read.where}.{name}")
+
+
+def read_ref(read: Fields, name: str) -> DocumentRef:
+    return DocumentRef.from_mapping(read.take(name), f"{read.where}.{name}")
+
+
+def read_tool(read: Fields, name: str) -> Tool:
+    return Tool.from_mapping(read.take(name), f"{read.where}.{name}")
+
+
+def read_cost(read: Fields, name: str = "cost") -> Cost:
+    return Cost.from_mapping(read.take(name), f"{read.where}.{name}")
+
+
+def symbol_key(linkage_name: str, unit: str | None) -> str:
+    """One compiled definition. ``unit`` is set when the linkage name alone is ambiguous."""
+    return linkage_name if unit is None else f"{linkage_name}@{unit}"

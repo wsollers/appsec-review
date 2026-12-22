@@ -1,0 +1,439 @@
+"""Generated model manifests and per-function evidence that a model matches the native code."""
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any, ClassVar
+
+from ..contracts import ALLOWED_STANDARD_AXIOMS
+from ._fields import Document, Fields, unique_by
+from .component import ComponentContract, ExternalAssumption
+from .identity import (
+    Cost,
+    Dependency,
+    DocumentRef,
+    NamedValue,
+    SnapshotRef,
+    Tool,
+    read_cost,
+    read_dependencies,
+    read_ref,
+    read_snapshot,
+    read_tool,
+    symbol_key,
+)
+from .vocabulary import (
+    CorrespondenceLevel,
+    FunctionModelStatus,
+    ModelErrorKind,
+    ModelGeneration,
+    NotModeledReason,
+    RepresentationKind,
+    ReviewStatus,
+)
+
+MODEL_MANIFEST_SCHEMA = "appsec-review/lean-model-manifest/1"
+FUNCTION_CORRESPONDENCE_SCHEMA = "appsec-review/lean-function-correspondence/1"
+
+
+@dataclass(frozen=True, slots=True)
+class TranslationUnit:
+    path: str
+    arguments: tuple[str, ...]
+    representation_sha256: str
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> TranslationUnit:
+        read = Fields(raw, where)
+        result = cls(read.path("path"), read.scalars("arguments", "argument", limit=4096, unique=False),
+                     read.sha256("representation_sha256"))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class ModelBuild:
+    profile: str
+    compiler: Tool
+    target_triple: str
+    units: tuple[TranslationUnit, ...]
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> ModelBuild:
+        read = Fields(raw, where)
+        result = cls(read.identifier("profile"), read_tool(read, "compiler"),
+                     read.identifier("target_triple"),
+                     read.items("units", TranslationUnit.from_mapping, limit=100_000, minimum=1))
+        read.done()
+        unique_by(result.units, lambda row: row.path, f"{where}.units")
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class LeanModule:
+    module: str
+    path: str
+    sha256: str
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> LeanModule:
+        read = Fields(raw, where)
+        result = cls(read.lean_name("module"), read.path("path"), read.sha256("sha256"))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class ModelParameter:
+    name: str
+    source_type: str
+    lean_type: str
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> ModelParameter:
+        read = Fields(raw, where)
+        result = cls(read.identifier("name"), read.text("source_type", 5000), read.text("lean_type"))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class ModelFunction:
+    """One compiled function and either its Lean definition or the reason there is none.
+
+    ``model_sha256`` covers the generated text of the function, everything it calls and the
+    support library, so equal digests mean the same executable semantics.
+    """
+
+    function_id: str
+    linkage_name: str
+    unit: str | None
+    qualified_name: str
+    source_path: str
+    start_line: int
+    end_line: int
+    status: FunctionModelStatus
+    model_symbol: str | None
+    model_sha256: str | None
+    parameters: tuple[ModelParameter, ...]
+    result_type: str | None
+    callees: tuple[str, ...]
+    assumption_ids: tuple[str, ...]
+    possible_errors: tuple[ModelErrorKind, ...]
+    not_modeled_reason: NotModeledReason | None
+    not_modeled_detail: str | None
+    depends_on: tuple[Dependency, ...]
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> ModelFunction:
+        read = Fields(raw, where)
+        result = cls(
+            read.identifier("function_id"), read.symbol("linkage_name"), read.optional("unit", read.path),
+            read.text("qualified_name", 5000), read.path("source_path"), read.integer("start_line", 1),
+            read.integer("end_line", 1), read.enum("status", FunctionModelStatus),
+            read.optional("model_symbol", read.lean_name), read.optional("model_sha256", read.sha256),
+            read.items("parameters", ModelParameter.from_mapping, limit=256),
+            read.optional("result_type", read.text), read.scalars("callees", "identifier"),
+            read.scalars("assumption_ids", "identifier"), read.enums("possible_errors", ModelErrorKind),
+            read.optional("not_modeled_reason", lambda name: read.enum(name, NotModeledReason)),
+            read.optional("not_modeled_detail", read.text), read_dependencies(read, "depends_on", 1),
+        )
+        read.done()
+        model = (result.model_symbol, result.model_sha256, result.result_type)
+        reason = (result.not_modeled_reason, result.not_modeled_detail)
+        if result.modeled and (None in model or any(item is not None for item in reason)):
+            raise ValueError(f"{where} is modeled and requires a symbol, digest and result type, and no reason")
+        if not result.modeled and (None in reason or any(item is not None for item in model)):
+            raise ValueError(f"{where} is not modeled and requires a reason and detail, and no model")
+        return result
+
+    @property
+    def modeled(self) -> bool:
+        return self.status is FunctionModelStatus.MODELED
+
+    @property
+    def key(self) -> str:
+        return symbol_key(self.linkage_name, self.unit)
+
+
+@dataclass(frozen=True, slots=True)
+class ModelManifest(Document):
+    """What one translator run produced for one contract, snapshot and build."""
+
+    SCHEMA: ClassVar[str] = MODEL_MANIFEST_SCHEMA
+
+    manifest_id: str
+    snapshot: SnapshotRef
+    contract: DocumentRef
+    inventory: DocumentRef
+    generation: ModelGeneration
+    representation: RepresentationKind
+    build: ModelBuild
+    translator: Tool
+    support_library: Tool
+    lean_toolchain: Tool
+    modules: tuple[LeanModule, ...]
+    functions: tuple[ModelFunction, ...]
+    generated_assumptions: tuple[ExternalAssumption, ...]
+    cost: Cost
+
+    @classmethod
+    def from_mapping(cls, raw: Mapping[str, Any]) -> ModelManifest:
+        read = Fields(raw, "manifest")
+        read.schema(cls.SCHEMA)
+        result = cls(
+            read.identifier("manifest_id"), read_snapshot(read), read_ref(read, "contract"),
+            read_ref(read, "inventory"), read.enum("generation", ModelGeneration),
+            read.enum("representation", RepresentationKind),
+            ModelBuild.from_mapping(read.take("build"), "manifest.build"), read_tool(read, "translator"),
+            read_tool(read, "support_library"), read_tool(read, "lean_toolchain"),
+            read.items("modules", LeanModule.from_mapping),
+            read.items("functions", ModelFunction.from_mapping, limit=100_000, minimum=1),
+            read.items("generated_assumptions", ExternalAssumption.from_mapping), read_cost(read),
+        )
+        read.done()
+        unique_by(result.modules, lambda row: row.module, "manifest.modules")
+        unique_by(result.functions, lambda row: row.key, "manifest.functions")
+        functions = unique_by(result.functions, lambda row: row.function_id, "manifest.functions")
+        unique_by(result.generated_assumptions, lambda row: row.assumption_id, "manifest.generated_assumptions")
+        if any(row.review.status is not ReviewStatus.PROPOSED for row in result.generated_assumptions):
+            raise ValueError("manifest assumptions are generated and must stay proposed; "
+                             "review them in the component contract")
+        for row in result.functions:
+            for callee in row.callees:
+                if callee not in functions:
+                    raise ValueError(f"manifest function {row.function_id} calls unlisted {callee}")
+                if row.modeled and not functions[callee].modeled:
+                    raise ValueError(f"manifest function {row.function_id} is modeled but calls "
+                                     f"{callee}, which is not")
+        return result
+
+    @property
+    def ref(self) -> DocumentRef:
+        return DocumentRef.of(self.manifest_id, self)
+
+    def function(self, function_id: str) -> ModelFunction | None:
+        return next((row for row in self.functions if row.function_id == function_id), None)
+
+    def closure(self, function_id: str) -> tuple[ModelFunction, ...]:
+        """The function and every modeled function it can call, sorted by ID."""
+        rows = {row.function_id: row for row in self.functions}
+        seen, pending = {function_id}, [function_id]
+        while pending:
+            for callee in rows[pending.pop()].callees:
+                if callee not in seen:
+                    seen.add(callee)
+                    pending.append(callee)
+        return tuple(rows[key] for key in sorted(seen))
+
+
+def assumption_index(contract: ComponentContract, manifest: ModelManifest) -> dict[str, ExternalAssumption]:
+    """Contract assumptions win, because only the contract can record a review."""
+    return {**{row.assumption_id: row for row in manifest.generated_assumptions},
+            **{row.assumption_id: row for row in contract.assumptions}}
+
+
+def check_manifest(manifest: ModelManifest, contract: ComponentContract) -> tuple[str, ...]:
+    """Problems that stop a manifest from standing for a contract."""
+    problems = []
+    if manifest.contract != contract.ref:
+        problems.append("manifest was generated for a different contract")
+    if not manifest.snapshot.same_source(contract.snapshot):
+        problems.append("manifest and contract name different snapshots")
+    if manifest.build.profile != contract.build_profile:
+        problems.append("manifest and contract name different build profiles")
+    listed = {row.function_id for row in manifest.functions}
+    problems.extend(f"contract function {row.function_id} is missing from the manifest"
+                    for row in contract.functions if row.function_id not in listed)
+    known = assumption_index(contract, manifest)
+    problems.extend(f"function {row.function_id} uses unknown assumption {item}"
+                    for row in manifest.functions for item in row.assumption_ids if item not in known)
+    return tuple(problems)
+
+
+@dataclass(frozen=True, slots=True)
+class Coverage:
+    metric: str
+    covered: int
+    total: int
+    uncovered: tuple[str, ...]
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> Coverage:
+        read = Fields(raw, where)
+        result = cls(read.identifier("metric"), read.integer("covered"), read.integer("total", 1),
+                     read.scalars("uncovered", "text", limit=10_000))
+        read.done()
+        if result.covered > result.total or len(result.uncovered) > result.total - result.covered:
+            raise ValueError(f"{where} counts more than its total")
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class TestedEvidence:
+    """Native code and executable model run on the same generated inputs.
+
+    ``error_agreements`` counts agreed cases where the native sanitizer and the model both report
+    undefined behaviour. Negative controls are deliberately wrong models the comparison must catch.
+    """
+
+    generator: str
+    seed: int
+    compared: int
+    agreed: int
+    disagreed: int
+    failed: int
+    error_agreements: int
+    coverage: Coverage
+    negative_controls: int
+    negative_controls_detected: int
+    transcript_sha256: str
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> TestedEvidence:
+        read = Fields(raw, where)
+        result = cls(
+            read.identifier("generator"), *(read.integer(name) for name in (
+                "seed", "compared", "agreed", "disagreed", "failed", "error_agreements")),
+            Coverage.from_mapping(read.take("coverage"), f"{where}.coverage"),
+            read.integer("negative_controls"), read.integer("negative_controls_detected"),
+            read.sha256("transcript_sha256"),
+        )
+        read.done()
+        if (result.agreed + result.disagreed != result.compared or result.error_agreements > result.agreed
+                or result.negative_controls_detected > result.negative_controls):
+            raise ValueError(f"{where} has counts that do not add up")
+        return result
+
+    @property
+    def passed(self) -> bool:
+        return (self.compared > 0 and self.disagreed == 0 and self.failed == 0 and self.coverage.covered > 0
+                and 0 < self.negative_controls == self.negative_controls_detected)
+
+
+@dataclass(frozen=True, slots=True)
+class BoundedEvidence:
+    """``equivalent`` is null when the check ended without a verdict."""
+
+    tool: Tool
+    bounds: tuple[NamedValue, ...]
+    complete_within_bounds: bool
+    equivalent: bool | None
+    log_sha256: str
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> BoundedEvidence:
+        read = Fields(raw, where)
+        result = cls(read_tool(read, "tool"), read.items("bounds", NamedValue.from_mapping, limit=64, minimum=1),
+                     read.boolean("complete_within_bounds"),
+                     read.optional("equivalent", read.boolean), read.sha256("log_sha256"))
+        read.done()
+        return result
+
+    @property
+    def passed(self) -> bool:
+        return self.complete_within_bounds and self.equivalent is True
+
+
+@dataclass(frozen=True, slots=True)
+class ProvenEvidence:
+    theorem: str
+    axioms: tuple[str, ...]
+    checker: Tool
+    log_sha256: str
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> ProvenEvidence:
+        read = Fields(raw, where)
+        result = cls(read.lean_name("theorem"), read.scalars("axioms", "lean_name"),
+                     read_tool(read, "checker"), read.sha256("log_sha256"))
+        read.done()
+        return result
+
+    @property
+    def passed(self) -> bool:
+        return set(self.axioms) <= ALLOWED_STANDARD_AXIOMS
+
+
+@dataclass(frozen=True, slots=True)
+class NativeBuild:
+    compiler: Tool
+    arguments: tuple[str, ...]
+    image: str
+    binary_sha256: str
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> NativeBuild:
+        read = Fields(raw, where)
+        result = cls(read_tool(read, "compiler"), read.scalars("arguments", "argument", limit=4096, unique=False),
+                     read.text("image", 500), read.sha256("binary_sha256"))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class FunctionCorrespondence(Document):
+    """The strongest passing evidence that one model function behaves like the native function."""
+
+    SCHEMA: ClassVar[str] = FUNCTION_CORRESPONDENCE_SCHEMA
+
+    correspondence_id: str
+    snapshot: SnapshotRef
+    model: DocumentRef
+    function_id: str
+    model_sha256: str | None
+    level: CorrespondenceLevel
+    reason: str | None
+    native_build: NativeBuild | None
+    tested: TestedEvidence | None
+    bounded: BoundedEvidence | None
+    proven: ProvenEvidence | None
+    depends_on: tuple[Dependency, ...]
+    cost: Cost
+
+    @classmethod
+    def from_mapping(cls, raw: Mapping[str, Any]) -> FunctionCorrespondence:
+        read = Fields(raw, "correspondence")
+        read.schema(cls.SCHEMA)
+
+        def part(name: str, kind: Any) -> Any:
+            return read.optional(name, lambda key: kind.from_mapping(read.take(key), f"correspondence.{key}"))
+
+        result = cls(
+            read.identifier("correspondence_id"), read_snapshot(read), read_ref(read, "model"),
+            read.identifier("function_id"), read.optional("model_sha256", read.sha256),
+            read.enum("level", CorrespondenceLevel), read.optional("reason", read.text),
+            part("native_build", NativeBuild), part("tested", TestedEvidence), part("bounded", BoundedEvidence),
+            part("proven", ProvenEvidence), read_dependencies(read, "depends_on", 1), read_cost(read),
+        )
+        read.done()
+        if (result.level is CorrespondenceLevel.NONE) != (result.reason is not None):
+            raise ValueError("correspondence requires a reason exactly when its level is none")
+        if result.level is not CorrespondenceLevel.NONE and result.model_sha256 is None:
+            raise ValueError("correspondence above none requires model_sha256")
+        if result.level is not result.supported_level:
+            raise ValueError(f"correspondence level must be {result.supported_level.value} for this evidence")
+        if result.tested is not None and result.native_build is None:
+            raise ValueError("tested correspondence requires native_build")
+        return result
+
+    @property
+    def disagrees(self) -> bool:
+        """Any recorded disagreement overrides every passing check."""
+        return (self.tested is not None and self.tested.disagreed > 0
+                or self.bounded is not None and self.bounded.equivalent is False)
+
+    @property
+    def supported_level(self) -> CorrespondenceLevel:
+        if self.disagrees:
+            return CorrespondenceLevel.NONE
+        for level, evidence in ((CorrespondenceLevel.PROVEN, self.proven),
+                                (CorrespondenceLevel.BOUNDED, self.bounded),
+                                (CorrespondenceLevel.TESTED, self.tested)):
+            if evidence is not None and evidence.passed:
+                return level
+        return CorrespondenceLevel.NONE
+
+    @property
+    def ref(self) -> DocumentRef:
+        return DocumentRef.of(self.correspondence_id, self)
