@@ -208,3 +208,77 @@ def test_reading_is_refused_for_a_changed_statement() -> None:
     assert weaker != frozen.statement
     with pytest.raises(ValueError, match="not what"):
         scene.reading(row, replace(frozen, statement=weaker))
+
+
+THROWS = Property(T.NO_UNDEFINED_BEHAVIOR, may_throw=True)
+GRANTED = Property(T.GUARDED_EFFECT, effect="result.toInt = 0 ∨ u8(out) = 1", guard="n.toNat ≥ 2", may_throw=True)
+LARGEST = Property(T.BOUNDED_OUTPUT, measure="allocated()", bound="100", may_throw=True)
+
+
+def body(source: str, name: str) -> str:
+    return definition(source, name).split(":=\n", 1)[1].strip()
+
+
+@pytest.mark.parametrize(("asked", "after_a_throw"), [
+    (THROWS, "True"),
+    (replace(ensures(COPIED), may_throw=True), "True"),
+    (LARGEST, "≤ (100 : Int)"),
+    (GRANTED, "= (1 : Int)) → ((BitVec.toNat n : Int) ≥ (2 : Int))"),
+    (replace(GRANTED, effect="result.toInt = 0"), "True"),
+], ids=["no-undefined-behaviour", "postcondition", "bounded-output", "guarded-effect", "effect-in-the-result"])
+def test_exception_is_accepted_only_when_chosen(asked: Property, after_a_throw: str) -> None:
+    scene = Scene.of(*NEEDS)
+    chosen, plain = scene.statement(asked).source, scene.statement(replace(asked, may_throw=False)).source
+    assert "| .threw .. => isFalse" in plain and "Thrown" not in plain
+    assert after_a_throw in body(chosen, "Thrown") and "result'" not in body(chosen, "Thrown")
+    assert body(chosen, "Claimed") == body(plain, "Claimed")
+    for end in (".ub ..", ".aborted ..", ".stuck ..", ".outOfFuel"):
+        assert f"| {end} => isFalse" in chosen
+
+
+@pytest.mark.parametrize("asked", [
+    replace(GRANTED, effect="result.toNat = u8(out)"),
+    replace(GRANTED, effect="result.toInt = 0 ∧ u8(out) = 1"),
+    replace(LARGEST, measure="result.toNat + allocated()", bound="100"),
+], ids=["compared", "both", "sum"])
+def test_effect_that_needs_the_result_cannot_be_checked_after_an_exception(asked: Property) -> None:
+    scene = Scene.of(*NEEDS)
+    scene.statement(replace(asked, may_throw=False))
+    with pytest.raises(NotRendered, match="may_throw") as refused:
+        scene.statement(asked)
+    assert refused.value.reason is V.UndecidedReason.PROPERTY_NOT_EXPRESSIBLE
+
+
+@pytest.mark.parametrize("asked", [THROWS, GRANTED, LARGEST], ids=lambda row: row.template.value)
+def test_a_normal_return_has_to_occur_too(asked: Property) -> None:
+    scene = Scene.of(*NEEDS)
+    chosen, plain = (scene.statement(replace(asked, may_throw=on)).source for on in (True, False))
+    before, after = (int(definition(text, "situations").split(":=")[1]) for text in (plain, chosen))
+    assert after == before + 1
+    assert f"(which' = {before} ∧ True)" in body(chosen, "Situation")
+    assert f"which' = {before}" not in body(chosen, "ThrownSituation")
+
+
+def test_reading_says_that_an_exception_is_accepted_and_what_that_leaves_out() -> None:
+    scene, row = Scene.of(*NEEDS), claim(Target())
+
+    def reading(asked: Property) -> str:
+        if asked.template is not T.NO_UNDEFINED_BEHAVIOR:
+            row_of = replace(row, cwe=None, hint=None)
+            return "\n".join(scene.reading(row_of, scene.frozen(
+                row_of, asked, claimed_error_kinds=(V.ModelErrorKind.OUT_OF_BOUNDS_READ,))).lines)
+        return "\n".join(scene.reading(row, scene.frozen(row, asked)).lines)
+
+    off, on = reading(NO_UB), reading(THROWS)
+    assert "throwing an exception" not in off and "An exception, an abort" in off
+    for part in ("by returning normally or by throwing an exception", "whatever its type",
+                 "What callers do with an exception", "The function returns normally, without an exception.",
+                 "If the finding is about the exception itself"):
+        assert part in on and part not in off
+    after = reading(replace(ensures(COPIED), may_throw=True))
+    assert "If it throws, nothing is claimed about the result or about memory." in after
+    assert "What the call had already changed in memory before it threw is not checked." in after
+    granted = reading(GRANTED)
+    assert "In the exact notation: u8(out) = 1 → n.toNat ≥ 2" in granted
+    assert "Part of the effect is about the returned value and is not checked when it throws." in granted
+    assert "If it throws, this is true of the memory it leaves" in reading(LARGEST)

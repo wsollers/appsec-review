@@ -235,6 +235,7 @@
       }
     },
     "property": {
+      "description": "may_throw accepts an exception that leaves the function. When it is absent, an exception makes the statement false.",
       "oneOf": [
         {
           "type": "object",
@@ -260,6 +261,9 @@
             },
             "bound": {
               "type": "null"
+            },
+            "may_throw": {
+              "type": "boolean"
             }
           }
         },
@@ -291,6 +295,9 @@
             },
             "bound": {
               "type": "null"
+            },
+            "may_throw": {
+              "type": "boolean"
             }
           }
         },
@@ -326,6 +333,9 @@
             },
             "bound": {
               "type": "null"
+            },
+            "may_throw": {
+              "type": "boolean"
             }
           }
         },
@@ -361,6 +371,9 @@
             },
             "guard": {
               "type": "null"
+            },
+            "may_throw": {
+              "type": "boolean"
             }
           }
         }

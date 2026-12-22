@@ -26,7 +26,11 @@ _EXPRESSIONS = {
 
 @dataclass(frozen=True, slots=True)
 class Property:
-    """A template and its Lean expressions. Expressions must be decidable so inputs can test them."""
+    """A template and its Lean expressions. Expressions must be decidable so inputs can test them.
+
+    ``may_throw`` accepts an exception that leaves the function as a second way to end properly, as
+    in code that rejects bad input by throwing. Without it an exception makes the statement false.
+    """
 
     template: PropertyTemplate
     ensures: str | None = None
@@ -34,12 +38,15 @@ class Property:
     guard: str | None = None
     measure: str | None = None
     bound: str | None = None
+    may_throw: bool = False
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> Property:
         read = Fields(raw, where)
         names = ("ensures", "effect", "guard", "measure", "bound")
-        result = cls(read.enum("template", PropertyTemplate), *(read.optional(name, read.text) for name in names))
+        result = cls(read.enum("template", PropertyTemplate),
+                     may_throw=read.optional("may_throw", read.boolean) or False,
+                     **{name: read.optional(name, read.text) for name in names})
         read.done()
         given = {name for name in names if getattr(result, name) is not None}
         if given != _EXPRESSIONS[result.template]:
@@ -92,6 +99,8 @@ class ClaimMapping:
 @dataclass(frozen=True, slots=True)
 class FrozenProposition(Document):
     """``for every input the contract allows, the model returns normally and the property holds``.
+
+    A property with ``may_throw`` accepts an exception as well as a normal return.
 
     Every template is false when the model reports undefined behaviour or stops at a limit, so an
     earlier fault can never make a later property hold vacuously.
