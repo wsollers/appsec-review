@@ -141,7 +141,7 @@ def execute(request: dict, name: str) -> dict | None:
     """Run every case. Results go to ``<name>.out`` with report frames resolved to source lines."""
     env = dict(os.environ)
     common = (
-        "symbolize=0:exitcode=77:strict_string_checks=1:allocator_may_return_null=1:malloc_context_size=2:"
+        "symbolize=0:exitcode=77:strict_string_checks=1:handle_abort=1:handle_sigill=1:allocator_may_return_null=1:malloc_context_size=2:"
         f"max_allocation_size_mb={request['allocation_limit_mb']}"
     )
     env["ASAN_OPTIONS"] = (
