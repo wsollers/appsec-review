@@ -51,9 +51,12 @@ def test_spelling_does_not_change_the_statement() -> None:
     ("n.toNat > cap.toNat ∧ n.toNat < cap.toNat → result.toNat = 1", ""),
     ("result.toNat < n.toNat < cap.toNat", "chained"),
     ("p < out ∧ result.toNat = 1", "pointers"),
+    ("distance(ptr(p), ptr(p) + 4) = 4", "fixed"),
+    ("distance(old(ptr(p)), out) = 0", "write old(distance(ptr(p), out))"),
 ], ids=["unknown-name", "extra-command", "separator", "quantifier", "literal", "no-signedness", "same-sides",
         "type-minimum", "type-maximum", "over-maximum", "excluded-middle", "times-zero", "minus-itself",
-        "input-only", "impossible-case", "chain", "pointer-order"])
+        "input-only", "impossible-case", "chain", "pointer-order", "distance-from-one-pointer",
+        "distance-fixed-before-the-call"])
 def test_expression_that_is_not_a_checkable_claim_is_refused(text: str, why: str) -> None:
     with pytest.raises(NotRendered) as refused:
         Scene.of(*NEEDS).statement(ensures(text))
@@ -117,6 +120,14 @@ def test_reading_memory_that_is_not_there_does_not_meet_a_claim() -> None:
     assert "isSome = true" in claimed
     allowed = definition(Scene.of("p = null ∨ u8(p) > 3").statement(NO_UB).source, "Allowed")
     assert "isSome = true" in allowed
+
+
+def test_reading_says_which_inputs_a_distance_leaves_out() -> None:
+    row, scene = claim(Target()), Scene.of("distance(ptr(p), ptr(p + 8)) ≥ 0")
+    line = next(text for text in scene.reading(row, scene.frozen(row)).lines if "distance(ptr(p), ptr(p + 8)) ≥ 0" in text)
+    assert "both in the same live object" in line
+    assert "not there are left out too" in line
+    assert "isSome = true" in definition(scene.statement(NO_UB).source, "Allowed")
 
 
 def test_every_condition_in_the_claim_has_to_occur() -> None:
@@ -208,3 +219,77 @@ def test_reading_is_refused_for_a_changed_statement() -> None:
     assert weaker != frozen.statement
     with pytest.raises(ValueError, match="not what"):
         scene.reading(row, replace(frozen, statement=weaker))
+
+
+THROWS = Property(T.NO_UNDEFINED_BEHAVIOR, may_throw=True)
+GRANTED = Property(T.GUARDED_EFFECT, effect="result.toInt = 0 ∨ u8(out) = 1", guard="n.toNat ≥ 2", may_throw=True)
+LARGEST = Property(T.BOUNDED_OUTPUT, measure="allocated()", bound="100", may_throw=True)
+
+
+def body(source: str, name: str) -> str:
+    return definition(source, name).split(":=\n", 1)[1].strip()
+
+
+@pytest.mark.parametrize(("asked", "after_a_throw"), [
+    (THROWS, "True"),
+    (replace(ensures(COPIED), may_throw=True), "True"),
+    (LARGEST, "≤ (100 : Int)"),
+    (GRANTED, "= (1 : Int)) → ((BitVec.toNat n : Int) ≥ (2 : Int))"),
+    (replace(GRANTED, effect="result.toInt = 0"), "True"),
+], ids=["no-undefined-behaviour", "postcondition", "bounded-output", "guarded-effect", "effect-in-the-result"])
+def test_exception_is_accepted_only_when_chosen(asked: Property, after_a_throw: str) -> None:
+    scene = Scene.of(*NEEDS)
+    chosen, plain = scene.statement(asked).source, scene.statement(replace(asked, may_throw=False)).source
+    assert "| .threw .. => isFalse" in plain and "Thrown" not in plain
+    assert after_a_throw in body(chosen, "Thrown") and "result'" not in body(chosen, "Thrown")
+    assert body(chosen, "Claimed") == body(plain, "Claimed")
+    for end in (".ub ..", ".aborted ..", ".stuck ..", ".outOfFuel"):
+        assert f"| {end} => isFalse" in chosen
+
+
+@pytest.mark.parametrize("asked", [
+    replace(GRANTED, effect="result.toNat = u8(out)"),
+    replace(GRANTED, effect="result.toInt = 0 ∧ u8(out) = 1"),
+    replace(LARGEST, measure="result.toNat + allocated()", bound="100"),
+], ids=["compared", "both", "sum"])
+def test_effect_that_needs_the_result_cannot_be_checked_after_an_exception(asked: Property) -> None:
+    scene = Scene.of(*NEEDS)
+    scene.statement(replace(asked, may_throw=False))
+    with pytest.raises(NotRendered, match="may_throw") as refused:
+        scene.statement(asked)
+    assert refused.value.reason is V.UndecidedReason.PROPERTY_NOT_EXPRESSIBLE
+
+
+@pytest.mark.parametrize("asked", [THROWS, GRANTED, LARGEST], ids=lambda row: row.template.value)
+def test_a_normal_return_has_to_occur_too(asked: Property) -> None:
+    scene = Scene.of(*NEEDS)
+    chosen, plain = (scene.statement(replace(asked, may_throw=on)).source for on in (True, False))
+    before, after = (int(definition(text, "situations").split(":=")[1]) for text in (plain, chosen))
+    assert after == before + 1
+    assert f"(which' = {before} ∧ True)" in body(chosen, "Situation")
+    assert f"which' = {before}" not in body(chosen, "ThrownSituation")
+
+
+def test_reading_says_that_an_exception_is_accepted_and_what_that_leaves_out() -> None:
+    scene, row = Scene.of(*NEEDS), claim(Target())
+
+    def reading(asked: Property) -> str:
+        if asked.template is not T.NO_UNDEFINED_BEHAVIOR:
+            row_of = replace(row, cwe=None, hint=None)
+            return "\n".join(scene.reading(row_of, scene.frozen(
+                row_of, asked, claimed_error_kinds=(V.ModelErrorKind.OUT_OF_BOUNDS_READ,))).lines)
+        return "\n".join(scene.reading(row, scene.frozen(row, asked)).lines)
+
+    off, on = reading(NO_UB), reading(THROWS)
+    assert "throwing an exception" not in off and "An exception, an abort" in off
+    for part in ("by returning normally or by throwing an exception", "whatever its type",
+                 "What callers do with an exception", "The function returns normally, without an exception.",
+                 "If the finding is about the exception itself"):
+        assert part in on and part not in off
+    after = reading(replace(ensures(COPIED), may_throw=True))
+    assert "If it throws, nothing is claimed about the result or about memory." in after
+    assert "What the call had already changed in memory before it threw is not checked." in after
+    granted = reading(GRANTED)
+    assert "In the exact notation: u8(out) = 1 → n.toNat ≥ 2" in granted
+    assert "Part of the effect is about the returned value and is not checked when it throws." in granted
+    assert "If it throws, this is true of the memory it leaves" in reading(LARGEST)

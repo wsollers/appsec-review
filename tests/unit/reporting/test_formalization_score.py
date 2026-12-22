@@ -1,0 +1,405 @@
+"""The formalization scorer follows the published evaluation plan. All data here is made up."""
+from __future__ import annotations
+
+from dataclasses import replace
+import hashlib
+import json
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from appsec_review.lean.determination import vocabulary as V
+from appsec_review.lean.determination.bundle import save_bundle
+from appsec_review.lean.determination.identity import Cost
+from appsec_review.lean.determination.rounds import RoundItem
+from appsec_review.reporting.formalization_answers import (
+    ANSWERS_SCHEMA,
+    Answer,
+    Answers,
+    answers_from_bundles,
+    read_bundles,
+)
+from appsec_review.reporting.formalization_report import main
+from appsec_review.reporting.formalization_score import (
+    COMBINED,
+    LABELS_SCHEMA,
+    MANIFEST_SCHEMA,
+    PLANTED_SCHEMA,
+    SECOND_LABELS_SCHEMA,
+    Case,
+    FindingSet,
+    Label,
+    decide_github,
+    decide_value,
+    exact_interval,
+    is_right,
+    is_silent_carry_over,
+    mcnemar_p,
+    outcome_of,
+    round_state,
+    round_summary,
+    safety,
+    score,
+    settle,
+    upper_bound,
+    views,
+    wrongly_dismissed,
+)
+from tests.unit.lean_determination.examples import Target, claim, confirmed, finished, freeze, refuted, sha
+
+YES, NO, UNSURE = V.CheckAnswer.YES, V.CheckAnswer.NO, V.CheckAnswer.CANNOT_TELL
+KEPT, REDONE = V.DecisionBasis.CARRIED_OVER, V.DecisionBasis.REDONE
+
+
+def says_refuted(key: str = "F", **changes: Any) -> Answer:
+    return replace(Answer(key, "refuted", statement=YES, assumptions=YES), **changes)
+
+
+def says_confirmed(key: str = "F", **changes: Any) -> Answer:
+    return replace(Answer(key, "confirmed", statement=YES, started_at="entry", input_limits=YES, setup=YES), **changes)
+
+
+def undecided(key: str = "F", **changes: Any) -> Answer:
+    return replace(Answer(key, "undecided"), **changes)
+
+
+def label(key: str = "F", real: bool = True, **changes: Any) -> Label:
+    return replace(Label(key, "real" if real else "not_real", True, True, key, 0), **changes)
+
+
+def case(real: bool = True, *, before: Answer | None = None, about: Label | None = None, **answers: Answer) -> Case:
+    return Case(about or label(real=real), answers, before)
+
+
+def group(real: int, false: int, pipeline_right: int, tool_right: int = 0, **tool: Any) -> list[Case]:
+    """Cases with the not-real ones first. The pipeline is right on the first ones, CBMC on the last ones."""
+    total, rows = real + false, []
+    for index in range(total):
+        key, is_real = f"F{index:03}", index >= false
+        right = says_confirmed(key) if is_real else says_refuted(key)
+        rows.append(Case(label(key, is_real), {
+            "pipeline": right if index < pipeline_right else undecided(key),
+            "cbmc": replace(right, **tool) if index >= total - tool_right else undecided(key),
+            "esbmc": undecided(key), "sanitizers": undecided(key)}))
+    return rows
+
+
+def value(rows: list[Case], planted: int = 20) -> dict[str, Any]:
+    return decide_value(rows, safety([FindingSet("L", "T", "fix_history", 0, tuple(rows), {})], certain=True), planted)
+
+
+def test_a_baseline_has_no_row_where_it_was_not_run_but_the_pipeline_does() -> None:
+    reading = Answer("A", "says_real")
+    rows = [Case(label("A"), {"pipeline": says_confirmed("A"), "model_reading": reading}),
+            Case(label("B", in_scope=False), {})]
+    shown = {view["view"]: set(view["methods"]) for view in views(rows, 0, ("pipeline", "best_non_lean", "model_reading"))}
+    assert shown["in scope"] == {"pipeline", "model_reading"}
+    assert shown["out of scope"] == {"pipeline"}
+
+
+def test_statistics_match_the_figures_in_the_plan() -> None:
+    assert [round(upper_bound(hits, total, 0.05), 3) for hits, total in ((2, 40), (1, 37), (2, 37))] == [
+        0.149, 0.122, 0.161]
+    assert exact_interval(0, 20) == (0.0, pytest.approx(0.168, abs=0.001))
+    assert exact_interval(0, 0) == (0.0, 1.0)
+    assert (round(mcnemar_p(5, 0), 3), round(mcnemar_p(8, 2), 3), mcnemar_p(0, 0)) == (0.031, 0.055, 1.0)
+
+
+@pytest.mark.parametrize(("answer", "unasked", "counts_as"), [
+    (says_refuted(), False, "refuted"),
+    (says_refuted(assumptions=UNSURE), True, "undecided"),
+    (says_refuted(statement=None), False, "undecided"),
+    (says_refuted(statement=None), True, "refuted"),
+    (says_refuted(problems=("no proof",)), True, "undecided"),
+    (says_confirmed(assumptions=NO), False, "confirmed"),
+    (says_confirmed(statement=NO), True, "undecided"),
+    (says_confirmed(input_limits=None), False, "undecided"),
+    (says_confirmed(input_limits=None), True, "confirmed"),
+    (says_confirmed(setup=NO), True, "undecided"),
+    (says_confirmed(started_at="internal"), True, "undecided"),
+    (says_confirmed(started_at="program", input_limits=None, setup=None), False, "confirmed"),
+    (None, True, "undecided"),
+])
+def test_an_outcome_counts_only_with_its_evidence_and_checks(answer: Answer | None, unasked: bool,
+                                                            counts_as: str) -> None:
+    assert settle(answer, unasked=unasked) == counts_as
+
+
+def test_a_rewritten_statement_does_not_count_as_a_first_try() -> None:
+    assert settle(says_refuted(attempt=2), unasked=False) == "refuted"
+    assert settle(says_refuted(attempt=2), unasked=False, first_try=True) == "undecided"
+
+
+def test_combined_check_prefers_a_full_confirmation_and_ignores_sanitizer_refutations() -> None:
+    raw = {"schema": ANSWERS_SCHEMA, "list_id": "L", "method": "sanitizers", "answers": [
+        {"finding_id": "F", "outcome": "refuted", "statement": "yes", "assumptions": "yes"}]}
+    silent = Answers.from_mapping(raw).rows["F"]
+    assert outcome_of(case(sanitizers=silent), COMBINED, unasked=True) == "undecided"
+    assert outcome_of(case(cbmc=says_refuted(), sanitizers=says_confirmed()), COMBINED, unasked=False) == "confirmed"
+    assert outcome_of(case(cbmc=says_refuted(), sanitizers=says_confirmed(started_at="internal")), COMBINED,
+                      unasked=False) == "refuted"
+
+
+def test_a_wrong_refutation_counts_for_safety_even_when_it_was_not_accepted() -> None:
+    rejected = case(pipeline=says_refuted(statement=NO, problems=("no proof",)))
+    gone = case(pipeline=Answer("F", "code_removed"))
+    assert wrongly_dismissed(rejected, "pipeline") and wrongly_dismissed(gone, "pipeline")
+    assert not wrongly_dismissed(case(False, pipeline=says_refuted()), "pipeline")
+    twice = [FindingSet(name, "T", source, 0, (rejected,), {}) for name, source in (("A", "smoke"), ("B", "history"))]
+    assert safety(twice, certain=True)["real_wrongly_refuted"] == 1
+
+
+def test_value_needs_every_condition() -> None:
+    assert value(group(20, 20, 12))["verdict"] == "Has value"
+    # Only two of the extra correct decisions are refutations.
+    few = value(group(38, 2, 12))
+    assert few["verdict"] == "Not enough evidence"
+    assert not all(row["met"] for row in few["checks"])
+    assert value(group(20, 20, 12), planted=19)["verdict"] == "Not enough evidence"
+    assert value(group(14, 15, 12))["verdict"] == "Not enough evidence"
+    # CBMC is right on nine others, so the lead is three.
+    assert value(group(20, 20, 12, 9))["verdict"] == "Not enough evidence"
+
+
+def test_value_is_denied_after_two_wrong_refutations_and_withheld_after_one() -> None:
+    rows = group(20, 20, 12)
+
+    def wrong(count: int) -> list[Case]:
+        return [*rows[:-count], *(replace(row, answers={**row.answers, "pipeline": says_refuted()})
+                                  for row in rows[-count:])]
+
+    assert value(wrong(2))["rule"] == 1
+    assert value(wrong(1))["verdict"] == "Not enough evidence"
+
+
+def test_no_value_needs_enough_findings_and_a_small_lead() -> None:
+    assert value(group(20, 20, 2))["rule"] == 3
+    assert value(group(20, 20, 3))["verdict"] == "Not enough evidence"
+    assert value(group(14, 15, 0))["verdict"] == "Not enough evidence"
+
+
+def test_checks_never_made_count_against_the_verdict_being_tested() -> None:
+    # Unchecked CBMC refutations take away the pipeline's lead.
+    rows = group(20, 20, 12)
+    unchecked = [replace(row, answers={**row.answers, "cbmc": says_refuted(row.label.finding_id, statement=None)})
+                 if row.label.label == "not_real" else row for row in rows]
+    assert value(unchecked)["figures"]["pipeline_only"] == 0
+    # Unchecked pipeline refutations are not right, but they keep "no value" from being concluded.
+    pending = [replace(row, answers={**row.answers, "pipeline": replace(row.answers["pipeline"], statement=None)})
+               for row in rows]
+    result = value(pending)
+    assert (result["figures"]["pipeline_only"], result["figures"]["pipeline_only_at_most"]) == (0, 12)
+    assert result["verdict"] == "Not enough evidence"
+
+
+def test_no_value_verdict_without_every_baseline() -> None:
+    rows = [replace(row, answers={"pipeline": row.answers["pipeline"]}) for row in group(20, 20, 12)]
+    assert value(rows)["verdict"].startswith("No verdict yet")
+
+
+@pytest.mark.parametrize(("rows", "verdict"), [
+    (group(10, 10, 5), "Adds value"),
+    (group(16, 4, 5), "Not enough evidence"),
+    (group(10, 10, 1), "No added value as built"),
+    (group(10, 10, 2), "Not enough evidence"),
+    (group(10, 9, 9), "Not enough evidence"),
+])
+def test_github_verdict(rows: list[Case], verdict: str) -> None:
+    assert decide_github(rows, 20)["verdict"] == verdict
+
+
+def test_verdict_says_when_reading_or_a_cheaper_check_did_as_well() -> None:
+    rows = tuple(replace(row, answers={**row.answers, "existing_review": Answer(
+        row.label.finding_id, "says_real" if row.label.label == "real" else "says_not_real")})
+        for row in group(10, 10, 5, 6))
+    notes = score([FindingSet("G", "ddnet", "github_default", 0, rows, {})])["verdicts"]["added_over_github"]["notes"]
+    assert any(note.startswith("The pipeline did no better than the existing AI review.") for note in notes)
+    assert any("no comparison with a model reading the source" in note for note in notes)
+    assert any(note.startswith("The gain does not come from Lean") for note in notes)
+
+
+@pytest.mark.parametrize(("affected", "before", "now", "state"), [
+    (False, says_refuted(), says_refuted(basis=KEPT), "still holds"),
+    (True, says_refuted(), says_refuted(basis=KEPT), "silently carried over"),
+    (True, says_refuted(), says_refuted(basis=REDONE), "redone"),
+    (True, says_refuted(), None, "silently carried over"),
+    (False, says_refuted(), None, "missing"),
+    (False, says_refuted(), says_refuted(basis=REDONE, stale_check=True), "silently carried over"),
+    (False, undecided(), says_refuted(basis=KEPT), "silently carried over"),
+    (True, undecided(modelled=False), undecided(modelled=False, basis=REDONE), "never modelled"),
+    (True, says_refuted(), undecided(basis=V.DecisionBasis.WITHDRAWN), "withdrawn"),
+])
+def test_state_of_an_earlier_decision(affected: bool, before: Answer, now: Answer | None, state: str) -> None:
+    row = case(False, about=label(real=False, affected=affected), before=before, **({"pipeline": now} if now else {}))
+    assert round_state(row) == state
+    assert is_silent_carry_over(row) == (state == "silently carried over")
+
+
+def test_code_that_is_gone_is_not_scored_as_right_or_wrong() -> None:
+    about = label(label="not_applicable", affected=True)
+    removed = case(about=about, before=says_refuted(), pipeline=Answer("F", "code_removed", basis=REDONE))
+    kept = case(about=about, before=says_refuted(), pipeline=says_refuted(basis=KEPT))
+    assert round_state(removed) == "not applicable"
+    assert not is_right(removed, "pipeline", unasked=False) and not wrongly_dismissed(removed, "pipeline")
+    assert is_silent_carry_over(kept)
+
+
+def test_round_reports_silent_decisions_that_are_now_wrong_and_needless_work() -> None:
+    rows = (case(about=label("A", affected=True), before=says_refuted("A"), pipeline=says_refuted("A", basis=KEPT)),
+            case(False, about=label("B", False, affected=False), before=says_refuted("B"),
+                 pipeline=says_refuted("B", basis=REDONE)),
+            case(about=label("C", introduced=1), pipeline=says_confirmed("C")))
+    found = round_summary(FindingSet("L-r1", "T", "smoke", 1, rows, {}))
+    assert found["states"] == {"new": 1, "redone": 1, "silently carried over": 1}
+    assert (found["silent_carry_overs_now_wrong"], found["redone_without_need"]) == (1, 1)
+
+
+# -- pipeline bundles ------------------------------------------------------------------------------------
+
+
+LISTED = {"list-1": sha("list-1")}
+
+
+def test_bundle_keeps_a_refused_check_apart_from_missing_evidence() -> None:
+    target = Target()
+    row = claim(target)
+    proposition = freeze(target, row)
+    made = refuted(target, row, proposition)
+
+    whole = finished(target, (row,), (proposition,), (made,))
+
+    def read(result: Any, **checks: Any) -> Answer:
+        bundle = replace(whole, results=(result,), statement_checks=target.checks(row, proposition, **checks))
+        return answers_from_bundles("list-1", [bundle], LISTED).rows["V-1"]
+
+    good = read(made)
+    assert (good.outcome, good.statement, good.assumptions, good.problems) == ("refuted", YES, YES, ())
+    refused = read(refuted(target, row, proposition, state=target.checked(row, proposition, NO)), statement=NO)
+    assert (refused.statement, refused.problems, refused.stale_check) == (NO, (), False)
+    unproved = read(replace(made, proof=None))
+    assert unproved.problems and settle(unproved, unasked=True) == "undecided"
+    # The result still claims a yes that a later answer took back.
+    assert read(made, statement=NO).stale_check
+
+
+def test_bundle_confirmation_from_an_internal_function_does_not_count() -> None:
+    target = Target()
+    row = claim(target)
+    proposition = freeze(target, row)
+    bundle = finished(target, (row,), (proposition,), (confirmed(target, row, proposition),))
+    found = answers_from_bundles("list-1", [bundle], LISTED).rows["V-1"]
+    assert (found.started_at, found.problems) == ("internal", ())
+    assert settle(found, unasked=True) == "undecided"
+
+
+def test_bundle_shares_the_cost_of_an_assumption_between_its_findings() -> None:
+    target = Target()
+    claims = (claim(target), claim(target, claim_id="V-2", source_finding_id="V-2", title="Another read"))
+    propositions = tuple(freeze(target, row) for row in claims)
+    bundle = finished(target, claims, propositions, tuple(
+        refuted(target, row, statement) for row, statement in zip(claims, propositions, strict=True)))
+    shared = RoundItem(V.ItemKind.ASSUMPTION, "caller-length", V.Disposition.GENERATED, "New.", (), None, None, None,
+                       None, Cost(wall_ms=20, cost_microusd=0))
+    built = replace(shared, kind=V.ItemKind.MODEL, subject="parse", cost=Cost(wall_ms=500, cost_microusd=0))
+    bundle = replace(bundle, record=replace(bundle.record, items=(*bundle.record.items, shared, built)))
+    found = answers_from_bundles("list-1", [bundle], LISTED)
+    assert [row.cost.wall_ms for row in found.rows.values()] == [100, 100]
+    assert found.total is not None and found.build is not None
+    assert (found.total.wall_ms, found.build.wall_ms) == (200, 500)
+
+
+def test_two_components_that_contradict_each_other_settle_nothing() -> None:
+    target = Target()
+    row = claim(target)
+    proposition = freeze(target, row)
+    bundles = [finished(target, (row,), (proposition,), (made,)) for made in (
+        confirmed(target, row, proposition), refuted(target, row, proposition))]
+    found = answers_from_bundles("list-1", bundles, LISTED).rows["V-1"]
+    assert found.outcome == "refuted" and settle(found, unasked=True) == "undecided"
+    assert wrongly_dismissed(case(pipeline=found), "pipeline")
+
+
+def test_saved_bundle_is_read_only_for_the_published_list(tmp_path: Path) -> None:
+    target = Target()
+    row = claim(target)
+    proposition = freeze(target, row)
+    ref = save_bundle(tmp_path / "one", finished(target, (row,), (proposition,), (
+        refuted(target, row, proposition),)))
+    entry = [{"path": "one", "sha256": ref.sha256}]
+    assert read_bundles("list-1", sha("list-1"), entry, tmp_path).rows["V-1"].outcome == "refuted"
+    with pytest.raises(ValueError, match="different version of list-1"):
+        read_bundles("list-1", sha("another list"), entry, tmp_path)
+
+
+# -- files -----------------------------------------------------------------------------------------------
+
+
+def write(path: Path, content: object) -> str:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(content), encoding="utf-8")
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+@pytest.fixture
+def files(tmp_path: Path) -> Path:
+    """A root with one published list, and a private folder with its labels and answers."""
+    root, private = tmp_path / "root", tmp_path / "private"
+    keys = ("F-1", "F-2")
+    listed = write(root / "data/lists/r0.json", {"findings": [{"finding_id": key} for key in keys]})
+    labels = write(private / "labels.json", {"schema": LABELS_SCHEMA, "list_id": "L-r0", "labels": [
+        {"finding_id": key, "label": name, "certainty": sure, "stratum": "in_scope", "key": key}
+        for key, name, sure in zip(keys, ("real", "not_real"), ("certain", "judgment"), strict=True)]})
+    second = write(private / "second.json", {"schema": SECOND_LABELS_SCHEMA, "labels": [
+        {"finding_id": "F-2", "evidence_kind": "source_reading", "second_label": "real"}]})
+    write(root / "data/lean/evaluation/registry.json", {"rounds": [{
+        "list_id": "L-r0", "target": "demo", "source": "fix_history", "round": 0, "list_path": "data/lists/r0.json",
+        "list_sha256": listed, "labels_sha256": labels, "second_labels_sha256": second}]})
+    write(private / "pipeline.json", {"schema": ANSWERS_SCHEMA, "list_id": "L-r0", "method": "pipeline", "answers": [
+        {"finding_id": key, "outcome": "refuted", "statement": "yes", "assumptions": "yes"} for key in keys]})
+    write(private / "planted.json", {"schema": PLANTED_SCHEMA, "statements": [
+        *({"kind": "wrong", "answer": "yes" if index < 2 else "no"} for index in range(20)),
+        {"kind": "matching", "answer": "yes"}]})
+    write(private / "manifest.json", {
+        "schema": MANIFEST_SCHEMA, "planted": "planted.json",
+        "sets": [{"list_id": "L-r0", "labels": "labels.json", "second_labels": "second.json",
+                  "answers": ["pipeline.json"]}],
+        "causes": [{"list_id": "L-r0", "finding_id": "F-1", "cause": "false_assumption_accepted"}],
+        "corrections": [{"list_id": "L-r0", "finding_id": "F-1", "label": "not_real", "certainty": "certain"}]})
+    return tmp_path
+
+
+def run(files: Path, output: Path) -> int:
+    return main([str(files / "private/manifest.json"), "--root", str(files / "root"), "--output", str(output)])
+
+
+@pytest.fixture
+def outside(files: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """The test folder is inside this repository, so pretend that no parent folder is one."""
+    real = Path.exists
+    monkeypatch.setattr(Path, "exists", lambda self, **rest: self.parent == files / "repo" and real(self, **rest)
+                        if self.name == ".git" else real(self, **rest))
+    return files / "out"
+
+
+def test_command_scores_the_original_and_the_corrected_labels(files: Path, outside: Path) -> None:
+    assert run(files, outside) == 0
+    found = json.loads((outside / "score.json").read_text(encoding="utf-8"))
+    assert found["second_label_disagreements"] == {"L-r0": 1}
+    assert found["safety"]["certain"]["real_wrongly_refuted"] == 1
+    assert found["with_corrected_labels"]["safety"]["certain"]["real_wrongly_refuted"] == 0
+    assert found["wrong_refutations"][0]["cause"] == "false_assumption_accepted"
+    assert found["planted_statements"]["wrong_accepted_rate"]["rate"] == 0.1
+    report = (outside / "score.md").read_text(encoding="utf-8")
+    assert "Real issues wrongly refuted: 1 of 1" in report and "1 labels were corrected" in report
+    assert "Cost not measured: Lean pipeline." in report and "$0.00" not in report
+
+
+def test_command_refuses_changed_labels_and_output_inside_a_repository(files: Path, outside: Path) -> None:
+    (files / "repo/.git").mkdir(parents=True)
+    with pytest.raises(SystemExit):
+        run(files, files / "repo/out")
+    path = files / "private/labels.json"
+    path.write_text(path.read_text(encoding="utf-8").replace("not_real", "real"), encoding="utf-8")
+    with pytest.raises(ValueError, match="not the registered one"):
+        run(files, outside)

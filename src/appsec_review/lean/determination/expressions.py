@@ -141,6 +141,13 @@ def number' (m : {MEM}) (p : {POINTER}) (n : Nat) : Option Nat :=
 /-- The pointer stored at `p`, if one is. -/
 def pointer' (m : {MEM}) (p : {POINTER}) : Option {POINTER} :=
   if readable' m p 8 then (CxxModel.decodePtr (bytes' m p 8)).toOption else none""", ("readable'", "bytes'")),
+    "distance'": (f"""\
+/-- The exact number of bytes from `p` to `q`, if both are in one live object or just past its end. -/
+def distance' (m : {MEM}) (p q : {POINTER}) : Option Int :=
+  match p, q, object' m p with
+  | .loc b i, .loc c j, some (o, _) =>
+    if b = c ∧ 0 ≤ i ∧ i ≤ o.data.size ∧ 0 ≤ j ∧ j ≤ o.data.size then some (j - i) else none
+  | _, _, _ => none""", ("object'",)),
     "untilZero'": (f"""\
 def untilZero' (n : Nat) : List {BYTE} → Option Nat
   | .val v :: rest => if v = 0#8 then some n else untilZero' (n + 1) rest
@@ -214,6 +221,12 @@ FACTS = MappingProxyType({
     "ptr": Fact((P,), P, "((pointer' {m} {0}).getD .null)", "the pointer stored at {0}",
                 "the 8 bytes from p, which have to be readable and hold one whole pointer.",
                 "((pointer' {m} {0}).isSome = true)", ("pointer'",)),
+    "distance": Fact((P, P), N, "((distance' {m} {0} {1}).getD 0)",
+                     "the number of bytes from {0} to {1}, both in the same live object,",
+                     "the exact number of bytes from p to q, negative if q comes first. It is never wrapped or cut "
+                     "off at zero. Both have to point into the same live object or just past its end. If either is "
+                     "null, outside the object, or in another or a released object, the condition is false.",
+                     "((distance' {m} {0} {1}).isSome = true)", ("distance'",)),
     "same": Fact((P, P, N), C, "(same' {m} {0} {1} {2} = true)", "the {2} bytes at {0} and at {1} are equal",
                  "the n bytes from p equal the n bytes from q. Both ranges have to be initialized.",
                  "(initialized' {m} {0} {2} = true ∧ initialized' {m} {1} {2} = true)", ("initialized'", "same'")),
@@ -423,8 +436,19 @@ class _Parser:
         self.need(")")
         if name == "aligned" and not (args[1].op == "number" and args[1].value in (1, 2, 4, 8, 16, 32, 64)):
             raise ExpressionError("the alignment has to be 1, 2, 4, 8, 16, 32 or 64")
+        if name == "distance":
+            self.informative(*args)
         return self.make("fact", fact.gives, tuple(args), name=name, before=self.before or not fact.memory,
                          low=fact.low, high=fact.high)
+
+    def informative(self, p: Term, q: Term) -> None:
+        """Refuse a distance whose value is known without looking at what the function does."""
+        shown = f"distance({show(p, self.before)}, {show(q, self.before)})"
+        if _start(p) == _start(q):
+            raise ExpressionError(f"both ends of {shown} are counted from {show(_start(p), self.before)}, so its value "
+                                  "is fixed; use readable(p, n) to say that memory is there")
+        if not self.before and not has_output(p) and not has_output(q):
+            raise ExpressionError(f"the call cannot change {shown}; write old(distance({show(p)}, {show(q)}))")
 
     def named(self, name: str) -> Term:
         if name in _KEYWORDS and name in self.types:
@@ -517,6 +541,13 @@ def both(*parts: Term) -> Term:
     return result
 
 
+def either(*parts: Term) -> Term:
+    result = parts[0]
+    for part in parts[1:]:
+        result = Term("∨", C, (result, part))
+    return result
+
+
 def implies(left: Term, right: Term) -> Term:
     return Term("→", C, (left, right))
 
@@ -533,13 +564,37 @@ def at_least_one(term: Term) -> Term:
     return Term("<", C, (Term("number", N, low=0, high=0), term))
 
 
+def _start(term: Term) -> Term:
+    """The pointer that offsets are added to."""
+    return _start(term.args[0]) if term.op.startswith("move") else term
+
+
 def _is_memory(term: Term) -> bool:
     return term.op == "fact" and FACTS[term.name].memory
 
 
 def has_output(term: Term) -> bool:
     """Whether the call can influence the value: the result, or memory after the call."""
-    return any(row.op == "result" or _is_memory(row) and not row.before for row in term.walk())
+    return any(row.op == "result" for row in term.walk()) or reads_memory_after(term)
+
+
+def reads_memory_after(term: Term) -> bool:
+    return any(_is_memory(row) and not row.before for row in term.walk())
+
+
+def without_result(term: Term) -> Term | None:
+    """What can still be asked when nothing was returned, or None when all of it is about the result.
+
+    An alternative that is only about the result is left out: it did not happen. One that also reads
+    memory after the call cannot be told either way, so it raises ``ExpressionError``.
+    """
+    rows, kept = _parts(_spread(term), "∨"), []
+    for row in rows:
+        if not any(item.op == "result" for item in row.walk()):
+            kept.append(row)
+        elif reads_memory_after(row):
+            raise ExpressionError(f"{show(row, False)} needs both the result and memory after the call")
+    return term if len(kept) == len(rows) else either(*kept) if kept else None
 
 
 def has_input(term: Term, place: bool = False) -> bool:
@@ -814,6 +869,7 @@ def glossary(terms: Iterable[Term]) -> tuple[str, ...]:
     for name in reversed(FACTS):
         if name in used:
             used.update(re.findall(r"(\w+)\(p", FACTS[name].means))
-    letters = {name: {4: "p, n, q, k", 3: "p, q, n", 2: "p, k" if name == "aligned" else "p, n", 1: "p", 0: ""}[
+    letters = {name: {4: "p, n, q, k", 3: "p, q, n", 
+        2: {"aligned": "p, k", "distance": "p, q"}.get(name, "p, n"), 1: "p", 0: ""}[
         len(fact.takes)] for name, fact in FACTS.items()}
     return tuple(f"{name}({letters[name]}): {fact.means}" for name, fact in FACTS.items() if name in used)

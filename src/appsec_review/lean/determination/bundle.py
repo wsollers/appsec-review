@@ -403,29 +403,42 @@ def _read(files: Mapping[str, Path], name: str, sha256: str) -> bytes:
     return payload
 
 
-def load_bundle(directory: Path, expected_sha256: str) -> RoundBundle:
-    """Read a bundle whose reference is already known, refusing it if anything is not as it was saved."""
-    root = Path(directory)
-    files = _files(root)
+@dataclass(frozen=True, slots=True)
+class _Saved:
+    """A bundle directory and its checked list. A record is opened and checked when it is asked for."""
+
+    files: Mapping[str, Path]
+    index: BundleIndex
+    loaded: dict[DocumentRef, _Record] = field(default_factory=dict)
+
+    def one(self, kind: type[R], ref: DocumentRef) -> R:
+        if ref not in self.loaded:
+            self.loaded[ref] = kind.from_mapping(
+                json.loads(_read(self.files, _document_path(ref.sha256), ref.sha256)))
+        row = self.loaded[ref]
+        if not isinstance(row, kind) or row.ref != ref:
+            raise ValueError(f"bundle record {ref.id} is not what its list says")
+        return row
+
+    def many(self, kind: type[R], refs: tuple[DocumentRef, ...]) -> tuple[R, ...]:
+        return tuple(self.one(kind, ref) for ref in refs)
+
+
+def _open(directory: Path, expected_sha256: str) -> _Saved:
+    files = _files(Path(directory))
     index = BundleIndex.from_mapping(json.loads(_read(files, INDEX_NAME, expected_sha256)))
     listed = {INDEX_NAME, *(_document_path(row.sha256) for row in index.documents),
               *(_source_path(key) for key in index.sources)}
     extra = sorted(files.keys() - listed)
     if extra:
         raise ValueError(f"bundle has {len(extra)} files that are not listed, such as {extra[0]}")
-    loaded: dict[DocumentRef, _Record] = {}
+    return _Saved(files, index)
 
-    def one(kind: type[R], ref: DocumentRef) -> R:
-        if ref not in loaded:
-            loaded[ref] = kind.from_mapping(json.loads(_read(files, _document_path(ref.sha256), ref.sha256)))
-        row = loaded[ref]
-        if not isinstance(row, kind) or row.ref != ref:
-            raise ValueError(f"bundle record {ref.id} is not what its list says")
-        return row
 
-    def many(kind: type[R], refs: tuple[DocumentRef, ...]) -> tuple[R, ...]:
-        return tuple(one(kind, ref) for ref in refs)
-
+def load_bundle(directory: Path, expected_sha256: str) -> RoundBundle:
+    """Read a bundle whose reference is already known, refusing it if anything is not as it was saved."""
+    saved = _open(directory, expected_sha256)
+    index, one, many = saved.index, saved.one, saved.many
     bundle = RoundBundle(
         one(MaintenanceRound, index.record), one(ComponentContract, index.contract),
         one(SnapshotInventory, index.inventory), one(ModelManifest, index.manifest), one(ClaimSet, index.claims),
@@ -433,8 +446,31 @@ def load_bundle(directory: Path, expected_sha256: str) -> RoundBundle:
         many(DeterminationResult, index.results), many(StatementCheck, index.statement_checks), index.history,
         many(SnapshotInventory, index.kept_inventories),
         many(FunctionCorrespondence, index.kept_correspondences), many(DeterminationResult, index.kept_results),
-        {key: _read(files, _source_path(key), key) for key in index.sources})
+        {key: _read(saved.files, _source_path(key), key) for key in index.sources})
     if bundle.ref != DocumentRef(index.round_id, expected_sha256):
         raise ValueError("bundle list is not in the form it was saved in")
     _require(check_bundle(bundle), "the bundle is not consistent")
     return bundle
+
+
+@dataclass(frozen=True, slots=True)
+class CorrespondencePart:
+    """What a bundle says about how well each model matches its code, and nothing about any claim."""
+
+    round_id: str
+    contract: ComponentContract
+    inventory: SnapshotInventory
+    correspondences: tuple[FunctionCorrespondence, ...]
+    kept_correspondences: tuple[FunctionCorrespondence, ...]
+
+
+def load_correspondence_part(directory: Path, expected_sha256: str) -> CorrespondencePart:
+    """Read only the list of a bundle and the records returned here, checking the digest of each.
+
+    Other files may be damaged or absent without this noticing. ``load_bundle`` checks the whole round.
+    """
+    saved = _open(directory, expected_sha256)
+    index, many = saved.index, saved.many
+    return CorrespondencePart(
+        index.round_id, saved.one(ComponentContract, index.contract), saved.one(SnapshotInventory, index.inventory),
+        many(FunctionCorrespondence, index.correspondences), many(FunctionCorrespondence, index.kept_correspondences))

@@ -5,6 +5,7 @@ the lock that keeps the machine to one Lean container.
 """
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 import shutil
 import subprocess
@@ -62,12 +63,49 @@ def Model.t.grab.run (Allowed : BitVec 64) : M (Ptr × Bool) := do
     let p ← Libc.malloc Allowed (site 0)
     pure (p, true)
 """, "[]"),
+    # Turns bad input away with exceptions. Too many bytes are only noticed after they were copied.
+    "rejects": ("""
+def Model.t.rejects.run (fuel : Nat) (p : Ptr) (n : BitVec 64) (out : Ptr) (cap : BitVec 64) : M (BitVec 32) := do
+  if fuel = 0 then (fun _ => .outOfFuel)
+  else if n == 0#64 then Libc.throwStd "std::length_error" (site 4)
+  else if n == 9#64 then (fun _ => .aborted "abort")
+  else if n == 8#64 then do let _ ← loadInt 1 Ptr.null 1 (site 0); Libc.throwStd "std::length_error" (site 4)
+  else do
+    let l ← loadInt 1 p 1 (site 1)
+    if l == 7#8 then do storeInt 1 out l 1 (site 2); Libc.throwStd "std::length_error" (site 4)
+    else do
+      let _ ← Libc.opNew .new (BitVec.setWidth 64 l) (site 3)
+      if BitVec.ult 100#8 l then Libc.throwStd "std::length_error" (site 4)
+      else do storeInt 1 out l 1 (site 2); pure 0#32
+""", "[]"),
+    # Reads one byte at the first pointer in `r` and moves it on. The second one marks the end.
+    "next": ("""
+def Model.t.next.run (r : Ptr) : M Unit := do
+  let cur ← loadPtr r 8 (site 0)
+  let _ ← loadInt 1 cur 1 (site 1)
+  let rest ← ptrAdd cur 1 (site 2)
+  storePtr r rest 8 (site 3)
+""", "[]"),
+    "never": ("""
+def Model.t.never.run (p : Ptr) (n : BitVec 64) (out : Ptr) (cap : BitVec 64) : M (BitVec 32) :=
+  Libc.throwStd "std::length_error" (site 0)
+""", "[]"),
 }
 EVERY_FACT = " ∧ ".join((
     "readable(p, 1)", "writable(p, 1)", "initialized(p, 1)", "plain(p, 1)", "aligned(p, 4)", "terminated(p)",
     "strlen(p) < 9", *(f"{kind}{size}(p) > 0" for kind in "ui" for size in (8, 16, 32, 64)), "ptr(p) ≠ null",
-    "same(p, out, 4)", "separate(p, 1, out, 1)", "from_malloc(p)", "from_new(p)", "from_new_array(out + 4 - n.toInt)"))
+    "same(p, out, 4)", "separate(p, 1, out, 1)", "distance(ptr(p), out) = 0", "from_malloc(p)", "from_new(p)", "from_new_array(out + 4 - n.toInt)"))
 TWO = (("token", "const void *", "Ptr"), ("want", "const void *", "Ptr"))
+FUELED = (("fuel", "", "Nat"), *COPY)
+THROWS = Property(T.NO_UNDEFINED_BEHAVIOR, may_throw=True)
+REJECTS = Scene.of("n.toNat > 0 → plain(p, n.toNat)", "writable(out, 1)", parameters=FUELED, model="Model.t.rejects")
+LEFT = "distance(ptr(r), ptr(r + 8))"
+
+
+def reader(*needs: str) -> Scene:
+    return Scene.of(*needs, parameters=(("r", "reader *", "Ptr"),), result="Unit", model="Model.t.next")
+
+
 STATEMENTS = {
     "SAFE": Scene.of(*NEEDS, model="Model.t.checked").statement(NO_UB),
     "FAULTY": Scene.of(parameters=COPY, model="Model.t.unchecked").statement(NO_UB),
@@ -83,6 +121,17 @@ STATEMENTS = {
         Property(T.BOUNDED_OUTPUT, measure="allocated()", bound="100")),
     "FACTS": Scene.of(EVERY_FACT, model="Model.t.checked").statement(
         ensures(f"({EVERY_FACT}) ∨ allocated() = n.toNat")),
+    "STRICT": REJECTS.statement(NO_UB),
+    "THROWS": REJECTS.statement(THROWS),
+    "STORED": REJECTS.statement(replace(ensures("u8(out) = old(u8(p))"), may_throw=True)),
+    "MARKED": REJECTS.statement(Property(
+        T.GUARDED_EFFECT, effect="result.toInt = 0 ∨ u8(out) = 7", guard="n.toNat = 2", may_throw=True)),
+    "SIZED": REJECTS.statement(Property(T.BOUNDED_OUTPUT, measure="allocated()", bound="100", may_throw=True)),
+    "NEVER": Scene.of(parameters=COPY, model="Model.t.never").statement(THROWS),
+    "MOVED": reader("writable(r, 16)", "aligned(r, 8)", f"plain(ptr(r), {LEFT})", f"{LEFT} > 0").statement(
+        ensures(f"distance(old(ptr(r)), ptr(r)) = 1 ∧ {LEFT} = old({LEFT}) - 1")),
+    "NOTNEG": reader(f"¬({LEFT} < 0)").statement(NO_UB),
+    "BACK": reader(f"{LEFT} = -2").statement(NO_UB),
 }
 VERDICTS = """
 open CxxModel
@@ -127,6 +176,60 @@ example : GUARDED.Occurs 1 0 (mem [bytes [1, 2, 3, 4], bytes [1, 2, 3, 5]]) (P 0
 -- `allocations_succeed` overrides a memory in which every request fails.
 example : BOUNDED.Holds 0 { mem [] with oom := fun _ _ => true } 100#64 := by decide
 example : BOUNDED.Occurs 0 0 { mem [] with oom := fun _ _ => true } 100#64 := by decide
+
+-- An exception meets a statement only where that was chosen. Every other bad end still breaks it.
+def sent (l : List Nat) : Mem := mem [bytes l, bytes [0]]
+example : THROWS.Allowed (sent []) (P 0) 0#64 (P 1) 1#64 := by decide
+example : ¬ STRICT.Holds 1 (sent []) (P 0) 0#64 (P 1) 1#64 := by decide
+example : THROWS.Holds 1 (sent []) (P 0) 0#64 (P 1) 1#64 := by decide
+example : THROWS.Holds 1 (sent [5]) (P 0) 1#64 (P 1) 1#64 := by decide
+example : ¬ THROWS.Holds 0 (sent [5]) (P 0) 1#64 (P 1) 1#64 := by decide
+example : ¬ THROWS.Holds 1 (sent [1, 1, 1, 1, 1, 1, 1, 1]) (P 0) 8#64 (P 1) 1#64 := by decide
+example : ¬ THROWS.Holds 1 (sent [1, 1, 1, 1, 1, 1, 1, 1, 1]) (P 0) 9#64 (P 1) 1#64 := by decide
+example : THROWS.Holds 1 { sent [5] with oom := fun _ _ => true } (P 0) 1#64 (P 1) 1#64 := by decide
+
+-- A postcondition says nothing after an exception.
+example : STORED.Holds 1 (sent [5]) (P 0) 1#64 (P 1) 1#64 := by decide
+example : STORED.Holds 1 (sent [101]) (P 0) 1#64 (P 1) 1#64 := by decide
+
+-- An effect in memory, or too much memory, breaks the statement even if an exception follows.
+example : ¬ MARKED.Holds 1 (sent [7]) (P 0) 1#64 (P 1) 1#64 := by decide
+example : MARKED.Holds 1 (sent [7, 0]) (P 0) 2#64 (P 1) 1#64 := by decide
+example : MARKED.Holds 1 (sent []) (P 0) 0#64 (P 1) 1#64 := by decide
+example : ¬ SIZED.Holds 1 (sent [101]) (P 0) 1#64 (P 1) 1#64 := by decide
+example : SIZED.Holds 1 (sent [100]) (P 0) 1#64 (P 1) 1#64 := by decide
+
+-- An exception can show that the guard fails. It cannot show the effect or a normal return.
+example : MARKED.situations = 3 := rfl
+example : MARKED.Occurs 1 1 (sent []) (P 0) 0#64 (P 1) 1#64 := by decide
+example : ¬ MARKED.Occurs 0 1 (sent [7, 0]) (P 0) 2#64 (P 1) 1#64 := by decide
+example : ¬ MARKED.Occurs 2 1 (sent []) (P 0) 0#64 (P 1) 1#64 := by decide
+example : MARKED.Occurs 2 1 (sent [5, 0]) (P 0) 2#64 (P 1) 1#64 := by decide
+
+-- A distance counts up to just past the end, has a sign, and exists only inside one live object.
+def ends (p q : Ptr) (live : Bool := true) : Mem :=
+  mem [{ kind := .malloc, align := 8, data := (ptrBytes p ++ ptrBytes q).toArray },
+       { bytes [1, 2, 3] with live := live }, bytes [1, 2, 3]]
+example : MOVED.Holds 0 (ends (P 1 1) (P 1 3)) (P 0) := by decide
+example : MOVED.Allowed (ends (P 1 1) (P 1 3)) (P 0) := by decide
+example : ¬ MOVED.Allowed (ends (P 1 3) (P 1 3)) (P 0) := by decide
+example : NOTNEG.Allowed (ends (P 1 3) (P 1 3)) (P 0) := by decide
+example : ¬ NOTNEG.Holds 0 (ends (P 1 3) (P 1 3)) (P 0) := by decide
+example : BACK.Allowed (ends (P 1 3) (P 1 1)) (P 0) := by decide
+example : ¬ NOTNEG.Allowed (ends (P 1 3) (P 1 1)) (P 0) := by decide
+example : ¬ NOTNEG.Allowed (ends (P 1 1) (P 2 1)) (P 0) := by decide
+example : ¬ NOTNEG.Allowed (ends (P 1 1) (P 1 3) false) (P 0) := by decide
+example : ¬ NOTNEG.Allowed (ends (P 1 1) (P 1 4)) (P 0) := by decide
+example : ¬ NOTNEG.Allowed (ends (P 1 (-1)) (P 1 1)) (P 0) := by decide
+example : ¬ NOTNEG.Allowed (ends .null (P 1 1)) (P 0) := by decide
+example : ¬ NOTNEG.Allowed (ends .null .null) (P 0) := by decide
+
+-- A function that always throws meets the statement, so the check for a normal return has to fail.
+example : NEVER.statement := fun _ _ _ _ _ _ => ⟨0, trivial⟩
+example : ¬ NEVER.exercised := by
+  intro h
+  obtain ⟨_, _, _, _, _, _, _, h⟩ := h 0 (by decide)
+  exact h.elim
 """
 
 

@@ -135,7 +135,7 @@ class CorrespondenceLevel(StrEnum):
 
 
 class PropertyTemplate(StrEnum):
-    """What the frozen proposition says. Every template also requires a normal return."""
+    """What the frozen proposition says. Each also requires a normal return, or allows an exception if it says so."""
 
     NO_UNDEFINED_BEHAVIOR = "no_undefined_behavior"
     POSTCONDITION = "postcondition"
