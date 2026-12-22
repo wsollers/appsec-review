@@ -569,6 +569,26 @@ build_args = { TOOL_VERSION = "6.11.0" }
 purpose = "Reusable bounded C/C++ model checking and GOTO tooling for finding-seeded CBMC analysis; no Lean proof authority."
 
 [[images]]
+id = "tool-esbmc"
+state = "enabled"
+# Provisioned via `containers/build.py build tool-esbmc` and `update-image-pins --include-manual --write`.
+# The image is optional on a host, so `manual` keeps `job_image_pin_verification` from blocking a
+# host that has not built it.
+manual = true
+kind = "tool"
+version = "8.9"
+tag = "appsec-review/tool-esbmc:8.9"
+context = "containers/tools/esbmc"
+dockerfile = "Dockerfile"
+dependencies = []
+architectures = ["linux/amd64"]
+tool_manifest = "containers/tools/esbmc/tool.toml"
+assets_lock = "containers/tools/esbmc/assets.lock.json"
+acquire = "containers/tools/esbmc/acquire_assets.sh"
+build_args = { TOOL_VERSION = "8.9" }
+purpose = "Bounded C/C++ model checking with a Clang front end for C++11 through C++20 sources; no Lean proof authority."
+
+[[images]]
 id = "tool-lean"
 state = "enabled"
 # Provisioned via `containers/build.py build tool-lean` and `update-image-pins --include-manual --write`;

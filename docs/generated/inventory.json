@@ -5092,6 +5092,27 @@
       "tool_manifest": "containers/tools/cve-bin-tool/tool.toml",
       "version": "3.4"
     },
+    "tool-esbmc": {
+      "acquire": "containers/tools/esbmc/acquire_assets.sh",
+      "architectures": [
+        "linux/amd64"
+      ],
+      "assets_lock": "containers/tools/esbmc/assets.lock.json",
+      "build_args": {
+        "TOOL_VERSION": "8.9"
+      },
+      "context": "containers/tools/esbmc",
+      "dependencies": [],
+      "dockerfile": "Dockerfile",
+      "id": "tool-esbmc",
+      "kind": "tool",
+      "manual": true,
+      "purpose": "Bounded C/C++ model checking with a Clang front end for C++11 through C++20 sources; no Lean proof authority.",
+      "state": "enabled",
+      "tag": "appsec-review/tool-esbmc:8.9",
+      "tool_manifest": "containers/tools/esbmc/tool.toml",
+      "version": "8.9"
+    },
     "tool-exe-viewer": {
       "architectures": [
         "linux/amd64"
@@ -6010,6 +6031,7 @@
       "tool-clangd-indexer": "symbols_and_calls",
       "tool-cppcheck": "scanner_observations",
       "tool-cve-bin-tool": "dependencies_and_advisories",
+      "tool-esbmc": "scanner_observations",
       "tool-exe-viewer": "artifacts_and_binary",
       "tool-ghidra": "artifacts_and_binary",
       "tool-git": "history",
@@ -47393,8 +47415,8 @@
   "schema": "appsec-review/docs-inventory/1",
   "source_hashes": {
     "appsec-review.toml": "bb3ea7e25662c8399f8c4b8afa4c4d9c3d688cdd5c786f04097662d36de3437a",
-    "containers/catalog.toml": "64336fdafa93e0e1e9ee35fd3daa77dfda468ca3a310be3d723fc2911a15c2cf",
-    "docs/intelligence-buckets.json": "6d88aca3eaff74e27181fa821b08942d23d120f6b47cc39971baeb9112f2adf0",
+    "containers/catalog.toml": "04576198f6fbff36e95d6e8ddd7d0e286be0fe970b215fb75fe32a365cf6138c",
+    "docs/intelligence-buckets.json": "80b909059a4cd3729b554a0e2aa0e28a22180472b67ed3898b9393ff7227cfaf",
     "pipeline/guidance/registry.json": "7f7f18d032eac781b1d4467a06753197cb34ed2d32ae8156f701142daadbb172",
     "src/appsec_review/__init__.py": "e8ee360d5e72b7f3ad9bf9b84ca9b734b76a9f9d2cf9730e4eabb11121ce692c",
     "src/appsec_review/__main__.py": "6eb6f048c25e857f17755bbc341b70b7184cb4026b743fba3eaecc6951f65fc3",
