@@ -164,7 +164,8 @@ def _refs(rows: Iterable[_Record]) -> tuple[DocumentRef, ...]:
     return tuple(row.ref for row in rows)
 
 
-def _by_ref(*groups: Iterable[R]) -> dict[DocumentRef, R]:
+def by_ref(*groups: Iterable[R]) -> dict[DocumentRef, R]:
+    """The records by their references. A record that several groups share appears once."""
     return {row.ref: row for rows in groups for row in rows}
 
 
@@ -196,10 +197,10 @@ def _link_problems(bundle: RoundBundle) -> Iterable[str]:
 
 def _result_problems(bundle: RoundBundle) -> Iterable[str]:
     contract, model = bundle.contract.ref, bundle.manifest.ref
-    known = _by_ref(bundle.correspondences)
+    known = by_ref(bundle.correspondences)
     if len({row.function_id for row in bundle.correspondences}) != len(bundle.correspondences):
         yield "a function has several correspondence records"
-    propositions = _by_ref(bundle.propositions)
+    propositions = by_ref(bundle.propositions)
     for row in bundle.results:
         if row.contract not in (None, contract) or row.model not in (None, model):
             yield f"the decision for claim {row.claim.id} rests on a contract or model of another round"
@@ -212,8 +213,8 @@ def _result_problems(bundle: RoundBundle) -> Iterable[str]:
 def _history_problems(bundle: RoundBundle) -> Iterable[str]:
     claims = {row.claim_id: row for row in bundle.claims.claims}
     results = {row.claim.id: row for row in bundle.results}
-    kept, propositions = _by_ref(bundle.kept_results), _by_ref(bundle.propositions)
-    correspondences = _by_ref(bundle.kept_correspondences)
+    kept, propositions = by_ref(bundle.kept_results), by_ref(bundle.propositions)
+    correspondences = by_ref(bundle.kept_correspondences)
     graphs = {row.ref: CallGraph(row) for row in bundle.kept_inventories}
     located = {}
     for item in bundle.history:
@@ -273,7 +274,7 @@ def _follow_problems(current: RoundBundle, previous: RoundBundle | None) -> Iter
         if record.previous_snapshot is None or not record.previous_snapshot.same_source(previous.inventory.snapshot):
             yield "the round names a different previous snapshot"
     yield from check_round(record, previous.results if previous else (), current.results)
-    before = _by_ref(previous.results, previous.kept_results) if previous else {}
+    before = by_ref(previous.results, previous.kept_results) if previous else {}
     history = {row.claim_id: row for row in previous.history} if previous else {}
     for row in current.results:
         earlier = before.get(row.previous.result) if row.previous else None
@@ -302,8 +303,8 @@ def complete_bundle(current: RoundBundle, previous: RoundBundle | None) -> Round
     earlier_history = {row.claim_id: row for row in previous.history}
     earlier_claims = {row.claim_id: row for row in previous.claims.claims}
     claims = {row.claim_id: row for row in current.claims.claims}
-    results = _by_ref(previous.kept_results, previous.results)
-    inventories = _by_ref(previous.kept_inventories, (previous.inventory,))
+    results = by_ref(previous.kept_results, previous.results)
+    inventories = by_ref(previous.kept_inventories, (previous.inventory,))
     before, now, here = CallGraph(previous.inventory), CallGraph(current.inventory), previous.inventory.ref
     history = []
     for row in current.results:
@@ -325,13 +326,13 @@ def complete_bundle(current: RoundBundle, previous: RoundBundle | None) -> Round
     named = {row.proposition for row in (*current.results, *kept_results.values()) if row.proposition}
     records = {use.record for row in kept_results.values() for use in row.correspondence if use.record}
     proofs = {row.proof.proof_source_sha256 for row in (*current.results, *kept_results.values()) if row.proof}
-    propositions = {key: row for key, row in _by_ref(previous.propositions).items() if key in named}
+    propositions = {key: row for key, row in by_ref(previous.propositions).items() if key in named}
     done = replace(
-        current, propositions=tuple((propositions | _by_ref(current.propositions)).values()),
+        current, propositions=tuple((propositions | by_ref(current.propositions)).values()),
         history=tuple(history),
         kept_inventories=tuple(inventories[key] for key in dict.fromkeys(
             row.inventory for row in history if row.inventory)),
-        kept_correspondences=tuple(row for key, row in _by_ref(
+        kept_correspondences=tuple(row for key, row in by_ref(
             previous.kept_correspondences, previous.correspondences).items() if key in records),
         kept_results=tuple(kept_results.values()),
         sources={**{key: payload for key, payload in previous.sources.items() if key in proofs},

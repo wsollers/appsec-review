@@ -146,7 +146,8 @@ class Target:
     describes: V.DependencyKind | None = V.DependencyKind.DIRECT_CALLERS
     checker: Tool = field(default_factory=lambda: tool("checker"))
     earlier: Target | None = None
-    scope: tuple[str, str] = ("parse", "read_u16")
+    scope: tuple[str, ...] = ("parse", "read_u16")
+    kept: tuple[FunctionCorrespondence, ...] = ()
 
     def changed(self, name: str, *changed: FunctionFingerprint, removed: tuple[str, ...] = (),
                 **settings: Any) -> Target:
@@ -180,24 +181,23 @@ class Target:
         rows = {row.linkage_name: row for row in self.functions}
         return closed(ComponentContract(
             "packet", "Packet parsing", self.snapshot, "release",
-            tuple(ContractFunction(name, role, name, name, PATH, rows[name].start_line, rows[name].end_line,
-                                   needs if name == self.scope[0] else ())
-                  for name, role in zip(self.scope, (V.FunctionRole.ENTRY, V.FunctionRole.INTERNAL))
-                  if name in rows),
+            tuple(ContractFunction(name, V.FunctionRole.INTERNAL if index else V.FunctionRole.ENTRY, name, name, PATH,
+                                   rows[name].start_line, rows[name].end_line, () if index else needs)
+                  for index, name in enumerate(self.scope) if name in rows),
             (self.assumption,), ()))
 
     @property
     def manifest(self) -> ModelManifest:
         contract, graph = self.contract, self.graph
         rows = []
-        for item in contract.functions:
-            row = graph.rows[item.function_id]
-            modeled = item.function_id not in self.not_modeled
+        for key in sorted({key for item in contract.functions for key in graph.closure(item.function_id)}):
+            row = graph.rows[key]
+            modeled = key not in self.not_modeled
             rows.append(ModelFunction(
-                item.function_id, row.linkage_name, None, row.qualified_name, row.source_path,
+                key, row.linkage_name, None, row.qualified_name, row.source_path,
                 row.start_line, row.end_line, row.compiler_generated, row.outside,
                 V.FunctionModelStatus.MODELED if modeled else V.FunctionModelStatus.NOT_MODELED,
-                f"Model.{item.function_id}" if modeled else None,
+                f"Model.{key}" if modeled else None,
                 sha(f"model {graph.digest(V.DependencyKind.FUNCTION_CLOSURE, row.key)}") if modeled else None,
                 (ModelParameter("buffer", "const uint8_t *", "Buffer"),), "Result UInt16" if modeled else None,
                 row.callees, (), (V.ModelErrorKind.OUT_OF_BOUNDS_READ,),
@@ -216,7 +216,8 @@ class Target:
         """Correspondence evidence is kept from the earlier snapshot when nothing it rests on changed."""
         manifest = self.manifest
         bare = DecisionState(self.contract, manifest, self.graph, {}, self.checker, sha("settings"), sha("native"))
-        kept = self.earlier.state.correspondences if self.earlier else {}
+        kept = {**(self.earlier.state.correspondences if self.earlier else {}),
+                **{row.function_id: row for row in self.kept}}
         records = {key: row for key, row in kept.items() if manifest.function(key) and not compare_dependencies(
             row.depends_on, correspondence_dependencies(key, bare))}
         records |= {row.function_id: closed(FunctionCorrespondence(

@@ -1,0 +1,354 @@
+"""One test for each kind of change to the target, and what must happen to the earlier records.
+
+``planned`` also saves the outcome of every plan as the next round, so the bundle's own rules check
+the decisions that the planner kept or withdrew.
+"""
+from __future__ import annotations
+
+from dataclasses import replace
+
+import pytest
+
+from appsec_review.lean.determination import vocabulary as V
+from appsec_review.lean.determination.acceptance import undecided
+from appsec_review.lean.determination.bundle import RoundBundle
+from appsec_review.lean.determination.claims import Claim
+from appsec_review.lean.determination.identity import OutsideSource, SourceLocation
+from appsec_review.lean.determination.inventory import FunctionFingerprint, IncompleteUnit
+from appsec_review.lean.determination.result import DeterminationResult, EarlierDecision
+from appsec_review.lean.determination.upkeep import UpkeepAction as A
+from appsec_review.lean.determination.upkeep import UpkeepPlan, plan_upkeep
+from appsec_review.lean.determination.vocabulary import DependencyKind as K
+from appsec_review.lean.determination.vocabulary import ItemKind as I
+from tests.unit.lean_determination.examples import (
+    FUNCTIONS,
+    PATH,
+    Target,
+    claim,
+    confirmed,
+    finished,
+    follows,
+    freeze,
+    function,
+    refuted,
+    removed,
+    sha,
+    tool,
+)
+
+READ, PARSE, SERVE = FUNCTIONS
+PARSE_AGAIN = function("parse", 11, "parse again", ("read_u16",))
+SERVE_ALONE = function("serve", 11, "serve alone", ("read_u16",))
+IMAGE = OutsideSource("build image", sha("image"))
+
+
+def decided(target: Target, *rows: Claim, previous: RoundBundle | None = None, make=refuted) -> RoundBundle:
+    """A round that decides every claim. The first is about ``parse`` unless it names something else."""
+    rows = rows or (claim(target),)
+    stated = tuple(freeze(target, row, function_id=row.locations[0].function or "parse") for row in rows)
+    results = tuple(make(target, row, proposition) for row, proposition in zip(rows, stated))
+    return finished(target, rows, stated, tuple(follows(row, previous) for row in results) if previous else results,
+                    previous)
+
+
+def plan_for(previous: RoundBundle, target: Target) -> UpkeepPlan:
+    return plan_upkeep(previous, replace(target.state, correspondences={}))
+
+
+def saved(plan: UpkeepPlan, previous: RoundBundle, target: Target, *done: DeterminationResult) -> RoundBundle:
+    """The next round: what the plan settled, the results in ``done``, and a failed attempt at the rest."""
+    made = {row.claim.id: row for row in done}
+    results = []
+    for row in plan.claims:
+        this = row.followed.claim
+        results.append(row.result or made.get(this.claim_id) or follows(
+            undecided(this, V.UndecidedReason.TOOL_FAILURE, "The prover stopped."), previous))
+    return finished(replace(target, kept=plan.correspondences), tuple(row.followed.claim for row in plan.claims), (),
+                    tuple(results), previous)
+
+
+def planned(previous: RoundBundle, target: Target) -> UpkeepPlan:
+    plan = plan_for(previous, target)
+    assert [row.followed.claim.claim_id for row in plan.claims] == [row.claim_id for row in previous.claims.claims]
+    saved(plan, previous, target)
+    return plan
+
+
+def actions(plan: UpkeepPlan) -> dict[tuple[I, str], A]:
+    return {(row.kind, row.subject): row.action for row in plan.items}
+
+
+def test_nothing_used_changed_carries_everything_over_with_the_reason() -> None:
+    one = Target()
+    first = decided(one)
+    two = one.changed("two", function("unrelated", 31, "unrelated"))
+    plan = planned(first, two)
+    row = plan.claims[0]
+    assert {item.action for item in plan.items} == {A.KEEP}
+    assert (row.decision.action, row.outcome, row.reopened) == (A.KEEP, V.Outcome.REFUTED, ())
+    assert row.statement and row.statement.kept
+    assert row.result and row.result.basis is V.DecisionBasis.CARRIED_OVER
+    assert "dependencies are unchanged" in row.decision.reason
+    assert set(plan.correspondences) == set(first.correspondences) and plan.queue == ()
+
+
+@pytest.mark.parametrize("make", [refuted, confirmed], ids=["refuted", "confirmed"])
+@pytest.mark.parametrize("changed, callee_model", [
+    (PARSE_AGAIN, A.KEEP),
+    (function("read_u16", 1, "read again"), A.REDO),
+    (replace(PARSE, types_sha256=sha("other types")), A.KEEP),
+    (replace(PARSE, representation_sha256=sha("body with another constant")), A.KEEP),
+    (replace(PARSE, build_sha256=sha("other flags")), A.KEEP),
+], ids=["function", "callee", "type", "macro", "flag"])
+def test_changed_code_is_modeled_stated_and_decided_again(changed: FunctionFingerprint, callee_model: A, make) -> None:
+    one = Target()
+    first = decided(one, make=make)
+    plan = planned(first, one.changed("two", changed))
+    row = plan.claims[0]
+    assert actions(plan) == {
+        (I.MODEL, "parse"): A.REDO, (I.MODEL, "read_u16"): callee_model,
+        (I.CORRESPONDENCE, "parse"): A.REDO, (I.CORRESPONDENCE, "read_u16"): callee_model,
+        (I.ASSUMPTION, "caller-length"): A.KEEP}
+    assert row.statement and row.statement.action is A.REDO
+    assert row.decision.action is A.RECHECK and row.evidence == EarlierDecision.of(first.results[0], "round-one")
+    assert (row.outcome, plan.queue) == (V.Outcome.UNDECIDED, (row,))
+
+
+@pytest.mark.parametrize("caller", [function("serve_v2", 31, "another caller", ("parse",)),
+                                    function("serve", 21, "serve again", ("parse",))], ids=["new", "changed"])
+def test_caller_reopens_assumptions_about_calls_and_their_decisions(caller: FunctionFingerprint) -> None:
+    one = Target()
+    first = decided(one)
+    plan = planned(first, one.changed("two", caller))
+    assumption, row = plan.item(I.ASSUMPTION, "caller-length"), plan.claims[0]
+    assert assumption and assumption.action is A.RECHECK
+    assert [item.kind for item in assumption.changes] == [K.DIRECT_CALLERS]
+    # The code itself did not change, so its models and their tests stay.
+    assert {item.action for item in plan.items if item.kind is not I.ASSUMPTION} == {A.KEEP}
+    assert (row.decision.action, row.reopened) == (A.REDO, ("caller-length",))
+    assert (row.outcome, row.evidence, plan.queue) == (V.Outcome.UNDECIDED, None, (row,))
+
+
+@pytest.mark.parametrize("describes, changed", [
+    (K.FUNCTION_CLOSURE, function("read_u16", 1, "read again")), (K.TRANSITIVE_CALLERS, SERVE_ALONE),
+    (K.PROGRAM, function("unrelated", 31, "unrelated"))], ids=["callee", "callers", "program"])
+def test_changed_described_code_ends_the_approval(describes: K, changed: FunctionFingerprint) -> None:
+    one = Target(describes=describes)
+    plan = planned(decided(one), one.changed("two", changed))
+    item = plan.item(I.ASSUMPTION, "caller-length")
+    assert item and item.action is A.RECHECK and item.reason.startswith("its earlier approval no longer applies")
+    assert plan.claims[0].reopened == ("caller-length",) and plan.claims[0].decision.action is A.REDO
+
+
+def test_assumption_that_names_no_code_is_never_kept() -> None:
+    one = Target(describes=None)
+    plan = planned(decided(one), one.changed("two"))
+    item = plan.item(I.ASSUMPTION, "caller-length")
+    assert item and (item.action, plan.claims[0].decision.action) == (A.RECHECK, A.REDO)
+
+
+def test_moved_or_renamed_function_is_followed_then_treated_as_changed() -> None:
+    one = Target()
+    first = decided(one)
+    renamed = one.changed("two", function("parse_packet", 41, "parse", ("read_u16",)),
+                          function("serve", 21, "serve", ("parse_packet",)), removed=("parse",),
+                          scope=("parse_packet", "read_u16"))
+    plan = planned(first, renamed)
+    row = plan.claims[0]
+    assert (row.followed.status, row.followed.functions) == (V.TraceStatus.MOVED, ("parse_packet",))
+    assert row.followed.claim.locations[0].start_line == 44
+    assert actions(plan)[I.MODEL, "parse"] is A.REDO and actions(plan)[I.CORRESPONDENCE, "parse"] is A.REDO
+    assert (row.decision.action, row.outcome) == (A.REDO, V.Outcome.UNDECIDED)
+
+    moved = one.changed("two", replace(PARSE, source_path="src/other.cpp"))
+    row = planned(first, moved).claims[0]
+    assert row.followed.claim.locations[0].path == "src/other.cpp"
+    assert (row.decision.kept, row.outcome) == (False, V.Outcome.UNDECIDED)
+    assert K.CLAIM in {item.kind for item in row.decision.changes}
+
+
+def test_deleted_function_is_removed_and_searched_for_in_every_round() -> None:
+    one = Target()
+    bundle = first = decided(one)
+    target = one
+    for name in ("two", "three"):
+        target = target.changed(name, SERVE_ALONE, removed=("parse",), scope=("serve", "read_u16"))
+        plan = planned(bundle, target)
+        row = plan.claims[0]
+        assert (row.decision.action, row.outcome, plan.queue) == (A.REMOVED, V.Outcome.UNDECIDED, (row,))
+        assert row.inventory == first.inventory.ref
+        gone = follows(removed(target, bundle.claims.claims[0], one), bundle)
+        bundle = saved(plan, bundle, target, gone)
+        assert bundle.results[0].outcome is V.Outcome.CODE_REMOVED
+
+
+@pytest.mark.parametrize("name", ["parse", "read_u16"])
+def test_replacement_that_cannot_be_modeled_withdraws_the_decision(name: str) -> None:
+    one = Target()
+    first = decided(one)
+    old = {row.linkage_name: row for row in FUNCTIONS}[name]
+    # A function that calls something without a model has none either.
+    two = one.changed("two", replace(old, representation_sha256=sha("asm")), not_modeled=frozenset({name, "parse"}))
+    plan = planned(first, two)
+    row = plan.claims[0]
+    model = plan.item(I.MODEL, name)
+    assert model and model.action is A.REDO and "cannot be modeled" in model.reason
+    assert (row.decision.action, row.outcome, row.evidence) == (A.REDO, V.Outcome.UNDECIDED, None)
+    assert row.result and row.result.undecided_reason is V.UndecidedReason.FUNCTION_NOT_MODELED
+    assert row.result.basis is V.DecisionBasis.WITHDRAWN
+
+
+@pytest.mark.parametrize("callee, usable", [(READ, True), (function("read_u16", 1, "read again"), False)],
+                         ids=["everything_equal", "callee_changed_meanwhile"])
+def test_restored_code_uses_old_evidence_only_if_equal_and_run_again(callee: FunctionFingerprint, usable: bool) -> None:
+    one = Target()
+    first = decided(one)
+    two = one.changed("two", replace(SERVE_ALONE, callees=()), removed=("parse", "read_u16"), scope=("serve",))
+    second = saved(plan_for(first, two), first, two, follows(removed(two, first.claims.claims[0], one), first))
+    assert second.results[0].outcome is V.Outcome.CODE_REMOVED
+    three = one.changed("three", callee)
+    plan = planned(second, three)
+    row = plan.claims[0]
+    assert (row.outcome, plan.queue) == (V.Outcome.UNDECIDED, (row,))
+    if not usable:
+        assert (row.decision.action, row.evidence) == (A.REDO, None)
+        return
+    old = EarlierDecision.of(first.results[0], "round-one")
+    assert (row.decision.action, row.evidence, row.decision.changes) == (A.RECHECK, old, ())
+    assert set(plan.correspondences) == set(first.correspondences)
+    again = refuted(replace(three, kept=plan.correspondences), row.followed.claim, first.propositions[0])
+    third = saved(plan, second, three, follows(again, second, row.evidence))
+    assert third.results[0].basis is V.DecisionBasis.RECHECKED
+
+
+UNFINISHED = (IncompleteUnit("src/other.cpp", "a header is missing"),)
+
+
+@pytest.mark.parametrize("before, after", [((), UNFINISHED), (UNFINISHED, ())], ids=["now", "earlier"])
+def test_code_that_did_not_compile_makes_everything_unknown(before: tuple[IncompleteUnit, ...],
+                                                            after: tuple[IncompleteUnit, ...]) -> None:
+    one = Target(incomplete=before, describes=K.FUNCTION_CLOSURE)
+    plan = planned(decided(one), one.changed("two", incomplete=after))
+    row = plan.claims[0]
+    assert plan.items and not any(item.kept for item in plan.items) and plan.correspondences == ()
+    assert all(V.DependencyChangeKind.UNKNOWN in {change.change for change in item.changes} for item in plan.items)
+    assert not row.decision.kept and row.statement and not row.statement.kept
+    assert (row.outcome, plan.queue) == (V.Outcome.UNDECIDED, (row,))
+
+
+def test_missing_function_is_not_removed_while_part_of_the_target_did_not_compile() -> None:
+    one = Target()
+    two = one.changed("two", SERVE_ALONE, removed=("parse",), scope=("serve", "read_u16"), incomplete=UNFINISHED)
+    plan = planned(decided(one), two)
+    row = plan.claims[0]
+    assert (row.decision.action, actions(plan)[I.MODEL, "parse"]) == (A.UNTRACEABLE, A.UNTRACEABLE)
+    assert row.result and row.result.undecided_reason is V.UndecidedReason.CODE_NOT_TRACEABLE
+
+
+def test_function_that_now_comes_from_outside_the_target_is_unknown() -> None:
+    one = Target()
+    first = decided(one)
+    two = one.changed("two", replace(PARSE, outside=IMAGE), scope=("serve", "read_u16"))
+    plan = planned(first, two)
+    row = plan.claims[0]
+    assert (row.decision.action, row.outcome) == (A.UNTRACEABLE, V.Outcome.UNDECIDED)
+    assert row.result and row.result.undecided_reason is V.UndecidedReason.CODE_NOT_TRACEABLE
+    assert row.result.basis is V.DecisionBasis.WITHDRAWN
+    assert {actions(plan)[kind, "parse"] for kind in (I.MODEL, I.CORRESPONDENCE)} == {A.UNTRACEABLE}
+    # It is looked for again, from the inventory that last had it as target code.
+    second = saved(plan, first, two)
+    row = planned(second, one.changed("three")).claims[0]
+    assert (row.inventory, row.followed.status) == (first.inventory.ref, V.TraceStatus.PRESENT)
+    assert (row.decision.action, row.evidence, row.outcome) == (A.REDO, None, V.Outcome.UNDECIDED)
+
+
+def test_callee_that_now_comes_from_outside_the_target_keeps_nothing_that_uses_it() -> None:
+    """Its code, and so every digest, is the same as before."""
+    one = Target(scope=("parse",))
+    plan = planned(decided(one), one.changed("two", replace(READ, outside=IMAGE)))
+    row = plan.claims[0]
+    assert actions(plan)[I.MODEL, "read_u16"] is A.UNTRACEABLE
+    assert not actions(plan)[I.MODEL, "parse"] is A.KEEP and not actions(plan)[I.CORRESPONDENCE, "parse"] is A.KEEP
+    assert (row.decision.kept, row.outcome, plan.queue) == (False, V.Outcome.UNDECIDED, (row,))
+
+
+def test_caller_that_now_comes_from_outside_the_target_reopens_assumptions_about_calls() -> None:
+    one = Target()
+    plan = planned(decided(one), one.changed("two", replace(SERVE, outside=IMAGE)))
+    item, row = plan.item(I.ASSUMPTION, "caller-length"), plan.claims[0]
+    assert item and item.action is A.RECHECK
+    assert (row.decision.action, row.reopened, row.evidence) == (A.REDO, ("caller-length",), None)
+
+
+def test_changed_contract_or_lost_proof_leaves_no_evidence_to_run_again() -> None:
+    one = Target()
+    first, state = decided(one), replace(one.changed("two").state, correspondences={})
+    entry, *rest = state.contract.functions
+    needs = tuple(replace(item, lean_expr="length <= buffer.size") for item in entry.preconditions)
+    contract = replace(state.contract, functions=(replace(entry, preconditions=needs), *rest))
+    row = plan_upkeep(first, replace(
+        state, contract=contract, manifest=replace(state.manifest, contract=contract.ref))).claims[0]
+    assert K.CONTRACT_FUNCTION in {item.kind for item in row.decision.changes}
+    assert (row.decision.action, row.reopened, row.evidence) == (A.REDO, (), None)
+
+    row = plan_for(replace(first, sources={}), one.changed("two", checker=tool("checker", "2"))).claims[0]
+    assert [item.kind for item in row.decision.changes] == [K.CHECKER]
+    assert (row.decision.action, row.evidence) == (A.REDO, None)
+
+
+def test_code_moved_into_a_new_function_cannot_be_traced() -> None:
+    """``parse`` still exists, but the claimed code may now be in ``parse_body``."""
+    one = Target()
+    two = one.changed("two", function("parse", 11, "checks first", ("parse_body",)),
+                      function("parse_body", 31, "parse", ("read_u16",)))
+    row = planned(decided(one), two).claims[0]
+    assert (row.decision.action, row.outcome) == (A.UNTRACEABLE, V.Outcome.UNDECIDED)
+    assert "parse_body" in row.decision.reason
+
+
+def test_only_the_claims_a_change_reaches_are_decided_again() -> None:
+    one = Target()
+    reader = claim(one, claim_id="V-2", source_finding_id="V-2", title="Read past the end",
+                   locations=(SourceLocation(PATH, 4, None, None, "read_u16", sha("other line")),))
+    first = decided(one, claim(one), reader)
+    plan = planned(first, one.changed("two", PARSE_AGAIN))
+    changed, kept = plan.claim("V-1"), plan.claim("V-2")
+    assert changed and kept and (changed.decision.action, kept.decision.action) == (A.RECHECK, A.KEEP)
+    assert plan.queue == (changed,)
+
+
+def test_undecided_claim_is_kept_while_nothing_changes_and_never_regains_its_old_answer() -> None:
+    one = Target()
+    first = decided(one)
+    two = one.changed("two", PARSE_AGAIN)
+    this = plan_for(first, two).claims[0].followed.claim
+    proposition = freeze(two, this)
+    result = replace(refuted(two, this, proposition), outcome=V.Outcome.UNDECIDED, satisfiability=None, proof=None,
+                     sensitivity=None, undecided_reason=V.UndecidedReason.NO_PROOF_OR_COUNTEREXAMPLE)
+    second = finished(two, (this,), (proposition,), (follows(result, first),), first)
+    row = planned(second, two.changed("three")).claims[0]
+    assert (row.decision.action, row.outcome) == (A.KEEP, V.Outcome.UNDECIDED)
+
+
+def test_claim_that_was_never_matched_to_code_stays_undecided() -> None:
+    one = Target()
+    lost = claim(one, locations=(SourceLocation("src/missing.cpp", 5),))
+    result = undecided(lost, V.UndecidedReason.FUNCTION_NOT_IN_SCOPE, "Nothing is compiled there.")
+    first = finished(one, (lost,), (), (result,))
+    row = planned(first, one.changed("two")).claims[0]
+    assert (row.decision.action, row.outcome, row.inventory) == (A.UNTRACEABLE, V.Outcome.UNDECIDED, None)
+
+
+def test_inputs_that_do_not_belong_together_are_refused() -> None:
+    one = Target()
+    first, two = decided(one), one.changed("two", SERVE_ALONE)
+    current = replace(two.state, correspondences={})
+    stale = replace(current.contract, assumptions=one.contract.assumptions)
+    for state, message in (
+            (two.state, "must not be supplied"),
+            (replace(current, graph=one.graph), "different inventory"),
+            (replace(current, contract=one.contract), "different contract"),
+            (replace(current, contract=stale, manifest=replace(current.manifest, contract=stale.ref)),
+             "caller-length was not moved to the current code")):
+        with pytest.raises(ValueError, match=message):
+            plan_upkeep(first, state)
