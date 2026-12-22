@@ -4,7 +4,7 @@ kind: "generated"
 subsystem: "testing and operations"
 status: "current"
 jobs: []
-last reconciled: "c97f47ad0e9f3c5f115c90eab82dc98e239f2919"
+last reconciled: "5c9ed7fb2b00d37d161e309252a99b0868c28035"
 ---
 
 <!-- generated from: document frontmatter by scripts/generate-docs.py; do not edit -->
@@ -18,6 +18,7 @@ last reconciled: "c97f47ad0e9f3c5f115c90eab82dc98e239f2919"
 | [Incremental offline quality gates](../development/quality-gates.md) | testing and operations | current |
 | [Per-job output correctness, acceptance, and anti-regression](acceptance-and-regression-testing.md) | testing and operations | current |
 | [Commit-range review: code quality, tests, and documentation parity](commit-review-prompt.md) | testing and operations | current |
+| [Evaluation plan: does formalization have value?](formalization-value-evaluation.md) | testing and operations | current |
 | [Integration-tier walk: the per-job session brief for a review host (T-113)](integration-tier-walk-prompt.md) | testing and operations | current |
 | [The job-by-job pass: checklist](job-pass-checklist.md) | testing and operations | current |
 | [Local and Dagster parity, one job at a time](local-dagster-parity.md) | testing and operations | current |
