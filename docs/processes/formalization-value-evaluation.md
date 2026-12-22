@@ -188,11 +188,19 @@ The Smoke C++ labels were committed before this rule existed. The second agent's
 a separate file with its own hash, and any label they change is listed as a correction. The same file
 records whether each real Smoke C++ label has a trace from outside input.
 
+The second agent's answers for Smoke C++ disagreed with 8 of the 188 labels. No label changed. One moved
+from certain to judgment call, and the other seven already were judgment calls. 20 of the Smoke labels rest
+on a native run, and the rest on reading the source.
+
 What this weakens:
 
 - Agents can share blind spots. If the evaluator, the second agent and the pipeline misread the same
   code in the same way, a wrong decision is scored as right. True error rates may be higher than
   reported, mostly for labels based on reading.
+- The second agent and the baseline that reads the source are the same model, `claude-opus-5.6`, given
+  much the same task. Where a label rests on reading, that baseline may look better than it is. This
+  makes it harder for the pipeline to look better, not easier. DDNet labels rest on native runs and are
+  not affected.
 - A not-real label is weaker than a real one. A test shows that the inputs tried do not fail, not that
   no input does.
 - Moving unsettled disagreements out of the main results leaves the easier findings in them.
@@ -227,6 +235,8 @@ private label file. The scoring script refuses a label file whose hash is not re
 - Original record IDs stay in the private file, because they show what the review decided.
 - The offline CMake build and the container images use different versions of some libraries. Labels
   describe the container images. A finding whose answer differs between the two is a judgment call.
+- The storage image installs Flask 1.1.1, but the service needs 2.0 or later and does not start. Labels
+  for findings about storage describe its code as if it ran with a version that works.
 
 **DDNet fix history**
 
@@ -420,6 +430,8 @@ Yes in the "can confirm" column means under [the standard above](#what-a-confirm
   Otherwise it refutes the finding if CBMC or ESBMC has a valid refutation. Otherwise it is undecided.
 - **Native tests** used for sanitizers get the same check as a harness, and are recorded with their own
   engine name.
+- **KLEE** is not a baseline, because no job runs it yet. If a KLEE job exists before the pipeline first
+  runs on a list, it joins the combined check under the same rules as CBMC and ESBMC.
 
 GitHub's scan is a separate baseline for DDNet, described [below](#githubs-code-scanning). It reports
 possible issues and does not judge a given finding, so it cannot fill a row in this table.
@@ -732,3 +744,4 @@ own program counts as a pipeline confirmation.
 | 2026-12-22 | Published the DDNet fix-history list with 37 findings instead of the planned 40, and its label hash. Recorded how snapshots are delivered, that an agent sees only one snapshot per finding, and which build the labels describe. The minimum of 30 is unchanged | No |
 | 2026-12-22 | Fixed how the first AI review of DDNet is used while that run was still in progress: only beside the verdict on GitHub's alerts, never in a decision rule, and not as a source of findings. Recorded the CodeQL image. Rules and thresholds are unchanged | No |
 | 2026-12-22 | Added the scoring script and how to run it. It applies the rules above; rules and thresholds are unchanged | No |
+| 2026-12-22 | Added the second agent's Smoke C++ labels by hash, how often it disagreed, and the bias from using one model for both the second labels and the source-reading baseline. Fixed how storage findings are labelled, since that service does not start, and when KLEE would join the baselines. Rules and thresholds are unchanged | The source-reading baseline had answered both lists. Its answers are registered by hash and had not been compared with any label |
