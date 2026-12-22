@@ -1,0 +1,987 @@
+"""Translate one LLVM IR function into the model language, or say exactly why not.
+
+Every instruction either has a defined translation here or is refused with its source location.
+Nothing is approximated. A function that calls a refused function is refused too.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import re
+from dataclasses import dataclass, field
+from typing import Any
+
+from . import contracts
+from .llir import Function, Instr, IRSyntaxError, Layout, Module, Type, Value, type_text
+from .mir import E, Joint, Program, S, T, const, mk, simplify, var, width
+from .ssa import Graph, Refuse, callee_name, promote
+
+GLOBAL_LIMIT = 4096
+IDENT = re.compile(r"[^A-Za-z0-9_]+")
+RESERVED = {
+    *"abbrev and at attribute axiom by calc case class def deriving do else end example exists extends".split(),
+    *"for forall from fun have if import in inductive infix instance let lemma macro match mut mutual".split(),
+    *"namespace nomatch notation obtain of open opaque or partial postfix prefix private protected".split(),
+    *"return section set_option show sorry structure suffices syntax termination_by then theorem this".split(),
+    *"try unless unsafe universe using variable where while with catch finally true false not pure".split(),
+    *"run site fuel ext globals M Model CxxModel Ptr Site UB Mem Libc StdString Zlib BitVec Int Nat".split(),
+    *"addS subS mulS addU subU mulU udivC uremC sdivC sremC sdivExact shlC lshrC ashrC b2i Val".split(),
+    *"loadInt storeInt loadPtr storePtr ptrAdd ptrIndex ptrField ptrAddRaw checkIndex checkRef".split(),
+    *"ptrDiff ptrRel ptrEq alloca lifetimeStart lifetimeEnd withFrame copyParam some none".split(),
+}
+
+
+@dataclass(frozen=True)
+class Reason:
+    construct: str
+    detail: str
+    file: str
+    line: int
+    column: int
+
+
+@dataclass
+class Refused:
+    unit: str
+    symbol: str
+    reasons: list[Reason]
+
+
+@dataclass(frozen=True)
+class GlobalData:
+    """Constant storage. A byte value of 256 means indeterminate."""
+
+    name: str
+    align: int
+    data: tuple[int, ...]
+
+
+@dataclass
+class Translated:
+    unit: str
+    symbol: str
+    function: Function
+    program: Program
+    callees: list[tuple[str, str]] = field(default_factory=list)
+    contracts: list[str] = field(default_factory=list)
+    externals: dict[str, str] = field(default_factory=dict)
+    globals: dict[str, GlobalData] = field(default_factory=dict)
+
+
+class _Tainted(Exception):
+    """An operand comes from an instruction that was already refused."""
+
+
+@dataclass
+class Unit:
+    name: str
+    module: Module
+    layout: Layout
+
+
+class Project:
+    """Compiled translation units and the functions translated from them so far."""
+
+    def __init__(self) -> None:
+        self.units: dict[str, Unit] = {}
+        self.done: dict[tuple[str, str], Translated | Refused] = {}
+        self._active: list[tuple[str, str]] = []
+
+    def add_unit(self, name: str, text: str) -> Unit:
+        module = Module(text)
+        self.units[name] = Unit(name, module, Layout(module))
+        return self.units[name]
+
+    def find(self, unit: str, symbol: str) -> tuple[str, str] | None:
+        """The definition ``symbol`` refers to inside ``unit``: its own, else another unit's."""
+        own = self.units[unit].module
+        name = own.resolve(symbol)
+        if name in own.defines:
+            return unit, name
+        for other in sorted(self.units):
+            m = self.units[other].module
+            name = m.resolve(symbol)
+            if other != unit and name in m.defines and " internal " not in m.defines[name][0][:40]:
+                return other, name
+        return None
+
+    def translate(self, unit: str, symbol: str) -> Translated | Refused:
+        u = self.units[unit]
+        key = (unit, u.module.resolve(symbol))
+        if key in self.done:
+            return self.done[key]
+        fn = u.module.function(symbol)
+        if fn is None:
+            raise KeyError(f"{symbol} has no body in {unit}")
+        if key in self._active:
+            raise Refuse("recursion")
+        self._active.append(key)
+        try:
+            out = _Translator(self, u, fn).run()
+        finally:
+            self._active.pop()
+        self.done[key] = out
+        return out
+
+    def refuse_recursion(self, unit: str, symbol: str) -> Refused:
+        """Record a function that cannot be modeled because it can call itself."""
+        module = self.units[unit].module
+        key = (unit, module.resolve(symbol))
+        fn = module.function(symbol)
+        file, line, column = (module.location(fn.dbg) if fn else None) or ("", 0, 0)
+        self.done[key] = Refused(*key, [Reason("recursion", "the function can call itself", file, line, column)])
+        return self.done[key]
+
+
+def ident(text: str) -> str:
+    s = IDENT.sub("_", text).strip("_") or "x"
+    if s[0].isdigit():
+        s = "x" + s
+    return s
+
+
+def scalar(ty: Type) -> str:
+    if ty == ("ptr",):
+        return "p"
+    if ty == ("void",):
+        return "u"
+    if ty[0] == "int":
+        if ty[1] == 1:
+            return "b"
+        if ty[1] in (8, 16, 32, 64):
+            return f"i{ty[1]}"
+    if ty[0] == "float":
+        raise Refuse("floating point", detail=type_text(ty))
+    raise Refuse(f"value of type {type_text(ty)}")
+
+
+def nat(n: int) -> E:
+    return E("nat", "N", (), n)
+
+
+def onat(n: int | None) -> E:
+    return E("onat", "N?", (), n)
+
+
+def raw(text: str) -> E:
+    return E("raw", "raw", (), text)
+
+
+CMP = {"eq", "ne", "ult", "ule", "ugt", "uge", "slt", "sle", "sgt", "sge"}
+CHECKED = {("add", "nsw"): "addS", ("sub", "nsw"): "subS", ("mul", "nsw"): "mulS"}
+CHECKED |= {("add", "nuw"): "addU", ("sub", "nuw"): "subU", ("mul", "nuw"): "mulU"}
+STD_TYPEINFO = re.compile(r"_ZTISt(\d+)(\w+)$")
+DIRECTIVE = re.compile(rb"%([-+ #0]*)(\d+|\*)?(?:\.(\d+|\*)?)?(hh|h|ll|l|z|j|t)?([a-zA-Z%])")
+
+
+class _Translator:
+    def __init__(self, project: Project, unit: Unit, fn: Function) -> None:
+        self.p, self.u, self.fn = project, unit, fn
+        self.m, self.lay = unit.module, unit.layout
+        self.out = Translated(unit.name, fn.name, fn, Program(fn.name, [], "u", T([], ("ret", None))))
+        self.reasons: list[Reason] = []
+        self.env: dict[str, E] = {}
+        self.names: set[str] = set()
+        self.nonnull: set[str] = set()
+        self.stmts: list[S] = []
+        self.defs: dict[str, tuple[str, int, Instr]] = {}
+        self.uses: dict[str, list[tuple[str, int, Instr, int]]] = {}
+        self.deferred: dict[str, bool] = {}
+
+    # -- bookkeeping
+
+    def record(self, r: Refuse, dbg: int | None) -> None:
+        loc = self.m.location(r.dbg if r.dbg is not None else dbg) or self.m.location(self.fn.dbg) or ("", 0, 0)
+        reason = Reason(r.construct, r.detail, *loc)
+        if reason not in self.reasons:
+            self.reasons.append(reason)
+
+    def fresh(self, base: str) -> str:
+        base = ident(base)
+        if base in RESERVED:
+            base += "_"
+        name, k = base, 1
+        while name in self.names:
+            k += 1
+            name = f"{base}_{k}"
+        self.names.add(name)
+        return name
+
+    def emit(self, op: str, ty: Any, *args: E, dst: str | None = None, dbg: int | None = None) -> E:
+        self.stmts.append(S(op, dst, ty, args, dbg))
+        return var(dst, ty) if dst else E("unit", "u")
+
+    def bind(self, name: str, op: str, ty: Any, *args: E, dbg: int | None) -> E:
+        return self.emit(op, ty, *args, dst=self.fresh(name), dbg=dbg)
+
+    # -- whole function
+
+    def run(self) -> Translated | Refused:
+        fn = self.fn
+        try:
+            if fn.vararg:
+                raise Refuse("variadic function definition")
+            for q in fn.params:
+                ty = scalar(q.ty)
+                name = self.fresh((q.name or "arg").removesuffix(".coerce"))
+                self.out.program.params.append((name, ty))
+                self.env[q.name or ""] = var(name, ty)
+                if ty == "p" and ("nonnull" in q.attrs or "sret" in q.attrs or "byval" in q.attrs):
+                    self.nonnull.add(name)
+            self.out.program.ret = self.result_type(fn.ret)
+            graph = promote(fn)
+        except Refuse as r:
+            self.record(r, fn.dbg)
+            return Refused(self.u.name, fn.name, self.reasons)
+        self.g = graph
+        self.index(graph)
+        bodies: dict[str, list[S]] = {}
+        terms: dict[str, tuple[Any, ...]] = {}
+        exn: dict[str, str] = {}
+        phi_params: dict[str, list[tuple[str, Any]]] = {}
+        for n in graph.order:
+            phi_params[n] = []
+            for phi in graph.phis[n]:
+                try:
+                    ty = scalar(phi.ty)
+                except Refuse as r:
+                    self.record(r, None)
+                    ty = "?"
+                base = phi.name.split("#")[0].removesuffix(".addr")
+                name = self.fresh(base)
+                self.env[phi.name] = E("tainted") if ty == "?" else var(name, ty)
+                phi_params[n].append((name, ty))
+            if graph.blocks[n].instrs and graph.blocks[n].instrs[0].op == "landingpad":
+                exn[n] = self.fresh("exn")
+        for n in graph.order:
+            self.stmts = bodies[n] = []
+            terms[n] = ("tail", S("ub", None, "never", (raw(".unreachable"),)))
+            for ins in graph.blocks[n].instrs:
+                try:
+                    t = self.instr(ins, exn.get(n))
+                except _Tainted:
+                    t = None
+                    if ins.name:
+                        self.env[ins.name] = E("tainted")
+                except (Refuse, IRSyntaxError) as r:
+                    self.record(r if isinstance(r, Refuse) else Refuse(str(r)), ins.dbg)
+                    t = None
+                    if ins.name:
+                        self.env[ins.name] = E("tainted")
+                if t is not None:
+                    terms[n] = t
+                    break
+        if self.reasons:
+            return Refused(self.u.name, fn.name, self.reasons)
+        try:
+            self.assemble(graph, bodies, terms, exn, phi_params)
+        except Refuse as r:
+            self.record(r, None)
+            return Refused(self.u.name, fn.name, self.reasons)
+        simplify(self.out.program)
+        return self.out
+
+    def result_type(self, ty: Type) -> Any:
+        e = self.m.expand(ty)
+        if e[0] == "struct":
+            return tuple(scalar(f) for f in e[2])
+        if e[0] == "array":
+            return tuple(scalar(e[2]) for _ in range(e[1]))
+        return scalar(ty)
+
+    def index(self, g: Graph) -> None:
+        for n in g.order:
+            for i, ins in enumerate(g.blocks[n].instrs):
+                if ins.name:
+                    self.defs[ins.name] = (n, i, ins)
+                for k, v in enumerate(ins.args or []):
+                    if v.kind == "local":
+                        self.uses.setdefault(v.data, []).append((n, i, ins, k))
+                    elif v.kind in ("agg", "gep"):
+                        for x in v.data if v.kind == "agg" else v.data[2]:
+                            if x.kind == "local":
+                                self.uses.setdefault(x.data, []).append((n, i, ins, -1))
+            for phi in g.phis[n]:
+                for w in phi.incoming.values():
+                    if w is not None and w.kind == "local":
+                        self.uses.setdefault(w.data, []).append((n, -1, Instr("phi", ""), -1))
+
+    def assemble(
+        self,
+        g: Graph,
+        bodies: dict[str, list[S]],
+        terms: dict[str, tuple[Any, ...]],
+        exn: dict[str, str],
+        phi_params: dict[str, list[tuple[str, Any]]],
+    ) -> None:
+        rank = {n: i for i, n in enumerate(g.order)}
+        back: set[tuple[str, str]] = set()
+        for n in g.order:
+            for s in g.succ[n]:
+                if rank[s] <= rank[n]:
+                    if not g.dominates(s, n):
+                        raise Refuse("irreducible control flow")
+                    back.add((n, s))
+        headers = {s for _, s in back}
+        joint = {n for n in g.order if n in headers or sum((q, n) not in back for q in g.pred[n]) > 1}
+        trees: dict[str, T] = {}
+
+        def edge(a: str, b: str, extra: list[E]) -> T:
+            args = []
+            for phi in g.phis[b]:
+                v = phi.incoming.get(a)
+                if v is None:
+                    raise Refuse("value that is not assigned on every path")
+                args.append(self.val(v))
+            if (a, b) in back:
+                return T([], ("back", b, args + extra))
+            if b in joint:
+                return T([], ("jump", b, args + extra))
+            return trees[b]
+
+        for n in reversed(g.order):
+            t = terms[n]
+            if t[0] == "if":
+                t = ("if", t[1], edge(n, t[2], []), edge(n, t[3], []))
+            elif t[0] == "goto":
+                x = edge(n, t[1], [])
+                trees[n] = T(bodies[n] + x.stmts, x.term)
+                t = ()
+            elif t[0] == "switch":
+                t = ("switch", t[1], [(v, edge(n, b, [])) for v, b in t[2]], edge(n, t[3], []))
+            elif t[0] == "invoke":
+                pad = t[3]
+                name = self.fresh("e") if pad in joint else exn[pad]
+                extra = [var(name, "p")] if pad in joint else []
+                t = ("invoke", t[1], edge(n, t[2], []), name, edge(n, pad, extra))
+            if t:
+                trees[n] = T(bodies[n], t)
+            if n in joint:
+                params = phi_params[n] + ([(exn[n], "p")] if n in exn else [])
+                self.out.program.joints[n] = Joint(n, params, trees[n], n in headers)
+        self.out.program.entry = trees[g.order[0]]
+
+    # -- operands
+
+    def val(self, v: Value, allow: str = "") -> E:
+        if v.kind == "local":
+            e = self.env[v.data]
+            if e.op == "tainted":
+                raise _Tainted
+            if e.op == "ptrtoint" and allow != "ptrtoint":
+                raise Refuse("pointer converted to an integer")
+            if e.op == "tuple" and any(a.op == "hole" for a in e.args) and allow != "hole":
+                raise Refuse("indeterminate aggregate member")
+            return e
+        if v.kind == "int":
+            return const(v.data, scalar(v.ty))
+        if v.kind == "null":
+            return E("null", "p")
+        if v.kind == "global":
+            return self.global_ref(v.data)
+        if v.kind in ("undef", "poison"):
+            raise Refuse("undefined operand")
+        if v.kind == "float":
+            raise Refuse("floating point", detail=type_text(v.ty))
+        if v.kind == "gep":
+            src, _, args = v.data
+            base = self.val(args[0])
+            off, dyn, bad = self.offsets(src, args[1:], True)
+            if base.op != "glob" or dyn or bad:
+                raise Refuse("constant address expression")
+            size = len(self.out.globals[base.data[0]].data)
+            if not 0 <= base.data[1] + off <= size:
+                raise Refuse("constant address outside its object")
+            return E("glob", "p", (), (base.data[0], base.data[1] + off))
+        raise Refuse(f"{v.kind} operand of type {type_text(v.ty)}")
+
+    def global_ref(self, symbol: str) -> E:
+        name = self.m.resolve(symbol)
+        if name in self.m.defines or name in self.m.declares:
+            raise Refuse("function pointer value", detail=name)
+        gv = self.m.global_var(name)
+        if gv is None or gv.init is None:
+            raise Refuse("external global variable", detail=name)
+        if gv.thread_local:
+            raise Refuse("thread-local variable", detail=name)
+        if not gv.constant:
+            raise Refuse("mutable global variable", detail=name)
+        if self.lay.size(gv.ty) > GLOBAL_LIMIT:
+            raise Refuse("large constant table", detail=f"{name} has {self.lay.size(gv.ty)} bytes")
+        data = tuple(self.constant_bytes(gv.init, gv.ty))
+        key = name
+        if gv.private or name.startswith(".str"):
+            key = "const_" + hashlib.sha256(repr((gv.align, data)).encode()).hexdigest()[:12]
+        self.out.globals.setdefault(key, GlobalData(key, max(gv.align, 1), data))
+        return E("glob", "p", (), (key, 0))
+
+    def constant_bytes(self, v: Value, ty: Type) -> list[int]:
+        ty = self.m.expand(ty)
+        n = self.lay.size(ty)
+        if v.kind in ("zero", "null"):
+            return [0] * n
+        if v.kind in ("undef", "poison"):
+            return [256] * n
+        if v.kind == "int":
+            return list((v.data % (1 << (8 * n))).to_bytes(n, "little"))
+        if v.kind == "bytes":
+            return list(v.data)
+        if v.kind == "agg":
+            out = [256] * n
+            if ty[0] == "array":
+                offs = [i * self.lay.size(ty[2]) for i in range(ty[1])]
+                tys = [ty[2]] * ty[1]
+            else:
+                offs, tys = self.lay.fields(ty), list(ty[2])
+            for off, t, x in zip(offs, tys, v.data, strict=True):
+                b = self.constant_bytes(x, t)
+                out[off : off + len(b)] = b
+            return out
+        raise Refuse("constant that contains an address", detail=type_text(ty))
+
+    # -- addresses
+
+    def offsets(
+        self, src: Type, idx: list[Value], past: bool
+    ) -> tuple[int, list[tuple[E, int]], list[tuple[E, int, bool]]]:
+        """Constant offset, scaled dynamic indices, and array indices that need a check."""
+        total = 0
+        dyn: list[tuple[E, int]] = []
+        checks: list[tuple[E, int, bool]] = []
+        ty: Type | None = None
+        for k, v in enumerate(idx):
+            if ty is None:
+                scale, bound, nxt = self.lay.size(src), None, src
+            else:
+                ty = self.m.expand(ty)
+                if ty[0] == "struct":
+                    if v.kind != "int":
+                        raise Refuse("variable structure index")
+                    total += self.lay.fields(ty)[v.data]
+                    ty = ty[2][v.data]
+                    continue
+                if ty[0] != "array":
+                    raise Refuse(f"index into {type_text(ty)}")
+                scale, bound, nxt = self.lay.size(ty[2]), ty[1], ty[2]
+            e = mk("toInt", "Z", self.val(v))
+            last = k == len(idx) - 1
+            if bound is not None and bound > 1:
+                ok = e.op == "const" and 0 <= e.data < bound + int(last and past)
+                if not ok:
+                    checks.append((e, bound, last and past))
+            if e.op == "const":
+                total += e.data * scale
+            elif scale:
+                dyn.append((e, scale))
+            ty = nxt
+        return total, dyn, checks
+
+    @staticmethod
+    def is_address_use(ins: Instr, k: int) -> bool:
+        return (ins.op == "load" and k == 0) or (ins.op == "store" and k == 1)
+
+    def defer(self, name: str) -> bool:
+        """Whether every use of this address is an access that checks its own bounds, right away."""
+        if name in self.deferred:
+            return self.deferred[name]
+        self.deferred[name] = False
+        uses = self.uses.get(name, [])
+        ok = bool(uses)
+        block, start, _ = self.defs[name]
+        code = self.g.blocks[block].instrs
+        for b, i, ins, k in uses:
+            if b != block or any(x.op in ("call", "invoke") for x in code[start:i]):
+                ok = False
+            elif self.is_address_use(ins, k):
+                ty = ins.ty if ins.op == "load" else (ins.args or [])[0].ty
+                ok = ok and ty is not None and ty[0] in ("int", "ptr")
+            elif ins.op == "getelementptr" and k == 0 and ins.name:
+                rest = (ins.args or [])[1:]
+                ok = ok and "inbounds" in ins.flags and all(a.kind == "int" and a.data >= 0 for a in rest)
+                ok = ok and rest[0].data == 0 and self.defer(ins.name)
+            else:
+                ok = False
+        self.deferred[name] = ok
+        return ok
+
+    def gep(self, ins: Instr) -> E:
+        args = ins.args or []
+        name = ins.name or ""
+        if any(a.ty[0] == "vector" for a in args):
+            raise Refuse("vector instruction")
+        base = self.val(args[0])
+        home = self.defs[name][0]
+        element = any(
+            b == home
+            and (self.is_address_use(u, k) or (u.op == "getelementptr" and k == 0 and len(u.args or []) > 2))
+            for b, _, u, k in self.uses.get(name, [])
+        )
+        off, dyn, checks = self.offsets(ins.info["source"], args[1:], not element)
+        for e, bound, past in checks:
+            self.emit("checkIndex", "u", e, nat(bound), raw("true" if past else "false"), dbg=ins.dbg)
+        if not dyn and off == 0:
+            return base
+        if base.op == "glob" and not dyn and 0 <= base.data[1] + off <= len(self.out.globals[base.data[0]].data):
+            return E("glob", "p", (), (base.data[0], base.data[1] + off))
+        z = const(off, "Z") if off or not dyn else None
+        for e, scale in reversed(dyn):
+            t = e if scale == 1 else E("zmul", "Z", (e, const(scale, "Z")))
+            z = t if z is None else E("zadd", "Z", (t, z))
+        assert z is not None
+        op = "ptrAddRaw"
+        if "inbounds" in ins.flags:
+            op = "ptrAdd"
+            if self.defer(name):
+                op = "ptrIndex"
+                b = args[0]
+                if b.kind == "local" and self.deferred.get(b.data) and self.defs[b.data][2].op == "getelementptr":
+                    op, z = "ptrField", nat(off)
+        r = self.bind(name, op, "p", base, z, dbg=ins.dbg)
+        if base.op == "var" and base.data in self.nonnull:
+            self.nonnull.add(r.data)
+        return r
+
+    def member_limit(self, v: Value) -> int | None:
+        """Bytes left in the array member an argument decayed from."""
+        d = self.defs.get(v.data) if v.kind == "local" else None
+        if d is None or d[2].op != "getelementptr" or not d[2].args:
+            return None
+        ty: Type | None = None
+        left = None
+        for k, a in enumerate(d[2].args[1:]):
+            left = None
+            if k == 0:
+                ty = d[2].info["source"]
+                continue
+            assert ty is not None
+            ty = self.m.expand(ty)
+            if a.kind != "int":
+                return None
+            if ty[0] == "array":
+                if ty[1] > 1:
+                    left = (ty[1] - a.data) * self.lay.size(ty[2])
+                ty = ty[2]
+            else:
+                ty = ty[2][a.data]
+        return left
+
+    # -- memory
+
+    def check_coerced(self, p: Value, ty: Type) -> None:
+        """Clang loads small aggregates as integers. That must not read padding."""
+        ins = self.g.slots.get(p.data) if p.kind == "local" else None
+        whole = self.m.expand(ty)[0] in ("struct", "array")
+        if ins is None:
+            if whole:
+                raise Refuse("aggregate load", detail=type_text(ty))
+            return
+        have = ins.info["alloc"]
+        if have == ty:
+            return
+        solid = {off + i for off, t in self.lay.leaves(have) for i in range(self.lay.size(t))}
+        need = {off + i for off, t in self.lay.leaves(ty) for i in range(self.lay.size(t))}
+        if not need <= solid:
+            raise Refuse("aggregate passed in registers with padding", detail=type_text(have))
+
+    def load(self, ins: Instr) -> E:
+        if ins.flags:
+            raise Refuse(f"{'atomic' if 'atomic' in ins.flags else 'volatile'} access")
+        if (ins.name or "").startswith("bf."):
+            raise Refuse("bit-field")
+        assert ins.args and ins.ty
+        p = ins.args[0]
+        self.check_coerced(p, ins.ty)
+        base = self.val(p)
+        al = ins.info.get("align", 1)
+        ty = self.m.expand(ins.ty)
+        if ty[0] not in ("struct", "array"):
+            return self.load_scalar(ins.name or "x", base, ty, al, ins.dbg)
+        out = []
+        for off, t in self.lay.leaves(ty):
+            q = self.bind("field", "ptrIndex", "p", base, const(off, "Z"), dbg=ins.dbg) if off else base
+            a = min(al, off & -off) if off else al
+            out.append(self.load_scalar(ins.name or "x", q, t, a, ins.dbg))
+        return E("tuple", tuple(e.ty for e in out), tuple(out))
+
+    def load_scalar(self, name: str, p: E, ty: Type, al: int, dbg: int | None) -> E:
+        t = scalar(ty)
+        if t == "p":
+            return self.bind(name, "loadPtr", "p", p, nat(al), dbg=dbg)
+        if t == "b":
+            byte = self.bind(name, "loadInt", "i8", nat(1), p, nat(al), dbg=dbg)
+            self.emit("checkBool", "u", byte, dbg=dbg)
+            return mk("trunc", "b", byte)
+        return self.bind(name, "loadInt", t, nat(width(t) // 8), p, nat(al), dbg=dbg)
+
+    def store(self, ins: Instr) -> None:
+        if ins.flags:
+            raise Refuse(f"{'atomic' if 'atomic' in ins.flags else 'volatile'} access")
+        assert ins.args
+        v, p = ins.args
+        e, base = self.val(v), self.val(p)
+        al = ins.info.get("align", 1)
+        parts: list[tuple[int, E]] = [(0, e)]
+        if isinstance(e.ty, tuple):
+            offs = [off for off, _ in self.lay.leaves(v.ty)]
+            parts = [(off, mk("proj", t, e, data=i)) for i, (off, t) in enumerate(zip(offs, e.ty, strict=True))]
+        for off, x in parts:
+            q = self.bind("field", "ptrIndex", "p", base, const(off, "Z"), dbg=ins.dbg) if off else base
+            a = min(al, off & -off) if off else al
+            if x.ty == "p":
+                self.emit("storePtr", "u", q, x, nat(a), dbg=ins.dbg)
+            else:
+                x = mk("b2i", "i8", x) if x.ty == "b" else x
+                self.emit("storeInt", "u", nat(width(x.ty) // 8), q, x, nat(a), dbg=ins.dbg)
+
+    # -- instructions
+
+    def define(self, ins: Instr, e: E) -> None:
+        """Name a pure result; the simplifier inlines it again when it is used once."""
+        assert ins.name
+        if e.atom or e.op in ("tuple", "ptrtoint", "glob"):
+            self.env[ins.name] = e
+            return
+        name = self.fresh(ins.name)
+        self.stmts.append(S("let", name, e.ty, (e,), ins.dbg))
+        self.env[ins.name] = var(name, e.ty)
+
+    def instr(self, ins: Instr, exn: str | None) -> tuple[Any, ...] | None:
+        if ins.args is None:
+            raise Refuse("unsupported instruction", detail=ins.info.get("syntax", ins.op))
+        op = ins.op
+        a = ins.args
+        if op in ("add", "sub", "mul", "udiv", "sdiv", "urem", "srem", "shl", "lshr", "ashr", "and", "or", "xor"):
+            self.arith(ins)
+        elif op in ("zext", "sext", "trunc"):
+            assert ins.ty
+            x, t = self.val(a[0]), scalar(ins.ty)
+            if x.ty == "b":
+                if op == "zext":
+                    self.define(ins, mk("b2i", t, x))
+                else:
+                    self.define(ins, mk("ite", t, x, const(-1, t), const(0, t)))
+            else:
+                self.define(ins, mk(op, t, x))
+        elif op == "ptrtoint":
+            if ins.ty != ("int", 64):
+                raise Refuse("pointer converted to an integer")
+            self.define(ins, E("ptrtoint", "i64", (self.val(a[0]),)))
+        elif op == "inttoptr":
+            raise Refuse("integer converted to a pointer")
+        elif op == "bitcast":
+            raise Refuse("bitcast")
+        elif op == "icmp":
+            self.compare(ins)
+        elif op == "select":
+            assert ins.ty
+            self.define(ins, mk("ite", scalar(ins.ty), *(self.val(x) for x in a)))
+        elif op == "alloca":
+            if a and not (a[0].kind == "int" and a[0].data == 1):
+                raise Refuse("variable-length array")
+            size = self.lay.size(ins.info["alloc"])
+            if size > 1 << 20:
+                raise Refuse("large stack object", detail=f"{size} bytes")
+            name = (ins.name or "tmp").removesuffix(".addr")
+            e = self.bind(name, "alloca", "p", nat(size), nat(ins.info.get("align", 1)), dbg=ins.dbg)
+            self.nonnull.add(e.data)
+            self.env[ins.name or ""] = e
+            self.out.program.frame = True
+        elif op == "load":
+            self.env[ins.name or ""] = self.load(ins)
+        elif op == "store":
+            self.store(ins)
+        elif op == "getelementptr":
+            self.env[ins.name or ""] = self.gep(ins)
+        elif op == "extractvalue":
+            if len(ins.info["index"]) != 1:
+                raise Refuse("nested aggregate value")
+            x = self.val(a[0], "hole")
+            i = ins.info["index"][0]
+            r = x.args[i] if x.op == "tuple" else mk("proj", x.ty[i], x, data=i)
+            if r.op == "hole":
+                raise Refuse("indeterminate aggregate member")
+            self.define(ins, r)
+        elif op == "insertvalue":
+            if len(ins.info["index"]) != 1 or not ins.ty:
+                raise Refuse("nested aggregate value")
+            tys = self.result_type(ins.ty)
+            if a[0].kind in ("undef", "poison"):
+                parts = [E("hole", t) for t in tys]
+            else:
+                x = self.val(a[0], "hole")
+                parts = list(x.args) if x.op == "tuple" else [mk("proj", t, x, data=i) for i, t in enumerate(tys)]
+            parts[ins.info["index"][0]] = self.val(a[1])
+            self.env[ins.name or ""] = E("tuple", tys, tuple(parts))
+        elif op == "call":
+            return self.do_call(ins)
+        elif op == "invoke":
+            s = self.call(ins)
+            if s is None:
+                return ("goto", ins.info["normal"])
+            if s.ty == "never":
+                s.ty = "u"
+            return ("invoke", s, ins.info["normal"], ins.info["unwind"])
+        elif op == "landingpad":
+            for k, v in ins.info["clauses"]:
+                if k == "filter":
+                    raise Refuse("exception specification")
+                if k == "catch" and v.kind != "null":
+                    raise Refuse("typed exception handler", detail=str(v.data))
+            self.env[ins.name or ""] = E("tuple", ("p", "i32"), (var(exn or "exn", "p"), const(0, "i32")))
+        elif op == "resume":
+            return ("throw", mk("proj", "p", self.val(a[0]), data=0))
+        elif op == "br":
+            targets = ins.info["targets"]
+            if len(targets) == 1 or targets[0] == targets[1]:
+                return ("goto", targets[0])
+            return ("if", self.val(a[0]), targets[0], targets[1])
+        elif op == "switch":
+            e = self.val(a[0])
+            return ("switch", e, [(x % (1 << width(e.ty)), b) for x, b in ins.info["cases"]], ins.info["default"])
+        elif op == "ret":
+            return ("ret", self.val(a[0]) if a else None)
+        elif op == "unreachable":
+            return ("tail", S("ub", None, "never", (raw(".unreachable"),), ins.dbg))
+        else:
+            raise Refuse(f"instruction {op}")
+        return None
+
+    def arith(self, ins: Instr) -> None:
+        assert ins.args and ins.ty
+        op, t = ins.op, scalar(ins.ty)
+        x, y = self.val(ins.args[0], "ptrtoint"), self.val(ins.args[1], "ptrtoint")
+        dst = ins.name or "x"
+        if x.op == "ptrtoint" or y.op == "ptrtoint":
+            if op != "sub" or x.op != y.op or ins.flags:
+                raise Refuse("pointer converted to an integer")
+            self.env[dst] = self.bind(dst, "ptrDiff", "i64", x.args[0], y.args[0], dbg=ins.dbg)
+            return
+        if t == "b" and op not in ("and", "or", "xor"):
+            raise Refuse("one-bit arithmetic")
+        flags = ins.flags & {"nsw", "nuw", "exact"}
+        if op in ("add", "sub", "mul") and flags:
+            if len(flags) > 1:
+                raise Refuse("combined overflow flags")
+            self.env[dst] = self.bind(dst, CHECKED[op, next(iter(flags))], t, x, y, dbg=ins.dbg)
+        elif op in ("udiv", "urem", "sdiv", "srem"):
+            if flags and op != "sdiv":
+                raise Refuse(f"exact {op}")
+            if y.op == "const" and y.data not in (0, (1 << width(t)) - 1) and not flags:
+                self.define(ins, mk(op, t, x, y))
+            else:
+                self.env[dst] = self.bind(dst, "sdivExact" if flags else op + "C", t, x, y, dbg=ins.dbg)
+        elif op in ("shl", "lshr", "ashr"):
+            if flags:
+                raise Refuse(f"flagged {op}")
+            if y.op == "const" and y.data < width(t):
+                self.define(ins, mk(op, t, x, y))
+            else:
+                self.env[dst] = self.bind(dst, op + "C", t, x, y, dbg=ins.dbg)
+        else:
+            self.define(ins, mk(op, t, x, y))
+
+    def compare(self, ins: Instr) -> None:
+        assert ins.args
+        pred = ins.info["pred"]
+        if pred not in CMP:
+            raise Refuse(f"comparison {pred}")
+        x, y = self.val(ins.args[0]), self.val(ins.args[1])
+        if x.ty != "p":
+            self.define(ins, mk(pred, "b", x, y))
+            return
+        if pred in ("eq", "ne"):
+            if x.op == "null":
+                x, y = y, x
+            if y.op == "null":
+                r = mk("isnull", "b", x)
+            else:
+                r = self.bind(ins.name or "c", "ptrEq", "b", x, y, dbg=ins.dbg)
+            self.define(ins, r if pred == "eq" else mk("not", "b", r))
+        elif pred in ("ult", "ule", "ugt", "uge"):
+            self.env[ins.name or ""] = self.bind(ins.name or "c", "ptrRel", "b", raw(pred), x, y, dbg=ins.dbg)
+        else:
+            raise Refuse("signed pointer comparison")
+
+    # -- calls
+
+    def do_call(self, ins: Instr) -> tuple[Any, ...] | None:
+        s = self.call(ins)
+        if s is None:
+            return None
+        if s.ty == "never":
+            return ("tail", s)
+        self.stmts.append(s)
+        return None
+
+    def call(self, ins: Instr) -> S | None:
+        assert ins.args is not None and ins.ty is not None
+        name = callee_name(ins)
+        if not name:
+            raise Refuse("indirect call")
+        if name.startswith("llvm."):
+            return self.intrinsic(name, ins)
+        if name == "__cxa_throw":
+            ti = ins.args[1]
+            m = STD_TYPEINFO.match(str(ti.data))
+            ty = f"std::{m.group(2)}" if m and len(m.group(2)) == int(m.group(1)) else str(ti.data)
+            self.uses_contract(name)
+            return S("Libc.cxaThrow", None, "never", (self.val(ins.args[0]), raw(f'"{ty}"')), ins.dbg)
+        c = contracts.lookup(name)
+        if c is not None:
+            return self.contract(name, c, ins)
+        if name in ("__cxa_begin_catch", "__cxa_end_catch", "__cxa_rethrow"):
+            raise Refuse("exception handler")
+        if name.startswith("__cxa_guard"):
+            raise Refuse("function-local static with dynamic initialization")
+        ret = self.result_type(ins.ty)
+        args = []
+        target = self.p.find(self.u.name, name)
+        if target is not None:
+            sub = self.p.translate(*target)
+            if isinstance(sub, Refused):
+                r = sub.reasons[0]
+                where = f"{r.construct}{': ' + r.detail if r.detail else ''} at {r.file}:{r.line}"
+                raise Refuse("call to a function that is not modeled", detail=f"{target[1]} ({where})")
+            for v, at in zip(ins.args, ins.info["attrs"], strict=True):
+                e = self.argument(v, at, ins.dbg)
+                if "byval" in at:
+                    size = self.lay.size(at["byval"])
+                    e = self.bind("copy", "copyParam", "p", e, nat(size), nat(at.get("align", 1)), dbg=ins.dbg)
+                    self.out.program.frame = True
+                args.append(e)
+            if target not in self.out.callees:
+                self.out.callees.append(target)
+            for k, gd in sub.globals.items():
+                self.out.globals.setdefault(k, gd)
+            return self.result(ins, S("call", None, ret, (E("fn", "", (), target), *args), ins.dbg))
+        if isinstance(ret, tuple):
+            raise Refuse("external function returning an aggregate", detail=name)
+        for v, at in zip(ins.args, ins.info["attrs"], strict=True):
+            if "byval" in at:
+                raise Refuse("aggregate passed to an external function", detail=name)
+            args.append(self.argument(v, at, ins.dbg))
+        self.out.externals[name] = f"{type_text(ins.ty)} ({', '.join(type_text(v.ty) for v in ins.args)})"
+        op = {"p": "ext.ptr", "u": "ext.unit", "b": "ext.bool"}.get(ret, "ext.int")
+        return self.result(ins, S(op, None, ret, (raw(name), *args), ins.dbg))
+
+    def uses_contract(self, name: str) -> None:
+        if name not in self.out.contracts:
+            self.out.contracts.append(name)
+
+    def result(self, ins: Instr, s: S) -> S:
+        if s.ty not in ("u", "never"):
+            s.dst = self.fresh(ins.name or "ignored")
+            if ins.name:
+                self.env[ins.name] = var(s.dst, s.ty)
+        return s
+
+    def argument(self, v: Value, attrs: dict[str, Any], dbg: int | None) -> E:
+        e = self.val(v)
+        if e.ty == "p" and ("nonnull" in attrs or "dereferenceable" in attrs):
+            if not (e.op == "glob" or (e.op == "var" and e.data in self.nonnull)):
+                self.emit("checkRef", "u", e, dbg=dbg)
+        return e
+
+    def contract(self, name: str, c: contracts.Contract, ins: Instr) -> S:
+        assert ins.args is not None and ins.ty is not None
+        self.uses_contract(name)
+        out: list[E] = [raw(x) for x in c.pre]
+        limits: list[E] = []
+        if len(ins.args) < len(c.args.replace("f", "-")):
+            raise Refuse("declaration that disagrees with its contract", detail=name)
+        for i, (code, v) in enumerate(zip(c.args, ins.args, strict=False)):
+            if code == "-":
+                continue
+            if code == "f":
+                out.append(self.format(v, ins.args[i + 1 :]))
+                break
+            out.append(self.argument(v, ins.info["attrs"][i], ins.dbg))
+            if code == "d":
+                limits.append(onat(self.member_limit(v)))
+        if c.ret not in ("u", "never") and scalar(ins.ty) != c.ret:
+            raise Refuse("declaration that disagrees with its contract", detail=name)
+        return self.result(ins, S(c.op, None, c.ret, (*out, *limits), ins.dbg))
+
+    def format(self, v: Value, rest: list[Value]) -> E:
+        e = self.val(v)
+        if e.op != "glob":
+            raise Refuse("format string that is not a constant")
+        text = bytes(b % 256 for b in self.out.globals[e.data[0]].data[e.data[1] :]).split(b"\0")[0]
+        shown = text.decode("latin-1")
+        parts: list[E] = []
+        args = iter(rest)
+
+        def lit(b: bytes) -> None:
+            if b"%" in b and b != b"%":
+                raise Refuse("format directive", detail=shown)
+            if b:
+                parts.append(E("fmt.lit", "", (), b))
+
+        def take(kind: str) -> E:
+            x = next(args, None)
+            if x is None:
+                raise Refuse("format string with too few arguments", detail=shown)
+            y = self.val(x)
+            if y.ty != kind:
+                raise Refuse("format argument of the wrong type", detail=shown)
+            return y
+
+        pos = 0
+        for m in DIRECTIVE.finditer(text):
+            lit(text[pos : m.start()])
+            pos = m.end()
+            flags, wide, prec, size, conv = (g.decode() if g else "" for g in m.groups())
+            dotted = b"." in m.group(0)
+            ty = "i64" if size in ("l", "ll", "z", "j", "t") else "i32"
+            if m.group(0) == b"%%":
+                lit(b"%")
+            elif conv == "s" and not flags and not wide and not size:
+                if prec == "*":
+                    n = take("i32")
+                    parts.append(E("fmt.strPrec", "", (n, take("p"))))
+                elif dotted:
+                    parts.append(E("fmt.strPrec", "", (const(int(prec or 0), "i32"), take("p"))))
+                else:
+                    parts.append(E("fmt.str", "", (take("p"),)))
+            elif conv in "diuxX" and flags in ("", "0") and wide != "*" and not dotted and size not in ("h", "hh"):
+                x = take(ty)
+                parts.append(E(f"fmt.{'d' if conv in 'di' else conv}", "", (x,), (int(wide or 0), flags == "0")))
+            elif conv == "c" and not flags and not wide and not dotted and not size:
+                parts.append(E("fmt.chr", "", (take("i32"),)))
+            else:
+                raise Refuse("format directive", detail=m.group(0).decode("latin-1"))
+        if b"%" in text[pos:]:
+            raise Refuse("format directive", detail=shown)
+        lit(text[pos:])
+        return E("fmts", "", tuple(parts))
+
+    def intrinsic(self, name: str, ins: Instr) -> S | None:
+        assert ins.args is not None
+        a = ins.args
+        if name.startswith("llvm.lifetime."):
+            p = self.val(a[-1])
+            return S("lifetimeStart" if ".start" in name else "lifetimeEnd", None, "u", (p,), ins.dbg)
+        copy = re.match(r"llvm\.(memcpy|memmove|memset)\.p0(?:\.p0)?\.i64$", name)
+        if copy:
+            if a[3].data:
+                raise Refuse("volatile access")
+            op = copy.group(1)
+            lims = [onat(self.member_limit(v)) for v in (a[:1] if op == "memset" else a[:2])]
+            self.uses_contract(op)
+            return S(f"Libc.{op}", None, "u", (*(self.val(v) for v in a[:3]), *lims), ins.dbg)
+        if name == "llvm.ubsantrap":
+            kind = contracts.UBSAN_TRAPS.get(a[0].data, "trap")
+            return S("ub", None, "never", (raw(f".{kind}"),), ins.dbg)
+        if name == "llvm.trap":
+            return S("ub", None, "never", (raw(".trap"),), ins.dbg)
+        flow = re.match(r"llvm\.(umul|uadd|usub)\.with\.overflow\.i(32|64)$", name)
+        if flow:
+            x, y = self.val(a[0]), self.val(a[1])
+            op = flow.group(1)[1:]
+            t = f"i{flow.group(2)}"
+            self.env[ins.name or ""] = E("tuple", (t, "b"), (mk(op, t, x, y), E(f"{op}Over", "b", (x, y))))
+            return None
+        if name.startswith("llvm.expect."):
+            self.define(ins, self.val(a[0]))
+            return None
+        raise Refuse("compiler intrinsic", detail=name)

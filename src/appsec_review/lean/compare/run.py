@@ -1,0 +1,412 @@
+"""Run functions of one unit natively and as Lean models on the same inputs, and compare.
+
+The native side is the target's own code, built with its own flags plus address and
+undefined-behaviour sanitizers. Agreement on these inputs is test evidence for the model. It is not
+a proof that the model equals the C++.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import shutil
+from collections import Counter
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+
+from appsec_review.container_runtime.executor import ContainerExecutor, Mount
+from appsec_review.lean.extract.capture import Capture, native_request
+from appsec_review.lean.extract.leanprint import LeanModule
+from appsec_review.lean.extract.library import Key, LeanBuild, Library
+from appsec_review.lean.extract.translate import Refused, Translated
+
+from .calls import Entry, lean_driver, native_shims
+from .controls import choose, counting_printer
+from .inputs import Case as Input
+from .inputs import Generator, NoGenerator
+from .judge import Case, Run, Verdict, judge, parse, same_outcome
+
+RUNTIME = Path(__file__).resolve().parent / "native_runtime.cpp"
+SANITIZE = (
+    *("-fsanitize=address,undefined", "-fno-sanitize-recover=all", "-fsanitize-address-use-after-scope"),
+    *("-fsanitize-coverage=trace-pc-guard,pc-table", "-fno-omit-frame-pointer", "-g", "-w"),
+)
+LIBRARIES = ("-lz", "-lcrypto", "-lpthread", "-ldl")
+ALLOCATION_LIMIT_MB = 1
+FUEL = 1_000_000
+CASES_PER_COMMAND = 40_000
+DEALLOCATORS = {"_ZdlPv": "n", "_ZdlPvm": "n", "_ZdaPv": "a", "_ZdaPvm": "a", "free": "m", "realloc": "m"}
+
+
+@dataclass
+class ControlResult:
+    """A deliberately wrong model. ``differs`` is false when no case told it from the real model,
+    which says that the inputs never exercised the rule, or that the change makes no difference."""
+
+    name: str
+    detected: bool
+    differs: bool
+    example: str = ""
+
+
+@dataclass
+class Comparison:
+    """What happened for one function. ``reason`` is set when nothing was compared."""
+
+    key: Key
+    reason: str = ""
+    seed: int = 0
+    cases: int = 0
+    values: int = 0
+    errors: Counter[str] = field(default_factory=Counter)
+    inconclusive: Counter[str] = field(default_factory=Counter)
+    failed: Counter[str] = field(default_factory=Counter)
+    mismatches: list[tuple[str, str]] = field(default_factory=list)
+    mismatch_count: int = 0
+    controls: list[ControlResult] = field(default_factory=list)
+    covered: int = 0
+    regions: int = 0
+    lines_missed: list[int] = field(default_factory=list)
+    transcript_sha256: str = ""
+
+    @property
+    def compared(self) -> int:
+        return self.values + sum(self.errors.values()) + self.mismatch_count
+
+    @property
+    def tested(self) -> bool:
+        return (
+            not self.reason
+            and self.compared > 0
+            and not self.mismatch_count
+            and not self.failed
+            and self.covered > 0
+            and bool(self.wrong_models)
+            and all(c.detected for c in self.wrong_models)
+        )
+
+    @property
+    def wrong_models(self) -> list[ControlResult]:
+        """Controls that behaved differently from the model on some case. All must be detected."""
+        return [c for c in self.controls if c.differs]
+
+    @property
+    def unexercised(self) -> list[str]:
+        """Rules whose change went unseen because no case depended on it."""
+        return [c.name for c in self.controls if not c.differs]
+
+
+@dataclass(frozen=True)
+class Coverage:
+    """Basic blocks of the compared functions and which of them each native case ran."""
+
+    blocks: list[tuple[str, str, int]]
+    paths: list[list[int]]
+    taken: Mapping[str, int]
+
+    def of(self, symbol: str, cases: Iterable[str]) -> tuple[int, int, list[int]]:
+        """Blocks run by the given cases, all blocks, and the lines of blocks never run."""
+        mine = {i for i, b in enumerate(self.blocks) if b[0] == symbol}
+        hit = {i for p in {self.taken[c] for c in cases if c in self.taken} for i in self.paths[p]} & mine
+        return len(hit), len(mine), sorted({int(self.blocks[i][2]) for i in mine - hit})
+
+
+@dataclass
+class _Plan:
+    result: Comparison
+    translated: Translated
+    module: LeanModule
+    cases: list[Input]
+    variants: list[tuple[str, LeanModule]]
+
+
+class Comparer:
+    """Compares functions of captured units. ``build`` holds the compiled Lean modules."""
+
+    def __init__(
+        self, library: Library, capture: Capture, executor: ContainerExecutor, build: LeanBuild, work: Path
+    ) -> None:
+        self.library, self.capture, self.executor = library, capture, executor
+        self.build, self.work = build, work
+
+    # -- preparation
+
+    def heap(self, key: Key) -> str:
+        """The allocation kind of input buffers: the one the code under test releases memory as."""
+        kinds = Counter(DEALLOCATORS[c] for c in self.library.contracts(key) if c in DEALLOCATORS)
+        return kinds.most_common(1)[0][0] if kinds else "m"
+
+    def plan(self, key: Key, count: int, seed: int, controls: int) -> _Plan | Comparison:
+        result = Comparison(key, seed=seed)
+        t = self.library.translated(key)
+        if isinstance(t, Refused):
+            result.reason = f"not modeled: {t.reasons[0].construct}"
+            return result
+        externals = self.library.externals(key)
+        if externals:
+            result.reason = f"calls {', '.join(sorted(externals)[:3])}, which only an assumption describes"
+            return result
+        project = self.library.project
+        unit = project.units[t.unit]
+        related = []
+        for k in self.library.closure(key):
+            other = self.library.translated(k)
+            if isinstance(other, Translated) and k[0] == t.unit:
+                related.append(other.function)
+        try:
+            cases = Generator(unit.module, unit.layout, t.function, related, self.heap(key), seed).generate(count)
+            native_shims([(t.function, unit.layout)])
+        except NoGenerator as e:
+            result.reason = f"no input generator: {e}"
+            return result
+        module = self.library.module(key)
+        counted = counting_printer()
+        self.library.variant(key, "", counted)
+        variants = []
+        for n, (name, printer) in enumerate(choose(counted, controls)):
+            m = self.library.variant(key, f"_control{n}", printer)
+            text = m.text.replace("import CxxModel\n", "import CxxModel\nimport CxxModel.Wrong\n", 1)
+            variants.append((name, replace(m, text=text)))
+        return _Plan(result, t, module, cases, variants)
+
+    # -- the two runs
+
+    def native(
+        self, unit: str, plans: Sequence[_Plan], folder: Path, lines: Iterable[str]
+    ) -> tuple[dict[str, Run], Coverage]:
+        project = self.library.project
+        captured = self.capture.units[unit]
+        extra = self.linked_units(unit, plans)
+        internal = sorted(
+            {p.translated.symbol for p in plans if "internal" in p.translated.function.linkage}
+        )
+        rows = []
+        for n, name in enumerate([unit, *extra]):
+            u = self.capture.units[name]
+            rows.append(
+                {
+                    "name": name,
+                    "argv": [*u.argv, *SANITIZE],
+                    "cwd": u.cwd,
+                    "output": f"unit{n}.o",
+                    "globalize": internal if name == unit else [],
+                }
+            )
+        assert captured.ir_path is not None
+        shims = native_shims([(p.translated.function, project.units[unit].layout) for p in plans])
+        (folder / "shims.inc").write_text(shims)
+        shutil.copyfile(RUNTIME, folder / "native_runtime.cpp")
+        (folder / "cases.txt").write_text("\n".join(lines) + "\n")
+        result = native_request(
+            self.executor,
+            self.capture.source_root,
+            folder,
+            {
+                "operation": "compare",
+                "units": rows,
+                "runtime": "native_runtime.cpp",
+                "libraries": list(LIBRARIES),
+                "cases": "cases.txt",
+                "allocation_limit_mb": ALLOCATION_LIMIT_MB,
+                "timeout": 540,
+                "coverage_functions": sorted({p.translated.symbol for p in plans}),
+            },
+            [Mount(Path(h), t, True) for h, t in self.capture.mounts.items()],
+            "4g",
+        )
+        if "error" in result:
+            raise RuntimeError(f"{result['error']}: {result['detail'][-1500:]}")
+        runs = dict(parse(x) for x in (folder / "native.out").read_text().splitlines())
+        return runs, Coverage(result["blocks"], result["paths"], result["taken"])
+
+    def linked_units(self, unit: str, plans: Sequence[_Plan]) -> list[str]:
+        """Other units whose code the functions reach, including code a contract stands in for."""
+        project = self.library.project
+        out: set[str] = set()
+        for p in plans:
+            for k in self.library.closure(p.result.key):
+                t = self.library.translated(k)
+                assert isinstance(t, Translated)
+                for symbol in (*t.contracts, *(c for _, c in t.callees)):
+                    found = project.find(t.unit, symbol)
+                    if found and found[0] != unit:
+                        out.add(found[0])
+        return sorted(out)
+
+    def model(self, plans: Sequence[_Plan], folder: Path) -> tuple[dict[str, Run], dict[str, str]]:
+        """Run the models. The second result holds modules that Lean rejected."""
+        entries: list[Entry] = []
+        modules: dict[str, str] = {}
+        deps: list[str] = []
+        lines: list[str] = []
+        for n, p in enumerate(plans):
+            closure = [self.library.module(k) for k in self.library.closure(p.result.key)]
+            modules |= {m.name: m.text for m in closure}
+            deps += [m.name for m in closure]
+            for k, m in enumerate([p.module, *(m for _, m in p.variants)]):
+                modules[m.name] = m.text
+                fn = len(entries)
+                entries.append(Entry(p.translated, m))
+                lines += [c.line(f"{n}.{i}.{k}", fn) for i, c in enumerate(p.cases)]
+        self.build.add(modules)
+        rejected = self.build.compile([*sorted(modules), "CxxModel.Harness"])
+        good = [e if e.module.name not in rejected else None for e in entries]
+        kept = [e for e in good if e]
+        index = {fn: sum(1 for g in good[:fn] if g) for fn, g in enumerate(good) if g}
+        out: dict[str, Run] = {}
+        if not kept:
+            return out, rejected
+        deps = [d for d in deps if d not in rejected]
+        driver = self.build.folder / "Driver.lean"
+        driver.write_text(lean_driver(kept, [*deps, *(e.module.name for e in kept)], FUEL, ALLOCATION_LIMIT_MB << 20))
+        rows = []
+        for ln in lines:
+            cid, fn, rest = ln.split(" ", 2)
+            if int(fn) in index:
+                rows.append(f"{cid} {index[int(fn)]} {rest}")
+        for start in range(0, len(rows), CASES_PER_COMMAND):
+            chunk = rows[start : start + CASES_PER_COMMAND]
+            half = math.ceil(len(chunk) / 2)
+            for part, text in enumerate((chunk[:half], chunk[half:])):
+                (self.build.folder / f"cases{part}.txt").write_text("\n".join(text) + "\n" if text else "")
+                (self.build.folder / f"model{part}.txt").unlink(missing_ok=True)
+            script = " & ".join(
+                f"/opt/lean/bin/lean $LEAN_FLAGS --run Driver.lean cases{k}.txt model{k}.txt" for k in (0, 1)
+            )
+            done = self.build.run(["/bin/bash", "-c", f"{script} ; wait"])
+            for part in (0, 1):
+                file = self.build.folder / f"model{part}.txt"
+                text = file.read_text() if file.is_file() else ""
+                out |= dict(parse(x) for x in text.splitlines())
+                if half and not text:
+                    raise RuntimeError(f"the Lean driver failed: {(done.stdout + done.stderr)[-1500:]}")
+        return out, rejected
+
+    # -- comparison
+
+    def locate(self, plans: Sequence[_Plan]):
+        project = self.library.project
+        table: dict[str, tuple[str, LeanModule]] = {}
+        for p in plans:
+            for k in self.library.closure(p.result.key):
+                m = self.library.module(k)
+                table[m.name.removeprefix("Model.")] = (self.library.canonical(k)[0], m)
+            for _, m in p.variants:
+                table[m.name.removeprefix("Model.")] = (p.translated.unit, m)
+
+        def locate(site: tuple[str, int]) -> tuple[str, int] | None:
+            if site[0] not in table:
+                return None
+            unit, m = table[site[0]]
+            found = project.units[unit].module.location(m.sites[site[1]])
+            return (found[0], found[1]) if found else None
+
+        return locate
+
+    def compare(self, unit: str, symbols: Sequence[str], count: int, seed: int, controls: int = 12) -> list[Comparison]:
+        """Compare functions of one unit. Functions that cannot be compared come back with a reason."""
+        planned = [self.plan((unit, s), count, seed, controls) for s in symbols]
+        plans = [p for p in planned if isinstance(p, _Plan)]
+        out = [p for p in planned if isinstance(p, Comparison)]
+        if not plans:
+            return out
+        folder = self.work / hashlib.sha256(unit.encode()).hexdigest()[:12]
+        shutil.rmtree(folder, ignore_errors=True)
+        folder.mkdir(parents=True)
+        model, rejected = self.model(plans, folder)
+        lines = [c.line(f"{n}.{i}", n) for n, p in enumerate(plans) for i, c in enumerate(p.cases)]
+        native, coverage = self.native(unit, plans, folder, lines)
+        locate = self.locate(plans)
+        for n, p in enumerate(plans):
+            if p.module.name in rejected:
+                p.result.reason = f"Lean rejected the model: {rejected[p.module.name][:600]}"
+            else:
+                self.score(n, p, native, model, locate, rejected, coverage)
+            out.append(p.result)
+        return out
+
+    def score(
+        self,
+        n: int,
+        p: _Plan,
+        native: Mapping[str, Run],
+        model: Mapping[str, Run],
+        locate,
+        rejected: Mapping[str, str],
+        coverage: Coverage,
+    ) -> None:
+        r = p.result
+        missing = Run("harness", "no result line")
+        transcript = hashlib.sha256()
+        contracts = self.library.contracts(r.key)
+        differs: set[int] = set()
+        detected: dict[int, str] = {}
+        counted: list[str] = []
+        for i, case in enumerate(p.cases):
+            there = native.get(f"{n}.{i}", missing)
+            private = frozenset(b for b, x in enumerate(case.buffers) if x.private)
+            context = Case(len(case.buffers), private, contracts, locate)
+
+            def verdict(k: int, there: Run = there, i: int = i, context: Case = context) -> Verdict:
+                return judge(there, model.get(f"{n}.{i}.{k}", missing), model.get(f"{n}.{i}.{k}~"), context)
+
+            v = verdict(0)
+            r.cases += 1
+            transcript.update(f"{case.line(str(i), 0)}\0{v.result}\0{v.why}\n".encode())
+            if v.result == "value":
+                r.values += 1
+            elif v.result == "error":
+                r.errors[v.why] += 1
+            elif v.result == "inconclusive":
+                r.inconclusive[v.why] += 1
+            elif v.result == "failed":
+                r.failed[v.why] += 1
+            else:
+                r.mismatch_count += 1
+                if len(r.mismatches) < 20:
+                    r.mismatches.append((case.line(str(i), 0), v.why))
+            # Coverage counts only cases that were compared, so inconclusive ones cannot add to it.
+            if v.result in ("value", "error", "mismatch"):
+                counted.append(f"{n}.{i}")
+            here = model.get(f"{n}.{i}.0", missing)
+            differs |= {k for k in range(1, len(p.variants) + 1) if not same_outcome(here, model.get(f"{n}.{i}.{k}", missing))}
+            if v.result in ("value", "error"):
+                for k in [k for k in range(1, len(p.variants) + 1) if k not in detected]:
+                    w = verdict(k)
+                    if w.result == "mismatch":
+                        detected[k] = w.why
+        for k, (name, m) in enumerate(p.variants, 1):
+            if m.name in rejected:
+                r.controls.append(ControlResult(name, False, True, "Lean rejected the wrong model"))
+            else:
+                r.controls.append(ControlResult(name, k in detected, k in differs, detected.get(k, "")))
+        r.covered, r.regions, r.lines_missed = coverage.of(p.translated.symbol, counted)
+        r.transcript_sha256 = transcript.hexdigest()
+
+
+def describe(r: Comparison) -> dict:
+    """A JSON form of a comparison for logs and coverage tables."""
+    return {
+        "unit": r.key[0],
+        "symbol": r.key[1],
+        "tested": r.tested,
+        "reason": r.reason,
+        "cases": r.cases,
+        "values": r.values,
+        "errors": dict(sorted(r.errors.items())),
+        "inconclusive": dict(sorted(r.inconclusive.items())),
+        "failed": dict(sorted(r.failed.items())),
+        "mismatches": r.mismatch_count,
+        "examples": [w for _, w in r.mismatches[:5]],
+        "controls": [len(r.wrong_models), sum(c.detected for c in r.wrong_models)],
+        "missed": [c.name for c in r.wrong_models if not c.detected],
+        "unexercised": r.unexercised,
+        "coverage": [r.covered, r.regions],
+        "lines_missed": r.lines_missed,
+    }
+
+
+def dumps(results: Iterable[Comparison]) -> str:
+    return json.dumps([describe(r) for r in results], indent=1)

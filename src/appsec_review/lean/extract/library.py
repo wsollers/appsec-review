@@ -1,0 +1,266 @@
+"""Print models with everything they call, and compile them in the Lean image.
+
+Each module is stamped with a digest of its text, the stamps of its imports, the Lean image and the
+Lean options. A module whose stamp still matches is not compiled again.
+"""
+
+from __future__ import annotations
+
+import fcntl
+import hashlib
+import re
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from appsec_review.lean.runner import LeanCommandOutcome, LeanContainerRunner
+
+from .leanprint import LeanModule, Printer, function_name, print_function, unit_name
+from .translate import Project, Refuse, Refused, Translated
+
+SUPPORT = Path(__file__).resolve().parent / "support"
+#: One Lean container at a time on a host, whichever session or job starts it.
+LOCK = Path("/tmp/appsec-lean-container.lock")  # noqa: S108
+COMMAND_SECONDS = 180
+IMPORT = re.compile(r"^import (\S+)$", re.M)
+
+Key = tuple[str, str]
+
+
+class LeanBuildError(RuntimeError):
+    """The Lean image could not be used, as opposed to Lean rejecting a module."""
+
+
+@contextmanager
+def lean_lock() -> Iterator[None]:
+    with LOCK.open("a") as handle:
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        yield
+
+
+def short_name(translated: Translated, project: Project) -> str:
+    unit = project.units[translated.unit]
+    sub = unit.module.di(translated.function.dbg) or {}
+    return str(sub.get("name") or translated.symbol)
+
+
+@dataclass
+class Library:
+    """Lean modules for functions of a project, printed on demand.
+
+    ``canonical`` maps a definition to the one that stands for it, so that an inline function
+    compiled into many units is printed once.
+    """
+
+    project: Project
+    canonical: Callable[[Key], Key] = lambda key: key  # noqa: E731
+    modules: dict[Key, LeanModule] = field(default_factory=dict)
+
+    def translated(self, key: Key) -> Translated | Refused:
+        try:
+            return self.project.translate(*key)
+        except Refuse:
+            # Only a function inside a call cycle fails this way when asked for directly.
+            return self.project.refuse_recursion(*key)
+
+    def name(self, key: Key) -> str:
+        unit, symbol = self.canonical(key)
+        t = self.project.done[(unit, symbol)]
+        assert isinstance(t, Translated)
+        return f"Model.{unit_name(unit)}.{function_name(short_name(t, self.project), symbol)}"
+
+    def module(self, key: Key) -> LeanModule:
+        key = self.canonical(key)
+        if key not in self.modules:
+            t = self.translated(key)
+            if isinstance(t, Refused):
+                raise KeyError(f"{key[1]} is not modeled")
+            self.modules[key] = print_function(t, self.name(key), self.module)
+        return self.modules[key]
+
+    def variant(self, key: Key, suffix: str, printer: Printer) -> LeanModule:
+        """The function's own module printed with other rules. Everything it calls is unchanged."""
+        key = self.canonical(key)
+        t = self.translated(key)
+        assert isinstance(t, Translated)
+        return print_function(t, self.name(key) + suffix, self.module, printer)
+
+    def closure(self, key: Key) -> list[Key]:
+        """The function and every modeled function it can call, callees first."""
+        order: list[Key] = []
+        seen: set[Key] = set()
+
+        def visit(k: Key) -> None:
+            k = self.canonical(k)
+            if k in seen:
+                return
+            seen.add(k)
+            t = self.translated(k)
+            assert isinstance(t, Translated)
+            for c in t.callees:
+                visit(c)
+            order.append(k)
+
+        visit(key)
+        return order
+
+    def externals(self, key: Key) -> dict[str, str]:
+        """Functions without a body that the model can call only through a named assumption."""
+        out: dict[str, str] = {}
+        for k in self.closure(key):
+            t = self.translated(k)
+            assert isinstance(t, Translated)
+            out |= t.externals
+        return out
+
+    def contracts(self, key: Key) -> set[str]:
+        """Library functions the model describes with the support library's own rules."""
+        out: set[str] = set()
+        for k in self.closure(key):
+            t = self.translated(k)
+            assert isinstance(t, Translated)
+            out |= set(t.contracts)
+        return out
+
+
+def support_modules() -> dict[str, str]:
+    """Module name to source text of the support library."""
+    return {
+        ".".join(p.relative_to(SUPPORT).with_suffix("").parts): p.read_text()
+        for p in sorted(SUPPORT.rglob("*.lean"))
+    }
+
+
+def support_digest(modules: Mapping[str, str] | None = None) -> str:
+    h = hashlib.sha256()
+    for name, text in sorted((modules or support_modules()).items()):
+        h.update(f"{name}\0{hashlib.sha256(text.encode()).hexdigest()}\n".encode())
+    return h.hexdigest()
+
+
+BUILD = r"""
+cd /scratch || exit 2
+export LEAN_PATH=/scratch/out
+one() {
+  p=$1
+  mkdir -p "out/$(dirname "$p")"
+  rm -f "out/$p.failed"
+  if /opt/lean/bin/lean $LEAN_FLAGS -R . -o "out/$p.olean" -i "out/$p.ilean" "$p.lean" > "out/$p.log" 2>&1; then
+    mv "out/$p.want" "out/$p.stamp"
+  else
+    touch "out/$p.failed"
+  fi
+}
+export -f one
+export LEAN_FLAGS
+for level in build/level-*; do
+  xargs -r -P 2 -I{} bash -c 'one {}' < "$level"
+done
+"""
+
+
+class LeanBuild:
+    """A folder of Lean modules and what has been compiled from it."""
+
+    def __init__(self, runner: LeanContainerRunner, folder: Path) -> None:
+        self.runner, self.folder = runner, folder
+        self.texts: dict[str, str] = {}
+        self.stamps: dict[str, str] = {}
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "target").mkdir(exist_ok=True)
+        self.add(support_modules())
+
+    @property
+    def options(self) -> str:
+        return " ".join(self.runner.lean_flags())
+
+    def path(self, name: str) -> str:
+        return name.replace(".", "/")
+
+    def add(self, modules: Mapping[str, str]) -> None:
+        for name, text in modules.items():
+            if self.texts.get(name) == text:
+                continue
+            self.texts[name] = text
+            file = self.folder / (self.path(name) + ".lean")
+            file.parent.mkdir(parents=True, exist_ok=True)
+            if not file.is_file() or file.read_text() != text:
+                file.write_text(text)
+        self.stamps.clear()
+
+    def imports(self, name: str) -> list[str]:
+        return [i for i in IMPORT.findall(self.texts[name]) if i in self.texts]
+
+    def stamp(self, name: str) -> str:
+        if name not in self.stamps:
+            h = hashlib.sha256(f"{self.options}\0{self.runner.tool_id}\0".encode())
+            h.update(self.texts[name].encode())
+            for i in self.imports(name):
+                h.update(f"\0{i}={self.stamp(i)}".encode())
+            self.stamps[name] = h.hexdigest()
+        return self.stamps[name]
+
+    def ready(self, name: str) -> bool:
+        file = self.folder / "out" / (self.path(name) + ".stamp")
+        return file.is_file() and file.read_text() == self.stamp(name)
+
+    def run(self, argv: Sequence[str]) -> LeanCommandOutcome:
+        """One command in the Lean image, limited to `COMMAND_SECONDS`, with this folder as /scratch."""
+        with lean_lock():
+            out = self.runner.execute(
+                ["/usr/bin/timeout", str(COMMAND_SECONDS), *argv],
+                target_mount_dir=self.folder / "target",
+                scratch_dir=self.folder,
+                environment={"LEAN_PATH": "/scratch/out", "LEAN_FLAGS": self.options},
+            )
+        if out.status in ("image_unavailable", "execution_error"):
+            raise LeanBuildError(f"{out.status}: {out.error_detail}")
+        return out
+
+    def compile(self, names: Iterable[str]) -> dict[str, str]:
+        """Compile the named modules and their imports. Returns the errors of rejected modules."""
+        needed: dict[str, int] = {}
+
+        def level(name: str) -> int:
+            if name not in needed:
+                needed[name] = 1 + max((level(i) for i in self.imports(name)), default=-1)
+            return needed[name]
+
+        for n in names:
+            level(n)
+        failed: dict[str, str] = {}
+        while True:
+            for n in sorted(needed, key=lambda n: (needed[n], n)):
+                bad = next((i for i in self.imports(n) if i in failed), None)
+                if bad and n not in failed:
+                    failed[n] = f"imports {bad}, which Lean rejected"
+            todo = [n for n in needed if n not in failed and not self.ready(n)]
+            if not todo:
+                return failed
+            self._batch(todo, needed)
+            progress = [n for n in todo if self.ready(n)]
+            for n in todo:
+                base = self.folder / "out" / self.path(n)
+                if base.with_name(base.name + ".failed").is_file():
+                    failed[n] = base.with_name(base.name + ".log").read_text()[:4000]
+                    progress.append(n)
+            if not progress:
+                raise LeanBuildError(f"no module compiled within {COMMAND_SECONDS} s: {todo[:3]}")
+
+    def _batch(self, todo: list[str], level: Mapping[str, int]) -> None:
+        plan = self.folder / "build"
+        plan.mkdir(exist_ok=True)
+        for old in plan.glob("level-*"):
+            old.unlink()
+        for n in todo:
+            base = self.folder / "out" / self.path(n)
+            base.parent.mkdir(parents=True, exist_ok=True)
+            for suffix in (".failed", ".stamp"):
+                base.with_name(base.name + suffix).unlink(missing_ok=True)
+            base.with_name(base.name + ".want").write_text(self.stamp(n))
+        for k in sorted({level[n] for n in todo}):
+            rows = sorted(self.path(n) for n in todo if level[n] == k)
+            (plan / f"level-{k:04d}").write_text("\n".join(rows) + "\n")
+        (plan / "build.sh").write_text(BUILD)
+        self.run(["/bin/bash", "build/build.sh"])

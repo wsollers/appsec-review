@@ -1,0 +1,150 @@
+import CxxModel.Core
+/-!
+# CxxModel.Harness
+
+Reads generated cases, runs executable models on them and prints the outcome in the format of
+`native_runtime.cpp`. Used only for testing models against native code; no proof depends on it.
+-/
+
+namespace CxxModel.Harness
+
+abbrev P := StateT (List String) (Except String)
+
+def tok : P String := do
+  match ← get with
+  | [] => throw "unexpected end of case"
+  | t :: rest => set rest; pure t
+
+def nat : P Nat := do
+  let t ← tok
+  match t.toNat? with
+  | some n => pure n
+  | none => throw s!"not a number: {t}"
+
+def int : P Int := do
+  let t ← tok
+  match t.toInt? with
+  | some n => pure n
+  | none => throw s!"not an integer: {t}"
+
+def many (n : Nat) (p : P α) : P (List α) := (List.range n).mapM fun _ => p
+
+def hexDigit (c : Char) : Nat :=
+  if c.toNat < 58 then c.toNat - 48 else c.toNat - 87
+
+def hexNat (s : String) : Nat := s.toList.foldl (fun a c => 16 * a + hexDigit c) 0
+
+def decodeBytes : List Char → List Byte
+  | '?' :: '?' :: rest => .undef :: decodeBytes rest
+  | a :: b :: rest => .val (BitVec.ofNat 8 (16 * hexDigit a + hexDigit b)) :: decodeBytes rest
+  | _ => []
+
+def buffer : P Block := do
+  let k ← tok
+  let align ← nat
+  let size ← nat
+  let text ← tok
+  let links ← many (← nat) (do pure (← nat, ← nat, ← int))
+  let data := if text == "-" then Array.replicate size .undef else (decodeBytes text.toList).toArray
+  if data.size ≠ size then throw "buffer content does not match its size"
+  let data := links.foldl (fun d (l : Nat × Nat × Int) =>
+    Mem.writeAt d l.1 (ptrBytes (.loc (.dyn l.2.1) l.2.2))) data
+  let kind := if k == "n" then Kind.new else if k == "a" then .newArray else .malloc
+  pure { kind, align := max align 16, data }
+
+def argument : P Val := do
+  match ← tok with
+  | "i" => pure (.int 64 (BitVec.ofNat 64 (hexNat (← tok))))
+  | "p" => let b ← nat; pure (.ptr (.loc (.dyn b) (← int)))
+  | "n" => pure (.ptr .null)
+  | t => throw s!"unknown argument kind {t}"
+
+structure Case where
+  id : String
+  fn : Nat
+  blocks : List Block
+  args : List Val
+
+def case : P Case := do
+  let id ← tok
+  let fn ← nat
+  let blocks ← many (← nat) buffer
+  let args ← many (← nat) argument
+  pure { id, fn, blocks, args }
+
+def hexChar (n : Nat) : Char := Char.ofNat (if n < 10 then 48 + n else 87 + n)
+
+def hex2 (n : Nat) (acc : String) : String := (acc.push (hexChar (n / 16))).push (hexChar (n % 16))
+
+def showPtr : Ptr → String
+  | .null => "n"
+  | .loc (.dyn b) off => s!"p {b} {off}"
+  | .loc (.glob g) off => s!"p g:{g} {off}"
+
+def showVal : Val → String
+  | .unit => "u"
+  | .int _ v => "i " ++ String.ofList (Nat.toDigits 16 v.toNat)
+  | .ptr p => showPtr p
+
+def showBlock (i : Nat) (b : Block) : String := Id.run do
+  let mut out := s!" R {i} b {b.data.size} {if b.live then 1 else 0} "
+  if !b.live || b.data.size == 0 then return out ++ "- ]"
+  for x in b.data do
+    out := match x with
+      | .undef => out ++ "??"
+      | .val v => hex2 v.toNat out
+      | .frag _ _ => out ++ "pp"
+  for k in [0:b.data.size] do
+    if let .frag p 0 := b.data[k]! then
+      out := out ++ s!" {k} {(showPtr p).drop 2}"
+  return out ++ " ]"
+
+def showMem (m : Mem) : String := Id.run do
+  let mut out := ""
+  for i in [0:m.dyn.size] do
+    let b := m.dyn[i]!
+    match b.kind with
+    | .stack | .exn _ => pure ()
+    | _ => out := out ++ showBlock i b
+  return out
+
+def exnType (m : Mem) : Ptr → String
+  | .loc b _ => match m.block? b with
+    | some { kind := .exn ty, .. } => ty.replace " " "_"
+    | _ => "unknown"
+  | .null => "unknown"
+
+def showOutcome : Outcome (List Val) → String
+  | .ok [] m => s!"ok u{showMem m}"
+  | .ok vs m => s!"ok {" ".intercalate (vs.map showVal)}{showMem m}"
+  | .threw p m => s!"threw {exnType m p}{showMem m}"
+  | .ub k s => s!"ub {((repr k).pretty.splitOn ".").getLast!} {s.fn} {s.id}"
+  | .aborted w => s!"aborted {w}"
+  | .stuck w s => s!"stuck {if s.fn == "" then "-" else s.fn} {s.id} {w}"
+  | .outOfFuel => "fuel"
+
+/-- `limit` is the largest heap request that succeeds, matching the native allocator setting. -/
+def initial (globals : List (String × Block)) (limit : Nat) (c : Case) (strict : Bool) : Mem :=
+  { dyn := c.blocks.toArray, glob := globals, strict, oom := fun _ n => decide (limit < n) }
+
+def dedup (gs : List (String × Block)) : List (String × Block) :=
+  gs.foldl (fun acc g => if (acc.lookup g.1).isSome then acc else g :: acc) []
+
+/-- Run every case of the file `args[0]` and write one line per run to `args[1]`. A case that ends
+in undefined behaviour is run again without the checks sanitizers cannot make, as `<id>~`. -/
+def main (table : Nat → List Val → M (List Val)) (globals : List (String × Block)) (limit : Nat)
+    (args : List String) : IO UInt32 := do
+  let globals := dedup globals
+  let h ← IO.FS.Handle.mk (args.getD 1 "out") .write
+  for line in ← IO.FS.lines (args.getD 0 "cases") do
+    match (case.run ((line.splitOn " ").filter (· ≠ ""))) with
+    | .error e => h.putStrLn s!"- harness {e}"
+    | .ok (c, _) =>
+      let run (strict : Bool) := table c.fn c.args (initial globals limit c strict)
+      let r := run true
+      h.putStrLn s!"{c.id} {showOutcome r}"
+      if r.isUB then h.putStrLn s!"{c.id}~ {showOutcome (run false)}"
+  h.flush
+  pure 0
+
+end CxxModel.Harness
