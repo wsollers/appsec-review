@@ -1,0 +1,132 @@
+"""Generate the C++ and Lean code that calls a function under test with case arguments."""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass
+
+from appsec_review.lean.extract.leanprint import LeanModule
+from appsec_review.lean.extract.llir import Function, Layout, Type
+from appsec_review.lean.extract.translate import Translated
+
+from .inputs import NoGenerator
+
+REGISTER_ARGUMENTS = 6
+
+
+@dataclass(frozen=True)
+class Entry:
+    """One callable row of the dispatch tables, in case-file order."""
+
+    translated: Translated
+    module: LeanModule
+
+
+def c_type(ty: Type, signed: bool) -> str:
+    if ty == ("ptr",):
+        return "void *"
+    if ty[0] == "int" and ty[1] in (1, 8, 16, 32, 64):
+        return "bool" if ty[1] == 1 else f"{'' if signed else 'u'}int{ty[1]}_t"
+    raise NoGenerator(f"argument or result of type {ty[0]}")
+
+
+def results(ret: Type, module_expand: Callable[[Type], Type]) -> list[Type]:
+    """The register pieces of a return type."""
+    ty = module_expand(ret)
+    if ty == ("void",):
+        return []
+    if ty[0] == "struct":
+        pieces = [module_expand(t) for t in ty[1]]
+        if not 1 <= len(pieces) <= 2 or any(p != ("ptr",) and p != ("int", 64) for p in pieces):
+            raise NoGenerator("result is returned in several registers of mixed size")
+        return pieces
+    return [ty]
+
+
+def native_shim(n: int, fn: Function, layout: Layout) -> tuple[str, str]:
+    """C++ text of shim ``n`` and its table row."""
+    expand = layout.m.expand
+    params, args = [], []
+    integer_registers = 0
+    for i, p in enumerate(fn.params):
+        ty = expand(p.ty)
+        if "byval" in p.attrs:
+            size, align = layout.size(p.attrs["byval"]), p.attrs.get("align", 8)
+            if size <= 16:
+                raise NoGenerator("small structure passed in memory")
+            params.append(f"struct Lx{n}_{i}")
+            args.append(f"*static_cast<Lx{n}_{i} *>(a[{i}].p)")
+            continue
+        integer_registers += 1
+        if p.name and ".coerce" in p.name and integer_registers > REGISTER_ARGUMENTS:
+            raise NoGenerator("structure passed partly on the stack")
+        c = c_type(ty, "signext" in p.attrs)
+        params.append(c)
+        args.append(f"a[{i}].p" if ty == ("ptr",) else f"(a[{i}].i & 1) != 0" if c == "bool" else f"{c}(a[{i}].i)")
+    out = results(fn.ret, expand)
+    lines = [
+        f"struct alignas({p.attrs.get('align', 8)}) Lx{n}_{i} {{ char bytes[{layout.size(p.attrs['byval'])}]; }};"
+        for i, p in enumerate(fn.params)
+        if "byval" in p.attrs
+    ]
+    if len(out) == 2:
+        fields = " ".join(f"{c_type(t, False)} v{k};" for k, t in enumerate(out))
+        lines.append(f"struct LxR{n} {{ {fields} }};")
+        ret = f"LxR{n}"
+    else:
+        ret = c_type(out[0], False) if out else "void"
+    symbol = fn.name.replace("\\", "\\\\").replace('"', '\\"')
+    lines.append(f'extern "C" __attribute__((weak)) {ret} lx_t{n}({", ".join(params) or "void"}) __asm__("{symbol}");')
+    lines.append(f"static void lx_c{n}(const LxValue *a, LxValue *r) {{")
+    lines.append(f'  if (!&lx_t{n}) bad("the native build has no code for this function");')
+    call = f"lx_t{n}({', '.join(args)})"
+    if not out:
+        lines.append(f"  {call};")
+    elif len(out) == 1:
+        lines.append(f"  r[0].{'p' if out[0] == ('ptr',) else 'i'} = {call};")
+    else:
+        lines.append(f"  LxR{n} v = {call};")
+        lines += [f"  r[{k}].{'p' if t == ('ptr',) else 'i'} = v.v{k};" for k, t in enumerate(out)]
+    lines.append("}")
+    shape = "".join("p" if t == ("ptr",) else "i" for t in out)
+    return "\n".join(lines), f'{{"{symbol}", lx_c{n}, "{shape}"}}'
+
+
+def native_shims(entries: Sequence[tuple[Function, Layout]]) -> str:
+    texts, rows = [], []
+    for n, (fn, layout) in enumerate(entries):
+        text, row = native_shim(n, fn, layout)
+        texts.append(text)
+        rows.append(row)
+    return "\n".join([*texts, "static const LxFunction lx_functions[] = {", ",\n".join(rows), "};", ""])
+
+
+def lean_driver(entries: Sequence[Entry], imports: Sequence[str], fuel: int, limit: int) -> str:
+    """A Lean program that runs every entry on the cases of a file."""
+    out = ["import CxxModel.Harness", *(f"import {m}" for m in sorted(set(imports))), "", "open CxxModel", ""]
+    out.append("def table : Nat → List Val → M (List Val)")
+    for n, e in enumerate(entries):
+        names, args = [], []
+        for i, (_, ty) in enumerate(e.translated.program.params):
+            if ty == "p":
+                names.append(f".ptr x{i}")
+                args.append(f"x{i}")
+            else:
+                names.append(f".int _ x{i}")
+                args.append(f"(BitVec.getLsbD x{i} 0)" if ty == "b" else f"(BitVec.setWidth {ty[1:]} x{i})")
+        head = f"{e.module.name}.run" + " Ext.none" * e.module.needs_ext + f" {fuel}" * e.module.needs_fuel
+        ret = e.translated.program.ret
+        parts = ret if isinstance(ret, tuple) else () if ret == "u" else (ret,)
+        shown = []
+        for k, ty in enumerate(parts):
+            v = "r" if len(parts) == 1 else f"r.{k + 1}"
+            shown.append(f".ptr {v}" if ty == "p" else f".int 1 (b2i 1 {v})" if ty == "b" else f".int {ty[1:]} {v}")
+        out.append(f"  | {n}, [{', '.join(names)}] => do")
+        out.append(f"    let {'r' if parts else '_'} ← {' '.join([head, *args])}")
+        out.append(f"    pure [{', '.join(shown)}]")
+    out.append('  | _, _ => M.stuck "case does not fit the function" default')
+    out += ["", "def constants : List (String × Block) :="]
+    out.append("  " + (" ++ ".join(f"{m}.globals" for m in sorted(set(imports))) or "[]"))
+    out += ["", "def main (args : List String) : IO UInt32 :="]
+    out += [f"  Harness.main table constants {limit} args", ""]
+    return "\n".join(out)

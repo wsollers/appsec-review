@@ -1,0 +1,276 @@
+"""Decide whether a native run and a model run of the same case agree.
+
+Both sides print one line per case. The two memories are walked together from the input buffers and
+the result, so blocks are matched by how they are reached and never by address.
+"""
+
+from __future__ import annotations
+
+import json
+from collections.abc import Callable, Set
+from dataclasses import dataclass, field
+
+#: What each kind of undefined behaviour looks like in a sanitizer report.
+REPORTS: dict[str, tuple[str, ...]] = {
+    "signedOverflow": ("signed integer overflow", "negation of"),
+    "divByZero": ("division by zero",),
+    "divOverflow": ("division of", "signed integer overflow"),
+    "shiftAmount": ("shift exponent",),
+    "shiftBase": ("left shift of",),
+    "nullDeref": ("null pointer", "SEGV"),
+    "nullArith": ("to null pointer", "null pointer"),
+    "oobRead": ("-buffer-overflow", "negative-size-param", "insufficient space", "SEGV", "use-after-poison"),
+    "oobWrite": ("-buffer-overflow", "negative-size-param", "insufficient space", "SEGV", "use-after-poison"),
+    "indexOob": ("out of bounds",),
+    "subobjectOob": ("out of bounds", "-buffer-overflow"),
+    "ptrArith": ("pointer index expression", "addition of unsigned offset", "subtraction of unsigned offset"),
+    "misaligned": ("misaligned address",),
+    "useAfterFree": ("heap-use-after-free",),
+    "useAfterScope": ("stack-use-after-scope", "stack-use-after-return"),
+    "badFree": ("attempting free on address which was not malloc",),
+    "doubleFree": ("attempting double-free",),
+    "freeMismatch": ("alloc-dealloc-mismatch", "new-delete-type-mismatch"),
+    "overlap": ("param-overlap",),
+    "nonnullArg": ("null pointer passed as argument", "null pointer returned"),
+    "badBool": ("is not a valid value for type",),
+    "badEnum": ("is not a valid value for type",),
+    "floatCast": ("outside the range of representable values",),
+    "missingReturn": ("execution reached the end of a value-returning function",),
+    "unreachable": ("execution reached an unreachable program point",),
+    "writeConst": ("SEGV",),
+}
+#: Kinds that no address or undefined-behaviour check reports, with why.
+UNOBSERVED = {
+    "uninitRead": "reads an indeterminate value",
+    "unsignedWrapAssumed": "breaks a no-wrap promise made by the compiler",
+    "inexactDiv": "subtracts pointers that are not a whole number of elements apart",
+    "ptrArith": "forms a pointer outside its allocation without using it",
+    "ptrCompare": "compares pointers into different allocations",
+    "subobjectOob": "leaves an array member but stays inside the allocation",
+    "indexOob": "forms an out-of-bounds element address without using it",
+    "writeConst": "writes to constant storage",
+    "libPrecondition": "breaks a library precondition",
+}
+
+
+#: Fill byte of native storage that a case leaves indeterminate.
+FILL = "be"
+
+
+@dataclass
+class Region:
+    size: int
+    live: bool
+    data: str
+    links: dict[int, tuple[str, int]] = field(default_factory=dict)
+
+
+@dataclass
+class Run:
+    """One parsed result line. ``values`` holds ``("i", value)``, ``("p", (region, offset))``..."""
+
+    status: str
+    detail: str = ""
+    values: list[tuple[str, int | tuple[str, int] | None]] = field(default_factory=list)
+    regions: dict[str, Region] = field(default_factory=dict)
+    kind: str = ""
+    site: tuple[str, int] | None = None
+    report: dict = field(default_factory=dict)
+
+
+@dataclass(frozen=True)
+class Case:
+    """What is needed to judge one case besides the two runs. ``private`` buffers are not compared."""
+
+    buffers: int
+    private: frozenset[int]
+    contracts: Set[str]
+    locate: Callable[[tuple[str, int]], tuple[str, int] | None]
+
+
+@dataclass(frozen=True)
+class Verdict:
+    """``result`` is ``value``, ``error``, ``mismatch``, ``inconclusive`` or ``failed``."""
+
+    result: str
+    why: str = ""
+
+
+def parse(line: str) -> tuple[str, Run]:
+    cid, status, *rest = line.split(" ", 2)
+    text = rest[0] if rest else ""
+    if status == "report":
+        return cid, Run("report", report=json.loads(text))
+    if status == "ub":
+        kind, fn, site = text.split(" ")
+        return cid, Run("ub", kind=kind, site=(fn, int(site)))
+    if status not in ("ok", "threw"):
+        return cid, Run(status, text)
+    words = text.split()
+    run = Run(status)
+    at = 0
+    if status == "threw":
+        run.detail, at = words[0], 1
+    while at < len(words) and words[at] != "R":
+        k = words[at]
+        if k == "i":
+            run.values.append(("i", int(words[at + 1], 16)))
+            at += 2
+        elif k == "p":
+            run.values.append(("p", (words[at + 1], int(words[at + 2]))))
+            at += 3
+        else:
+            if k != "u":
+                run.values.append((k, None))
+            at += 1
+    while at < len(words):
+        # R <region> <kind> <size> <live> <bytes> {<offset> <region> <offset>}* ]
+        _, name, kind, size, live, data = words[at : at + 6]
+        at += 6
+        region = Region(int(size), live == "1", "" if data == "-" else data)
+        while words[at] != "]":
+            region.links[int(words[at])] = (words[at + 1], int(words[at + 2]))
+            at += 3
+        at += 1
+        run.regions[name] = region
+    return cid, run
+
+
+def same_memory(native: Run, model: Run, buffers: int, private: Set[int]) -> str | None:
+    """The first difference between the two results, or None. ``private`` buffers are skipped."""
+    pair: dict[str, str] = {str(i): str(i) for i in range(buffers)}
+    back = dict(pair)
+    queue = list(pair)
+
+    def match(m: tuple[str, int], n: tuple[str, int] | None, where: str) -> str | None:
+        name, off = m
+        if not name.startswith("g:") and name not in model.regions:
+            return None  # A stack or exception block, which neither side prints.
+        if n is None:
+            return f"{where}: model has a pointer, native does not"
+        if off != n[1]:
+            return f"{where}: pointer offset {off} in the model, {n[1]} in native"
+        if pair.setdefault(name, n[0]) != n[0] or back.setdefault(n[0], name) != name:
+            return f"{where}: pointer to a different block"
+        if name not in queue:
+            queue.append(name)
+        return None
+
+    if len(native.values) != len(model.values):
+        return "different number of results"
+    for (nk, nv), (mk, mv) in zip(native.values, model.values, strict=True):
+        if mk == "i" or nk == "i":
+            if (nk, nv) != (mk, mv):
+                return f"result {mv!r} in the model, {nv!r} in native"
+        elif mk == "p":
+            assert isinstance(mv, tuple)
+            why = match(mv, nv if isinstance(nv, tuple) else None, "result")
+            if why:
+                return why
+        elif nk != mk:
+            return f"result {mk} in the model, {nk} in native"
+    at = 0
+    while at < len(queue):
+        name = queue[at]
+        at += 1
+        if name.isdigit() and int(name) in private:
+            continue
+        m, n = model.regions.get(name), native.regions.get(pair[name])
+        if m is None:
+            continue  # Constant storage; the pointer itself was compared.
+        if n is None:
+            return f"block {name} is missing in native"
+        if m.live != n.live:
+            return f"block {name} is {'live' if m.live else 'freed'} in the model only"
+        if not m.live:
+            continue
+        if m.size != n.size:
+            return f"block {name} has {m.size} bytes in the model, {n.size} in native"
+        skip = 0
+        for k in range(m.size):
+            b = m.data[2 * k : 2 * k + 2]
+            if k in m.links:
+                why = match(m.links[k], n.links.get(k), f"block {name} byte {k}")
+                if why:
+                    return why
+                skip = k + 8
+            if k < skip or b == "pp":
+                continue
+            if b == "??":
+                b = FILL  # The native side fills indeterminate storage, so a missed write shows.
+            if b != n.data[2 * k : 2 * k + 2]:
+                return f"block {name} byte {k} is {b} in the model, {n.data[2 * k : 2 * k + 2]} in native"
+    return None
+
+
+def same_outcome(a: Run, b: Run) -> bool:
+    """Whether two model runs ended the same way. Module names differ between model variants."""
+    sa, sb = a.site and a.site[1], b.site and b.site[1]
+    return (a.status, a.detail, a.values, a.regions, a.kind, sa) == (b.status, b.detail, b.values, b.regions, b.kind, sb)
+
+
+def report_location(report: dict, contracts: Set[str]) -> tuple[str, int] | None:
+    """The source line a report blames. Frames of code that a contract stands in for are skipped."""
+    if report.get("file"):
+        return report["file"], int(report["line"])
+    frames = report.get("frames", [])
+    inner = max((i + 1 for i, f in enumerate(frames) if f[0] in contracts), default=0)
+    for _, file, line in frames[inner:]:
+        if file and "compiler-rt" not in file and "/lx/" not in file and file != "??":
+            return file, line
+    return None
+
+
+def judge(native: Run, model: Run, relaxed: Run | None, case: Case) -> Verdict:
+    """Compare one case. ``relaxed`` is the model run without the checks sanitizers cannot make."""
+    if native.status == "harness" or model.status == "harness":
+        return Verdict("failed", native.detail or model.detail)
+    timed_out = native.status == "report" and native.report.get("code") in (1014, 1024)
+    if model.status == "fuel" or timed_out:
+        if model.status == "fuel" and timed_out:
+            return Verdict("inconclusive", "neither side finished within its limit")
+        return Verdict("failed", "the model ran out of steps" if model.status == "fuel" else "native timed out")
+    if model.status == "stuck":
+        return Verdict("inconclusive", f"the model does not describe this step: {model.detail[:200]}")
+    if model.status == "ub":
+        return judge_error(native, model, relaxed, case)
+    if native.status == "report":
+        if model.status == "aborted" and native.report.get("tool") in ("signal", "exit"):
+            return Verdict("error")
+        return Verdict("mismatch", f"native reports {native.report.get('message', '')[:200]!r}, model does not")
+    if model.status != native.status:
+        return Verdict("mismatch", f"model {model.status}, native {native.status}")
+    if model.status == "threw" and model.detail != native.detail:
+        return Verdict("mismatch", f"model throws {model.detail}, native {native.detail}")
+    why = same_memory(native, model, case.buffers, case.private)
+    return Verdict("mismatch", why) if why else Verdict("value")
+
+
+def judge_error(native: Run, model: Run, relaxed: Run | None, case: Case) -> Verdict:
+    kind = model.kind
+    assert model.site is not None
+    if native.status == "report":
+        text = native.report.get("message", "")
+        if any(x in text for x in REPORTS.get(kind, ())):
+            there, here = report_location(native.report, case.contracts), case.locate(model.site)
+            if there == here:
+                return Verdict("error", kind)
+            if kind not in UNOBSERVED:
+                return Verdict("mismatch", f"{kind} at {here} in the model, {there} in native")
+    if kind in UNOBSERVED:
+        if relaxed is not None and relaxed.status == "ub" and relaxed.kind in UNOBSERVED:
+            return Verdict("inconclusive", UNOBSERVED[kind])
+        if relaxed is not None:
+            after = judge(native, relaxed, None, case)
+            if after.result in ("mismatch", "failed"):
+                return Verdict(after.result, f"after {kind}: {after.why}")
+            if after.result == "error":
+                # The model stops at the bad address, the sanitizer at its first use.
+                return Verdict("error", f"{relaxed.kind} after {kind}")
+        return Verdict("inconclusive", UNOBSERVED[kind])
+    if native.status == "report" and kind in ("oobRead", "oobWrite") and "param-overlap" in native.report["message"]:
+        # The model checks bounds first and the sanitizer checks overlap first; the call breaks both.
+        if report_location(native.report, case.contracts) == case.locate(model.site):
+            return Verdict("error", f"{kind}, reported as overlap")
+    said = native.report.get("message", "")[:200] if native.status == "report" else "no error"
+    return Verdict("mismatch", f"model reports {kind} at {case.locate(model.site)}, native reports {said!r}")

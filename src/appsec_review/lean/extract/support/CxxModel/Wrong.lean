@@ -1,0 +1,46 @@
+import CxxModel
+/-!
+# CxxModel.Wrong
+
+Deliberately wrong versions of support-library operations. The comparison prints a model with one
+of these in place of the right rule and checks that native code disagrees. Nothing else uses them.
+-/
+
+namespace CxxModel.Wrong
+
+/-- Signed operations that wrap instead of reporting overflow. -/
+def addWraps (x y : BitVec w) (_ : Site) : M (BitVec w) := pure (x + y)
+def subWraps (x y : BitVec w) (_ : Site) : M (BitVec w) := pure (x - y)
+def mulWraps (x y : BitVec w) (_ : Site) : M (BitVec w) := pure (x * y)
+
+def addOffByOne (x y : BitVec w) (_ : Site) : M (BitVec w) := pure (x + y + 1)
+def subOffByOne (x y : BitVec w) (_ : Site) : M (BitVec w) := pure (x - y - 1)
+
+/-- Loads that return a neighbouring value. -/
+def loadIntPlusOne (n : Nat) (p : Ptr) (al : Nat) (s : Site) : M (BitVec (8 * n)) := do
+  pure ((← loadInt n p al s) + 1)
+
+/-- Stores that write a neighbouring value. -/
+def storeIntPlusOne (n : Nat) (p : Ptr) (v : BitVec (8 * n)) (al : Nat) (s : Site) : M Unit :=
+  storeInt n p (v + 1) al s
+
+/-- Stores that do nothing. -/
+def storeIntDropped (n : Nat) (p : Ptr) (_ : BitVec (8 * n)) (al : Nat) (s : Site) : M Unit := do
+  let _ ← readBytes p n al s
+  pure ()
+
+/-- Pointer steps that move one byte too far. -/
+def ptrIndexPlusOne (p : Ptr) (d : Int) (s : Site) : M Ptr := ptrIndex p (d + 1) s
+def ptrAddPlusOne (p : Ptr) (d : Int) (s : Site) : M Ptr := ptrAdd p (d + 1) s
+
+def copyLess (d src : Ptr) (n : BitVec 64) (dlim slim : Option Nat) (s : Site) : M Unit :=
+  Libc.memcpy d src (n - 1) dlim slim s
+
+def fillLess (d : Ptr) (c : BitVec 8) (n : BitVec 64) (dlim : Option Nat) (s : Site) : M Unit :=
+  Libc.memset d c (n - 1) dlim s
+
+def ptrEqNegated (p q : Ptr) (s : Site) : M Bool := do pure (!(← ptrEq p q s))
+
+def strlenPlusOne (p : Ptr) (s : Site) : M (BitVec 64) := do pure ((← Libc.strlen p s) + 1)
+
+end CxxModel.Wrong

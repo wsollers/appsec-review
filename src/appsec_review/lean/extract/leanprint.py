@@ -1,0 +1,407 @@
+"""Print translated functions as Lean modules.
+
+``OPS`` and ``PURE`` are the whole correspondence between the model language and the Lean support
+library. The comparison tests replace entries to check that a wrong mapping is caught.
+"""
+
+from __future__ import annotations
+
+import hashlib
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
+
+from .mir import E, Joint, S, T, Ty, free_variables, walk
+from .translate import Translated, ident
+
+PURE: dict[str, str] = {
+    "add": "({0} + {1})",
+    "sub": "({0} - {1})",
+    "mul": "({0} * {1})",
+    "udiv": "({0} / {1})",
+    "urem": "({0} % {1})",
+    "sdiv": "(BitVec.sdiv {0} {1})",
+    "srem": "(BitVec.srem {0} {1})",
+    "and": "({0} &&& {1})",
+    "or": "({0} ||| {1})",
+    "xor": "({0} ^^^ {1})",
+    "shl": "({0} <<< {1})",
+    "lshr": "({0} >>> {1})",
+    "ashr": "(BitVec.sshiftRight' {0} {1})",
+    "band": "({0} && {1})",
+    "bor": "({0} || {1})",
+    "bxor": "({0} ^^ {1})",
+    "eq": "({0} == {1})",
+    "ne": "({0} != {1})",
+    "ult": "(BitVec.ult {0} {1})",
+    "ule": "(BitVec.ule {0} {1})",
+    "slt": "(BitVec.slt {0} {1})",
+    "sle": "(BitVec.sle {0} {1})",
+    "not": "(!{0})",
+    "isnull": "(Ptr.isNull {0})",
+    "ite": "(if {0} then {1} else {2})",
+    "toInt": "(BitVec.toInt {0})",
+    "zmul": "({0} * {1})",
+    "zadd": "({0} + {1})",
+    "mulOver": "(BitVec.umulOverflow {0} {1})",
+    "addOver": "(BitVec.uaddOverflow {0} {1})",
+    "subOver": "(BitVec.usubOverflow {0} {1})",
+    "zext": "(BitVec.setWidth {w} {0})",
+    "sext": "(BitVec.signExtend {w} {0})",
+    "trunc": "(BitVec.setWidth {w} {0})",
+    "truncb": "(BitVec.getLsbD {0} 0)",
+    "b2i": "(b2i {w} {0})",
+}
+
+OPS: dict[str, str] = {
+    "ub": "M.ub",
+    "ptrRel": "ptrRel",
+}
+
+REL = {"ult": "(fun i j => decide (i < j))", "ule": "(fun i j => decide (i ≤ j))"}
+REL |= {"ugt": "(fun i j => decide (j < i))", "uge": "(fun i j => decide (j ≤ i))"}
+NO_SITE = {"alloca"}
+
+
+@dataclass(frozen=True)
+class Printer:
+    ops: Mapping[str, str] = field(default_factory=lambda: OPS)
+    pure: Mapping[str, str] = field(default_factory=lambda: PURE)
+
+
+@dataclass
+class LeanModule:
+    """``sites`` maps each site number to the debug location the statement came from."""
+
+    name: str
+    text: str
+    sites: list[int | None]
+    needs_fuel: bool
+    needs_ext: bool
+
+
+def lean_type(ty: Ty) -> str:
+    if isinstance(ty, tuple):
+        return "(" + " × ".join(lean_type(t) for t in ty) + ")" if ty else "Unit"
+    if ty in ("b", "p", "u", "Z"):
+        return {"b": "Bool", "p": "Ptr", "u": "Unit", "Z": "Int"}[ty]
+    return f"BitVec {ty[1:]}"
+
+
+def argument_type(ty: Ty) -> str:
+    text = lean_type(ty)
+    return f"({text})" if " " in text and not text.startswith("(") else text
+
+
+def lean_string(text: str) -> str:
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def unit_name(path: str) -> str:
+    return ident(path)
+
+
+def function_name(short: str, symbol: str) -> str:
+    """Stable under adding overloads: every mangled symbol gets a hash of its full name."""
+    if short == symbol:
+        return ident(short)
+    return f"{ident(short)}_{hashlib.sha256(symbol.encode()).hexdigest()[:8]}"
+
+
+class _FunctionPrinter:
+    def __init__(
+        self,
+        f: Translated,
+        module: str,
+        name_of: Callable[[tuple[str, str]], LeanModule],
+        printer: Printer,
+    ) -> None:
+        self.f, self.module, self.name_of, self.pr = f, module, name_of, printer
+        self.tag = module.removeprefix("Model.")
+        self.sites: list[int | None] = []
+        self.site_of: dict[int, int] = {}
+        self.joints = f.program.joints
+        self.names: dict[str, str] = {}
+        self.live: dict[str, list[tuple[str, Ty]]] = {}
+        self.fuel: dict[str, bool] = {}
+        self.ext: dict[str, bool] = {}
+        self.loops: dict[str, list[str]] = {}
+
+    # -- dependencies between blocks
+
+    def analyse(self) -> list[str]:
+        """Callee-first order of the joints, with their extra parameters."""
+        order: list[str] = []
+        state: dict[str, int] = {}
+
+        def visit(label: str) -> None:
+            if state.get(label):
+                return
+            state[label] = 1
+            j = self.joints[label]
+            for t in walk(j.body):
+                if t.term[0] == "jump":
+                    visit(t.term[1])
+            self.facts(label, j)
+            order.append(label)
+
+        for t in walk(self.f.program.entry):
+            if t.term[0] == "jump":
+                visit(t.term[1])
+        return order
+
+    def tree_facts(self, t: T) -> tuple[bool, bool, list[str]]:
+        fuel = ext = False
+        loops: list[str] = []
+        for x in walk(t):
+            stmts = list(x.stmts)
+            if x.term[0] in ("tail", "invoke"):
+                stmts.append(x.term[1])
+            for s in stmts:
+                if s.op == "call":
+                    m = self.name_of(s.args[0].data)
+                    fuel |= m.needs_fuel
+                    ext |= m.needs_ext
+                ext |= s.op.startswith("ext.")
+            if x.term[0] == "back" and x.term[1] not in loops:
+                loops.append(x.term[1])
+            if x.term[0] == "jump":
+                k = x.term[1]
+                fuel |= self.fuel[k] or self.joints[k].loop
+                ext |= self.ext[k]
+                loops += [b for b in self.loops[k] if b not in loops]
+        return fuel, ext, loops
+
+    def facts(self, label: str, j: Joint) -> None:
+        own = {n for n, _ in j.params}
+        live = free_variables(j.body, own)
+        for t in walk(j.body):
+            if t.term[0] == "jump":
+                bound = own | self.bound_in(j.body)
+                for n, ty in self.live[t.term[1]]:
+                    if n not in bound:
+                        live.setdefault(n, ty)
+        self.live[label] = list(live.items())
+        self.fuel[label], self.ext[label], loops = self.tree_facts(j.body)
+        self.loops[label] = [b for b in loops if b != label]
+
+    def bound_in(self, t: T) -> set[str]:
+        out = set()
+        for x in walk(t):
+            out |= {s.dst for s in x.stmts if s.dst}
+            if x.term[0] == "invoke":
+                out |= {x.term[3]} | ({x.term[1].dst} if x.term[1].dst else set())
+        return out
+
+    # -- expressions
+
+    def expr(self, e: E) -> str:
+        op = e.op
+        if op == "var":
+            return str(e.data)
+        if op == "const":
+            if e.ty == "b":
+                return "true" if e.data else "false"
+            if e.ty == "Z":
+                return f"({e.data})" if e.data < 0 else str(e.data)
+            return f"{e.data if e.data < 65536 else hex(e.data)}#{e.ty[1:]}"
+        if op == "null":
+            return "Ptr.null"
+        if op == "glob":
+            return f"(Ptr.loc (.glob {lean_string(e.data[0])}) {e.data[1]})"
+        if op == "nat":
+            return str(e.data)
+        if op == "onat":
+            return "none" if e.data is None else f"(some {e.data})"
+        if op == "raw":
+            return str(e.data)
+        if op == "tuple":
+            return "(" + ", ".join(self.expr(a) for a in e.args) + ")"
+        if op == "proj":
+            n = len(e.args[0].ty)
+            return self.expr(e.args[0]) + ".2" * e.data + (".1" if e.data < n - 1 else "")
+        if op == "fmts":
+            return "[" + ", ".join(self.fmt(a) for a in e.args) + "]"
+        if op in ("and", "or", "xor") and e.ty == "b":
+            op = "b" + op
+        if op == "trunc" and e.ty == "b":
+            op = "truncb"
+        w = e.ty[1:] if isinstance(e.ty, str) and e.ty[:1] == "i" else ""
+        return self.pr.pure[op].format(*(self.expr(a) for a in e.args), w=w)
+
+    def fmt(self, e: E) -> str:
+        k = e.op.removeprefix("fmt.")
+        if k == "lit":
+            return ".lit [" + ", ".join(f"{b}#8" for b in e.data) + "]"
+        args = " ".join(self.expr(a) for a in e.args)
+        if k in ("str", "strPrec", "chr"):
+            return f".{k} {args}"
+        wide, zero = e.data
+        z = "true" if zero else "false"
+        if k in ("d", "u"):
+            conv = f"(BitVec.toInt {args})" if k == "d" else f"(Int.ofNat (BitVec.toNat {args}))"
+            return f".dec {conv} {wide} {z}"
+        return f".hex (BitVec.toNat {args}) {wide} {z} {'true' if k == 'X' else 'false'}"
+
+    def site(self, s: S) -> str:
+        k = self.site_of.get(id(s))
+        if k is None:
+            k = self.site_of[id(s)] = len(self.sites)
+            self.sites.append(s.dbg)
+        return f"(site {k})"
+
+    def action(self, s: S) -> str:
+        """The monadic term of a statement."""
+        if s.op == "call":
+            m = self.name_of(s.args[0].data)
+            args = [self.expr(a) for a in s.args[1:]]
+            extra = ["ext"] * m.needs_ext + ["fuel"] * m.needs_fuel
+            return " ".join([f"{m.name}.run", *extra, *args])
+        if s.op.startswith("ext."):
+            vals = ", ".join(
+                f".ptr {self.expr(a)}" if a.ty == "p" else f".int {1 if a.ty == 'b' else a.ty[1:]} {self.as_bits(a)}"
+                for a in s.args[1:]
+            )
+            w = f" {s.ty[1:]}" if s.op == "ext.int" else ""
+            return f"{s.op}{w} {lean_string(s.args[0].data)} [{vals}] {self.site(s)}"
+        if s.op == "ptrRel":
+            rel, x, y = s.args
+            return f"{self.pr.ops['ptrRel']} {REL[rel.data]} {self.expr(x)} {self.expr(y)} {self.site(s)}"
+        op = self.pr.ops.get(s.op, s.op)
+        tail = [] if s.op in NO_SITE else [self.site(s)]
+        return " ".join([op, *(self.expr(a) for a in s.args), *tail])
+
+    def as_bits(self, e: E) -> str:
+        return f"(b2i 1 {self.expr(e)})" if e.ty == "b" else self.expr(e)
+
+    # -- blocks
+
+    def goto(self, label: str, args: list[E]) -> str:
+        head = self.names[label]
+        extra = ["ext"] * self.ext[label] + ["fuel"] * self.fuel[label]
+        extra += [self.names[b] + "_next" for b in self.loops[label]] + [n for n, _ in self.live[label]]
+        if self.joints[label].loop:
+            step = " ".join([head, *extra])
+            return f"M.loop ({step}) fuel {self.pack(args)}" if extra else f"M.loop {step} fuel {self.pack(args)}"
+        return " ".join([head, *extra, *(self.expr(a) for a in args)])
+
+    def pack(self, args: list[E]) -> str:
+        if not args:
+            return "()"
+        return self.expr(args[0]) if len(args) == 1 else "(" + ", ".join(self.expr(a) for a in args) + ")"
+
+    def tree(self, t: T, pad: str, out: list[str]) -> None:
+        for s in t.stmts:
+            if s.op == "let":
+                out.append(f"{pad}let {s.dst} : {lean_type(s.ty)} := {self.expr(s.args[0])}")
+            elif s.dst:
+                out.append(f"{pad}let {s.dst} : {lean_type(s.ty)} ← {self.action(s)}")
+            else:
+                out.append(f"{pad}{self.action(s)}")
+        k = t.term[0]
+        if k == "ret":
+            out.append(f"{pad}pure {'()' if t.term[1] is None else self.expr(t.term[1])}")
+        elif k == "throw":
+            out.append(f"{pad}M.throwPtr {self.expr(t.term[1])}")
+        elif k == "tail":
+            out.append(f"{pad}{self.action(t.term[1])}")
+        elif k == "jump":
+            out.append(f"{pad}{self.goto(t.term[1], t.term[2])}")
+        elif k == "back":
+            out.append(f"{pad}{self.names[t.term[1]]}_next {self.pack(t.term[2])}")
+        elif k in ("if", "switch"):
+            word = "if"
+            while t.term[0] in ("if", "switch") and (word == "if" or not t.stmts):
+                arms = [(t.term[1], t.term[2])]
+                if t.term[0] == "switch":
+                    on = t.term[1]
+                    arms = [(E("eq", "b", (on, E("const", on.ty, (), v))), x) for v, x in t.term[2]]
+                for c, x in arms:
+                    out.append(f"{pad}{word} {self.expr(c)} then do")
+                    self.tree(x, pad + "  ", out)
+                    word = "else if"
+                t = t.term[3]
+            out.append(f"{pad}else do")
+            self.tree(t, pad + "  ", out)
+        elif k == "invoke":
+            s = t.term[1]
+            out.append(f"{pad}M.invoke ({self.action(s)} : M {argument_type(s.ty)})")
+            out.append(f"{pad}  (fun {s.dst or '_'} => do")
+            self.tree(t.term[2], pad + "    ", out)
+            out[-1] += ")"
+            out.append(f"{pad}  (fun {t.term[3]} => do")
+            self.tree(t.term[4], pad + "    ", out)
+            out[-1] += ")"
+
+    # -- module
+
+    def binders(self, params: list[tuple[str, Ty]]) -> str:
+        return "".join(f" ({n} : {lean_type(t)})" for n, t in params)
+
+    def module_text(self) -> LeanModule:
+        p = self.f.program
+        order = self.analyse()
+        used: set[str] = set()
+        for label in order:
+            base = ("loop_" if self.joints[label].loop else "at_") + ident(label)
+            name, k = base, 1
+            while name in used:
+                k += 1
+                name = f"{base}_{k}"
+            used.add(name)
+            self.names[label] = name
+        fuel, ext, _ = self.tree_facts(p.entry)
+        ret = argument_type(p.ret)
+        body: list[str] = []
+        for label in order:
+            j = self.joints[label]
+            head = f"def {self.names[label]}"
+            head += " (ext : Ext)" * self.ext[label] + " (fuel : Nat)" * self.fuel[label]
+            for b in self.loops[label]:
+                head += f" ({self.names[b]}_next : {self.packed(self.joints[b])} → M {ret})"
+            head += self.binders(self.live[label])
+            if j.loop:
+                head += f" ({self.names[label]}_next : {self.packed(j)} → M {ret}) : {self.packed(j)} → M {ret} :="
+                names = [n for n, _ in j.params]
+                arg = "_" if not names else names[0] if len(names) == 1 else "(" + ", ".join(names) + ")"
+                body += [head, f"  fun {arg} => do"]
+                self.tree(j.body, "    ", body)
+            else:
+                body.append(f"{head}{self.binders(j.params)} : M {ret} := do")
+                self.tree(j.body, "  ", body)
+            body.append("")
+        head = "def run" + " (ext : Ext)" * ext + " (fuel : Nat)" * fuel + self.binders(p.params)
+        if p.frame:
+            body += [f"{head} : M {ret} :=", "  withFrame do"]
+            self.tree(p.entry, "    ", body)
+        else:
+            body.append(f"{head} : M {ret} := do")
+            self.tree(p.entry, "  ", body)
+        body.append("")
+        imports = ["CxxModel", *sorted(self.name_of(c).name for c in self.f.callees)]
+        lines = [f"import {i}" for i in imports]
+        lines += [f"/-! Generated from `{self.f.symbol}`. Do not edit. -/", "", "set_option linter.unusedVariables false"]
+        lines += ["set_option maxRecDepth 4096", "", f"namespace {self.module}", "open CxxModel", ""]
+        lines += [f"@[reducible] def site (i : Nat) : Site := ⟨{lean_string(self.tag)}, i⟩", ""]
+        lines += body
+        lines.append("def globals : List (String × Block) := [")
+        rows = []
+        for g in sorted(self.f.globals.values(), key=lambda g: g.name):
+            data = ", ".join(str(b) for b in g.data)
+            rows.append(f"  ({lean_string(g.name)}, Block.ofNats {g.align} [{data}])")
+        lines += [",\n".join(rows) + "]" if rows else "]", "", f"end {self.module}", ""]
+        return LeanModule(self.module, "\n".join(lines), self.sites, fuel, ext)
+
+    def packed(self, j: Joint) -> str:
+        tys = [lean_type(t) for _, t in j.params]
+        return "Unit" if not tys else tys[0] if len(tys) == 1 else "(" + " × ".join(tys) + ")"
+
+
+def print_function(
+    f: Translated,
+    module: str,
+    name_of: Callable[[tuple[str, str]], LeanModule],
+    printer: Printer | None = None,
+) -> LeanModule:
+    return _FunctionPrinter(f, module, name_of, printer or Printer()).module_text()
+
+

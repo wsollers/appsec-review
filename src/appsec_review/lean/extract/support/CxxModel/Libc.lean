@@ -1,0 +1,322 @@
+import CxxModel.Core
+/-!
+# CxxModel.Libc
+
+Executable contracts for C library and runtime functions. These definitions are assumptions about
+code outside the model; each use is recorded by name in the manifest of the model that uses it.
+
+`dlim`/`slim` carry the size of the array member a pointer argument was formed from, when the
+translator can see it, so that writing past a member into its neighbour is reported.
+-/
+
+namespace CxxModel.Libc
+open CxxModel
+
+/-- Pointer arguments declared nonnull are checked before anything is read. -/
+def nonnull (p : Ptr) (s : Site) : M Unit := if p.isNull then M.ub .nonnullArg s else pure ()
+
+/-- Null, member-bound and access checks for a library access of `n` bytes. -/
+def region (p : Ptr) (n : Nat) (lim : Option Nat) (write : Bool) (s : Site) : M Unit := fun m =>
+  if p.isNull then .ub .nonnullArg s
+  else match m.access p n 1 write with
+    | .error (.ub k) => .ub k s
+    | .error (.stuck w) => .stuck w s
+    | .ok _ =>
+      match lim with
+      | some l => if m.strict && n > l then .ub .subobjectOob s else .ok () m
+      | none => .ok () m
+
+def overlaps (p q : Ptr) (n k : Nat) : Bool :=
+  match p, q with
+  | .loc b i, .loc c j => b == c && i < j + k && j < i + n
+  | _, _ => false
+
+/-- Bounds are checked before overlap: a call that breaks both rules is reported as out of bounds. -/
+def memcpy (d src : Ptr) (n : BitVec 64) (dlim slim : Option Nat) (s : Site) : M Unit := do
+  nonnull d s
+  nonnull src s
+  region src n.toNat slim false s
+  region d n.toNat dlim true s
+  if d != src && overlaps d src n.toNat n.toNat then M.ub .overlap s
+  else
+    let bs ← readBytes src n.toNat 1 s
+    writeBytes d 1 bs s
+
+def memmove (d src : Ptr) (n : BitVec 64) (dlim slim : Option Nat) (s : Site) : M Unit := do
+  nonnull d s
+  nonnull src s
+  region src n.toNat slim false s
+  region d n.toNat dlim true s
+  let bs ← readBytes src n.toNat 1 s
+  writeBytes d 1 bs s
+
+def memset (d : Ptr) (c : BitVec 8) (n : BitVec 64) (dlim : Option Nat) (s : Site) : M Unit := do
+  region d n.toNat dlim true s
+  writeBytes d 1 (List.replicate n.toNat (.val c)) s
+
+def cmpBytes : List Byte → List Byte → Except Mem.Fault (BitVec 32)
+  | [], _ | _, [] => .ok 0#32
+  | .val a :: as, .val b :: bs => if a == b then cmpBytes as bs else .ok (if a.ult b then -1#32 else 1#32)
+  | .undef :: _, _ | _, .undef :: _ => .error (.ub .uninitRead)
+  | _, _ => .error (.stuck "comparison of pointer representations")
+
+/-- Assumes the result is -1, 0 or 1; C specifies only its sign. -/
+def memcmp (a b : Ptr) (n : BitVec 64) (s : Site) : M (BitVec 32) := do
+  nonnull a s
+  nonnull b s
+  region a n.toNat none false s
+  region b n.toNat none false s
+  let x ← readBytes a n.toNat 1 s
+  let y ← readBytes b n.toNat 1 s
+  liftFault (cmpBytes x y) s
+
+/-- Bytes before the first NUL in `bs`; running out of storage first is an out-of-bounds read. -/
+def untilNul : List Byte → Except Mem.Fault (List (BitVec 8))
+  | [] => .error (.ub .oobRead)
+  | .val v :: rest =>
+    if v == 0#8 then .ok []
+    else match untilNul rest with
+      | .ok r => .ok (v :: r)
+      | .error e => .error e
+  | .undef :: _ => .error (.ub .uninitRead)
+  | .frag _ _ :: _ => .error (.stuck "pointer representation read as text")
+
+/-- All bytes from `p` to the end of its allocation. -/
+def tail (p : Ptr) (s : Site) : M (List Byte) := fun m =>
+  match m.access p 0 1 false, p with
+  | .error (.ub k), _ => .ub k s
+  | .error (.stuck w), _ => .stuck w s
+  | .ok (b, off), _ =>
+    match m.block? b with
+    | some bl => .ok (m.bytes b off (bl.data.size - off)) m
+    | none => .stuck "unknown storage" s
+
+def cstring (p : Ptr) (slim : Option Nat) (s : Site) : M (List (BitVec 8)) := do
+  if p.isNull then M.ub .nonnullArg s
+  else
+    let bs ← tail p s
+    let r ← liftFault (untilNul bs) s
+    region p (r.length + 1) slim false s
+    pure r
+
+def strlen (p : Ptr) (s : Site) : M (BitVec 64) := do
+  let r ← cstring p none s
+  pure (BitVec.ofNat 64 r.length)
+
+def strcpy (d src : Ptr) (dlim slim : Option Nat) (s : Site) : M Ptr := do
+  nonnull d s
+  let r ← cstring src slim s
+  let n := r.length + 1
+  region d n dlim true s
+  if overlaps d src n n then M.ub .overlap s
+  else
+    let bs ← readBytes src n 1 s
+    writeBytes d 1 bs s
+    pure d
+
+def strcmpList : List (BitVec 8) → List (BitVec 8) → BitVec 32
+  | [], [] => 0#32
+  | [], _ => -1#32
+  | _, [] => 1#32
+  | a :: as, b :: bs => if a == b then strcmpList as bs else if a.ult b then -1#32 else 1#32
+
+/-- Assumes both strings are terminated in bounds and the result is -1, 0 or 1. -/
+def strcmp (a b : Ptr) (s : Site) : M (BitVec 32) := do
+  nonnull a s
+  nonnull b s
+  let x ← cstring a none s
+  let y ← cstring b none s
+  pure (strcmpList x y)
+
+def strchr (p : Ptr) (c : BitVec 32) (s : Site) : M Ptr := do
+  let r ← cstring p none s
+  let ch : BitVec 8 := c.setWidth 8
+  if ch == 0#8 then ptrAdd p r.length s
+  else match r.findIdx? (· == ch) with
+    | some i => ptrAdd p i s
+    | none => pure .null
+
+def isdigit (c : BitVec 32) (s : Site) : M (BitVec 32) := fun m =>
+  if m.strict && !(c == -1#32 || c.ult 256#32) then .ub .libPrecondition s
+  else .ok (b2i 32 (decide (48 ≤ c.toNat ∧ c.toNat ≤ 57))) m
+
+/-! ## Allocation -/
+
+/-- `none` when the request fails. New storage is indeterminate. -/
+def alloc (k : Kind) (n : Nat) : M (Option Ptr) := fun m =>
+  let i := m.allocs
+  let m := { m with allocs := i + 1 }
+  if m.oom i n then .ok none m
+  else
+    let (p, m') := m.push { kind := k, data := Array.replicate n .undef }
+    .ok (some p) m'
+
+def malloc (n : BitVec 64) (_ : Site) : M Ptr := do
+  match ← alloc .malloc n.toNat with
+  | some p => pure p
+  | none => pure .null
+
+def calloc (n k : BitVec 64) (s : Site) : M Ptr := do
+  if n.umulOverflow k then pure .null
+  else match ← alloc .malloc (n.toNat * k.toNat) with
+    | some p =>
+      writeBytes p 1 (List.replicate (n.toNat * k.toNat) (.val 0#8)) s
+      pure p
+    | none => pure .null
+
+/-- Release `p`, which must be the start of a live allocation made by the matching allocator. -/
+def release (k : Kind) (p : Ptr) (size : Option Nat) (s : Site) : M Unit := fun m =>
+  match p with
+  | .null => .ok () m
+  | .loc b off =>
+    match m.block? b with
+    | none => .stuck "pointer to storage the initial memory does not describe" s
+    | some bl =>
+      if off != 0 then .ub .badFree s
+      else match bl.kind with
+        | .malloc | .new | .newArray =>
+          if !bl.live then .ub .doubleFree s
+          else if bl.kind != k then .ub .freeMismatch s
+          else if size.any (· != bl.data.size) then .ub .freeMismatch s
+          else .ok () (m.modifyBlock b fun bl => { bl with live := false })
+        | _ => .ub .badFree s
+
+def free (p : Ptr) (s : Site) : M Unit := release .malloc p none s
+
+/-- Assumes `realloc(p, 0)` frees `p` and returns null, and that growth always moves the block. -/
+def realloc (p : Ptr) (n : BitVec 64) (s : Site) : M Ptr := do
+  match p with
+  | .null => malloc n s
+  | .loc b off => fun m =>
+    match m.block? b with
+    | none => .stuck "pointer to storage the initial memory does not describe" s
+    | some bl =>
+      if off != 0 then .ub .badFree s
+      else if bl.kind != .malloc then (if bl.kind == .new || bl.kind == .newArray then .ub .freeMismatch s else .ub .badFree s)
+      else if !bl.live then .ub .useAfterFree s
+      else if n == 0#64 then (do free p s; pure Ptr.null : M Ptr) m
+      else (do
+        match ← alloc .malloc n.toNat with
+        | none => pure Ptr.null
+        | some q =>
+          let bs ← readBytes p (min n.toNat bl.data.size) 1 s
+          writeBytes q 1 bs s
+          free p s
+          pure q : M Ptr) m
+
+/-- Throw a library exception of type `ty`. Its contents are not modelled. -/
+def throwStd (ty : String) (_ : Site) : M α := fun m =>
+  let (p, m') := m.push { kind := .exn ty, data := #[] }
+  .threw p m'
+
+def opNew (k : Kind) (n : BitVec 64) (s : Site) : M Ptr := do
+  match ← alloc k n.toNat with
+  | some p => pure p
+  | none => throwStd "std::bad_alloc" s
+
+def opDelete (k : Kind) (p : Ptr) (s : Site) : M Unit := release k p none s
+def opDeleteSized (k : Kind) (p : Ptr) (n : BitVec 64) (s : Site) : M Unit :=
+  release k p (some n.toNat) s
+
+def abort (_ : Site) : M α := M.aborted "abort"
+def terminate (_ : Site) : M α := M.aborted "std::terminate"
+
+/-! ## Exceptions -/
+
+def cxaAllocate (n : BitVec 64) (_ : Site) : M Ptr := fun m =>
+  let (p, m') := m.push { kind := .exn "", data := Array.replicate n.toNat .undef }
+  .ok p m'
+
+def cxaFree (p : Ptr) (s : Site) : M Unit := fun m =>
+  match p with
+  | .loc b _ => .ok () (m.modifyBlock b fun bl => { bl with live := false })
+  | .null => .stuck "freeing a null exception" s
+
+def cxaThrow (p : Ptr) (ty : String) (s : Site) : M α := fun m =>
+  match p with
+  | .loc b _ => .threw p (m.modifyBlock b fun bl => { bl with kind := .exn ty })
+  | .null => .stuck "throwing a null exception" s
+
+/-! ## Formatted output with a constant format string -/
+
+inductive Fmt where
+  | lit (bs : List (BitVec 8))
+  | str (p : Ptr)
+  | strPrec (prec : BitVec 32) (p : Ptr)
+  | dec (v : Int) (width : Nat) (zero : Bool)
+  | hex (v : Nat) (width : Nat) (zero upper : Bool)
+  | chr (v : BitVec 32)
+
+def digit (upper : Bool) (d : Nat) : BitVec 8 :=
+  if d < 10 then BitVec.ofNat 8 (48 + d) else BitVec.ofNat 8 ((if upper then 55 else 87) + d)
+
+def digits (base : Nat) (upper : Bool) : Nat → Nat → List (BitVec 8) → List (BitVec 8)
+  | 0, _, acc => acc
+  | f + 1, v, acc =>
+    let acc := digit upper (v % base) :: acc
+    if v / base = 0 then acc else digits base upper f (v / base) acc
+
+def pad (width : Nat) (zero neg : Bool) (ds : List (BitVec 8)) : List (BitVec 8) :=
+  let sign : List (BitVec 8) := if neg then [45#8] else []
+  let k := width - (sign.length + ds.length)
+  if zero then sign ++ List.replicate k 48#8 ++ ds else List.replicate k 32#8 ++ sign ++ ds
+
+/-- At most `n` bytes, stopping at a NUL; storage may end once `n` bytes were read. -/
+def upTo : Nat → List Byte → Except Mem.Fault (List (BitVec 8))
+  | 0, _ => .ok []
+  | _ + 1, [] => .error (.ub .oobRead)
+  | n + 1, .val v :: rest =>
+    if v == 0#8 then .ok []
+    else match upTo n rest with
+      | .ok r => .ok (v :: r)
+      | .error e => .error e
+  | _ + 1, .undef :: _ => .error (.ub .uninitRead)
+  | _ + 1, .frag _ _ :: _ => .error (.stuck "pointer representation read as text")
+
+/-- Rendered bytes and the source ranges they were read from. -/
+def Fmt.render (s : Site) : Fmt → M (List (BitVec 8) × List (Ptr × Nat))
+  | .lit bs => pure (bs, [])
+  | .str p => do let r ← cstring p none s; pure (r, [(p, r.length + 1)])
+  | .strPrec n p =>
+    if n.slt 0#32 then do let r ← cstring p none s; pure (r, [(p, r.length + 1)])
+    else if p.isNull then (if n == 0#32 then pure ([], []) else M.ub .nonnullArg s)
+    else do
+      let bs ← tail p s
+      let r ← liftFault (upTo n.toNat bs) s
+      pure (r, [(p, r.length)])
+  | .dec v w z => pure (pad w z (v < 0) (digits 10 false 40 v.natAbs []), [])
+  | .hex v w z u => pure (pad w z false (digits 16 u 40 v []), [])
+  | .chr v => pure ([v.setWidth 8], [])
+
+def renderAll (s : Site) : List Fmt → M (List (BitVec 8) × List (Ptr × Nat))
+  | [] => pure ([], [])
+  | f :: fs => do
+    let (a, r) ← f.render s
+    let (b, q) ← renderAll s fs
+    pure (a ++ b, r ++ q)
+
+/-- `cap = none` is `sprintf`. Reading a source that overlaps the output is undefined. A size above
+`INT_MAX` is not described: POSIX makes it an error, and glibc writes a truncated string when the
+size runs past the end of the address space. -/
+def format (d : Ptr) (cap : Option Nat) (fs : List Fmt) (dlim : Option Nat) (s : Site) :
+    M (BitVec 32) := do
+  if cap.any (· > 2147483647) then M.stuck "formatting into more than INT_MAX bytes" s else
+  let (out, srcs) ← renderAll s fs
+  if out.length > 2147483647 then M.stuck "formatted length exceeds INT_MAX" s
+  else if cap == some 0 then pure (BitVec.ofNat 32 out.length)
+  else
+    let kept := match cap with
+      | some c => out.take (c - 1)
+      | none => out
+    region d (kept.length + 1) dlim true s
+    if srcs.any fun (p, n) => overlaps d p (kept.length + 1) n then M.ub .overlap s
+    else
+      writeBytes d 1 (kept.map Byte.val ++ [.val 0#8]) s
+      pure (BitVec.ofNat 32 out.length)
+
+def snprintf (d : Ptr) (n : BitVec 64) (fs : List Fmt) (dlim : Option Nat) (s : Site) :
+    M (BitVec 32) := format d (some n.toNat) fs dlim s
+def sprintf (d : Ptr) (fs : List Fmt) (dlim : Option Nat) (s : Site) : M (BitVec 32) :=
+  format d none fs dlim s
+
+end CxxModel.Libc
