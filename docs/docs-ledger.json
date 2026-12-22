@@ -3305,6 +3305,14 @@
       "subsystem": "testing and operations"
     },
     {
+      "decision_record": true,
+      "disposition": "keep",
+      "kind": "process",
+      "path": "docs/processes/formalization-value-evaluation.md",
+      "reason": "Pre-registered plan that decides whether Lean formalization has value; changes are recorded in its change log.",
+      "subsystem": "testing and operations"
+    },
+    {
       "decision_record": false,
       "disposition": "keep",
       "kind": "process",
