@@ -1,0 +1,163 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://appsec-review.local/schemas/lean/harness-reading.schema.json",
+  "title": "What a Bounded Model Checking Harness Tests for One Claim",
+  "description": "Shape only. Rules between fields and between records are enforced by appsec_review.lean.determination (statement_check).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "harness_id",
+    "engine",
+    "author",
+    "claim",
+    "function",
+    "checked_property",
+    "input_limits",
+    "assumptions",
+    "source",
+    "options",
+    "code_sha256"
+  ],
+  "properties": {
+    "schema": {
+      "const": "appsec-review/harness-reading/1"
+    },
+    "harness_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+    },
+    "engine": {
+      "type": "string",
+      "enum": [
+        "cbmc",
+        "esbmc"
+      ]
+    },
+    "author": {
+      "$ref": "#/$defs/agent"
+    },
+    "claim": {
+      "$ref": "#/$defs/reference"
+    },
+    "function": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 1000,
+      "pattern": "\\S"
+    },
+    "checked_property": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 2000,
+      "pattern": "\\S"
+    },
+    "input_limits": {
+      "type": "array",
+      "maxItems": 256,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 2000,
+        "pattern": "\\S"
+      },
+      "uniqueItems": true
+    },
+    "assumptions": {
+      "type": "array",
+      "maxItems": 256,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 2000,
+        "pattern": "\\S"
+      },
+      "uniqueItems": true
+    },
+    "source": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 200000,
+      "pattern": "\\S"
+    },
+    "options": {
+      "type": "array",
+      "maxItems": 1024,
+      "items": {
+        "type": "string",
+        "maxLength": 32768
+      }
+    },
+    "code_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    }
+  },
+  "$defs": {
+    "reference": {
+      "type": "object",
+      "description": "Another record by ID and identity digest.",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "sha256"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "agent": {
+      "type": "object",
+      "description": "Who wrote or checked something. name is the role; provider and model come together.",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "name"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "deterministic",
+            "model",
+            "human"
+          ]
+        },
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "provider": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "\\S"
+        },
+        "prompt_sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    }
+  }
+}

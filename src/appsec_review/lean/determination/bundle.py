@@ -28,6 +28,7 @@ from .proposition import FrozenProposition
 from .result import DeterminationResult, EarlierDecision
 from .reuse import check_basis
 from .rounds import MaintenanceRound, check_round
+from .statement_check import StatementCheck
 from .tracing import functions_at
 from .vocabulary import ClaimGap, Outcome
 
@@ -92,6 +93,7 @@ class BundleIndex(Document):
     correspondences: tuple[DocumentRef, ...]
     propositions: tuple[DocumentRef, ...]
     results: tuple[DocumentRef, ...]
+    statement_checks: tuple[DocumentRef, ...]
     history: tuple[ClaimHistory, ...]
     kept_inventories: tuple[DocumentRef, ...]
     kept_correspondences: tuple[DocumentRef, ...]
@@ -109,7 +111,7 @@ class BundleIndex(Document):
         result = cls(
             read.identifier("round_id"), *(read_ref(read, name) for name in (
                 "record", "contract", "inventory", "manifest", "claims")),
-            refs("correspondences"), refs("propositions"), refs("results"),
+            refs("correspondences"), refs("propositions"), refs("results"), refs("statement_checks"),
             read.items("history", ClaimHistory.from_mapping, limit=_LIMIT), refs("kept_inventories"),
             refs("kept_correspondences"), refs("kept_results"), read.scalars("sources", "sha256", limit=_LIMIT),
         )
@@ -120,17 +122,18 @@ class BundleIndex(Document):
     @property
     def documents(self) -> tuple[DocumentRef, ...]:
         return (self.record, self.contract, self.inventory, self.manifest, self.claims, *self.correspondences,
-                *self.propositions, *self.results, *self.kept_inventories, *self.kept_correspondences,
-                *self.kept_results)
+                *self.propositions, *self.results, *self.statement_checks, *self.kept_inventories,
+                *self.kept_correspondences, *self.kept_results)
 
 
 @dataclass(frozen=True, slots=True)
 class RoundBundle:
     """Everything a later round needs from this one.
 
-    ``propositions`` includes older ones that a carried decision still names. The ``kept_`` records
-    belong to earlier rounds and are named by ``history``. ``sources`` holds proof source by digest;
-    without it an earlier proof cannot be run again.
+    ``propositions`` includes older ones that a carried decision still names. ``statement_checks``
+    has every answer ever given, oldest first, so a refused statement is not simply asked again. The
+    ``kept_`` records belong to earlier rounds and are named by ``history``. ``sources`` holds proof
+    source by digest; without it an earlier proof cannot be run again.
     """
 
     record: MaintenanceRound
@@ -141,6 +144,7 @@ class RoundBundle:
     correspondences: tuple[FunctionCorrespondence, ...]
     propositions: tuple[FrozenProposition, ...]
     results: tuple[DeterminationResult, ...]
+    statement_checks: tuple[StatementCheck, ...] = ()
     history: tuple[ClaimHistory, ...] = ()
     kept_inventories: tuple[SnapshotInventory, ...] = ()
     kept_correspondences: tuple[FunctionCorrespondence, ...] = ()
@@ -152,8 +156,8 @@ class RoundBundle:
         return BundleIndex(
             self.record.round_id, self.record.ref, self.contract.ref, self.inventory.ref, self.manifest.ref,
             self.claims.ref, _refs(self.correspondences), _refs(self.propositions), _refs(self.results),
-            self.history, _refs(self.kept_inventories), _refs(self.kept_correspondences), _refs(self.kept_results),
-            tuple(sorted(self.sources)))
+            _refs(self.statement_checks), self.history, _refs(self.kept_inventories),
+            _refs(self.kept_correspondences), _refs(self.kept_results), tuple(sorted(self.sources)))
 
     @property
     def ref(self) -> DocumentRef:
@@ -187,6 +191,8 @@ def _link_problems(bundle: RoundBundle) -> Iterable[str]:
         yield "the round or the model was made from a different inventory"
     if record.claims != bundle.claims.ref:
         yield "the round is about a different claim set"
+    if record.contract != bundle.contract.ref:
+        yield "the round is about a different contract"
     if {record.target, bundle.claims.target} != {inventory.snapshot.target} or not all(
             row.same_source(inventory.snapshot) for row in (
                 record.snapshot, bundle.contract.snapshot, bundle.manifest.snapshot)):
@@ -197,7 +203,7 @@ def _link_problems(bundle: RoundBundle) -> Iterable[str]:
 
 def _result_problems(bundle: RoundBundle) -> Iterable[str]:
     contract, model = bundle.contract.ref, bundle.manifest.ref
-    known = by_ref(bundle.correspondences)
+    known, checks = by_ref(bundle.correspondences), by_ref(bundle.statement_checks)
     if len({row.function_id for row in bundle.correspondences}) != len(bundle.correspondences):
         yield "a function has several correspondence records"
     propositions = by_ref(bundle.propositions)
@@ -208,13 +214,15 @@ def _result_problems(bundle: RoundBundle) -> Iterable[str]:
             yield f"the statement for claim {row.claim.id} is missing"
         if any(use.record is not None and use.record not in known for use in row.correspondence):
             yield f"a correspondence record for claim {row.claim.id} is missing"
+        if any(use.record is not None and use.record not in checks for use in row.checks):
+            yield f"a statement check for claim {row.claim.id} is missing"
 
 
 def _history_problems(bundle: RoundBundle) -> Iterable[str]:
     claims = {row.claim_id: row for row in bundle.claims.claims}
     results = {row.claim.id: row for row in bundle.results}
     kept, propositions = by_ref(bundle.kept_results), by_ref(bundle.propositions)
-    correspondences = by_ref(bundle.kept_correspondences)
+    correspondences, checks = by_ref(bundle.kept_correspondences), by_ref(bundle.statement_checks)
     graphs = {row.ref: CallGraph(row) for row in bundle.kept_inventories}
     located = {}
     for item in bundle.history:
@@ -232,7 +240,8 @@ def _history_problems(bundle: RoundBundle) -> Iterable[str]:
             earlier = kept.get(item.decision.result)
             if (earlier is None or earlier.outcome not in DECIDED or earlier.proposition not in propositions
                     or EarlierDecision.of(earlier, item.decision.round_id) != item.decision
-                    or any(use.record not in correspondences for use in earlier.correspondence if use.record)):
+                    or any(use.record not in correspondences for use in earlier.correspondence if use.record)
+                    or any(use.record not in checks for use in earlier.checks if use.record)):
                 yield f"the last decision for claim {item.claim_id} is incomplete"
             if result.outcome in DECIDED:
                 yield f"claim {item.claim_id} is decided and must not keep an older decision"
@@ -273,6 +282,8 @@ def _follow_problems(current: RoundBundle, previous: RoundBundle | None) -> Iter
             yield "the round has the ID of the previous one"
         if record.previous_snapshot is None or not record.previous_snapshot.same_source(previous.inventory.snapshot):
             yield "the round names a different previous snapshot"
+        if record.contract.id != previous.contract.contract_id:
+            yield "the round is about a different component"
     yield from check_round(record, previous.results if previous else (), current.results)
     before = by_ref(previous.results, previous.kept_results) if previous else {}
     history = {row.claim_id: row for row in previous.history} if previous else {}
@@ -329,6 +340,7 @@ def complete_bundle(current: RoundBundle, previous: RoundBundle | None) -> Round
     propositions = {key: row for key, row in by_ref(previous.propositions).items() if key in named}
     done = replace(
         current, propositions=tuple((propositions | by_ref(current.propositions)).values()),
+        statement_checks=tuple(by_ref(previous.statement_checks, current.statement_checks).values()),
         history=tuple(history),
         kept_inventories=tuple(inventories[key] for key in dict.fromkeys(
             row.inventory for row in history if row.inventory)),
@@ -357,8 +369,8 @@ def save_bundle(directory: Path, bundle: RoundBundle) -> DocumentRef:
     _require(check_bundle(bundle), "the bundle cannot be saved")
     documents: tuple[_Record, ...] = (
         bundle.record, bundle.contract, bundle.inventory, bundle.manifest, bundle.claims, *bundle.correspondences,
-        *bundle.propositions, *bundle.results, *bundle.kept_inventories, *bundle.kept_correspondences,
-        *bundle.kept_results)
+        *bundle.propositions, *bundle.results, *bundle.statement_checks, *bundle.kept_inventories,
+        *bundle.kept_correspondences, *bundle.kept_results)
     for sha256, row in {row.ref.sha256: row for row in documents}.items():
         atomic_bytes(root / _document_path(sha256), canonical_json(row.to_dict()))
     for key, payload in bundle.sources.items():
@@ -418,7 +430,8 @@ def load_bundle(directory: Path, expected_sha256: str) -> RoundBundle:
         one(MaintenanceRound, index.record), one(ComponentContract, index.contract),
         one(SnapshotInventory, index.inventory), one(ModelManifest, index.manifest), one(ClaimSet, index.claims),
         many(FunctionCorrespondence, index.correspondences), many(FrozenProposition, index.propositions),
-        many(DeterminationResult, index.results), index.history, many(SnapshotInventory, index.kept_inventories),
+        many(DeterminationResult, index.results), many(StatementCheck, index.statement_checks), index.history,
+        many(SnapshotInventory, index.kept_inventories),
         many(FunctionCorrespondence, index.kept_correspondences), many(DeterminationResult, index.kept_results),
         {key: _read(files, _source_path(key), key) for key in index.sources})
     if bundle.ref != DocumentRef(index.round_id, expected_sha256):

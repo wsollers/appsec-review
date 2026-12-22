@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 
 from ._fields import Fields
 from .claims import Claim
@@ -11,7 +11,8 @@ from .identity import Dependency, Tool
 from .inventory import CallGraph
 from .model import FunctionCorrespondence, ModelManifest, assumption_index
 from .proposition import FrozenProposition, used_assumptions
-from .vocabulary import DependencyChangeKind, DependencyKind
+from .statement_check import StatementCheck
+from .vocabulary import CheckSubject, DependencyChangeKind, DependencyKind
 
 K = DependencyKind
 
@@ -60,7 +61,10 @@ def compare_dependencies(recorded: tuple[Dependency, ...],
 
 @dataclass(frozen=True, slots=True)
 class DecisionState:
-    """Everything current in one round that a decision can rest on."""
+    """Everything current in one round that a decision can rest on.
+
+    ``checks`` holds the standing answers from ``index_checks``. A missing one counts as not yes.
+    """
 
     contract: ComponentContract
     manifest: ModelManifest
@@ -69,6 +73,12 @@ class DecisionState:
     checker: Tool
     settings_sha256: str
     native_environment_sha256: str
+    checks: Mapping[str, StatementCheck] = field(default_factory=dict)
+
+    def check(self, subject: CheckSubject, sha256: str | None) -> StatementCheck | None:
+        """The standing answer about exactly this content, if there is one."""
+        found = self.checks.get(sha256) if sha256 is not None else None
+        return found if found and (found.subject, found.subject_sha256) == (subject, sha256) else None
 
 
 def _tool(kind: DependencyKind, tool: Tool) -> Dependency:
@@ -139,9 +149,13 @@ def decision_dependencies(claim: Claim, proposition: FrozenProposition,
         *proposition_dependencies(claim, function_id, state.contract, state.manifest, state.graph),
         *evidence_dependencies(proposition, state))} if modeled is not None else {}
     known = assumption_index(state.contract, state.manifest)
-    extra = [Dependency(K.ASSUMPTION, item, known[item].content_sha256
-                        if item in known and known[item].pinned else None)
-             for item in proposition.assumption_ids]
+    texts = {item: known[item].content_sha256 if item in known and known[item].pinned else None
+             for item in proposition.assumption_ids}
+    asked = {"statement": state.check(CheckSubject.LEAN_STATEMENT, proposition.reading_sha256),
+             **{f"assumption:{item}": state.check(CheckSubject.ASSUMPTION, digest) for item, digest in texts.items()}}
+    extra = [Dependency(K.ASSUMPTION, item, digest) for item, digest in texts.items()]
+    extra.extend(Dependency(K.STATEMENT_CHECK, name, found.identity_sha256 if found else None)
+                 for name, found in asked.items())
     extra.extend(Dependency(K.CORRESPONDENCE, item, record.identity_sha256 if (
         record := state.correspondences.get(item)) else None) for item in proposition.model_functions)
     extra.extend((

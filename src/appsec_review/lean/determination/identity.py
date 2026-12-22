@@ -5,7 +5,7 @@ from dataclasses import dataclass
 from hashlib import sha256
 
 from ._fields import Document, Fields
-from .vocabulary import DependencyKind
+from .vocabulary import AuthorKind, DependencyKind
 
 
 @dataclass(frozen=True, slots=True)
@@ -196,6 +196,35 @@ class Tool:
         result = cls(read.identifier("name"), read.text("version", 200), read.sha256("sha256"))
         read.done()
         return result
+
+
+@dataclass(frozen=True, slots=True)
+class Agent:
+    """Who wrote or checked something. ``name`` is the role, such as ``statement-author``."""
+
+    kind: AuthorKind
+    name: str
+    provider: str | None = None
+    model: str | None = None
+    prompt_sha256: str | None = None
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> Agent:
+        read = Fields(raw, where)
+        result = cls(read.enum("kind", AuthorKind), read.identifier("name"),
+                     read.optional("provider", read.identifier),
+                     read.optional("model", lambda name: read.text(name, 200)),
+                     read.optional("prompt_sha256", read.sha256))
+        read.done()
+        if (result.provider is None) != (result.model is None):
+            raise ValueError(f"{where} requires provider and model together")
+        if result.kind is not AuthorKind.MODEL and (result.model or result.prompt_sha256):
+            raise ValueError(f"{where} names a model or prompt but is not a model")
+        return result
+
+    @property
+    def known(self) -> bool:
+        return self.kind is not AuthorKind.MODEL or self.model is not None
 
 
 @dataclass(frozen=True, slots=True)

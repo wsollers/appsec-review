@@ -48,7 +48,7 @@ def hidden(name: str, **changes: Any) -> FunctionFingerprint:
 def problems(target: Target, place: SourceLocation) -> tuple[str, ...]:
     row = claim(target, locations=(place,))
     proposition = freeze(target, row)
-    return check_determination(refuted(target, row, proposition), row, proposition, target.state)
+    return check_determination(refuted(target, row, proposition), row, proposition, target.checked(row, proposition))
 
 
 def test_outside_code_is_a_dependency_but_never_target_code() -> None:

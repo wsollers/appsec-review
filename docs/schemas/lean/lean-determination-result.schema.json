@@ -14,6 +14,7 @@
     "explanation",
     "assumptions",
     "correspondence",
+    "checks",
     "depends_on",
     "basis",
     "basis_reason",
@@ -80,6 +81,9 @@
         "no_proof_or_counterexample",
         "resource_limit",
         "statement_not_bound",
+        "statement_not_accepted",
+        "assumption_not_supported",
+        "waiting_for_recheck",
         "axiom_not_allowed",
         "sensitivity_not_shown",
         "counterexample_not_reproduced",
@@ -146,6 +150,13 @@
       "maxItems": 100000,
       "items": {
         "$ref": "#/$defs/correspondence_use"
+      }
+    },
+    "checks": {
+      "type": "array",
+      "maxItems": 1024,
+      "items": {
+        "$ref": "#/$defs/check_use"
       }
     },
     "satisfiability": {
@@ -390,6 +401,7 @@
             "lean_toolchain",
             "correspondence",
             "statement",
+            "statement_check",
             "checker",
             "settings"
           ]
@@ -506,7 +518,7 @@
     },
     "assumption_use": {
       "type": "object",
-      "description": "Whether it was approved is looked up in the approval ledger.",
+      "description": "checks says whether the source was found to support it.",
       "additionalProperties": false,
       "required": [
         "assumption_id",
@@ -542,6 +554,54 @@
             "tested",
             "bounded",
             "proven"
+          ]
+        },
+        "record": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/reference"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "check_use": {
+      "type": "object",
+      "description": "What the independent check answered. It is a model's judgement, never a person's approval. A null answer means it was not asked.",
+      "additionalProperties": false,
+      "required": [
+        "subject",
+        "subject_id"
+      ],
+      "properties": {
+        "subject": {
+          "type": "string",
+          "enum": [
+            "lean_statement",
+            "assumption",
+            "harness",
+            "harness_condition"
+          ]
+        },
+        "subject_id": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000,
+          "pattern": "\\S"
+        },
+        "answer": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "yes",
+            "no",
+            "cannot_tell",
+            null
           ]
         },
         "record": {

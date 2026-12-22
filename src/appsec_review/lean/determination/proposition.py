@@ -10,9 +10,9 @@ from appsec_review.storage.atomic import canonical_json_sha256
 from ._fields import Document, Fields, plain
 from .claims import Claim
 from .component import ComponentContract
-from .identity import Dependency, DocumentRef, SnapshotRef, read_dependencies, read_ref, read_snapshot
+from .identity import Agent, Dependency, DocumentRef, SnapshotRef, read_dependencies, read_ref, read_snapshot
 from .model import ModelManifest, assumption_index
-from .vocabulary import AuthorKind, DependencyKind, FormalRole, ModelErrorKind, PropertyTemplate
+from .vocabulary import DependencyKind, FormalRole, ModelErrorKind, PropertyTemplate
 
 FROZEN_PROPOSITION_SCHEMA = "appsec-review/lean-frozen-proposition/1"
 
@@ -68,22 +68,24 @@ class LeanStatement:
 
 @dataclass(frozen=True, slots=True)
 class ClaimMapping:
-    """Why this statement answers this claim. A person approves it as part of ``reading_sha256``.
+    """Who chose this statement for this claim, and why. The independent check is told neither.
 
     ``derived_failure`` is the specific failure chosen when the claim did not state one. A
     decision then answers that failure only, not whatever else the lead may point to.
     """
 
-    author_kind: AuthorKind
+    author: Agent
     rationale: str
     derived_failure: str | None
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> ClaimMapping:
         read = Fields(raw, where)
-        result = cls(read.enum("author_kind", AuthorKind), read.text("rationale"),
+        result = cls(Agent.from_mapping(read.take("author"), f"{where}.author"), read.text("rationale"),
                      read.optional("derived_failure", read.text))
         read.done()
+        if not result.author.known:
+            raise ValueError(f"{where}.author must name the model that wrote the statement")
         return result
 
 
@@ -149,20 +151,18 @@ class FrozenProposition(Document):
         """This question, for this claim, about this function."""
         return canonical_json_sha256({
             "claim_sha256": self.claim.sha256, "function_id": self.function_id,
-            "statement_sha256": self.statement_sha256, "rationale": self.mapping.rationale,
-            "derived_failure": self.mapping.derived_failure,
+            "statement_sha256": self.statement_sha256, "derived_failure": self.mapping.derived_failure,
             "claimed_error_kinds": sorted(self.claimed_error_kinds),
             "disputed_assumption_ids": sorted(self.disputed_assumption_ids),
         })
 
     @property
     def reading_sha256(self) -> str:
-        """What a person approves: this reading of the claim, for exactly this code and its conditions.
+        """What the independent check answers for: this statement of the claim, this code, its conditions.
 
-        The model is left out, so regenerating it does not ask a person to approve the same
-        reading again.
+        The model is left out, so regenerating it does not need the same question asked again.
         """
-        kinds = (DependencyKind.CONTRACT_FUNCTION, DependencyKind.FUNCTION_CLOSURE)
+        kinds = (DependencyKind.CONTRACT_FUNCTION, DependencyKind.FUNCTION_CLOSURE, DependencyKind.ASSUMPTION_TEXT)
         return canonical_json_sha256({
             "mapping_sha256": self.mapping_sha256,
             "code": [plain(row) for row in self.depends_on if row.kind in kinds],

@@ -19,9 +19,11 @@ from appsec_review.lean.determination.bundle import (
 )
 from appsec_review.lean.determination.identity import Cost
 from appsec_review.lean.determination.result import EarlierDecision
+from appsec_review.lean.determination.rounds import RoundItem
 from appsec_review.lean.determination.tracing import follow_claim
 from tests.unit.lean_determination.examples import (
     Target,
+    agent,
     claim,
     closed,
     finished,
@@ -112,6 +114,8 @@ def test_records_that_do_not_belong_together_are_refused(tmp_path: Path) -> None
     bundle, other = first_round(target), first_round(Target(name="other"))
     for changed, message in ((replace(bundle, inventory=other.inventory), "different inventory"),
                              (replace(bundle, claims=other.claims), "different claim set"),
+                             (replace(bundle, contract=other.contract), "about a different contract"),
+                             (replace(bundle, statement_checks=()), "statement check for claim V-1 is missing"),
                              (replace(bundle, results=()), "has 0 results"),
                              (replace(bundle, propositions=()), "statement for claim V-1 is missing"),
                              (replace(bundle, correspondences=()), "correspondence record for claim V-1"),
@@ -135,6 +139,7 @@ def test_removed_code_keeps_its_inventory_and_decision_in_every_later_round(tmp_
         assert (bundle.kept_inventories, bundle.kept_results) == ((first.inventory,), first.results)
         assert set(bundle.kept_correspondences) == set(first.correspondences)
         assert bundle.propositions == first.propositions and bundle.sources == first.sources
+        assert bundle.statement_checks == first.statement_checks
     ref = save_bundle(tmp_path, third)
     assert load_bundle(tmp_path, ref.sha256) == third
     for lost in (replace(third, kept_inventories=()), replace(third, kept_results=()), replace(third, history=())):
@@ -176,3 +181,50 @@ def test_round_that_does_not_follow_the_previous_bundle_is_refused() -> None:
     wrong = replace(second.results[0], previous=replace(second.results[0].previous, round_id="round-zero"))
     with pytest.raises(ValueError, match="wrong round"):
         finished(without_parse(one, "two"), second.claims.claims, (), (wrong,), first)
+
+
+def test_a_claim_ends_only_with_a_recorded_reason() -> None:
+    one = Target()
+    rows = (claim(one), claim(one, claim_id="V-2", title="The same read, reported twice"))
+    stated = tuple(freeze(one, row) for row in rows)
+    first = finished(one, rows, stated, tuple(refuted(one, *pair) for pair in zip(rows, stated)))
+    two = one.changed("two", function("parse", 11, "parse again", ("read_u16",)))
+    kept = follow_claim(rows[0], one.graph, two.graph).claim
+    result = follows(undecided(kept, V.UndecidedReason.TOOL_FAILURE, "The prover stopped."), first)
+    with pytest.raises(ValueError, match="decision for claim V-2 is followed 0 times"):
+        finished(two, (kept,), (), (result,), first)
+
+    ended = RoundItem.for_ended_claim(first.results[1], V.ClaimEndReason.MERGED, "It repeats V-1.")
+    second = finished(two, (kept,), (), (result,), first, (ended,))
+    item = next(row for row in second.record.items if row.subject == "V-2")
+    assert (item.disposition, item.ended, item.previous) == (
+        V.Disposition.RETIRED, V.ClaimEndReason.MERGED, first.results[1].ref)
+    assert [row.claim_id for row in second.history] == ["V-1"]
+
+    with pytest.raises(ValueError, match="ends the claim of another decision"):
+        finished(two, (kept,), (), (result,), first, (replace(ended, previous=first.results[0].ref),))
+    for lost in ({"ended": None}, {"previous": None}, {"disposition": V.Disposition.INVALIDATED}):
+        with pytest.raises(ValueError, match="ended|ends a claim"):
+            closed(replace(second.record, items=tuple(replace(row, **lost) if row == item else row
+                                                      for row in second.record.items)))
+
+
+def test_every_answer_is_kept_and_a_later_yes_does_not_replace_a_no() -> None:
+    one = Target()
+    first = first_round(one)
+    row = first.claims.claims[0]
+    asked = one.checks(row, first.propositions[0], V.CheckAnswer.NO, checker=agent("statement-checker", "model-c"))
+    first = complete_bundle(replace(first, statement_checks=(*first.statement_checks, *asked)), None)
+    two = one.changed("two")
+    result = follows(undecided(row, V.UndecidedReason.TOOL_FAILURE, "The prover stopped."), first)
+    second = finished(two, (follow_claim(row, one.graph, two.graph).claim,), (), (
+        replace(result, snapshot=two.snapshot),), first)
+    assert second.statement_checks == first.statement_checks
+
+
+def test_a_round_follows_one_component_only() -> None:
+    one = Target()
+    first, second = first_round(one), first_round(one.changed("two"))
+    other = replace(first, contract=replace(first.contract, contract_id="other"))
+    with pytest.raises(ValueError, match="about a different component"):
+        complete_bundle(second, other)

@@ -16,6 +16,7 @@
     "correspondences",
     "propositions",
     "results",
+    "statement_checks",
     "history",
     "kept_inventories",
     "kept_correspondences",
@@ -62,6 +63,13 @@
     "results": {
       "type": "array",
       "description": "Exactly one for each claim.",
+      "items": {
+        "$ref": "#/$defs/reference"
+      }
+    },
+    "statement_checks": {
+      "type": "array",
+      "description": "Every independent check so far, oldest first.",
       "items": {
         "$ref": "#/$defs/reference"
       }
