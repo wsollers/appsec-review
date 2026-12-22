@@ -528,7 +528,7 @@ names or inspects raw run directories.
 `job_review_data_indexing` (operations: [`review-data-indexing.md`](../operations/review-data-indexing.md))
 publishes the accepted inventory before `job_review_package_assembly`. Implemented:
 
-- **Inventory and audit.** All 51 registered jobs declare first-class Python `Artifact` constants in
+- **Inventory and audit.** All 56 registered jobs declare first-class Python `Artifact` constants in
   [`src/appsec_review/jobs/artifacts.py`](../../src/appsec_review/jobs/artifacts.py)
   (`ARTIFACTS_BY_JOB`, bound on `Job.produces` and imported directly into `Job.consumes`, replacing
   retired per-job `datasets.py` files, `handoff.json`, and `latest.json`). The registry/configuration
