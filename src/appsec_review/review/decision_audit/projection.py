@@ -495,7 +495,7 @@ class _Projector:
                 claim = None
                 gaps = ()
                 if bound is None:
-                    if cell_id not in legacy_cells:
+                    if cell_id not in legacy_cells and not (isinstance(round_index, int) and round_index >= 1):
                         raise IntegrityError("fresh membership capture omits an emitted proposal")
                     outcome, why = "unavailable", "Original proposal-to-claim membership was not recorded."
                     gaps = ("audit:proposal_membership_legacy_unrecorded",)

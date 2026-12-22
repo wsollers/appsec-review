@@ -8644,6 +8644,20 @@ def _on_streaming_reanalysis_inner(
                     if prop_claim.claim_id != claim_id and (
                         _semantic_defect_key(ctx, prop_claim) != _semantic_defect_key(ctx, cs.claim)
                     ):
+                        result.audit_proposals.append({
+                            "package_id": reanalysis_work.package_id,
+                            "cell_id": red_reanalysis_cell.cell_id,
+                            "round": next_b,
+                            "proposal_ref": item["proposal"]["local_id"],
+                            "claim_id": None,
+                            "decision": "rejected",
+                            "reason": "reanalysis_scope_mismatch",
+                            "receipt_sha256": (
+                                red_reanalysis_cell.record.receipt_sha256
+                                if red_reanalysis_cell.record
+                                else None
+                            ),
+                        })
                         continue
                     b_relations = item["relations"]
                     b_warrants = item["warrants"]
