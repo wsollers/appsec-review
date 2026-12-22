@@ -153,7 +153,7 @@
     },
     "reference": {
       "type": "object",
-      "description": "Another record by ID and identity digest. The digest leaves out review blocks.",
+      "description": "Another record by ID and identity digest.",
       "additionalProperties": false,
       "required": [
         "id",
@@ -349,6 +349,48 @@
         }
       }
     },
+    "inconclusive": {
+      "type": "object",
+      "description": "Inputs where the model reports a fault that the native build has no way to show. They count neither as compared nor as covered.",
+      "additionalProperties": false,
+      "required": [
+        "error_kind",
+        "cases",
+        "reason"
+      ],
+      "properties": {
+        "error_kind": {
+          "type": "string",
+          "enum": [
+            "out_of_bounds_read",
+            "out_of_bounds_write",
+            "null_dereference",
+            "dangling_pointer",
+            "invalid_free",
+            "uninitialized_read",
+            "misaligned_access",
+            "signed_overflow",
+            "division_by_zero",
+            "invalid_shift",
+            "invalid_conversion",
+            "invalid_pointer_arithmetic",
+            "unreachable_executed",
+            "callee_precondition"
+          ]
+        },
+        "cases": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9223372036854775807
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000,
+          "pattern": "\\S"
+        }
+      }
+    },
     "tested": {
       "type": "object",
       "additionalProperties": false,
@@ -360,6 +402,7 @@
         "disagreed",
         "failed",
         "error_agreements",
+        "inconclusive",
         "coverage",
         "negative_controls",
         "negative_controls_detected",
@@ -399,6 +442,13 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 9223372036854775807
+        },
+        "inconclusive": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "$ref": "#/$defs/inconclusive"
+          }
         },
         "coverage": {
           "$ref": "#/$defs/coverage"

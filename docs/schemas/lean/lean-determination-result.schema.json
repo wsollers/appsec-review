@@ -14,7 +14,6 @@
     "explanation",
     "assumptions",
     "correspondence",
-    "dismissal_ready",
     "depends_on",
     "basis",
     "basis_reason",
@@ -199,9 +198,6 @@
         }
       ]
     },
-    "dismissal_ready": {
-      "type": "boolean"
-    },
     "depends_on": {
       "type": "array",
       "minItems": 1,
@@ -293,7 +289,7 @@
     },
     "reference": {
       "type": "object",
-      "description": "Another record by ID and identity digest. The digest leaves out review blocks.",
+      "description": "Another record by ID and identity digest.",
       "additionalProperties": false,
       "required": [
         "id",
@@ -510,11 +506,11 @@
     },
     "assumption_use": {
       "type": "object",
+      "description": "Whether it was approved is looked up in the approval ledger.",
       "additionalProperties": false,
       "required": [
         "assumption_id",
-        "content_sha256",
-        "status"
+        "content_sha256"
       ],
       "properties": {
         "assumption_id": {
@@ -524,13 +520,6 @@
         "content_sha256": {
           "type": "string",
           "pattern": "^[0-9a-f]{64}$"
-        },
-        "status": {
-          "type": "string",
-          "enum": [
-            "proposed",
-            "reviewed"
-          ]
         }
       }
     },

@@ -18,8 +18,11 @@ from appsec_review.lean.determination._fields import Document
 from appsec_review.lean.determination.acceptance import (
     assumption_uses,
     correspondence_use,
-    is_dismissal_ready,
     result_id,
+)
+from appsec_review.lean.determination.approvals import (
+    ApprovalLedger,
+    HarnessReading,
 )
 from appsec_review.lean.determination.claims import (
     Claim,
@@ -33,7 +36,6 @@ from appsec_review.lean.determination.component import (
     ContractFunction,
     ExternalAssumption,
     Precondition,
-    Review,
 )
 from appsec_review.lean.determination.dependencies import (
     DecisionState,
@@ -69,6 +71,7 @@ from appsec_review.lean.determination.model import (
     TestedEvidence,
     TranslationUnit,
 )
+from appsec_review.lean.determination.packet import ApprovalPacket, build_packet
 from appsec_review.lean.determination.proposition import (
     ClaimMapping,
     FrozenProposition,
@@ -113,7 +116,7 @@ def snapshot(name: str) -> SnapshotRef:
 
 
 def function(name: str, start: int, body: str, callees: tuple[str, ...] = (), **changes: Any) -> FunctionFingerprint:
-    row = FunctionFingerprint(name, None, name, PATH, start, start + 9, sha(f"body {body}"), sha("types"),
+    row = FunctionFingerprint(name, None, name, PATH, start, start + 9, False, None, sha(f"body {body}"), sha("types"),
                               sha("flags"), sha(f"text {body}"), callees, (), False, False)
     return replace(row, **changes)
 
@@ -129,7 +132,6 @@ class Target:
     functions: tuple[FunctionFingerprint, ...] = FUNCTIONS
     incomplete: tuple[IncompleteUnit, ...] = ()
     not_modeled: frozenset[str] = frozenset()
-    reviewed: bool = True
     describes: V.DependencyKind | None = V.DependencyKind.DIRECT_CALLERS
     checker: Tool = field(default_factory=lambda: tool("checker"))
     earlier: Target | None = None
@@ -156,12 +158,9 @@ class Target:
         pins = () if self.describes is None else (
             self.graph.dependency(self.describes, "parse" if self.describes is not V.DependencyKind.PROGRAM
                                   else "program"),)
-        row = ExternalAssumption("caller-length", V.AssumptionKind.CALLER_OBLIGATION,
+        return ExternalAssumption("caller-length", V.AssumptionKind.CALLER_OBLIGATION,
                                  "Callers pass the real buffer length.", V.Guarantor.CALLER, "serve",
-                                 V.FormalRole.HYPOTHESIS, "length = buffer.size", V.AuthorKind.HUMAN, (), pins, Review())
-        if not self.reviewed:
-            return row
-        return replace(row, review=Review(V.ReviewStatus.REVIEWED, "A Person", "2026-12-23", row.content_sha256))
+                                 V.FormalRole.HYPOTHESIS, "length = buffer.size", V.AuthorKind.HUMAN, (), pins)
 
     @property
     def contract(self) -> ComponentContract:
@@ -183,7 +182,8 @@ class Target:
             row = graph.rows[item.function_id]
             modeled = item.function_id not in self.not_modeled
             rows.append(ModelFunction(
-                item.function_id, row.linkage_name, None, row.qualified_name, PATH, row.start_line, row.end_line,
+                item.function_id, row.linkage_name, None, row.qualified_name, row.source_path,
+                row.start_line, row.end_line, row.compiler_generated, row.outside,
                 V.FunctionModelStatus.MODELED if modeled else V.FunctionModelStatus.NOT_MODELED,
                 f"Model.{item.function_id}" if modeled else None,
                 sha(f"model {graph.digest(V.DependencyKind.FUNCTION_CLOSURE, row.key)}") if modeled else None,
@@ -211,7 +211,7 @@ class Target:
             f"tested-{row.function_id}", self.snapshot, manifest.ref, row.function_id, row.model_sha256,
             V.CorrespondenceLevel.TESTED, None,
             NativeBuild(tool("clang"), ("-fsanitize=undefined",), "native-image", sha("binary")),
-            TestedEvidence("random", 7, 100, 100, 0, 0, 12, Coverage("branches", 9, 10, ("line 12",)), 3, 3,
+            TestedEvidence("random", 7, 100, 100, 0, 0, 12, (), Coverage("branches", 9, 10, ("line 12",)), 3, 3,
                            sha("transcript")),
             None, None, correspondence_dependencies(row.function_id, bare), Cost(container_ms=50)))
             for row in manifest.functions if row.modeled and row.function_id not in records}
@@ -241,7 +241,7 @@ def claim_set(target: Target, *rows: Claim) -> ClaimSet:
         for key, kind in sources.items()), rows, ()))
 
 
-def freeze(target: Target, row: Claim, *, reviewed: bool = True, function_id: str = "parse",
+def freeze(target: Target, row: Claim, *, function_id: str = "parse",
            **changes: Any) -> FrozenProposition:
     state = target.state
     contract, manifest = state.contract, state.manifest
@@ -255,13 +255,9 @@ def freeze(target: Target, row: Claim, *, reviewed: bool = True, function_id: st
         used_assumptions(function_id, contract, manifest), (),
         LeanStatement("Frozen.V1", "Frozen.V1.statement", ("Model.Packet",), "def statement : Prop := True"),
         ClaimMapping(V.AuthorKind.MODEL, "The claim is a read out of bounds in parse.",
-                     None if row.statement else "parse reads past the end of buffer", Review()),
-        proposition_dependencies(row, function_id, contract, manifest))
-    result = replace(result, **changes)
-    if reviewed:
-        result = replace(result, mapping=replace(result.mapping, review=Review(
-            V.ReviewStatus.REVIEWED, "A Person", "2026-12-23", result.mapping_sha256)))
-    return closed(result)
+                     None if row.statement else "parse reads past the end of buffer"),
+        proposition_dependencies(row, function_id, contract, manifest, state.graph))
+    return closed(replace(result, **changes))
 
 
 def native(reproduced: bool = True) -> NativeReproduction:
@@ -279,7 +275,7 @@ def _decided(target: Target, row: Claim, proposition: FrozenProposition, outcome
         state.contract.ref, state.manifest.ref, proposition.ref, assumption_uses(proposition, state),
         tuple(correspondence_use(item, state) for item in sorted(proposition.model_functions)),
         parts["satisfiability"], parts["proof"], parts["sensitivity"], parts["counterexample"], None,
-        is_dismissal_ready(outcome, proposition, state), decision_dependencies(row, proposition, state),
+        decision_dependencies(row, proposition, state),
         V.DecisionBasis.FRESH, "First decision.", None, None, Cost(wall_ms=90, container_ms=80, cost_microusd=0))
 
 
@@ -301,6 +297,27 @@ def confirmed(target: Target, row: Claim, proposition: FrozenProposition, **chan
         counterexample=Counterexample(proposition.ref.sha256, (NamedValue("length", "1"),), True,
                                       V.ModelErrorKind.OUT_OF_BOUNDS_READ, CLAIM_PLACE, sha("counterexample"),
                                       native())), **changes)
+
+
+def harness(row: Claim, **changes: Any) -> HarnessReading:
+    return replace(HarnessReading("harness-1", row.ref, "parse", "Every buffer access is in bounds.",
+                                  ("length is at most 64",), ("buffer is not null",), sha("harness"), sha("code")),
+                   **changes)
+
+
+def packet(target: Target, claims: tuple[Claim, ...], propositions: tuple[FrozenProposition, ...],
+           ledger: ApprovalLedger = ApprovalLedger("packet"), *, reviewer: str = "Ada", nonce: str = "nonce",
+           harnesses: tuple[HarnessReading, ...] = ()) -> ApprovalPacket:
+    return closed(build_packet(target.contract, target.manifest, claims, propositions, harnesses, ledger,
+                               reviewer=reviewer, nonce=sha(nonce), outcomes_sha256=sha("outcomes")))
+
+
+def answered(ledger: ApprovalLedger, asked: ApprovalPacket, decision: V.ApprovalDecision = V.ApprovalDecision.APPROVED,
+             *, knew_answer: bool = False) -> ApprovalLedger:
+    """The ledger after the packet's reviewer gives every question the same answer."""
+    return closed(ledger.add(*(
+        asked.answer(row.item_id, decision, decided_on="2026-12-23", seconds_spent=30, knew_answer=knew_answer)
+        for row in (*asked.assumptions, *asked.findings))))
 
 
 def dependency(rows: tuple[Dependency, ...], kind: V.DependencyKind) -> Dependency:

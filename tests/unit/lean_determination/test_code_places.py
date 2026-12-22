@@ -1,0 +1,160 @@
+"""Code outside the target, code nobody wrote, and comparisons that settle nothing."""
+from __future__ import annotations
+
+from dataclasses import replace
+from typing import Any
+
+import pytest
+
+from appsec_review.lean.determination import vocabulary as V
+from appsec_review.lean.determination.acceptance import check_determination
+from appsec_review.lean.determination.changes import diff_inventories, rebind_contract
+from appsec_review.lean.determination.identity import OutsideSource, SourceLocation
+from appsec_review.lean.determination.inventory import FunctionFingerprint
+from appsec_review.lean.determination.model import (
+    FunctionCorrespondence,
+    InconclusiveCases,
+    check_manifest,
+)
+from appsec_review.lean.determination.tracing import (
+    follow_claim,
+    functions_at,
+    may_be_generated,
+    trace_function,
+)
+from tests.unit.lean_determination.examples import (
+    CLAIM_PLACE,
+    FUNCTIONS,
+    PATH,
+    Target,
+    claim,
+    closed,
+    freeze,
+    function,
+    refuted,
+    sha,
+)
+
+IMAGE = OutsideSource("build image", sha("image"))
+HEADER = "usr/include/c++/13/vector"
+
+
+def hidden(name: str, **changes: Any) -> FunctionFingerprint:
+    """A compiler-generated function without a source line, linked as ``generated``."""
+    return function("generated", 1, name, qualified_name=name, start_line=None, end_line=None,
+                    compiler_generated=True, **changes)
+
+
+def problems(target: Target, place: SourceLocation) -> tuple[str, ...]:
+    row = claim(target, locations=(place,))
+    proposition = freeze(target, row)
+    return check_determination(refuted(target, row, proposition), row, proposition, target.state)
+
+
+def test_outside_code_is_a_dependency_but_never_target_code() -> None:
+    at = function("vector_at", 12, "at", source_path=HEADER, outside=IMAGE)
+    old = Target(functions=(FUNCTIONS[0], replace(FUNCTIONS[1], callees=("read_u16", "vector_at")), FUNCTIONS[2], at))
+    new = old.changed("two", replace(at, representation_sha256=sha("newer header")))
+    assert functions_at(SourceLocation(HEADER, 14), old.graph) == set()
+    assert functions_at(SourceLocation(HEADER, function="vector_at"), old.graph) == set()
+    rows = {row.key: row for row in diff_inventories(old.graph, new.graph)}
+    assert (rows["vector_at"].in_target, rows["vector_at"].change) == (False, V.FunctionChangeKind.CHANGED)
+    assert (rows["parse"].in_target, rows["parse"].causes) == (True, (V.ChangeCause.CALLEE,))
+    same_path = Target(functions=(*FUNCTIONS, function("clash", 12, "clash", outside=IMAGE)))
+    assert functions_at(CLAIM_PLACE, same_path.graph) == {"parse"}
+
+
+def test_target_code_that_moves_outside_is_neither_present_nor_removed() -> None:
+    old = Target()
+    for replacement in (function("parse", 11, "parse", ("read_u16",), source_path=HEADER, outside=IMAGE),
+                        function("lib_parse", 11, "parse", ("read_u16",), source_path=HEADER, outside=IMAGE)):
+        new = old.changed("two", function("serve", 21, "serve", (replacement.key,)), replacement, removed=("parse",))
+        assert trace_function("parse", old.graph, new.graph).status is V.TraceStatus.UNKNOWN
+        assert follow_claim(claim(old), old.graph, new.graph).status is V.TraceStatus.UNKNOWN
+        assert rebind_contract(old.contract, new.graph, {}).missing_functions == ("parse",)
+
+
+def test_outside_code_cannot_be_in_a_contract() -> None:
+    target = Target()
+    rows = tuple(replace(row, outside=IMAGE) if row.function_id == "parse" else row for row in target.manifest.functions)
+    assert check_manifest(replace(target.manifest, functions=rows), target.contract) == (
+        "contract function parse is not target code",)
+
+
+@pytest.mark.parametrize("changes, message", [
+    ({"start_line": None, "end_line": None}, "unless the function is compiler-generated"),
+    ({"end_line": None}, "must be given with start_line"),
+    ({"compiler_generated": True, "source_path": None}, "source_path is required"),
+    ({"compiler_generated": True, "source_path": None, "start_line": None, "end_line": None, "outside": IMAGE},
+     "source_path is required"),
+])
+def test_only_a_generated_function_may_lack_a_place(changes: dict[str, Any], message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        Target(functions=(*FUNCTIONS, replace(function("extra", 40, "extra"), **changes))).graph
+    closed(Target(functions=(*FUNCTIONS, hidden("extra", source_path=None))).graph.inventory)
+
+
+@pytest.mark.parametrize("place, extra, uncertain", [
+    (SourceLocation(PATH, 14), hidden("Packet::Packet"), False),
+    (SourceLocation(PATH, 14), hidden("parse(int)::Local::Local"), True),
+    (SourceLocation(PATH, 14, function="parse"), hidden("parse::Local::Local"), False),
+    (SourceLocation(PATH, 9, 12), hidden("Packet::Packet"), True),
+    (SourceLocation(PATH, 9, 12), hidden("Packet::Packet", source_path=None), True),
+    (SourceLocation(PATH, 9, 12), hidden("Packet::Packet", source_path="src/other.cpp"), False),
+    (SourceLocation(PATH, 9, 12), hidden("Packet::Packet", source_path=HEADER, outside=IMAGE), False),
+])
+def test_when_a_location_may_be_in_generated_code(place: SourceLocation, extra: FunctionFingerprint,
+                                                  uncertain: bool) -> None:
+    assert may_be_generated(place, Target(functions=(*FUNCTIONS, extra)).graph) is uncertain
+
+
+def test_one_line_may_hold_a_function_and_generated_code() -> None:
+    one_line = replace(FUNCTIONS[1], start_line=14, end_line=14)
+    target = Target(functions=(FUNCTIONS[0], one_line, FUNCTIONS[2], hidden("Packet::Packet")))
+    assert problems(target, SourceLocation(PATH, 14)) == (f"the proof does not cover all code at {PATH}:14",)
+    assert problems(target, SourceLocation(PATH, 14, function="parse")) == ()
+
+
+def test_a_generated_function_is_covered_only_by_name_and_only_when_proven() -> None:
+    generated = replace(hidden("read_u16"), linkage_name="read_u16")
+    target = Target(functions=(generated, *FUNCTIONS[1:]))
+    assert functions_at(SourceLocation(PATH, 4), target.graph) == set()
+    assert functions_at(SourceLocation(PATH, 4, function="read_u16"), target.graph) == {"read_u16"}
+    unproven = Target(functions=(*FUNCTIONS, hidden("Packet::~Packet")))
+    place = SourceLocation(PATH, 14, function="Packet::~Packet")
+    assert functions_at(place, unproven.graph) == {"parse", "generated"}
+    assert problems(unproven, place) == (f"the proof does not cover all code at {PATH}:14",)
+
+
+def test_a_location_that_names_another_function_needs_both_covered() -> None:
+    place = SourceLocation(PATH, 14, function="serve")
+    assert functions_at(place, Target().graph) == {"parse", "serve"}
+    assert problems(Target(), place) == (f"the proof does not cover all code at {PATH}:14",)
+
+
+def test_code_is_not_called_removed_when_a_generated_function_may_have_held_it() -> None:
+    old = Target(functions=(*FUNCTIONS, hidden("Packet::Packet")))
+    new = old.changed("two", function("serve", 21, "serve alone"), removed=("parse",))
+    spanning = claim(old, locations=(SourceLocation(PATH, 11, 20),))
+    inside = claim(old, locations=(SourceLocation(PATH, 14),))
+    assert follow_claim(inside, old.graph, new.graph).status is V.TraceStatus.REMOVED
+    wider = claim(old, locations=(SourceLocation(PATH, 11, 20), SourceLocation(PATH, 9, 20)))
+    assert follow_claim(spanning, old.graph, new.graph).status is V.TraceStatus.REMOVED
+    assert follow_claim(wider, old.graph, new.graph).status is V.TraceStatus.UNKNOWN
+
+
+def _tested(record: FunctionCorrespondence, **changes: Any) -> FunctionCorrespondence:
+    assert record.tested is not None
+    return replace(record, tested=replace(record.tested, **changes))
+
+
+def test_inconclusive_comparisons_are_recorded_and_count_as_nothing_else() -> None:
+    record = Target().state.correspondences["parse"]
+    rows = (InconclusiveCases(V.ModelErrorKind.UNINITIALIZED_READ, 7, "This build does not track padding bytes."),)
+    kept = closed(_tested(record, inconclusive=rows))
+    assert kept.level is V.CorrespondenceLevel.TESTED and kept.tested is not None and kept.tested.inconclusive == rows
+    with pytest.raises(ValueError, match="do not add up"):
+        FunctionCorrespondence.from_mapping(_tested(record, compared=107, inconclusive=rows).to_dict())
+    with pytest.raises(ValueError, match="level must be none"):
+        FunctionCorrespondence.from_mapping(
+            _tested(record, compared=0, agreed=0, error_agreements=0, inconclusive=rows).to_dict())

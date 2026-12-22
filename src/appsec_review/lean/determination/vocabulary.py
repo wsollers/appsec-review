@@ -31,9 +31,25 @@ class FormalRole(StrEnum):
     AMBIENT = "ambient"
 
 
-class ReviewStatus(StrEnum):
+class ApprovalSubject(StrEnum):
+    """What a person can approve. Nothing else in the pipeline waits for a person."""
+
+    ASSUMPTION = "assumption"
+    READING = "reading"
+    HARNESS = "harness"
+
+
+class ApprovalDecision(StrEnum):
+    APPROVED = "approved"
+    REJECTED = "rejected"
+
+
+class ApprovalStatus(StrEnum):
+    """Where a subject stands in the ledger. Everything a job writes starts as proposed."""
+
     PROPOSED = "proposed"
-    REVIEWED = "reviewed"
+    APPROVED = "approved"
+    REJECTED = "rejected"
 
 
 class AuthorKind(StrEnum):

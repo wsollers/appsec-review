@@ -135,7 +135,7 @@
     },
     "reference": {
       "type": "object",
-      "description": "Another record by ID and identity digest. The digest leaves out review blocks.",
+      "description": "Another record by ID and identity digest.",
       "additionalProperties": false,
       "required": [
         "id",
@@ -145,6 +145,27 @@
         "id": {
           "type": "string",
           "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "outside_source": {
+      "type": "object",
+      "description": "Where compiled code that is not part of the target came from, such as the build image. source_path beside it is relative to the root of this source.",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "sha256"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500,
+          "pattern": "\\S"
         },
         "sha256": {
           "type": "string",
@@ -272,51 +293,9 @@
         }
       }
     },
-    "review": {
-      "type": "object",
-      "description": "A reviewed record names the reviewer, the date and the exact content digest that was approved.",
-      "additionalProperties": false,
-      "required": [
-        "status"
-      ],
-      "properties": {
-        "status": {
-          "type": "string",
-          "enum": [
-            "proposed",
-            "reviewed"
-          ]
-        },
-        "reviewer": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "minLength": 1,
-          "maxLength": 200,
-          "pattern": "\\S"
-        },
-        "reviewed_on": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "minLength": 1,
-          "maxLength": 32,
-          "pattern": "\\S"
-        },
-        "content_sha256": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "pattern": "^[0-9a-f]{64}$"
-        }
-      }
-    },
     "external_assumption": {
       "type": "object",
-      "description": "Something relied on that the component does not establish. describes pins the code the statement is about; a change there voids the review.",
+      "description": "Something relied on that the component does not establish. describes pins the code the statement is about; a change there needs a new approval.",
       "additionalProperties": false,
       "required": [
         "assumption_id",
@@ -327,8 +306,7 @@
         "formal_role",
         "origin",
         "source_refs",
-        "describes",
-        "review"
+        "describes"
       ],
       "properties": {
         "assumption_id": {
@@ -412,9 +390,6 @@
           "items": {
             "$ref": "#/$defs/dependency"
           }
-        },
-        "review": {
-          "$ref": "#/$defs/review"
         }
       }
     },
@@ -539,9 +514,7 @@
         "function_id",
         "linkage_name",
         "qualified_name",
-        "source_path",
-        "start_line",
-        "end_line",
+        "compiler_generated",
         "status",
         "parameters",
         "callees",
@@ -575,20 +548,42 @@
           "pattern": "\\S"
         },
         "source_path": {
-          "type": "string",
+          "type": [
+            "string",
+            "null"
+          ],
           "minLength": 1,
           "maxLength": 512,
           "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
         },
         "start_line": {
-          "type": "integer",
+          "type": [
+            "integer",
+            "null"
+          ],
           "minimum": 1,
           "maximum": 9223372036854775807
         },
         "end_line": {
-          "type": "integer",
+          "type": [
+            "integer",
+            "null"
+          ],
           "minimum": 1,
           "maximum": 9223372036854775807
+        },
+        "compiler_generated": {
+          "type": "boolean"
+        },
+        "outside": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/outside_source"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "status": {
           "type": "string",

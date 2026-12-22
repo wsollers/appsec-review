@@ -106,7 +106,10 @@ def count_items(items: Iterable[RoundItem]) -> tuple[RoundCount, ...]:
 
 @dataclass(frozen=True, slots=True)
 class MaintenanceRound(Document):
-    """What one round reused, regenerated, invalidated or left for a person."""
+    """What one round reused, regenerated, invalidated or left for a person.
+
+    ``unchanged_functions`` counts target functions only.
+    """
 
     SCHEMA: ClassVar[str] = MAINTENANCE_ROUND_SCHEMA
 

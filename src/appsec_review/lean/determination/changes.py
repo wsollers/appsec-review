@@ -5,25 +5,30 @@ from collections.abc import Mapping
 from dataclasses import dataclass, replace
 
 from ._fields import Fields
-from .component import ComponentContract, Review
+from .component import ComponentContract
 from .dependencies import DependencyChange, compare_dependencies
 from .identity import Dependency
 from .inventory import CODE_DEPENDENCIES, CallGraph
-from .vocabulary import ChangeCause, DependencyKind, FunctionChangeKind, ReviewStatus
+from .vocabulary import ChangeCause, DependencyKind, FunctionChangeKind
 
 
 @dataclass(frozen=True, slots=True)
 class FunctionChange:
-    """How one compiled function differs between two snapshots, and why."""
+    """How one compiled function differs between two snapshots, and why.
+
+    ``in_target`` is false for outside code, such as a system header, which is reported because
+    target code depends on it but is not a change to the target.
+    """
 
     key: str
+    in_target: bool
     change: FunctionChangeKind
     causes: tuple[ChangeCause, ...]
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> FunctionChange:
         read = Fields(raw, where)
-        result = cls(read.text("key", 5000), read.enum("change", FunctionChangeKind),
+        result = cls(read.text("key", 5000), read.boolean("in_target"), read.enum("change", FunctionChangeKind),
                      read.enums("causes", ChangeCause))
         read.done()
         return result
@@ -44,9 +49,10 @@ def diff_inventories(old: CallGraph, new: CallGraph) -> tuple[FunctionChange, ..
                 | new.affected_by(changed | (new.rows.keys() - shared)))
     rows = []
     for key in sorted(old.rows.keys() | new.rows.keys()):
+        in_target = (new.rows.get(key) or old.rows[key]).in_target
         if key not in shared:
             kind = FunctionChangeKind.ADDED if key in new.rows else FunctionChangeKind.REMOVED
-            rows.append(FunctionChange(key, kind, ()))
+            rows.append(FunctionChange(key, in_target, kind, ()))
             continue
         before, after = old.rows[key], new.rows[key]
         tests = {
@@ -70,33 +76,36 @@ def diff_inventories(old: CallGraph, new: CallGraph) -> tuple[FunctionChange, ..
             kind = FunctionChangeKind.UNCHANGED
             if before.source_text_sha256 != after.source_text_sha256:
                 causes = [ChangeCause.SOURCE_TEXT_ONLY]
-        rows.append(FunctionChange(key, kind, tuple(causes)))
+        rows.append(FunctionChange(key, in_target, kind, tuple(causes)))
     return tuple(rows)
 
 
 @dataclass(frozen=True, slots=True)
-class ReopenedAssumption:
+class ChangedAssumption:
+    """An assumption whose described code changed, so an approval of it no longer applies."""
+
     assumption_id: str
     changes: tuple[DependencyChange, ...]
 
 
 @dataclass(frozen=True, slots=True)
 class ReboundContract:
-    """A contract moved to a new snapshot, and what a person has to look at again."""
+    """A contract moved to a new snapshot, and what in it is no longer the same."""
 
     contract: ComponentContract
-    reopened: tuple[ReopenedAssumption, ...]
+    changed_assumptions: tuple[ChangedAssumption, ...]
     missing_functions: tuple[str, ...]
 
 
 def rebind_contract(contract: ComponentContract, graph: CallGraph,
                     measured: Mapping[tuple[str, str], str]) -> ReboundContract:
-    """Move a contract to the inventory's snapshot, reopening every review whose code changed.
+    """Move a contract to the inventory's snapshot, re-pinning every assumption to the current code.
 
     ``measured`` gives current digests of dependencies outside the code, such as a library,
-    keyed by ``Dependency.key``. Anything not measured is unknown, which reopens the review.
+    keyed by ``Dependency.key``. Anything not measured is unknown, which counts as changed. A
+    function that is gone, no longer target code, or without lines is reported as missing.
     """
-    reopened, assumptions = [], []
+    changed, assumptions = [], []
     for row in contract.assumptions:
         current = tuple(
             Dependency(item.kind, item.subject, graph.digest(item.kind, item.subject)
@@ -104,9 +113,8 @@ def rebind_contract(contract: ComponentContract, graph: CallGraph,
             for item in row.describes)
         changes = compare_dependencies(row.describes, current)
         if changes:
-            if row.review.status is ReviewStatus.REVIEWED:
-                reopened.append(ReopenedAssumption(row.assumption_id, changes))
-            row = replace(row, describes=current, review=Review())
+            changed.append(ChangedAssumption(row.assumption_id, changes))
+            row = replace(row, describes=current)
         assumptions.append(row)
     by_name = {}
     for found in graph.inventory.functions:
@@ -115,8 +123,9 @@ def rebind_contract(contract: ComponentContract, graph: CallGraph,
     for item in contract.functions:
         matches = [found for found in by_name.get(item.linkage_name or "", ())
                    if found.unit is None or found.source_path == item.source_path]
-        if len(matches) == 1:
-            found = matches[0]
+        found = matches[0] if len(matches) == 1 else None
+        if (found is not None and found.in_target and found.source_path is not None
+                and found.start_line is not None and found.end_line is not None):
             item = replace(item, source_path=found.source_path, start_line=found.start_line,
                            end_line=found.end_line)
         else:
@@ -124,4 +133,4 @@ def rebind_contract(contract: ComponentContract, graph: CallGraph,
         functions.append(item)
     moved = replace(contract, snapshot=graph.inventory.snapshot, functions=tuple(functions),
                     assumptions=tuple(assumptions))
-    return ReboundContract(moved, tuple(reopened), tuple(missing))
+    return ReboundContract(moved, tuple(changed), tuple(missing))

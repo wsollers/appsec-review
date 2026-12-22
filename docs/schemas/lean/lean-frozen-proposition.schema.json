@@ -169,7 +169,7 @@
     },
     "reference": {
       "type": "object",
-      "description": "Another record by ID and identity digest. The digest leaves out review blocks.",
+      "description": "Another record by ID and identity digest.",
       "additionalProperties": false,
       "required": [
         "id",
@@ -225,48 +225,6 @@
           "pattern": "\\S"
         },
         "sha256": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "pattern": "^[0-9a-f]{64}$"
-        }
-      }
-    },
-    "review": {
-      "type": "object",
-      "description": "A reviewed record names the reviewer, the date and the exact content digest that was approved.",
-      "additionalProperties": false,
-      "required": [
-        "status"
-      ],
-      "properties": {
-        "status": {
-          "type": "string",
-          "enum": [
-            "proposed",
-            "reviewed"
-          ]
-        },
-        "reviewer": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "minLength": 1,
-          "maxLength": 200,
-          "pattern": "\\S"
-        },
-        "reviewed_on": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "minLength": 1,
-          "maxLength": 32,
-          "pattern": "\\S"
-        },
-        "content_sha256": {
           "type": [
             "string",
             "null"
@@ -453,8 +411,7 @@
       "additionalProperties": false,
       "required": [
         "author_kind",
-        "rationale",
-        "review"
+        "rationale"
       ],
       "properties": {
         "author_kind": {
@@ -479,9 +436,6 @@
           "minLength": 1,
           "maxLength": 2000,
           "pattern": "\\S"
-        },
-        "review": {
-          "$ref": "#/$defs/review"
         }
       }
     }
