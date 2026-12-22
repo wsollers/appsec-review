@@ -45,7 +45,7 @@ from appsec_review.storage.atomic import atomic_bytes, canonical_json, canonical
 from .. import runner as lean_runner
 from ..contracts import ALLOWED_STANDARD_AXIOMS, LEAN_TOOL_ID
 from ..extract import library as lean_library
-from ..extract.library import COMMAND_SECONDS, LeanBuild, LeanBuildError, lean_lock
+from ..extract.library import COMMAND_SECONDS, LeanBuild, LeanBuildError, lean_lock, support_digest, support_modules
 from ..runner import LeanCommandOutcome, LeanContainerRunner
 from . import environment_export
 from ._fields import Fields, plain
@@ -294,7 +294,9 @@ class ProofChecker:
         return self._tool
 
     def compile_model(self, manifest: ModelManifest, package: Path) -> CompiledModel:
-        """Compile exactly the modules the manifest lists, from files that match its digests."""
+        """Compile the modules the manifest lists, from files that match its digests, and the support library
+        when it is the one the manifest names."""
+        support = _support(manifest)
         texts = {}
         for row in manifest.modules:
             try:
@@ -307,12 +309,12 @@ class ProofChecker:
         build = LeanBuild(self._runner, _new_folder(self._work, "model"))
         build.add(texts)
         for module in texts:
-            unlisted = sorted(set(build.imports(module)) - texts.keys())
-            if unlisted:
-                raise UnusableQuestion(
-                    f"model module {module} imports {unlisted[0]}, which the manifest does not list")
+            unknown = sorted(set(build.imports(module)) - texts.keys() - support)
+            if unknown:
+                raise UnusableQuestion(f"model module {module} imports {unknown[0]}, which the manifest does not list "
+                                       "or name as its support library")
         try:
-            failed = build.compile(texts)
+            failed = build.compile({*texts, *support})
         except LeanBuildError as error:
             raise CheckerUnavailable(str(error)) from error
         if failed:
@@ -455,6 +457,11 @@ def _new_folder(parent: Path, name: str) -> Path:
     return folder
 
 
+def _support(manifest: ModelManifest) -> frozenset[str]:
+    """The support library's modules, or none when this is not the library the model was made with."""
+    return frozenset(support_modules() if manifest.support_library.sha256 == support_digest() else ())
+
+
 def _check_model(manifest: ModelManifest, proposition: FrozenProposition) -> None:
     """The proposition may name an older manifest, but the functions it is about must be the same."""
     if manifest.function(proposition.function_id) is None:
@@ -464,7 +471,8 @@ def _check_model(manifest: ModelManifest, proposition: FrozenProposition) -> Non
     if recorded != current or None in current.values():
         raise UnusableQuestion("the proposition was frozen against different models")
     root = proposition.statement.module.split(".")[0]
-    if root in {PROOF_MODULE, *(row.module.split(".")[0] for row in manifest.modules)}:
+    modules = (*(row.module for row in manifest.modules), *support_modules())
+    if root in {PROOF_MODULE, *(module.split(".")[0] for module in modules)}:
         raise UnusableQuestion(f"the statement's module is under {root}, where Lean would look for another package")
 
 

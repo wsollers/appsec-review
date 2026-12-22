@@ -300,7 +300,7 @@ def test_a_proposition_frozen_against_another_model_is_unusable() -> None:
             C._check_model(manifest, freeze(target, claim(target)))
 
 
-@pytest.mark.parametrize("module", ["AppsecReviewProof.V1", "Model.Frozen"])
+@pytest.mark.parametrize("module", ["AppsecReviewProof.V1", "CxxModel.Frozen", "Model.Frozen"])
 def test_a_statement_module_that_hides_another_package_is_unusable(module: str) -> None:
     target = Target()
     asked = freeze(target, claim(target), statement=LeanStatement(
@@ -316,10 +316,10 @@ def _manifest(text: str, digest: str | None = None) -> ModelManifest:
 
 @pytest.mark.parametrize(("case", "message"), [
     ("another_file", "does not match the manifest"), ("missing_file", "cannot be read"),
-    ("unlisted_import", "imports CxxModel.Core, which the manifest does not list")])
+    ("other_support_library", "imports CxxModel.Core, which the manifest does not list or name")])
 def test_only_the_listed_model_files_are_compiled(case: str, message: str, lean: tuple[FakeLean, C.ProofChecker],
                                                   tmp_path: Path) -> None:
-    text = "import CxxModel.Core\n" if case == "unlisted_import" else "def Model.x := 0\n"
+    text = "import CxxModel.Core\n" if case == "other_support_library" else "def Model.x := 0\n"
     (tmp_path / "Model").mkdir()
     if case != "missing_file":
         (tmp_path / "Model" / "Packet.lean").write_text(text)

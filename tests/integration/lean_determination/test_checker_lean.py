@@ -18,9 +18,10 @@ import pytest
 
 from appsec_review.lean.contracts import ALLOWED_STANDARD_AXIOMS, LEAN_IMAGE_TAG_DEFAULT
 from appsec_review.lean.determination.checker import ProofCheck, ProofChecker, Question, Refusal
+from appsec_review.lean.determination.identity import Tool
 from appsec_review.lean.determination.model import LeanModule
 from appsec_review.lean.determination.proposition import LeanStatement
-from appsec_review.lean.extract.library import support_modules
+from appsec_review.lean.extract.library import support_digest
 from tests.unit.lean_determination.examples import ROOT, Target, claim, freeze
 
 
@@ -189,7 +190,8 @@ class Asked:
         return self.checker.check(question or self.false, THEOREM, source)
 
 
-def prepared(checker: ProofChecker, folder: Path, model: Mapping[str, str], *statements: str) -> list[Question]:
+def prepared(checker: ProofChecker, folder: Path, model: Mapping[str, str], *statements: str,
+             support: Tool | None = None) -> list[Question]:
     """The statements about this model, frozen and compiled. The last module is the one they import."""
     target, rows = Target(), []
     for module, text in model.items():
@@ -197,7 +199,9 @@ def prepared(checker: ProofChecker, folder: Path, model: Mapping[str, str], *sta
         (folder / path).parent.mkdir(parents=True, exist_ok=True)
         (folder / path).write_bytes(text.encode())
         rows.append(LeanModule(module, path.as_posix(), hashlib.sha256(text.encode()).hexdigest()))
-    compiled = checker.compile_model(replace(target.manifest, modules=tuple(rows)), folder)
+    manifest = replace(target.manifest, modules=tuple(rows),
+                       support_library=support or target.manifest.support_library)
+    compiled = checker.compile_model(manifest, folder)
     return [checker.prepare(compiled, freeze(target, claim(target), statement=LeanStatement(
         "Frozen.V1", STATEMENT, (rows[-1].module,), statement))) for statement in statements]
 
@@ -244,7 +248,6 @@ def test_links_left_for_the_host_lead_nowhere(asked: Asked, tmp_path: Path) -> N
 
 
 def test_a_model_built_on_the_support_library_can_be_proved(tmp_path: Path) -> None:
-    core = "CxxModel.Core"
     model = """import CxxModel.Core
 def Model.Index.parse (i : Int) (n : Nat) : CxxModel.M Unit :=
   if 0 ≤ i ∧ i < n then CxxModel.checkIndex i n false ⟨"parse", 0⟩ else pure ()
@@ -252,7 +255,8 @@ def Model.Index.parse (i : Int) (n : Nat) : CxxModel.M Unit :=
     statement = f"def {STATEMENT} : Prop := ∀ (i : Int) (n : Nat) (m : CxxModel.Mem), " \
                 "(Model.Index.parse i n m).isUB = false"
     checker = ProofChecker(ROOT, tmp_path / "run")
-    (question,) = prepared(checker, tmp_path / "model", {core: support_modules()[core], "Model.Index": model}, statement)
+    (question,) = prepared(checker, tmp_path / "model", {"Model.Index": model}, statement,
+                           support=Tool("CxxModel", "1", support_digest()))
     done = checker.check(question, THEOREM, FROZEN + f"theorem {THEOREM} : {STATEMENT} := by\n" + """  intro i n m
   unfold Model.Index.parse
   split
