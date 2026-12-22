@@ -51,9 +51,12 @@ def test_spelling_does_not_change_the_statement() -> None:
     ("n.toNat > cap.toNat ∧ n.toNat < cap.toNat → result.toNat = 1", ""),
     ("result.toNat < n.toNat < cap.toNat", "chained"),
     ("p < out ∧ result.toNat = 1", "pointers"),
+    ("distance(ptr(p), ptr(p) + 4) = 4", "fixed"),
+    ("distance(old(ptr(p)), out) = 0", "write old(distance(ptr(p), out))"),
 ], ids=["unknown-name", "extra-command", "separator", "quantifier", "literal", "no-signedness", "same-sides",
         "type-minimum", "type-maximum", "over-maximum", "excluded-middle", "times-zero", "minus-itself",
-        "input-only", "impossible-case", "chain", "pointer-order"])
+        "input-only", "impossible-case", "chain", "pointer-order", "distance-from-one-pointer",
+        "distance-fixed-before-the-call"])
 def test_expression_that_is_not_a_checkable_claim_is_refused(text: str, why: str) -> None:
     with pytest.raises(NotRendered) as refused:
         Scene.of(*NEEDS).statement(ensures(text))
@@ -117,6 +120,14 @@ def test_reading_memory_that_is_not_there_does_not_meet_a_claim() -> None:
     assert "isSome = true" in claimed
     allowed = definition(Scene.of("p = null ∨ u8(p) > 3").statement(NO_UB).source, "Allowed")
     assert "isSome = true" in allowed
+
+
+def test_reading_says_which_inputs_a_distance_leaves_out() -> None:
+    row, scene = claim(Target()), Scene.of("distance(ptr(p), ptr(p + 8)) ≥ 0")
+    line = next(text for text in scene.reading(row, scene.frozen(row)).lines if "distance(ptr(p), ptr(p + 8)) ≥ 0" in text)
+    assert "both in the same live object" in line
+    assert "not there are left out too" in line
+    assert "isSome = true" in definition(scene.statement(NO_UB).source, "Allowed")
 
 
 def test_every_condition_in_the_claim_has_to_occur() -> None:
