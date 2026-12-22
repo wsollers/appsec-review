@@ -147,51 +147,9 @@
         }
       }
     },
-    "review": {
-      "type": "object",
-      "description": "A reviewed record names the reviewer, the date and the exact content digest that was approved.",
-      "additionalProperties": false,
-      "required": [
-        "status"
-      ],
-      "properties": {
-        "status": {
-          "type": "string",
-          "enum": [
-            "proposed",
-            "reviewed"
-          ]
-        },
-        "reviewer": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "minLength": 1,
-          "maxLength": 200,
-          "pattern": "\\S"
-        },
-        "reviewed_on": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "minLength": 1,
-          "maxLength": 32,
-          "pattern": "\\S"
-        },
-        "content_sha256": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "pattern": "^[0-9a-f]{64}$"
-        }
-      }
-    },
     "external_assumption": {
       "type": "object",
-      "description": "Something relied on that the component does not establish. describes pins the code the statement is about; a change there voids the review.",
+      "description": "Something relied on that the component does not establish. describes pins the code the statement is about; a change there needs a new approval.",
       "additionalProperties": false,
       "required": [
         "assumption_id",
@@ -202,8 +160,7 @@
         "formal_role",
         "origin",
         "source_refs",
-        "describes",
-        "review"
+        "describes"
       ],
       "properties": {
         "assumption_id": {
@@ -287,9 +244,6 @@
           "items": {
             "$ref": "#/$defs/dependency"
           }
-        },
-        "review": {
-          "$ref": "#/$defs/review"
         }
       }
     },

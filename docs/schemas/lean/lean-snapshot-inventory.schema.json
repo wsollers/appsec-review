@@ -102,6 +102,27 @@
         }
       }
     },
+    "outside_source": {
+      "type": "object",
+      "description": "Where compiled code that is not part of the target came from, such as the build image. source_path beside it is relative to the root of this source.",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "sha256"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 500,
+          "pattern": "\\S"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
     "tool": {
       "type": "object",
       "description": "A program pinned by the digest of what actually ran.",
@@ -130,14 +151,12 @@
     },
     "function_fingerprint": {
       "type": "object",
-      "description": "Digests leave out paths, line numbers and debug data. unit is set only when the linkage name alone is ambiguous; callees then use linkage_name@unit.",
+      "description": "Digests leave out paths, line numbers and debug data. start_line and end_line may be missing only when compiler_generated is true, and source_path only when they are missing too. A row with outside set is never target code. unit is set only when the linkage name alone is ambiguous; callees then use linkage_name@unit.",
       "additionalProperties": false,
       "required": [
         "linkage_name",
         "qualified_name",
-        "source_path",
-        "start_line",
-        "end_line",
+        "compiler_generated",
         "representation_sha256",
         "types_sha256",
         "build_sha256",
@@ -168,20 +187,42 @@
           "pattern": "\\S"
         },
         "source_path": {
-          "type": "string",
+          "type": [
+            "string",
+            "null"
+          ],
           "minLength": 1,
           "maxLength": 512,
           "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
         },
         "start_line": {
-          "type": "integer",
+          "type": [
+            "integer",
+            "null"
+          ],
           "minimum": 1,
           "maximum": 9223372036854775807
         },
         "end_line": {
-          "type": "integer",
+          "type": [
+            "integer",
+            "null"
+          ],
           "minimum": 1,
           "maximum": 9223372036854775807
+        },
+        "compiler_generated": {
+          "type": "boolean"
+        },
+        "outside": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/outside_source"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "representation_sha256": {
           "type": "string",

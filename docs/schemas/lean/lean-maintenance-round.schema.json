@@ -142,7 +142,7 @@
     },
     "reference": {
       "type": "object",
-      "description": "Another record by ID and identity digest. The digest leaves out review blocks.",
+      "description": "Another record by ID and identity digest.",
       "additionalProperties": false,
       "required": [
         "id",
@@ -274,6 +274,7 @@
       "additionalProperties": false,
       "required": [
         "key",
+        "in_target",
         "change",
         "causes"
       ],
@@ -283,6 +284,9 @@
           "minLength": 1,
           "maxLength": 5000,
           "pattern": "\\S"
+        },
+        "in_target": {
+          "type": "boolean"
         },
         "change": {
           "type": "string",

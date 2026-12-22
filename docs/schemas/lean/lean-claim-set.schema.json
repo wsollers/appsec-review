@@ -91,7 +91,7 @@
     },
     "reference": {
       "type": "object",
-      "description": "Another record by ID and identity digest. The digest leaves out review blocks.",
+      "description": "Another record by ID and identity digest.",
       "additionalProperties": false,
       "required": [
         "id",

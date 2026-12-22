@@ -125,6 +125,42 @@ class Dependency:
         return self.kind.value, self.subject
 
 
+@dataclass(frozen=True, slots=True)
+class OutsideSource:
+    """Where compiled code that is not part of the target came from, such as the build image.
+
+    The ``source_path`` recorded beside it is relative to the root of this source.
+    """
+
+    name: str
+    sha256: str
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> OutsideSource:
+        read = Fields(raw, where)
+        result = cls(read.text("name", 500), read.sha256("sha256"))
+        read.done()
+        return result
+
+
+def read_code_place(read: Fields) -> tuple[str | None, int | None, int | None, bool, OutsideSource | None]:
+    """Where a compiled function was written: path, first line, last line, generated, outside source.
+
+    Only a function the compiler made up may have no line, and only then may its file be unknown.
+    """
+    path = read.optional("source_path", read.path)
+    first, last = (read.optional(name, lambda key: read.integer(key, 1)) for name in ("start_line", "end_line"))
+    generated = read.boolean("compiler_generated")
+    outside = read.optional("outside", lambda name: OutsideSource.from_mapping(read.take(name), f"{read.where}.{name}"))
+    if (first is None) != (last is None) or first is not None and last is not None and last < first:
+        raise read.fail("end_line", "must be given with start_line and not precede it")
+    if first is None and not generated:
+        raise read.fail("start_line", "is required unless the function is compiler-generated")
+    if path is None and (first is not None or outside is not None):
+        raise read.fail("source_path", "is required with start_line or outside")
+    return path, first, last, generated, outside
+
+
 def read_dependencies(read: Fields, name: str, minimum: int = 0) -> tuple[Dependency, ...]:
     rows = read.items(name, Dependency.from_mapping, limit=4096, minimum=minimum)
     if len({row.key for row in rows}) != len(rows):

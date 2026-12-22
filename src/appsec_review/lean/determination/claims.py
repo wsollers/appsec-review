@@ -128,7 +128,7 @@ class FlowStep:
         return result
 
 
-def _flow(raw: object, where: str) -> tuple[FlowStep, ...]:
+def read_flow(raw: object, where: str) -> tuple[FlowStep, ...]:
     return Fields({"steps": raw}, where).items("steps", FlowStep.from_mapping, limit=100_000)
 
 
@@ -164,7 +164,7 @@ class Alert:
             read.optional("rule_name", lambda name: read.text(name, 1000)),
             read.optional("level", read.identifier), read.items("fingerprints", NamedValue.from_mapping, limit=64),
             read.optional("alert_url", lambda name: read.text(name, 2000)), read.boolean("suppressed"),
-            read.items("data_flows", _flow, limit=10_000),
+            read.items("data_flows", read_flow, limit=10_000),
         )
         read.done()
         return result

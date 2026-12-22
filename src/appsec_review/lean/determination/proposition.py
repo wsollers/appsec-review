@@ -2,17 +2,17 @@
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass
 from typing import Any, ClassVar
 
 from appsec_review.storage.atomic import canonical_json_sha256
 
 from ._fields import Document, Fields, plain
 from .claims import Claim
-from .component import ComponentContract, Review
+from .component import ComponentContract
 from .identity import Dependency, DocumentRef, SnapshotRef, read_dependencies, read_ref, read_snapshot
 from .model import ModelManifest, assumption_index
-from .vocabulary import AuthorKind, FormalRole, ModelErrorKind, PropertyTemplate
+from .vocabulary import AuthorKind, DependencyKind, FormalRole, ModelErrorKind, PropertyTemplate
 
 FROZEN_PROPOSITION_SCHEMA = "appsec-review/lean-frozen-proposition/1"
 
@@ -68,7 +68,7 @@ class LeanStatement:
 
 @dataclass(frozen=True, slots=True)
 class ClaimMapping:
-    """Why this statement answers this claim. The review covers ``mapping_sha256``.
+    """Why this statement answers this claim. A person approves it as part of ``reading_sha256``.
 
     ``derived_failure`` is the specific failure chosen when the claim did not state one. A
     decision then answers that failure only, not whatever else the lead may point to.
@@ -77,7 +77,14 @@ class ClaimMapping:
     author_kind: AuthorKind
     rationale: str
     derived_failure: str | None
-    review: Review
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> ClaimMapping:
+        read = Fields(raw, where)
+        result = cls(read.enum("author_kind", AuthorKind), read.text("rationale"),
+                     read.optional("derived_failure", read.text))
+        read.done()
+        return result
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,11 +117,6 @@ class FrozenProposition(Document):
     def from_mapping(cls, raw: Mapping[str, Any]) -> FrozenProposition:
         read = Fields(raw, "proposition")
         read.schema(cls.SCHEMA)
-        mapping = Fields(read.take("mapping"), "proposition.mapping")
-        author, rationale = mapping.enum("author_kind", AuthorKind), mapping.text("rationale")
-        failure = mapping.optional("derived_failure", mapping.text)
-        review = mapping.take("review")
-        mapping.done()
         result = cls(
             read.identifier("proposition_id"), read_ref(read, "claim"), read_snapshot(read),
             read_ref(read, "contract"), read_ref(read, "model"), read.identifier("function_id"),
@@ -124,15 +126,18 @@ class FrozenProposition(Document):
             read.scalars("precondition_ids", "identifier"), read.scalars("assumption_ids", "identifier"),
             read.scalars("disputed_assumption_ids", "identifier"),
             LeanStatement.from_mapping(read.take("statement"), "proposition.statement"),
-            ClaimMapping(author, rationale, failure, Review()), read_dependencies(read, "depends_on", 1),
+            ClaimMapping.from_mapping(read.take("mapping"), "proposition.mapping"),
+            read_dependencies(read, "depends_on", 1),
         )
         read.done()
-        checked = Review.from_mapping(review, "proposition.mapping.review", result.mapping_sha256)
         if result.function_id not in result.model_functions:
             raise ValueError("proposition.model_functions must include its own function")
         if not set(result.disputed_assumption_ids) <= set(result.assumption_ids):
             raise ValueError("proposition disputes an assumption it does not use")
-        return replace(result, mapping=ClaimMapping(author, rationale, failure, checked))
+        if [row.sha256 is None for row in result.depends_on
+                if row.kind is DependencyKind.FUNCTION_CLOSURE] != [False]:
+            raise ValueError("proposition.depends_on must record the code of its function once")
+        return result
 
     @property
     def statement_sha256(self) -> str:
@@ -141,17 +146,26 @@ class FrozenProposition(Document):
 
     @property
     def mapping_sha256(self) -> str:
-        """What a reviewer approves: this question, for this claim, about this function.
-
-        The model is left out, so regenerating it does not ask a person to approve the same
-        reading again.
-        """
+        """This question, for this claim, about this function."""
         return canonical_json_sha256({
             "claim_sha256": self.claim.sha256, "function_id": self.function_id,
             "statement_sha256": self.statement_sha256, "rationale": self.mapping.rationale,
             "derived_failure": self.mapping.derived_failure,
             "claimed_error_kinds": sorted(self.claimed_error_kinds),
             "disputed_assumption_ids": sorted(self.disputed_assumption_ids),
+        })
+
+    @property
+    def reading_sha256(self) -> str:
+        """What a person approves: this reading of the claim, for exactly this code and its conditions.
+
+        The model is left out, so regenerating it does not ask a person to approve the same
+        reading again.
+        """
+        kinds = (DependencyKind.CONTRACT_FUNCTION, DependencyKind.FUNCTION_CLOSURE)
+        return canonical_json_sha256({
+            "mapping_sha256": self.mapping_sha256,
+            "code": [plain(row) for row in self.depends_on if row.kind in kinds],
         })
 
     @property

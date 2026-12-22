@@ -13,8 +13,10 @@ from .identity import (
     Dependency,
     DocumentRef,
     NamedValue,
+    OutsideSource,
     SnapshotRef,
     Tool,
+    read_code_place,
     read_cost,
     read_dependencies,
     read_ref,
@@ -29,7 +31,6 @@ from .vocabulary import (
     ModelGeneration,
     NotModeledReason,
     RepresentationKind,
-    ReviewStatus,
 )
 
 MODEL_MANIFEST_SCHEMA = "appsec-review/lean-model-manifest/1"
@@ -102,16 +103,19 @@ class ModelFunction:
     """One compiled function and either its Lean definition or the reason there is none.
 
     ``model_sha256`` covers the generated text of the function, everything it calls and the
-    support library, so equal digests mean the same executable semantics.
+    support library, so equal digests mean the same executable semantics. The place fields mean what
+    they do in ``FunctionFingerprint``.
     """
 
     function_id: str
     linkage_name: str
     unit: str | None
     qualified_name: str
-    source_path: str
-    start_line: int
-    end_line: int
+    source_path: str | None
+    start_line: int | None
+    end_line: int | None
+    compiler_generated: bool
+    outside: OutsideSource | None
     status: FunctionModelStatus
     model_symbol: str | None
     model_sha256: str | None
@@ -129,8 +133,8 @@ class ModelFunction:
         read = Fields(raw, where)
         result = cls(
             read.identifier("function_id"), read.symbol("linkage_name"), read.optional("unit", read.path),
-            read.text("qualified_name", 5000), read.path("source_path"), read.integer("start_line", 1),
-            read.integer("end_line", 1), read.enum("status", FunctionModelStatus),
+            read.text("qualified_name", 5000), *read_code_place(read),
+            read.enum("status", FunctionModelStatus),
             read.optional("model_symbol", read.lean_name), read.optional("model_sha256", read.sha256),
             read.items("parameters", ModelParameter.from_mapping, limit=256),
             read.optional("result_type", read.text), read.scalars("callees", "identifier"),
@@ -146,6 +150,10 @@ class ModelFunction:
         if not result.modeled and (None in reason or any(item is not None for item in model)):
             raise ValueError(f"{where} is not modeled and requires a reason and detail, and no model")
         return result
+
+    @property
+    def in_target(self) -> bool:
+        return self.outside is None
 
     @property
     def modeled(self) -> bool:
@@ -196,9 +204,6 @@ class ModelManifest(Document):
         unique_by(result.functions, lambda row: row.key, "manifest.functions")
         functions = unique_by(result.functions, lambda row: row.function_id, "manifest.functions")
         unique_by(result.generated_assumptions, lambda row: row.assumption_id, "manifest.generated_assumptions")
-        if any(row.review.status is not ReviewStatus.PROPOSED for row in result.generated_assumptions):
-            raise ValueError("manifest assumptions are generated and must stay proposed; "
-                             "review them in the component contract")
         for row in result.functions:
             for callee in row.callees:
                 if callee not in functions:
@@ -228,7 +233,7 @@ class ModelManifest(Document):
 
 
 def assumption_index(contract: ComponentContract, manifest: ModelManifest) -> dict[str, ExternalAssumption]:
-    """Contract assumptions win, because only the contract can record a review."""
+    """An assumption the contract restates replaces the generated one with the same ID."""
     return {**{row.assumption_id: row for row in manifest.generated_assumptions},
             **{row.assumption_id: row for row in contract.assumptions}}
 
@@ -245,6 +250,8 @@ def check_manifest(manifest: ModelManifest, contract: ComponentContract) -> tupl
     listed = {row.function_id for row in manifest.functions}
     problems.extend(f"contract function {row.function_id} is missing from the manifest"
                     for row in contract.functions if row.function_id not in listed)
+    problems.extend(f"contract function {row.function_id} is not target code" for row in manifest.functions
+                    if not row.in_target and contract.function(row.function_id) is not None)
     known = assumption_index(contract, manifest)
     problems.extend(f"function {row.function_id} uses unknown assumption {item}"
                     for row in manifest.functions for item in row.assumption_ids if item not in known)
@@ -270,11 +277,33 @@ class Coverage:
 
 
 @dataclass(frozen=True, slots=True)
+class InconclusiveCases:
+    """Inputs where the model reports a fault that the native build has no way to show."""
+
+    error_kind: ModelErrorKind
+    cases: int
+    reason: str
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> InconclusiveCases:
+        read = Fields(raw, where)
+        result = cls(read.enum("error_kind", ModelErrorKind), read.integer("cases", 1), read.text("reason"))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
 class TestedEvidence:
     """Native code and executable model run on the same generated inputs.
 
-    ``error_agreements`` counts agreed cases where the native sanitizer and the model both report
-    undefined behaviour. Negative controls are deliberately wrong models the comparison must catch.
+    ``compared`` counts the inputs with a verdict: agreed or disagreed. ``failed`` and
+    ``inconclusive`` are counted apart from it, and ``coverage`` must be measured on agreed inputs
+    only. ``error_agreements`` counts agreed inputs where the native sanitizer and the model both
+    report undefined behaviour. Negative controls are deliberately wrong models the comparison
+    must catch.
+
+    Inconclusive inputs do not stop a function from being ``tested``. A refutation is unaffected by
+    them, because its proof must show that the model reports no fault at all.
     """
 
     generator: str
@@ -284,6 +313,7 @@ class TestedEvidence:
     disagreed: int
     failed: int
     error_agreements: int
+    inconclusive: tuple[InconclusiveCases, ...]
     coverage: Coverage
     negative_controls: int
     negative_controls_detected: int
@@ -295,11 +325,12 @@ class TestedEvidence:
         result = cls(
             read.identifier("generator"), *(read.integer(name) for name in (
                 "seed", "compared", "agreed", "disagreed", "failed", "error_agreements")),
-            Coverage.from_mapping(read.take("coverage"), f"{where}.coverage"),
+            read.items("inconclusive", InconclusiveCases.from_mapping), Coverage.from_mapping(read.take("coverage"), f"{where}.coverage"),
             read.integer("negative_controls"), read.integer("negative_controls_detected"),
             read.sha256("transcript_sha256"),
         )
         read.done()
+        unique_by(result.inconclusive, lambda row: f"{row.error_kind.value}: {row.reason}", f"{where}.inconclusive")
         if (result.agreed + result.disagreed != result.compared or result.error_agreements > result.agreed
                 or result.negative_controls_detected > result.negative_controls):
             raise ValueError(f"{where} has counts that do not add up")

@@ -26,7 +26,6 @@ from .vocabulary import (
     ModelErrorKind,
     Outcome,
     ReproductionLevel,
-    ReviewStatus,
     UndecidedReason,
     VariantKind,
 )
@@ -77,7 +76,11 @@ class NativeReproduction:
 
 @dataclass(frozen=True, slots=True)
 class Counterexample:
-    """Inputs on which the frozen statement is false. ``model_error`` is null when only the property fails."""
+    """Inputs on which the frozen statement is false. ``model_error`` is null when only the property fails.
+
+    ``site`` is the innermost place in target code. A fault inside a system header is recorded at
+    the target line that called into it, because that is the line a finding can name.
+    """
 
     proposition_sha256: str
     inputs: tuple[NamedValue, ...]
@@ -152,15 +155,15 @@ class SensitivityCheck:
 
 @dataclass(frozen=True, slots=True)
 class AssumptionUse:
+    """An assumption by ID and content. Whether anyone approved it is looked up in the ledger."""
+
     assumption_id: str
     content_sha256: str
-    status: ReviewStatus
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> AssumptionUse:
         read = Fields(raw, where)
-        result = cls(read.identifier("assumption_id"), read.sha256("content_sha256"),
-                     read.enum("status", ReviewStatus))
+        result = cls(read.identifier("assumption_id"), read.sha256("content_sha256"))
         read.done()
         return result
 
@@ -252,6 +255,8 @@ class DeterminationResult(Document):
 
     ``previous`` is the latest earlier decision for the claim. ``evidence_from`` is the decision
     whose evidence was kept or run again; it is older than ``previous`` when code was restored.
+
+    Approvals are not recorded here. They come later, and must leave the decision as it was.
     """
 
     SCHEMA: ClassVar[str] = DETERMINATION_RESULT_SCHEMA
@@ -274,7 +279,6 @@ class DeterminationResult(Document):
     sensitivity: SensitivityCheck | None
     counterexample: Counterexample | None
     removal: RemovalEvidence | None
-    dismissal_ready: bool
     depends_on: tuple[Dependency, ...]
     basis: DecisionBasis
     basis_reason: str
@@ -301,7 +305,7 @@ class DeterminationResult(Document):
             read.items("correspondence", CorrespondenceUse.from_mapping, limit=100_000),
             part("satisfiability", SatisfiabilityCheck), part("proof", ProofEvidence),
             part("sensitivity", SensitivityCheck), part("counterexample", Counterexample),
-            part("removal", RemovalEvidence), read.boolean("dismissal_ready"),
+            part("removal", RemovalEvidence),
             read_dependencies(read, "depends_on", 1), read.enum("basis", DecisionBasis),
             read.text("basis_reason"), part("previous", EarlierDecision), part("evidence_from", EarlierDecision),
             read_cost(read),
@@ -328,8 +332,6 @@ class DeterminationResult(Document):
                              "and no counterexample")
         if result.outcome is Outcome.CONFIRMED and (result.counterexample is None or result.proof is not None):
             raise ValueError("a confirmed result requires a counterexample and no proof")
-        if result.dismissal_ready and result.outcome is not Outcome.REFUTED:
-            raise ValueError("only a refuted result can be ready for dismissal")
         return result
 
     def _check_basis(self) -> None:

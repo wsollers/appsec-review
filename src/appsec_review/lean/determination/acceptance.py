@@ -29,7 +29,7 @@ from .result import (
     DeterminationResult,
     RemovalEvidence,
 )
-from .tracing import follow_claim, functions_at, removal_neighbours
+from .tracing import follow_claim, functions_at, may_be_generated, removal_neighbours
 from .vocabulary import (
     CorrespondenceLevel,
     DecisionBasis,
@@ -38,7 +38,6 @@ from .vocabulary import (
     ModelGeneration,
     Outcome,
     PropertyTemplate,
-    ReviewStatus,
     TraceStatus,
     UndecidedReason,
 )
@@ -76,10 +75,11 @@ def counterexample_matches(claim: Claim, proposition: FrozenProposition, example
 
 def uncovered_locations(claim: Claim, proposition: FrozenProposition,
                         state: DecisionState) -> tuple[SourceLocation, ...]:
-    """Claimed places the proposition says nothing about. Proving other code safe is not an answer."""
+    """Claimed places the proposition may say nothing about. Proving other code safe is not an answer."""
     covered = {row.key for item in proposition.model_functions if (row := state.manifest.function(item))}
     return tuple(place for place in claim.locations
-                 if not (found := functions_at(place, state.graph)) or not found <= covered)
+                 if not (found := functions_at(place, state.graph)) or not found <= covered
+                 or may_be_generated(place, state.graph))
 
 
 def correspondence_use(function_id: str, state: DecisionState) -> CorrespondenceUse:
@@ -93,14 +93,8 @@ def correspondence_use(function_id: str, state: DecisionState) -> Correspondence
 
 def assumption_uses(proposition: FrozenProposition, state: DecisionState) -> tuple[AssumptionUse, ...]:
     known = assumption_index(state.contract, state.manifest)
-    return tuple(AssumptionUse(item, known[item].content_sha256, known[item].review.status)
+    return tuple(AssumptionUse(item, known[item].content_sha256)
                  for item in sorted(proposition.assumption_ids) if item in known)
-
-
-def is_dismissal_ready(outcome: Outcome, proposition: FrozenProposition, state: DecisionState) -> bool:
-    """A person approved every assumption and the reading of the claim, so it may be dismissed."""
-    return (outcome is Outcome.REFUTED and proposition.mapping.review.status is ReviewStatus.REVIEWED
-            and all(row.status is ReviewStatus.REVIEWED for row in assumption_uses(proposition, state)))
 
 
 def _refutation_problems(result: DeterminationResult, claim: Claim, proposition: FrozenProposition,
@@ -190,11 +184,11 @@ def check_determination(result: DeterminationResult, claim: Claim, proposition: 
         problems.append("result and model name different snapshots")
     if state.manifest.function(proposition.function_id) is None:
         return (*problems, "proposition function is not in the current model")
+    if compare_dependencies(proposition.depends_on, proposition_dependencies(
+            claim, proposition.function_id, state.contract, state.manifest, state.graph)):
+        problems.append("something the proposition was frozen from is different or not recorded")
     if result.snapshot is not None and proposition.snapshot.same_source(result.snapshot):
         problems.extend(check_proposition(proposition, claim, state.contract, state.manifest))
-    elif compare_dependencies(proposition.depends_on, proposition_dependencies(
-            claim, proposition.function_id, state.contract, state.manifest)):
-        problems.append("proposition was frozen for another snapshot and something it uses changed")
     else:
         problems.extend(check_coverage(proposition, state.contract, state.manifest))
     if result.depends_on != decision_dependencies(claim, proposition, state):
@@ -208,8 +202,6 @@ def check_determination(result: DeterminationResult, claim: Claim, proposition: 
         problems.extend(_refutation_problems(result, claim, proposition, state))
     elif result.outcome is Outcome.CONFIRMED:
         problems.extend(_confirmation_problems(result, claim, proposition))
-    if result.dismissal_ready != is_dismissal_ready(result.outcome, proposition, state):
-        problems.append("dismissal_ready does not follow from the recorded reviews")
     return tuple(problems)
 
 
@@ -261,7 +253,7 @@ def undecided(claim: Claim, reason: UndecidedReason, explanation: str, *, subjec
     """A recorded non-answer for a claim that never reached a proposition."""
     return DeterminationResult(
         result_id(claim), claim.ref, claim.source_kind, claim.snapshot, Outcome.UNDECIDED, reason, subject,
-        explanation, contract, model, None, (), (), None, None, None, None, None, False,
+        explanation, contract, model, None, (), (), None, None, None, None, None,
         (Dependency(DependencyKind.CLAIM, "claim", claim.content_sha256),), DecisionBasis.FRESH,
         FIRST_DECISION, None, None, cost)
 
@@ -271,5 +263,5 @@ def code_removed(claim: Claim, evidence: RemovalEvidence, cost: Cost = Cost()) -
     return DeterminationResult(
         result_id(claim), claim.ref, claim.source_kind, claim.snapshot, Outcome.CODE_REMOVED, None, None,
         "The claimed code is no longer in the target. Whether the issue was real is not decided.",
-        None, None, None, (), (), None, None, None, None, evidence, False,
+        None, None, None, (), (), None, None, None, None, evidence,
         removal_dependencies(claim, evidence), DecisionBasis.FRESH, FIRST_DECISION, None, None, cost)

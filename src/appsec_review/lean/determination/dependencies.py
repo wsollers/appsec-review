@@ -102,11 +102,18 @@ def correspondence_dependencies(function_id: str, state: DecisionState) -> tuple
     ])
 
 
+def _code(function_id: str, manifest: ModelManifest, graph: CallGraph) -> Dependency:
+    row = manifest.function(function_id)
+    return (Dependency(K.FUNCTION_CLOSURE, function_id, None) if row is None
+            else graph.dependency(K.FUNCTION_CLOSURE, row.key))
+
+
 def proposition_dependencies(claim: Claim, function_id: str, contract: ComponentContract,
-                             manifest: ModelManifest) -> tuple[Dependency, ...]:
+                             manifest: ModelManifest, graph: CallGraph) -> tuple[Dependency, ...]:
     scoped, known = contract.function(function_id), assumption_index(contract, manifest)
     rows = [Dependency(K.CLAIM, "claim", claim.content_sha256),
-            Dependency(K.CONTRACT_FUNCTION, function_id, scoped.content_sha256 if scoped else None)]
+            Dependency(K.CONTRACT_FUNCTION, function_id, scoped.content_sha256 if scoped else None),
+            _code(function_id, manifest, graph)]
     rows.extend(Dependency(K.ASSUMPTION_TEXT, item, known[item].text_sha256 if item in known else None)
                 for item in used_assumptions(function_id, contract, manifest))
     rows.extend(Dependency(K.MODEL, row.function_id, row.model_sha256) for row in manifest.closure(function_id))
@@ -129,7 +136,7 @@ def decision_dependencies(claim: Claim, proposition: FrozenProposition,
     function_id = proposition.function_id
     modeled = state.manifest.function(function_id)
     rows = {row.key: row for row in (
-        *proposition_dependencies(claim, function_id, state.contract, state.manifest),
+        *proposition_dependencies(claim, function_id, state.contract, state.manifest, state.graph),
         *evidence_dependencies(proposition, state))} if modeled is not None else {}
     known = assumption_index(state.contract, state.manifest)
     extra = [Dependency(K.ASSUMPTION, item, known[item].content_sha256
@@ -140,9 +147,7 @@ def decision_dependencies(claim: Claim, proposition: FrozenProposition,
     extra.extend((
         _tool(K.TRANSLATOR, state.manifest.translator),
         _tool(K.SUPPORT_LIBRARY, state.manifest.support_library),
-        Dependency(K.SETTINGS, "search", state.settings_sha256),
-        Dependency(K.FUNCTION_CLOSURE, modeled.key if modeled else function_id,
-                   state.graph.digest(K.FUNCTION_CLOSURE, modeled.key) if modeled else None),
+        Dependency(K.SETTINGS, "search", state.settings_sha256), _code(function_id, state.manifest, state.graph),
     ))
     rows.update({row.key: row for row in extra})
     return _sorted(list(rows.values()))

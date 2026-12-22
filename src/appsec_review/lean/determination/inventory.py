@@ -8,7 +8,17 @@ from typing import Any, ClassVar
 from appsec_review.storage.atomic import canonical_json_sha256
 
 from ._fields import Document, Fields, unique_by
-from .identity import Dependency, DocumentRef, SnapshotRef, Tool, read_snapshot, read_tool, symbol_key
+from .identity import (
+    Dependency,
+    DocumentRef,
+    OutsideSource,
+    SnapshotRef,
+    Tool,
+    read_code_place,
+    read_snapshot,
+    read_tool,
+    symbol_key,
+)
 from .vocabulary import DependencyKind, RepresentationKind
 
 SNAPSHOT_INVENTORY_SCHEMA = "appsec-review/lean-snapshot-inventory/1"
@@ -23,14 +33,21 @@ class FunctionFingerprint:
     compiler, target and arguments. Paths, line numbers and debug data are left out of all three,
     and the function's own name is left out of ``representation_sha256``, so a renamed copy of a
     function has the same one.
+
+    ``outside`` is set for a body compiled from something that is not the target, such as a system
+    header. It stays listed because target code depends on it, but it is never target code. A
+    function without any compiled body is named in ``external_callees`` instead.
+    ``compiler_generated`` marks a function nobody wrote, such as an implicit destructor.
     """
 
     linkage_name: str
     unit: str | None
     qualified_name: str
-    source_path: str
-    start_line: int
-    end_line: int
+    source_path: str | None
+    start_line: int | None
+    end_line: int | None
+    compiler_generated: bool
+    outside: OutsideSource | None
     representation_sha256: str
     types_sha256: str
     build_sha256: str
@@ -45,8 +62,7 @@ class FunctionFingerprint:
         read = Fields(raw, where)
         result = cls(
             read.symbol("linkage_name"), read.optional("unit", read.path), read.text("qualified_name", 5000),
-            read.path("source_path"), read.integer("start_line", 1), read.integer("end_line", 1),
-            read.sha256("representation_sha256"), read.sha256("types_sha256"), read.sha256("build_sha256"),
+            *read_code_place(read), read.sha256("representation_sha256"), read.sha256("types_sha256"), read.sha256("build_sha256"),
             read.optional("source_text_sha256", read.sha256), read.keys("callees"),
             read.keys("external_callees"), read.boolean("address_taken"), read.boolean("has_indirect_calls"),
         )
@@ -56,6 +72,10 @@ class FunctionFingerprint:
     @property
     def key(self) -> str:
         return symbol_key(self.linkage_name, self.unit)
+
+    @property
+    def in_target(self) -> bool:
+        return self.outside is None
 
     @property
     def own_digest(self) -> str:
@@ -80,7 +100,9 @@ class IncompleteUnit:
 
 @dataclass(frozen=True, slots=True)
 class SnapshotInventory(Document):
-    """Every compiled function of a snapshot, including those outside any component contract.
+    """Every compiled function of a build, including those outside any component contract.
+
+    Count target code with ``in_target``: the list also holds the outside code it depends on.
 
     ``normalization`` names the rules that turned a body into a digest. Digests made under
     different rules are never equal, so changing the rules invalidates everything built on them.
