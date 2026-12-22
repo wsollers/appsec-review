@@ -356,6 +356,7 @@ class Program:
         self._read()
         self._link()
         self._merge()
+        self.project.ambiguous = self.is_ambiguous
 
     def _constant_elsewhere(self, name: str) -> str | None:
         if name not in self._constants:

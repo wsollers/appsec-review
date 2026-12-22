@@ -12,20 +12,18 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
-from appsec_review.lean.extract.llir import Function, Layout, Module, Param
+from appsec_review.lean.extract.debuginfo import NoTypeInfo, Parameter, parameters, pointee, sizeof, strip
+from appsec_review.lean.extract.llir import Function, Layout, Module
 
 SIZES = (0, 1, 2, 3, 4, 5, 7, 8, 9, 12, 15, 16, 17, 20, 24, 31, 32, 33, 40, 48, 63, 64, 65, 80, 100)
 COUNT_WORDS = {"len", "length", "size", "n", "num", "count", "cnt", "cap", "capacity", "bytes", "max", "limit", "sz"}
 INDEX_WORDS = {"idx", "index", "pos", "offset", "off", "i", "j", "slot", "at", "start", "end"}
 MAX_BUFFERS = 48
-DECLARE = re.compile(r"@llvm\.dbg\.declare\(metadata ptr %(\"[^\"]*\"|[-\w.$]+), metadata !(\d+), metadata (!DIExpression\([^)]*\))")
-WRAPPERS = {"DW_TAG_typedef", "DW_TAG_const_type", "DW_TAG_volatile_type", "DW_TAG_restrict_type", "DW_TAG_atomic_type"}
 UNSUPPORTED = ("function<", "unordered_map<", "unordered_set<", "deque<", "list<", "thread", "basic_ostream", "basic_istream",
                "basic_ofstream", "basic_ifstream", "basic_stringstream", "basic_regex", "shared_ptr<", "condition_variable")
 
-
-class NoGenerator(Exception):
-    """No input generator exists for a type this function takes."""
+#: No input generator exists for a type this function takes.
+NoGenerator = NoTypeInfo
 
 
 @dataclass
@@ -56,23 +54,6 @@ class Case:
         return " ".join(out)
 
 
-@dataclass(frozen=True)
-class Parameter:
-    """An LLVM parameter with the source type it carries.
-
-    ``role`` is ``value``, ``object`` (address of an object of ``type``), ``result`` (space for a
-    returned object) or ``part`` (register-sized piece of an object, at byte ``offset``).
-    """
-
-    llvm: Param
-    role: str
-    name: str
-    type: int | None
-    size: int = 0
-    offset: int = 0
-    private: bool = False
-
-
 def words(name: str) -> set[str]:
     parts = re.sub(r"([a-z0-9])([A-Z])", r"\1_\2", name).lower().split("_")
     out = {p for p in parts if p}
@@ -81,87 +62,6 @@ def words(name: str) -> set[str]:
             if p.endswith(w) and p != w:
                 out |= {w, p[: -len(w)]}
     return out
-
-
-def parameters(module: Module, layout: Layout, fn: Function) -> list[Parameter]:
-    declared: dict[str, tuple[dict[str, Any], str]] = {}
-    for line in fn.lines:
-        m = DECLARE.search(line)
-        if m:
-            var = module.di(int(m.group(2))) or {}
-            if var.get("arg"):
-                declared.setdefault(m.group(1).strip('"'), (var, m.group(3)))
-    sub = module.di(fn.dbg) or {}
-    types = module.di_list((module.di(sub.get("type")) or {}).get("types"))[1:]
-    is_constructor = bool(sub.get("name")) and sub.get("name") == class_name(module, sub)
-    out: list[Parameter] = []
-    for i, p in enumerate(fn.params):
-        name = p.name or ""
-        if "sret" in p.attrs:
-            out.append(Parameter(p, "result", "result", None, layout.size(p.attrs["sret"])))
-            continue
-        base, _, part = name.partition(".coerce")
-        if part or name.endswith(".coerce"):
-            if base not in declared:
-                raise NoGenerator(f"parameter {name} has no debug type")
-            index = int(part or 0)
-            offset = 0
-            if index:
-                prev = out[-1]
-                offset = max(8, prev.offset + layout.size(prev.llvm.ty))
-            out.append(Parameter(p, "part", base, declared[base][0].get("type"), offset=offset))
-            continue
-        for key, role in ((name + ".addr", "value"), (name, "object"), (name + ".indirect_addr", "object")):
-            if key in declared:
-                var = declared[key][0]
-                ty = var.get("type")
-                if role == "value" and name == "this" and is_constructor:
-                    size = sizeof(module, pointee(module, ty))
-                    out.append(Parameter(p, "result", "this", None, size))
-                else:
-                    out.append(Parameter(p, role, name, ty, private="byval" in p.attrs))
-                break
-        else:
-            shift = len(fn.params) - len(types)
-            if not 0 <= i - shift < len(types) or any(x.role == "part" for x in out):
-                raise NoGenerator(f"parameter {i} has no debug type")
-            out.append(Parameter(p, "value", name, types[i - shift]))
-    return out
-
-
-def class_name(module: Module, sub: dict[str, Any]) -> str | None:
-    spec = module.di(sub.get("specification")) or sub
-    scope = module.di(spec.get("scope")) or {}
-    name = scope.get("name")
-    return str(name).split("<")[0] if scope.get("tag_") == "DICompositeType" and name else None
-
-
-def strip(module: Module, ref: int | None) -> tuple[int | None, dict[str, Any] | None]:
-    for _ in range(64):
-        d = module.di(ref)
-        if d is None or d["tag_"] != "DIDerivedType" or d.get("tag") not in WRAPPERS:
-            return ref, d
-        ref = d.get("baseType")
-    raise NoGenerator("type nesting is too deep")
-
-
-def pointee(module: Module, ref: int | None) -> int | None:
-    _, d = strip(module, ref)
-    return (d or {}).get("baseType")
-
-
-def sizeof(module: Module, ref: int | None) -> int:
-    _, d = strip(module, ref)
-    if d is None:
-        return 0
-    if d.get("tag") == "DW_TAG_array_type":
-        n = 1
-        for x in module.di_list(d.get("elements")):
-            n *= max(0, int((module.di(x) or {}).get("count", 0)))
-        return n * sizeof(module, d.get("baseType"))
-    if "size" not in d:
-        raise NoGenerator(f"type {d.get('name', '?')} is incomplete")
-    return (int(d["size"]) + 7) // 8
 
 
 def constants(fn: Function) -> set[int]:
