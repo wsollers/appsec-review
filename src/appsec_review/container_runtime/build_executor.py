@@ -35,6 +35,7 @@ from .build_capture import (
     PATH_FIELDS, REQUIRED_EVENT_KINDS, BuildExecutionRecorder, CaptureScope, record_strace_files,
 )
 from .capture_files import CaptureRoots, build_file_inventory, read_events, snapshot_response_files
+from .output_files import write_output, write_output_json
 from .raw_traces import reference_raw_traces, retain_raw_traces
 
 
@@ -524,17 +525,20 @@ class BuildContainerExecutor:
             with self._container(command):
                 code, stdout, stderr, timed_out = self.runner(command, self.timeout_seconds)
                 if execution_root is not None or safety.active():
-                    retained = (execution_root if execution_root is not None else _root / ".appsec-execution")
-                    retained = retained / command[command.index("--name") + 1]
-                    retained.mkdir(mode=0o700, parents=True)
-                    (retained / "stdout").write_bytes(stdout[:self.output_bytes])
-                    (retained / "stderr").write_bytes(stderr[:self.output_bytes])
+                    # Without a separate evidence root this is inside the workspace the build can write to.
+                    output_root = execution_root if execution_root is not None else _root
+                    folder = command[command.index("--name") + 1]
+                    if execution_root is None:
+                        folder = f".appsec-execution/{folder}"
+                    retained = output_root / folder
+                    write_output(output_root, f"{folder}/stdout", stdout[:self.output_bytes], folder_mode=0o700)
+                    write_output(output_root, f"{folder}/stderr", stderr[:self.output_bytes], folder_mode=0o700)
                     execution_record = {"exit_code": code, "timed_out": timed_out,
                                         "started_at": started_at,
                                         "completed_at": datetime.now(timezone.utc).isoformat(),
                                         "duration_ms": max(0, int((time.monotonic() - started) * 1000)),
                                         "cleanup": "PENDING"}
-                    atomic_json(retained / "outcome.json", execution_record)
+                    write_output_json(output_root, f"{folder}/outcome.json", execution_record, folder_mode=0o700)
                     safety.failed_result(timed_out or code not in self.expected_exit_codes,
                                          f"build command failed; evidence: {retained}", action="build.execute")
                 self._stop_on_timeout(command, timed_out)
@@ -1079,8 +1083,8 @@ class BuildContainerExecutor:
                     self._confirm_cleanup(command)
                 scan_root.chmod(0o755)  # gitleaks wrote its report; close its write window
             scan_code, scan_timed_out = code, timed_out
-            stdout_path.write_bytes(stdout[:tool.output_bytes])
-            stderr_path.write_bytes(stderr[:tool.output_bytes])
+            write_output(scan_root, stdout_path.name, stdout[:tool.output_bytes])
+            write_output(scan_root, stderr_path.name, stderr[:tool.output_bytes])
             if timed_out or code not in {0, 1} or not report.is_file():
                 # No trustworthy result set exists, so nothing below may be retained unredacted.
                 raise RuntimeError("scanner timed out" if timed_out else
@@ -1140,8 +1144,9 @@ class BuildContainerExecutor:
             for source in sorted(set(persistent.values()),
                                  key=lambda path: path.name == "record.json"):
                 redact_source(source)
-            stdout_path.touch(exist_ok=True)
-            stderr_path.touch(exist_ok=True)
+            for stream_path in (stdout_path, stderr_path):
+                if stream_path.is_symlink() or not stream_path.is_file():
+                    write_output(scan_root, stream_path.name, b"")
             if report.exists():
                 atomic_json(report, [])
             atomic_json(findings_path, {

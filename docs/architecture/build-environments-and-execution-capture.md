@@ -329,6 +329,11 @@ cleanup, and hash-binds each attempted phase's receipts. This does not change ca
 complete-stream policy above. Other plain-execute callers retain their existing safety-scoped
 `.appsec-execution` placement unless they explicitly opt in.
 
+Where the host writes into a folder that the container can also write to, which includes
+`.appsec-execution` and every scanner scratch folder, it goes through
+`container_runtime/output_files.py`. That replaces whatever already has an output's name and never
+follows a link below the mount point. Receipt hashes describe the captured bytes.
+
 The plain executor defaults to expecting only exit `0`. Remediation alone opts into `{0, 1}`:
 compiler rejection is comparison data, not a successful check or a first-error trigger.
 The opt-in never admits Docker's reserved errors or signal exits, never bypasses admission,
