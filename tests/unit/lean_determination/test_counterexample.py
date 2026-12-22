@@ -1,0 +1,514 @@
+"""The rules for confirming a failure and for accepting a variant, on a small C source.
+
+The models, the cases and the edits are real. Only the Lean and native container runs are replaced.
+"""
+from __future__ import annotations
+
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, replace
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from appsec_review.lean.compare.judge import Case, Run
+from appsec_review.lean.compare.run import Comparer
+from appsec_review.lean.determination import counterexample as C
+from appsec_review.lean.determination.component import ContractFunction
+from appsec_review.lean.determination.counterexample import (
+    Assumptions,
+    Budget,
+    Entry,
+    Failure,
+    Question,
+    SearchResult,
+    examine,
+    search,
+    sensitivity,
+)
+from appsec_review.lean.determination.identity import SourceLocation
+from appsec_review.lean.determination.model import ModelFunction
+from appsec_review.lean.determination.proposition import LeanStatement
+from appsec_review.lean.determination.vocabulary import (
+    FunctionRole,
+    ModelErrorKind,
+    ReproductionLevel,
+    VariantKind,
+)
+from appsec_review.lean.extract.capture import Capture, CapturedUnit
+from appsec_review.lean.extract.library import Library
+from appsec_review.lean.extract.translate import Project
+from tests.unit.lean_determination.examples import Target, claim, freeze
+
+K = ModelErrorKind
+UNIT = "src/row.c"
+SOURCE = """char item(const char *row, unsigned n) {
+  return row[n];
+}
+
+char last_item(const char *row, unsigned n) {
+  if (n == 0) return 0;
+  return item(row, n);
+}
+"""
+IR = """
+source_filename = "/target/src/row.c"
+target datalayout = "e-m:e-p270:32:32-p271:32:32-p272:64:64-i64:64-i128:128-f80:128-n8:16:32:64-S128"
+target triple = "x86_64-pc-linux-gnu"
+
+define dso_local signext i8 @item(ptr noundef %row, i32 noundef %n) !dbg !10 {
+entry:
+  %idxprom = zext i32 %n to i64, !dbg !20
+  %arrayidx = getelementptr inbounds i8, ptr %row, i64 %idxprom, !dbg !20
+  %0 = load i8, ptr %arrayidx, align 1, !dbg !20
+  ret i8 %0, !dbg !20
+}
+
+define dso_local signext i8 @last_item(ptr noundef %row, i32 noundef %n) !dbg !11 {
+entry:
+  %cmp = icmp eq i32 %n, 0, !dbg !21
+  br i1 %cmp, label %none, label %some, !dbg !21
+
+none:                                             ; preds = %entry
+  ret i8 0, !dbg !21
+
+some:                                             ; preds = %entry
+  %call = call signext i8 @item(ptr noundef %row, i32 noundef %n), !dbg !22
+  ret i8 %call, !dbg !22
+}
+
+!llvm.dbg.cu = !{!0}
+!llvm.module.flags = !{!2, !3}
+
+!0 = distinct !DICompileUnit(language: DW_LANG_C11, file: !1, producer: "clang", isOptimized: false, runtimeVersion: 0, emissionKind: FullDebug)
+!1 = !DIFile(filename: "/target/src/row.c", directory: "/scratch")
+!2 = !{i32 7, !"Dwarf Version", i32 5}
+!3 = !{i32 2, !"Debug Info Version", i32 3}
+!10 = distinct !DISubprogram(name: "item", scope: !1, file: !1, line: 1, type: !12, scopeLine: 1, spFlags: DISPFlagDefinition, unit: !0)
+!11 = distinct !DISubprogram(name: "last_item", scope: !1, file: !1, line: 5, type: !12, scopeLine: 5, spFlags: DISPFlagDefinition, unit: !0)
+!12 = !DISubroutineType(types: !13)
+!13 = !{!14, !15, !17}
+!14 = !DIBasicType(name: "char", size: 8, encoding: DW_ATE_signed_char)
+!15 = !DIDerivedType(tag: DW_TAG_pointer_type, baseType: !16, size: 64)
+!16 = !DIDerivedType(tag: DW_TAG_const_type, baseType: !14)
+!17 = !DIBasicType(name: "unsigned int", size: 32, encoding: DW_ATE_unsigned)
+!20 = !DILocation(line: 2, column: 10, scope: !10)
+!21 = !DILocation(line: 6, column: 7, scope: !11)
+!22 = !DILocation(line: 7, column: 10, scope: !11)
+"""
+#: The model of the source with ``n + 1024`` as the index.
+FAR = IR.replace("  %idxprom = zext i32 %n to i64", "  %far = add i32 %n, 1024, !dbg !20\n  %idxprom = zext i32 %far to i64", 1)
+STATEMENT = LeanStatement("Determination.T", "Determination.T.statement", ("CxxModel", "Model.row"), "-- the statement")
+
+Words = tuple[int, int]  # bytes in the buffer after the pointer, and n
+Lean = Callable[[bool, int, int], tuple[bool, bool, str]]
+Native = Callable[[str, int, int], Run]
+
+
+def read(line: str) -> tuple[str, int, int]:
+    """The case id, how many bytes follow ``row`` (-1 for null) and ``n``."""
+    cid, _, count, *words = line.split(" ")
+    sizes = []
+    for _ in range(int(count)):
+        sizes.append(int(words[2]))
+        words = words[5 + 3 * int(words[4]):]
+    row, rest = (-1, words[2:]) if words[1] == "n" else (sizes[int(words[2])] - int(words[3]), words[4:])
+    return cid, row, int(rest[1], 16)
+
+
+def report(message: str, line: int = 2, *, file: str = "/target/src/row.c", tool: str = "asan", access: str = "",
+           above: tuple[tuple[str, str, int], ...] = ()) -> Run:
+    row: dict[str, Any] = {"tool": tool, "message": message, "frames": [*above, ("item", file, line)]}
+    return Run("report", report=row | ({"access": access} if access else {}))
+
+
+OVERFLOW = "heap-buffer-overflow on address 0x602000000011 at pc 0x55d0c8"
+OVERREAD = report(OVERFLOW, access="read")
+
+
+def lean(far: bool, room: int, n: int, *, slack: int = 0) -> tuple[bool, bool, str]:
+    """``item`` is allowed when ``row`` has ``n + slack`` bytes. Without slack that is one too few."""
+    index = n + 1024 if far else n
+    return room >= n + slack >= 0 <= room, index < room, "ok i 0" if index < room else "ub oobRead {tag} {site}"
+
+
+def careful(far: bool, room: int, n: int) -> tuple[bool, bool, str]:
+    return lean(far, room, n, slack=1)
+
+
+def native(symbol: str, room: int, n: int) -> Run:
+    if symbol == "last_item" and n == 0:
+        return Run("ok", values=[("i", 0)])
+    return OVERREAD if n >= room else Run("ok", values=[("i", 0)])
+
+
+@dataclass
+class Build:
+    """Takes the place of the Lean container: accepts every module and answers with a function."""
+
+    folder: Path
+    runner: Any
+    rejected: Mapping[str, str]
+    texts: dict[str, str]
+
+    def add(self, modules: Mapping[str, str]) -> None:
+        self.texts |= modules
+
+    def compile(self, names: Any) -> dict[str, str]:
+        return {n: self.rejected[n] for n in names if n in self.rejected}
+
+    def run(self, argv: Any) -> Any:
+        for file in sorted(self.folder.glob("statement*.in")):
+            file.with_suffix(".out").write_text("".join(self.answer(line) for line in file.read_text().splitlines()))
+            file.unlink()
+        return SimpleNamespace(stdout="", stderr="")
+
+    def answer(self, line: str) -> str:
+        cid, room, n = read(line)
+        entered = "last" in (self.folder / "CounterexampleDriver.lean").read_text().split("import Determination")[0]
+        far = "1024" in next(t for name, t in self.texts.items() if name.startswith("Model.") and "last" not in name)
+        allowed, holds, outcome = self.runner.lean(far, room, n)
+        if entered and n == 0:
+            allowed, holds, outcome = True, True, "ok i 0"
+        tag, site = self.runner.site
+        occurs = self.runner.occurs if outcome.startswith("ok") else "0" * len(self.runner.occurs)
+        text = f"{cid} {allowed:d} {holds:d} {occurs}- {outcome.format(tag=tag, site=site)}\n"
+        return text + (f"{cid}~ 0 0 - {outcome.format(tag=tag, site=site)}\n" if outcome.startswith("ub") else "")
+
+
+class Runs(Comparer):
+    """The real planner with a native build that answers from a function."""
+
+    def native(self, unit: str, plans: Any, folder: Path, lines: Any) -> Any:  # type: ignore[override]
+        rows = {}
+        for line in lines:
+            cid, room, n = read(line)
+            rows[cid] = self.build.runner.native(plans[0].translated.symbol, room, n)  # type: ignore[attr-defined]
+        for name in ("address", "address.out"):
+            (folder / name).write_text(f"{name} {plans[0].translated.symbol}")
+        return rows, None
+
+
+def comparer(tmp: Path, *, lean: Lean = lean, native: Native = native, occurs: str = "1",
+             rejected: Mapping[str, str] | None = None) -> Comparer:
+    (tmp / "source/src").mkdir(parents=True)
+    (tmp / "source" / UNIT).write_text(SOURCE)
+    (tmp / "row.ll").write_text(IR)
+    (tmp / "lean").mkdir()
+    project = Project()
+    project.add_unit(UNIT, IR)
+    runner = SimpleNamespace(lean=lean, native=native, occurs=occurs, site=("", 0))
+    unit = CapturedUnit(UNIT, ("cc", "-c", UNIT), "/target", "0" * 64, tmp / "row.ll")
+    build = Build(tmp / "lean", runner, rejected or {}, {})
+    result = Runs(Library(project), Capture(tmp / "source", {}, {UNIT: unit}), None, build, tmp / "work")  # type: ignore[arg-type]
+    module = result.library.module((UNIT, "item"))
+    tag, locate = module.name.removeprefix("Model."), result.locate([result.plan((UNIT, "item"), 1, 1, 1)])  # type: ignore[list-item]
+    runner.site = next((tag, k) for k in range(len(module.sites)) if locate((tag, k)) == ("/target/src/row.c", 2))
+    return result
+
+
+def question(tmp: Path, *, role: FunctionRole = FunctionRole.INTERNAL, kind: K = K.OUT_OF_BOUNDS_READ, line: int = 2,
+             entry: bool = False, **settings: Any) -> Question:
+    target = Target()
+    row = claim(target, locations=(SourceLocation(UNIT, line),))
+    frozen = replace(freeze(target, row), function_id="item", model_functions=("item",), claimed_error_kinds=(kind,),
+                     statement=STATEMENT)
+    base: ModelFunction = target.manifest.functions[0]
+    functions = tuple(replace(base, function_id=name, linkage_name=name, qualified_name=name, unit=UNIT,
+                              source_path=UNIT, start_line=start, end_line=end)
+                      for name, start, end in (("item", 1, 3), ("last_item", 5, 8)))
+    contract = replace(target.contract, functions=(
+        ContractFunction("item", role, "item", "item", UNIT, 1, 3, ()),
+        ContractFunction("last_item", FunctionRole.ENTRY, "last_item", "last_item", UNIT, 5, 8, ())))
+    entries = (Entry("last_item", (UNIT, "last_item"), replace(STATEMENT, module="Determination.L",
+                                                               constant="Determination.L.statement")),) if entry else ()
+    return Question(comparer(tmp, **settings), (UNIT, "item"), row, frozen, functions[:1], contract, entries)
+
+
+FEW = Budget(rounds=1, cases=120)
+
+# -- one failing input
+
+
+def examined(model: str, native: Run, *claimed: K, at: tuple[str, int] = ("/target/src/row.c", 2),
+             relaxed: str = "") -> Failure:
+    """The model stops with ``model``. Without its own checks it goes on to ``relaxed``."""
+    run, again = (Run("ub", kind=kind, site=("row.item", 0)) for kind in (model, relaxed or model))
+    return examine(run, again, native, Case(0, frozenset(), frozenset(), lambda site: at), claimed)
+
+
+def test_native_report_decides_the_kind_when_a_call_breaks_two_rules() -> None:
+    copy = report("memcpy-param-overlap: memory ranges [0x5150,0x5152) and [0x5151, 0x5153) overlap",
+                  above=(("__asan_memcpy", "/build/compiler-rt/lib/asan/asan_interceptors.cpp", 87),))
+    failure = examined("oobWrite", copy, K.OUT_OF_BOUNDS_WRITE)
+    assert (failure.kind, failure.reproduced) == (K.CALLEE_PRECONDITION, True)
+    assert failure.observation == "Native: asan reported 'memcpy-param-overlap: memory ranges overlap' at src/row.c:2."
+
+
+def test_a_fault_in_a_system_header_is_placed_at_the_target_line_that_called_it() -> None:
+    inner = (("copy", "/usr/include/c++/13/bits/stl_algobase.h", 431), ("fill", "/usr/include/c++/13/vector", 90))
+    failure = examined("oobRead", report(OVERFLOW, access="read", above=inner), K.OUT_OF_BOUNDS_READ, at=inner[0][1:])
+    assert (failure.place, failure.reproduced) == (("src/row.c", 2), True)
+    outside = Run("report", report={"tool": "asan", "message": OVERFLOW, "frames": inner[:1]})
+    assert not examined("oobRead", outside, K.OUT_OF_BOUNDS_READ, at=inner[0][1:]).reproduced
+
+
+def test_an_access_of_unknown_direction_matches_only_a_claim_that_covers_both() -> None:
+    vague = report("index 9 out of bounds for type 'char[4]'", tool="ubsan")
+    assert not examined("indexOob", vague, K.OUT_OF_BOUNDS_READ).reproduced
+    assert examined("indexOob", vague, K.OUT_OF_BOUNDS_READ, K.OUT_OF_BOUNDS_WRITE).reproduced
+    write = examined("indexOob", report(OVERFLOW, access="write"), K.OUT_OF_BOUNDS_READ, relaxed="oobWrite")
+    assert (write.kind, write.reproduced) == (K.OUT_OF_BOUNDS_WRITE, True)
+
+
+def test_a_null_argument_is_a_null_dereference_only_when_the_native_code_used_it() -> None:
+    stopped = report("null pointer passed as argument 2, which is declared to never be null", tool="ubsan")
+    crash = report("SEGV on unknown address 0x000000000000", access="read")
+    used = examined("nonnullArg", replace(stopped, memory=crash), K.NULL_DEREFERENCE)
+    assert (used.kind, used.reproduced) == (K.NULL_DEREFERENCE, True)
+    for memory in (None, Run("ok"), report("SEGV on unknown address 0x7f0000001000"), report(crash.report["message"], 9)):
+        failure = examined("nonnullArg", replace(stopped, memory=memory), K.NULL_DEREFERENCE)
+        assert failure.kind is K.CALLEE_PRECONDITION
+    # The address build does not know every library function. Then it crashes in the call instead.
+    unknown = examined("nonnullArg", crash, K.NULL_DEREFERENCE)
+    assert (unknown.kind, unknown.reproduced) == (K.NULL_DEREFERENCE, True)
+
+
+def test_an_uninitialized_read_needs_the_memory_build() -> None:
+    quiet = Run("ok")
+    missing = examined("uninitRead", quiet, K.UNINITIALIZED_READ)
+    assert not missing.reproduced and "only the memory build can show this" in missing.observation
+    seen = replace(quiet, memory=report("load of an indeterminate value", tool="memory"))
+    found = examined("uninitRead", seen, K.UNINITIALIZED_READ)
+    assert (found.kind, found.reproduced, found.memory_build) == (K.UNINITIALIZED_READ, True, True)
+
+
+def test_running_out_of_memory_under_the_test_limit_is_not_a_reproduction() -> None:
+    def thrown(what: str) -> Failure:
+        run = Run("threw", what)
+        return examine(run, None, run, Case(0, frozenset(), frozenset(), lambda site: None), ())
+
+    assert (thrown("St13runtime_error").reproduced, thrown("St9bad_alloc").reproduced) == (True, False)
+
+
+# -- the search
+
+
+def test_an_allowed_input_that_fails_as_claimed_is_reported_with_its_evidence(tmp_path: Path) -> None:
+    result = search(question(tmp_path), FEW)
+    example = result.counterexample
+    assert result.as_claimed and example is not None and example.native is not None and example.site is not None
+    assert (example.satisfies_preconditions, example.model_error) == (True, K.OUT_OF_BOUNDS_READ)
+    assert (example.site.path, example.site.start_line, example.site.function) == (UNIT, 2, "item")
+    digests = {C._digest(file) for file in result.files}
+    assert {example.log_sha256, example.native.binary_sha256, example.native.log_sha256} <= digests
+
+
+def test_a_failure_the_native_code_does_not_show_is_not_as_claimed(tmp_path: Path) -> None:
+    result = search(question(tmp_path, native=lambda *_: Run("ok", values=[("i", 0)])), FEW)
+    assert result.counterexample is not None and result.counterexample.native is not None
+    assert (result.as_claimed, result.counterexample.native.reproduced) == (False, False)
+    assert result.disagreements
+
+
+@pytest.mark.parametrize("change", ({"kind": K.OUT_OF_BOUNDS_WRITE}, {"line": 7}), ids=("kind", "place"))
+def test_another_real_failure_is_recorded_but_not_as_claimed(tmp_path: Path, change: dict[str, Any]) -> None:
+    result = search(question(tmp_path, **change), FEW)
+    example = result.counterexample
+    assert example is not None and example.native is not None and example.native.reproduced
+    assert (result.as_claimed, example.model_error) == (False, K.OUT_OF_BOUNDS_READ)
+
+
+def test_an_input_outside_the_assumptions_is_never_a_confirmation(tmp_path: Path) -> None:
+    result = search(question(tmp_path, lean=careful), FEW)
+    example = result.counterexample
+    assert example is not None and not result.as_claimed
+    assert (example.satisfies_preconditions, example.native, result.failing) == (False, None, 0)
+
+
+def test_finding_nothing_gives_no_evidence(tmp_path: Path) -> None:
+    result = search(question(tmp_path, lean=lambda *_: (True, True, "ok i 0"), native=lambda *_: Run("ok")), FEW)
+    assert (result.counterexample, result.as_claimed, result.failing) == (None, False, 0)
+    assert result.assumptions is Assumptions.SATISFIED
+
+
+def test_the_statement_decides_whether_an_exception_breaks_it(tmp_path: Path) -> None:
+    def ended(name: str, holds: bool) -> SearchResult:
+        return search(question(tmp_path / name, lean=lambda *_: (True, holds, "threw St13runtime_error")), FEW)
+
+    broken = ended("broken", False)
+    assert broken.failing and broken.counterexample is not None
+    assert (broken.counterexample.model_error, broken.as_claimed) == (None, False)
+    assert ended("accepted", True).failing == 0
+
+
+@pytest.mark.parametrize("outcome", ("fuel", "stuck - 0 unknown call"), ids=("fuel", "stuck"))
+def test_a_run_without_an_answer_breaks_nothing(tmp_path: Path, outcome: str) -> None:
+    result = search(question(tmp_path, lean=lambda *_: (True, False, outcome)), FEW)
+    assert (result.counterexample, result.failing) == (None, 0)
+    assert result.assumptions is Assumptions.SITUATION_NOT_REACHED
+
+
+def test_assumptions_are_contradictory_only_when_lean_proves_it(tmp_path: Path) -> None:
+    def never(*_: object) -> tuple[bool, bool, str]:
+        return False, True, "ok i 0"
+
+    proved = search(question(tmp_path / "a", lean=never), FEW)
+    unknown = search(question(tmp_path / "b", lean=never, rejected={"CounterexampleAssumptions": "error"}), FEW)
+    assert (proved.assumptions, unknown.assumptions) == (Assumptions.CONTRADICTORY, Assumptions.NOT_FOUND)
+    for result in (proved, unknown):
+        assert result.satisfiability is not None and not result.satisfiability.satisfiable
+
+
+def test_assumptions_count_as_satisfied_only_when_every_situation_happens(tmp_path: Path) -> None:
+    missed = search(question(tmp_path / "a", occurs="10"), FEW)
+    assert missed.assumptions is Assumptions.SITUATION_NOT_REACHED
+    assert missed.satisfiability is not None and not missed.satisfiability.satisfiable
+    assert set(missed.exercised) == {"normal return", "situation 0"}
+    reached = search(question(tmp_path / "b", occurs="11"), FEW)
+    assert reached.satisfiability is not None and reached.satisfiability.satisfiable
+    assert set(reached.exercised) == {"normal return", "situation 0", "situation 1"}
+    assert all([v.name for v in values] == ["row", "n", "case"] for values in reached.exercised.values())
+
+
+def test_the_statement_file_reaches_lean_unchanged(tmp_path: Path) -> None:
+    asked = question(tmp_path)
+    search(asked, FEW)
+    assert asked.comparer.build.texts["Determination.T"] == STATEMENT.source
+
+
+def test_a_statement_that_lean_rejects_gives_only_a_reason(tmp_path: Path) -> None:
+    result = search(question(tmp_path, rejected={"Determination.T": "unknown identifier"}), FEW)
+    assert result.reason == "rejected by Lean: Determination.T: unknown identifier"
+    assert (result.counterexample, result.satisfiability) == (None, None)
+
+
+# -- where the native call starts
+
+
+def level(question: Question) -> tuple[ReproductionLevel, tuple[str, ...]]:
+    result = search(question, FEW)
+    assert result.as_claimed and result.counterexample is not None and result.counterexample.native is not None
+    return result.counterexample.native.level, result.entry_notes
+
+
+def test_a_direct_call_is_at_entry_level_only_for_an_entry_function(tmp_path: Path) -> None:
+    assert level(question(tmp_path / "a", role=FunctionRole.ENTRY)) == (ReproductionLevel.COMPONENT_ENTRY, ())
+    assert level(question(tmp_path / "b")) == (ReproductionLevel.FUNCTION_HARNESS, ("no entry function was given",))
+
+
+def test_a_failure_of_an_internal_function_is_replayed_from_an_entry(tmp_path: Path) -> None:
+    result = search(question(tmp_path, entry=True), FEW)
+    example = result.counterexample
+    assert example is not None and example.native is not None
+    assert (example.native.level, example.native.reproduced) == (ReproductionLevel.COMPONENT_ENTRY, True)
+    assert "Called from last_item with row = " in example.native.observation
+    assert {example.log_sha256, example.native.log_sha256} <= {C._digest(file) for file in result.files}
+
+
+def test_an_entry_that_does_not_fail_leaves_the_function_level_result(tmp_path: Path) -> None:
+    def shielded(symbol: str, room: int, n: int) -> Run:
+        return Run("ok") if symbol == "last_item" else native(symbol, room, n)
+
+    found, notes = level(question(tmp_path, entry=True, native=shielded))
+    assert found is ReproductionLevel.FUNCTION_HARNESS
+    assert len(notes) == 1 and notes[0].startswith("last_item: none of ")
+
+
+# -- variants
+
+
+@pytest.fixture
+def compiled(monkeypatch: pytest.MonkeyPatch) -> Callable[[str], list[Build]]:
+    """Makes every edited copy compile to the given IR and collects the Lean builds of the variants."""
+    def use(ir: str) -> list[Build]:
+        builds: list[Build] = []
+
+        def capture(_: Any, root: Path, units: Any, folder: Path, __: Any, mounts: Mapping[Path, str]) -> Capture:
+            assert mounts[next(iter(mounts))] == f"/target/{UNIT}"
+            folder.mkdir(parents=True)
+            (folder / "row.ll").write_text(ir)
+            return Capture(root, {}, {u.path: CapturedUnit(u.path, u.argv, u.directory, "1" * 64, folder / "row.ll")
+                                      for u in units})
+
+        def build(runner: Any, folder: Path) -> Build:
+            folder.mkdir(exist_ok=True)
+            builds.append(Build(folder, runner, {}, {}))
+            return builds[-1]
+
+        monkeypatch.setattr(C, "capture", capture)
+        monkeypatch.setattr(C, "LeanBuild", build)
+        monkeypatch.setattr(C, "Comparer", Runs)
+        return builds
+    return use
+
+
+def test_a_variant_that_fails_natively_runs_the_same_statement(tmp_path: Path, compiled: Any) -> None:
+    builds = compiled(FAR)
+    asked = question(tmp_path, lean=careful, native=lambda *_: OVERREAD)
+    assert not search(asked, FEW).as_claimed
+    result = sensitivity(asked, FEW)
+    check = result.check
+    assert check is not None and check.native is not None
+    assert (check.statement_fails, check.model_error, check.native.reproduced) == (True, K.OUT_OF_BOUNDS_READ, True)
+    before = asked.comparer.build.texts
+    assert builds[-1].texts["Determination.T"] == before["Determination.T"]
+    assert set(builds[-1].texts) == set(before)
+    assert check.variant_model_sha256 != C.model_digest(asked.comparer.library, asked.key)
+
+
+@pytest.mark.parametrize(("ir", "settings", "why"), (
+    (IR, {}, "same model"),
+    (FAR, {"lean": lambda *_: (True, True, "ok i 0")}, "statement holds"),
+    (FAR, {"lean": lambda *_: (True, False, "fuel")}, "no answer from Lean"),
+    (FAR, {"native": lambda *_: Run("ok", values=[("i", 0)])}, "not reproduced as claimed"),
+    (FAR, {"kind": K.OUT_OF_BOUNDS_WRITE}, "fails elsewhere"),
+), ids=("same", "holds", "no-answer", "model-only", "other-kind"))
+def test_a_variant_without_the_claimed_failure_gives_no_check(tmp_path: Path, compiled: Any, ir: str,
+                                                              settings: dict[str, Any], why: str) -> None:
+    compiled(ir)
+    result = sensitivity(question(tmp_path, **{"lean": careful, **settings}), replace(FEW, edits=2))
+    assert result.check is None
+    assert {a.result for a in result.attempts} == {why}
+
+
+# -- edits
+
+
+GUARDED = """int checked_sum(unsigned n, const int *p) {
+  int out[4];
+  CHECK_LT(n, 4);
+  if (n < 4 &&
+      p != 0) {
+    out[n] = p[n];
+  }
+  return out[0];
+}
+"""
+
+
+def proposed(line: int, *kinds: K) -> list[C.Edit]:
+    base = Target().manifest.functions[0]
+    row = replace(base, function_id="f", source_path=UNIT, start_line=1, end_line=9)
+    return list(C.candidate_edits({UNIT: GUARDED}, [row], [SourceLocation(UNIT, line)], kinds))
+
+
+def test_checks_on_the_claimed_values_are_removed_before_faults_are_put_in() -> None:
+    edits = proposed(6, K.OUT_OF_BOUNDS_WRITE)
+    kinds = [edit.kind for edit in edits]
+    first = kinds.index(VariantKind.SEEDED_FAULT)
+    assert first and set(kinds[:first]) == {VariantKind.GUARD_REMOVED}
+    assert edits[0].what == "`n < 4` replaced by `1`"
+    assert "checked_sum" not in "".join(edit.what for edit in edits)
+    assert any(edit.what.startswith("`CHECK_LT(n, 4)`") for edit in edits)
+    assert len({edit.changes for edit in edits}) == len(edits)
+
+
+def test_an_edit_keeps_every_other_line_where_it_was() -> None:
+    before = GUARDED.splitlines()
+    for edit in proposed(6, K.OUT_OF_BOUNDS_WRITE, K.NULL_DEREFERENCE):
+        after = edit.apply(GUARDED).splitlines()
+        assert len(after) == len(before)
+        assert after != before
+        assert (after[0], after[1], after[7]) == (before[0], before[1], before[7])
