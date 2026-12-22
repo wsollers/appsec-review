@@ -1340,7 +1340,7 @@ name = "project_build"
 workers = 8
 
 [jobs.job_project_build.settings]
-command_timeout_seconds = 3600      # large multi-target native/workspace builds under capture
+command_timeout_seconds = 7200      # large multi-target native/workspace builds under capture
 image_build_timeout_seconds = 3600
 # In-memory diagnostic preview only; captured build streams are retained as complete files.
 output_bytes = 33554432
@@ -2080,13 +2080,13 @@ runtime_user = "10001:10001"
 retention = "run-owned"
 concurrency = 4
 inventory_timeout_seconds = 300
-database_timeout_seconds = 1800
-query_timeout_seconds = 1800
+database_timeout_seconds = 7200
+query_timeout_seconds = 3600
 output_bytes = 8388608
 sarif_bytes_limit = 268435456
 result_limit = 100000
-threads = 2
-ram_mb = 4096
+threads = 4
+ram_mb = 8192
 max_paths = 4
 
 # Graph export step (docs/architecture/code-graph-precomputation.md section 7.1). The bounds equal
