@@ -8,12 +8,12 @@ from __future__ import annotations
 
 import hashlib
 import re
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
 from . import contracts
-from .llir import Function, Instr, IRSyntaxError, Layout, Module, Type, Value, type_text
+from .llir import Function, Instr, IRSyntaxError, Layout, Module, Type, Value, type_text, unquote
 from .mir import E, Joint, Program, S, T, const, mk, simplify, var, width
 from .ssa import Graph, Refuse, callee_name, promote
 
@@ -28,6 +28,9 @@ RESERVED = {
     *"run site fuel ext globals M Model CxxModel Ptr Site UB Mem Libc StdString Zlib BitVec Int Nat".split(),
     *"addS subS mulS addU subU mulU udivC uremC sdivC sremC sdivExact shlC lshrC ashrC b2i Val".split(),
     *"loadInt storeInt loadPtr storePtr ptrAdd ptrIndex ptrField ptrAddRaw checkIndex checkRef".split(),
+    *"Type Sort Prop Unit Bool List String Option Except break continue repeat assert matches nofun local".split(),
+    *"scoped nonrec noncomputable meta public omit include export prelude initialize elab infixl infixr".split(),
+    *"macro_rules elab_rules decreasing_by nat_lit dbg_trace coinductive hiding renaming constant".split(),
     *"ptrDiff ptrRel ptrEq alloca lifetimeStart lifetimeEnd withFrame copyParam some none".split(),
 }
 
@@ -39,6 +42,8 @@ class Reason:
     file: str
     line: int
     column: int
+    #: The function that could not be modeled, when that is the reason.
+    callee: tuple[str, str] | None = None
 
 
 @dataclass
@@ -66,6 +71,10 @@ class Translated:
     callees: list[tuple[str, str]] = field(default_factory=list)
     contracts: list[str] = field(default_factory=list)
     externals: dict[str, str] = field(default_factory=dict)
+    #: Functions without a model that end the program, and those of them that receive a pointer
+    #: which is not the address of constant data.
+    endings: dict[str, str] = field(default_factory=dict)
+    unread: set[str] = field(default_factory=set)
     globals: dict[str, GlobalData] = field(default_factory=dict)
 
 
@@ -81,9 +90,14 @@ class Unit:
 
 
 class Project:
-    """Compiled translation units and the functions translated from them so far."""
+    """Compiled translation units and the functions translated from them so far.
 
-    def __init__(self) -> None:
+    ``boundary`` holds linker names of functions that callers must treat as outside the model even
+    though the build compiles a body for them. A named assumption then describes each of them.
+    """
+
+    def __init__(self, boundary: Iterable[str] = ()) -> None:
+        self.boundary = frozenset(boundary)
         self.units: dict[str, Unit] = {}
         self.done: dict[tuple[str, str], Translated | Refused] = {}
         self._active: list[tuple[str, str]] = []
@@ -96,6 +110,11 @@ class Project:
         return self.units[name]
 
     def find(self, unit: str, symbol: str) -> tuple[str, str] | None:
+        """The body that a call to ``symbol`` in ``unit`` is modeled with, or None if it is outside the model."""
+        found = self.body(unit, symbol)
+        return None if found is None or self.boundary.intersection((symbol, found[1])) else found
+
+    def body(self, unit: str, symbol: str) -> tuple[str, str] | None:
         """The definition ``symbol`` refers to inside ``unit``: its own, else another unit's."""
         own = self.units[unit].module
         name = own.resolve(symbol)
@@ -107,6 +126,28 @@ class Project:
             if other != unit and name in m.defines and " internal " not in m.defines[name][0][:40]:
                 return other, name
         return None
+
+    def reached(self, symbols: Iterable[tuple[str, str]]) -> set[str]:
+        """The units needed to run the compiled bodies of ``symbols``, given as (calling unit, name) pairs."""
+        todo, seen, out = list(symbols), set(), set()
+        while todo:
+            unit, name = todo.pop()
+            m = self.units[unit].module
+            name = m.resolve(name)
+            if m.defines_global(name):
+                text = m.globals_text[name]
+            elif (found := self.body(unit, name)) is not None:
+                unit, name = found
+                text = "\n".join(self.units[unit].module.defines[name])
+            else:
+                unit = next((u for u, x in self.units.items() if x.module.defines_global(name)), "")
+                text = self.units[unit].module.globals_text[name] if unit else ""
+            if not unit or (unit, name) in seen:
+                continue
+            seen.add((unit, name))
+            out.add(unit)
+            todo += [(unit, unquote(x)) for x in set(re.findall(r'@(?:"[^"]+"|[\w.$]+)', text))]
+        return out
 
     def translate(self, unit: str, symbol: str) -> Translated | Refused:
         u = self.units[unit]
@@ -195,7 +236,7 @@ class _Translator:
 
     def record(self, r: Refuse, dbg: int | None) -> None:
         loc = self.m.location(r.dbg if r.dbg is not None else dbg) or self.m.location(self.fn.dbg) or ("", 0, 0)
-        reason = Reason(r.construct, r.detail, *loc)
+        reason = Reason(r.construct, r.detail, *loc, r.callee)
         if reason not in self.reasons:
             self.reasons.append(reason)
 
@@ -843,9 +884,11 @@ class _Translator:
             raise Refuse("exception handler")
         if name.startswith("__cxa_guard"):
             raise Refuse("function-local static with dynamic initialization")
-        ret = self.result_type(ins.ty)
-        args = []
+        args: list[E] = []
         target = self.p.find(self.u.name, name)
+        if target is None and self.ends_program(name, ins):
+            return self.ending(name, ins)
+        ret = self.result_type(ins.ty)
         if target is not None:
             if target[0] != self.u.name and self.p.ambiguous(self.u.name, name):
                 raise Refuse("call to a function with several different definitions", detail=name)
@@ -853,7 +896,7 @@ class _Translator:
             if isinstance(sub, Refused):
                 r = sub.reasons[0]
                 where = f"{r.construct}{': ' + r.detail if r.detail else ''} at {r.file}:{r.line}"
-                raise Refuse("call to a function that is not modeled", detail=f"{target[1]} ({where})")
+                raise Refuse("call to a function that is not modeled", detail=f"{target[1]} ({where})", callee=target)
             for v, at in zip(ins.args, ins.info["attrs"], strict=True):
                 e = self.argument(v, at, ins.dbg)
                 if "byval" in at:
@@ -875,6 +918,27 @@ class _Translator:
         self.out.externals[name] = f"{type_text(ins.ty)} ({', '.join(type_text(v.ty) for v in ins.args)})"
         op = {"p": "ext.ptr", "u": "ext.unit", "b": "ext.bool"}.get(ret, "ext.int")
         return self.result(ins, S(op, None, ret, (raw(name), *args), ins.dbg))
+
+    def ends_program(self, name: str, ins: Instr) -> bool:
+        """Whether the compiler assumes that this call neither returns nor throws."""
+        words = self.m.function_attributes(name) | self.m.attribute_words(ins.info["words"])
+        body = self.p.body(self.u.name, name)
+        if body is not None:
+            words |= self.p.units[body[0]].module.function_attributes(body[1])
+        if "noreturn" not in words:
+            return False
+        # A plain call in a function that cannot unwind is only emitted when exceptions are disabled
+        # or the callee cannot throw. Otherwise the compiler ends the program with a handler here.
+        return "nounwind" in words or (ins.op == "call" and "nounwind" in self.m.function_attributes(self.fn.name))
+
+    def ending(self, name: str, ins: Instr) -> S:
+        assert ins.args is not None and ins.ty is not None
+        for v, at in zip(ins.args, ins.info["attrs"], strict=True):
+            e = self.argument(v, at, ins.dbg)
+            if e.ty == "p" and not (e.op == "glob" and 0 in self.out.globals[e.data[0]].data[e.data[1] :]):
+                self.out.unread.add(name)
+        self.out.endings[name] = f"{type_text(ins.ty)} ({', '.join(type_text(v.ty) for v in ins.args)})"
+        return S("Libc.noreturn", None, "never", (E("str", "str", (), name),), ins.dbg)
 
     def uses_contract(self, name: str) -> None:
         if name not in self.out.contracts:

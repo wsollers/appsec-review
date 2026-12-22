@@ -304,7 +304,11 @@ _VIEWS: tuple[tuple[str, Callable[[Case], bool]], ...] = (
 
 
 def views(cases: Sequence[Case], round_number: int, methods: Iterable[str]) -> list[dict[str, Any]]:
-    """Each breakdown the plan asks for, for certain labels and again with judgment calls included."""
+    """Each breakdown the plan asks for, for certain labels and again with judgment calls included.
+
+    A baseline that answered none of a group was not run on it, so it has no row there. The pipeline always
+    has one, because it must answer every finding.
+    """
     parts, names = [*_VIEWS], tuple(methods)
     if round_number:
         parts += [("new in this round", lambda case: case.label.introduced == round_number),
@@ -315,8 +319,10 @@ def views(cases: Sequence[Case], round_number: int, methods: Iterable[str]) -> l
             rows = [case for case in cases if keep(case) and case.label.scored
                     and (labels == "all" or case.label.certain)]
             if rows:
-                result.append({"view": name, "labels": labels,
-                               "methods": {method: tally(rows, method) for method in names}})
+                asked = {method for case in rows for method in case.answers}
+                asked |= {PIPELINE} | ({COMBINED} if asked & set(TOOLS) else set())
+                result.append({"view": name, "labels": labels, "methods": {
+                    method: tally(rows, method) for method in names if method in asked}})
     return result
 
 
@@ -528,7 +534,8 @@ def verdict_notes(name: str, verdict: Mapping[str, Any], readings: Iterable[Mapp
     for method, what in (("existing_review", "the existing AI review"), ("model_reading", "a model reading the source")):
         row = known.get(method)
         if row is None:
-            notes.append(f"There is no comparison with {what}: it has no answers on these findings.")
+            notes.append(f"There is no comparison with {what}: either it or the pipeline has no answers on "
+                         "these findings.")
             continue
         numbers = (f"Of {row['findings']} findings both judged, only the pipeline was right on {row['pipeline_only']} "
                    f"and only {what} on {row['reading_only']}.")
