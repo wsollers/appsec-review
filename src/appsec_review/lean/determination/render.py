@@ -554,7 +554,7 @@ def _assumed(question: Question, proposition: FrozenProposition, contract: Compo
     for number, (row, term) in enumerate(question.preconditions, 1):
         exact = (f"{say(term)}. In the exact notation: {show(term)}" if term is not None else
                  "every request for memory made during the call succeeds")
-        extra = " It also requires that everything it reads in memory is there." if (
+        extra = " Inputs for which something it reads or measures in memory is not there are left out too." if (
             term is not None and defined(term) is not None) else ""
         yield (f"Precondition {number}, which its author describes as \"{row.statement}\", is used as: "
                f"{exact}.{extra} It rests on {', '.join(sorted(names[item] for item in row.assumption_ids))}.")
