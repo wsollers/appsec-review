@@ -11,6 +11,7 @@ import hashlib
 import json
 import math
 import shutil
+import time
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -26,7 +27,7 @@ from .calls import Entry, lean_driver, native_shims
 from .controls import choose, counting_printer
 from .inputs import Case as Input
 from .inputs import Generator, NoGenerator
-from .judge import Case, Run, Verdict, judge, parse, same_outcome
+from .judge import Case, Run, Verdict, judge, native_kind, parse, same_outcome
 
 RUNTIME = Path(__file__).resolve().parent / "native_runtime.cpp"
 #: Flags of the two native builds. The first two of each are also used to link.
@@ -78,10 +79,25 @@ class Comparison:
     regions: int = 0
     lines_missed: list[int] = field(default_factory=list)
     transcript_sha256: str = ""
+    #: Agreed errors by (model kind, native kind). They can name different broken rules of one call.
+    kinds: Counter[tuple[str, str]] = field(default_factory=Counter)
+    #: Inconclusive cases by (model kind, reason). The kind is empty when the model reported no error.
+    undecided: Counter[tuple[str, str]] = field(default_factory=Counter)
+    #: Everything the result rests on, as JSON lines. ``transcript_sha256`` is its digest.
+    transcript: str = field(default="", repr=False)
+    #: This function's share of the time its batch took.
+    seconds: float = 0.0
+    #: Command line of the native build that decides agreement, and the digest of each native binary.
+    arguments: tuple[str, ...] = ()
+    binaries: dict[str, str] = field(default_factory=dict)
+
+    @property
+    def agreed(self) -> int:
+        return self.values + sum(self.errors.values())
 
     @property
     def compared(self) -> int:
-        return self.values + sum(self.errors.values()) + self.mismatch_count
+        return self.agreed + self.mismatch_count
 
     @property
     def tested(self) -> bool:
@@ -334,11 +350,16 @@ class Comparer:
         folder = self.work / hashlib.sha256(unit.encode()).hexdigest()[:12]
         shutil.rmtree(folder, ignore_errors=True)
         folder.mkdir(parents=True)
+        start = time.monotonic()
         model, rejected = self.model(plans, folder)
         lines = [c.line(f"{n}.{i}", n) for n, p in enumerate(plans) for i, c in enumerate(p.cases)]
         native, coverage = self.native(unit, plans, folder, lines)
+        seconds = (time.monotonic() - start) / len(plans)
+        binaries = {b: hashlib.sha256((folder / b).read_bytes()).hexdigest() for b in SANITIZE if (folder / b).is_file()}
         locate = self.locate(plans)
         for n, p in enumerate(plans):
+            p.result.seconds, p.result.binaries = seconds, binaries
+            p.result.arguments = (*self.capture.units[unit].argv, *SANITIZE["address"])
             if p.module.name in rejected:
                 p.result.reason = f"Lean rejected the model: {rejected[p.module.name][:600]}"
             else:
@@ -358,7 +379,7 @@ class Comparer:
     ) -> None:
         r = p.result
         missing = Run("harness", "no result line")
-        transcript = hashlib.sha256()
+        transcript = [{"function": list(r.key), "seed": r.seed, "native": r.binaries}]
         contracts = self.library.contracts(r.key)
         differs: set[int] = set()
         detected: dict[int, str] = {}
@@ -374,23 +395,27 @@ class Comparer:
 
             v = verdict(0)
             r.cases += 1
-            transcript.update(f"{case.line(str(i), 0)}\0{v.result}\0{v.why}\n".encode())
+            here = model.get(f"{n}.{i}.0", missing)
+            kinds = (here.kind, native_kind(there))
+            row = {"case": case.line(str(i), 0), "result": v.result, "why": v.why, "kinds": list(kinds)}
+            transcript.append({k: x for k, x in row.items() if x and x != ["", ""]})
             if v.result == "value":
                 r.values += 1
             elif v.result == "error":
                 r.errors[v.why] += 1
+                r.kinds[kinds] += 1
             elif v.result == "inconclusive":
                 r.inconclusive[v.why] += 1
+                r.undecided[here.kind, v.why] += 1
             elif v.result == "failed":
                 r.failed[v.why] += 1
             else:
                 r.mismatch_count += 1
                 if len(r.mismatches) < 20:
                     r.mismatches.append((case.line(str(i), 0), v.why))
-            # Coverage counts only cases that were compared, so inconclusive ones cannot add to it.
-            if v.result in ("value", "error", "mismatch"):
+            # Only agreement is evidence, so no other case adds to the coverage.
+            if v.result in ("value", "error"):
                 counted.append(f"{n}.{i}")
-            here = model.get(f"{n}.{i}.0", missing)
             differs |= {k for k in range(1, len(p.variants) + 1) if not same_outcome(here, model.get(f"{n}.{i}.{k}", missing))}
             if v.result in ("value", "error"):
                 for k in [k for k in range(1, len(p.variants) + 1) if k not in detected]:
@@ -403,7 +428,10 @@ class Comparer:
             else:
                 r.controls.append(ControlResult(name, k in detected, k in differs, detected.get(k, "")))
         r.covered, r.regions, r.lines_missed = coverage.of(p.translated.symbol, counted)
-        r.transcript_sha256 = transcript.hexdigest()
+        summary = describe(r)
+        transcript.append({"summary": {k: x for k, x in summary.items() if k not in ("unit", "symbol", "examples")}})
+        r.transcript = "".join(json.dumps(x, sort_keys=True, separators=(",", ":")) + "\n" for x in transcript)
+        r.transcript_sha256 = hashlib.sha256(r.transcript.encode()).hexdigest()
 
 
 def describe(r: Comparison) -> dict:
@@ -416,6 +444,7 @@ def describe(r: Comparison) -> dict:
         "cases": r.cases,
         "values": r.values,
         "errors": dict(sorted(r.errors.items())),
+        "kinds": [[*k, n] for k, n in sorted(r.kinds.items())],
         "inconclusive": dict(sorted(r.inconclusive.items())),
         "failed": dict(sorted(r.failed.items())),
         "mismatches": r.mismatch_count,

@@ -102,6 +102,12 @@ def support_tool() -> Tool:
     return Tool("CxxModel", "1", support_digest())
 
 
+def model_digest(library: Library, key: Key, support_sha256: str) -> str:
+    """The digest of a model: the text of its module, of every module it calls and of the support library."""
+    modules = sorted((library.module(k) for k in library.closure(key)), key=lambda m: m.name)
+    return digest(support_sha256, *(x for m in modules for x in (m.name, m.text)))
+
+
 def contract_function(row: FunctionFingerprint, role: FunctionRole) -> ContractFunction:
     """The contract entry for a compiled target function, under the ID a manifest gives it."""
     if row.outside is not None or row.source_path is None or row.start_line is None or row.end_line is None:
@@ -382,9 +388,9 @@ class _Builder:
         for m in closure:
             errors |= self.errors(m.name, m.text)
         callees = tuple(sorted({ids[self.program.keys[c]] for c in t.callees}))
-        texts = digest(self.support.sha256, *(x for m in sorted(closure, key=lambda m: m.name) for x in (m.name, m.text)))
         return ModelFunction(
-            *common, FunctionModelStatus.MODELED, f"{module.name}.run", texts,
+            *common, FunctionModelStatus.MODELED, f"{module.name}.run",
+            model_digest(self.library, definition, self.support.sha256),
             self.parameters(t, module.needs_ext, module.needs_fuel), lean_type(t.program.ret), callees, names,
             error_kinds(errors), None, None, self.depends(key, names),
         )  # fmt: skip

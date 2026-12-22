@@ -2002,6 +2002,30 @@ declarations = []
 workers = 1
 [jobs.job_lean_history.steps.compare.tasks.declaration_history]
 
+# Lean models of the components a contract in contracts_dir names for this target. Opt-in; see
+# docs/operations/job_lean_model_generation.md. previous_rounds names the saved round of an earlier
+# run for each contract: contract_id, path and the SHA-256 of its bundle.json.
+[jobs.job_lean_model_generation]
+name = "lean_model_generation"
+description = "Generate Lean models from compiled C and C++ for contracted components and keep what did not change."
+workers = 1
+
+[jobs.job_lean_model_generation.settings]
+enabled = false
+contracts_dir = "data/lean/components"
+target = ""
+previous_rounds = []
+tool_id = "tool-lean"
+memory = "4g"
+memory_swap = "4g"
+lean_num_threads = 2
+lean_memory_mb = 3072
+lean_max_heartbeats = 200000
+
+[jobs.job_lean_model_generation.steps.generate]
+workers = 1
+[jobs.job_lean_model_generation.steps.generate.tasks.component_models]
+
 # SVF points-to cross-check producer (docs/architecture/svf-alias-producer.md). Opt-in: its records
 # only add doubt to graph facts, and large C++ modules may exceed the central 1 GiB/600 s tool policy,
 # which is then reported as a module gap.
@@ -4110,6 +4134,7 @@ previous_round_sha256 = ""
 [jobs.job_lean_claim_intake.steps.collect]
 workers = 1
 [jobs.job_lean_claim_intake.steps.collect.tasks.claims]
+
 # Confirmed-only remediation proposes inert exact-byte patches and never changes the target. Validation
 # replays only the bounded native syntax adapter; build_checked never means runtime-fixed.
 [jobs.job_remediation_planning]

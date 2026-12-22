@@ -9,12 +9,14 @@ returns the proposition. It refuses a choice whose proof would leave room for th
 * a property that a wrapped value would also have
 * a function that does not cover all claimed code, or not every way that code is reached
 * a failure the model could never report, so that its absence says nothing
+* an exception as a proper end, for a claim that is or could be about the exception or a crash
 
 An explanation says what to change, so it can be given back to whoever chose.
 """
 from __future__ import annotations
 
 from dataclasses import dataclass
+import re
 from types import MappingProxyType
 
 from .acceptance import undecided
@@ -57,6 +59,19 @@ _WRAPAROUND = MappingProxyType({
         "cpp/integer-multiplication-cast-to-long", "cpp/integer-overflow-tainted", "cpp/tainted-arithmetic",
         "cpp/uncontrolled-arithmetic"), ("=",)),
 })
+# Rules about an exception, about how one is handled, or about a program that ends or hangs.
+_ABOUT_EXCEPTIONS = frozenset(f"CWE-{number}" for number in (
+    248, 390, 391, 392, 393, 394, 395, 396, 397, 400, 404, 405, 431, 455, 460, 544, 600, 606, 617, 636, 674, 696, 703,
+    705, 754, 755, 756, 834, 835, 1322))
+_NAMES_NO_FAILURE = ("CWE-20",)
+# A check that is said to be missing is not an exception that is said to happen.
+_THROWS_NOT = re.compile(r"\b(?:does not|doesn't|did not|didn't|never(?= throws)|fails? to|instead of|rather than) "
+                         r"throw(?:s|ing)?\b(?: an?\b)?(?: exceptions?\b)?", re.I)
+_EXCEPTION = re.compile(r"\bexceptions?\b|\bthr(?:ow|ew)|\buncaught|\bassert|\bnoexcept\b|std::terminate"
+                        r"|\b(?:length|logic|runtime|range|system|overflow|domain)_error\b|\binvalid_argument\b"
+                        r"|\bout_of_range\b|\bbad_(?:alloc|array|cast|typeid|function_call|weak_ptr|optional|variant)", re.I)
+_ENDS = re.compile(r"\bcrash|\babort|\bpanic|\bhang(?:s|ing)?\b|\bterminat(?:es?|ing|ion)\b|\bexits?\b|\bexhaust"
+                   r"|denial[ -]of[ -]service|\bdos\b|infinite loop|unresponsive|\bavailability\b|\bunhandled", re.I)
 _TURNED = MappingProxyType({"=": "=", "≥": "≤", "≤": "≥"})
 _AT_LEAST = ("readable", "writable", "initialized", "plain")
 
@@ -122,6 +137,8 @@ def _freeze(claim: Claim, choice: Choice, contract: ComponentContract, manifest:
             + " or ".join(row.value for row in allowed)
             + (". A number that wraps around or loses bits is defined behaviour in many cases, so it has to be "
                "compared with the exact value" if wrapped else ""))
+    if choice.property.may_throw:
+        _check_may_throw(claim, choice)
     kinds = _claimed_kinds(claim, choice)
     function = _function(choice.function_id, contract, manifest, graph)
     question = read_question(choice.property, function, contract, manifest)
@@ -149,6 +166,33 @@ def _freeze(claim: Claim, choice: Choice, contract: ComponentContract, manifest:
     if problems:
         raise NotRendered(UndecidedReason.TOOL_FAILURE, "; ".join(problems))
     return result
+
+
+def _check_may_throw(claim: Claim, choice: Choice) -> None:
+    """An exception is no proper end when it could be the failure that is claimed.
+
+    Findings about memory often mention a crash as what follows. There the rule names undefined
+    behaviour, which stays a failure, so a crash alone does not count against the choice.
+    """
+    alert, rule = claim.alert, rule_of(claim)
+    hint = None if rule in _NAMES_NO_FAILURE else hint_for(alert.rule_id if alert is not None else None, claim.cwe)
+    undefined = (hint is not None and bool(hint.error_kinds)
+                 and choice.property.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR)
+    text = " ".join(filter(None, (
+        claim.title, claim.statement, choice.derived_failure, (claim.property_class or "").replace("_", " "),
+        *(() if alert is None else (alert.rule_name, alert.rule_id.replace("-", " ").replace("/", " "))))))
+    said = _EXCEPTION.search(_THROWS_NOT.sub(" ", text)) or (None if undefined else _ENDS.search(text))
+    about = sorted({row for row in (rule, claim.cwe) if row is not None} & _ABOUT_EXCEPTIONS)
+    if about:
+        why = f"{about[0]} is about exceptions, crashes or denial of service"
+    elif claim.statement is None and hint is None:
+        why = "the claim names no failure, so it could be about an exception or a crash"
+    elif said:
+        why = f"the claim says {said[0]!r}, so it could be about an exception or a crash"
+    else:
+        return
+    raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
+                      f"may_throw: {why}, and the statement would accept that as a proper end. Leave may_throw out")
 
 
 def _same_snapshot(claim: Claim, contract: ComponentContract, manifest: ModelManifest, graph: CallGraph) -> None:

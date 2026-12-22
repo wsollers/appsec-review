@@ -122,6 +122,7 @@ last reconciled: "5c9ed7fb2b00d37d161e309252a99b0868c28035"
 | [Forked Lean finding verification](job_lean_finding_verification.md) | review inference and guidance | current |
 | [Lean formalization baseline verification](job_lean_formalization.md) | scanners and evidence collection | current |
 | [Tracking external assumptions and Lean declaration history](job_lean_history.md) | scanners and evidence collection | current |
+| [Generating Lean models from compiled C and C++](job_lean_model_generation.md) | scanners and evidence collection | current |
 | [model_connectivity](job_model_connectivity.md) | review inference and guidance | current |
 | [openvex_export](job_openvex_export.md) | reporting and metrics | current |
 | [owasp_control_assessment](job_owasp_control_assessment.md) | review inference and guidance | current |

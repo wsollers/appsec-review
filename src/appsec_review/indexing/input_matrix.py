@@ -23,6 +23,7 @@ ASYNC_NON_INDEXED_JOBS: frozenset[str] = frozenset({
     "job_threat_model_report",
     "job_lean_formalization",
     "job_lean_history",
+    "job_lean_model_generation",
 })
 
 
@@ -162,6 +163,7 @@ INPUT_SOURCES: tuple[tuple[str, tuple[str, ...], str, tuple[str, ...], tuple[str
     ("poc_generation", ("job_poc_generation",), "artifact_only", (), ("coverage",)),
     ("lean_formalization", ("job_lean_formalization",), "artifact_only", (), ("coverage",)),
     ("lean_history", ("job_lean_history",), "artifact_only", (), ("coverage",)),
+    ("lean_model_generation", ("job_lean_model_generation",), "artifact_only", (), ("coverage",)),
     ("lean_finding_verification", ("job_lean_finding_verification",), "artifact_only", (), ("coverage",)),
     ("lean_claim_intake", ("job_lean_claim_intake",), "artifact_only", (), ("coverage",)),
 )

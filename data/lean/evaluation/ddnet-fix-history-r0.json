@@ -1,0 +1,640 @@
+{
+  "schema": "appsec-review/lean-vulnerability-list/1",
+  "list_id": "ddnet-fix-history-r0",
+  "source_kind": "vulnerability_list",
+  "target": "ddnet",
+  "snapshots": [
+    {
+      "target": "ddnet",
+      "snapshot_id": "ddnet-829a18",
+      "content_algorithm": "sha256-bounded-tree-v1",
+      "content_sha256": "f3f48789841e5f20804a0df6396bc12be0fc3e490520c48a7efb92e211ade641"
+    },
+    {
+      "target": "ddnet",
+      "snapshot_id": "ddnet-9d370f",
+      "content_algorithm": "sha256-bounded-tree-v1",
+      "content_sha256": "b9559b7f4a53e2a43c53a4dac5bd36e0a666e6d7deb55faf254461288315ae98"
+    },
+    {
+      "target": "ddnet",
+      "snapshot_id": "ddnet-b7e278",
+      "content_algorithm": "sha256-bounded-tree-v1",
+      "content_sha256": "9cc14e313d32ff613e4d677123617ffa27d7efb4595b77b885d57acfaaaecd2d"
+    },
+    {
+      "target": "ddnet",
+      "snapshot_id": "ddnet-c97e72",
+      "content_algorithm": "sha256-bounded-tree-v1",
+      "content_sha256": "a6c3c3f29db38f93f38faae4a50302e65ddc752bef8a3abf5c6d9655a88497e6"
+    }
+  ],
+  "findings": [
+    {
+      "finding_id": "DN-B51BBB",
+      "snapshot_id": "ddnet-c97e72",
+      "title": "Missing validation in CSnapshot::IsValid",
+      "statement": "The validator checks that each item offset lies inside the data. An offset that is not a multiple of four is accepted and the item is then read through a misaligned pointer.",
+      "cwe": "CWE-1284",
+      "locations": [
+        {
+          "path": "src/engine/shared/snapshot.cpp",
+          "start_line": 136,
+          "end_line": 136,
+          "function": "CSnapshot::IsValid",
+          "line_sha256": "d82555c36c90f6a12685432fdcacee7acccbe0a423c8754ddf42e633d37244a5"
+        }
+      ]
+    },
+    {
+      "finding_id": "DN-6FF1C4",
+      "snapshot_id": "ddnet-c97e72",
+      "title": "Use after free in CSnapshotStorage::PurgeUntil",
+      "statement": "Old snapshots are freed while the list of stored snapshots is walked. The next element is read from a holder that was just freed.",
+      "cwe": "CWE-416",
+      "locations": [
+        {
+          "path": "src/engine/shared/snapshot.cpp",
+          "start_line": 491,
+          "end_line": 491,
+          "function": "CSnapshotStorage::PurgeUntil",
+          "line_sha256": "53bf41cd01ae46a446720693193d06ca6ff11f310b3fc80549df665982730638"
+        }
+      ]
+    },
+    {
+      "finding_id": "DN-7FAA89",
+      "snapshot_id": "ddnet-829a18",
+      "title": "Numeric truncation in CNetChunkHeader::Pack",
+      "statement": "The chunk size is split over the two header bytes. The size of a large message needs more bits than the header has and loses its upper bits.",
+      "cwe": "CWE-197",
+      "locations": [
+        {
+          "path": "src/engine/shared/network.cpp",
+          "start_line": 435,
+          "end_line": 435,
+          "function": "CNetChunkHeader::Pack",
+          "line_sha256": "b9cae07265e8c0be217bbb855dd22b3225cb4592d1c14ae42f10769edc90a7be"
+        }
+      ]
+    },
+    {
+      "finding_id": "DN-137E4A",
+      "snapshot_id": "ddnet-b7e278",
+      "title": "Stack buffer overflow in CNetConnection::Feed",
+      "statement": "The reason text of a close message is copied into a buffer on the stack. A packet with a long reason writes past the end of the buffer.",
+      "cwe": "CWE-121",
+      "locations": [
+        {
+          "path": "src/engine/shared/network_conn.cpp",
+          "start_line": 297,
+          "end_line": 297,
+          "function": "CNetConnection::Feed",
+          "line_sha256": "fd447cdc73aea466a1129aeb59a6319e3150d8af3a92bfe9e58ec9c0bcfec89c"
+        }
+      ]
+    },
+    {
+      "finding_id": "DN-2C6880",
+      "snapshot_id": "ddnet-c97e72",
+      "title": "Out-of-bounds write in CRingBufferBase::Allocate",
+      "statement": "A free block that is larger than needed is split and a new header is written behind the allocated part. When little space is left over, the header is written past the end of the block.",
+      "cwe": "CWE-787",
+      "locations": [
+        {
+          "path": "src/engine/shared/ringbuffer.cpp",
+          "start_line": 105,
+          "end_line": 105,
+          "function": "CRingBufferBase::Allocate",
+          "line_sha256": "6b13704e827d75d3bd92cf5496f64216d52f07ae3963183ac86a74d70daa7801"
+        }
+      ]
+    },
+    {
+      "finding_id": "DN-A4AA00",
+      "snapshot_id": "ddnet-b7e278",
+      "title": "Out-of-bounds write in CNetConnection::QueueChunkEx",
+      "statement": "A message is queued behind its chunk header in the chunk data array. The largest message does not fit behind its header, so the copy writes past the end of the array.",
+      "cwe": "CWE-787",
+      "locations": [
+        {
+          "path": "src/engine/shared/network_conn.cpp",
+          "start_line": 125,
+          "end_line": 125,
+          "function": "CNetConnection::QueueChunkEx",
+          "line_sha256": "da3c569bc562f869fc1eacccf1ae19f0c0e02f03e469736ebef9f9ae3ddd672b"
+        }
+      ]
+    },
+    {
+      "finding_id": "DN-618479",
+      "snapshot_id": "ddnet-9d370f",
+      "title": "Integer underflow in CHuffman::Decompress",
+      "statement": "The bits of each decoded symbol are subtracted from the number of bits left. For truncated input the count wraps around and the damaged data is decoded as if complete.",
+      "cwe": "CWE-191",
+      "locations": [
+        {
+          "path": "src/engine/shared/huffman.cpp",
+          "start_line": 245,
+          "end_line": 245,
+          "function": "CHuffman::Decompress",
+          "line_sha256": "f3aa75ec4941acf80bb52649def8751b29407e0b6d917f287fbc00f5c36b5f53"
+        }
+      ]
+    },
+    {
+      "finding_id": "DN-2598E6",
+      "snapshot_id": "ddnet-829a18",
+      "title": "Out-of-bounds write in CSnapshotDelta::CreateDelta",
+      "statement": "A new item takes more bytes in the delta than in the snapshot. A nearly full snapshot makes the delta larger than the buffer of the maximum snapshot size that callers pass.",
+      "cwe": "CWE-787",
+      "locations": [
+        {
+          "path": "src/engine/shared/snapshot.cpp",
+          "start_line": 372,
+          "end_line": 372,
+          "function": "CSnapshotDelta::CreateDelta",
+          "line_sha256": "3345134914ea2ad70ea1a6cf5ff18104e5d3885e3284fcc51d2d331adaa97784"
+        }
+      ]
+    },
+    {
+      "finding_id": "DN-7B4958",
+      "snapshot_id": "ddnet-b7e278",
+      "title": "Out-of-bounds write in CSnapshotDelta::UnpackDelta",
+      "statement": "The size of an updated item is taken from the delta. If the new snapshot already holds that item with a smaller size, the copy writes past its end.",
+      "cwe": "CWE-787",
+      "locations": [
+        {
+          "path": "src/engine/shared/snapshot.cpp",
+          "start_line": 412,
+          "end_line": 412,
+          "function": "CSnapshotDelta::UnpackDelta",
+          "line_sha256": "7b53423dfbd6611c2a337623e6e52117b78cc5f45a6fe77034aa2bb7d31b0c00"
+        }
+      ]
+    },
+    {
+      "finding_id": "DN-97C5CD",
+      "snapshot_id": "ddnet-b7e278",
+      "title": "Integer overflow in CSnapshotDelta::UnpackDelta",
+      "statement": "The item size read from the delta is multiplied by four to get bytes. A large value overflows the signed result.",
+      "cwe": "CWE-190",
+      "locations": [
+        {
+          "path": "src/engine/shared/snapshot.cpp",
+          "start_line": 384,
+          "end_line": 384,
+          "function": "CSnapshotDelta::UnpackDelta",
+          "line_sha256": "2bb30b5a8554d6401588668f7dc4582ec338671a1ebeac813acc0f138037c04d"
+        }
+      ]
+    },
+    {
+      "finding_id": "DN-0AEB48",
+      "snapshot_id": "ddnet-9d370f",
+      "title": "Out-of-bounds read in CSnapshot::GetExternalItemType",
+      "statement": "The type item of an extended item holds a 16-byte UUID. A snapshot with a shorter type item makes the lookup read past the end of that item.",
+      "cwe": "CWE-125",
+      "locations": [
+        {
+          "path": "src/engine/shared/snapshot.cpp",
+          "start_line": 57,
+          "end_line": 57,
+          "function": "CSnapshot::GetExternalItemType",
+          "line_sha256": "0c23e802a4180161c0b91a8e12e0e3803ec5155525fd1da8f4bf64f4dcc955b3"
+        }
+      ]
+    },
+    {
+      "finding_id": "DN-84ED6B",
+      "snapshot_id": "ddnet-b7e278",
+      "title": "Integer overflow in CSnapshotDelta::UndiffItem",
+      "statement": "Each value of the previous item is added to a difference from the delta. A large difference overflows the signed addition.",
+      "cwe": "CWE-190",
+      "locations": [
+        {
+          "path": "src/engine/shared/snapshot.cpp",
+          "start_line": 154,
+          "end_line": 154,
+          "function": "CSnapshotDelta::UndiffItem",
+          "line_sha256": "7d8e3a70e1658e5a5350c1103b74708aa7bd3b9b3766be76230dba9ca00d9c67"
+        }
+      ]
+    },
+    {
+      "finding_id": "DN-C568DE",
+      "snapshot_id": "ddnet-c97e72",
+      "title": "Out-of-bounds read in CNetBase::UnpackPacket",
+      "statement": "The extra data of an extended connectionless packet is copied from behind its header. A shorter packet makes the copy read past the received data.",
+      "cwe": "CWE-125",
+      "locations": [
+        {
+          "path": "src/engine/shared/network.cpp",
+          "start_line": 239,
+          "end_line": 239,
+          "function": "CNetBase::UnpackPacket",
+          "line_sha256": "35dd5c3ece083f11df0b0c9bf023699768cff720c3bb8503f64a9b672cadfc47"
+        }
+      ]
+    },
+    {
+      "finding_id": "DN-EE18F3",
+      "snapshot_id": "ddnet-b7e278",
+      "title": "Null pointer dereference in CNetBase::UnpackPacket",
+      "statement": "The caller may pass null for the token outputs. A connectionless packet with tokens makes the function store the token through the null pointer.",
+      "cwe": "CWE-476",
+      "locations": [
+        {
+          "path": "src/engine/shared/network.cpp",
+          "start_line": 228,
+          "end_line": 228,
+          "function": "CNetBase::UnpackPacket",
+          "line_sha256": "037d28b0bfb8134d34c50566795831f7e760cb1cf5e51a70d8d4df0485d823cc"
+        }
+      ]
+    },
+    {
+      "finding_id": "DN-EA7BB5",
+      "snapshot_id": "ddnet-b7e278",
+      "title": "Integer overflow in CSnapshotDelta::UnpackDelta",
+      "statement": "The size of every received item in bits is added to a counter that is never reset. A long connection overflows the counter.",
+      "cwe": "CWE-190",
+      "locations": [
+        {
+          "path": "src/engine/shared/snapshot.cpp",
+          "start_line": 413,
+          "end_line": 413,
+          "function": "CSnapshotDelta::UnpackDelta",
+          "line_sha256": "46201fb43bc783a66ecf1ec731920c3237d0a25bcec42c8a7127713c161ac9e9"
+        }
+      ]
+    },
+    {
+      "finding_id": "DN-DCB7DC",
+      "snapshot_id": "ddnet-b7e278",
+      "title": "Undefined shift in CHuffman::Decompress",
+      "statement": "New input bytes are shifted left by the number of bits already buffered. A large bit count overflows the signed integer and the result is undefined.",
+      "cwe": "CWE-758",
+      "locations": [
+        {
+          "path": "src/engine/shared/huffman.cpp",
+          "start_line": 224,
+          "end_line": 224,
+          "function": "CHuffman::Decompress",
+          "line_sha256": "dbbdb7018745e62e345177c3ea03415aa84d689708f979a998fa21ab07f26d0d"
+        }
+      ]
+    },
+    {
+      "finding_id": "DN-1E66AC",
+      "snapshot_id": "ddnet-b7e278",
+      "title": "Out-of-range pointer in CUnpacker::GetRaw",
+      "statement": "The size of a raw field is added to the read pointer. A negative size moves the pointer back before the start of the packet.",
+      "cwe": "CWE-823",
+      "locations": [
+        {
+          "path": "src/engine/shared/packer.cpp",
+          "start_line": 172,
+          "end_line": 172,
+          "function": "CUnpacker::GetRaw",
+          "line_sha256": "4cbaff249681fadc8fd0fa2a4c95e9093be52c48e8efc28a863d55da3bac6c68"
+        }
+      ]
+    },
+    {
+      "finding_id": "DN-0A8BE9",
+      "snapshot_id": "ddnet-829a18",
+      "title": "Out-of-bounds read in ParseUuid",
+      "statement": "The text of a UUID is split at the fixed positions of its four dashes. A shorter text is read past its end.",
+      "cwe": "CWE-125",
+      "locations": [
+        {
+          "path": "src/engine/shared/uuid_manager.cpp",
+          "start_line": 82,
+          "end_line": 82,
+          "function": "ParseUuid",
+          "line_sha256": "c7d8b790d2feeb8370a3626b74082024243d4d625fbbbbf6ed63cd6db4351770"
+        }
+      ]
+    },
+    {
+      "finding_id": "DN-8C2C92",
+      "snapshot_id": "ddnet-b7e278",
+      "title": "Out-of-bounds read in CSnapshotDelta::UnpackDelta",
+      "statement": "The number of deleted items is taken from the delta and added to the read pointer. A negative count makes the next read start before the delta.",
+      "cwe": "CWE-129",
+      "locations": [
+        {
+          "path": "src/engine/shared/snapshot.cpp",
+          "start_line": 374,
+          "end_line": 374,
+          "function": "CSnapshotDelta::UnpackDelta",
+          "line_sha256": "48dda7fb5fa05e5bb6ae3f53e8d15e29a96b1c867274a2b6c76b7ecdd41d3c09"
+        }
+      ]
+    },
+    {
+      "finding_id": "DN-F3E9AB",
+      "snapshot_id": "ddnet-9d370f",
+      "title": "Off-by-one in CAbstractPacker::AddRaw",
+      "statement": "The remaining space is compared with the data size before copying. Data that fits the remaining space exactly is rejected and sets the error flag.",
+      "cwe": "CWE-193",
+      "locations": [
+        {
+          "path": "src/engine/shared/packer.cpp",
+          "start_line": 86,
+          "end_line": 86,
+          "function": "CAbstractPacker::AddRaw",
+          "line_sha256": "5fd51fc78991e413e999623f48b580b270b1fbe9a607e68685fadc7acb6a5bc3"
+        }
+      ]
+    },
+    {
+      "finding_id": "DN-BECA3C",
+      "snapshot_id": "ddnet-829a18",
+      "title": "Use of stale pointer in CNetConnection::ResumeConnection",
+      "statement": "A chunk waiting to be resent stores a pointer to its own data. Copying the chunk to another connection keeps the old pointer, so a later resend reads whatever the old buffer holds by then.",
+      "cwe": "CWE-672",
+      "locations": [
+        {
+          "path": "src/engine/shared/network_conn.cpp",
+          "start_line": 588,
+          "end_line": 588,
+          "function": "CNetConnection::ResumeConnection",
+          "line_sha256": "98c6e3ec44ab5e0d7ec9f4872f98c4f4610bd9d9ff3224f2a18e31d6b91e736c"
+        }
+      ]
+    },
+    {
+      "finding_id": "DN-BC5F71",
+      "snapshot_id": "ddnet-829a18",
+      "title": "Integer overflow in CSnapshotDelta::DiffItem",
+      "statement": "The difference between the current and previous value of an item is computed as a signed integer. Values far apart overflow the subtraction.",
+      "cwe": "CWE-190",
+      "locations": [
+        {
+          "path": "src/engine/shared/snapshot.cpp",
+          "start_line": 238,
+          "end_line": 238,
+          "function": "CSnapshotDelta::DiffItem",
+          "line_sha256": "88590741b8ba75da3d288e72882c23461e1d96fa6f4b04d2ddbe10f269cab359"
+        }
+      ]
+    },
+    {
+      "finding_id": "DN-975F28",
+      "snapshot_id": "ddnet-b7e278",
+      "title": "Out-of-bounds read in CSnapshotDelta::UnpackDelta",
+      "statement": "The item type from the delta indexes the table of fixed item sizes. A type larger than the table makes the lookup read past its end.",
+      "cwe": "CWE-125",
+      "locations": [
+        {
+          "path": "src/engine/shared/snapshot.cpp",
+          "start_line": 379,
+          "end_line": 379,
+          "function": "CSnapshotDelta::UnpackDelta",
+          "line_sha256": "9c63c29ff9f9fe4e67a65bd1d8406c6de05f1eff85c8a4a07a71fa64ad6d7bee"
+        }
+      ]
+    },
+    {
+      "finding_id": "DN-DFFFAE",
+      "snapshot_id": "ddnet-c97e72",
+      "title": "Missing limit in CSnapshot::IsValid",
+      "statement": "The validator checks the item count of a snapshot against its size. A snapshot with more items than the maximum is still accepted as valid.",
+      "cwe": "CWE-1284",
+      "locations": [
+        {
+          "path": "src/engine/shared/snapshot.cpp",
+          "start_line": 130,
+          "end_line": 130,
+          "function": "CSnapshot::IsValid",
+          "line_sha256": "2dbc2738bb611f5f116a6636352319e3d76ef6dd3878ad90cac6c435241ab7f9"
+        }
+      ]
+    },
+    {
+      "finding_id": "DN-054E66",
+      "snapshot_id": "ddnet-b7e278",
+      "title": "Out-of-bounds write in CNetBase::UnpackPacket",
+      "statement": "The payload of a connectionless packet is copied into the chunk data array. A packet of the maximum size carries more payload than the array holds, so the copy writes past its end.",
+      "cwe": "CWE-787",
+      "locations": [
+        {
+          "path": "src/engine/shared/network.cpp",
+          "start_line": 236,
+          "end_line": 236,
+          "function": "CNetBase::UnpackPacket",
+          "line_sha256": "d94d392b2fc8e3a1b05f9ee65ac8f078a54cbaf67b9e2cd4ee515644d181d07d"
+        }
+      ]
+    },
+    {
+      "finding_id": "DN-5869BB",
+      "snapshot_id": "ddnet-b7e278",
+      "title": "Out-of-bounds write in CSnapshotBuilder::Finish",
+      "statement": "The space check for a new item covers the item data. The header and offset table written at the end make the snapshot larger than the destination buffer.",
+      "cwe": "CWE-787",
+      "locations": [
+        {
+          "path": "src/engine/shared/snapshot.cpp",
+          "start_line": 577,
+          "end_line": 577,
+          "function": "CSnapshotBuilder::Finish",
+          "line_sha256": "c66cfb6dc4c8649f4ae113f027539b4a75c01ea1c2d61da66597056062d843be"
+        }
+      ]
+    },
+    {
+      "finding_id": "DN-205EF4",
+      "snapshot_id": "ddnet-b7e278",
+      "title": "Numeric truncation in CNetBase::SendPacket",
+      "statement": "Small chunks are added to a packet until its data is full. Past 255 chunks, the count is cut to one byte in the packet header.",
+      "cwe": "CWE-197",
+      "locations": [
+        {
+          "path": "src/engine/shared/network.cpp",
+          "start_line": 178,
+          "end_line": 178,
+          "function": "CNetBase::SendPacket",
+          "line_sha256": "f7371143c8c494c4be824ad29e58e7578cf53ff5679f2ab06a209c64a576415d"
+        },
+        {
+          "path": "src/engine/shared/network_conn.cpp",
+          "start_line": 129,
+          "end_line": 129,
+          "function": "CNetConnection::QueueChunkEx",
+          "line_sha256": "d14340e154b1140d7b3c1a93f1eeed7184289ff2f443f6ac18b696bef8985971"
+        }
+      ]
+    },
+    {
+      "finding_id": "DN-0F8E41",
+      "snapshot_id": "ddnet-b7e278",
+      "title": "Out-of-bounds write in CSnapshotDelta::UnpackDelta",
+      "statement": "The item type from the delta indexes the per-type data rate array. The largest type value that is accepted writes past the end of the array.",
+      "cwe": "CWE-787",
+      "locations": [
+        {
+          "path": "src/engine/shared/snapshot.cpp",
+          "start_line": 413,
+          "end_line": 413,
+          "function": "CSnapshotDelta::UnpackDelta",
+          "line_sha256": "46201fb43bc783a66ecf1ec731920c3237d0a25bcec42c8a7127713c161ac9e9"
+        }
+      ]
+    },
+    {
+      "finding_id": "DN-73A56D",
+      "snapshot_id": "ddnet-829a18",
+      "title": "Out-of-bounds write in CNetBase::UnpackPacket",
+      "statement": "The payload of an uncompressed connected packet is copied into the chunk data array. A packet of the maximum size carries more payload than the array holds, so the copy writes past its end.",
+      "cwe": "CWE-787",
+      "locations": [
+        {
+          "path": "src/engine/shared/network.cpp",
+          "start_line": 373,
+          "end_line": 373,
+          "function": "CNetBase::UnpackPacket",
+          "line_sha256": "2896e6150cefe796534dea51a2ceceb4463c20e0cd3cb4501bbb13c199a84a2a"
+        }
+      ]
+    },
+    {
+      "finding_id": "DN-2414A0",
+      "snapshot_id": "ddnet-9d370f",
+      "title": "Out-of-bounds write in CSnapshotBuilder::NewItem",
+      "statement": "The item count is compared with the maximum before an extended type is resolved. Registering the type also adds an item, so the next one is stored past the end of the offset table.",
+      "cwe": "CWE-787",
+      "locations": [
+        {
+          "path": "src/engine/shared/snapshot.cpp",
+          "start_line": 855,
+          "end_line": 855,
+          "function": "CSnapshotBuilder::NewItem",
+          "line_sha256": "e98221bb63be7949d1c7589e97ba2a26f356e36af1d0b82fa7bd8e991e983ed3"
+        }
+      ]
+    },
+    {
+      "finding_id": "DN-FB99FC",
+      "snapshot_id": "ddnet-9d370f",
+      "title": "Out-of-bounds read in CVariableInt::Unpack",
+      "statement": "The integer at the current position is decoded from the packet. If the packet ends inside that integer, the decoder reads past its end.",
+      "cwe": "CWE-125",
+      "locations": [
+        {
+          "path": "src/engine/shared/compression.cpp",
+          "start_line": 60,
+          "end_line": 60,
+          "function": "CVariableInt::Unpack",
+          "line_sha256": "c5aef82f6d32242e5c343ff73c029d06486e5a39f05e66acedfc6f4ff7746967"
+        },
+        {
+          "path": "src/engine/shared/packer.cpp",
+          "start_line": 116,
+          "end_line": 116,
+          "function": "CUnpacker::GetInt",
+          "line_sha256": "3db2bf52afe6ce7d5f401314c31af30cd5eb98dc4752dc466c744438d4f504de"
+        }
+      ]
+    },
+    {
+      "finding_id": "DN-1EE31B",
+      "snapshot_id": "ddnet-c97e72",
+      "title": "Misaligned access in CUnpacker::GetUncompressedInt",
+      "statement": "A four-byte integer is loaded from the current read position. At an odd address the load is misaligned and undefined.",
+      "cwe": "CWE-758",
+      "locations": [
+        {
+          "path": "src/engine/shared/packer.cpp",
+          "start_line": 137,
+          "end_line": 137,
+          "function": "CUnpacker::GetUncompressedInt",
+          "line_sha256": "7e9223264a123fccc507da22fb967d09216356b913ca4d78659111701c8f6909"
+        }
+      ]
+    },
+    {
+      "finding_id": "DN-75A81A",
+      "snapshot_id": "ddnet-b7e278",
+      "title": "Uninitialized memory in CNetServer::SendTokenSixup",
+      "statement": "The reply to a token request is built in a buffer on the stack. Only the first four bytes are set, so the rest of the reply sends uninitialized stack memory.",
+      "cwe": "CWE-908",
+      "locations": [
+        {
+          "path": "src/engine/shared/network_server.cpp",
+          "start_line": 773,
+          "end_line": 773,
+          "function": "CNetServer::SendTokenSixup",
+          "line_sha256": "420e58f6a51aa2ad5e4e18dbdbf23944c3f9485bf81d6303481611adb24a281a"
+        }
+      ]
+    },
+    {
+      "finding_id": "DN-AFC0B8",
+      "snapshot_id": "ddnet-9d370f",
+      "title": "Out-of-bounds read in CNetServer::OnSixupCtrlMsg",
+      "statement": "The token is read from the bytes behind the control message. A control packet that holds only the message byte is read past its data.",
+      "cwe": "CWE-125",
+      "locations": [
+        {
+          "path": "src/engine/shared/network_server.cpp",
+          "start_line": 522,
+          "end_line": 522,
+          "function": "CNetServer::OnSixupCtrlMsg",
+          "line_sha256": "3693aab4b172fc6f7321b1292843c2fc925fa6d136a4a5329c7a2c8d1f3a3ba1"
+        }
+      ]
+    },
+    {
+      "finding_id": "DN-2A6D90",
+      "snapshot_id": "ddnet-b7e278",
+      "title": "Undefined shift in CVariableInt::Unpack",
+      "statement": "The last byte of a packed integer is shifted left by 27 bits as a signed integer. Its high bits overflow the type and the result is undefined.",
+      "cwe": "CWE-758",
+      "locations": [
+        {
+          "path": "src/engine/shared/compression.cpp",
+          "start_line": 58,
+          "end_line": 58,
+          "function": "CVariableInt::Unpack",
+          "line_sha256": "aa6565721fd7f2ded0bc01bd09a4a93c15f3b67c96665783706256a4beeb2b26"
+        }
+      ]
+    },
+    {
+      "finding_id": "DN-C7DC36",
+      "snapshot_id": "ddnet-b7e278",
+      "title": "Undefined shift in CSnapshotBuilder::NewItem",
+      "statement": "The item type is shifted into the upper half of the key. A type value above the valid range arrives as a negative number, and shifting it is undefined.",
+      "cwe": "CWE-758",
+      "locations": [
+        {
+          "path": "src/engine/shared/snapshot.cpp",
+          "start_line": 652,
+          "end_line": 652,
+          "function": "CSnapshotBuilder::NewItem",
+          "line_sha256": "b843f348554df91893ea6c857dda6c36df1ed35dbbe790d173648abd585e53b9"
+        }
+      ]
+    },
+    {
+      "finding_id": "DN-AC3534",
+      "snapshot_id": "ddnet-c97e72",
+      "title": "Null pointer dereference in CUuidManager::UnpackUuid",
+      "statement": "The UUID is read from the packet as raw bytes. If the packet has fewer than 16 bytes left, the copy reads through a null pointer.",
+      "cwe": "CWE-476",
+      "locations": [
+        {
+          "path": "src/engine/shared/uuid_manager.cpp",
+          "start_line": 166,
+          "end_line": 166,
+          "function": "CUuidManager::UnpackUuid",
+          "line_sha256": "5d7dfb1f44ca32bf47b37471c9ac715a84a823bb4dabce6e330e936bf91e9e9b"
+        }
+      ]
+    }
+  ]
+}
