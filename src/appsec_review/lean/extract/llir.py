@@ -564,6 +564,8 @@ class Module:
         self.types_text: dict[str, str] = {}
         self.globals_text: dict[str, str] = {}
         self.aliases: dict[str, str] = {}
+        self.internal_aliases: set[str] = set()
+        self.attributes: dict[int, str] = {}
         self.declares: dict[str, str] = {}
         self.defines: dict[str, list[str]] = {}
         self.meta: dict[int, str] = {}
@@ -589,6 +591,8 @@ class Module:
                     a = re.search(r"\balias\b .*, ptr (@\S+)$", rest)
                     if a and '"' not in rest.split("alias")[0]:
                         self.aliases[name] = unquote(a.group(1))
+                        if rest.startswith(("internal ", "private ", "dso_local internal ")):
+                            self.internal_aliases.add(name)
                     else:
                         self.globals_text[name] = rest
             elif line.startswith("define"):
@@ -604,6 +608,10 @@ class Module:
                 m = re.search(r'(@"(?:[^"\\]|\\.)*"|@[-\w$.]+)\(', line)
                 if m:
                     self.declares[unquote(m.group(1))] = line
+            elif line.startswith("attributes #"):
+                m = re.match(r"attributes #(\d+) = \{ ?(.*?) ?\}$", line)
+                if m:
+                    self.attributes[int(m.group(1))] = m.group(2)
             elif line.startswith("target "):
                 m = re.match(r'target (\w+) = "(.*)"', line)
                 if m:
