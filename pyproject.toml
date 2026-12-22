@@ -46,6 +46,8 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 "appsec_review.jobs.job_dependency_intelligence" = ["schemas/*.json", "schemas/*.txt", "schemas/*.md"]
+"appsec_review.lean.extract" = ["support/*.lean", "support/CxxModel/*.lean", "harness/*.py"]
+"appsec_review.lean.compare" = ["native_runtime.cpp"]
 
 [tool.setuptools.data-files]
 "share/appsec-review/schemas" = ["docs/schemas/review-packages.schema.json",
