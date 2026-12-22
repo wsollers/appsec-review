@@ -396,6 +396,9 @@ def test_the_host_can_write_whatever_a_container_did_to_its_folder(raw: str, tmp
     assert calls == [ARGV]
     write_output(scratch, "raw/stdout.bin", b"captured")
     assert (scratch / "raw" / "stdout.bin").read_bytes() == b"captured" and not list(victim.iterdir())
+    for left in scratch.glob("left-*"):
+        if not left.is_symlink():
+            left.chmod(0o700)  # or the next run could not delete this folder
 
 
 @pytest.mark.parametrize("case", ["error", "timeout"])
