@@ -17,13 +17,10 @@ from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination._fields import Document
 from appsec_review.lean.determination.acceptance import (
     assumption_uses,
+    check_uses,
     code_removed,
     correspondence_use,
     result_id,
-)
-from appsec_review.lean.determination.approvals import (
-    ApprovalLedger,
-    HarnessReading,
 )
 from appsec_review.lean.determination.bundle import RoundBundle, complete_bundle
 from appsec_review.lean.determination.claims import (
@@ -48,6 +45,7 @@ from appsec_review.lean.determination.dependencies import (
     proposition_dependencies,
 )
 from appsec_review.lean.determination.identity import (
+    Agent,
     Cost,
     Dependency,
     NamedValue,
@@ -73,7 +71,6 @@ from appsec_review.lean.determination.model import (
     TestedEvidence,
     TranslationUnit,
 )
-from appsec_review.lean.determination.packet import ApprovalPacket, build_packet
 from appsec_review.lean.determination.proposition import (
     ClaimMapping,
     FrozenProposition,
@@ -97,11 +94,21 @@ from appsec_review.lean.determination.rounds import (
     count_items,
     total_cost,
 )
+from appsec_review.lean.determination.statement_check import (
+    Excerpt,
+    HarnessReading,
+    StatementCheck,
+    assumption_task,
+    index_checks,
+    statement_task,
+)
 from appsec_review.lean.determination.tracing import follow_claim, removal_evidence
 
 ROOT = Path(__file__).resolve().parents[3]
 PATH = "src/packet.cpp"
 D = TypeVar("D", bound=Document)
+YES = V.CheckAnswer.YES
+EXCERPT = Excerpt(PATH, 11, 20, "u16 parse(const u8 *buffer, size_t length);")
 
 
 def sha(text: str) -> str:
@@ -132,6 +139,11 @@ def function(name: str, start: int, body: str, callees: tuple[str, ...] = (), **
     return replace(row, **changes)
 
 
+def agent(name: str, model: str = "model-a", prompt: str = "prompt") -> Agent:
+    return Agent(V.AuthorKind.MODEL, name, "claude-cli", model, sha(prompt))
+
+
+AUTHOR, CHECKER = agent("statement-author"), agent("statement-checker", "model-b")
 FUNCTIONS = (function("read_u16", 1, "read"), function("parse", 11, "parse", ("read_u16",)),
              function("serve", 21, "serve", ("parse",)))
 CLAIM_PLACE = SourceLocation(PATH, 14, None, None, "parse", sha("line"))
@@ -230,6 +242,21 @@ class Target:
             for row in manifest.functions if row.modeled and row.function_id not in records}
         return replace(bare, correspondences=records)
 
+    def checks(self, row: Claim, proposition: FrozenProposition, statement: V.CheckAnswer = YES,
+               assumption: V.CheckAnswer = YES, *, checker: Agent = CHECKER) -> tuple[StatementCheck, ...]:
+        """The independent answers about a statement and about each assumption it uses."""
+        contract, manifest = self.contract, self.manifest
+        tasks = [(statement, statement_task(row, proposition, contract, manifest, (EXCERPT,)))]
+        tasks.extend((assumption, assumption_task(item, (EXCERPT,))) for item in contract.assumptions
+                     if item.pinned and item.assumption_id in proposition.assumption_ids)
+        return tuple(closed(task.answered(checker, answer, "See the source.", response_sha256=sha(answer.value),
+                                          cost=Cost(wall_ms=20, model_calls=1, input_tokens=900, output_tokens=60)))
+                     for answer, task in tasks)
+
+    def checked(self, row: Claim, proposition: FrozenProposition, statement: V.CheckAnswer = YES,
+                assumption: V.CheckAnswer = YES) -> DecisionState:
+        return replace(self.state, checks=index_checks(self.checks(row, proposition, statement, assumption)))
+
 
 def claim(target: Target, **changes: Any) -> Claim:
     row = Claim("V-1", "list-1", V.ClaimSourceKind.VULNERABILITY_LIST, "V-1", None, (), target.snapshot,
@@ -267,35 +294,38 @@ def freeze(target: Target, row: Claim, *, function_id: str = "parse",
         tuple(item.precondition_id for item in scoped.preconditions),
         used_assumptions(function_id, contract, manifest), (),
         LeanStatement("Frozen.V1", "Frozen.V1.statement", ("Model.Packet",), "def statement : Prop := True"),
-        ClaimMapping(V.AuthorKind.MODEL, "The claim is a read out of bounds in parse.",
+        ClaimMapping(AUTHOR, "The claim is a read out of bounds in parse.",
                      None if row.statement else "parse reads past the end of buffer"),
         proposition_dependencies(row, function_id, contract, manifest, state.graph))
     return closed(replace(result, **changes))
 
 
 def native(reproduced: bool = True) -> NativeReproduction:
-    return NativeReproduction(V.ReproductionLevel.FUNCTION_HARNESS, reproduced, "AddressSanitizer: heap-buffer-overflow",
-                              sha("binary"), sha("native log"))
+    return NativeReproduction(V.ReproductionLevel.FUNCTION_HARNESS, reproduced,
+                              "AddressSanitizer: heap-buffer-overflow", sha("binary"), sha("native log"))
 
 
 def _decided(target: Target, row: Claim, proposition: FrozenProposition, outcome: V.Outcome,
-             **evidence: Any) -> DeterminationResult:
-    state = target.state
+             state: DecisionState | None, **evidence: Any) -> DeterminationResult:
+    state = state or target.checked(row, proposition)
     parts: dict[str, Any] = {"satisfiability": None, "proof": None, "sensitivity": None, "counterexample": None,
                              **evidence}
     return DeterminationResult(
         result_id(row), row.ref, row.source_kind, row.snapshot, outcome, None, None, "See the evidence.",
         state.contract.ref, state.manifest.ref, proposition.ref, assumption_uses(proposition, state),
         tuple(correspondence_use(item, state) for item in sorted(proposition.model_functions)),
-        parts["satisfiability"], parts["proof"], parts["sensitivity"], parts["counterexample"], None,
+        check_uses(proposition, state), parts["satisfiability"], parts["proof"], parts["sensitivity"],
+        parts["counterexample"], None,
         decision_dependencies(row, proposition, state),
         V.DecisionBasis.FRESH, "First decision.", None, None, Cost(wall_ms=90, container_ms=80, cost_microusd=0))
 
 
-def refuted(target: Target, row: Claim, proposition: FrozenProposition, **changes: Any) -> DeterminationResult:
+def refuted(target: Target, row: Claim, proposition: FrozenProposition, *, state: DecisionState | None = None,
+            **changes: Any) -> DeterminationResult:
+    """A refutation with every kind of evidence. ``state`` defaults to one in which every check said yes."""
     frozen = proposition.ref.sha256
     return replace(_decided(
-        target, row, proposition, V.Outcome.REFUTED,
+        target, row, proposition, V.Outcome.REFUTED, state,
         satisfiability=SatisfiabilityCheck(frozen, True, (NamedValue("length", "4"),), sha("satisfiable")),
         proof=ProofEvidence(frozen, "Proof.V1.holds", sha("proof source"), True, True, ("propext",), target.checker,
                             sha(f"proof log {target.name}")),
@@ -304,33 +334,20 @@ def refuted(target: Target, row: Claim, proposition: FrozenProposition, **change
                                      V.ModelErrorKind.OUT_OF_BOUNDS_READ, native(), sha("sensitivity"))), **changes)
 
 
-def confirmed(target: Target, row: Claim, proposition: FrozenProposition, **changes: Any) -> DeterminationResult:
+def confirmed(target: Target, row: Claim, proposition: FrozenProposition, *, state: DecisionState | None = None,
+              **changes: Any) -> DeterminationResult:
     return replace(_decided(
-        target, row, proposition, V.Outcome.CONFIRMED,
+        target, row, proposition, V.Outcome.CONFIRMED, state,
         counterexample=Counterexample(proposition.ref.sha256, (NamedValue("length", "1"),), True,
                                       V.ModelErrorKind.OUT_OF_BOUNDS_READ, CLAIM_PLACE, sha("counterexample"),
                                       native())), **changes)
 
 
 def harness(row: Claim, **changes: Any) -> HarnessReading:
-    return replace(HarnessReading("harness-1", row.ref, "parse", "Every buffer access is in bounds.",
-                                  ("length is at most 64",), ("buffer is not null",), sha("harness"), sha("code")),
-                   **changes)
-
-
-def packet(target: Target, claims: tuple[Claim, ...], propositions: tuple[FrozenProposition, ...],
-           ledger: ApprovalLedger = ApprovalLedger("packet"), *, reviewer: str = "Ada", nonce: str = "nonce",
-           harnesses: tuple[HarnessReading, ...] = ()) -> ApprovalPacket:
-    return closed(build_packet(target.contract, target.manifest, claims, propositions, harnesses, ledger,
-                               reviewer=reviewer, nonce=sha(nonce), outcomes_sha256=sha("outcomes")))
-
-
-def answered(ledger: ApprovalLedger, asked: ApprovalPacket, decision: V.ApprovalDecision = V.ApprovalDecision.APPROVED,
-             *, knew_answer: bool = False) -> ApprovalLedger:
-    """The ledger after the packet's reviewer gives every question the same answer."""
-    return closed(ledger.add(*(
-        asked.answer(row.item_id, decision, decided_on="2026-12-23", seconds_spent=30, knew_answer=knew_answer)
-        for row in (*asked.assumptions, *asked.findings))))
+    return replace(HarnessReading("harness-1", V.HarnessEngine.CBMC, agent("harness-author"), row.ref, "parse",
+                                  "Every buffer access is in bounds.", ("length is at most 64",),
+                                  ("buffer is not null",), "void harness(void) { parse(buffer, length); }",
+                                  ("--unwind", "65"), sha("code")), **changes)
 
 
 def removed(target: Target, row: Claim, last: Target) -> DeterminationResult:
@@ -349,19 +366,24 @@ def follows(result: DeterminationResult, previous: RoundBundle,
 
 
 def finished(target: Target, claims: tuple[Claim, ...], propositions: tuple[FrozenProposition, ...],
-             results: tuple[DeterminationResult, ...], previous: RoundBundle | None = None) -> RoundBundle:
+             results: tuple[DeterminationResult, ...], previous: RoundBundle | None = None,
+             ended: tuple[RoundItem, ...] = ()) -> RoundBundle:
     """The bundle of a round that made these records, with what it still needs from the previous one."""
     state, listed = target.state, claim_set(target, *claims)
-    items = tuple(RoundItem.for_decision(row) for row in results)
+    known = {row.claim_id: row for row in claims}
+    items = (*(RoundItem.for_decision(row) for row in results), *ended)
     before = previous.inventory if previous else None
     record = closed(MaintenanceRound(
         f"round-{target.name}", "demo", before.snapshot if before else None, target.snapshot,
+        state.contract.ref,
         before.ref if before else None, target.graph.inventory.ref, previous.claims.ref if previous else None,
         listed.ref, 0, (), items, count_items(items), total_cost(items)))
+    checks = {item.check_id: item for row in propositions if row.claim.id in known
+              for item in target.checks(known[row.claim.id], row)}
+    sources = {sha("proof source"): b"proof source"} if any(row.proof for row in results) else {}
     return complete_bundle(RoundBundle(
         record, state.contract, target.graph.inventory, state.manifest, listed, tuple(state.correspondences.values()),
-        propositions, results, sources={sha("proof source"): b"proof source"} if any(
-            row.proof for row in results) else {}), previous)
+        propositions, results, statement_checks=tuple(checks.values()), sources=sources), previous)
 
 
 def dependency(rows: tuple[Dependency, ...], kind: V.DependencyKind) -> Dependency:

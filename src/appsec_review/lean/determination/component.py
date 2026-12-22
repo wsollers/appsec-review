@@ -34,9 +34,9 @@ _PINS = {
 class ExternalAssumption:
     """Something the model or proof relies on that this component does not establish.
 
-    ``describes`` pins the code the statement is about. It is part of what a person approves, so a
-    change to that code, or to the callers of a caller obligation, needs a new approval. Approvals
-    are kept in the approval ledger and never appear in this record.
+    ``describes`` pins the code the statement is about. It is part of what the independent
+    check answers for, so a change to that code, or to the callers of a caller obligation, needs a
+    new check. No person has reviewed an assumption unless ``origin`` says a person wrote it.
     """
 
     assumption_id: str
@@ -69,7 +69,7 @@ class ExternalAssumption:
     def pinned(self) -> bool:
         """Whether a change to the code this is about would be noticed.
 
-        An unpinned assumption cannot be approved, and a decision that uses one is never carried over.
+        An unpinned assumption cannot be checked, and a decision that uses one is never carried over.
         """
         needed = _PINS.get(self.kind)
         return (bool(self.describes) and all(item.sha256 is not None for item in self.describes)
@@ -86,7 +86,7 @@ class ExternalAssumption:
 
     @property
     def content_sha256(self) -> str:
-        """What a reviewer approves: the text for this exact state of the described code."""
+        """What the check answers for: the text for this exact state of the described code."""
         return canonical_json_sha256({"text": self.text_sha256, "describes": plain(self.describes)})
 
 

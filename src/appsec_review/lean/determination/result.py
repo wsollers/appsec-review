@@ -20,6 +20,8 @@ from .identity import (
     read_tool,
 )
 from .vocabulary import (
+    CheckAnswer,
+    CheckSubject,
     ClaimSourceKind,
     CorrespondenceLevel,
     DecisionBasis,
@@ -155,7 +157,7 @@ class SensitivityCheck:
 
 @dataclass(frozen=True, slots=True)
 class AssumptionUse:
-    """An assumption by ID and content. Whether anyone approved it is looked up in the ledger."""
+    """An assumption by ID and content. ``checks`` says whether the source supports it."""
 
     assumption_id: str
     content_sha256: str
@@ -165,6 +167,30 @@ class AssumptionUse:
         read = Fields(raw, where)
         result = cls(read.identifier("assumption_id"), read.sha256("content_sha256"))
         read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class CheckUse:
+    """The independent answer about the statement or one assumption, or none when it was not asked.
+
+    It is the judgement of the model named in ``record``, never a person's approval.
+    """
+
+    subject: CheckSubject
+    subject_id: str
+    answer: CheckAnswer | None
+    record: DocumentRef | None
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> CheckUse:
+        read = Fields(raw, where)
+        result = cls(read.enum("subject", CheckSubject), read.text("subject_id"),
+                     read.optional("answer", lambda name: read.enum(name, CheckAnswer)),
+                     read.optional("record", lambda name: read_ref(read, name)))
+        read.done()
+        if (result.answer is None) != (result.record is None):
+            raise ValueError(f"{where} requires answer and record together")
         return result
 
 
@@ -256,7 +282,8 @@ class DeterminationResult(Document):
     ``previous`` is the latest earlier decision for the claim. ``evidence_from`` is the decision
     whose evidence was kept or run again; it is older than ``previous`` when code was restored.
 
-    Approvals are not recorded here. They come later, and must leave the decision as it was.
+    Every outcome is a machine decision. ``checks`` lists what the independent check said, also when
+    the claim stays undecided.
     """
 
     SCHEMA: ClassVar[str] = DETERMINATION_RESULT_SCHEMA
@@ -274,6 +301,7 @@ class DeterminationResult(Document):
     proposition: DocumentRef | None
     assumptions: tuple[AssumptionUse, ...]
     correspondence: tuple[CorrespondenceUse, ...]
+    checks: tuple[CheckUse, ...]
     satisfiability: SatisfiabilityCheck | None
     proof: ProofEvidence | None
     sensitivity: SensitivityCheck | None
@@ -303,6 +331,7 @@ class DeterminationResult(Document):
             read.text("explanation", 20_000), part("contract", DocumentRef), part("model", DocumentRef),
             part("proposition", DocumentRef), read.items("assumptions", AssumptionUse.from_mapping),
             read.items("correspondence", CorrespondenceUse.from_mapping, limit=100_000),
+            read.items("checks", CheckUse.from_mapping),
             part("satisfiability", SatisfiabilityCheck), part("proof", ProofEvidence),
             part("sensitivity", SensitivityCheck), part("counterexample", Counterexample),
             part("removal", RemovalEvidence),
@@ -313,9 +342,12 @@ class DeterminationResult(Document):
         read.done()
         unique_by(result.assumptions, lambda row: row.assumption_id, "result.assumptions")
         unique_by(result.correspondence, lambda row: row.function_id, "result.correspondence")
+        unique_by(result.checks, lambda row: f"{row.subject.value}:{row.subject_id}", "result.checks")
         result._check_basis()
         if (result.outcome is Outcome.UNDECIDED) != (result.undecided_reason is not None):
             raise ValueError("result requires undecided_reason exactly when it is undecided")
+        if result.undecided_reason is UndecidedReason.WAITING_FOR_RECHECK and result.previous is None:
+            raise ValueError("a claim that was never decided cannot be waiting to be checked again")
         if (result.outcome is Outcome.CODE_REMOVED) != (result.removal is not None):
             raise ValueError("result requires removal evidence exactly when its code was removed")
         if result.outcome is Outcome.CODE_REMOVED and (result.snapshot is None or any(

@@ -16,6 +16,7 @@ from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.identity import OutsideSource, SourceLocation
 from appsec_review.lean.determination.inventory import FunctionFingerprint, IncompleteUnit
 from appsec_review.lean.determination.result import DeterminationResult, EarlierDecision
+from appsec_review.lean.determination.rounds import RoundItem
 from appsec_review.lean.determination.upkeep import UpkeepAction as A
 from appsec_review.lean.determination.upkeep import UpkeepPlan, plan_upkeep
 from appsec_review.lean.determination.vocabulary import DependencyKind as K
@@ -24,7 +25,9 @@ from tests.unit.lean_determination.examples import (
     FUNCTIONS,
     PATH,
     Target,
+    agent,
     claim,
+    closed,
     confirmed,
     finished,
     follows,
@@ -132,11 +135,11 @@ def test_caller_reopens_assumptions_about_calls_and_their_decisions(caller: Func
 @pytest.mark.parametrize("describes, changed", [
     (K.FUNCTION_CLOSURE, function("read_u16", 1, "read again")), (K.TRANSITIVE_CALLERS, SERVE_ALONE),
     (K.PROGRAM, function("unrelated", 31, "unrelated"))], ids=["callee", "callers", "program"])
-def test_changed_described_code_ends_the_approval(describes: K, changed: FunctionFingerprint) -> None:
+def test_changed_described_code_ends_the_check(describes: K, changed: FunctionFingerprint) -> None:
     one = Target(describes=describes)
     plan = planned(decided(one), one.changed("two", changed))
     item = plan.item(I.ASSUMPTION, "caller-length")
-    assert item and item.action is A.RECHECK and item.reason.startswith("its earlier approval no longer applies")
+    assert item and item.action is A.RECHECK and item.reason.startswith("its earlier check no longer applies")
     assert plan.claims[0].reopened == ("caller-length",) and plan.claims[0].decision.action is A.REDO
 
 
@@ -304,6 +307,7 @@ def test_code_moved_into_a_new_function_cannot_be_traced() -> None:
     row = planned(decided(one), two).claims[0]
     assert (row.decision.action, row.outcome) == (A.UNTRACEABLE, V.Outcome.UNDECIDED)
     assert "parse_body" in row.decision.reason
+    assert row.result and RoundItem.for_decision(row.result).disposition is V.Disposition.UNTRACEABLE
 
 
 def test_only_the_claims_a_change_reaches_are_decided_again() -> None:
@@ -352,3 +356,35 @@ def test_inputs_that_do_not_belong_together_are_refused() -> None:
              "caller-length was not moved to the current code")):
         with pytest.raises(ValueError, match=message):
             plan_upkeep(first, state)
+
+
+def test_a_decision_is_not_kept_once_its_statement_is_refused_or_its_checker_replaced() -> None:
+    one = Target()
+    first, two = decided(one), one.changed("two")
+    state = replace(two.state, correspondences={})
+    checker = first.statement_checks[0].checker
+    assert plan_upkeep(first, state, statement_checker=checker).queue == ()
+
+    newer = agent("statement-checker", "model-c")
+    no = one.checks(claim(one), first.propositions[0], V.CheckAnswer.NO, checker=newer)[:1]
+    refused = replace(first, statement_checks=(*first.statement_checks, *no))
+    for plan, changed in ((plan_upkeep(refused, state), ["statement"]),
+                          (plan_upkeep(first, state, statement_checker=newer),
+                           ["assumption:caller-length", "statement"])):
+        row = plan.claims[0]
+        assert row.outcome is V.Outcome.UNDECIDED and plan.queue == (row,)
+        assert sorted((item.kind, item.subject) for item in row.decision.changes) == [
+            (K.STATEMENT_CHECK, name) for name in changed]
+
+
+def test_a_claim_waiting_to_be_checked_again_says_so_and_stays_in_the_queue() -> None:
+    one = Target()
+    first, two = decided(one), one.changed("two", PARSE_AGAIN)
+    plan = plan_for(first, two)
+    waiting = undecided(plan.queue[0].followed.claim, V.UndecidedReason.WAITING_FOR_RECHECK, "The code changed.")
+    with pytest.raises(ValueError, match="never decided"):
+        closed(waiting)
+    second = saved(plan, first, two, follows(waiting, first))
+    assert second.results[0].basis is V.DecisionBasis.WITHDRAWN
+    row = planned(second, two.changed("three")).claims[0]
+    assert (row.outcome, row.result) == (V.Outcome.UNDECIDED, None)

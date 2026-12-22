@@ -104,6 +104,8 @@ def choose(counted: Printer, count: int) -> list[tuple[str, Printer]]:
     """
     ops, pure = counted.ops, counted.pure
     assert isinstance(ops, _Table) and isinstance(pure, _Table)
+    if count < 1:
+        return []
     single: list[tuple[str, Printer]] = []
     every: list[tuple[str, Printer]] = []
     for c in CONTROLS:

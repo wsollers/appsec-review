@@ -1,75 +1,98 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://appsec-review.local/schemas/lean/lean-approval-packet.schema.json",
-  "title": "Questions for One Approver, without Outcomes",
-  "description": "Shape only. Rules between fields and between records are enforced by appsec_review.lean.determination (packet).",
+  "$id": "https://appsec-review.local/schemas/lean/statement-check-request.schema.json",
+  "title": "Everything the Checking Agent Is Given, without Outcomes",
+  "description": "Shape only. Rules between fields and between records are enforced by appsec_review.lean.determination (statement_check).",
   "type": "object",
   "additionalProperties": false,
   "required": [
     "schema",
-    "packet_id",
-    "contract_id",
-    "reviewer",
-    "nonce",
-    "assumptions",
-    "findings",
-    "not_asked",
-    "unpinned_assumption_ids"
+    "subject",
+    "question",
+    "formal_context",
+    "reading",
+    "conditions",
+    "excerpts",
+    "omitted"
   ],
   "properties": {
     "schema": {
-      "const": "appsec-review/lean-approval-packet/1"
+      "const": "appsec-review/statement-check-request/1"
     },
-    "packet_id": {
+    "subject": {
       "type": "string",
-      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+      "enum": [
+        "lean_statement",
+        "assumption",
+        "harness",
+        "harness_condition"
+      ]
     },
-    "contract_id": {
-      "type": "string",
-      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
-    },
-    "reviewer": {
+    "question": {
       "type": "string",
       "minLength": 1,
-      "maxLength": 200,
+      "maxLength": 2000,
       "pattern": "\\S"
     },
-    "nonce": {
-      "type": "string",
-      "pattern": "^[0-9a-f]{64}$"
+    "finding": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/finding"
+        },
+        {
+          "type": "null"
+        }
+      ]
     },
-    "outcomes_sha256": {
+    "formal_text": {
       "type": [
         "string",
         "null"
       ],
-      "pattern": "^[0-9a-f]{64}$"
+      "minLength": 1,
+      "maxLength": 200000,
+      "pattern": "\\S"
     },
-    "assumptions": {
-      "type": "array",
-      "maxItems": 100000,
-      "items": {
-        "$ref": "#/$defs/assumption_question"
-      }
-    },
-    "findings": {
-      "type": "array",
-      "maxItems": 100000,
-      "items": {
-        "$ref": "#/$defs/finding_question"
-      }
-    },
-    "not_asked": {
-      "type": "integer",
-      "minimum": 0,
-      "maximum": 9223372036854775807
-    },
-    "unpinned_assumption_ids": {
+    "formal_context": {
       "type": "array",
       "maxItems": 1024,
       "items": {
         "type": "string",
-        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        "maxLength": 32768
+      }
+    },
+    "reading": {
+      "type": "array",
+      "maxItems": 1024,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 10000,
+        "pattern": "\\S"
+      }
+    },
+    "conditions": {
+      "type": "array",
+      "maxItems": 1024,
+      "items": {
+        "$ref": "#/$defs/condition"
+      }
+    },
+    "excerpts": {
+      "type": "array",
+      "maxItems": 1024,
+      "items": {
+        "$ref": "#/$defs/excerpt"
+      }
+    },
+    "omitted": {
+      "type": "array",
+      "maxItems": 1024,
+      "items": {
+        "type": "string",
+        "minLength": 1,
+        "maxLength": 2000,
+        "pattern": "\\S"
       },
       "uniqueItems": true
     }
@@ -157,129 +180,16 @@
         }
       }
     },
-    "assumption_question": {
+    "finding": {
       "type": "object",
-      "description": "Is this true of the program?",
+      "description": "The finding in its own words, without its source.",
       "additionalProperties": false,
       "required": [
-        "item_id",
-        "subject_sha256",
-        "assumption_id",
-        "statement",
-        "guarantor",
-        "guarantor_detail",
-        "about",
-        "source_refs",
-        "origin"
-      ],
-      "properties": {
-        "item_id": {
-          "type": "string",
-          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
-        },
-        "subject_sha256": {
-          "type": "string",
-          "pattern": "^[0-9a-f]{64}$"
-        },
-        "assumption_id": {
-          "type": "string",
-          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
-        },
-        "statement": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 2000,
-          "pattern": "\\S"
-        },
-        "guarantor": {
-          "type": "string",
-          "enum": [
-            "caller",
-            "component_owner",
-            "library",
-            "toolchain",
-            "operating_system",
-            "deployment",
-            "translator"
-          ]
-        },
-        "guarantor_detail": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 500,
-          "pattern": "\\S"
-        },
-        "about": {
-          "type": "array",
-          "maxItems": 1024,
-          "items": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 2000,
-            "pattern": "\\S"
-          },
-          "uniqueItems": true
-        },
-        "source_refs": {
-          "type": "array",
-          "maxItems": 64,
-          "items": {
-            "type": "string",
-            "minLength": 1,
-            "maxLength": 2000,
-            "pattern": "\\S"
-          },
-          "uniqueItems": true
-        },
-        "lean_expr": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "minLength": 1,
-          "maxLength": 2000,
-          "pattern": "\\S"
-        },
-        "origin": {
-          "type": "string",
-          "enum": [
-            "deterministic",
-            "model",
-            "human"
-          ]
-        }
-      }
-    },
-    "finding_question": {
-      "type": "object",
-      "description": "Does this statement say what the finding says?",
-      "additionalProperties": false,
-      "required": [
-        "item_id",
-        "subject",
-        "subject_sha256",
         "title",
         "locations",
-        "data_flows",
-        "reading",
-        "assumption_ids"
+        "data_flows"
       ],
       "properties": {
-        "item_id": {
-          "type": "string",
-          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
-        },
-        "subject": {
-          "type": "string",
-          "enum": [
-            "reading",
-            "harness"
-          ]
-        },
-        "subject_sha256": {
-          "type": "string",
-          "pattern": "^[0-9a-f]{64}$"
-        },
         "title": {
           "type": "string",
           "minLength": 1,
@@ -346,28 +256,73 @@
               "$ref": "#/$defs/flow_step"
             }
           }
+        }
+      }
+    },
+    "condition": {
+      "type": "object",
+      "description": "Something the statement relies on.",
+      "additionalProperties": false,
+      "required": [
+        "statement",
+        "about",
+        "source_refs"
+      ],
+      "properties": {
+        "statement": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000,
+          "pattern": "\\S"
         },
-        "reading": {
+        "guarantor": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "caller",
+            "component_owner",
+            "library",
+            "toolchain",
+            "operating_system",
+            "deployment",
+            "translator",
+            null
+          ]
+        },
+        "guarantor_detail": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 500,
+          "pattern": "\\S"
+        },
+        "about": {
           "type": "array",
-          "minItems": 1,
           "maxItems": 1024,
           "items": {
             "type": "string",
             "minLength": 1,
-            "maxLength": 10000,
+            "maxLength": 2000,
             "pattern": "\\S"
-          }
-        },
-        "assumption_ids": {
-          "type": "array",
-          "maxItems": 1024,
-          "items": {
-            "type": "string",
-            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
           },
           "uniqueItems": true
         },
-        "rationale": {
+        "source_refs": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "pattern": "\\S"
+          },
+          "uniqueItems": true
+        },
+        "lean_expr": {
           "type": [
             "string",
             "null"
@@ -375,18 +330,41 @@
           "minLength": 1,
           "maxLength": 2000,
           "pattern": "\\S"
+        }
+      }
+    },
+    "excerpt": {
+      "type": "object",
+      "description": "Source lines as they are in the snapshot.",
+      "additionalProperties": false,
+      "required": [
+        "path",
+        "start_line",
+        "end_line",
+        "text"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
         },
-        "rationale_by": {
-          "type": [
-            "string",
-            "null"
-          ],
-          "enum": [
-            "deterministic",
-            "model",
-            "human",
-            null
-          ]
+        "start_line": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9223372036854775807
+        },
+        "end_line": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9223372036854775807
+        },
+        "text": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 200000,
+          "pattern": "\\S"
         }
       }
     }

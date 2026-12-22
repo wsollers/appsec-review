@@ -29,12 +29,13 @@ from .dependencies import (
     model_dependencies,
     proposition_dependencies,
 )
-from .identity import DocumentRef
+from .identity import Agent, DocumentRef
 from .inventory import CODE_DEPENDENCIES, CallGraph
 from .model import FunctionCorrespondence, ModelFunction, assumption_index, check_manifest
 from .proposition import FrozenProposition
 from .result import DeterminationResult, EarlierDecision
 from .reuse import carry_forward, follow_on, repeated_claims
+from .statement_check import index_checks
 from .tracing import FollowedClaim, Trace, follow_claim, trace_function
 from .triage import ModeledComponent, triage
 from .vocabulary import (
@@ -262,7 +263,7 @@ def _plan_assumption(row: ExternalAssumption, now: ExternalAssumption | None, co
         keys |= code.crossed
     changes = code.changes(rebound or compare_dependencies(row.describes, now.describes), sorted(keys))
     if changes or not now.pinned:
-        return UpkeepItem(kind, subject, UpkeepAction.RECHECK, "its earlier approval no longer applies: " + (
+        return UpkeepItem(kind, subject, UpkeepAction.RECHECK, "its earlier check no longer applies: " + (
             _describe(changes) or "it does not name the code it is about"), changes)
     return UpkeepItem(kind, subject, UpkeepAction.KEEP, "the code it describes is unchanged")
 
@@ -435,12 +436,14 @@ def _require_current(previous: RoundBundle, current: DecisionState) -> None:
 
 
 def plan_upkeep(previous: RoundBundle, current: DecisionState,
-                measured: Mapping[tuple[str, str], str] = MappingProxyType({})) -> UpkeepPlan:
+                measured: Mapping[tuple[str, str], str] = MappingProxyType({}),
+                statement_checker: Agent | None = None) -> UpkeepPlan:
     """Say what happens to every record and claim of the previous round.
 
     ``current`` holds the new contract, already moved to the new code, the new model and inventory,
     and no correspondence records. ``measured`` is what ``rebind_contract`` takes. If part of either
-    snapshot did not compile, nothing that rests on code is kept.
+    snapshot did not compile, nothing that rests on code is kept. Earlier statement checks stand,
+    unless ``statement_checker`` is given and another agent made them.
     """
     _require_current(previous, current)
     code = _Code(CallGraph(previous.inventory), current.graph)
@@ -460,7 +463,8 @@ def plan_upkeep(previous: RoundBundle, current: DecisionState,
     repeated = repeated_claims(previous.claims, replace(
         previous.claims, claims=tuple(row.followed.claim for row in cases)))
     propositions, results = by_ref(previous.propositions), by_ref(previous.kept_results, previous.results)
-    state = replace(current, correspondences=kept)
+    state = replace(current, correspondences=kept,
+                    checks=index_checks(previous.statement_checks, statement_checker))
     return UpkeepPlan(
         (*models, *records, *assumptions.values()),
         tuple(_plan_claim(row, previous, state, assumptions, propositions, results, repeated) for row in cases),
