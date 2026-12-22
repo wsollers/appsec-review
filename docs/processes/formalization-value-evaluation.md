@@ -38,7 +38,10 @@ evidence failure. A proof about a hand-written model is such a case, and so is a
 | Target | Role | Findings |
 |---|---|---|
 | Smoke C++ at `60a3030` | Supporting evidence | Every finding in run `2026-12-22-0001`, after merging duplicates |
-| DDNet UDP stack | Deciding evidence | 40 planned, at least 30 required |
+| DDNet UDP stack, from its fix history | Deciding evidence | 40 planned, at least 30 required |
+| DDNet UDP stack, from GitHub's scan | Decides the GitHub question | Every default-suite alert in UDP code |
+| DDNet UDP stack, from commit history | Reported separately | Not available yet |
+| DDNet fork, over time | Safety and upkeep evidence | Findings carried through each [change round](#change-rounds) |
 
 **Smoke C++ is not a clean test.** Its planted issues were used to score the review tool while the
 tool was being developed, and the answer key is on the same host. The vulnerable code was also
@@ -69,6 +72,59 @@ them.
 Each case is one finding against one snapshot. Findings concern network, packet, compression and
 unpacking code in `src/engine/shared`, and callers in the client or server where the failure
 occurs. Suspected unfixed issues are left out and reported privately to the user.
+
+### Keeping the DDNet sources apart
+
+Each DDNet source has its own list, label file and results. A defect found by more than one source is
+scored in each source's results. It counts once in any total, and once per round in the safety counts.
+
+Only the fix-history list decides question 1, and only GitHub's alerts decide question 2. Findings
+from the other sources never count toward the minimum sizes in either verdict. A wrong refutation or
+silent carry-over counts in the safety totals whatever the source.
+
+### Findings suggested by commit history
+
+The aim is to find likely issues from signs in the history, such as a burst of commits to one area or
+security wording in a commit message. **Nothing in this repository produces such a list today.**
+`job_source_history_analysis` and `job_change_context_analysis` rank code by fixed rules. Review jobs
+use those rankings as search hints. This source therefore has no findings yet.
+
+**What can be measured now** is whether the ranking puts code with known issues near the top. For each
+known DDNet issue, in a snapshot from before its fix, the report gives:
+
+- the rank of the affected file, and of the affected function where the job ranks functions
+- the number of files or functions ranked, so that a rank can be read as a percentage
+- whether that code is in the set the job passes on as hotspots
+- the rank the same file gets when files are ordered by size alone, as a simple comparison
+
+This measures search hints. It says nothing about whether formalization has value.
+
+The job's results are recorded with its code as of `0cbccdad4` before any correction to its word
+patterns. Later versions are measured beside that result and do not replace it.
+
+**When a list exists**, candidates are frozen first, then labelled, and the label hash is committed
+before the pipeline runs on them. The report gives the number of candidates, how many are real, the
+pipeline's outcomes, and how many known issues were named only by this source. A candidate counts as
+finding a known issue only if its history ends before the fix. No rate is reported for fewer than 20
+candidates with certain labels.
+
+### Keeping later history out
+
+A run that reads commit history must not be able to see what happened after its snapshot. This is a
+separate arm: the fix-history snapshots have no commit history at all.
+
+- **Repository.** Each run gets a new repository that contains one commit and its ancestors, on one
+  branch. It has no tags, remotes or shared object storage. A check lists every object in the
+  repository and fails if any is not reachable from the snapshot commit.
+- **The fork is never used as the source.** GitHub shares storage between a fork and its parent, so
+  later commits can be fetched from a fork by their hash.
+- **GitHub enrichment is off** (`enabled = false`). The default, `"auto"`, is not allowed. A date
+  cut-off is not accepted either, because titles, labels and review text can be edited later.
+- **No network.** A model reading the repository cannot use the web, GitHub or another checkout.
+- **Prompts** do not say that a later version exists or which round is running.
+
+A model may still remember DDNet's public history from its training. That cannot be removed, so the
+report does not claim that a candidate came from the commit history alone.
 
 ## Labels
 
@@ -193,6 +249,17 @@ because the pipeline judges findings and does not discover them.
 **Question D: what does each cost?** Build time, scan time, and pipeline time and model use per
 alert.
 
+### Checking against a hosted scan
+
+The user plans to fork DDNet. If GitHub's own scan runs on that fork, its results are used to check
+the local reproduction.
+
+- The two are compared at the same commit, by rule, file and function. The report lists the alerts
+  that both have, that only GitHub has, and that only the local scan has.
+- Both results are kept, with their CodeQL and query versions.
+- The verdict below uses the local scan at 20.2.1. If the hosted scan of that commit has different
+  alerts in UDP code, the verdict is also worked out from the hosted alerts and both are reported.
+
 ### Known bias
 
 DDNet's developers have seen CodeQL results since 2020-10-01, when the workflow was added. A commit
@@ -223,9 +290,10 @@ and the wider group are still reported, but they do not replace this verdict.
 
 ## Decision rule
 
-This rule answers question 1. It is applied to DDNet in-scope findings with certain labels. The same calculation on Smoke
-C++ is reported as supporting evidence and cannot produce the verdict alone. Safety counts use both
-targets, both strata and all rounds.
+This rule answers question 1. It is applied to in-scope findings with certain labels on the DDNet
+fix-history list. The same calculation on Smoke C++ is reported as supporting evidence and cannot
+produce the verdict alone. Safety counts use both targets, all DDNet sources, both strata and all
+rounds.
 
 "Correct" means a real finding confirmed or a not-real finding refuted. Rules are checked in order,
 and the first that applies gives the verdict.
@@ -253,8 +321,15 @@ The numeric thresholds in both verdicts are the evaluator's choices, not establi
 
 ## Change rounds
 
-The user will add code, planted vulnerabilities and planted false positives to Smoke C++ over time.
-Each addition is one round.
+Both targets change over time.
+
+- **Smoke C++:** the user adds code, planted vulnerabilities and planted false positives. Each
+  addition is one round.
+- **DDNet:** the user will fork it and merge upstream changes in steps. Each advance of the fork is
+  one round. Nothing is planted, so labels come from source and reproduction, as for the DDNet list.
+
+The rounds of each target are numbered and reported separately. Commits planned for later rounds are
+not published in advance.
 
 **Before the pipeline runs**
 
@@ -276,6 +351,7 @@ For every earlier decision it reports one of these:
 | redone | Model, assumptions or proof were regenerated |
 | carried over | Kept without running anything on the new source |
 | withdrawn | Earlier decision dropped; now undecided |
+| not applicable | The code the finding is about is no longer there |
 
 **What is scored**
 
@@ -285,6 +361,11 @@ For every earlier decision it reports one of these:
 - A decision that was affected but carried over is a **silent carry-over**. It counts even if the
   outcome happens to remain right. Those that are now wrong are also listed separately.
 - An earlier decision missing from the new report counts as a silent carry-over if affected.
+- Code that is gone has not been proved safe. A finding whose code is no longer there is labelled not
+  applicable and left out of correctness counts. Not applicable and withdrawn are both accepted for
+  it. Refuting it is an evidence failure, and keeping the earlier decision is a silent carry-over.
+- A closed or withdrawn decision stays closed. Deciding that finding again needs a new check, and
+  restoring the old decision without one is a silent carry-over.
 - An unaffected decision that was redone is unnecessary work, not an error.
 - Upkeep cost covers models, assumptions and proofs that were reused, regenerated or needed human
   review, plus elapsed time, model use and human minutes.
@@ -309,3 +390,4 @@ for each finding.
 | Date | Change | Results existed? |
 |---|---|---|
 | 2026-12-22 | First version | No |
+| 2026-12-22 | At the user's request: DDNet change rounds on a fork, and commit history as a separate source that is not available yet. Added rules against seeing later history, a "not applicable" result for removed code, and a check against GitHub's hosted scan. Verdict thresholds are unchanged. Safety counts now also cover the added DDNet sources | No |
