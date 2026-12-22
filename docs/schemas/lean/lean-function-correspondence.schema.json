@@ -198,6 +198,7 @@
             "lean_toolchain",
             "correspondence",
             "statement",
+            "statement_check",
             "checker",
             "settings"
           ]

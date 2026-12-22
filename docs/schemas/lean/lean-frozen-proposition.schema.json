@@ -214,6 +214,7 @@
             "lean_toolchain",
             "correspondence",
             "statement",
+            "statement_check",
             "checker",
             "settings"
           ]
@@ -407,20 +408,15 @@
     },
     "mapping": {
       "type": "object",
-      "description": "Why this statement answers this claim. derived_failure is required exactly when the claim states no failure of its own.",
+      "description": "Who chose this statement for this claim, and why. derived_failure is required exactly when the claim states no failure of its own.",
       "additionalProperties": false,
       "required": [
-        "author_kind",
+        "author",
         "rationale"
       ],
       "properties": {
-        "author_kind": {
-          "type": "string",
-          "enum": [
-            "deterministic",
-            "model",
-            "human"
-          ]
+        "author": {
+          "$ref": "#/$defs/agent"
         },
         "rationale": {
           "type": "string",
@@ -436,6 +432,52 @@
           "minLength": 1,
           "maxLength": 2000,
           "pattern": "\\S"
+        }
+      }
+    },
+    "agent": {
+      "type": "object",
+      "description": "Who wrote or checked something. name is the role; provider and model come together.",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "name"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "deterministic",
+            "model",
+            "human"
+          ]
+        },
+        "name": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "provider": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 200,
+          "pattern": "\\S"
+        },
+        "prompt_sha256": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{64}$"
         }
       }
     }

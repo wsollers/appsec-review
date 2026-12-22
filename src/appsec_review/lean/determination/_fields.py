@@ -3,7 +3,6 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping
 from dataclasses import fields, is_dataclass
-from datetime import date
 from enum import StrEnum
 from pathlib import PurePosixPath
 import re
@@ -90,15 +89,6 @@ class Fields:
 
     def cwe(self, name: str) -> str:
         return self._match(name, _CWE_RE, "a weakness ID such as CWE-787")
-
-    def date(self, name: str) -> str:
-        value = self.take(name)
-        try:
-            if date.fromisoformat(value).isoformat() == value:
-                return value
-        except (TypeError, ValueError):
-            pass
-        raise self.fail(name, "must be a date such as 2026-12-23")
 
     def path(self, name: str) -> str:
         value = self.take(name)

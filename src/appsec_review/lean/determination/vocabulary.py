@@ -31,25 +31,26 @@ class FormalRole(StrEnum):
     AMBIENT = "ambient"
 
 
-class ApprovalSubject(StrEnum):
-    """What a person can approve. Nothing else in the pipeline waits for a person."""
+class CheckSubject(StrEnum):
+    """What the independent check asks about, one question at a time."""
 
+    LEAN_STATEMENT = "lean_statement"
     ASSUMPTION = "assumption"
-    READING = "reading"
     HARNESS = "harness"
+    HARNESS_CONDITION = "harness_condition"
 
 
-class ApprovalDecision(StrEnum):
-    APPROVED = "approved"
-    REJECTED = "rejected"
+class CheckAnswer(StrEnum):
+    """Only ``yes`` lets a decision stand."""
+
+    YES = "yes"
+    NO = "no"
+    CANNOT_TELL = "cannot_tell"
 
 
-class ApprovalStatus(StrEnum):
-    """Where a subject stands in the ledger. Everything a job writes starts as proposed."""
-
-    PROPOSED = "proposed"
-    APPROVED = "approved"
-    REJECTED = "rejected"
+class HarnessEngine(StrEnum):
+    CBMC = "cbmc"
+    ESBMC = "esbmc"
 
 
 class AuthorKind(StrEnum):
@@ -190,6 +191,9 @@ class UndecidedReason(StrEnum):
     NO_PROOF_OR_COUNTEREXAMPLE = "no_proof_or_counterexample"
     RESOURCE_LIMIT = "resource_limit"
     STATEMENT_NOT_BOUND = "statement_not_bound"
+    STATEMENT_NOT_ACCEPTED = "statement_not_accepted"
+    ASSUMPTION_NOT_SUPPORTED = "assumption_not_supported"
+    WAITING_FOR_RECHECK = "waiting_for_recheck"
     AXIOM_NOT_ALLOWED = "axiom_not_allowed"
     SENSITIVITY_NOT_SHOWN = "sensitivity_not_shown"
     COUNTEREXAMPLE_NOT_REPRODUCED = "counterexample_not_reproduced"
@@ -217,6 +221,7 @@ class DependencyKind(StrEnum):
     LEAN_TOOLCHAIN = "lean_toolchain"
     CORRESPONDENCE = "correspondence"
     STATEMENT = "statement"
+    STATEMENT_CHECK = "statement_check"
     CHECKER = "checker"
     SETTINGS = "settings"
 
@@ -261,17 +266,27 @@ class ItemKind(StrEnum):
     CORRESPONDENCE = "correspondence"
     ASSUMPTION = "assumption"
     PROPOSITION = "proposition"
+    STATEMENT_CHECK = "statement_check"
     EVIDENCE = "evidence"
     DECISION = "decision"
 
 
 class Disposition(StrEnum):
+    """``untraceable`` means it could not be shown whether the code is still there."""
+
     REUSED = "reused"
     GENERATED = "generated"
     REGENERATED = "regenerated"
     INVALIDATED = "invalidated"
-    NEEDS_REVIEW = "needs_review"
+    UNTRACEABLE = "untraceable"
     RETIRED = "retired"
+
+
+class ClaimEndReason(StrEnum):
+    """Why a claim has no decision in a round. A source that stops reporting it does not end it."""
+
+    WITHDRAWN_BY_SOURCE = "withdrawn_by_source"
+    MERGED = "merged"
 
 
 class ClaimSourceKind(StrEnum):

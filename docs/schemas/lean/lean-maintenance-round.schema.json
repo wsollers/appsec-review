@@ -10,6 +10,7 @@
     "round_id",
     "target",
     "snapshot",
+    "contract",
     "inventory",
     "claims",
     "unchanged_functions",
@@ -42,6 +43,10 @@
     },
     "snapshot": {
       "$ref": "#/$defs/snapshot"
+    },
+    "contract": {
+      "$ref": "#/$defs/reference",
+      "description": "The one component contract every decision of the round was made under."
     },
     "previous_inventory": {
       "oneOf": [
@@ -234,6 +239,7 @@
             "lean_toolchain",
             "correspondence",
             "statement",
+            "statement_check",
             "checker",
             "settings"
           ]
@@ -336,6 +342,7 @@
             "correspondence",
             "assumption",
             "proposition",
+            "statement_check",
             "evidence",
             "decision"
           ]
@@ -353,7 +360,7 @@
             "generated",
             "regenerated",
             "invalidated",
-            "needs_review",
+            "untraceable",
             "retired"
           ]
         },
@@ -383,6 +390,18 @@
             "withdrawn",
             null
           ]
+        },
+        "ended": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "withdrawn_by_source",
+            "merged",
+            null
+          ],
+          "description": "Why an earlier claim has no decision in this round. Only then may a decision item have no current record."
         },
         "previous": {
           "oneOf": [
@@ -425,6 +444,7 @@
             "correspondence",
             "assumption",
             "proposition",
+            "statement_check",
             "evidence",
             "decision"
           ]
@@ -436,7 +456,7 @@
             "generated",
             "regenerated",
             "invalidated",
-            "needs_review",
+            "untraceable",
             "retired"
           ]
         },

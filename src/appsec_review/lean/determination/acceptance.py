@@ -24,6 +24,7 @@ from .model import FunctionCorrespondence, assumption_index
 from .proposition import FrozenProposition, check_coverage, check_proposition
 from .result import (
     AssumptionUse,
+    CheckUse,
     CorrespondenceUse,
     Counterexample,
     DeterminationResult,
@@ -31,6 +32,8 @@ from .result import (
 )
 from .tracing import follow_claim, functions_at, may_be_generated, removal_neighbours
 from .vocabulary import (
+    CheckAnswer,
+    CheckSubject,
     CorrespondenceLevel,
     DecisionBasis,
     DependencyKind,
@@ -44,6 +47,11 @@ from .vocabulary import (
 
 
 FIRST_DECISION = "This claim had no earlier decision."
+
+_REFUSED = {
+    UndecidedReason.STATEMENT_NOT_ACCEPTED: CheckSubject.LEAN_STATEMENT,
+    UndecidedReason.ASSUMPTION_NOT_SUPPORTED: CheckSubject.ASSUMPTION,
+}
 
 
 def _within(site: SourceLocation, places: Iterable[SourceLocation]) -> bool:
@@ -97,6 +105,23 @@ def assumption_uses(proposition: FrozenProposition, state: DecisionState) -> tup
                  for item in sorted(proposition.assumption_ids) if item in known)
 
 
+def check_uses(proposition: FrozenProposition, state: DecisionState) -> tuple[CheckUse, ...]:
+    """What the independent check said about the statement, then about each assumption it uses."""
+    known = assumption_index(state.contract, state.manifest)
+    asked = [(CheckSubject.LEAN_STATEMENT, "statement", proposition.reading_sha256)]
+    asked.extend((CheckSubject.ASSUMPTION, item, known[item].content_sha256
+                  if item in known and known[item].pinned else None) for item in sorted(proposition.assumption_ids))
+    found = [(subject, name, state.check(subject, digest)) for subject, name, digest in asked]
+    return tuple(CheckUse(subject, name, row.answer if row else None, row.ref if row else None)
+                 for subject, name, row in found)
+
+
+def _not_accepted(result: DeterminationResult, *subjects: CheckSubject) -> tuple[str, ...]:
+    return tuple(f"the independent check of {row.subject.value} {row.subject_id} "
+                 + (f"answered {row.answer.value}" if row.answer else "was not made")
+                 for row in result.checks if row.subject in subjects and row.answer is not CheckAnswer.YES)
+
+
 def _refutation_problems(result: DeterminationResult, claim: Claim, proposition: FrozenProposition,
                          state: DecisionState) -> Iterable[str]:
     proof, satisfiable, sensitive = result.proof, result.satisfiability, result.sensitivity
@@ -125,6 +150,7 @@ def _refutation_problems(result: DeterminationResult, claim: Claim, proposition:
     modeled = state.manifest.function(proposition.function_id)
     if modeled is not None and sensitive.variant_model_sha256 == modeled.model_sha256:
         yield "the sensitivity variant is the same model"
+    yield from _not_accepted(result, CheckSubject.LEAN_STATEMENT, CheckSubject.ASSUMPTION)
     if proposition.disputed_assumption_ids:
         yield "the claim disputes an assumption the proof uses"
     if not claim.locations:
@@ -142,6 +168,8 @@ def _confirmation_problems(result: DeterminationResult, claim: Claim,
     if example is None:
         yield "confirmation lacks a counterexample"
         return
+    # A failure reproduced in the native code stays real when an assumption turns out to be wrong.
+    yield from _not_accepted(result, CheckSubject.LEAN_STATEMENT)
     if example.proposition_sha256 != proposition.ref.sha256:
         yield "the counterexample is for a different statement"
     if not example.satisfies_preconditions:
@@ -198,6 +226,11 @@ def check_determination(result: DeterminationResult, claim: Claim, proposition: 
     expected = tuple(correspondence_use(item, state) for item in sorted(proposition.model_functions))
     if tuple(sorted(result.correspondence, key=lambda row: row.function_id)) != expected:
         problems.append("result does not list the current correspondence of every model function")
+    if result.checks != check_uses(proposition, state):
+        problems.append("result does not list the current independent checks")
+    refused = _REFUSED.get(result.undecided_reason) if result.undecided_reason else None
+    if refused is not None and not _not_accepted(result, refused):
+        problems.append(f"the independent check accepted every {refused.value}")
     if result.outcome is Outcome.REFUTED:
         problems.extend(_refutation_problems(result, claim, proposition, state))
     elif result.outcome is Outcome.CONFIRMED:
@@ -253,7 +286,7 @@ def undecided(claim: Claim, reason: UndecidedReason, explanation: str, *, subjec
     """A recorded non-answer for a claim that never reached a proposition."""
     return DeterminationResult(
         result_id(claim), claim.ref, claim.source_kind, claim.snapshot, Outcome.UNDECIDED, reason, subject,
-        explanation, contract, model, None, (), (), None, None, None, None, None,
+        explanation, contract, model, None, (), (), (), None, None, None, None, None,
         (Dependency(DependencyKind.CLAIM, "claim", claim.content_sha256),), DecisionBasis.FRESH,
         FIRST_DECISION, None, None, cost)
 
@@ -263,5 +296,5 @@ def code_removed(claim: Claim, evidence: RemovalEvidence, cost: Cost = Cost()) -
     return DeterminationResult(
         result_id(claim), claim.ref, claim.source_kind, claim.snapshot, Outcome.CODE_REMOVED, None, None,
         "The claimed code is no longer in the target. Whether the issue was real is not decided.",
-        None, None, None, (), (), None, None, None, None, evidence,
+        None, None, None, (), (), (), None, None, None, None, evidence,
         removal_dependencies(claim, evidence), DecisionBasis.FRESH, FIRST_DECISION, None, None, cost)

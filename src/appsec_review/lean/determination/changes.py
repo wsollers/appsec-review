@@ -82,7 +82,7 @@ def diff_inventories(old: CallGraph, new: CallGraph) -> tuple[FunctionChange, ..
 
 @dataclass(frozen=True, slots=True)
 class ChangedAssumption:
-    """An assumption whose described code changed, so an approval of it no longer applies."""
+    """An assumption whose described code changed, so its earlier check no longer applies."""
 
     assumption_id: str
     changes: tuple[DependencyChange, ...]

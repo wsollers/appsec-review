@@ -128,6 +128,7 @@
             "lean_toolchain",
             "correspondence",
             "statement",
+            "statement_check",
             "checker",
             "settings"
           ]
@@ -149,7 +150,7 @@
     },
     "external_assumption": {
       "type": "object",
-      "description": "Something relied on that the component does not establish. describes pins the code the statement is about; a change there needs a new approval.",
+      "description": "Something relied on that the component does not establish. describes pins the code the statement is about; a change there needs a new check.",
       "additionalProperties": false,
       "required": [
         "assumption_id",

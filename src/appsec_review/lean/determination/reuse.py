@@ -11,6 +11,7 @@ from dataclasses import dataclass, replace
 from .acceptance import (
     assumption_uses,
     check_determination,
+    check_uses,
     correspondence_use,
     result_id,
 )
@@ -115,6 +116,8 @@ def carry_forward(previous: DeterminationResult, claim: Claim, proposition: Froz
         return CarryDecision(None, "the earlier result never reached a proposition")
     if previous.undecided_reason is UndecidedReason.TOOL_FAILURE:
         return CarryDecision(None, "the earlier attempt failed")
+    if previous.undecided_reason is UndecidedReason.WAITING_FOR_RECHECK:
+        return CarryDecision(None, "the claim is still waiting to be checked again")
     if claim.content_sha256 in repeated:
         return CarryDecision(None, "several claims are identical, so the earlier one cannot be identified")
     current = decision_dependencies(claim, proposition, state)
@@ -130,7 +133,7 @@ def carry_forward(previous: DeterminationResult, claim: Claim, proposition: Froz
         contract=state.contract.ref, model=state.manifest.ref,
         assumptions=assumption_uses(proposition, state),
         correspondence=tuple(correspondence_use(item, state) for item in sorted(proposition.model_functions)),
-        depends_on=current,
+        checks=check_uses(proposition, state), depends_on=current,
         basis=DecisionBasis.CARRIED_OVER, basis_reason=reason, previous=earlier, evidence_from=earlier,
         cost=Cost())
     problems = check_determination(carried, claim, proposition, state)
