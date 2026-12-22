@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://appsec-review.local/schemas/lean/lean-statement-choice.schema.json",
+  "title": "Lean Statement Choice",
+  "description": "What a model chose to have proved or refuted about one finding. Application code renders the Lean statement from it.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema", "answer", "rationale"],
+  "properties": {
+    "schema": {"const": "appsec-review/lean-statement-choice/1"},
+    "answer": {
+      "enum": ["property", "no_property"],
+      "x_enum_descriptions": {
+        "property": "A supplied template says exactly what the finding denies.",
+        "no_property": "No supplied template can answer the finding. The rationale says why."
+      }
+    },
+    "function_id": {"type": "string", "minLength": 1, "maxLength": 512},
+    "property": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["template", "ensures", "effect", "guard", "measure", "bound", "may_throw"],
+      "properties": {
+        "template": {
+          "enum": ["no_undefined_behavior", "postcondition", "guarded_effect", "bounded_output"],
+          "x_enum_descriptions": {
+            "no_undefined_behavior": "The call never does anything undefined.",
+            "postcondition": "When the call returns, ensures is true.",
+            "guarded_effect": "If effect is true after the call, guard was true before it.",
+            "bounded_output": "measure is at most bound."
+          }
+        },
+        "ensures": {"$ref": "#/$defs/expression"},
+        "effect": {"$ref": "#/$defs/expression"},
+        "guard": {"$ref": "#/$defs/expression"},
+        "measure": {"$ref": "#/$defs/expression"},
+        "bound": {"$ref": "#/$defs/expression"},
+        "may_throw": {"type": "boolean"}
+      }
+    },
+    "claimed_failure": {"type": ["string", "null"], "minLength": 1, "maxLength": 2000},
+    "error_kinds": {
+      "type": "array",
+      "maxItems": 14,
+      "uniqueItems": true,
+      "items": {
+        "enum": [
+          "out_of_bounds_read",
+          "out_of_bounds_write",
+          "null_dereference",
+          "dangling_pointer",
+          "invalid_free",
+          "uninitialized_read",
+          "misaligned_access",
+          "signed_overflow",
+          "division_by_zero",
+          "invalid_shift",
+          "invalid_conversion",
+          "invalid_pointer_arithmetic",
+          "unreachable_executed",
+          "callee_precondition"
+        ],
+        "x_enum_descriptions": {
+          "out_of_bounds_read": "Reads outside the memory a pointer belongs to.",
+          "out_of_bounds_write": "Writes outside the memory a pointer belongs to.",
+          "null_dereference": "Reads or writes through a null pointer.",
+          "dangling_pointer": "Uses memory after it was released or went out of scope.",
+          "invalid_free": "Releases memory twice, or releases something that was not allocated that way.",
+          "uninitialized_read": "Uses a value that was never written.",
+          "misaligned_access": "Reads or writes at an address that is not aligned for the type.",
+          "signed_overflow": "A signed result does not fit its type.",
+          "division_by_zero": "Divides by zero, or divides the smallest signed number by -1.",
+          "invalid_shift": "Shifts by a negative amount or by at least the width of the type.",
+          "invalid_conversion": "Converts a value that the destination type cannot hold, where that is undefined.",
+          "invalid_pointer_arithmetic": "Moves a pointer outside its object, or compares pointers of different objects.",
+          "unreachable_executed": "Runs code that the compiler was told can never run.",
+          "callee_precondition": "Calls a function without what that function requires."
+        }
+      }
+    },
+    "disputed_assumption_ids": {
+      "type": "array",
+      "maxItems": 32,
+      "uniqueItems": true,
+      "items": {"type": "string", "minLength": 1, "maxLength": 512}
+    },
+    "rationale": {"type": "string", "minLength": 1, "maxLength": 2000}
+  },
+  "if": {"properties": {"answer": {"const": "property"}}},
+  "then": {
+    "required": ["function_id", "property", "claimed_failure", "error_kinds", "disputed_assumption_ids"]
+  },
+  "else": {
+    "properties": {
+      "function_id": false,
+      "property": false,
+      "claimed_failure": false,
+      "error_kinds": false,
+      "disputed_assumption_ids": false
+    }
+  },
+  "$defs": {
+    "expression": {"type": ["string", "null"], "minLength": 1, "maxLength": 2000}
+  }
+}
