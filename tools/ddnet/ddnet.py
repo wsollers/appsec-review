@@ -28,7 +28,8 @@ ROOT = Path(__file__).resolve().parents[2]
 HERE = Path(__file__).resolve().parent
 STATE = ROOT / "test/tmp/ddnet"
 PROC = Path("/proc")
-BASE, BASE_USER = "audit-buildenv-cpp:local", "10001:10001"
+BASE_ID, BASE_USER = "sha256:5b881e8dd310cf364afef96f1e3d0b165fcb552684b5925e7ba36c410976eb41", "10001:10001"
+BASE = "audit-buildenv-cpp:local"
 CODEQL_SOURCE = "audit-codeql:custom-2.27.0"
 MODEL_JOBS = ("job_target_analysis_plan", "job_project_build", "job_dependency_intelligence",
               "job_owasp_control_assessment")
@@ -146,6 +147,14 @@ def checkout(name: str, document: Mapping[str, Any], source: str | None) -> None
 # ------------------------------------------------------------------------------------------- image
 
 
+def base_tag() -> str:
+    """The tag that holds the pinned base. The usual one can point to a snapshot image during a live review."""
+    for tag in (BASE, f"audit-buildenv-cpp:base-{BASE_ID[7:19]}"):
+        if present(tag) and image_id(tag) == BASE_ID:
+            return tag
+    raise SystemExit(f"no audit-buildenv-cpp tag holds the pinned base {BASE_ID}")
+
+
 def image(name: str) -> None:
     """Build the build image; its context holds Cargo manifests only, so no DDNet source enters it."""
     source, context = checkout_path(name), STATE / name / "image-context"
@@ -159,7 +168,7 @@ def image(name: str) -> None:
         shutil.copyfile(source / item, context / "manifests" / item)
     # Host networking: the WSL interface has a smaller MTU than Docker's bridge, which stalls downloads.
     run("docker", "build", "-q", "--network", "host", "-f", HERE / "deps.Dockerfile", "--build-arg",
-        f"BASE={BASE}", "--build-arg", f"BASE_USER={BASE_USER}", "-t", image_tag(name), context)
+        f"BASE={base_tag()}", "--build-arg", f"BASE_USER={BASE_USER}", "-t", image_tag(name), context)
     print(image_tag(name), image_id(image_tag(name)))
 
 
@@ -223,6 +232,11 @@ def write_config(name: str, document: Mapping[str, Any], codeql_source: str | No
     bound[image_tag(name)] = image_id(image_tag(name))
     if codeql_source:
         bound[CODEQL_SOURCE] = codeql_source
+    # A live review of a snapshot points the shared C++ tag to that snapshot's image. No job here uses the tag,
+    # but the image gate checks it, so accept exactly the snapshot images besides the repository's pin.
+    own = {image_id(image_tag(item)) for item in document["snapshots"] if present(image_tag(item))}
+    if present(BASE) and image_id(BASE) in own:
+        bound[BASE] = image_id(BASE)
     # A declared CodeQL runtime must match the source image and exist; without one, a runtime is derived.
     declared = [item for item in pins["preinstalled_runtimes"]
                 if item["source_image_id"] == bound[CODEQL_SOURCE] and present(item["runtime_image_id"])]
