@@ -517,6 +517,13 @@ def both(*parts: Term) -> Term:
     return result
 
 
+def either(*parts: Term) -> Term:
+    result = parts[0]
+    for part in parts[1:]:
+        result = Term("∨", C, (result, part))
+    return result
+
+
 def implies(left: Term, right: Term) -> Term:
     return Term("→", C, (left, right))
 
@@ -539,7 +546,26 @@ def _is_memory(term: Term) -> bool:
 
 def has_output(term: Term) -> bool:
     """Whether the call can influence the value: the result, or memory after the call."""
-    return any(row.op == "result" or _is_memory(row) and not row.before for row in term.walk())
+    return any(row.op == "result" for row in term.walk()) or reads_memory_after(term)
+
+
+def reads_memory_after(term: Term) -> bool:
+    return any(_is_memory(row) and not row.before for row in term.walk())
+
+
+def without_result(term: Term) -> Term | None:
+    """What can still be asked when nothing was returned, or None when all of it is about the result.
+
+    An alternative that is only about the result is left out: it did not happen. One that also reads
+    memory after the call cannot be told either way, so it raises ``ExpressionError``.
+    """
+    rows, kept = _parts(_spread(term), "∨"), []
+    for row in rows:
+        if not any(item.op == "result" for item in row.walk()):
+            kept.append(row)
+        elif reads_memory_after(row):
+            raise ExpressionError(f"{show(row, False)} needs both the result and memory after the call")
+    return term if len(kept) == len(rows) else either(*kept) if kept else None
 
 
 def has_input(term: Term, place: bool = False) -> bool:
