@@ -9,8 +9,12 @@ from pathlib import Path
 import re
 import shutil
 import stat
+import threading
 from typing import Any
 
+from appsec_review.guidance.workers import publish_worker_guidance
+from appsec_review.inference import Infer, ModelRequest
+from appsec_review.inference.response_contract import compile_response_contract
 from appsec_review.interchange import ProducerStatus
 from appsec_review.jobs.artifacts import (
     LEAN_BUILD_CACHE,
@@ -25,6 +29,7 @@ from appsec_review.lean import (
     FORBIDDEN_SAFETY_PROOF_TACTICS,
     LEAN_COUNTEREXAMPLE_WITNESS_SCHEMA,
     LEAN_FINDING_RESULT_SCHEMA,
+    LEAN_OBLIGATION_PROPOSAL_SCHEMA,
     LeanContainerRunner,
     LeanCorrespondenceStatus,
     LeanFindingVerificationSettings,
@@ -37,6 +42,7 @@ from appsec_review.lean import (
     safe_item_call,
     validate_lean_document,
 )
+from appsec_review.runtime import execution_safety as safety
 from appsec_review.runtime.job import JobContext
 from appsec_review.runtime.units import UnitContext
 from appsec_review.storage import atomic_json
@@ -50,10 +56,17 @@ from .candidates import (
 )
 from .obligations import (
     CELL_RECEIPT_SCHEMA,
+    WORKER_ID,
+    WORKER_ROLE,
+    _read_source_lines_by_path,
+    _select_modules_for_candidate,
+    discover_lean_modules,
     find_unsafe_lean_constructs,
     locate_lake_package_root,
     safe_claim_slug,
+    slice_bounded_source_windows,
     strip_lean_comments,
+    validate_obligation_proposal,
 )
 
 CHECK_FILENAME = "_AppsecFindingCheck.lean"
@@ -246,6 +259,7 @@ def kernel_verify_unit(
     *,
     runner_factory: Callable[..., Any] | None,
     repository_root: Path,
+    infer: Infer | None = None,
 ) -> dict[str, Any]:
     """Execute ``check.kernel_verify``."""
     job_ctx = unit.job
@@ -300,6 +314,51 @@ def kernel_verify_unit(
     )
 
     unit_gaps: list[str] = []
+    repair_lock = threading.Lock()
+    repair_context_cache: dict[str, Any] = {}
+
+    def _get_repair_context() -> dict[str, Any]:
+        with repair_lock:
+            if repair_context_cache:
+                return repair_context_cache
+            profile = settings.models["default"]
+            g_prompt, g_sha = publish_worker_guidance(
+                repository_root,
+                run_root,
+                WORKER_ID,
+                model={
+                    "provider": profile.provider,
+                    "model": profile.model,
+                    "reasoning": profile.reasoning,
+                },
+            )
+            all_mods = (
+                discover_lean_modules(lake_root, max_module_bytes=settings.max_lean_module_bytes)
+                if lake_root is not None
+                else {}
+            )
+            formulated_cands = [
+                CandidateFinding.from_mapping(it["candidate"])
+                for it in raw_items
+                if isinstance(it.get("proposal"), Mapping) and it["proposal"].get("disposition") == "formulated"
+            ]
+            wanted_paths = sorted({p for c in formulated_cands for p in c.affected_files})
+            src_lines = _read_source_lines_by_path(job_ctx, wanted_paths)
+            laws_by_id = {
+                str(entry.get("law_id")): dict(entry)
+                for entry in ((cov_doc or {}).get("laws") or ())
+                if isinstance(entry, Mapping) and isinstance(entry.get("law_id"), str)
+            }
+            repair_context_cache.update({
+                "profile": profile,
+                "guidance_prompt": g_prompt,
+                "guidance_sha256": g_sha,
+                "all_modules": all_mods,
+                "available_modules": frozenset(all_mods.keys()),
+                "source_lines_by_path": src_lines,
+                "laws_by_id": laws_by_id,
+            })
+            return repair_context_cache
 
     def _verify_one(idx: int, item: Mapping[str, Any]) -> tuple[dict[str, Any], str | None]:
         cand = CandidateFinding.from_mapping(item["candidate"])
@@ -455,59 +514,241 @@ def kernel_verify_unit(
         worker_base = unit.unit_root / "scratch" / slug
         pkg_scratch = worker_base / "pkg"
         empty_target = worker_base / "empty_target"
-        if worker_base.exists():
-            _make_writable_tree(worker_base)
-            shutil.rmtree(worker_base, ignore_errors=True)
-        empty_target.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(lake_root, pkg_scratch, symlinks=True)
-        _make_writable_tree(pkg_scratch)
 
-        module_text = render_obligation_check_module(
-            lean_imports=lean_imports,
-            lean_source=lean_src,
-            declaration_name=decl_name,
+        max_kernel_repairs = (
+            min(2, max(0, settings.retry.max_attempts - 1))
+            if (
+                infer is not None
+                and settings.enable_model_formulation
+                and settings.retry.retry_on_invalid_output
+                and not safety.active()
+            )
+            else 0
         )
-        (pkg_scratch / CHECK_FILENAME).write_text(module_text, encoding="utf-8")
-        job_ctx.write_text(
-            LEAN_VERIFICATION_CELLS,
-            f"cells/{slug}/{CHECK_FILENAME}",
-            module_text,
-        )
+        kernel_repairs_used = 0
+        active_proposal: dict[str, Any] = dict(proposal)
 
-        try:
-            lean_argv = (
-                "/opt/lean/bin/lake",
-                "env",
-                "/opt/lean/bin/lean",
-                *runner.lean_flags(),
-                CHECK_FILENAME,
+        def _run_kernel_once(cur_imports: list[str], cur_src: str, cur_decl: str):
+            if worker_base.exists():
+                _make_writable_tree(worker_base)
+                shutil.rmtree(worker_base, ignore_errors=True)
+            empty_target.mkdir(parents=True, exist_ok=True)
+            shutil.copytree(lake_root, pkg_scratch, symlinks=True)
+            _make_writable_tree(pkg_scratch)
+
+            mod_text = render_obligation_check_module(
+                lean_imports=cur_imports,
+                lean_source=cur_src,
+                declaration_name=cur_decl,
             )
-            lean_out = runner.execute(
-                lean_argv,
-                target_mount_dir=empty_target,
-                scratch_dir=pkg_scratch,
-                working_directory="/scratch",
+            (pkg_scratch / CHECK_FILENAME).write_text(mod_text, encoding="utf-8")
+            job_ctx.write_text(
+                LEAN_VERIFICATION_CELLS,
+                f"cells/{slug}/{CHECK_FILENAME}",
+                mod_text,
             )
-            lc_out = None
-            if lean_out.ok and settings.require_leanchecker:
-                lc_out = runner.execute(
-                    ("/opt/lean/bin/lake", "env", "/opt/lean/bin/leanchecker"),
+            try:
+                lean_argv = (
+                    "/opt/lean/bin/lake",
+                    "env",
+                    "/opt/lean/bin/lean",
+                    *runner.lean_flags(),
+                    CHECK_FILENAME,
+                )
+                l_out = runner.execute(
+                    lean_argv,
                     target_mount_dir=empty_target,
                     scratch_dir=pkg_scratch,
                     working_directory="/scratch",
                 )
-        finally:
-            # Remove bulky copied `.lake` build artifacts from scratch while preserving receipt JSONs
-            lake_copy = pkg_scratch / ".lake"
-            if lake_copy.exists():
-                _make_writable_tree(lake_copy)
-                shutil.rmtree(lake_copy, ignore_errors=True)
+                checker_out = None
+                if l_out.ok and settings.require_leanchecker:
+                    checker_out = runner.execute(
+                        ("/opt/lean/bin/lake", "env", "/opt/lean/bin/leanchecker"),
+                        target_mount_dir=empty_target,
+                        scratch_dir=pkg_scratch,
+                        working_directory="/scratch",
+                    )
+                return l_out, checker_out
+            finally:
+                lake_copy = pkg_scratch / ".lake"
+                if lake_copy.exists():
+                    _make_writable_tree(lake_copy)
+                    shutil.rmtree(lake_copy, ignore_errors=True)
+
+        while True:
+            lean_out, lc_out = _run_kernel_once(lean_imports, lean_src, decl_name)
+            if (
+                not lean_out.ok
+                and lean_out.status == "nonzero_exit"
+                and kernel_repairs_used < max_kernel_repairs
+                and infer is not None
+                and not safety.active()
+            ):
+                kernel_repairs_used += 1
+                diag_msg = (lean_out.stderr or lean_out.stdout or lean_out.error_detail or "Lean compilation failed").strip()[:1200]
+                try:
+                    rctx = _get_repair_context()
+                    prof = rctx["profile"]
+                    src_lines = rctx["source_lines_by_path"]
+                    ordered_paths = [
+                        *(p for p in cand.modeled_files if p in src_lines),
+                        *(p for p in cand.affected_files if p not in set(cand.modeled_files) and p in src_lines),
+                    ]
+                    cand_excerpts = [
+                        ex
+                        for path in ordered_paths
+                        for ex in slice_bounded_source_windows(
+                            src_lines[path],
+                            path=path,
+                            line_spans=cand.line_spans.get(path) or (),
+                            modeled_line_ranges=(coverage_by_path.get(path) or {}).get("modeled_line_ranges") or (),
+                            max_excerpt_lines=settings.max_excerpt_lines,
+                        )
+                    ]
+                    rep_summary: dict[str, Any] = {
+                        "task": "formulate_lean_obligation",
+                        "framing": (
+                            "Mathematical specification consistency and constructive property-negation analysis "
+                            "over the supplied Lean 4 formalization modules."
+                        ),
+                        "guidance_bundle_sha256": rctx["guidance_sha256"],
+                        "candidate_property": {
+                            "claim_id": cand.claim_id,
+                            "title": cand.title,
+                            "statement": cand.statement,
+                            "weakness_cwe": cand.weakness_cwe,
+                            "property_category": cand.security_predicate,
+                            "affected_files": list(cand.affected_files),
+                            "line_spans": {
+                                p: [[s, e] for s, e in spans]
+                                for p, spans in sorted(cand.line_spans.items())
+                            },
+                        },
+                        "available_lean_modules": sorted(rctx["available_modules"]),
+                        "lean_module_sources": _select_modules_for_candidate(
+                            cand,
+                            rctx["all_modules"],
+                            max_lean_module_bytes=settings.max_lean_module_bytes,
+                        ),
+                        "coverage_entries": [
+                            coverage_by_path[p] for p in cand.affected_files if p in coverage_by_path
+                        ],
+                        "formalization_laws": [
+                            rctx["laws_by_id"][lid] for lid in cand.laws if lid in rctx["laws_by_id"]
+                        ],
+                        "whole_value_models": list((cov_doc or {}).get("whole_value_models") or ())[:16],
+                        "projections": list((cov_doc or {}).get("projections") or ())[:16],
+                        "source_excerpts": cand_excerpts,
+                        "response_contract": compile_response_contract(
+                            LEAN_OBLIGATION_PROPOSAL_SCHEMA,
+                            role=WORKER_ROLE,
+                        ),
+                    }
+                    rep_req = ModelRequest(
+                        schema=LEAN_OBLIGATION_PROPOSAL_SCHEMA,
+                        persona="",
+                        role=WORKER_ROLE,
+                        guidance=rctx["guidance_prompt"],
+                        summary=rep_summary,
+                        allowed_scanners=(),
+                        allowed_build_systems=(),
+                        allowed_components=(),
+                        allowed_paths=cand.affected_files,
+                        allowed_build_units=(),
+                        provider=prof.provider,
+                        model=prof.model,
+                        reasoning=prof.reasoning,
+                        max_input_tokens=prof.max_input_tokens,
+                        max_output_tokens=prof.max_output_tokens,
+                        repair_errors=(
+                            f"Lean 4.37.1 kernel check (`lean -DwarningAsError=true`) failed on `{decl_name}`:\n{diag_msg}",
+                            "Repair the Lean 4 declaration/proof so it compiles cleanly without warnings or forbidden tactics; or if the Lean compiler diagnostic shows the specification cannot express this property cleanly, return disposition='insufficient_specification' with obligation_kind='none'.",
+                        ),
+                        prior_response=json.dumps(active_proposal, sort_keys=True),
+                        remediation_attempt=kernel_repairs_used,
+                    )
+                    rep_res = infer(rep_req, timeout_seconds=prof.timeout_seconds)
+                    repaired = validate_obligation_proposal(
+                        rep_res.proposal,
+                        repository_root=repository_root,
+                        available_modules=rctx["available_modules"],
+                        max_lean_module_bytes=settings.max_lean_module_bytes,
+                    )
+                    active_proposal = repaired
+                    if repaired["disposition"] == "unmodeled_scope":
+                        s_item, _ = _write_finding_result(
+                            job_ctx,
+                            repository_root=repository_root,
+                            slug=slug,
+                            cand=cand,
+                            verdict=LeanVerdict.UNMODELED_SCOPE.value,
+                            proof_strength=LeanProofStrength.NONE.value,
+                            correspondence_status=LeanCorrespondenceStatus.UNMODELED.value,
+                            obligation_kind=LeanObligationKind.NONE.value,
+                            declaration_name=None,
+                            lean_modules=list(cand.lean_modules),
+                            kernel_checked=False,
+                            leanchecker_verified=False,
+                            axioms_used=[],
+                            forbidden_axioms=[],
+                            witness_ref=None,
+                            summary_text=str(repaired["rationale"]),
+                            finding_gaps=[],
+                        )
+                        return s_item, None
+                    if repaired["disposition"] != "formulated":
+                        s_item, _ = _write_finding_result(
+                            job_ctx,
+                            repository_root=repository_root,
+                            slug=slug,
+                            cand=cand,
+                            verdict=LeanVerdict.INCONCLUSIVE.value,
+                            proof_strength=LeanProofStrength.NONE.value,
+                            correspondence_status=computed_corr,
+                            obligation_kind=LeanObligationKind.NONE.value,
+                            declaration_name=None,
+                            lean_modules=list(cand.lean_modules),
+                            kernel_checked=False,
+                            leanchecker_verified=False,
+                            axioms_used=[],
+                            forbidden_axioms=[],
+                            witness_ref=None,
+                            summary_text=str(repaired["rationale"]),
+                            finding_gaps=[],
+                        )
+                        return s_item, None
+                    ob_kind = str(repaired["obligation_kind"])
+                    decl_name = str(repaired["declaration_name"])
+                    lean_src = str(repaired["lean_source"])
+                    lean_imports = [str(m) for m in (repaired.get("lean_imports") or ())]
+                    effective_modules = list(dict.fromkeys([*lean_imports, *cand.lean_modules]))
+                    proposal = active_proposal
+                    rep_cleaned = strip_lean_comments(lean_src)
+                    rep_forbidden = [
+                        tok.strip()
+                        for tok in FORBIDDEN_SAFETY_PROOF_TACTICS
+                        if (
+                            re.search(rf"\b{re.escape(tok.strip())}\b", rep_cleaned)
+                            if tok.strip().isidentifier()
+                            else (tok in rep_cleaned)
+                        )
+                    ]
+                    if find_unsafe_lean_constructs(lean_src, obligation_kind=ob_kind) or (
+                        ob_kind == LeanObligationKind.SAFETY_THEOREM.value and rep_forbidden
+                    ):
+                        break
+                    continue
+                except Exception:  # noqa: BLE001
+                    break
+            break
 
         kernel_receipt = {
             "schema": CELL_RECEIPT_SCHEMA,
             "claim_id": cand.claim_id,
             "declaration_name": decl_name,
             "obligation_kind": ob_kind,
+            "kernel_repairs_used": kernel_repairs_used,
             "lean_check": {
                 "ok": lean_out.ok,
                 "status": lean_out.status,

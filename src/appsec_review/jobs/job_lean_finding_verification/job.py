@@ -87,6 +87,7 @@ _ALLOWED_SETTINGS_KEYS = frozenset({
     "enabled",
     "tool_id",
     "workers",
+    "formulation_workers",
     "max_candidates",
     "max_excerpt_lines",
     "max_lean_module_bytes",
@@ -298,6 +299,7 @@ def build_job(
             cfg,
             runner_factory=runner_factory,
             repository_root=_repo(unit.job),
+            infer=infer,
         )
 
     def _check_fallback(unit: UnitContext, bounded_reason: str) -> Mapping[str, Any]:

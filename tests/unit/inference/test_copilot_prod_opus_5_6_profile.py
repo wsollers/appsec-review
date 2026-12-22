@@ -287,6 +287,9 @@ def test_copilot_prod_opus_5_6_profile_sizing_preflight_and_operator_parity() ->
     lean = cfg.job("job_lean_finding_verification").typed_settings
     assert isinstance(lean, LeanFindingVerificationSettings)
     assert lean.max_candidates == 300
+    assert lean.max_excerpt_lines == 240
+    assert lean.formulation_workers == 6
+    assert lean.workers == 2
     assert (
         lean.models["default"].provider,
         lean.models["default"].model,
@@ -810,3 +813,254 @@ def test_archive_run_comparison_idempotent_layout_and_index(tmp_path: Path) -> N
     index_text = (dest_root / "INDEX.md").read_text(encoding="utf-8")
     assert index_text.count(f"[`{run_id}-opus-5.6`]({run_id}-opus-5.6/README.md)") == 1
     assert not (run_root / "data" / "telemetry" / "reports").exists()
+
+
+def test_lean_asr_entity_resolution_incidental_main_filter_lake_roots_and_kernel_repair(
+    tmp_path: Path,
+) -> None:
+    from appsec_review.jobs.job_lean_finding_verification.candidates import normalize_target_path
+    from appsec_review.jobs.job_lean_finding_verification.obligations import discover_lean_modules
+
+    assert normalize_target_path("src/store.cpp") == "src/store.cpp"
+    assert normalize_target_path("bytes after 'METRICS '") is None
+    assert normalize_target_path("line prefix") is None
+
+    lake_pkg = tmp_path / "lake_pkg"
+    (lake_pkg / "counterexamples").mkdir(parents=True)
+    (lake_pkg / "lakefile.toml").write_text(
+        'name = "photo"\n[[lean_lib]]\nname = "Photo"\nroots = ["Metrics", "Services"]\n',
+        encoding="utf-8",
+    )
+    (lake_pkg / "Metrics.lean").write_text("namespace Metrics\ndef cap : Nat := 128\nend Metrics\n", encoding="utf-8")
+    (lake_pkg / "Services.lean").write_text("namespace Services\ndef ok : Bool := true\nend Services\n", encoding="utf-8")
+    (lake_pkg / "counterexamples" / "AxisSwap.lean").write_text("theorem bad : True := trivial\n", encoding="utf-8")
+    discovered = discover_lean_modules(lake_pkg, max_module_bytes=65536)
+    assert set(discovered) == {"Metrics", "Services"}
+
+    runner = make_job_runner(tmp_path, {"max_candidates": 4, "max_excerpt_lines": 240, "workers": 1})
+    run_id, run_root = runner.runs.create(datetime(2026, 12, 22, tzinfo=timezone.utc))
+
+    target_dir = tmp_path / "target_store"
+    (target_dir / "src").mkdir(parents=True)
+    store_text = "\n".join(f"int store_line_{i} = {i};" for i in range(1, 181)) + "\n"
+    req_text = "\n".join(f"int req_line_{i} = {i};" for i in range(1, 121)) + "\n"
+    main_text = "\n".join(f"int main_line_{i} = {i};" for i in range(1, 31)) + "\n"
+    (target_dir / "src" / "store.cpp").write_text(store_text, encoding="utf-8")
+    (target_dir / "src" / "request.cpp").write_text(req_text, encoding="utf-8")
+    (target_dir / "src" / "main.cpp").write_text(main_text, encoding="utf-8")
+
+    snap = "a" * 64
+    shard_path = run_root / "data" / "indices" / "source" / "default.sqlite"
+    shard_path.parent.mkdir(parents=True, exist_ok=True)
+    builder = IndexBuilder(shard_path, name="source", fingerprint="b" * 64, target_snapshot=snap, shard_id="default")
+
+    def _add_file_and_sym(rel: str, text: str, sym_name: str, s_line: int, e_line: int) -> str:
+        raw = text.encode("utf-8")
+        fsha = hashlib.sha256(raw).hexdigest()
+        total_ln = text.count("\n")
+        builder.add_entity(
+            EntityRecord(
+                identity=LogicalIdentity.derive(EntityKind.SOURCE_FILE, snap, {"path": rel}),
+                native_id=rel,
+                name=rel,
+                text=rel,
+                payload={"language": "cpp"},
+                location=SourceLocation(snap, rel, fsha, 0, len(raw), 1, total_ln, 1, 2, {"tool": "fixture"}, "exact", 1.0),
+            )
+        )
+        sym_id = LogicalIdentity.derive(EntityKind.SYMBOL, snap, {"path": rel, "sym": sym_name})
+        builder.add_entity(
+            EntityRecord(
+                identity=sym_id,
+                native_id=sym_name,
+                name=sym_name,
+                text=sym_name,
+                payload={"language": "cpp"},
+                location=SourceLocation(snap, rel, fsha, 0, len(raw), s_line, e_line, 1, 2, {"tool": "fixture"}, "exact", 1.0),
+            )
+        )
+        return sym_id.value
+
+    store_sym = _add_file_and_sym("src/store.cpp", store_text, "serialize_metrics_batch", 147, 169)
+    req_sym = _add_file_and_sym("src/request.cpp", req_text, "handle_request", 80, 110)
+    _add_file_and_sym("src/main.cpp", main_text, "main", 16, 17)
+    shard_sha = builder.build()
+
+    manifest_out = tmp_path / "idx_manifest_store.json"
+    write_manifest(
+        manifest_out,
+        run_id=run_id,
+        target_snapshot=snap,
+        target_root=target_dir,
+        indexes=[
+            IndexIdentity(
+                "source",
+                "appsec-review/retrieval-index/2",
+                shard_sha,
+                "b" * 64,
+                shard_path.relative_to(run_root).as_posix(),
+                {"job": "job_review_data_indexing"},
+                (),
+                "default",
+            )
+        ],
+    )
+    seed_upstream_attempt(
+        run_root,
+        "job_review_data_indexing",
+        files={"index_manifest/retrieval-manifest.json": json.loads(manifest_out.read_text(encoding="utf-8"))},
+    )
+
+    cov_doc = {
+        "schema": LEAN_FORMALIZATION_COVERAGE_SCHEMA,
+        "run_id": run_id,
+        "status": "available",
+        "files": [
+            {
+                "path": "src/main.cpp",
+                "coverage_status": "Partial",
+                "model_fidelity": "projection",
+                "excerpt_verified": True,
+                "expected_sha256": hashlib.sha256(main_text.encode("utf-8")).hexdigest(),
+                "observed_sha256": hashlib.sha256(main_text.encode("utf-8")).hexdigest(),
+                "modeled_line_ranges": [[16, 17]],
+                "laws": ["L-Main"],
+                "lean_modules": ["TargetSpec.Clamp"],
+                "notes": "Main entrypoint.",
+            },
+            {
+                "path": "src/store.cpp",
+                "coverage_status": "Modeled",
+                "model_fidelity": "projection",
+                "excerpt_verified": True,
+                "expected_sha256": hashlib.sha256(store_text.encode("utf-8")).hexdigest(),
+                "observed_sha256": hashlib.sha256(store_text.encode("utf-8")).hexdigest(),
+                "modeled_line_ranges": [[13, 25], [147, 179]],
+                "laws": ["L-ClampBounds"],
+                "lean_modules": ["TargetSpec.Clamp"],
+                "notes": "Metrics batch serializer.",
+            },
+        ],
+        "laws": [{"law_id": "L-ClampBounds", "lean_modules": ["TargetSpec.Clamp"], "summary": "Bounds"}],
+        "whole_value_models": [],
+        "projections": [],
+    }
+    seed_upstream_attempt(
+        run_root,
+        "job_lean_formalization",
+        files={
+            "lean_formalization_summary/summary.json": formalization_summary_fixture(run_id),
+            "lean_formalization_coverage/coverage.json": cov_doc,
+        },
+        dirs={"lean_build_cache": lake_cache_fixture()},
+    )
+
+    # Finding 1: bare affected_files=["src/main.cpp", "src/request.cpp"] + asr affected_entities=[req_sym] -> incidental main filtered out!
+    fp1 = {
+        "schema": "appsec-review/finding-package/2",
+        "finding_package_id": "fp-req-1",
+        "claim_id": "claim-0001-incidental-main",
+        "state": "confirmed",
+        "title": "Unmodeled request bug",
+        "affected_files": ["src/main.cpp", "src/request.cpp"],
+    }
+    # Finding 2: bare affected_files=["src/main.cpp", "src/store.cpp"] + asr affected_entities=[store_sym] -> resolves 147..169 & repairs kernel error!
+    fp2 = {
+        "schema": "appsec-review/finding-package/2",
+        "finding_package_id": "fp-store-2",
+        "claim_id": "claim-zzzz-store-modeled",
+        "state": "confirmed",
+        "title": "Store metrics overflow",
+        "affected_files": ["src/main.cpp", "src/store.cpp"],
+        "poc": {"brief": {"trigger": [{"where": "bytes after 'METRICS '"}]}},
+    }
+    fp1_b = json.dumps(fp1, sort_keys=True, separators=(",", ":")).encode("utf-8") + b"\n"
+    fp2_b = json.dumps(fp2, sort_keys=True, separators=(",", ":")).encode("utf-8") + b"\n"
+    seed_upstream_attempt(
+        run_root,
+        "job_inference_security_review",
+        files={
+            "scores_and_findings/findings/fp-req-1.json": fp1_b,
+            "scores_and_findings/findings/fp-store-2.json": fp2_b,
+            "scores_and_findings/inference-review-handoff.json": {
+                "schema": "appsec-review/inference-review-handoff/3",
+                "run_id": run_id,
+                "finding_packages": [
+                    {"finding_package_id": "fp-req-1", "sha256": hashlib.sha256(fp1_b).hexdigest()},
+                    {"finding_package_id": "fp-store-2", "sha256": hashlib.sha256(fp2_b).hexdigest()},
+                ],
+                "poc_candidates": [],
+            },
+            "claim_ledger/projection.json": {
+                "schema": "appsec-review/claim-projection/1",
+                "claims": [
+                    {
+                        "claim_id": "claim-0001-incidental-main",
+                        "state": "confirmed",
+                        "weakness_cwe": "CWE-787",
+                        "security_predicate": "memory_corruption",
+                        "statement": "Request overflow",
+                        "affected_entities": [req_sym],
+                    },
+                    {
+                        "claim_id": "claim-zzzz-store-modeled",
+                        "state": "confirmed",
+                        "weakness_cwe": "CWE-787",
+                        "security_predicate": "memory_corruption",
+                        "statement": "Metrics overflow",
+                        "affected_entities": [store_sym],
+                    },
+                ],
+                "relations": {
+                    "claim-0001-incidental-main": [{"relation_id": "r1", "kind": "supports", "locator": "src/main.cpp:17"}],
+                    "claim-zzzz-store-modeled": [{"relation_id": "r2", "kind": "supports", "locator": "src/main.cpp:17"}],
+                },
+            },
+            "accepted_scope/accepted-scope.json": {
+                "schema": "appsec-review/inference-review-accepted-scope/1",
+                "run_id": run_id,
+            },
+        },
+    )
+
+    llm_calls: list[ModelRequest] = []
+
+    def repair_infer(req: ModelRequest, *, timeout_seconds: int) -> ModelResult:
+        del timeout_seconds
+        llm_calls.append(req)
+        excerpts_joined = "\n".join(ex["excerpt"] for ex in req.summary["source_excerpts"])
+        assert "147: int store_line_147 = 147;" in excerpts_joined
+        assert "169: int store_line_169 = 169;" in excerpts_joined
+        decl = "bad_decl_v1" if len(llm_calls) == 1 else "repaired_decl_v2"
+        return ModelResult(
+            {
+                "schema": LEAN_OBLIGATION_PROPOSAL_SCHEMA,
+                "disposition": "formulated",
+                "obligation_kind": "counterexample_witness",
+                "lean_imports": ["TargetSpec.Clamp"],
+                "declaration_name": decl,
+                "lean_source": f"theorem {decl} : ∃ n : Nat, TargetSpec.clampByte n ≤ 255 := ⟨0, TargetSpec.clampByte_le 0⟩",
+                "modeled_symbols": ["TargetSpec.clampByte"],
+                "witness_bindings": [{"parameter": "n", "lean_value": "0", "concrete_summary": "Zero witness"}],
+                "rationale": "Kernel witness after diagnostic repair.",
+            }
+        )
+
+    fake_lean = FakeLeanRunner(fail_decls=frozenset({"bad_decl_v1"}))
+    job = build_lean_verification_job(infer=repair_infer, runner_factory=lambda: fake_lean, repository_root=REPO_ROOT)
+    outcome = runner.run(job, run_id=run_id)
+    assert outcome["status"]["terminal_status"] == "SUCCEEDED"
+    # Only claim-zzzz-store-modeled called LLM (1 initial + 1 compiler-diagnostic repair = 2 calls);
+    # claim-0001-incidental-main was filtered out in 0 LLM calls!
+    assert len(llm_calls) == 2
+    assert llm_calls[1].remediation_attempt == 1
+    assert any("bad_decl_v1" in err for err in llm_calls[1].repair_errors)
+
+    summary_doc = resolve_artifact_inputs(run_root, LEAN_FINDING_VERIFICATION_SUMMARY)[0].read_json()
+    assert [it["claim_id"] for it in summary_doc["items"]] == [
+        "claim-zzzz-store-modeled",
+        "claim-0001-incidental-main",
+    ]
+    assert summary_doc["counts"]["modeled_candidates"] == 1
+    assert summary_doc["counts"]["corroborated_count"] == 1
+    assert summary_doc["counts"]["unmodeled_count"] == 1

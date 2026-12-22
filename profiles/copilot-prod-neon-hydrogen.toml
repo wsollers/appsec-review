@@ -283,6 +283,8 @@ model_profile = "default"
 
 [jobs.job_lean_finding_verification.settings]
 max_candidates = 300
+max_excerpt_lines = 240
+formulation_workers = 6
 
 [jobs.job_lean_finding_verification.settings.models.default]
 provider = "copilot-sdk"

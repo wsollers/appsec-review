@@ -1031,14 +1031,14 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
             continue
         if job_id in PROFILE_NAMED_MODEL_JOBS:
             allowed_named = (
-                {"models", "retry", "enabled", "max_candidates", "max_excerpt_lines"}
+                {"models", "retry", "enabled", "max_candidates", "max_excerpt_lines", "formulation_workers"}
                 if job_id == "job_lean_finding_verification"
                 else {"models", "retry"}
             )
             settings = table(job["settings"], f"{field}.settings", allowed_named)
             if "enabled" in settings:
                 keys += typed({"enabled": settings["enabled"]}, f"{field}.settings", {"enabled": bool})
-            for int_key in ("max_candidates", "max_excerpt_lines"):
+            for int_key in ("max_candidates", "max_excerpt_lines", "formulation_workers"):
                 if int_key in settings:
                     keys += typed({int_key: settings[int_key]}, f"{field}.settings", {int_key: int})
                     if settings[int_key] == 0:
@@ -1247,7 +1247,7 @@ def _apply_profile(document: dict[str, Any], profile: Mapping[str, Any]) -> None
                 target.update(values)
             continue
         if job_id in PROFILE_NAMED_MODEL_JOBS:
-            for scalar_key in ("enabled", "max_candidates", "max_excerpt_lines"):
+            for scalar_key in ("enabled", "max_candidates", "max_excerpt_lines", "formulation_workers"):
                 if scalar_key in settings:
                     base_table(("jobs", job_id, "settings"))[scalar_key] = settings[scalar_key]
             if "models" in settings:

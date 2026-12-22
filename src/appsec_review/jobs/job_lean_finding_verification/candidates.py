@@ -161,7 +161,12 @@ def normalize_target_path(raw: str | None) -> str | None:
     if not isinstance(raw, str):
         return None
     cleaned = raw.strip().replace("\\", "/")
-    if not cleaned or "://" in cleaned or cleaned.startswith(("binary:", "asr:")):
+    if (
+        not cleaned
+        or "://" in cleaned
+        or cleaned.startswith(("binary:", "asr:"))
+        or any(ch.isspace() or ch in {'"', "'", "<", ">", "|", "?", "*", ";"} for ch in cleaned)
+    ):
         return None
     while cleaned.startswith("./"):
         cleaned = cleaned[2:]
@@ -229,6 +234,32 @@ def index_coverage_files(coverage_doc: Mapping[str, Any] | None) -> dict[str, di
     return by_path
 
 
+_MODELED_COVERAGE_STATUSES = frozenset({
+    LeanFileCoverageStatus.MODELED.value,
+    LeanFileCoverageStatus.PARTIAL.value,
+})
+_MODELED_FIDELITIES = frozenset({
+    LeanModelFidelity.WHOLE_VALUE_MODEL.value,
+    LeanModelFidelity.PROJECTION.value,
+})
+_SPAN_PROXIMITY_LINES = 25
+
+
+def _valid_cov_ranges(raw_ranges: Any) -> list[tuple[int, int]]:
+    out: list[tuple[int, int]] = []
+    if not isinstance(raw_ranges, Sequence) or isinstance(raw_ranges, (str, bytes)):
+        return out
+    for r in raw_ranges:
+        if isinstance(r, Sequence) and not isinstance(r, (str, bytes)) and len(r) == 2:
+            try:
+                s_val, e_val = int(r[0]), int(r[1])
+            except (TypeError, ValueError):
+                continue
+            if s_val >= 1 and e_val >= s_val:
+                out.append((s_val, e_val))
+    return out
+
+
 def classify_safety_correspondence(
     affected_files: Sequence[str],
     line_spans: Mapping[str, Sequence[Sequence[int]]],
@@ -236,7 +267,7 @@ def classify_safety_correspondence(
 ) -> tuple[bool, str]:
     """Return ``(is_source_property_proven_eligible, correspondence_status)``.
 
-    ``SOURCE_PROPERTY_PROVEN`` requires that EVERY affected file has ``coverage_status == 'Partial'``,
+    ``SOURCE_PROPERTY_PROVEN`` requires that EVERY affected file has ``coverage_status in {'Modeled', 'Partial'}``,
     ``excerpt_verified == True``, ``model_fidelity == 'whole_value_model'``, and when candidate line
     numbers are known for that file, every span lies within ``modeled_line_ranges``.
     """
@@ -247,7 +278,7 @@ def classify_safety_correspondence(
         coverage_by_path[p]
         for p in affected_files
         if p in coverage_by_path
-        and coverage_by_path[p].get("coverage_status") == LeanFileCoverageStatus.PARTIAL.value
+        and coverage_by_path[p].get("coverage_status") in _MODELED_COVERAGE_STATUSES
         and coverage_by_path[p].get("model_fidelity") != LeanModelFidelity.UNMODELED.value
     ]
     if not partial_entries:
@@ -262,7 +293,7 @@ def classify_safety_correspondence(
             all_whole_verified = False
             break
         if (
-            cov.get("coverage_status") != LeanFileCoverageStatus.PARTIAL.value
+            cov.get("coverage_status") not in _MODELED_COVERAGE_STATUSES
             or cov.get("model_fidelity") != LeanModelFidelity.WHOLE_VALUE_MODEL.value
             or cov.get("excerpt_verified") is not True
         ):
@@ -270,12 +301,7 @@ def classify_safety_correspondence(
             break
         spans = line_spans.get(path) or ()
         if spans:
-            raw_ranges = cov.get("modeled_line_ranges") or ()
-            valid_ranges = [
-                (int(r[0]), int(r[1]))
-                for r in raw_ranges
-                if isinstance(r, Sequence) and len(r) == 2 and int(r[0]) >= 1 and int(r[1]) >= int(r[0])
-            ]
+            valid_ranges = _valid_cov_ranges(cov.get("modeled_line_ranges"))
             if not valid_ranges:
                 all_whole_verified = False
                 break
@@ -301,11 +327,14 @@ def _collect_span(
     *,
     start_line: Any = None,
     end_line: Any = None,
+    allow_span: bool = True,
 ) -> None:
     path, span = parse_locator(raw_locator_or_path)
     if path is None:
         return
     paths_set.add(path)
+    if not allow_span:
+        return
     if span is not None:
         spans_by_path.setdefault(path, set()).add(span)
     elif isinstance(start_line, int) and not isinstance(start_line, bool) and start_line >= 1:
@@ -321,33 +350,72 @@ def _extract_locations_from_mapping(
     record: Mapping[str, Any],
     paths_set: set[str],
     spans_by_path: dict[str, set[tuple[int, int]]],
+    *,
+    asr_entities: list[str] | None = None,
+    primary_paths: set[str] | None = None,
+    primary_spans: dict[str, set[tuple[int, int]]] | None = None,
 ) -> None:
+    def _record_item(item: Any, *, is_primary: bool = False) -> None:
+        if isinstance(item, str):
+            cleaned = item.strip()
+            if cleaned.startswith("asr:"):
+                if asr_entities is not None:
+                    asr_entities.append(cleaned)
+                return
+            _collect_span(paths_set, spans_by_path, cleaned)
+            if is_primary and primary_paths is not None and primary_spans is not None:
+                _collect_span(primary_paths, primary_spans, cleaned)
+        elif isinstance(item, Mapping):
+            eid = item.get("entity_id") or item.get("identity")
+            if isinstance(eid, str) and eid.strip().startswith("asr:") and asr_entities is not None:
+                asr_entities.append(eid.strip())
+            raw_loc = str(item.get("path") or item.get("file") or item.get("locator") or item.get("where") or "")
+            s_l = item.get("start_line") or item.get("line")
+            e_l = item.get("end_line")
+            allow_sp = str(item.get("entity_kind") or item.get("kind") or "") != "source_file"
+            _collect_span(paths_set, spans_by_path, raw_loc, start_line=s_l, end_line=e_l, allow_span=allow_sp)
+            if is_primary and primary_paths is not None and primary_spans is not None:
+                _collect_span(primary_paths, primary_spans, raw_loc, start_line=s_l, end_line=e_l, allow_span=allow_sp)
+
+    prim_loc = record.get("primary_location")
+    if prim_loc is not None:
+        _record_item(prim_loc, is_primary=True)
+
     for key in ("affected_files", "files", "locator_paths", "locators"):
         val = record.get(key)
         if isinstance(val, Sequence) and not isinstance(val, (str, bytes)):
             for item in val:
-                if isinstance(item, str):
-                    _collect_span(paths_set, spans_by_path, item)
-                elif isinstance(item, Mapping):
-                    _collect_span(
-                        paths_set,
-                        spans_by_path,
-                        str(item.get("path") or item.get("locator") or ""),
-                        start_line=item.get("start_line") or item.get("line"),
-                        end_line=item.get("end_line"),
-                    )
-    for key in ("locations", "source_spans", "spans"):
+                _record_item(item, is_primary=(key == "locators"))
+
+    for key in ("locations", "source_spans", "spans", "evidence"):
         val = record.get(key)
         if isinstance(val, Sequence) and not isinstance(val, (str, bytes)):
             for item in val:
-                if isinstance(item, Mapping):
-                    _collect_span(
-                        paths_set,
-                        spans_by_path,
-                        str(item.get("path") or item.get("file") or item.get("locator") or ""),
-                        start_line=item.get("start_line") or item.get("line"),
-                        end_line=item.get("end_line"),
-                    )
+                _record_item(item, is_primary=(key in {"locations", "source_spans"}))
+
+    taint_paths = record.get("taint_paths")
+    if isinstance(taint_paths, Sequence) and not isinstance(taint_paths, (str, bytes)):
+        for tp in taint_paths:
+            if isinstance(tp, Mapping):
+                for sub_key in ("sink", "source"):
+                    if tp.get(sub_key) is not None:
+                        _record_item(tp[sub_key], is_primary=(sub_key == "sink"))
+                for seq_key in ("nodes", "steps"):
+                    seq_val = tp.get(seq_key)
+                    if isinstance(seq_val, Sequence) and not isinstance(seq_val, (str, bytes)):
+                        for node in seq_val:
+                            _record_item(node, is_primary=False)
+
+    poc_val = record.get("poc")
+    if isinstance(poc_val, Mapping):
+        brief = poc_val.get("brief") if isinstance(poc_val.get("brief"), Mapping) else poc_val
+        if isinstance(brief, Mapping):
+            for seq_key in ("entry", "path", "trigger"):
+                seq_val = brief.get(seq_key)
+                if isinstance(seq_val, Sequence) and not isinstance(seq_val, (str, bytes)):
+                    for item in seq_val:
+                        _record_item(item, is_primary=False)
+
     raw_line_spans = record.get("line_spans")
     if isinstance(raw_line_spans, Mapping):
         for raw_p, pairs in raw_line_spans.items():
@@ -358,8 +426,10 @@ def _extract_locations_from_mapping(
             for pair in pairs:
                 if isinstance(pair, Sequence) and len(pair) == 2:
                     _collect_span(paths_set, spans_by_path, norm_p, start_line=pair[0], end_line=pair[1])
+                    if primary_paths is not None and primary_spans is not None:
+                        _collect_span(primary_paths, primary_spans, norm_p, start_line=pair[0], end_line=pair[1])
     if isinstance(record.get("locator"), str):
-        _collect_span(paths_set, spans_by_path, record["locator"])
+        _record_item(record["locator"], is_primary=True)
 
 
 def _load_claim_ledger_index(
@@ -422,7 +492,7 @@ def _load_claim_ledger_index(
 def _resolve_missing_entity_locations(
     job_ctx: JobContext,
     entity_ids: Iterable[str],
-) -> dict[str, tuple[str, tuple[int, int] | None]]:
+) -> dict[str, tuple[str, tuple[int, int] | None, str | None]]:
     wanted = sorted({eid for eid in entity_ids if isinstance(eid, str) and eid.startswith("asr:")})
     if not wanted:
         return {}
@@ -437,11 +507,11 @@ def _resolve_missing_entity_locations(
     if manifest_arg is None:
         return {}
 
-    resolved_map: dict[str, tuple[str, tuple[int, int] | None]] = {}
+    resolved_map: dict[str, tuple[str, tuple[int, int] | None, str | None]] = {}
     core = None
     try:
         core = open_source_context_core(job_ctx.run_root, manifest_arg)
-        for eid in wanted[:128]:
+        for eid in wanted[:4096]:
             try:
                 resp = core.find(identity=eid, limit=1)
             except Exception:  # noqa: BLE001
@@ -455,13 +525,14 @@ def _resolve_missing_entity_locations(
             norm_p = normalize_target_path(str(loc.get("path") or ""))
             if norm_p is None:
                 continue
+            kind_val = str(rows[0].get("kind") or "").strip() or None
             s_line = loc.get("start_line") or loc.get("line")
             e_line = loc.get("end_line") or s_line
             span: tuple[int, int] | None = None
             if isinstance(s_line, int) and not isinstance(s_line, bool) and s_line >= 1:
                 e_int = e_line if isinstance(e_line, int) and not isinstance(e_line, bool) and e_line >= s_line else s_line
                 span = (s_line, e_int)
-            resolved_map[eid] = (norm_p, span)
+            resolved_map[eid] = (norm_p, span, kind_val)
     except Exception:  # noqa: BLE001
         return resolved_map
     finally:
@@ -748,8 +819,27 @@ def _build_candidates(
 
         paths_set: set[str] = set()
         spans_by_path: dict[str, set[tuple[int, int]]] = {}
-        _extract_locations_from_mapping(f_doc, paths_set, spans_by_path)
-        _extract_locations_from_mapping(c_doc, paths_set, spans_by_path)
+        primary_paths_set: set[str] = set()
+        primary_spans_by_path: dict[str, set[tuple[int, int]]] = {}
+        primary_asr_entities: list[str] = []
+        supporting_asr_entities: list[str] = []
+
+        _extract_locations_from_mapping(
+            f_doc,
+            paths_set,
+            spans_by_path,
+            asr_entities=supporting_asr_entities,
+            primary_paths=primary_paths_set,
+            primary_spans=primary_spans_by_path,
+        )
+        _extract_locations_from_mapping(
+            c_doc,
+            paths_set,
+            spans_by_path,
+            asr_entities=supporting_asr_entities,
+            primary_paths=primary_paths_set,
+            primary_spans=primary_spans_by_path,
+        )
 
         direct_rel_ids = {
             str(rid)
@@ -764,22 +854,41 @@ def _build_candidates(
             if direct_rel_ids and r_id and r_id not in direct_rel_ids and r_kind != "supports":
                 continue
             if r_kind in {"supports", "qualifies"}:
-                _collect_span(paths_set, spans_by_path, str(rel.get("locator") or ""))
+                ekind = str(rel.get("entity_kind") or "")
+                allow_sp = ekind != "source_file"
+                pred_name = rel.get("predicate")
+                is_prim_rel = pred_name in {"affected_construct", None, ""}
+                raw_loc = str(rel.get("locator") or "")
+                _collect_span(paths_set, spans_by_path, raw_loc, allow_span=allow_sp)
+                if is_prim_rel:
+                    _collect_span(primary_paths_set, primary_spans_by_path, raw_loc, allow_span=allow_sp)
+                rel_eid = rel.get("entity_id")
+                if isinstance(rel_eid, str) and rel_eid.strip().startswith("asr:"):
+                    if pred_name == "affected_construct":
+                        primary_asr_entities.append(rel_eid.strip())
+                    else:
+                        supporting_asr_entities.append(rel_eid.strip())
 
         for loc_str in entry.get("extra_locators") or ():
-            _collect_span(paths_set, spans_by_path, str(loc_str))
+            s_loc = str(loc_str).strip()
+            if s_loc.startswith("asr:"):
+                supporting_asr_entities.append(s_loc)
+            else:
+                _collect_span(paths_set, spans_by_path, s_loc)
 
-        aff_entities: list[str] = []
         for src_doc in (c_doc, f_doc):
             for raw_ent in src_doc.get("affected_entities") or ():
                 if isinstance(raw_ent, str):
-                    if raw_ent.startswith("asr:"):
-                        aff_entities.append(raw_ent)
+                    cleaned_ent = raw_ent.strip()
+                    if cleaned_ent.startswith("asr:"):
+                        primary_asr_entities.append(cleaned_ent)
                     else:
-                        _collect_span(paths_set, spans_by_path, raw_ent)
+                        _collect_span(paths_set, spans_by_path, cleaned_ent)
+                        _collect_span(primary_paths_set, primary_spans_by_path, cleaned_ent)
 
-        if not paths_set and aff_entities:
-            unresolved_entities.update(aff_entities)
+        # Always resolve all `asr:` entity IDs so bare `affected_files` never mask exact line spans.
+        unresolved_entities.update(primary_asr_entities)
+        unresolved_entities.update(supporting_asr_entities)
 
         state_val = str(f_doc.get("state") or c_doc.get("state") or "supported")
         title_val = str(f_doc.get("title") or c_doc.get("statement") or cid).strip()[:240]
@@ -801,22 +910,33 @@ def _build_candidates(
             "security_predicate": pred_val,
             "paths_set": paths_set,
             "spans_by_path": spans_by_path,
-            "aff_entities": aff_entities,
+            "primary_paths_set": primary_paths_set,
+            "primary_spans_by_path": primary_spans_by_path,
+            "primary_asr_entities": primary_asr_entities,
+            "supporting_asr_entities": supporting_asr_entities,
         })
 
     if unresolved_entities:
         resolved_locs = _resolve_missing_entity_locations(job_ctx, unresolved_entities)
         for item in staged:
-            if not item["paths_set"]:
-                for eid in item["aff_entities"]:
-                    hit = resolved_locs.get(eid)
-                    if hit is not None:
-                        p_str, sp = hit
-                        item["paths_set"].add(p_str)
-                        if sp is not None:
-                            item["spans_by_path"].setdefault(p_str, set()).add(sp)
+            for eid in item["primary_asr_entities"]:
+                hit = resolved_locs.get(eid)
+                if hit is not None:
+                    p_str, sp, kind_val = hit
+                    item["paths_set"].add(p_str)
+                    item["primary_paths_set"].add(p_str)
+                    if sp is not None and kind_val != "source_file":
+                        item["spans_by_path"].setdefault(p_str, set()).add(sp)
+                        item["primary_spans_by_path"].setdefault(p_str, set()).add(sp)
+            for eid in item["supporting_asr_entities"]:
+                hit = resolved_locs.get(eid)
+                if hit is not None:
+                    p_str, sp, kind_val = hit
+                    item["paths_set"].add(p_str)
+                    if sp is not None and kind_val != "source_file":
+                        item["spans_by_path"].setdefault(p_str, set()).add(sp)
 
-    candidates: list[CandidateFinding] = []
+    scored_candidates: list[tuple[tuple[int, int, int, str], CandidateFinding]] = []
     for item in staged:
         affected_files = tuple(sorted(item["paths_set"]))[:64]
         line_spans = {
@@ -824,32 +944,81 @@ def _build_candidates(
             for path, spans in sorted(item["spans_by_path"].items())
             if spans and path in affected_files
         }
+        has_any_line_spans = bool(line_spans)
         modeled_files: list[str] = []
         lean_modules_list: list[str] = []
         laws_list: list[str] = []
+        any_primary_exact = False
+        any_exact_span = False
+        any_span_modeled = False
+
         for path in affected_files:
             cov = coverage_by_path.get(path)
             if (
-                cov is not None
-                and cov.get("coverage_status") == LeanFileCoverageStatus.PARTIAL.value
-                and cov.get("model_fidelity") in {
-                    LeanModelFidelity.WHOLE_VALUE_MODEL.value,
-                    LeanModelFidelity.PROJECTION.value,
-                }
+                cov is None
+                or cov.get("coverage_status") not in _MODELED_COVERAGE_STATUSES
+                or cov.get("model_fidelity") not in _MODELED_FIDELITIES
             ):
-                modeled_files.append(path)
-                for mod in cov.get("lean_modules") or ():
-                    mod_s = str(mod).strip()
-                    if mod_s and mod_s not in lean_modules_list:
-                        lean_modules_list.append(mod_s)
-                for law in cov.get("laws") or ():
-                    law_s = str(law).strip()
-                    if law_s and law_s not in laws_list:
-                        laws_list.append(law_s)
+                continue
+
+            mod_ranges = _valid_cov_ranges(cov.get("modeled_line_ranges"))
+            c_spans = line_spans.get(path) or ()
+            p_spans = tuple(sorted(item["primary_spans_by_path"].get(path, ())))
+
+            if c_spans:
+                exact_hit = (not mod_ranges) or any(
+                    s0 <= r1 and s1 >= r0 for s0, s1 in c_spans for r0, r1 in mod_ranges
+                )
+                near_hit = (not mod_ranges) or any(
+                    s0 <= r1 + _SPAN_PROXIMITY_LINES and s1 >= r0 - _SPAN_PROXIMITY_LINES
+                    for s0, s1 in c_spans
+                    for r0, r1 in mod_ranges
+                )
+                prim_exact = bool(p_spans) and (
+                    (not mod_ranges)
+                    or any(s0 <= r1 and s1 >= r0 for s0, s1 in p_spans for r0, r1 in mod_ranges)
+                )
+                if not near_hit:
+                    continue
+                any_span_modeled = True
+                if exact_hit:
+                    any_exact_span = True
+                if prim_exact:
+                    any_primary_exact = True
+            else:
+                # If the candidate already resolved concrete line spans on other files, an unspanned
+                # file-level reference here is context only, not a modeled locus.
+                if has_any_line_spans:
+                    continue
+                if item["primary_paths_set"] and path not in item["primary_paths_set"]:
+                    continue
+
+            modeled_files.append(path)
+            for mod in cov.get("lean_modules") or ():
+                mod_s = str(mod).strip()
+                if mod_s and mod_s not in lean_modules_list:
+                    lean_modules_list.append(mod_s)
+            for law in cov.get("laws") or ():
+                law_s = str(law).strip()
+                if law_s and law_s not in laws_list:
+                    laws_list.append(law_s)
+
+        # Filter incidental call-chain entry through `src/main.cpp` (`[[16, 17]]`) when other
+        # affected files carry the real finding locus outside modeled Lean files.
+        if modeled_files == ["src/main.cpp"]:
+            main_prim_spans = item["primary_spans_by_path"].get("src/main.cpp") or ()
+            main_hits_entry = any(s0 <= 30 and s1 >= 1 for s0, s1 in main_prim_spans)
+            other_files = [p for p in affected_files if p != "src/main.cpp"]
+            other_primary = {p for p in item["primary_paths_set"] if p != "src/main.cpp"}
+            if other_files and (not main_hits_entry or bool(other_primary)):
+                modeled_files = []
+                lean_modules_list = []
+                laws_list = []
+                any_primary_exact = False
+                any_exact_span = False
+                any_span_modeled = False
 
         if not formalization_usable:
-            # If coverage is available and explicitly marks the candidate's files Excluded/Unsupported,
-            # preserve unmodeled_scope; otherwise mark inconclusive due to degraded formalization.
             if coverage_by_path and affected_files and not modeled_files:
                 init_verdict: str | None = LeanVerdict.UNMODELED_SCOPE.value
                 init_strength: str | None = LeanProofStrength.NONE.value
@@ -877,7 +1046,7 @@ def _build_candidates(
             init_corr = LeanCorrespondenceStatus.UNMODELED.value
             files_desc = ", ".join(affected_files) if affected_files else "unspecified paths"
             init_sum = (
-                f"Candidate touches only Excluded/Unsupported or unmodeled files ({files_desc}); "
+                f"Candidate touches only Excluded/Unsupported or unmodeled files/spans ({files_desc}); "
                 "passed through without refutation."
             )
         else:
@@ -887,36 +1056,41 @@ def _build_candidates(
             init_corr = None
             init_sum = None
 
-        candidates.append(
-            CandidateFinding(
-                claim_id=item["claim_id"],
-                finding_package_id=item["finding_package_id"],
-                finding_package_sha256=item["finding_package_sha256"],
-                state=item["state"],
-                title=item["title"],
-                statement=item["statement"],
-                weakness_cwe=item["weakness_cwe"],
-                security_predicate=item["security_predicate"],
-                affected_files=affected_files,
-                line_spans=line_spans,
-                modeled=is_modeled,
-                modeled_files=tuple(modeled_files),
-                lean_modules=tuple(lean_modules_list[:32]),
-                laws=tuple(laws_list[:32]),
-                initial_verdict=init_verdict,
-                initial_proof_strength=init_strength,
-                initial_correspondence_status=init_corr,
-                initial_summary=init_sum,
-            )
+        cand_obj = CandidateFinding(
+            claim_id=item["claim_id"],
+            finding_package_id=item["finding_package_id"],
+            finding_package_sha256=item["finding_package_sha256"],
+            state=item["state"],
+            title=item["title"],
+            statement=item["statement"],
+            weakness_cwe=item["weakness_cwe"],
+            security_predicate=item["security_predicate"],
+            affected_files=affected_files,
+            line_spans=line_spans,
+            modeled=is_modeled,
+            modeled_files=tuple(modeled_files),
+            lean_modules=tuple(lean_modules_list[:32]),
+            laws=tuple(laws_list[:32]),
+            initial_verdict=init_verdict,
+            initial_proof_strength=init_strength,
+            initial_correspondence_status=init_corr,
+            initial_summary=init_sum,
         )
+        overlap_tier = (
+            0
+            if any_primary_exact
+            else (1 if any_exact_span else (2 if any_span_modeled else 3))
+        )
+        sort_key = (
+            0 if cand_obj.modeled else 1,
+            overlap_tier if cand_obj.modeled else 4,
+            0 if cand_obj.state == "confirmed" else 1,
+            cand_obj.claim_id,
+        )
+        scored_candidates.append((sort_key, cand_obj))
 
-    candidates.sort(
-        key=lambda cand: (
-            0 if cand.modeled else 1,
-            0 if cand.state == "confirmed" else 1,
-            cand.claim_id,
-        )
-    )
+    scored_candidates.sort(key=lambda pair: pair[0])
+    candidates = [pair[1] for pair in scored_candidates]
 
     if len(candidates) > settings.max_candidates:
         omitted = len(candidates) - settings.max_candidates

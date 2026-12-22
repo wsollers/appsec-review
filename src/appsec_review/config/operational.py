@@ -695,6 +695,7 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_lean_formalization', ('settings', 'max_source_excerpt_files'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_lean_formalization', ('settings', 'max_negative_controls'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_lean_finding_verification', ('settings', 'workers'), category='execution', value_type='positive_integer'),
+    OperationalSetting('job_lean_finding_verification', ('settings', 'formulation_workers'), category='execution', value_type='positive_integer'),
     OperationalSetting('job_lean_finding_verification', ('settings', 'max_candidates'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_lean_finding_verification', ('settings', 'max_excerpt_lines'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_lean_finding_verification', ('settings', 'max_lean_module_bytes'), category='coverage', value_type='positive_integer'),
