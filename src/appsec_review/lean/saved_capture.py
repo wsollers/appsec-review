@@ -1,9 +1,9 @@
 """Save the compiled form a model was generated from, so that another job can test the same code.
 
-The folder holds ``capture.json`` and one IR file for each unit. Folders the build needs, such as
-the source, stay where they are in the run and are named relative to the run folder. The IR is
-checked by digest when it is read back. The source folders are not: whoever builds from them
-compares the result with the inventory.
+The folder holds ``capture.json`` and one IR file for each unit. The folders the build mounts, such
+as the source, stay where they are and are named relative to the run folder. A comparison compiles
+that source again, so the IR and the mounted folders are both checked by digest when read back.
+``Capture.source_root`` is the folder mounted at ``/target``, which may be a parent of the source.
 """
 from __future__ import annotations
 
@@ -11,6 +11,7 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 import hashlib
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +23,7 @@ from .extract.capture import Capture, CapturedUnit
 
 NATIVE_CAPTURE_SCHEMA = "appsec-review/lean-native-capture/1"
 INDEX_NAME = "capture.json"
+TARGET = "/target"
 _LIMIT = 100_000
 
 
@@ -54,10 +56,34 @@ def _folder(run_root: Path, name: str) -> Path:
     return found
 
 
+def folder_sha256(folder: Path) -> str:
+    """A digest of every file name, link target and file content below ``folder``."""
+    digest = hashlib.sha256()
+
+    def fail(error: OSError) -> None:
+        raise error
+
+    for parent, folders, files in os.walk(folder, onerror=fail):
+        folders.sort()
+        links = [name for name in folders if Path(parent, name).is_symlink()]
+        for name in sorted([*files, *links]):
+            path = Path(parent, name)
+            if path.is_symlink():
+                what, value = "link", os.readlink(path)
+            elif path.is_file():
+                with path.open("rb") as stream:
+                    what, value = "file", hashlib.file_digest(stream, "sha256").hexdigest()
+            else:
+                what, value = "other", ""
+            digest.update(json.dumps([path.relative_to(folder).as_posix(), what, value]).encode() + b"\n")
+    return digest.hexdigest()
+
+
 def save_capture(
     folder: Path, capture: Capture, inventory: DocumentRef, compiler: Tool, image: OutsideSource, run_root: Path
 ) -> Path:
     """Write ``capture`` to ``folder`` and return the path of its list. The list is written last."""
+    others = sorted((Path(host), target) for host, target in capture.mounts.items())
     units = []
     for number, (path, unit) in enumerate(sorted(capture.units.items())):
         name = None
@@ -75,9 +101,8 @@ def save_capture(
         "inventory": {"id": inventory.id, "sha256": inventory.sha256},
         "compiler": {"name": compiler.name, "version": compiler.version, "sha256": compiler.sha256},
         "image": {"name": image.name, "sha256": image.sha256},
-        "source_root": _inside(capture.source_root, run_root),
-        "mounts": [{"source": _inside(Path(host), run_root), "target": target}
-                   for host, target in sorted(capture.mounts.items())],
+        "folders": [{"path": _inside(host, run_root), "target": target, "sha256": folder_sha256(host)}
+                    for host, target in [(capture.source_root, TARGET), *others]],
         "compilers": dict(sorted(capture.compilers.items())),
         "units": units,
     })
@@ -113,8 +138,11 @@ def _unit(raw: object, where: str, folder: Path) -> CapturedUnit:
 
 def _mount(raw: object, where: str, run_root: Path) -> tuple[Path, str]:
     read = Fields(raw, where)
-    source, target = _folder(run_root, read.path("source")), _text(read.take("target"), f"{where}.target")
+    source, target = _folder(run_root, read.path("path")), _text(read.take("target"), f"{where}.target")
+    sha256 = read.sha256("sha256")
     read.done()
+    if folder_sha256(source) != sha256:
+        raise ValueError(f"{source.name}, which holds what the code was built from, was changed")
     if not target.startswith("/"):
         raise read.fail("target", "must be an absolute container path")
     return source, target
@@ -133,14 +161,17 @@ def load_capture(folder: Path, run_root: Path, inventory: DocumentRef | None = N
     read.schema(NATIVE_CAPTURE_SCHEMA)
     made_from, compiler = read_ref(read, "inventory"), read_tool(read, "compiler")
     image = OutsideSource.from_mapping(read.take("image"), "capture.image")
-    source = _folder(run_root, read.path("source_root"))
-    mounts = read.items("mounts", lambda raw, where: _mount(raw, where, run_root), limit=64)
+    mounts = read.items("folders", lambda raw, where: _mount(raw, where, run_root), limit=64)
     compilers = _compilers(read.take("compilers"))
     units = read.items("units", lambda raw, where: _unit(raw, where, folder), limit=_LIMIT)
     read.done()
     unique_by(units, lambda unit: unit.path, "capture.units")
+    unique_by(mounts, lambda mount: mount[1], "capture.folders")
+    source = next((host for host, target in mounts if target == TARGET), None)
+    if source is None:
+        raise ValueError(f"the saved capture names no folder for {TARGET}")
     if inventory is not None and made_from != inventory:
         raise ValueError(f"the saved capture belongs to inventory {made_from.id}, not to {inventory.id}")
     capture = Capture(source, compilers, {unit.path: unit for unit in units},
-                      {str(host): target for host, target in mounts})
+                      {str(host): target for host, target in mounts if target != TARGET})
     return SavedCapture(capture, made_from, compiler, image)
