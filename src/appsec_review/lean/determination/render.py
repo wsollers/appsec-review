@@ -1,0 +1,586 @@
+"""The exact Lean statement for a chosen property, and what that statement says in plain words.
+
+Nothing here comes from a model as Lean text. The property and the contract's preconditions are
+expressions in the language of ``expressions.py``. This file parses them, refuses those that say
+nothing about the code, and writes the whole Lean file itself.
+
+A rendered file defines, in its own namespace and in this order:
+
+``Allowed mem' args``         the inputs the contract allows
+``outcome fuel' mem' args``   what the model does on an input
+``Claimed mem' args result' after'``   the property of a normal return
+``Holds fuel' mem' args``     a normal return with the property. False on undefined behaviour of any
+                              kind, an exception, an abort, a model limit and too few steps
+``Occurs n fuel' mem' args``  situation ``n`` of ``situations`` happens on this input
+``satisfiable``               some input is allowed
+``exercised``                 every situation happens for some allowed input
+``statement``                 every allowed input holds. This is the one to prove or refute
+
+``Allowed``, ``Claimed``, ``Holds`` and ``Occurs`` are decidable, so each can be run on an input. A
+proof of ``statement`` says something only when ``satisfiable`` and ``exercised`` are true too.
+"""
+from __future__ import annotations
+
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
+import hashlib
+import re
+
+from .claims import Claim
+from .component import ComponentContract, Precondition
+from .expressions import (
+    AFTER,
+    BEFORE,
+    BLOCK,
+    MEM,
+    POINTER,
+    RESULT,
+    ExpressionError,
+    Scope,
+    Term,
+    amount,
+    at_least_one,
+    at_most,
+    conclusions,
+    condition,
+    defined,
+    glossary,
+    has_input,
+    has_output,
+    helpers,
+    implies,
+    lean_condition,
+    negated,
+    openings,
+    say,
+    show,
+    situations,
+    truth,
+    value_types,
+)
+from .identity import SourceLocation
+from .model import ModelFunction, ModelManifest, assumption_index
+from .proposition import FrozenProposition, LeanStatement, Property
+from .vocabulary import (
+    AssumptionKind,
+    DependencyKind,
+    FormalRole,
+    FunctionRole,
+    ModelErrorKind,
+    PropertyTemplate,
+    UndecidedReason,
+)
+
+# A precondition of its own: no memory request fails. It is about the machine, not about an input.
+ALLOCATIONS_SUCCEED = "allocations_succeed"
+
+# What this file relies on in the Lean support library, apart from the facts in ``expressions.py``.
+_OUTCOME = "CxxModel.Outcome"
+_NORMAL, _OTHERS = ".ok", (".threw ..", ".ub ..", ".aborted ..", ".stuck ..", ".outOfFuel")
+_STRICT = f"{BEFORE}.strict = true"
+_NO_FAILED_ALLOCATION = f"{{ {BEFORE} with oom := fun _ _ => false }}"
+_CONSTANTS = f"""\
+/-- Every constant the code uses is in memory with its compiled value. -/
+def constants' (m : {MEM}) : Bool :=
+  {{module}}.globals.all fun (name, block) => m.glob.lookup name == some block"""
+
+_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_FUEL = "fuel'"
+
+
+class NotRendered(ValueError):
+    """There is no honest statement. ``explanation`` is written so that a better choice can follow."""
+
+    def __init__(self, reason: UndecidedReason, explanation: str, subject: str | None = None) -> None:
+        super().__init__(explanation)
+        self.reason, self.explanation, self.subject = reason, explanation, subject
+
+
+@dataclass(frozen=True, slots=True)
+class Question:
+    """A property and its preconditions, parsed and checked against the function's model."""
+
+    function: ModelFunction
+    module: str
+    parameters: tuple[tuple[str, str], ...]
+    takes_fuel: bool
+    result: str
+    preconditions: tuple[tuple[Precondition, Term | None], ...]
+    template: PropertyTemplate
+    terms: tuple[tuple[str, Term], ...]
+
+    def term(self, name: str) -> Term:
+        return dict(self.terms)[name]
+
+    @property
+    def allowed(self) -> tuple[Term, ...]:
+        return tuple(term for _, term in self.preconditions if term is not None)
+
+    @property
+    def allocations_succeed(self) -> bool:
+        return any(term is None for _, term in self.preconditions)
+
+    @property
+    def claimed(self) -> Term | None:
+        """What has to hold after a normal return, beyond the normal return itself."""
+        if self.template is PropertyTemplate.POSTCONDITION:
+            return self.term("ensures")
+        if self.template is PropertyTemplate.GUARDED_EFFECT:
+            return implies(self.term("effect"), self.term("guard"))
+        if self.template is PropertyTemplate.BOUNDED_OUTPUT:
+            return at_most(self.term("measure"), self.term("bound"))
+        return None
+
+    @property
+    def situations(self) -> tuple[Term, ...]:
+        """What has to happen for some allowed input, or the claim is true for want of a case."""
+        if self.claimed is None:
+            return ()
+        rows = situations(self.claimed)
+        if self.template is PropertyTemplate.GUARDED_EFFECT:
+            rows = (*rows, negated(self.term("guard")))
+        if self.template is PropertyTemplate.BOUNDED_OUTPUT:
+            rows = (at_least_one(self.term("measure")), *rows)
+        return tuple(dict.fromkeys(rows))
+
+    @property
+    def property(self) -> Property:
+        """The property with each expression in its one spelling."""
+        after = ("ensures", "effect", "measure")
+        return Property(self.template, **{name: show(term, name not in after) for name, term in self.terms})
+
+
+def read_question(chosen: Property, function: ModelFunction, contract: ComponentContract,
+                  manifest: ModelManifest) -> Question:
+    """Parse and check everything a statement is made of. Raises ``NotRendered``."""
+    module, parameters, takes_fuel, result = _signature(function, manifest)
+    before, after = Scope(parameters), Scope(parameters, result)
+    scoped = contract.function(function.function_id)
+    if scoped is None:
+        raise NotRendered(UndecidedReason.FUNCTION_NOT_IN_SCOPE,
+                          f"{function.qualified_name} is not in the component contract")
+    preconditions = tuple((row, _precondition(row, before)) for row in scoped.preconditions)
+    given = tuple(term for _, term in preconditions if term is not None)
+    if given and not truth(given[0], given):
+        raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
+                          "the preconditions contradict each other, so they allow no input at all")
+    readers = {"ensures": (condition, after), "effect": (condition, after), "guard": (condition, before),
+               "measure": (amount, after), "bound": (amount, before)}
+    terms = []
+    for name, (read, scope) in readers.items():
+        text = getattr(chosen, name)
+        if text is None:
+            continue
+        try:
+            term = read(text, scope)
+        except ExpressionError as error:
+            raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE, f"{name}: {error}") from error
+        if scope is after and not has_output(term):
+            raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
+                              f"{name}: {show(term, False)} mentions neither the result nor memory after the call")
+        terms.append((name, term))
+    question = Question(function, module, parameters, takes_fuel, result, preconditions, chosen.template, tuple(terms))
+    if question.claimed is not None:
+        can_be = truth(question.claimed, given)
+        if len(can_be) == 1:
+            what = ("always true whatever the code does, so proving it would say nothing" if True in can_be
+                    else "never true whatever the code does, so refuting it would say nothing")
+            raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
+                              f"the property {show(question.claimed, False)} is {what}")
+    if any(not truth(row, given) - {False} for row in question.situations):
+        raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
+                          "part of the property can never come into play for an allowed input: "
+                          + "; ".join(show(row, False) for row in question.situations
+                                      if not truth(row, given) - {False}))
+    return question
+
+
+def _signature(function: ModelFunction,
+               manifest: ModelManifest) -> tuple[str, tuple[tuple[str, str], ...], bool, str]:
+    def broken(what: str) -> NotRendered:
+        return NotRendered(UndecidedReason.TOOL_FAILURE,
+                           f"the model manifest entry of {function.qualified_name} {what}")
+
+    if not function.modeled or function.model_symbol is None:
+        raise NotRendered(UndecidedReason.FUNCTION_NOT_MODELED, f"{function.qualified_name} has no model")
+    module = function.model_symbol.removesuffix(".run")
+    if module not in {row.module for row in manifest.modules}:
+        raise broken(f"names {function.model_symbol}, which is in none of its modules")
+    parameters = [(row.name, row.lean_type.removeprefix("CxxModel.").strip()) for row in function.parameters]
+    if any(kind == "Ext" for _, kind in parameters):
+        raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
+                          f"the model of {function.qualified_name} calls library functions whose behaviour is "
+                          "left open, and no statement here can say what they are assumed to do")
+    takes_fuel = parameters[:1] == [("fuel", "Nat")]
+    parameters = parameters[1:] if takes_fuel else parameters
+    names = [name for name, _ in parameters]
+    if len(set(names)) != len(names) or any(_NAME.fullmatch(name) is None for name in names):
+        raise broken("has parameter names that Lean cannot use")
+    try:
+        if any(len(value_types(kind)) != 1 for _, kind in parameters):
+            raise ExpressionError("a parameter has no single value")
+        value_types(function.result_type or "")
+    except ExpressionError as error:
+        raise broken(f"cannot be used: {error}") from error
+    return module, tuple(parameters), takes_fuel, str(function.result_type).replace("CxxModel.", "").strip()
+
+
+def _precondition(row: Precondition, scope: Scope) -> Term | None:
+    """The condition, or None for ``allocations_succeed``."""
+    def refused(what: str) -> NotRendered:
+        return NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE, f"precondition {row.precondition_id}: {what}")
+
+    if row.lean_expr is None:
+        raise refused("it has no formal expression")
+    if row.lean_expr.strip() == ALLOCATIONS_SUCCEED:
+        return None
+    try:
+        term = condition(row.lean_expr, scope)
+    except ExpressionError as error:
+        raise refused(str(error)) from error
+    if truth(term) == {False}:
+        raise refused("it can never hold, so it allows no input at all")
+    return term
+
+
+# The Lean file
+
+def render_statement(question: Question) -> LeanStatement:
+    """The same question always gives the same bytes, and the name is taken from those bytes."""
+    text = _source(question, "@")
+    last = re.sub(r"[^A-Za-z0-9_]", "_", question.function.qualified_name.split("::")[-1])[:40]
+    name = f"Determination.of_{last}_{hashlib.sha256(text.encode()).hexdigest()[:16]}"
+    try:
+        return LeanStatement(name, f"{name}.statement", ("CxxModel", question.module), _source(question, name))
+    except ValueError as error:
+        raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
+                          f"the statement cannot be written down; use a shorter property ({error})") from error
+
+
+def _source(question: Question, name: str) -> str:
+    names = [row for row, _ in question.parameters]
+    args = "".join(f" {row}" for row in names)
+    values = "".join(f" ({row} : {_ptr(kind)})" for row, kind in question.parameters)
+    inputs, result = f" ({BEFORE} : {MEM}){values}", _lean_type(question.result)
+    returned = f" ({RESULT} : {_ptr(question.result)}) ({AFTER} : {MEM})"
+    memory = f"({_NO_FAILED_ALLOCATION})" if question.allocations_succeed else BEFORE
+    run = f"{question.module}.run{f' {_FUEL}' if question.takes_fuel else ''}{args} {memory}"
+    claimed, cases = question.claimed, question.situations
+
+    def use(what: str) -> str:
+        """A definition of this file, also where a parameter has the same name."""
+        return f"_root_.{name}.{what}" if what in names else what
+
+    def decidable(what: str, binders: str, applied: str) -> str:
+        return (f"instance{binders} : Decidable ({use(what)}{applied}) := by\n"
+                f"  delta {use(what)}; infer_instance")
+
+    allowed = [_STRICT, f"constants' {BEFORE} = true", *map(lean_condition, question.allowed)]
+    terms = [*question.allowed, *([claimed] if claimed is not None else []), *cases]
+    blocks = [
+        f"import CxxModel\nimport {question.module}",
+        "/-! Written by code from a chosen property and the component contract. Do not edit. -/",
+        "set_option autoImplicit false\nset_option linter.unusedVariables false\nset_option maxRecDepth 10000\n"
+        "set_option synthInstance.maxSize 10000\nset_option synthInstance.maxHeartbeats 200000",
+        f"namespace {name}",
+        f"deriving instance DecidableEq for {BLOCK}",
+        _CONSTANTS.format(module=question.module),
+        *helpers(terms),
+        f"""\
+/-- The model returned normally and `q` holds of the result and the memory it left. -/
+def returned' {{α : Type}} (o : {_OUTCOME} α) (q : α → {MEM} → Prop) : Prop :=
+  match o with
+  | {_NORMAL} r a => q r a
+  | _ => False""",
+        f"""\
+instance {{α : Type}} (o : {_OUTCOME} α) (q : α → {MEM} → Prop) [∀ r a, Decidable (q r a)] :
+    Decidable (returned' o q) :=
+  match o with
+  | {_NORMAL} r a => inferInstanceAs (Decidable (q r a))
+""" + "\n".join(f"  | {row} => isFalse fun h => h" for row in _OTHERS),
+        f"/-- The inputs the contract allows. -/\ndef Allowed{inputs} : Prop :=\n  " + " ∧\n  ".join(allowed),
+        decidable("Allowed", inputs, f" {BEFORE}{args}"),
+        f"/-- What the model does on an input. -/\ndef outcome ({_FUEL} : Nat){inputs} : {_OUTCOME} {result} :=\n"
+        f"  {run}",
+        f"/-- What has to hold after a normal return. -/\ndef Claimed{inputs}{returned} : Prop :=\n  "
+        + (lean_condition(claimed) if claimed is not None else "True"),
+        decidable("Claimed", inputs + returned, f" {BEFORE}{args} {RESULT} {AFTER}"),
+        f"/-- The input is handled as claimed. -/\ndef Holds ({_FUEL} : Nat){inputs} : Prop :=\n"
+        f"  returned' ({use('outcome')} {_FUEL} {BEFORE}{args}) ({use('Claimed')} {BEFORE}{args})",
+        decidable("Holds", f" ({_FUEL} : Nat){inputs}", f" {_FUEL} {BEFORE}{args}"),
+        "/-- How many situations have to happen for the statement to say something. -/\n"
+        f"def situations : Nat := {len(cases)}",
+        f"def Situation (which' : Nat){inputs}{returned} : Prop :=\n  "
+        + (" ∨\n  ".join(f"(which' = {number} ∧ {lean_condition(row)})" for number, row in enumerate(cases))
+           or "False"),
+        decidable("Situation", f" (which' : Nat){inputs}{returned}", f" which' {BEFORE}{args} {RESULT} {AFTER}"),
+        f"def Occurs (which' {_FUEL} : Nat){inputs} : Prop :=\n"
+        f"  returned' ({use('outcome')} {_FUEL} {BEFORE}{args}) ({use('Situation')} which' {BEFORE}{args})",
+        decidable("Occurs", f" (which' {_FUEL} : Nat){inputs}", f" which' {_FUEL} {BEFORE}{args}"),
+        f"def satisfiable : Prop :=\n  ∃{inputs}, {use('Allowed')} {BEFORE}{args}",
+        f"def exercised : Prop :=\n  ∀ which' : Nat, which' < situations → ∃ ({_FUEL} : Nat){inputs},\n"
+        f"    {use('Allowed')} {BEFORE}{args} ∧ {use('Occurs')} which' {_FUEL} {BEFORE}{args}",
+        f"/-- The statement to decide. -/\ndef statement : Prop :=\n  ∀{inputs}, {use('Allowed')} {BEFORE}{args} →\n"
+        f"    ∃ {_FUEL} : Nat, {use('Holds')} {_FUEL} {BEFORE}{args}",
+        f"end {name}",
+    ]
+    return "\n\n".join(blocks) + "\n"
+
+
+def _ptr(kind: str) -> str:
+    return re.sub(r"\bPtr\b", POINTER, kind)
+
+
+def _lean_type(kind: str) -> str:
+    text = _ptr(kind)
+    return f"({text})" if " " in text and not text.startswith("(") else text
+
+
+# What it says
+
+_FAULTS = {
+    ModelErrorKind.OUT_OF_BOUNDS_READ: "a read outside an object",
+    ModelErrorKind.OUT_OF_BOUNDS_WRITE: "a write outside an object",
+    ModelErrorKind.NULL_DEREFERENCE: "use of a null pointer",
+    ModelErrorKind.DANGLING_POINTER: "use of memory that was already released",
+    ModelErrorKind.INVALID_FREE: "release of memory that must not be released",
+    ModelErrorKind.UNINITIALIZED_READ: "a read of memory that was never written",
+    ModelErrorKind.MISALIGNED_ACCESS: "a misaligned memory access",
+    ModelErrorKind.SIGNED_OVERFLOW: "signed integer overflow",
+    ModelErrorKind.DIVISION_BY_ZERO: "a division by zero",
+    ModelErrorKind.INVALID_SHIFT: "a shift by an invalid amount",
+    ModelErrorKind.INVALID_CONVERSION: "a conversion that does not fit the target type",
+    ModelErrorKind.INVALID_POINTER_ARITHMETIC: "a pointer moved outside its object",
+    ModelErrorKind.UNREACHABLE_EXECUTED: "reaching code declared unreachable",
+    ModelErrorKind.CALLEE_PRECONDITION: "a call that breaks the conditions of the called function",
+}
+
+
+@dataclass(frozen=True, slots=True)
+class Reading:
+    """A statement in plain words, written by code from the same terms as the Lean text.
+
+    ``warnings`` point at places where a true statement could still say less than the finding.
+    ``gaps`` are limits that the source is known to put on the input and the contract does not
+    record. The statement covers more input than the source allows there, so only a refutation can
+    be wrong because of one. The text names no ID and not who chose the statement or why.
+    Assumptions are numbered in the order in which ``StatementCheckRequest.conditions`` lists them.
+    """
+
+    statement_sha256: str
+    claimed: tuple[str, ...]
+    assumed: tuple[str, ...]
+    must_occur: tuple[str, ...]
+    left_out: tuple[str, ...]
+    warnings: tuple[str, ...]
+    gaps: tuple[str, ...]
+    meanings: tuple[str, ...]
+
+    @property
+    def lines(self) -> tuple[str, ...]:
+        parts = (("What is claimed", self.claimed), ("What is assumed", self.assumed),
+                 ("What has to happen for some allowed input, or the statement says nothing", self.must_occur),
+                 ("What is left out", self.left_out), ("Where it could say less than the finding", self.warnings),
+                 ("Limits on the input that the contract does not record. A counterexample may break them", self.gaps),
+                 ("Exact meaning of the terms", self.meanings))
+        return tuple(line for title, rows in parts if rows for line in (f"{title}:", *(f"- {row}" for row in rows)))
+
+
+def describe(proposition: FrozenProposition, claim: Claim, contract: ComponentContract,
+             manifest: ModelManifest) -> Reading:
+    """Raises ``ValueError`` when the Lean text is not what these records render to."""
+    function = manifest.function(proposition.function_id)
+    if function is None:
+        raise ValueError("the proposition is about a function that is not in the model")
+    question = read_question(proposition.property, function, contract, manifest)
+    if (question.property, render_statement(question)) != (proposition.property, proposition.statement):
+        raise ValueError("the frozen Lean text is not what its property and contract render to")
+    terms = [*question.allowed, *(term for _, term in question.terms)]
+    return Reading(
+        proposition.statement_sha256, tuple(_claimed(question, proposition, claim, manifest)),
+        tuple(_assumed(question, proposition, contract, manifest)),
+        ("At least one input is allowed. In the Lean text: satisfiable.",
+         *(f"{_sentence(say(row, False))} In the Lean text: Occurs {number}."
+           for number, row in enumerate(question.situations))),
+        tuple(_left_out(question, proposition, claim, contract, manifest)), tuple(_warnings(question, proposition)),
+        tuple(_gaps(question, proposition, contract, manifest)), glossary(terms))
+
+
+def _sentence(text: str) -> str:
+    return text[:1].upper() + text[1:] + "."
+
+
+def _holding(place: SourceLocation, rows: Iterable[ModelFunction]) -> list[str]:
+    return sorted({row.qualified_name for row in rows if row.source_path == place.path
+                   and row.start_line is not None and row.end_line is not None and place.start_line is not None
+                   and row.start_line <= place.start_line <= row.end_line})
+
+
+def _claimed(question: Question, proposition: FrozenProposition, claim: Claim,
+             manifest: ModelManifest) -> Iterator[str]:
+    function, claimed = question.function, question.claimed
+    lines = f":{function.start_line}-{function.end_line}" if function.start_line is not None else ""
+    yield (f"For every allowed input, {function.qualified_name} ({function.source_path}{lines}) returns normally after "
+           "finitely many steps, without any undefined behaviour, in itself or in anything it calls.")
+    if question.template is PropertyTemplate.GUARDED_EFFECT:
+        yield f"If this is true after the call: [{say(question.term('effect'), False)}]"
+        yield f"then this was true when it was called: [{say(question.term('guard'))}]"
+    elif claimed is not None:
+        yield f"When it returns, this is true: {say(claimed, False)}."
+    if claimed is not None:
+        yield f"In the exact notation: {show(claimed, False)}"
+        if defined(claimed) is not None:
+            yield ("If a number or pointer this reads from memory is missing, uninitialized or partial, the claim "
+                   "is false.")
+    faults = " or ".join(_FAULTS[row] for row in proposition.claimed_error_kinds)
+    missing = "the property above being false" if claimed is not None else ""
+    yield f"The finding is taken to report: {' or '.join(filter(None, (missing, faults))) or 'undefined behaviour'}."
+    for place in claim.locations:
+        if names := _holding(place, manifest.closure(function.function_id)):
+            yield f"The finding names {place.path}:{place.start_line}, which is in {', '.join(names)}."
+    if proposition.mapping.derived_failure is not None:
+        yield f"The finding names no failure. This one was chosen for it: {proposition.mapping.derived_failure}"
+    for (name, kind), row in zip(question.parameters, function.parameters[int(question.takes_fuel):]):
+        yield f"Input {name}: any value of type {row.source_type} ({kind} in the model), unless restricted below."
+
+
+def _assumed(question: Question, proposition: FrozenProposition, contract: ComponentContract,
+             manifest: ModelManifest) -> Iterator[str]:
+    names = {item: f"assumption {number}" for number, item in enumerate(sorted(proposition.assumption_ids), 1)}
+    if not question.preconditions:
+        yield "Nothing about the input."
+    for number, (row, term) in enumerate(question.preconditions, 1):
+        exact = (f"{say(term)}. In the exact notation: {show(term)}" if term is not None else
+                 "every request for memory made during the call succeeds")
+        extra = " It also requires that everything it reads in memory is there." if (
+            term is not None and defined(term) is not None) else ""
+        yield (f"Precondition {number}, which its author describes as \"{row.statement}\", is used as: "
+               f"{exact}.{extra} It rests on {', '.join(sorted(names[item] for item in row.assumption_ids))}.")
+    failing = "" if question.allocations_succeed else " Any request for memory may fail."
+    yield ("Nothing else about memory: pointers may be null, invalid, released, or overlap, and memory may be "
+           f"uninitialized, wherever no precondition rules it out.{failing}")
+    yield "Constants the code uses have their compiled values, and the model applies all of its checks."
+    known, disputed = assumption_index(contract, manifest), proposition.disputed_assumption_ids
+    for item, name in names.items():
+        assumption = known[item]
+        users = [str(number) for number, (need, _) in enumerate(question.preconditions, 1)
+                 if item in need.assumption_ids]
+        role = (f"enters the statement only as precondition {', '.join(users)}" if users else
+                "is not written in the statement, and a decision relies on it")
+        text = (f" Its own formal text is {assumption.lean_expr}."
+                if assumption.formal_role is FormalRole.HYPOTHESIS else "")
+        dispute = " THE FINDING DISPUTES IT." if item in disputed else ""
+        yield (f"{name.capitalize()} ({assumption.kind.value.replace('_', ' ')}, guaranteed by "
+               f"{assumption.guarantor_detail}): {assumption.statement} It {role}.{text}{dispute}")
+    yield f"The model {question.module} does what the compiled code does. That is checked separately."
+
+
+def _left_out(question: Question, proposition: FrozenProposition, claim: Claim, contract: ComponentContract,
+              manifest: ModelManifest) -> Iterator[str]:
+    function = question.function
+    yield ("An exception, an abort and anything the model cannot express make the statement false. A false statement "
+           "therefore confirms the finding only if the counterexample shows the failure the finding reports.")
+    yield (f"Calls that break an assumption above, and calls to other functions, including direct calls to functions "
+           f"that {function.qualified_name} also uses.")
+    yield "Other threads, signals, timing, and undefined behaviour that the model does not check for."
+    if question.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR:
+        yield "Results that are wrong but well defined, such as an unsigned number that wrapped around."
+    elif question.template is PropertyTemplate.POSTCONDITION:
+        yield "Every other effect of the call, and whether the property is the right one to ask for."
+    elif question.template is PropertyTemplate.GUARDED_EFFECT:
+        yield ("Every other effect of the call, and whether the guard is the right check. Another way to reach the "
+               "same outcome through a different function is not covered.")
+    else:
+        yield "Time, stack use, memory kept from earlier calls, and what many calls use together."
+    covered = manifest.closure(function.function_id)
+    yield f"Code outside these functions: {', '.join(sorted({row.qualified_name for row in covered}))}."
+    for place in claim.locations:
+        if not _holding(place, covered):
+            yield f"The finding also names {place.path}:{place.start_line}, which is not inside any of these functions."
+    for row in contract.exclusions:
+        yield f"The contract excludes {row.subject}: {row.reason}"
+
+
+_UNSIGNED = re.compile(r"\b(unsigned|size_t|uint\w*_t|uintptr_t|u?char8_t|u8|u16|u32|u64)\b")
+_SIGNED = re.compile(r"\b(signed|int|short|long|ssize_t|ptrdiff_t|int\w*_t|i8|i16|i32|i64)\b")
+
+
+def _warnings(question: Question, proposition: FrozenProposition) -> Iterator[str]:
+    claimed = question.claimed
+    sources = {row.name: row.source_type for row in question.function.parameters}
+    terms = [*question.allowed, *(term for _, term in question.terms)]
+    read = dict.fromkeys(item for term in terms for item in term.walk() if item.op in ("signed", "unsigned"))
+    results = sorted({f"{show(row.args[0])} as {row.op}" for row in read if row.args[0].op == "result"})
+    if results:
+        yield (f"The model does not record whether the returned value is signed in the source. The statement reads "
+               f"{' and '.join(results)}.")
+    for row in read:
+        inner = row.args[0]
+        if inner.op == "result":
+            continue
+        source = sources[inner.name]
+        actual = "unsigned" if _UNSIGNED.search(source) else "signed" if _SIGNED.search(source) else None
+        if actual is not None and actual != row.op:
+            yield f"{inner.name} is {actual} in the source ({source}) but is read as {row.op}."
+    for term in question.allowed:
+        for row in conclusions(term):
+            if row.op == "=" and any(side.op == "number" for side in row.args) and any(
+                    item.op == "parameter" for item in row.walk()):
+                yield f"A precondition allows only one value: {show(row)}."
+    if question.allocations_succeed:
+        yield "Failures that need memory to run out are assumed away."
+    if claimed is None:
+        return
+    asked = question.term("guard") if question.template is PropertyTemplate.GUARDED_EFFECT else claimed
+    for row in dict.fromkeys(openings(asked)):
+        if row.op == "∨":
+            yield f"There is more than one way to meet {show(row, False)}. Each has to answer the finding."
+        else:
+            extra = "" if has_output(row.args[0]) else (
+                " This is a condition on the input that no assumption stands behind.")
+            yield f"Nothing is claimed when this is false: {show(row.args[0], False)}.{extra}"
+    if question.template is not PropertyTemplate.GUARDED_EFFECT and not has_input(claimed):
+        yield "The property does not depend on any input, so it says nothing about the relation between the two."
+    if question.template is PropertyTemplate.BOUNDED_OUTPUT and has_input(question.term("bound")):
+        yield "The limit depends on the input, so whoever controls the input also controls the limit."
+    if question.template is PropertyTemplate.GUARDED_EFFECT:
+        if has_input(question.term("effect")):
+            yield "The effect depends on the input, so the same outcome for other input is not covered."
+        yield ("Only one outcome and one check are covered. Compare both with the finding: the effect has to include "
+               "every way this function can grant what the finding is about.")
+
+
+_CALLERS = (DependencyKind.DIRECT_CALLERS, DependencyKind.TRANSITIVE_CALLERS, DependencyKind.PROGRAM)
+_PRESENT = ("readable", "writable", "initialized", "plain")
+
+
+def _always(term: Term) -> Iterator[Term]:
+    if term.op == "∧":
+        for row in term.args:
+            yield from _always(row)
+    else:
+        yield term
+
+
+def _gaps(question: Question, proposition: FrozenProposition, contract: ComponentContract,
+          manifest: ModelManifest) -> Iterator[str]:
+    function = question.function
+    present = {item.name for term in question.allowed for row in _always(term)
+               if row.op == "fact" and row.name in _PRESENT for item in row.walk() if item.op == "parameter"}
+    for row in function.parameters[int(question.takes_fuel):]:
+        what = ("the object that the function is called on" if row.name == "this_" else
+                f"a C++ reference ({row.source_type})" if row.source_type.rstrip().endswith("&") else None)
+        if what is not None and row.name not in present:
+            yield (f"Input {row.name} is {what}, so a correct caller passes a live object. No precondition says that "
+                   "its memory is there.")
+    known, scoped = assumption_index(contract, manifest), contract.function(function.function_id)
+    used = [known[item] for need, _ in question.preconditions for item in need.assumption_ids]
+    if scoped is None or scoped.role is FunctionRole.ENTRY or any(
+            row.kind is AssumptionKind.CALLER_OBLIGATION or any(pin.kind in _CALLERS for pin in row.describes)
+            for row in used):
+        return
+    callers = sorted({row.qualified_name for row in manifest.functions
+                      if function.function_id in row.callees and row.function_id != function.function_id})
+    if callers:
+        yield (f"{function.qualified_name} is internal and is called by {', '.join(callers)}. No precondition records "
+               "what they pass, so the statement also covers input that they may never pass.")

@@ -1,0 +1,210 @@
+"""What the expression language accepts, what a statement requires, and what its reading admits."""
+from __future__ import annotations
+
+from dataclasses import replace
+import re
+
+import pytest
+
+from appsec_review.lean.determination import vocabulary as V
+from appsec_review.lean.determination.proposition import Property
+from appsec_review.lean.determination.render import NotRendered
+from tests.unit.lean_determination.examples import ROOT, Target, claim, lead
+from tests.unit.lean_determination.scenes import COPY, NO_UB, SCALE, Scene, T, ensures
+
+SUPPORT = ROOT / "src/appsec_review/lean/extract/support/CxxModel/Core.lean"
+NEEDS = ("plain(p, n.toNat)", "writable(out, cap.toNat)", "separate(p, n.toNat, out, cap.toNat)")
+COPIED = "result.toInt >= 0 -> same(out, p + 2, result.toNat) /\\ result.toNat <= cap.toNat"
+
+
+def definition(source: str, name: str) -> str:
+    """The text of one definition in a rendered file, up to the next blank line."""
+    found = re.search(rf"^def {name}[ :].*?(?=\n\n)", source, re.MULTILINE | re.DOTALL)
+    assert found is not None
+    return found.group()
+
+
+def test_spelling_does_not_change_the_statement() -> None:
+    scene = Scene.of(*NEEDS)
+    typed = scene.question(ensures(COPIED))
+    symbols = ensures("(result.toInt ≥ 0) → (same(out, (p + 2), result.toNat)) ∧ (result.toNat ≤ cap.toNat)")
+    assert scene.question(symbols).property == typed.property
+    assert scene.question(typed.property) == typed
+    assert scene.statement(symbols) == scene.statement(ensures(COPIED)) == scene.statement(typed.property)
+
+
+@pytest.mark.parametrize(("text", "why"), [
+    ("result.toNat = serve.toNat", "serve"),
+    ("result.toNat = 0 theorem x : False := sorry", "cannot read"),
+    ("result.toNat = 0; axiom x : False", "cannot read"),
+    ("∀ i, result.toNat = i", "cannot read"),
+    ("True", "True"),
+    ("result = n", "toNat"),
+    ("result.toNat = result.toNat", "always true"),
+    ("result.toNat ≥ 0", "always true"),
+    ("result.toNat < 4294967296", "always true"),
+    ("result.toNat > 4294967295", "never true"),
+    ("result.toNat = n.toNat ∨ ¬(result.toNat = n.toNat)", "always true"),
+    ("result.toNat = n.toNat * 0", "always 0"),
+    ("result.toNat = n.toNat - n.toNat", "always 0"),
+    ("n.toNat = cap.toNat", "neither the result"),
+    ("n.toNat > cap.toNat ∧ n.toNat < cap.toNat → result.toNat = 1", ""),
+    ("result.toNat < n.toNat < cap.toNat", "chained"),
+    ("p < out ∧ result.toNat = 1", "pointers"),
+], ids=["unknown-name", "extra-command", "separator", "quantifier", "literal", "no-signedness", "same-sides",
+        "type-minimum", "type-maximum", "over-maximum", "excluded-middle", "times-zero", "minus-itself",
+        "input-only", "impossible-case", "chain", "pointer-order"])
+def test_expression_that_is_not_a_checkable_claim_is_refused(text: str, why: str) -> None:
+    with pytest.raises(NotRendered) as refused:
+        Scene.of(*NEEDS).statement(ensures(text))
+    assert refused.value.reason is V.UndecidedReason.PROPERTY_NOT_EXPRESSIBLE
+    assert why in refused.value.explanation
+
+
+@pytest.mark.parametrize("needs", [
+    ("n.toNat > 5", "n.toNat <= 5"),
+    ("n.toNat < 0",),
+    ("result.toNat = 1",),
+    ("length = buffer.size",),
+], ids=["contradiction", "impossible", "about-the-result", "outside-the-language"])
+def test_preconditions_that_allow_nothing_or_mean_nothing_are_refused(needs: tuple[str, ...]) -> None:
+    with pytest.raises(NotRendered, match="precondition"):
+        Scene.of(*needs).statement(NO_UB)
+
+
+@pytest.mark.parametrize(("changes", "reason"), [
+    ({"parameters": (("ext", "", "Ext"), *COPY)}, V.UndecidedReason.PROPERTY_NOT_EXPRESSIBLE),
+    ({"result_type": "Option Nat"}, V.UndecidedReason.TOOL_FAILURE),
+    ({"model_symbol": "Model.other.run"}, V.UndecidedReason.TOOL_FAILURE),
+], ids=["open-library-behaviour", "unknown-type", "unknown-module"])
+def test_model_that_cannot_be_called_is_refused(changes: dict[str, object], reason: V.UndecidedReason) -> None:
+    with pytest.raises(NotRendered) as refused:
+        Scene.of(**changes).statement(NO_UB)
+    assert refused.value.reason is reason
+
+
+@pytest.mark.parametrize("asked", [
+    NO_UB, ensures(COPIED), Property(T.GUARDED_EFFECT, effect="result.toInt = 0", guard="n.toNat ≥ 2"),
+    Property(T.BOUNDED_OUTPUT, measure="allocated()", bound="100"),
+], ids=lambda asked: str(asked.template))
+def test_only_a_normal_return_can_meet_a_statement(asked: Property) -> None:
+    """A copy that breaks both the bounds and the overlap rule is reported as a bounds fault only.
+
+    So no statement may ask for the absence of one kind of fault. Every outcome that the support
+    library has, apart from a normal return, makes ``Holds`` false.
+    """
+    source = Scene.of(*NEEDS).statement(asked).source
+    assert "| .ok r a => q r a\n  | _ => False" in definition(source, "returned'")
+    assert definition(source, "Holds").endswith("returned' (outcome fuel' mem' p n out cap) (Claimed mem' p n out cap)")
+    assert definition(source, "statement").endswith(
+        "∀ (mem' : CxxModel.Mem) (p : CxxModel.Ptr) (n : BitVec 64) (out : CxxModel.Ptr) (cap : BitVec 64), "
+        "Allowed mem' p n out cap →\n    ∃ fuel' : Nat, Holds fuel' mem' p n out cap")
+    outcomes = re.search(r"inductive Outcome .*?(?=\n\n)", SUPPORT.read_text(encoding="utf-8"), re.DOTALL)
+    assert outcomes is not None
+    assert (set(re.findall(r"^\s*\| (\w+)", outcomes.group(), re.MULTILINE))
+            == {"ok", *re.findall(r"^  \| \.(\w+).* => isFalse fun h => h$", source, re.MULTILINE)})
+
+
+def test_numbers_are_compared_without_wrapping() -> None:
+    """Each number is widened before it is multiplied. The product of two ``BitVec`` would wrap."""
+    source = Scene.of(parameters=SCALE).statement(ensures("result.toNat = count.toNat * each.toNat")).source
+    assert definition(source, "Claimed").endswith(
+        "((BitVec.toNat result' : Int) = ((BitVec.toNat count : Int) * (BitVec.toNat each : Int)))")
+
+
+def test_reading_memory_that_is_not_there_does_not_meet_a_claim() -> None:
+    claimed = definition(Scene.of().statement(ensures("result.toNat = u8(p) ∨ result.toInt < 0")).source, "Claimed")
+    assert "isSome = true" in claimed
+    allowed = definition(Scene.of("p = null ∨ u8(p) > 3").statement(NO_UB).source, "Allowed")
+    assert "isSome = true" in allowed
+
+
+def test_every_condition_in_the_claim_has_to_occur() -> None:
+    scene = Scene.of(*NEEDS)
+    assert scene.reading(claim(Target()), scene.frozen(claim(Target()))).must_occur == (
+        "At least one input is allowed. In the Lean text: satisfiable.",)
+    source = scene.statement(Property(T.GUARDED_EFFECT, effect="result.toInt = 0", guard="n.toNat ≥ 2")).source
+    assert "def situations : Nat := 2" in source
+    assert "Allowed mem' p n out cap" in definition(source, "exercised")
+
+
+def test_reading_states_what_is_assumed_claimed_and_left_out() -> None:
+    row = claim(Target(), cwe="CWE-20", statement="parse accepts a wrong length.", hint=None)
+    scene = Scene.of("plain(p, n.toInt)", "n.toNat = 16", "allocations_succeed")
+    reading = scene.reading(row, scene.frozen(row, ensures(COPIED), disputed_assumption_ids=("caller-length",)))
+    text = "\n".join(reading.lines)
+    for part in (
+        "parse (src/packet.cpp:11-20) returns normally after finitely many steps, without any undefined behaviour",
+        "In the exact notation: result.toInt ≥ 0 → same(out, p + 2, result.toNat) ∧ result.toNat ≤ cap.toNat",
+        "Precondition 2, which its author describes as \"need 1\", is used as: n (unsigned) equals 16.",
+        "every request for memory made during the call succeeds",
+        "THE FINDING DISPUTES IT",
+        "The returned value (signed) is at least 0. In the Lean text: Occurs 0.",
+        "Code outside these functions: parse, read_u16.",
+        "initialized(p, n): readable(p, n), and every one of the bytes has been written.",
+    ):
+        assert part in text
+    for hidden in ("caller-length", "p1", "It is where the failure would show", "chooser", row.claim_id):
+        assert hidden not in text
+    warned = "\n".join(reading.warnings)
+    for part in ("n is unsigned in the source (size_t) but is read as signed", "allows only one value: n.toNat = 16",
+                 "need memory to run out are assumed away", "Nothing is claimed when this is false: result.toInt ≥ 0"):
+        assert part in warned
+
+
+def test_reading_warns_about_a_second_way_to_meet_the_claim() -> None:
+    row = claim(Target(), cwe="CWE-20", hint=None)
+    scene = Scene.of(*NEEDS)
+    asked = ensures("result.toNat ≤ n.toNat ∨ result.toInt = -1")
+    assert any("more than one way" in text for text in scene.reading(row, scene.frozen(row, asked)).warnings)
+
+
+def test_reading_says_when_the_failure_was_chosen() -> None:
+    row = lead(Target())
+    scene = Scene.of(*NEEDS)
+    frozen = scene.frozen(row, claimed_error_kinds=(V.ModelErrorKind.OUT_OF_BOUNDS_READ,),
+                          derived_failure="parse reads past the end of p")
+    assert "The finding names no failure. This one was chosen for it: parse reads past the end of p" in scene.reading(
+        row, frozen).claimed
+
+
+def test_reading_records_input_limits_the_contract_does_not_list() -> None:
+    row = claim(Target())
+    shape = (("this_", "Reader *", "Ptr"), ("text", "const Text &", "Ptr"), ("n", "size_t", "BitVec 64"))
+
+    def gaps(*needs: str) -> tuple[str, ...]:
+        scene = Scene.of(*needs, parameters=shape)
+        frozen = scene.frozen(row)
+        reading = scene.reading(row, frozen)
+        assert not any(text in frozen.statement.source for text in reading.gaps)
+        return reading.gaps
+
+    assert [text.split(" is ")[0] for text in gaps()] == ["Input this_", "Input text"]
+    assert [text.split(" is ")[0] for text in gaps("plain(this_, 8) ∧ n.toNat < 4")] == ["Input text"]
+    # A condition that need not hold leaves the limit unrecorded.
+    assert len(gaps("n.toNat = 0 ∨ plain(text, 8)", "n.toNat = 0 → plain(this_, 8)")) == 2
+    assert gaps("plain(this_, 8)", "readable(text, 8)") == ()
+
+
+def test_reading_records_callers_whose_limits_the_contract_does_not_list() -> None:
+    called = Target(scope=("serve", "parse", "read_u16"))
+    row = claim(called)
+
+    def gaps(target: Target, *needs: str) -> tuple[str, ...]:
+        scene = Scene.of(*needs, target=target)
+        return scene.reading(row, scene.frozen(row)).gaps
+
+    unlisted, = gaps(called)
+    assert "is called by serve. No precondition records what they pass" in unlisted
+    assert gaps(called, "n.toNat < 4") == ()
+    # Code outside the component may call an entry point with anything.
+    assert gaps(Target()) == ()
+
+
+def test_reading_is_refused_for_a_changed_statement() -> None:
+    row, scene = claim(Target()), Scene.of(*NEEDS)
+    frozen = scene.frozen(row)
+    weaker = replace(frozen.statement, source=frozen.statement.source.replace("| _ => False", "| _ => True"))
+    assert weaker != frozen.statement
+    with pytest.raises(ValueError, match="not what"):
+        scene.reading(row, replace(frozen, statement=weaker))

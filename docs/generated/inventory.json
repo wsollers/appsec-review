@@ -5092,6 +5092,27 @@
       "tool_manifest": "containers/tools/cve-bin-tool/tool.toml",
       "version": "3.4"
     },
+    "tool-esbmc": {
+      "acquire": "containers/tools/esbmc/acquire_assets.sh",
+      "architectures": [
+        "linux/amd64"
+      ],
+      "assets_lock": "containers/tools/esbmc/assets.lock.json",
+      "build_args": {
+        "TOOL_VERSION": "8.9"
+      },
+      "context": "containers/tools/esbmc",
+      "dependencies": [],
+      "dockerfile": "Dockerfile",
+      "id": "tool-esbmc",
+      "kind": "tool",
+      "manual": true,
+      "purpose": "Bounded C/C++ model checking with a Clang front end for C++11 through C++20 sources; no Lean proof authority.",
+      "state": "enabled",
+      "tag": "appsec-review/tool-esbmc:8.9",
+      "tool_manifest": "containers/tools/esbmc/tool.toml",
+      "version": "8.9"
+    },
     "tool-exe-viewer": {
       "architectures": [
         "linux/amd64"
@@ -6010,6 +6031,7 @@
       "tool-clangd-indexer": "symbols_and_calls",
       "tool-cppcheck": "scanner_observations",
       "tool-cve-bin-tool": "dependencies_and_advisories",
+      "tool-esbmc": "scanner_observations",
       "tool-exe-viewer": "artifacts_and_binary",
       "tool-ghidra": "artifacts_and_binary",
       "tool-git": "history",
@@ -47393,8 +47415,8 @@
   "schema": "appsec-review/docs-inventory/1",
   "source_hashes": {
     "appsec-review.toml": "bb3ea7e25662c8399f8c4b8afa4c4d9c3d688cdd5c786f04097662d36de3437a",
-    "containers/catalog.toml": "64336fdafa93e0e1e9ee35fd3daa77dfda468ca3a310be3d723fc2911a15c2cf",
-    "docs/intelligence-buckets.json": "6d88aca3eaff74e27181fa821b08942d23d120f6b47cc39971baeb9112f2adf0",
+    "containers/catalog.toml": "04576198f6fbff36e95d6e8ddd7d0e286be0fe970b215fb75fe32a365cf6138c",
+    "docs/intelligence-buckets.json": "80b909059a4cd3729b554a0e2aa0e28a22180472b67ed3898b9393ff7227cfaf",
     "pipeline/guidance/registry.json": "7f7f18d032eac781b1d4467a06753197cb34ed2d32ae8156f701142daadbb172",
     "src/appsec_review/__init__.py": "e8ee360d5e72b7f3ad9bf9b84ca9b734b76a9f9d2cf9730e4eabb11121ce692c",
     "src/appsec_review/__main__.py": "6eb6f048c25e857f17755bbc341b70b7184cb4026b743fba3eaecc6951f65fc3",
@@ -47944,11 +47966,14 @@
     "src/appsec_review/lean/determination/claims.py": "2e35286995680e7ef0ccc13adcc3656045009f805b12003988b2641c078fc0bd",
     "src/appsec_review/lean/determination/component.py": "a8c79d1d95fe364fdb7e381f3905fe8c3294586e4d3fd258e4a632a7485d237f",
     "src/appsec_review/lean/determination/dependencies.py": "f7638602f7d8f539c6f53cbd57fd95e6872485b98744085789b97d1d652137af",
+    "src/appsec_review/lean/determination/expressions.py": "4d1bdf1480d9185dadbbf6330579427423df0c90e4e69f6ef6cf72d1b5e2c2c9",
     "src/appsec_review/lean/determination/identity.py": "c564e6d09d5ff53568397379d375ea7475c6a898decaf84502822124f1816022",
     "src/appsec_review/lean/determination/intake.py": "1dbf8d63b681254bb25be7b5f20feb27fa09f67c178f536a1c7e0e900441ea77",
     "src/appsec_review/lean/determination/inventory.py": "d462e73f2bd9dd5c31848a0123c4dc34217699cbc426ee56949a212be1ae52d5",
+    "src/appsec_review/lean/determination/mapping.py": "7658e69fece3101a4ce96f3d7c7e6384ad27f76e80fa63672bf160eb847cea4c",
     "src/appsec_review/lean/determination/model.py": "483311960ab8c1c287ce8baf516537ce3a4fc2129c875315bfb58016f47c5e49",
     "src/appsec_review/lean/determination/proposition.py": "a41f0093c342742dffe467d94b56c7def702d036c9b9eda7993ace11567f3721",
+    "src/appsec_review/lean/determination/render.py": "2b206b82bfabd5a8a1256d39c66c90c459f3ef047346211f56899fc432c0b4d7",
     "src/appsec_review/lean/determination/result.py": "4b6d64b727467069b0f75ea53f35e31faced71134286e49dbcd753a3552c7622",
     "src/appsec_review/lean/determination/reuse.py": "05f2d95687b99840a182b2e69aca4e2777f842044aca877bec9d4c1b611a4db5",
     "src/appsec_review/lean/determination/rounds.py": "c901d8ff62fdf21d92d816e03058d17b06e041559d536a8b5b400b03dd926e92",
