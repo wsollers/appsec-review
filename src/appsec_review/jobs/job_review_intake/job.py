@@ -178,21 +178,25 @@ def required_models(document: Mapping[str, Any]) -> tuple[list[dict[str, Any]], 
     """Split the configured provider/model pairs into those a run can use and those it cannot.
 
     A pair is required when the model setting is enabled and the owning job is enabled
-    (``runtime.selection.resolved_job_is_enabled``: ``jobs.<id>.settings.enabled`` is not ``false``). The rest are recorded with the reason they
+    (``runtime.selection.resolved_job_is_enabled``: ``jobs.<id>.settings.enabled`` is not ``false``)
+    and, in a collection-only run, part of its frozen graph. The rest are recorded with the reason they
     are not required, so a connectivity gate never blocks a review on a model only a disabled job
     or a disabled model setting names, and the handoff still shows every configured pair.
     """
     from appsec_review.runtime.selection import resolved_job_is_enabled
     jobs = document.get("jobs", {})
+    graph = document.get("collection_graph")
     required: list[dict[str, Any]] = []
     not_required: list[dict[str, Any]] = []
     for item in configured_models(document):
         job = jobs.get(item["job_id"], {}) if isinstance(jobs, Mapping) else {}
         job_enabled = resolved_job_is_enabled(item["job_id"], job if isinstance(job, Mapping) else {})
-        if item["enabled"] and job_enabled:
+        collected = graph is None or item["job_id"] in graph
+        if item["enabled"] and job_enabled and collected:
             required.append(item)
         else:
-            reason = "job disabled" if not job_enabled else "model setting disabled"
+            reason = ("job disabled" if not job_enabled else
+                      "model setting disabled" if not item["enabled"] else "job outside the collection graph")
             not_required.append({**item, "reason": reason})
     return required, not_required
 

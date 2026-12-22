@@ -56,6 +56,15 @@ def test_required_models_distinguishes_disabled_jobs_and_disabled_settings():
     ]
 
 
+def test_a_collection_run_requires_only_the_models_of_its_own_graph():
+    settings = {"settings": {"model": {"provider": "p", "model": "m"}}}
+    document = {"jobs": {"job_a": settings, "job_review": settings}, "collection_graph": {"job_a": []}}
+    assert intake.required_models(document) == (
+        [model()], [model("job_review", reason="job outside the collection graph")])
+    del document["collection_graph"]
+    assert intake.required_models(document) == ([model(), model("job_review")], [])
+
+
 def test_repository_model_tables_are_discovered_without_loading_host_configuration():
     import tomllib
     from appsec_review import inference

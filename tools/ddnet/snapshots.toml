@@ -1,0 +1,50 @@
+# DDNet snapshots. Add an entry to move to the user's fork or to a later commit; do not edit an entry
+# that already has results. Every snapshot has its own checkout, images, configuration and runs.
+schema = "appsec-review/ddnet-snapshots/1"
+target = "ddnet"
+repository_url = "https://github.com/ddnet/ddnet.git"  # an entry may override this, e.g. with a fork
+
+# Six tree objects from DDNet's early history have zero-padded file modes, which Git's strict checks
+# reject. Only these are exempt; every other object is still checked.
+fsck_exempt = [
+  "411ebc45beade8a2fe55914e7667b795f5e29bf2",
+  "842a9b81fa1120e6c874d8d4cda8925ed2551a3e",
+  "8c3b580e9c94e88af71a0741005fa37b5e560e51",
+  "b23abaab47a81ca8a22441d66c4e5d24d9d29866",
+  "b9afd1807f0256a6c34cf1e0a87ca72026fdd74e",
+  "ef726cdbc13e62798213b118a7be991b99fec355",
+]
+
+[facts]
+# Run IDs are YYYY-MM-DD-NNNN and are numbered per checkout, so a run here could repeat an ID of the
+# live stack. DDNet runs therefore start at this number.
+first_run_serial = 9001
+# Limits raised for the full client and server build.
+project_build_timeout_seconds = 7200
+codeql_database_timeout_seconds = 7200
+codeql_query_timeout_seconds = 3600
+codeql_threads = 4
+codeql_ram_mb = 8192
+
+[github_scan]
+# Reproduces .github/workflows/codeql-analysis.yml with the pinned CodeQL release on this snapshot's
+# build image. ubuntu-latest builds with GCC. The workflow's Python scan is not reproduced.
+cpus = 4
+memory_gb = 12
+ram_mb = 8192
+cmake = ["-DCMAKE_BUILD_TYPE=RelWithDebInfo", "-DANTIBOT=ON", "-DMYSQL=ON", "-DWEBSOCKETS=ON"]
+target = "everything"
+suites = { default = "cpp-code-scanning.qls", extended = "cpp-security-extended.qls" }
+
+[snapshots."20.2.1"]
+commit = "176fc2f9ab85ace703c6ec10da0249b01995ba94"
+tree = "265aace6c09936e4f0c82cd6adb88605debe43c0"
+libs_commit = "c0e6703fbcdbe03df2f26875427ec3951ce4ec21"
+committed = 2026-10-27
+
+[snapshots."2026-03-05"]
+# Earlier master snapshot, for testing upkeep across changes.
+commit = "47c7f4ca7cab28235ca0c2d6862850a8a01be6e9"
+tree = "d795f2ea101de9bf7dede69c2800446bd89a56dc"
+libs_commit = "642cf04cd51d620787bffcfa736a05fd8a4df612"
+committed = 2026-03-05
