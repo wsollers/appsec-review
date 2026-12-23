@@ -211,4 +211,4 @@ max_input_tokens = 200000
 max_output_tokens = 32000
 max_queries = 0
 max_turns = 2
-timeout_seconds = 600
+timeout_seconds = 900

@@ -48,7 +48,7 @@ DEBUG = """!llvm.dbg.cu = !{{!0}}
 !3 = !DISubroutineType(types: !4)
 !4 = !{{!5, !5}}
 !5 = !DIBasicType(name: "unsigned int", size: 32, encoding: DW_ATE_unsigned)
-!6 = !DIFile(filename: "/usr/include/lib.h", directory: "/target")
+!6 = !DIFile(filename: "/usr/bin/../include/lib.h", directory: "/target")
 """
 
 
