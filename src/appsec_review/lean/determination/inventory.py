@@ -38,6 +38,9 @@ class FunctionFingerprint:
     header. It stays listed because target code depends on it, but it is never target code. A
     function without any compiled body is named in ``external_callees`` instead.
     ``compiler_generated`` marks a function nobody wrote, such as an implicit destructor.
+
+    ``unit`` is set when the linkage name alone is ambiguous. It is a compiled file, or the header of a
+    function that every unit has its own equal copy of.
     """
 
     linkage_name: str

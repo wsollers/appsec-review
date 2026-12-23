@@ -492,7 +492,8 @@ class Question:
     @property
     def versions(self) -> tuple[Question, ...]:
         """One question for each compiled version the statement covers, its own function first."""
-        frozen, keys = self.proposition, {row.function_id: (row.unit, row.linkage_name) for row in self.functions}
+        frozen, homes = self.proposition, self.comparer.library.project.homes
+        keys = {row.function_id: homes.get(row.key, (row.unit, row.linkage_name)) for row in self.functions}
         out = []
         for name in frozen.stated_functions:
             unit, symbol = self.key if name == (self.version or frozen.function_id) else keys[name]
@@ -505,8 +506,9 @@ class Question:
         """How much a native call that starts at a function shows about the component."""
         row = self.contract.function(start.function_id)
         unit, symbol = start.key
+        shared = self.comparer.library.project.written_in.get(start.key)
         entered = (row is not None and row.role is FunctionRole.ENTRY and row.linkage_name in (None, symbol)
-                   and row.unit in (None, unit))
+                   and row.unit in (None, unit, shared))
         return ReproductionLevel.COMPONENT_ENTRY if entered else ReproductionLevel.FUNCTION_HARNESS
 
     def limited(self, start: Entry) -> bool:
@@ -1444,7 +1446,7 @@ def edited(question: Question, edit: Edit, folder: Path) -> Comparer:
                       folder / "capture", {TARGET.rstrip("/"): TARGET.rstrip("/")}, mounts)
         # What the contract keeps outside the model stays outside, so only the edit makes a difference.
         project = Project(library.project.boundary, dict(library.project.units))
-        project.know(library.project.ambiguous, library.project.local)
+        project.know_as(library.project)
         for u in changed:
             project.add_unit(u.path, new.units[u.path].text())
     except (CaptureError, IRSyntaxError) as e:

@@ -387,7 +387,7 @@ def boundary_sources(
     if unknown := sorted(chosen - {*bodies, *(s for unit in program.digests.values() for s in unit.m.declares)}):
         raise ManifestError(
             f"the build has no such functions: {', '.join(unknown[:10])}. The name of a function that only its own "
-            "file can call ends with @ and the file"
+            "file can call ends with @ and the file it is in"
         )
     described = {symbol for symbol in bodies if assumption_name(symbol) in ids}
     if modeled := sorted(described - chosen):
