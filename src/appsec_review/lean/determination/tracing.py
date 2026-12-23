@@ -27,13 +27,25 @@ def _on_lines(place: SourceLocation, graph: CallGraph) -> list[FunctionFingerpri
             and row.start_line <= last and first <= row.end_line]
 
 
-def functions_at(place: SourceLocation, graph: CallGraph) -> set[str]:
-    """Every compiled target definition at a location, including each instantiation of a template.
+def _containing(place: SourceLocation, graph: CallGraph) -> list[FunctionFingerprint]:
+    """The functions that have code written at a location outside their own lines."""
+    first, last = place.start_line, _last_line(place)
+    if first is None or last is None:
+        return []
+    return [row for row in graph.inventory.functions if any(
+        code.source_path == place.path and code.start_line <= last and first <= code.end_line
+        for code in row.code_elsewhere)]
 
+
+def functions_at(place: SourceLocation, graph: CallGraph) -> set[str]:
+    """Every compiled definition with target code at a location, including each instantiation of a template.
+
+    At the initial value of a member these are the constructors that store it, and at a default
+    argument also the callers that leave the argument out.
     A function the location names is included even when its lines do not match, because the claim
     may be about either. One without lines can be found only by name.
     """
-    rows = _on_lines(place, graph)
+    rows = [*_on_lines(place, graph), *_containing(place, graph)]
     elsewhere = place.function is not None and all(row.qualified_name != place.function for row in rows)
     named = [row for row in graph.inventory.functions
              if row.in_target and place.function is not None and row.qualified_name == place.function
