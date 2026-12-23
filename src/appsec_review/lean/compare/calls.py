@@ -153,11 +153,14 @@ def native_symbols(names: Mapping[str, str], wrapped: Mapping[str, int] = Mappin
     return "\n".join([*lines, "const LxSymbol lx_symbols[] = {", ",\n".join([*rows, "{nullptr, nullptr}"]), "};", ""])
 
 
-def lean_driver(entries: Sequence[Entry], imports: Sequence[str], limit: int, described: Sequence[str] = ()) -> str:
+def lean_driver(
+    entries: Sequence[Entry], imports: Sequence[str], limit: int, described: Sequence[str] = (), choosing: bool = False
+) -> str:
     """A Lean program that runs every entry on the cases of a file. ``described`` names the modules with
-    descriptions of functions outside the models, against which it checks their calls."""
+    descriptions of functions outside the models. It checks their calls against them or, when ``choosing``,
+    makes up the answers of these functions and writes only those."""
     used = [*sorted(set(imports)), *described]
-    out = ["import CxxModel.Answers", *(f"import {m}" for m in used), "", "open CxxModel", ""]
+    out = [f"import CxxModel.{'Choose' if choosing else 'Answers'}", *(f"import {m}" for m in used), "", "open CxxModel", ""]
     def open_calls(m: LeanModule | None) -> bool:
         return m is not None and m.needs_ext
 
@@ -203,8 +206,9 @@ def lean_driver(entries: Sequence[Entry], imports: Sequence[str], limit: int, de
     out.append('  | _, _ => M.stuck "case does not fit the function" default')
     out += ["", "def constants : List (String × Block) :="]
     out.append("  " + (" ++ ".join(f"{m}.globals" for m in sorted(set(imports))) or "[]"))
-    out += ["", "def described : List Answers.Description :="]
-    out.append(f"  [{', '.join(f'{m}.description' for m in described)}]")
+    kind, name, start = ("Choose.Rule", "rule", "Choose.main") if choosing else ("Answers.Description", "description", "Answers.main")
+    out += ["", f"def described : List {kind} :="]
+    out.append(f"  [{', '.join(f'{m}.{name}' for m in described)}]")
     out += ["", "def main (args : List String) : IO UInt32 :="]
-    out += [f"  Answers.main table described constants {limit} args", ""]
+    out += [f"  {start} table described constants {limit} args", ""]
     return "\n".join(out)

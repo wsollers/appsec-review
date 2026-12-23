@@ -163,6 +163,8 @@ class Case:
     used: frozenset[int] = frozenset()
     #: Functions outside the model whose calls the native build records.
     outside: Set[str] = frozenset()
+    #: Why the model chose no answer for its last call, if the case brings its answers along.
+    unanswered: str = ""
 
 
 @dataclass(frozen=True)
@@ -557,7 +559,7 @@ def judge_calls(native: Run, model: Run, case: Case) -> Verdict | None:
         if why:
             return Verdict("mismatch", why)
         if there.answer is None:
-            return Verdict("inconclusive", f"{name} did not come back from the call")
+            return Verdict("inconclusive", case.unanswered or f"{name} did not come back from the call")
         if there.answer.status == "lost":
             return Verdict("inconclusive", f"no answer can hold what {name} did: {there.answer.detail}")
     if unknown := unrecorded(model, len(native.calls), case):

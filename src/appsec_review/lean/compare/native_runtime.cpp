@@ -763,6 +763,8 @@ static void run_case() {
     }
   }
 
+  g_answers = number();
+
   const LxFunction &f = lx_functions[fn];
 #if !LX_MEMORY
   // The sanitizer handles SIGABRT and SIGILL. Any other report already says what went wrong.
