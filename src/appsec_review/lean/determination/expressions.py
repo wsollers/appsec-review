@@ -359,9 +359,11 @@ def scan' (m : {MEM}) (p s : {POINTER}) (vs : List {VALUE}) : Bool :=
     !o.kind.writable && disjoint' ((s, (n : Int) + 1) :: l) && l.all fun (q, k) => writable' m q k && aligned' m q k
   | _, _, _ => false""", ("object'", "length'", "places'", "disjoint'", "writable'", "aligned'")),
     "takenFirst'": (f"""\
-/-- `m` with the first `n` of these places as they are in `a`. -/
+/-- `m` with those of these places as they are in `a` that a function like `sscanf` can have changed if it returned `n`:
+the first `n`. With -1 it can have stopped after any of them, so then it is all from the first on that are set in `a`. -/
 def takenFirst' (m a : {MEM}) (n : Int) (l : List ({POINTER} × Int)) : {MEM} :=
-  (l.take n.toNat).foldl (fun m (p, k) => taken' m a p k) m""", ("taken'",)),
+  (if n < 0 then l.takeWhile fun (p, k) => plain' a p k else l.take n.toNat).foldl (fun m (p, k) => taken' m a p k) m""",
+                    ("plain'", "taken'")),
     "assigned'": (f"""\
 /-- Whether a function like `sscanf` can have returned `n` and left `a`, if its format stores to these places: `n` is
 -1 or a number of places, and the first `n` of them are set. -/

@@ -32,6 +32,8 @@ as a hypothesis whose ``lean_expr`` is a list of clauses separated by ``;``::
                        place it stores to can be written, and if no two of them share a byte, or one of them
                        and the text at S. The call then returns a number n from -1 to the number of
                        conversions. It changes the first n places, each to some number, and none after them.
+                       With -1 that can be any number of places from the first on, because glibc also
+                       returns it when it runs out of memory after it has stored some.
                        So the use of a place that was never set stays an error unless n says that it is
                        set now. The only conversion that can be described is ``%lg``. The clause says all that
                        the call changes, so none that says more can stand next to it.
@@ -504,7 +506,7 @@ class Outside:
                f"In the exact notation: {show(self.covered)}")
         stored = None if self.scan is None else (
             f"the first n places that the conversions of the text at {say(self.scan.args[0])} store to (n is the "
-            "returned value)")
+            "returned value; with -1 it can be any number of them from the first on)")
         ranges = " and ".join(filter(None, (_ranges(self.changes), stored, self.frame.words)))
         way = ("never returns: it always throws an exception" if not self.returns else
                "returns or throws an exception" if self.throws else
@@ -531,9 +533,11 @@ class Outside:
                    "about memory is true when the exception leaves. Nothing is assumed about which exception it is"
                    f"{f', or about what {name} writes' if ranges else ''}.")
         elif self.scan is not None:
-            yield ("The returned n is a number from -1 to the number of conversions. With -1 nothing was stored. Each of the "
-                   "first n places holds some number, and nothing is assumed about which. Every later place keeps what it "
-                   "held before the call. If one of those was never set, a use of it makes the statement false.")
+            yield ("The returned n is a number from -1 to the number of conversions. Each of the first n places then holds "
+                   "some number, and nothing is assumed about which. Every later place keeps what it held before the call. "
+                   "If one of those was never set, a use of it makes the statement false. With -1, any number of places "
+                   "from the first on can hold a new number, because glibc also returns -1 when it runs out of memory after "
+                   "it has stored some. The others keep what they held.")
         elif self.ensures is None:
             yield f"Nothing is assumed about what {name} returns{' or writes' if ranges else ''}."
         if self.returns and self.ensures is not None:

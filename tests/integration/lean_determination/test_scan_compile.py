@@ -84,7 +84,13 @@ def both : Mem := pairs [37, 108, 103, 32, 37, 108, 103]
 def first : Mem := filled both A 8 (.val 1#8)
 def full : Mem := filled both A 16 (.val 1#8)
 example : PAIR.Answer0 both T F A B (.ok (.int 32 (-1#32)) both) := ⟨_, rfl, rfl, by decide⟩
+example : PAIR.Answer0 both T F A B (.ok (.int 32 (-1#32)) first) := ⟨_, rfl, rfl, by decide⟩
+example : PAIR.Answer0 both T F A B (.ok (.int 32 (-1#32)) full) := ⟨_, rfl, rfl, by decide⟩
+example : ¬ PAIR.Answer0 both T F A B (.ok (.int 32 (-1#32)) (filled both B 8 (.val 1#8))) := fun ⟨_, hr, h, _⟩ => by
+  cases hr; exact absurd (congrArg (fun m => m.dyn[1]!.data[8]!) h) (by decide)
 example : PAIR.Answer0 both T F A B (.ok (.int 32 0#32) both) := ⟨_, rfl, rfl, by decide⟩
+example : ¬ PAIR.Answer0 both T F A B (.ok (.int 32 0#32) first) := fun ⟨_, hr, h, _⟩ => by
+  cases hr; exact absurd (congrArg (fun m => m.dyn[1]!.data[0]!) h) (by decide)
 example : PAIR.Answer0 both T F A B (.ok (.int 32 1#32) first) := ⟨_, rfl, rfl, by decide⟩
 example : PAIR.Answer0 both T F A B (.ok (.int 32 2#32) full) := ⟨_, rfl, rfl, by decide⟩
 example : ¬ PAIR.Answer0 both T F A B (.ok (.int 32 1#32) full) := fun ⟨_, hr, h, _⟩ => by
@@ -95,7 +101,7 @@ example : ¬ PAIR.Returned0 both T F A B 3#32 full := by decide
 example : ¬ PAIR.Returned0 both T F A B (-2#32) both := by decide
 example (s : Site) : loadInt 1 A 1 s first = .ok 1#8 first := rfl
 example (s : Site) : loadInt 1 B 1 s first = .ub .uninitRead s := rfl
-example (m a : Mem) (p q r s : Ptr) (h : PAIR.Answer0 m p q r s (.ok (.int 32 (-1#32)) a)) :
+example (m a : Mem) (p q r s : Ptr) (h : PAIR.Answer0 m p q r s (.ok (.int 32 0#32) a)) :
     a = { m with calls := a.calls } := by
   obtain ⟨_, hr, h, _⟩ := h
   cases hr

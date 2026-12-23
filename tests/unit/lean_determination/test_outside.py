@@ -251,8 +251,9 @@ def test_reading_says_which_places_a_scan_changes() -> None:
     text = "\n".join(scene.reading(row, scene.frozen(row)).lines)
     for part in ("the text at arg2 is a constant and a scanf format that fits arg3 and arg4, and the text at arg1 ends in a zero",
                  "In the exact notation: scan(arg2, arg1)",
-                 "It may change the first n places that the conversions of the text at arg2 store to (n is the returned value), "
-                 "to anything", "Every later place keeps what it held before the call",
+                 "It may change the first n places that the conversions of the text at arg2 store to (n is the returned value; "
+                 "with -1 it can be any number of them from the first on), to anything",
+                 "Every later place keeps what it held before the call",
                  "scan(p, q): the bytes from p up to the first zero byte are a format for scanf",
                  "The manual of glibc does not say what happens then"):
         assert part in text
