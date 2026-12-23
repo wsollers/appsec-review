@@ -121,8 +121,8 @@ class Writing:
 
     def _reached(self, bodies: Iterable[Key]) -> list[Key]:
         """All compiled functions that can run during a call, the nearest first."""
-        if self._doubt:
-            raise Unclear(self._doubt)
+        if self.doubt:
+            raise Unclear(self.doubt)
         reached = dict.fromkeys(self.program.canonical(key) for key in bodies)
         pending = list(reached)
         for key in pending:
@@ -146,7 +146,7 @@ class Writing:
                 yield self.program.canonical(target)
 
     @cached_property
-    def _doubt(self) -> str:
+    def doubt(self) -> str:
         """Why nothing can be said about any function of this build, or an empty text."""
         program = self.program
         if program.incomplete:
@@ -182,24 +182,30 @@ class Writing:
                 self._read[key] = _Reader(fn, module, names, lambda symbol: bool(self.program.resolve(unit, symbol))).read()
             except (Unclear, IRSyntaxError, IndexError, KeyError) as problem:
                 why = str(problem) if isinstance(problem, Unclear) else "has a part that cannot be read here"
-                self._read[key] = Writes(escaped=frozenset(self._mentioned(unit, module.defines[name])), unclear=why)
+                self._read[key] = Writes(escaped=frozenset(self.mentioned(unit, module.defines[name])), unclear=why)
         return self._read[key]
 
     @cached_property
-    def escaped(self) -> frozenset[str]:
-        """The variables that a pointer from somewhere else can point into."""
+    def stored(self) -> frozenset[str]:
+        """The variables whose address is in another variable or in a constant from the start."""
         out: set[str] = set()
         for unit, digests in self.program.digests.items():
             module = digests.m
             for name, text in module.globals_text.items():
                 if not name.startswith("llvm."):
-                    out.update(self._mentioned(unit, [text]))
+                    out.update(self.mentioned(unit, [text]))
             for name in module.aliases:
                 out.update(self._named(unit).get(name, "").split())
+        return frozenset(out)
+
+    @cached_property
+    def escaped(self) -> frozenset[str]:
+        """The variables that a pointer from somewhere else can point into."""
+        out = set(self.stored)
         for key in self.program.by_key.values():
             unit, name = key
             # Reading a body can be slow, so ask first whether its unit has one of the variables.
-            if self._named(unit) and any(True for _ in self._mentioned(unit, self.program.digests[unit].m.defines[name])):
+            if self._named(unit) and any(True for _ in self.mentioned(unit, self.program.digests[unit].m.defines[name])):
                 out |= self._writes(key).escaped
         return frozenset(out)
 
@@ -219,7 +225,8 @@ class Writing:
             self._names[unit] = found
         return self._names[unit]
 
-    def _mentioned(self, unit: str, lines: Iterable[str]) -> Iterator[str]:
+    def mentioned(self, unit: str, lines: Iterable[str]) -> Iterator[str]:
+        """The variables in question that these lines of a unit name."""
         names = self._named(unit)
         if not names:
             return
