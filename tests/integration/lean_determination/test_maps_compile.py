@@ -90,7 +90,7 @@ example : BESIDE.Allowed (three 0 3) r := by unfold BESIDE.Allowed; decide +kern
 /-- A string whose text is in block `b`, and an empty one at byte `i` of block `b`. -/
 def long (b n : Nat) : List Byte := ptrBytes (.loc (.dyn b) 0) ++ num n 8 ++ num n 8 ++ gap 8
 def short (b i : Nat) : List Byte := ptrBytes (.loc (.dyn b) (i + 16)) ++ num 0 8 ++ num 0 1 ++ gap 15
-def letters (n : Nat) : Block := { kind := .new, data := (List.replicate n (.val 65#8) ++ num 0 1).toArray }
+def letters (n : Nat) : Block := { kind := .new, data := (List.replicate n (Byte.val 65#8) ++ num 0 1).toArray }
 def option (c : Nat) (up right : Ptr) (key value : List Byte) : Block :=
   { kind := .new, data := (num c 4 ++ gap 4 ++ ptrBytes up ++ ptrBytes .null ++ ptrBytes right ++ key ++ value).toArray }
 /-- Two options. The value of the second one has its text in block `b`. -/
@@ -109,11 +109,11 @@ example (m : Mem) : Decidable (SERVER.Allowed m r) := by infer_instance
 /-- A proof gets both strings of any entry from the condition, however many there are. -/
 theorem texts (m : Mem) (p : Ptr) (h : TEXTS.Allowed m p) : ∀ e ∈ entries m 64 p,
     (CxxObjects.string m e).isSome = true ∧ (CxxObjects.string m (CxxObjects.moved e 32)).isSome = true := by
-  obtain ⟨_, _, _, valid, each⟩ := h
+  obtain ⟨_, _, valid, _, each⟩ := h
+  have count : Determination.number' m (Determination.moved' p 40) 8 = some (entries m 64 p).length := entries_count valid
+  rw [count] at each
   exact (every_entry (C := fun e => (CxxObjects.string m e).isSome = true ∧ (CxxObjects.string m (CxxObjects.moved e 32)).isSome = true)
-    valid (entries_count valid)).mp fun i hi => each i (by
-      have : number' m (moved' p 40) 8 = some (entries m 64 p).length := entries_count valid
-      simpa [this] using hi)
+    valid (entries_count valid)).mp fun i hi => each i hi
 """
 
 
