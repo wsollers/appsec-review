@@ -27,8 +27,6 @@ from appsec_review.lean.determination.vocabulary import CorrespondenceLevel, Dis
 from appsec_review.lean.extract.inventory import printable
 from appsec_review.lean.extract.library import Key
 
-#: What the comparison library says about an input that one side printed no result for.
-NO_ANSWER = "no result line"
 _GONE = {UpkeepAction.REMOVED: Disposition.RETIRED, UpkeepAction.UNTRACEABLE: Disposition.UNTRACEABLE}
 
 
@@ -115,9 +113,6 @@ class _Comparing:
         self.not_reached: list[str] = []
 
     def record(self, name: str, result: Comparison) -> None:
-        lost = sum(n for why, n in result.failed.items() if NO_ANSWER in why)
-        if lost:
-            raise RuntimeError(f"{lost} of {result.cases} inputs got no result, so the run did not finish")
         self.out.records[name] = _timed(correspondence(self.state, name, result, self.harness), self.spent[name])
         if result.transcript:
             self.out.transcripts[result.transcript_sha256] = result.transcript

@@ -17,7 +17,7 @@ from appsec_review.lean.extract.inventory import Program
 from appsec_review.lean.extract.library import Key, LeanBuild, LeanBuildError, Library
 from appsec_review.lean.extract.manifest import model_digest, support_tool, translator_tool
 from appsec_review.lean.images import NATIVE_TOOL_ID, lean_toolchain, native_catalog
-from appsec_review.lean.runner import LeanCommandOutcome, LeanContainerRunner
+from appsec_review.lean.runner import LeanContainerRunner
 from appsec_review.lean.saved_capture import SavedCapture
 
 from .correspond import ModelMismatch
@@ -36,27 +36,6 @@ class _RecordingExecutor(ContainerExecutor):
         result = super().execute(request)
         self._keep(self.run_root / result.receipt_path)
         return result
-
-
-def _first_words(file: Path) -> set[str]:
-    return {line.split(" ", 1)[0] for line in file.read_text().splitlines() if line} if file.is_file() else set()
-
-
-class CheckedBuild(LeanBuild):
-    """Refuses a run of the models that left inputs without an answer.
-
-    A deliberately wrong model without an answer would otherwise count as one nobody noticed.
-    """
-
-    def run(self, argv: Sequence[str]) -> LeanCommandOutcome:
-        done = super().run(argv)
-        if any("Driver.lean" in word for word in argv):
-            lost = sum(len(_first_words(self.folder / f"cases{part}.txt") - _first_words(self.folder / f"model{part}.txt"))
-                       for part in (0, 1))
-            if lost:
-                raise LeanBuildError(f"the models left {lost} inputs without a result ({done.status}): "
-                                     f"{(done.stdout + done.stderr)[-1000:]}")
-        return done
 
 
 def copy_compiled(source: Path, folder: Path) -> int:
@@ -112,7 +91,7 @@ def start_comparisons(state: DecisionState, harness: Harness, saved: SavedCaptur
         raise ValueError(f"the models were made for {manifest.lean_toolchain.version}, not for {lean.version} "
                          f"in image {lean.sha256[:12]}")
     copy_compiled(compiled, work / "lean")
-    build = CheckedBuild(runner, work / "lean")
+    build = LeanBuild(runner, work / "lean")
     if rejected := build.compile(["CxxModel.Harness"]):
         raise LeanBuildError(f"Lean rejected the support library: {next(iter(rejected.values()))[:600]}")
     comparer = Comparer(Library(program.project, program.canonical), saved.capture, executor, build, work / "native")

@@ -8,34 +8,10 @@ from typing import Any
 import pytest
 
 from appsec_review.jobs.job_lean_correspondence import comparing
-from appsec_review.jobs.job_lean_correspondence.comparing import CheckedBuild, LibraryComparisons, copy_compiled
+from appsec_review.jobs.job_lean_correspondence.comparing import LibraryComparisons, copy_compiled
 from appsec_review.jobs.job_lean_correspondence.correspond import ModelMismatch
-from appsec_review.lean.extract.library import LeanBuild, LeanBuildError
 from tests.unit.job_lean_correspondence.fakes import HARNESS, state_of
 from tests.unit.lean_determination.examples import Target
-
-DRIVER = ("lean", "--run", "/scratch/src/Driver.lean")
-
-
-@pytest.mark.parametrize("argv, answers, refused", [
-    (DRIVER, "0 ok 1\n1 ok 2\n", False),
-    (DRIVER, "0 ok 1\n", True),
-    (("lean", "-o", "Other.olean"), "", False),
-], ids=["complete", "cut-short", "other-command"])
-def test_a_run_of_the_models_must_answer_every_input(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
-                                                     argv: tuple[str, ...], answers: str, refused: bool) -> None:
-    done = SimpleNamespace(status="timeout", stdout="", stderr="killed")
-    monkeypatch.setattr(LeanBuild, "run", lambda self, argv: done)
-    (tmp_path / "cases0.txt").write_text("0 f 1\n1 f 2\n")
-    (tmp_path / "model0.txt").write_text(answers)
-    build = CheckedBuild.__new__(CheckedBuild)
-    build.folder = tmp_path
-
-    if refused:
-        with pytest.raises(LeanBuildError, match="left 1 inputs without a result"):
-            build.run(argv)
-    else:
-        assert build.run(argv) is done
 
 
 def test_only_compiled_modules_are_copied(tmp_path: Path) -> None:

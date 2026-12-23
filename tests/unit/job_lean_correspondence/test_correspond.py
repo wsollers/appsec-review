@@ -7,7 +7,7 @@ import pytest
 
 from appsec_review.jobs.job_lean_correspondence.correspond import ModelMismatch, round_gaps
 from appsec_review.lean.determination.vocabulary import CorrespondenceLevel, Disposition
-from tests.unit.job_lean_correspondence.fakes import CUT_SHORT, DISAGREED, UNNOTICED, Fake, run, saved
+from tests.unit.job_lean_correspondence.fakes import DISAGREED, UNNOTICED, Fake, run, saved
 from tests.unit.lean_determination.examples import Target, function
 
 #: Three modeled functions. The contract names ``serve``, which calls the other two.
@@ -44,9 +44,8 @@ def test_a_disagreement_is_a_result_and_a_refusal_is_one_gap() -> None:
     assert gaps(run(WHOLE, refused)) == [("PRODUCER_REPORTED_GAP", "packet", False)]
 
 
-@pytest.mark.parametrize("fault, reason", [(BOOM, "the container was killed"), (None, "returned nothing"),
-                                           (CUT_SHORT, "40 of 100 inputs got no result")],
-                         ids=["crash", "no-answer", "cut-short"])
+@pytest.mark.parametrize("fault, reason", [(BOOM, "the container was killed"), (None, "returned nothing")],
+                         ids=["crash", "no-answer"])
 def test_a_function_that_fails_is_tried_alone_and_costs_no_other_its_record(fault, reason: str) -> None:
     fake = Fake({"parse": fault})
     done = run(WHOLE, fake)

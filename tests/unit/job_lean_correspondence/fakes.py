@@ -1,7 +1,6 @@
 """Comparisons that do as they are told, for the small target of the determination examples."""
 from __future__ import annotations
 
-from collections import Counter
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
@@ -32,7 +31,6 @@ def compared(symbol: str, **changes: Any) -> Comparison:
 
 DISAGREED = {"values": 99, "mismatches": [("0", "the model says 1 and the code says 2")], "mismatch_count": 1}
 UNNOTICED = {"controls": [ControlResult("flipped sign", True, True), ControlResult("no check", False, True)]}
-CUT_SHORT = {"values": 60, "failed": Counter({"model: no result line": 40})}
 
 
 @dataclass
