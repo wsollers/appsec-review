@@ -1100,7 +1100,7 @@ class Contradiction:
 class DescriptionBasis:
     """What was tested, in which code, and with what. A later round needs it to tell which description a contradiction counts against.
 
-    ``description_sha256`` covers only what a call can contradict: the function and the Lean text about it.
+    ``description_sha256`` covers only what a call can contradict: the function, whatever its type, and the Lean text.
     ``code_sha256`` and ``environment_sha256`` are those of the correspondence record. Null is unknown.
     """
 

@@ -368,16 +368,23 @@ Apply the [four walk checks](../processes/walk-charter.md#5-accepting-a-job-the-
 ## Resume and invalidation
 
 `previous_rounds` in the settings of `job_lean_model_generation` names the saved round of each contract.
-A record is kept unchanged, with the same hash, while its function, its model, the contract entries it
-depends on, the Lean toolchain, the compiler, the image and the three comparison settings are the same.
-Anything else is compared again, and the new record has a new identity. A later job then has to decide
+A record is kept unchanged, with the same hash, while all of these are the same:
+
+- its function and its model;
+- the functions that the contract names as possible targets of a pointer (`is_function` in the function's
+  preconditions, in the assumptions behind them, in the invariants it keeps, or in a description of an outside
+  function), and the code of these functions;
+- the list of functions without a model, because no input leads a pointer to one of them;
+- the Lean toolchain, the compiler, the image and the three comparison settings.
+
+Otherwise the function is compared again, and the new record has a new identity. A later job then has to decide
 again everything that used the old one.
 
-A new or changed assumption does not change a record whose answers came from the real functions. For a kept record,
-the job also keeps what its calls said about the same assumption. If that is missing from the saved round, the
-function is compared again, because a missing result does not mean that the calls fit. The record stays as it was in
-all but two cases: the model and the code disagree this time, or the function could not be compared before and now
-can. The second case happens when a new assumption makes chosen answers possible.
+Other changes to the text of an assumption do not change a record whose answers came from the real functions. For a
+kept record, the job also keeps what its calls said about the same assumption. If that is missing from the saved
+round, the function is compared again, because a missing result does not mean that the calls fit. The record stays as
+it was in all but two cases: the model and the code disagree this time, or the function could not be compared before
+and now can. The second case happens when a new assumption makes chosen answers possible.
 
 A record with chosen answers is not kept if the Lean text they were chosen from has changed, or if the saved round
 does not say what the text was. The new result replaces it, even if that is `none`.

@@ -10,6 +10,7 @@ from typing import Any, ClassVar
 from appsec_review.storage.atomic import canonical_json_sha256
 
 from ._fields import Document, Fields, optional_field, plain, unique_by
+from .expressions import function_names
 from .identity import Dependency, DocumentRef, SnapshotRef, read_dependencies
 from .libraries import (
     LIMIT_PREFIX,
@@ -347,6 +348,12 @@ class ExternalAssumption:
         needed = _PINS.get(self.kind)
         return (bool(self.describes) and all(item.sha256 is not None for item in self.describes)
                 and (needed is None or any(item.kind in needed for item in self.describes)))
+
+    @property
+    def function_names(self) -> tuple[str, ...]:
+        """The functions that its formal texts name with ``is_function(...)``."""
+        texts = (self.lean_expr, *(row.lean_expr for row in (self.keepers.wordings if self.keepers else ())))
+        return tuple(dict.fromkeys(name for text in texts if text for name in function_names(text)))
 
     @property
     def text_sha256(self) -> str:
@@ -809,6 +816,23 @@ class ComponentContract(Document):
 
     def function(self, function_id: str) -> ContractFunction | None:
         return next((row for row in self.functions if row.function_id == function_id), None)
+
+    def callback_names(self, function_id: str) -> tuple[str, ...]:
+        """The functions that a pointer can lead to when this function starts, as the contract names them.
+
+        They come from its own preconditions, from the assumptions these rest on, and from the invariants it has
+        to keep. What the contract says about outside functions can hand out a pointer anywhere, so every function
+        of the contract gets those names.
+        """
+        item = self.function(function_id)
+        if item is None:
+            return ()
+        used = {name for row in item.preconditions for name in row.assumption_ids}
+        return tuple(sorted({
+            *(name for row in item.preconditions if row.lean_expr for name in function_names(row.lean_expr)),
+            *(name for row in self.assumptions
+              if row.assumption_id.startswith("external:") or row.assumption_id in used
+              or row.keepers and function_id in row.keepers.listed for name in row.function_names)}))
 
     def interface(self, interface_id: str) -> OutsideInterface | None:
         return next((row for row in self.interfaces if row.interface_id == interface_id), None)
