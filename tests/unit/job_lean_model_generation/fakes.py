@@ -12,9 +12,10 @@ not compile.
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import hashlib
 from pathlib import Path
+import posixpath
 import re
 from typing import Any
 
@@ -136,13 +137,22 @@ class FakeNative:
     """``files`` are the libraries of the image, or why they can't be read.
 
     ``comparisons`` has the commands of each compiler run for the comparison with the build. These runs fail
-    with ``broken``, if it is given.
+    with ``broken``, if it is given. ``configured`` has what CMake says about the project in each folder, as
+    ``cmake`` makes it, and ``images`` has the tools of other images.
     """
 
     image: OutsideSource = IMAGE
     files: tuple[LinkedLibrary, ...] | CaptureError = ()
     broken: Exception | None = None
     comparisons: list[list[tuple[str, ...]]] = field(default_factory=list)
+    configured: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
+    images: Mapping[str, FakeNative] = field(default_factory=dict)
+
+    def configure(self, source_root: Path, root: str, case: Path) -> Mapping[str, Any]:
+        return self.configured[root]
+
+    def in_image(self, tool_id: str) -> FakeNative:
+        return replace(self.images[tool_id], configured=self.images[tool_id].configured or self.configured)
 
     def capture(self, project: Project, work: Path) -> Capture:
         work.mkdir(parents=True, exist_ok=True)
@@ -183,6 +193,21 @@ class FakeNative:
             text = preprocessed((project.source_root / path).read_text("utf-8"), argv)
             found.append(CaptureError(text.strip()) if text.startswith("error") else compiled_form(path, text))
         return found
+
+
+def cmake(root: str, programs: Mapping[str, Mapping[str, Sequence[str]]], tests: Collection[str] = ()) -> dict[str, Any]:
+    """What CMake says about the project in ``root``. ``programs`` has the files of each program, each with its options.
+
+    CTest runs the programs ``tests``.
+    """
+    commands = [{"directory": "/scratch/build", "file": f"/target/{path}", "output": f"CMakeFiles/{name}.dir/{path}.o",
+                 "command": " ".join(["/usr/bin/clang++-18", *options, "-o", f"CMakeFiles/{name}.dir/{path}.o", "-c",
+                                      f"/target/{path}"])} for name, files in programs.items() for path, options in files.items()]
+    targets = [{"id": f"{name}::@", "name": name, "type": "EXECUTABLE", "installed": False, "artifacts": [name],
+                "sources": [posixpath.relpath(path, root) for path in files], "dependencies": []}
+               for name, files in programs.items()]
+    return {"exit_code": 0, "output": "", "commands": commands, "targets": targets,
+            "tests": [f'add_test([=[{name}]=] "/scratch/build/{name}")\n' for name in tests]}
 
 
 @dataclass
