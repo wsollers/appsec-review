@@ -19,7 +19,7 @@ from .intake import SourceClaims
 from .inventory import CallGraph
 from .tracing import FollowedClaim, functions_at
 from .upkeep import ClaimCase, claim_cases, uncovered_cases
-from .vocabulary import TraceStatus
+from .vocabulary import ClaimGap, TraceStatus
 
 CARRIED_SOURCE_PREFIX = "previous-round-"
 _AGAIN = re.compile(r"\.again-\d+$")
@@ -82,6 +82,19 @@ def _is_lost(followed: FollowedClaim) -> bool:
 
 def _same_source(one: SnapshotRef | None, other: SnapshotRef | None) -> bool:
     return one is not None and other is not None and one.same_source(other)
+
+
+def _is_of_other_text(claim: Claim) -> bool:
+    """Whether the claim has no place in the source that has the text it was reported for."""
+    return ClaimGap.LOCATION_NOT_IN_SNAPSHOT in claim.gaps
+
+
+def _confirmed(claim: Claim, report: Claim) -> Claim:
+    """The claim without the remark that its source is not confirmed, if this report confirms it."""
+    remark = ClaimGap.SOURCE_VERSION_NOT_CONFIRMED
+    if remark in report.gaps or _is_of_other_text(report) or not _same_source(report.snapshot, claim.snapshot):
+        return claim
+    return replace(claim, gaps=tuple(gap for gap in claim.gaps if gap is not remark))
 
 
 def _stem(claim_id: str) -> str:
@@ -165,6 +178,9 @@ class _Joiner:
         if _is_lost(followed) and any(is_located(report, graph) for graph in self.graphs):
             # Only this report can still be decided, so it must not disappear into a lost claim.
             return False
+        if _is_of_other_text(report) and not _is_of_other_text(followed.claim):
+            # The report's line numbers are those of other source, so they say nothing about this claim.
+            return self._is_same_record(report, earlier)
         return (self._is_same_record(report, earlier)
                 or (_same_source(report.snapshot, earlier.snapshot) and _lines(report) == _lines(earlier))
                 or report.content_sha256 in (earlier.content_sha256, followed.claim.content_sha256)
@@ -189,10 +205,10 @@ class _Joiner:
         return None
 
     def _continue(self, report: Claim, earlier: Claim) -> JoinedClaim:
-        """The followed claim is used as it is, because later records refer to it by content."""
+        """The followed claim keeps its content, because later records refer to it by that."""
         followed = self.followed[earlier.claim_id]
         return JoinedClaim(
-            replace(followed.claim, source_id=report.source_id), ClaimOrigin.CONTINUED, report, followed,
+            replace(_confirmed(followed.claim, report), source_id=report.source_id), ClaimOrigin.CONTINUED, report, followed,
             tuple(name for name in _COMPARED if getattr(report, name) != getattr(followed.claim, name)),
             tuple(row.claim_id for row in self.by_content[report.content_sha256] if row is not earlier))
 

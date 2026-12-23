@@ -30,6 +30,7 @@ from appsec_review.lean.determination.rounds import RoundItem, total_cost
 from appsec_review.lean.determination.tracing import TraceStatus, functions_at
 from appsec_review.lean.determination.triage import ReadyClaim, triage
 from appsec_review.lean.determination.vocabulary import (
+    ClaimGap,
     DecisionBasis,
     Disposition,
     FailureClass,
@@ -295,7 +296,7 @@ class Freezer:
             return found
         for row in self.inputs.rounds:
             planned = row.upkeep(claim)
-            if planned is None:
+            if planned is None or ClaimGap.LOCATION_NOT_IN_SNAPSHOT in planned.followed.claim.gaps:
                 continue
             followed = replace(claim, snapshot=planned.followed.claim.snapshot,
                                locations=planned.followed.claim.locations).with_gaps()
