@@ -144,7 +144,7 @@ not, and which test programs were left out.
   and JSON headers and the top folder uses replacements. Findings there can be confirmed but mostly not refuted.
   Generated functions of the route handlers can be the same, but a finding on their line stays blocked by the
   handler. The known way out is to make `app` the main build of the `smoke-app-*` contracts, so that the models
-  describe the code that its Dockerfile builds. That is not done yet.
+  describe the code that its Dockerfile builds. That is not done yet (T-5293).
 
 ## What a model covers
 
