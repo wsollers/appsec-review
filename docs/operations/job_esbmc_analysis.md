@@ -84,8 +84,9 @@ starts no container.
 
 ### `analyze`
 
-1. Copy the accepted source and have ESBMC parse the file once. Findings are matched to functions by
-   source line.
+1. Copy the accepted source and have ESBMC parse the file once. If a header is missing, parse it again
+   with the build image's headers, which `job_cpp_compiled_analysis` keeps under `sysroot/`. Findings are
+   matched to functions by source line.
 2. Write a harness that calls the function once with symbolic arguments. A method is tried on a newly
    constructed object first, then on an object in any state.
 3. Check the function with growing input and loop limits, stopping at a counterexample or when every
@@ -156,7 +157,7 @@ flowchart LR
 | Gap | Cause |
 | --- | --- |
 | `image_unavailable`, `image_mismatch`, `image_signature_refused` | The host has no usable ESBMC image |
-| `parse_error` | ESBMC couldn't read the source file. The reason holds its first error |
+| `parse_error` | ESBMC couldn't read the source file, with the build image's headers if one was missing. The reason holds its first error |
 | `function_missing`, `function_ambiguous` | The finding's line isn't inside exactly one function |
 | `constructor_or_destructor`, `template_or_unnamed_scope`, `overloaded_function`, `lambda_or_call_operator`, `unnamed_parameter_type`, `program_entry_point` | The harness can't call this kind of function |
 | `unwinding_incomplete` | A loop or recursion went past the largest loop limit |

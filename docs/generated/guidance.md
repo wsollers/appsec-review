@@ -824,6 +824,16 @@ Jobs: `job_inference_security_review`.
 }
 ```
 
+## roles lean_failure_reader
+
+Jobs: `job_lean_statement_check`.
+
+```json
+{
+  "responsibility": "Name every kind of failure that the text of one finding reports, from a fixed list, without seeing the program or judging whether the finding is right."
+}
+```
+
 ## roles lean_obligation_writer
 
 Jobs: `job_lean_finding_verification`.
@@ -1506,6 +1516,19 @@ Jobs: `job_independent_review_club`.
     "job_independent_review_club"
   ],
   "path": "pipeline/skills/independent-club-workflow/SKILL.md"
+}
+```
+
+## runtime_skills lean-failure-classes
+
+Jobs: `job_lean_statement_check`.
+
+```json
+{
+  "jobs": [
+    "job_lean_statement_check"
+  ],
+  "path": "pipeline/skills/lean-failure-classes/SKILL.md"
 }
 ```
 
