@@ -17,6 +17,10 @@ separates publishable confirmed findings, verification backlog, withheld package
 completion limitations. It does not reassess vulnerabilities, upgrade assurance, resolve findings
 from build checks or turn a publication status into permission to ship.
 
+With the [Lean coverage index](job_lean_coverage_indexing.md) switched on, the job also writes
+`lean-coverage.json` with its totals, its gaps, and the jobs that asked for it without permission.
+This file is not part of the report or of any export.
+
 <!-- generated:begin job=job_final_report_publication -->
 <!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
 ## Declared job contract
@@ -30,17 +34,19 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L1038) |
-| `load` | `load.accepted_gate` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L736) |
-| `report` | `report.assemble` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L750) |
-| `report` | `report.render` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L810) |
-| `report` | `report.render_pdf` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L923) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L1048) |
+| `load` | `load.accepted_gate` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L746) |
+| `report` | `report.assemble` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L760) |
+| `report` | `report.render` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L820) |
+| `report` | `report.render_pdf` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L933) |
 
 ### Accepted input declarations
 
 | Producer | Dataset | Schema | Channel | Availability | Missing policy |
 | --- | --- | --- | --- | --- | --- |
 | `job_final_publication_gate` | `publication_gate_decisions` | `appsec-review/final-publication-gate/2` | current_out | required | reject |
+| `job_lean_coverage_indexing` | `lean_coverage_index` | `appsec-review/artifact-file/1` | current_out | optional | gap |
+| `job_lean_coverage_indexing` | `lean_coverage_manifest` | `appsec-review/lean-coverage-index/1` | current_out | optional | gap |
 
 ### Published dataset declarations
 
@@ -49,6 +55,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `final_report_publications` | `acceptance` | `appsec-review/final-report/4` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `final_report_sarif` | `report` | `application/sarif+json;version=2.1.0` | protected | Not indexed | `coverage`, `query_dataset_inventory` |
 | `final_report_sarif_accounting` | `report` | `appsec-review/sarif-export-result/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
+| `lean_coverage` | `publish` | `appsec-review/lean-coverage-report/1` | artifact_only | Not indexed | Undeclared ([T-147](../TODO.md)) |
 
 Protected and artifact-only routes expose sanitized metadata, not payload access.
 
@@ -69,7 +76,7 @@ No job-level model declaration; absence of a task binding remains [T-147](../TOD
 
 Dispatch: `review_graph`. Review graph member: **true**. Enabled graph member: **true**.
 
-Declared predecessors: `job_final_publication_gate`.
+Declared predecessors: `job_final_publication_gate`, `job_lean_coverage_indexing`.
 
 ### Declared dataflow
 
@@ -81,6 +88,16 @@ flowchart LR
   input_schema0["appsec-review/final-publication-gate/2"]
   producer0 --> input0 --> job
   input0 -. schema .-> input_schema0
+  producer1["job_lean_coverage_indexing"]
+  input1["lean_coverage_index"]
+  input_schema1["appsec-review/artifact-file/1"]
+  producer1 --> input1 --> job
+  input1 -. schema .-> input_schema1
+  producer2["job_lean_coverage_indexing"]
+  input2["lean_coverage_manifest"]
+  input_schema2["appsec-review/lean-coverage-index/1"]
+  producer2 --> input2 --> job
+  input2 -. schema .-> input_schema2
   output0["final_report_publications"]
   output_schema0["appsec-review/final-report/4"]
   job --> output0
@@ -93,6 +110,10 @@ flowchart LR
   output_schema2["appsec-review/sarif-export-result/1"]
   job --> output2
   output2 -. schema .-> output_schema2
+  output3["lean_coverage"]
+  output_schema3["appsec-review/lean-coverage-report/1"]
+  job --> output3
+  output3 -. schema .-> output_schema3
 ```
 
 <!-- generated:end -->

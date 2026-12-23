@@ -25,6 +25,7 @@ from appsec_review.lean.determination.inventory import CallGraph, FunctionFinger
 from appsec_review.lean.determination.libraries import outside_id, without_type
 from appsec_review.lean.determination.model import (
     BoundaryFunction,
+    CallPlace,
     CompiledBody,
     LeanModule,
     LinkedLibrary,
@@ -37,6 +38,7 @@ from appsec_review.lean.determination.model import (
     RegisterLayout,
     RegisterMember,
     TranslationUnit,
+    UncheckedLimit,
 )
 from appsec_review.lean.determination.outside import ends_program
 from appsec_review.lean.determination.vocabulary import (
@@ -48,6 +50,7 @@ from appsec_review.lean.determination.vocabulary import (
     FunctionModelStatus,
     FunctionRole,
     Guarantor,
+    LimitAccess,
     ModelGeneration,
     NotModeledReason,
     RepresentationKind,
@@ -60,6 +63,7 @@ from .indirect import Table
 from .inventory import Origins, Places, Program, digest, printable, tool
 from .leanprint import lean_type
 from .library import Key, Library, support_digest
+from .limits import Limits
 from .outcomes import error_kinds, model_errors, plain, refusal_reason, short_name
 from .returning import Returning
 from .statics import Storage
@@ -68,6 +72,7 @@ from .translate import Reason, Refused, Translated, _Translator, exported
 
 #: The shared format lists at most this many modules, assumptions and callees.
 LIMIT = 1024
+PLACE_LIMIT = 10_000
 DETAIL_LIMIT = 2000
 ADVICE_LIMIT = 1000
 
@@ -122,8 +127,10 @@ def translator_tool() -> Tool:
 @cache
 def _member_rule() -> Dependency:
     """The code that decides how far a pointer to a member may reach, so other edits don't reopen the question."""
-    parts = (_Translator.gep, _Translator.member_limit, _Translator.offsets)
-    return Dependency(DependencyKind.TRANSLATOR, "lean-extract/member-bounds", digest(*map(inspect.getsource, parts)))
+    parts = (_Translator.gep, _Translator.accessed, _Translator.member_limit, _Translator.offsets)
+    files = (Path(__file__).with_name(f"{name}.py").read_text("utf-8") for name in ("limits", "pointees"))
+    text = digest(*map(inspect.getsource, parts), *files)
+    return Dependency(DependencyKind.TRANSLATOR, "lean-extract/member-bounds", text)
 
 
 def support_tool() -> Tool:
@@ -236,10 +243,13 @@ def base_assumptions(chain: Toolchain) -> list[ExternalAssumption]:
         _assumption(
             "model:member-bounds",
             AssumptionKind.MODEL_ABSTRACTION,
-            "An access that leaves one member of an object but stays inside the same allocation is reported only "
-            "when the compiled access names the member's array.",
+            "An access that leaves a member, an element or a base class of an object but stays inside the same "
+            "allocation is an error in the model only where the code names that part right at the access. All other "
+            "accesses that may do so are listed with the function as unchecked limits. A pointer that the function "
+            "receives, reads from memory it did not write or gets from a function outside the model is bounded only by "
+            "the memory that the contract describes.",
             Guarantor.TRANSLATOR,
-            "A pointer to a member that was stored or passed on is bounded by its whole allocation.",
+            "The list comes from the compiled code and its debug information, and covers everything the function calls.",
             [_member_rule()],
         ),
     ]
@@ -595,12 +605,14 @@ class _Builder:
     origins: Origins
     rejected: Mapping[str, str]
     blocking: Mapping[str, Sequence[BlockingFunction]]
+    different: Mapping[Key, str]
 
     def __post_init__(self) -> None:
         self.translator, self.support = translator_tool(), support_tool()
         self.outside = _Outside(self.program, self.graph, self.chain, self.origins)
         self.assumptions = {a.assumption_id: a for a in base_assumptions(self.chain)}
         self.base = tuple(self.assumptions)
+        self.limits = Limits(self.library)
 
     def ids(self, keys: Iterable[str], scoped: Mapping[str, str]) -> dict[str, str]:
         given = {key: name for name, key in scoped.items()}
@@ -737,12 +749,37 @@ class _Builder:
             model_digest(self.library, definition, self.support.sha256),
             self.parameters(t, module.needs_ext, module.needs_fuel, table is not None or bool(self.library.recursive(definition))),
             lean_type(t.program.ret), self.variables(definition), callees, names,
-            error_kinds(errors), None, None, self.depends(key, names), registers=self.registers(t),
+            error_kinds(errors), None, None, self.depends(key, names), self.unchecked(definition),
+            self.registers(t),
         )  # fmt: skip
+
+    def unchecked(self, key: Key) -> tuple[UncheckedLimit, ...]:
+        """The accesses past a part of an object that the model does not report, with the calls that lead there."""
+        rows: dict[tuple[str, int, int, str, str, int], UncheckedLimit] = {}
+        for place in self.limits.places(key):
+            path, line, column = self.position(place.function, place.dbg) or (None, None, None)
+            access = LimitAccess(place.access)
+            # Compiled code that no line stands for has line 0.
+            where = (path, line, column or None) if path and line else (None, None, None)
+            for ref in place.called_from or (None,):
+                at = self.position(key, ref)
+                call = CallPlace(*(at[:2] if at and at[1] else (None, None))) if place.called_from else None
+                order = (where[0] or "", where[1] or 0, where[2] or 0, access.value)
+                rows[*order, call.source_path or "" if call else "", (call.line or 0) + 1 if call else 0] = UncheckedLimit(
+                    *where, access, call
+                )
+        if len(rows) > PLACE_LIMIT:
+            rows = {(*key[:4], "", 0): row for key, row in rows.items()}
+        return tuple(row for _, row in sorted(rows.items(), key=lambda item: item[0]))[:PLACE_LIMIT]
 
     def not_modeled(self, t: Translated | Refused, key: Key, advice: str) -> tuple[NotModeledReason, str] | None:
         if isinstance(t, Refused):
             return refusal_detail(t, self.program.project.done, self.called, self.readable(t), self.origins, advice)
+        if key in self.different:
+            return NotModeledReason.SOURCE_UNAVAILABLE, printable(self.different[key], DETAIL_LIMIT)
+        if found := next((k for k in self.library.closure(key) if k in self.different), None):
+            text = f"It calls {self.called(found)}. {self.different[found]}"
+            return NotModeledReason.DEPENDS_ON_UNMODELED, printable(text, DETAIL_LIMIT)
         own = [self.library.module(key).name, self.library.entry(key).name]
         for name in [*own, *self.library.texts(key)]:
             if name in self.rejected:
@@ -797,13 +834,13 @@ class _Builder:
 
     def sites(self, key: str) -> tuple[tuple[str, int, int] | None, ...]:
         definition = self.program.canonical(self.program.by_key[key])
-        module = self.program.digests[definition[0]].m
-        out: list[tuple[str, int, int] | None] = []
-        for ref in self.library.module(definition).sites:
-            found = module.location(ref) if ref is not None else None
-            path = self.origins.locate(posixpath.normpath(found[0]))[0] if found and found[0] else None
-            out.append((path, found[1], found[2]) if found and path else None)
-        return tuple(out)
+        return tuple(self.position(definition, ref) for ref in self.library.module(definition).sites)
+
+    def position(self, key: Key, ref: int | None) -> tuple[str, int, int] | None:
+        """The source position that the debug information of a function's unit gives under ``ref``."""
+        found = self.program.digests[key[0]].m.location(ref) if ref is not None else None
+        path = self.origins.locate(posixpath.normpath(found[0]))[0] if found and found[0] else None
+        return (path, found[1], found[2]) if found and path else None
 
 
 def build_manifest(
@@ -820,6 +857,7 @@ def build_manifest(
     blocking: Mapping[str, Sequence[BlockingFunction]] | None = None,
     exceptions: Exceptions | None = None,
     libraries: Sequence[LinkedLibrary] = (),
+    different: Mapping[Key, str] | None = None,
     cost: Cost = Cost(),
 ) -> ModelPackage:
     """Model the functions of a contract and everything the modeled ones call.
@@ -830,6 +868,9 @@ def build_manifest(
     Lean accepts the text. ``blocking`` is what ``blocking_functions`` in ``boundary`` returned, and
     adds to the reasons of the functions it names. ``exceptions`` is for the same build, and saves reading its
     code again for each manifest. ``libraries`` is what ``linked_libraries`` in ``linked`` returned.
+    ``different`` has the functions for which the build has other code than a model would describe, with the
+    reason, as ``BuildComparison`` in ``build_difference`` finds them. They and their callers get no model.
+    Without it, nothing here shows that the models describe the code of the build.
     """
     if graph.inventory.build_profile != contract.build_profile:
         raise ManifestError("the inventory and the contract name different build profiles")
@@ -838,7 +879,8 @@ def build_manifest(
     scoped, missing = scoped_functions(contract, graph)
     boundary = boundary_sources(contract, program, scoped)
     library = library or Library(program.project, program.canonical)
-    make = _Builder(program, library, graph, contract, chain, origins, rejected or {}, blocking or {})
+    make = _Builder(program, library, graph, contract, chain, origins, rejected or {}, blocking or {},
+                    different or {})
     wanted = set(scoped.values()) | set(also)
     keys = set(wanted)
     for key in wanted:

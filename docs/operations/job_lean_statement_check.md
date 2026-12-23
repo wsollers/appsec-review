@@ -20,6 +20,10 @@ looks for a proof or a counterexample:
   findings share is asked about once. This includes assumptions that only the proof of a fact about an
   object relies on. If functions of several components keep such a fact, each of those components gets
   its own questions, even when no statement is about it.
+  An overflow in another object, or a write through a dead pointer, is no reason to say that a fact about an
+  object is false, because it is a finding of its own. An overflow from one member into another member of the same
+  object is one. A description of an outside function is false if it leaves out an exception that the function's
+  documentation allows.
 - **The kind of each assumption:** Is this really something the caller or another named party sees to?
   If it is true only because of what the program stored earlier, it has to be proved as a fact about an
   object, and the answer is `no`. This is not asked about facts that are already filed that way, about
@@ -28,6 +32,11 @@ looks for a proof or a counterexample:
   that the program can never make? A missing limit is a `no`, even when it has nothing to do with the
   failure. It is asked once for each function. An entry that nothing is known to call
   is not asked about, and no failure that starts there can confirm a finding.
+- **Each condition that a finding disputes:** Can the input that the finding describes arrive after all? A
+  finding is a false alarm when no caller ever passes what it describes, and a condition of the contract may
+  say so. Then the source has to rule that input out on every path. For a condition about a library, its
+  documentation has to. This is asked once for each statement and condition, about duties of callers, facts
+  about objects and library behavior only.
 
 Each question gets its own model session. The answer is `yes`, `no` or `cannot_tell`, with a reason.
 Only `yes` counts, and the job succeeds whatever the answers are. What each answer is needed for:
@@ -38,6 +47,11 @@ Only `yes` counts, and the job succeeds whatever the answers are. What each answ
 | Assumption | Yes | No |
 | Kind of assumption | Yes | No |
 | Input limits | No | Yes, for the entry where the native run started. Not when the whole program was run |
+| Disputed condition | Yes, for every condition that the statement's author marked as disputed | No |
+
+The check of the statement itself accepts that a marked condition leaves out what the finding describes, because
+that is asked separately. It still answers `no` if an unmarked condition or a limit of the author does so, and
+names it. It also answers `no` if a condition assumes that the failure doesn't happen.
 
 When a needed answer is missing or is not `yes`, the finding stays undecided.
 
@@ -93,10 +107,23 @@ failed call is repeated. A call sees its instructions and its own request, and n
   threads and signal handlers also shows every function that starts a thread or installs a handler, and
   what those threads and handlers run. Calls into libraries are recognized by name. A question about a
   fact shows the functions that the contracts list for it, the other members of those classes, and
-  their callers with what those call. If the build has several compiled versions of the checked function, the request lists
+  their callers with what those call. A question about a duty of callers shows what those callers call
+  first. A question about a disputed condition shows the places the finding names, the condition's sources and
+  every known caller. If the build has several compiled versions of the checked function, the request lists
   each one with its callers and says whether the statement covers it;
 - a list of what was left out because it did not fit. Calls further down are shown a whole step at a
   time, and the list says how many functions below the last shown step are missing.
+
+Some missing functions are listed by name, because the answer can depend on them:
+
+| List | What is in it | Effect |
+| --- | --- | --- |
+| `NOT SHOWN, BUT THEY MAY CHANGE IT` | For a fact about an object: functions that can get the object, or for which the source doesn't clearly show that they can't | `yes` is ruled out |
+| `NOT SHOWN, BUT THEY CAN CALL THE FUNCTION` | Callers | `yes` is ruled out |
+| `NOT SHOWN, BUT SHOWN CODE CALLS THEM` | Functions that shown code calls | `yes` is ruled out if one of them makes or changes the value in question |
+
+A long list ends in "and N more". In a large program most facts about objects have such a list, so their answer
+is `cannot_tell` and the refutations that rest on them stay undecided. Raising `max_source_characters` shows more.
 
 The request never contains the finding's ID or where it came from, an earlier decision, another tool's
 output, or the reasoning of the model that wrote the statement. The job does not read
@@ -130,12 +157,13 @@ each record names both.
 
 A question without an answer is a gap. An answer is never one, whatever it says. Each gap names the
 statement, assumption or entry function, and only the findings that need that answer stay undecided.
-`assumption_kind:<name>` is the question about the kind of that assumption.
+`assumption_kind:<name>` is the question about the kind of that assumption. `reported_input:<name>:<hash>` is
+the question about a disputed condition. The hash is missing if the question could not be asked.
 
 | Gap code | Cause | What to do |
 | --- | --- | --- |
 | `producer_reported_gap` with `no answer about` | The call failed, timed out or gave a reply that can't be read, on every attempt. | Read the response file of the question. |
-| `producer_reported_gap` with `could not ask about` | The question can't be put, for example because its finding is not in the claim set. | Read the reason in the round items. |
+| `producer_reported_gap` with `could not ask about` | The question can't be put, for example because its finding is not in the claim set, or because nothing is known to call the function whose input a finding disputes. | Read the reason in the round items. |
 | `input_unavailable` | The run has no claim set. | Turn on `job_lean_claim_intake`. |
 
 ## Acceptance
@@ -218,7 +246,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `check` | `check.statement_questions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_statement_check/job.py#L235) |
+| `check` | `check.statement_questions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_statement_check/job.py#L241) |
 
 ### Accepted input declarations
 
@@ -279,7 +307,7 @@ These are job-level declarations; exact per-task selection is not declared ([T-1
 | acceptance | None declared |
 | integration | None declared |
 | live | None declared |
-| unit | `tests/unit/job_lean_statement_check/test_answers.py`<br>`tests/unit/job_lean_statement_check/test_command.py`<br>`tests/unit/job_lean_statement_check/test_compiled_versions.py`<br>`tests/unit/job_lean_statement_check/test_contract.py`<br>`tests/unit/job_lean_statement_check/test_job.py`<br>`tests/unit/job_lean_statement_check/test_job_gaps.py`<br>`tests/unit/job_lean_statement_check/test_questions.py`<br>`tests/unit/job_lean_statement_check/test_shared_facts.py`<br>`tests/unit/job_lean_statement_check/test_thread_sources.py` |
+| unit | `tests/unit/job_lean_statement_check/test_answers.py`<br>`tests/unit/job_lean_statement_check/test_command.py`<br>`tests/unit/job_lean_statement_check/test_compiled_versions.py`<br>`tests/unit/job_lean_statement_check/test_contract.py`<br>`tests/unit/job_lean_statement_check/test_job.py`<br>`tests/unit/job_lean_statement_check/test_job_gaps.py`<br>`tests/unit/job_lean_statement_check/test_missing_functions.py`<br>`tests/unit/job_lean_statement_check/test_questions.py`<br>`tests/unit/job_lean_statement_check/test_reported_inputs.py`<br>`tests/unit/job_lean_statement_check/test_shared_facts.py`<br>`tests/unit/job_lean_statement_check/test_signatures.py`<br>`tests/unit/job_lean_statement_check/test_thread_sources.py` |
 
 ### Dagster placement
 

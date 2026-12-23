@@ -252,6 +252,11 @@ class Library:
         visit(key)
         return order
 
+    def behind(self, key: Key, type_: str) -> list[Key]:
+        """The modeled functions of a type that a pointer can lead to while ``key`` runs."""
+        table = self.table(key)
+        return [e.key for e in table.entries if e.key and self.targets[e.name].signature == type_] if table else []
+
     def recursive(self, key: Key) -> list[Key]:
         """The functions in its closure that can call themselves, directly or through others.
 

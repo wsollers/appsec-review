@@ -74,8 +74,12 @@ from appsec_review.lean.determination.model import (
     ModelManifest,
     ModelParameter,
     NativeBuild,
+    ProgramExceptions,
     TestedEvidence,
     TranslationUnit,
+    UncaughtException,
+    UncaughtReason,
+    assumption_index,
 )
 from appsec_review.lean.determination.proposition import (
     ClaimMapping,
@@ -174,6 +178,10 @@ FACT = ExternalAssumption(
     "buffer-count", V.AssumptionKind.DATA_INVARIANT, "A buffer never counts more than four packets.",
     V.Guarantor.COMPONENT_OWNER, "net::Buffer", V.FormalRole.HYPOTHESIS, "u32(p) ≤ 4", V.AuthorKind.HUMAN, (), (),
     FactKeepers(("net::Buffer",), ("buffer_new",), ("buffer_add", "parse"), ("buffer_free",)))
+RECV = ExternalAssumption(
+    "external:recv", V.AssumptionKind.LIBRARY_BEHAVIOR, "recv returns, or it throws and that ends the program.",
+    V.Guarantor.LIBRARY, "libnet 1.0", V.FormalRole.HYPOTHESIS, "returns or ends", V.AuthorKind.HUMAN, (),
+    (Dependency(V.DependencyKind.LIBRARY, "recv", sha("libnet")),), ends_by_exception=True)
 HOLDS = Precondition("counted", "The buffer is one that its constructor made.", "u32(p) ≤ 4", ("buffer-count",))
 
 
@@ -200,6 +208,7 @@ class Target:
     proved: bool = True
     component: str = "packet"
     beside: tuple[Target, ...] = ()
+    uncaught: tuple[ProgramExceptions, ...] = ()
 
     def changed(self, name: str, *changed: FunctionFingerprint, removed: tuple[str, ...] = (),
                 **settings: Any) -> Target:
@@ -274,7 +283,8 @@ class Target:
             self.translator, self.support, tool("lean"),
             tuple(LeanModule(f"Model.t.{row.function_id}", f"Model/t/{row.function_id}.lean",
                              str(row.model_sha256)) for row in rows if row.modeled),
-            tuple(rows), tuple(item for _, item in self.generated), Cost(wall_ms=5)))
+            tuple(rows), tuple(item for _, item in self.generated), Cost(wall_ms=5),
+            uncaught_exceptions=self.uncaught))
 
     @cached_property
     def state(self) -> DecisionState:
@@ -356,7 +366,7 @@ def _relied_tasks(ground: Grounds, state: DecisionState, assumption: V.CheckAnsw
                   kind: V.CheckAnswer = YES) -> list[tuple[V.CheckAnswer, CheckTask]]:
     contract, relied = state.contract, ground.assumption_ids
     return [*((assumption, assumption_task(item, (EXCERPT,), contract=contract, others=state.others))
-              for item in (*contract.assumptions, *state.manifest.generated_assumptions)
+              for item in assumption_index(contract, state.manifest).values()
               if item.pinned and item.assumption_id in relied
               and (item.keepers is None or set(item.keepers.contracts) <= state.others.keys())),
             *((kind, kind_task(item, contract, (EXCERPT,))) for item in kinds_to_check(relied, contract) if item.pinned)]
@@ -396,6 +406,22 @@ def shared(*functions: FunctionFingerprint, packet: Mapping[str, Any] | None = N
     ours = replace(FACT, keepers=FactKeepers(("net::Buffer",), (), ("parse",), (), contracts=("buffers",)))
     return replace(Target(functions=tuple(rows.values()), facts=(ours,), on_entry=(HOLDS,),
                           beside=(replace(second, **(buffers or {})),)), **(packet or {}))
+
+
+def throwing(*answers: tuple[str, bool | None], caller: str = "parse", **settings: Any) -> dict[str, Any]:
+    """Settings for a target in which ``caller`` calls ``RECV``, whose description leaves out exceptions.
+
+    There is a program for every answer, which says whether an exception ends it. None is no answer.
+    """
+    unknown = replace(RECV, statement="recv, compiled as i32 (ptr), is not modeled.", lean_expr=None,
+                      formal_role=V.FormalRole.AMBIENT, origin=V.AuthorKind.DETERMINISTIC, ends_by_exception=False)
+    caught = UncaughtReason(V.UncaughtKind.HANDLER, "main has a handler for exceptions from its call of serve.", PATH, 205)
+    return {
+        "facts": (RECV,), "generated": ((caller, unknown),),
+        "programs": tuple(Program(name, PATH, True, None) for name, _ in answers),
+        "uncaught": tuple(ProgramExceptions(name, PATH, () if ends is None else (
+            UncaughtException(None, (RECV.assumption_id,), ends, () if ends else (caught,)),))
+            for name, ends in answers), **settings}
 
 
 def claim(target: Target, **changes: Any) -> Claim:
