@@ -127,12 +127,13 @@ def test_a_missing_bound_is_confirmed(item: Question) -> None:
         ModelErrorKind.OUT_OF_BOUNDS_READ, ReproductionLevel.FUNCTION_HARNESS, True, True)
     assert int(next(value.value for value in example.inputs if value.name == "n"), 16) > 2
 
-    # The statement of a fact has the same form. Here it is false on an allowed input.
+    # The statement of a fact has the same form. Here it is false on an allowed input. Which failure
+    # comes first is open: the statement also allows bytes that were never written.
     fact = FactStatement("fact:sized:item", "sized", FactPart.ESTABLISHED, "item", ("item",), (),
                          asked.proposition.statement, ("item makes the size right.",), ())
     given = allowed_input(asked.comparer, asked.key, fact, FEW)
     assert given.reason is None and given.satisfiability is not None and given.satisfiability.satisfiable
-    assert given.failing is not None and "(oobRead) at src/row.c:2" in given.failing
+    assert given.failing is not None and "Read) at src/row.c:2 on an allowed input" in given.failing
 
 
 def test_a_sufficient_bound_holds_and_fails_on_a_variant(item: Question) -> None:
