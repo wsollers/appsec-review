@@ -599,7 +599,7 @@ def elsewhere_of(row: ExternalAssumption, known: Mapping[str, ExternalAssumption
 
 def _elsewhere_problems(known: Mapping[str, ExternalAssumption]) -> tuple[str, ...]:
     """A description that changes memory elsewhere has to name the one assumption that says where that is."""
-    problems = []
+    problems: list[str] = []
     for name, row in known.items():
         named = [item for item in row.limits if item in known and known[item].elsewhere]
         if not changes_elsewhere(row.lean_expr):
@@ -627,7 +627,8 @@ def _check_elsewhere(functions: Mapping[str, ContractFunction],
                 raise ValueError(f"contract assumption {name} names {wrong} in keeps, which must each be a "
                                  "data_invariant of this contract")
             if unlisted := [(item, run) for item in row.keeps for run in row.runs
-                            if (keepers := assumptions[item].keepers) is None or run not in keepers.listed]:
+                            if (keepers := assumptions[item].keepers) is None
+                            or run not in (*keepers.established_by, *keepers.kept_by)]:
                 raise ValueError(f"contract assumption {name} says that a call keeps {unlisted[0][0]} because it only runs "
                                  f"{unlisted[0][1]}, which has to be among the functions that keep or establish it")
         if table.elsewhere and any(name in row.assumption_ids for function in functions.values()

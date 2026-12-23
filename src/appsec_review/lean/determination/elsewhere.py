@@ -245,6 +245,10 @@ class Elsewhere:
         for name, term in self.entry:
             yield (f"There, {name} is the pointer that is stored at {say(term.args[0])} when {function} starts. The call is "
                    "covered only if the same pointer is still stored there.")
+        for term in dict.fromkeys(item for row in self.changes for part in (row.start, row.size, row.when) if part is not None
+                                  for item in part.walk() if item.op == "fact" and item.name == "ptr"):
+            yield (f"There, {say(term)} is the one that is there when the call is made. The call is covered only if a whole "
+                   "pointer can be read there.")
         if self.keeps:
             yield (f"Such a call is covered only if all of these facts hold just before it, and then all of them hold again "
                    f"once it has returned: {facts}.")
