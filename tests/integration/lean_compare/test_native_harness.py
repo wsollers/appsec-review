@@ -84,6 +84,10 @@ extern "C" bool two_tables(unsigned char n) {
   return p + n % 2 == q + n % 2;
 }
 extern "C" int is_known(int x) { return __builtin_constant_p(x) ? 1 : 2; }
+extern "C" int traps(unsigned char n) {
+  if (n % 2) __builtin_trap();
+  return n;
+}
 extern "C" void refuse(const char *message) { std::__throw_length_error(message); }
 """
 #: Since C++20 the code of std::string is part of the unit, and a part of std::allocator is missing.
@@ -107,9 +111,10 @@ PLACES = ("freed_block", "block_end", "array_end", "two_texts")
 NULL_TEXT = ("order_string", "refuse")
 #: The one reason for which a case of these functions may prove nothing.
 UNDECIDED = {**dict.fromkeys(PLACES, OTHER_PATH), **dict.fromkeys(NULL_TEXT, UNOBSERVED["libPrecondition"])}
-NAMES = ("by_malloc", "by_new", "too_much", "first_of_new", "far_read", "far_write", *SIGNS, *OPEN, "refuse", MIN,
-         NEXT)
-IDS = ("malloc", "new", "refused", "access", "read", "write", *SIGNS, *OPEN, "refuse", "min", "inline")
+NAMES = ("by_malloc", "by_new", "too_much", "first_of_new", "far_read", "far_write", *SIGNS, *OPEN, "traps", "refuse",
+         MIN, NEXT)
+IDS = ("malloc", "new", "refused", "access", "read", "write", *SIGNS, *OPEN, "traps", "refuse", "min",
+       "inline")
 
 
 @pytest.fixture(scope="module")
@@ -179,6 +184,10 @@ def test_an_access_to_an_empty_block_is_caught(results: dict[str, Comparison]) -
 def test_a_range_of_many_gigabytes_is_reported_in_time(results: dict[str, Comparison]) -> None:
     assert results["far_read"].errors["oobRead"] > 0
     assert results["far_write"].errors["oobWrite"] > 0
+
+
+def test_both_sides_stop_at_a_trap(results: dict[str, Comparison]) -> None:
+    assert results["traps"].errors["trap"] > 0
 
 
 def test_a_function_compiled_into_its_callers_only_is_compared(results: dict[str, Comparison]) -> None:

@@ -49,6 +49,8 @@ REPORTS: dict[str, tuple[str, ...]] = {
     "missingReturn": ("execution reached the end of a value-returning function",),
     "unreachable": ("execution reached an unreachable program point",),
     "writeConst": ("SEGV",),
+    # ``__builtin_trap``. AddressSanitizer names the signal it raises.
+    "trap": ("ILL ", "TRAP "),
     # libstdc++ marks what cannot happen in a valid std::string this way.
     "libPrecondition": ("execution reached an unreachable program point",),
 }
