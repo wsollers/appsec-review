@@ -6,6 +6,7 @@ recorded is measured again and equal; a dependency that cannot be measured count
 from __future__ import annotations
 
 from collections import Counter
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 
 from .acceptance import check_determination, derived, result_id
@@ -22,6 +23,15 @@ from .inventory import CallGraph
 from .proposition import FrozenProposition
 from .result import DeterminationResult, EarlierDecision, decision_basis
 from .vocabulary import DecisionBasis, DependencyKind, Outcome, UndecidedReason
+
+# Reasons that say the work on a claim was not finished, and nothing about the code. Such a claim is always
+# decided again, and a run that has one is not complete.
+UNFINISHED: Mapping[UndecidedReason, str] = {
+    UndecidedReason.TOOL_FAILURE: "the earlier attempt failed",
+    UndecidedReason.RESOURCE_LIMIT: "the earlier attempt was stopped by a limit before it was finished",
+    UndecidedReason.WAITING_FOR_RECHECK: "the claim is still waiting to be checked again",
+    UndecidedReason.NOT_REACHED: "the time of the earlier run ended before anyone looked for a proof",
+}
 
 
 def repeated_claims(*sets: ClaimSet) -> frozenset[str]:
@@ -128,12 +138,8 @@ def carry_forward(previous: DeterminationResult, claim: Claim, proposition: Froz
         return CarryDecision(None, "the code was away, so its evidence has to be run again")
     if previous.proposition is None or proposition is None:
         return CarryDecision(None, "the earlier result never reached a proposition")
-    if previous.undecided_reason is UndecidedReason.TOOL_FAILURE:
-        return CarryDecision(None, "the earlier attempt failed")
-    if previous.undecided_reason is UndecidedReason.NOT_REACHED:
-        return CarryDecision(None, "the time of the earlier run ended before anyone looked for a proof")
-    if previous.undecided_reason is UndecidedReason.WAITING_FOR_RECHECK:
-        return CarryDecision(None, "the claim is still waiting to be checked again")
+    if previous.undecided_reason in UNFINISHED:
+        return CarryDecision(None, UNFINISHED[previous.undecided_reason])
     if previous.undecided_reason is UndecidedReason.INTERNAL_FACT_NOT_PROVED and any(
             row.problem == NOT_ATTEMPTED for part in (previous, *previous.shared) for row in part.facts):
         return CarryDecision(None, "nobody tried to prove a fact that it needs")

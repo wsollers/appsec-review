@@ -26,7 +26,7 @@ from appsec_review.lean.determination.proposition import FrozenProposition
 from appsec_review.lean.determination.result import DeterminationResult, EarlierDecision
 from appsec_review.lean.determination.reuse import follow_on
 from appsec_review.lean.determination.rounds import RoundItem
-from appsec_review.lean.determination.run_record import SavedRun
+from appsec_review.lean.determination.run_record import RUN_NAME, SavedRun
 from appsec_review.lean.determination.statement_check import StatementCheck
 from appsec_review.lean.determination.vocabulary import Disposition, ItemKind
 from appsec_review.runtime import Artifact, Job, JobContext, JobRunner, TargetAccess
@@ -47,7 +47,8 @@ READER = "job_reader"
 
 @dataclass(frozen=True)
 class Upstream:
-    """What the other jobs of one run published. ``unfinished`` ones left nothing behind.
+    """What the other jobs of one run published. ``unfinished`` ones left nothing behind, and ``crashed`` ones
+    failed twice under the runtime's guard, which then publishes placeholders for them.
 
     ``unreadable`` are the reasons why contract files could not be used.
     ``real`` gets the run's ID and returns files that replace every made-up file of the same artifacts.
@@ -64,6 +65,7 @@ class Upstream:
     homes: Mapping[str, str | None] = field(default_factory=dict)
     builds: tuple[Target, ...] = ()
     unfinished: frozenset[str] = frozenset()
+    crashed: frozenset[str] = frozenset()
     gaps: frozenset[str] = frozenset()
     summary: bool = True
     freeze_items: tuple[RoundItem, ...] = ()
@@ -230,8 +232,11 @@ def _documents(up: Upstream, run_id: str) -> dict[str, list[tuple[Artifact, str,
 
 
 def record(root: Path, up: Upstream, previous: Outcome | None = None, *, enabled: bool = True,
-           continues: Mapping[str, Any] | None = None) -> Outcome | Mapping[str, Any]:
-    """The outcome, or only the job's status when it saved nothing."""
+           continues: Mapping[str, Any] | None = None, guarded: bool = False) -> Outcome | Mapping[str, Any]:
+    """The outcome, or only the job's status when it saved nothing.
+
+    ``guarded`` runs the job as Dagster does: if it fails twice, it ends with gaps and placeholders.
+    """
     settings = {INTAKE: {"enabled": True, "run_findings": True, "run_states": [], "lists": [], "sarif": []},
                 MODEL: {"enabled": True, "target": "demo", **(previous.settings if previous else {}), **(continues or {})},
                 COMPARE: {"enabled": False}, JOB_ID: {"enabled": enabled}}
@@ -244,10 +249,12 @@ def record(root: Path, up: Upstream, previous: Outcome | None = None, *, enabled
     config = root / "appsec-review.toml"
     config.write_text("\n".join(lines) + build_capture_toml(), encoding="utf-8")
     loaded = load_config(config)
-    runner, run_id = JobRunner(loaded), None
+    run_id = None
     documents: dict[str, list[tuple[Artifact, str, bytes]]] = {}
     for job_id in JOBS:
         def publish(context: JobContext, job_id: str = job_id) -> dict[str, Any]:
+            if job_id in up.crashed:
+                raise RuntimeError("made-up crash")
             if not documents:
                 documents.update(_documents(up, context.run_id))
             rows = documents[job_id]
@@ -260,22 +267,24 @@ def record(root: Path, up: Upstream, previous: Outcome | None = None, *, enabled
 
         if job_id not in up.unfinished:
             produces = A.ARTIFACTS_BY_JOB[job_id]
-            run_id = runner.run(Job(job_id, job_id.removeprefix("job_"), publish, target_access=TargetAccess.NONE,
-                                    produces=produces), run_id=run_id)["run_id"]
-    outcome = runner.run(build_job(), run_id=run_id, target_root=root,
-                         source_fingerprint=up.target.snapshot.content_sha256 or "")
+            run_id = JobRunner(loaded, oom_guard=job_id in up.crashed).run(
+                Job(job_id, job_id.removeprefix("job_"), publish, target_access=TargetAccess.NONE,
+                    produces=produces), run_id=run_id)["run_id"]
+    outcome = JobRunner(loaded, oom_guard=guarded).run(
+        build_job(), run_id=run_id, target_root=root, source_fingerprint=up.target.snapshot.content_sha256 or "")
     folder = current_link_path(loaded.runtime.runs_dir / outcome["run_id"], JOB_ID) / "out"
-    if not (folder / A.LEAN_RUN_RECORD.name).is_dir():
-        assert not any(folder.glob("*/*"))
-        return {**outcome["status"], "gaps": [(row.scope_id, row.reason) for row in iter_instance_gaps(folder.parent)]}
-    rounds = folder / A.LEAN_ROUND_BUNDLE.name
-    run, bundles = read_saved(folder / A.LEAN_RUN_RECORD.name, rounds if rounds.is_dir() else None)
+    rounds, found = folder / A.LEAN_ROUND_BUNDLE.name, None
+    if (folder / A.LEAN_RUN_RECORD.name / RUN_NAME).is_file():
+        found = read_saved(folder / A.LEAN_RUN_RECORD.name, rounds if rounds.is_dir() else None)
 
     def report(context: JobContext) -> dict[str, Any]:
-        assert published_run(context) == (run, bundles)
+        assert published_run(context) == found
         return {"terminal_status": "SUCCEEDED"}
 
-    runner.run(Job(READER, "reader", report, target_access=TargetAccess.NONE,
+    JobRunner(loaded).run(Job(READER, "reader", report, target_access=TargetAccess.NONE,
                    consumes=(A.LEAN_RUN_RECORD, A.LEAN_ROUND_BUNDLE)), run_id=run_id)
-    gaps = {row.scope_id: row.reason for row in iter_instance_gaps(folder.parent)}
-    return Outcome(outcome["status"], gaps, run, bundles, folder)
+    gaps = [(row.scope_id, row.reason) for row in iter_instance_gaps(folder.parent)]
+    if found is None:
+        assert guarded or not any(folder.glob("*/*"))
+        return {**outcome["status"], "gaps": gaps}
+    return Outcome(outcome["status"], dict(gaps), *found, folder)
