@@ -6,6 +6,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from appsec_review.inference.errors import ExecutionContractError
+from appsec_review.lean.asking import printable
 from appsec_review.lean.determination.acceptance import undecided
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.dependencies import DependencyChange
@@ -36,7 +37,7 @@ from appsec_review.lean.determination.vocabulary import (
 from .author import Answer, Author, Reply, describe_question
 from .compiler import Compiled, Compiler
 from .inputs import Component, EarlierRound, Inputs
-from .records import ClaimRow, Route, StatementTry, TryResult, printable
+from .records import ClaimRow, Route, StatementTry, TryResult
 from .settings import PropositionFreezeSettings
 from .source import Shown
 
@@ -304,11 +305,11 @@ class Freezer:
         while True:
             asked = {**base, **({"fixed": dict(session.fixed)} if session.fixed else {}),
                      **({"rejected_answers": list(session.rejected)} if session.rejected else {})}
-            replies = author.answer(asked, work.claim, retry.max_attempts - unusable)
+            replies = author.choose(asked, work.claim, retry.max_attempts - unusable)
             for reply in replies:
                 if reply.answer is None:
                     unusable += 1
-                    self._note(claim, session, reply, _Verdict(reply.fault or TryResult.MODEL_FAILED,
+                    self._note(claim, session, reply, _Verdict(TryResult(reply.fault or TryResult.MODEL_FAILED),
                                                                reply.explanation))
             answer = replies[-1].answer
             if answer is None:

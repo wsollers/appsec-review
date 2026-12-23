@@ -13,7 +13,7 @@ import time
 from typing import Any, Protocol, TypeVar
 
 from appsec_review.jobs.job_lean_claim_intake.current_code import TargetFiles
-from appsec_review.jobs.job_lean_proposition_freeze.records import printable
+from appsec_review.lean.asking import printable
 from appsec_review.lean.determination.acceptance import (
     check_determination,
     check_removal,

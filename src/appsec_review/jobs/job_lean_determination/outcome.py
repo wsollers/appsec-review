@@ -9,7 +9,7 @@ from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 
 from appsec_review.jobs.job_lean_proposition_freeze.inputs import EarlierRound
-from appsec_review.jobs.job_lean_proposition_freeze.records import printable
+from appsec_review.lean.asking import printable
 from appsec_review.lean.determination.acceptance import (
     FIRST_DECISION,
     Obstacle,
