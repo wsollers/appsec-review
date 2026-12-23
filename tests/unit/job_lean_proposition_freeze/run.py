@@ -254,7 +254,10 @@ class Bench(Review):
     def freeze(self, target: Modeled | CompiledTwice, claims: Sequence[Claim] | None, model: Model = Model(()), lean: Lean | None = None,
                *, rounds: Sequence[Mapping[str, str]] = (), modeled: bool = True, contracted: bool = True,
                others: Sequence[Listed] = (), choice: ContractChoice | None | str = "", **settings: Any) -> Outcome:
-        """``others`` are more contracts of the same target. ``choice`` is made from all contracts unless given."""
+        """``others`` are more contracts of the same target. ``choice`` is made from all contracts unless given.
+
+        A text is written as it is.
+        """
         lean = lean or Lean()
         documents: list[tuple[Artifact, str, bytes]] = []
         if claims is not None:
@@ -274,6 +277,8 @@ class Bench(Review):
             choice = choose_contracts(published, None)
         if isinstance(choice, ContractChoice):
             documents.append((LEAN_CONTRACT_CHOICE, "contract-choice.json", _raw(choice.to_dict())))
+        elif choice:
+            documents.append((LEAN_CONTRACT_CHOICE, "contract-choice.json", choice.encode()))
         documents.append((LEAN_SNAPSHOT_INVENTORY, "release/snapshot-inventory.json",
                           _raw(target.graph.inventory.to_dict())))
         if modeled and contracted:

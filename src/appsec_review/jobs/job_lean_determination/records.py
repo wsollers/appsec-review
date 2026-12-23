@@ -218,8 +218,9 @@ class FactRow:
 
 @dataclass(frozen=True, slots=True)
 class ClaimRow:
-    """One claim and the result published for it. ``contract_id`` is null when no component covers it.
+    """One claim and the result published for it.
 
+    ``contract_id`` is null when no component covers the claim or its statement can't be used.
     ``cost`` is the work of this job. ``item`` repeats the cost of the result, which for a ``settled``
     claim is the work of the job that wrote it.
     """

@@ -54,13 +54,14 @@ def test_an_answering_contract_without_a_model_leaves_the_claim_undecided(reposi
     assert outcome.status["terminal_status"] == "COMPLETED_WITH_GAPS"
 
 
-def test_a_missing_choice_is_a_gap_and_nothing_is_guessed(repository: Bench) -> None:
+@pytest.mark.parametrize("choice", [None, "{", "{}"], ids=["missing", "cut", "empty"])
+def test_a_missing_choice_is_a_gap_and_nothing_is_guessed(repository: Bench, choice: str | None) -> None:
     target, model = repository.target(), Model([answer()])
-    outcome = repository.freeze(target, [claim(target)], model, others=[published(beside(target))], choice=None)
+    outcome = repository.freeze(target, [claim(target)], model, others=[published(beside(target))], choice=choice)
     assert outcome.unfrozen["V-1"].undecided_reason == "no_answering_contract" and model.asked == []
     assert outcome.status["terminal_status"] == "COMPLETED_WITH_GAPS"
     # A contract that lists the code alone still answers for it.
-    outcome = repository.freeze(target, [claim(target)], model, choice=None)
+    outcome = repository.freeze(target, [claim(target)], model, choice=choice)
     assert "V-1" in outcome.frozen and outcome.status["terminal_status"] == "COMPLETED_WITH_GAPS"
 
 
