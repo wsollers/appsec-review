@@ -653,8 +653,38 @@
         "ended_by": [
           "anonymous-namespace-.JsonDocGuard.-JsonDocGuard:e6538c48a5"
         ],
-        "wordings": []
+        "wordings": [],
+        "starts_by": "guard-set-up"
       }
+    },
+    {
+      "assumption_id": "guard-set-up",
+      "kind": "caller_obligation",
+      "statement": "parse_route_envelope and evaluate_json_filter each create one guard as a local variable. Its root is what cJSON_ParseWithLength or cJSON_Parse returned: null, or an item that cJSON_New_Item allocated with malloc and that is 64 bytes long. Nothing in the program calls cJSON_InitHooks, which could replace malloc. Neither function changes or releases the root before the guard's destructor runs.",
+      "guarantor": "caller",
+      "guarantor_detail": "parse_route_envelope and evaluate_json_filter, the only functions that create a guard",
+      "formal_role": "ambient",
+      "lean_expr": null,
+      "origin": "model",
+      "source_refs": [
+        "src/codec.cpp parse_route_envelope: JsonDocGuard doc",
+        "src/codec.cpp evaluate_json_filter: JsonDocGuard doc",
+        "third_party/cjson/cJSON.c cJSON_ParseWithLengthOpts",
+        "third_party/cjson/cJSON.c cJSON_New_Item",
+        "third_party/cjson/cJSON.h struct cJSON"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112JsonDocGuardD2Ev@src/codec.cpp",
+          "sha256": "ab4ac32b4317f863a8a7b6863cf9d21417d56d64968a93babebfe4eb5cb29962"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
     },
     {
       "assumption_id": "external:uncompress",
