@@ -470,6 +470,26 @@
           ]
         }
       ]
+    },
+    {
+      "function_id": "StreamAssembler::data",
+      "role": "internal",
+      "qualified_name": "StreamAssembler::data",
+      "linkage_name": "_ZNK15StreamAssembler4dataEv",
+      "source_path": "src/protocol.h",
+      "start_line": 18,
+      "end_line": 18,
+      "preconditions": []
+    },
+    {
+      "function_id": "StreamAssembler::size",
+      "role": "internal",
+      "qualified_name": "StreamAssembler::size",
+      "linkage_name": "_ZNK15StreamAssembler4sizeEv",
+      "source_path": "src/protocol.h",
+      "start_line": 19,
+      "end_line": 19,
+      "preconditions": []
     }
   ],
   "interfaces": [

@@ -1,6 +1,7 @@
 {
   "sources": [
     "src/protocol.cpp",
+    "src/protocol.h",
     "src/util.c"
   ],
   "parameters": {

@@ -28,8 +28,8 @@ from urllib.error import URLError
 from urllib.request import Request, urlopen
 from uuid import uuid4
 
-from host import (CBMC_VARIABLE, COPILOT_PROFILES, EFFECTIVE_MEMORY_MAX_VARIABLE, IMAGE_VARIABLE, RUNTIME_PROFILES,
-                  actual_platform, dagster_url, deployment_profile, image_tag as host_image_tag, parse_cbmc_setting,
+from host import (CBMC_VARIABLE, COPILOT_PROFILES, EFFECTIVE_MEMORY_MAX_VARIABLE, ESBMC_VARIABLE, IMAGE_VARIABLE, RUNTIME_PROFILES,
+                  actual_platform, dagster_url, deployment_profile, image_tag as host_image_tag, parse_switch_setting,
                   project_name, provider_overlay, read_environment, reject_native_environment,
                   resolve_effective_memory_max_bytes)
 from image_signing import IMAGE_ID
@@ -63,8 +63,12 @@ OVERLAY_TAG = "appsec/overlay"
 COMPILER_TARGET_TAG = "appsec/compiler_target"
 NO_BUILD_TAG = "appsec/no_build"
 CBMC_TAG = "appsec/cbmc"
+ESBMC_TAG = "appsec/esbmc"
 NO_OVERLAY = "none"
-DEPLOY_VARIABLES = (TARGET_VARIABLE, OVERLAY_VARIABLE, RECORDING_VARIABLE, PROFILE_VARIABLE, CBMC_VARIABLE)
+DEPLOY_VARIABLES = (TARGET_VARIABLE, OVERLAY_VARIABLE, RECORDING_VARIABLE, PROFILE_VARIABLE, CBMC_VARIABLE,
+                    ESBMC_VARIABLE)
+#: The bounded model checkers a launch can switch on or off: option, then its container setting and run tag.
+CHECKERS = {"cbmc": (CBMC_VARIABLE, CBMC_TAG), "esbmc": (ESBMC_VARIABLE, ESBMC_TAG)}
 PROFILE_NOTICE = ("profile {profile} uses the more capable models ({models}) and larger token limits; "
                   "see docs/operations/model-profiles.md")
 PROFILE_NOTICE_MODELS = {
@@ -365,8 +369,9 @@ def requested_settings(args: argparse.Namespace) -> dict[str, str]:
         requested[RECORDING_VARIABLE] = resolve_recording(args.recording)
     if getattr(args, "profile", None) is not None:
         requested[PROFILE_VARIABLE] = args.profile
-    if getattr(args, "cbmc", None) is not None:
-        requested[CBMC_VARIABLE] = "true" if args.cbmc else "false"
+    for name, (variable, _tag) in CHECKERS.items():
+        if getattr(args, name, None) is not None:
+            requested[variable] = "true" if getattr(args, name) else "false"
     return requested
 
 
@@ -391,18 +396,18 @@ def effective_settings(containers: list[Container], requested: dict[str, str]) -
     return {**carried, **requested}, changes
 
 
-def add_cbmc_options(parser: argparse.ArgumentParser, *, per_run: bool = False) -> None:
-    group = parser.add_mutually_exclusive_group()
-    if per_run:
-        group.add_argument("--cbmc", dest="cbmc", action="store_true", default=None,
-                           help="enable job_cbmc_analysis for this run (sets appsec/cbmc=true; requires a stack started with --cbmc)")
-        group.add_argument("--no-cbmc", dest="cbmc", action="store_false", default=None,
-                           help="disable job_cbmc_analysis for this run (sets appsec/cbmc=false; SKIPPED_POLICY)")
-    else:
-        group.add_argument("--cbmc", dest="cbmc", action="store_true", default=None,
-                           help="enable job_cbmc_analysis in the code-location graph (sets APPSEC_REVIEW_CBMC=true)")
-        group.add_argument("--no-cbmc", dest="cbmc", action="store_false", default=None,
-                           help="disable job_cbmc_analysis in the code-location graph (sets APPSEC_REVIEW_CBMC=false)")
+def add_checker_options(parser: argparse.ArgumentParser, *, per_run: bool = False) -> None:
+    for name, (variable, tag) in CHECKERS.items():
+        job = f"job_{name}_analysis"
+        group = parser.add_mutually_exclusive_group()
+        if per_run:
+            enable = f"enable {job} for this run (sets {tag}=true; the stack's graph must include the job)"
+            disable = f"disable {job} for this run (sets {tag}=false; SKIPPED_POLICY)"
+        else:
+            enable = f"enable {job} in the code-location graph (sets {variable}=true)"
+            disable = f"disable {job} in the code-location graph (sets {variable}=false)"
+        group.add_argument(f"--{name}", dest=name, action="store_true", default=None, help=enable)
+        group.add_argument(f"--no-{name}", dest=name, action="store_false", default=None, help=disable)
 
 
 def add_deploy_options(parser: argparse.ArgumentParser) -> None:
@@ -411,7 +416,7 @@ def add_deploy_options(parser: argparse.ArgumentParser) -> None:
     parser.add_argument("--recording", choices=("record", "replay", "off"), help="model recording mode")
     parser.add_argument("--profile", choices=PROFILES,
                         help="runtime profile (Copilot profiles use a separate login; prod profiles use production limits)")
-    add_cbmc_options(parser, per_run=False)
+    add_checker_options(parser, per_run=False)
 
 
 def add_review_options(parser: argparse.ArgumentParser) -> None:
@@ -912,68 +917,71 @@ def run_no_build(args: argparse.Namespace, profile: str) -> bool:
     return requested or profile == "copilot-prod-neon-no-build"
 
 
-def _profile_or_base_cbmc_enabled(profile: str) -> bool:
+def _checker_configured(name: str, profile: str) -> bool:
+    """Whether the profile, or else the base configuration, enables the checker."""
     configuration = ROOT / "appsec-review.toml"
     if not configuration.is_file():
         return False
     import tomllib
+
+    def enabled(path: Path) -> object:
+        document = tomllib.loads(path.read_text(encoding="utf-8"))
+        job = document.get("jobs", {}).get(f"job_{name}_analysis")
+        return None if job is None else job.get("settings", {}).get("enabled")
     if profile and profile != DEFAULT_PROFILE:
         prof_path = ROOT / "profiles" / f"{profile}.toml"
-        if prof_path.is_file():
-            prof_doc = tomllib.loads(prof_path.read_text(encoding="utf-8"))
-            prof_enabled = prof_doc.get("jobs", {}).get("job_cbmc_analysis", {}).get("settings", {}).get("enabled")
-            if isinstance(prof_enabled, bool):
-                return prof_enabled
-    base_doc = tomllib.loads(configuration.read_text(encoding="utf-8"))
-    return bool(base_doc.get("jobs", {}).get("job_cbmc_analysis", {}).get("settings", {}).get("enabled", False))
+        if prof_path.is_file() and isinstance(choice := enabled(prof_path), bool):
+            return choice
+    return bool(enabled(configuration))
 
 
-def code_location_has_cbmc(code: Container) -> bool:
-    """Whether the running code-location compiled wave1_review with job_cbmc_analysis."""
+def _checker_setting(name: str, code: Container) -> bool | None:
+    variable = CHECKERS[name][0]
     try:
-        env_cbmc = parse_cbmc_setting(code.settings.get(CBMC_VARIABLE))
+        return parse_switch_setting(variable, code.settings.get(variable))
     except ValueError as error:
         raise OpsError(str(error), REFUSED) from error
-    if env_cbmc is not None:
-        return env_cbmc
-    return _profile_or_base_cbmc_enabled(running_value(code, PROFILE_VARIABLE))
 
 
-def run_cbmc(args: argparse.Namespace, code: Container, profile: str) -> tuple[bool | None, bool]:
-    requested = getattr(args, "cbmc", None)
+def code_location_has_checker(name: str, code: Container) -> bool:
+    """Whether the running code-location compiled wave1_review with the checker's job."""
+    setting = _checker_setting(name, code)
+    return setting if setting is not None else _checker_configured(name, running_value(code, PROFILE_VARIABLE))
+
+
+def run_checker(name: str, args: argparse.Namespace, code: Container, profile: str) -> tuple[bool | None, bool]:
+    """The run's explicit choice for a checker, if any, and whether the checker ends up enabled."""
+    label = name.upper()
+    requested = getattr(args, name, None)
     if args.run_id:
         manifest = ROOT / "runs" / args.run_id / "data" / "configuration" / "manifest.json"
         if manifest.is_file():
             try:
                 sel = json.loads(manifest.read_text(encoding="utf-8")).get("selection", {})
-                recorded = sel.get("cbmc")
+                recorded = sel.get(name)
                 resolved_path = manifest.parent / "resolved.json"
                 resolved_enabled = (
                     bool(json.loads(resolved_path.read_text(encoding="utf-8")).get(
-                        "jobs", {}).get("job_cbmc_analysis", {}).get("settings", {}).get("enabled", False))
-                    if resolved_path.is_file() else (bool(recorded) if type(recorded) is bool else _profile_or_base_cbmc_enabled(profile))
+                        "jobs", {}).get(f"job_{name}_analysis", {}).get("settings", {}).get("enabled", False))
+                    if resolved_path.is_file() else (bool(recorded) if type(recorded) is bool else _checker_configured(name, profile))
                 )
             except (OSError, ValueError, AttributeError) as error:
-                raise OpsError("cannot read the resumed run's CBMC selection", REFUSED) from error
+                raise OpsError(f"cannot read the resumed run's {label} selection", REFUSED) from error
             if type(recorded) is bool:
                 if requested is not None and requested != recorded:
-                    raise OpsError("a resumed run cannot change its CBMC selection; start a fresh run", REFUSED)
+                    raise OpsError(f"a resumed run cannot change its {label} selection; start a fresh run", REFUSED)
                 return recorded, resolved_enabled
             if requested is not None:
-                raise OpsError("a resumed run cannot change its CBMC selection; start a fresh run", REFUSED)
+                raise OpsError(f"a resumed run cannot change its {label} selection; start a fresh run", REFUSED)
             return None, resolved_enabled
-    try:
-        container_cbmc = parse_cbmc_setting(code.settings.get(CBMC_VARIABLE))
-    except ValueError as error:
-        raise OpsError(str(error), REFUSED) from error
-    override = requested if requested is not None else container_cbmc
-    effective = override if override is not None else _profile_or_base_cbmc_enabled(profile)
+    override = requested if requested is not None else _checker_setting(name, code)
+    effective = override if override is not None else _checker_configured(name, profile)
     return override, effective
 
 
 def host_budget(profile: str, overlay: str, *, collection_only: bool = False,
                 compiler_target: str | None = None, no_build: bool = False,
-                cbmc: bool | None = None):
+                cbmc: bool | None = None, esbmc: bool | None = None):
     """Resolve the run's configuration on the host (container overlay path mapped to test/acceptance)."""
     from appsec_review.config import load_config
 
@@ -982,7 +990,7 @@ def host_budget(profile: str, overlay: str, *, collection_only: bool = False,
     try:
         return load_config(ROOT / "appsec-review.toml", profile=profile, overlay=host_overlay,
                            collection_only=collection_only, compiler_target=compiler_target,
-                           no_build=no_build, cbmc=cbmc, _use_cbmc_env=False)
+                           no_build=no_build, cbmc=cbmc, esbmc=esbmc, _use_cbmc_env=False)
     except (OSError, ValueError, KeyError, TypeError) as error:
         if collection_only:
             raise OpsError(f"collection refused for profile {profile}, overlay {overlay or 'none'}: {error}",
@@ -1070,7 +1078,7 @@ def _review_start(args: argparse.Namespace) -> int:
     require_own_stack(containers)
     requested = requested_settings(args)
     for key, wanted in requested.items():
-        if key in (PROFILE_VARIABLE, OVERLAY_VARIABLE, CBMC_VARIABLE):
+        if key in (PROFILE_VARIABLE, OVERLAY_VARIABLE, CBMC_VARIABLE, ESBMC_VARIABLE):
             continue  # chosen per run below
         actual = running_value(code, key)
         if actual != wanted:
@@ -1088,23 +1096,29 @@ def _review_start(args: argparse.Namespace) -> int:
     (profile, profile_source), (overlay, overlay_source) = run_selection(args, code)
     compiler_target = run_compiler_target(args)
     no_build = run_no_build(args, profile)
-    cbmc_choice, cbmc_enabled = run_cbmc(args, code, profile)
-    if no_build and cbmc_enabled:
+    selections = {name: run_checker(name, args, code, profile) for name in CHECKERS}
+    if no_build and selections["cbmc"][1]:
         raise OpsError("cannot combine --no-build with --cbmc: CBMC requires captured compile commands", REFUSED)
-    if cbmc_enabled and not collection_only and not code_location_has_cbmc(code):
-        raise OpsError(
-            "refusing to start a review with CBMC enabled: the running code-location compiled "
-            "wave1_review without job_cbmc_analysis. Restart the stack with CBMC enabled first: "
-            "scripts/stack-restart.sh --cbmc (or .\\scripts\\stack-restart.ps1 -Wsl -Cbmc).",
-            REFUSED,
-        )
+    for name, (_choice, enabled) in selections.items():
+        if enabled and not collection_only and not code_location_has_checker(name, code):
+            label = name.upper()
+            raise OpsError(
+                f"refusing to start a review with {label} enabled: the running code-location compiled "
+                f"wave1_review without job_{name}_analysis. Restart the stack with {label} enabled first: "
+                f"scripts/stack-restart.sh --{name} (or .\\scripts\\stack-restart.ps1 -Wsl -{name.capitalize()}).",
+                REFUSED,
+            )
+    if collection_only and getattr(args, "esbmc", None) is None:
+        # Collection leaves ESBMC out whatever the stack's setting; only asking for it here is refused.
+        selections["esbmc"] = (None, False)
+    choices = {name: choice for name, (choice, _enabled) in selections.items()}
     if collection_only:
         config = host_budget(profile, overlay, collection_only=True,
-                             compiler_target=compiler_target, no_build=no_build, cbmc=cbmc_choice)
+                             compiler_target=compiler_target, no_build=no_build, **choices)
         selected = config.collection_graph
         deployed = running_value(code, PROFILE_VARIABLE), code.settings.get(OVERLAY_VARIABLE, "")
-        deployed_cbmc = parse_cbmc_setting(code.settings.get(CBMC_VARIABLE))
-        if (deployed, deployed_cbmc) != ((profile, overlay), cbmc_choice) and (
+        deployed_cbmc = _checker_setting("cbmc", code)
+        if (deployed, deployed_cbmc) != ((profile, overlay), choices["cbmc"]) and (
             host_budget(*deployed, collection_only=True, cbmc=deployed_cbmc).collection_graph != selected
         ):
             raise OpsError("profile changes the deployed collection graph's jobs or dependencies", REFUSED)
@@ -1115,7 +1129,7 @@ def _review_start(args: argparse.Namespace) -> int:
     if configuration.is_file():
         import review_run  # the documented helper: the image pin preflight stepwise.py also runs
         try:
-            document = review_run.effective_configuration(configuration, profile=profile, no_build=no_build, cbmc=cbmc_choice)
+            document = review_run.effective_configuration(configuration, profile=profile, no_build=no_build, **choices)
             if document.get("build_capture", {}).get("mode") == "disabled":
                 no_build = True
             if not no_build:
@@ -1138,7 +1152,9 @@ def _review_start(args: argparse.Namespace) -> int:
         recording=code.settings.get(RECORDING_VARIABLE, ""), image_id=code.image_id,
         project=project, url=args.url, application_run_id=args.run_id,
         compiler_target=compiler_target, collection_only=collection_only, no_build=no_build,
-        cbmc=cbmc_choice)
+        **choices)
+    checker_tags = {CHECKERS[name][1]: "true" if choice else "false"
+                    for name, choice in choices.items() if choice is not None}
     reexecution = None
     if parent_run_id:
         import reexecute_run
@@ -1149,7 +1165,7 @@ def _review_start(args: argparse.Namespace) -> int:
             "tags": {PROFILE_TAG: profile, OVERLAY_TAG: overlay or NO_OVERLAY,
                      COMPILER_TARGET_TAG: compiler_target,
                      **({NO_BUILD_TAG: "true"} if no_build else {}),
-                     **({CBMC_TAG: "true" if cbmc_choice else "false"} if cbmc_choice is not None else {})},
+                     **checker_tags},
         }
         if len(restart_jobs) > 1:
             request["additional_jobs"] = restart_jobs[1:]
@@ -1196,8 +1212,7 @@ def _review_start(args: argparse.Namespace) -> int:
     tags[COMPILER_TARGET_TAG] = compiler_target
     if no_build:
         tags[NO_BUILD_TAG] = "true"
-    if cbmc_choice is not None:
-        tags[CBMC_TAG] = "true" if cbmc_choice else "false"
+    tags.update(checker_tags)
     if reexecution is not None:
         tags["appsec/parent_reexecution_plan"] = reexecution["sha256"]
     if safety_policy is not None:
@@ -1220,10 +1235,9 @@ def _review_start(args: argparse.Namespace) -> int:
     say(f"compiler:  {compiler_target}")
     if no_build:
         say("build:     disabled (--no-build; source-only)")
-    if cbmc_choice is True:
-        say("cbmc:      enabled")
-    elif cbmc_choice is False:
-        say("cbmc:      disabled (--no-cbmc; SKIPPED_POLICY)")
+    for name, choice in choices.items():
+        if choice is not None:
+            say(f"{name + ':':<11}" + ("enabled" if choice else f"disabled (--no-{name}; SKIPPED_POLICY)"))
     say(f"recording: {code.settings.get(RECORDING_VARIABLE) or 'off'}")
     if reexecution is not None:
         say(f"parent:    {parent_run_id}; restart from {', '.join(restart_jobs)}")
@@ -1576,18 +1590,19 @@ def confirmed(question: str) -> bool:
     return answer.strip().lower() in {"y", "yes"}
 
 
+def checker_arguments(**choices: bool | None) -> list[str]:
+    return [f"--{name}" if choice else f"--no-{name}" for name, choice in choices.items() if choice is not None]
+
+
 def fresh_start_command(selection: tuple[str | None, str | None], *, no_build: bool = False,
-                        cbmc: bool | None = None) -> str:
+                        cbmc: bool | None = None, esbmc: bool | None = None) -> str:
     profile, overlay = selection
     command = ["scripts/review-start.sh", *(["--profile", profile] if profile else [])]
     if overlay is not None:
         command += ["--overlay", overlay.removeprefix(CONTAINER_ACCEPTANCE + "/") or NO_OVERLAY]
     if no_build and profile != "copilot-prod-neon-no-build":
         command.append("--no-build")
-    if cbmc is True:
-        command.append("--cbmc")
-    elif cbmc is False:
-        command.append("--no-cbmc")
+    command += checker_arguments(cbmc=cbmc, esbmc=esbmc)
     return shlex.join(command)
 
 
@@ -1639,25 +1654,21 @@ def cmd_review_recover(args: argparse.Namespace) -> int:
     plan_command = [*repair, "plan-repair", "--run-id", run_id, "--target", target]
     plan_directory = ROOT / "runs" / "metadata" / "review-recover" / run_id
     dispatch_no_build = any(tag_map(run).get(NO_BUILD_TAG) in {"true", "1"} for run in dispatches)
-    dispatch_cbmc: bool | None = None
-    for run in dispatches:
-        raw_cbmc = tag_map(run).get(CBMC_TAG, "").strip().lower()
-        if raw_cbmc in {"true", "1"}:
-            dispatch_cbmc = True
-            break
-        if raw_cbmc in {"false", "0"}:
-            dispatch_cbmc = False
-            break
+    dispatch_choices: dict[str, bool | None] = {}
+    for name, (_variable, tag) in CHECKERS.items():
+        recorded = [tag_map(run).get(tag, "").strip().lower() for run in dispatches]
+        dispatch_choices[name] = next(
+            (value in {"true", "1"} for value in recorded if value in {"true", "1", "false", "0"}), None)
     resume = ["review-start", "--url", args.url, "--run-id", run_id, "--id-wait", str(args.id_wait),
               *(["--no-build"] if dispatch_no_build else []),
-              *(["--cbmc"] if dispatch_cbmc is True else ["--no-cbmc"] if dispatch_cbmc is False else []),
+              *checker_arguments(**dispatch_choices),
               *(["--force"] if args.force else []), *(["--no-probe"] if args.no_probe else [])]
     resume_shown = "scripts/review-start.sh " + shlex.join(resume[1:])
 
     def nothing_accepted() -> int:
         say(f"no job of {run_id} has an accepted handoff: a repair would reuse nothing, so none is planned.")
         say("start a fresh review instead (not launched here; it runs every launch guard):")
-        say(f"  {fresh_start_command(selection, no_build=dispatch_no_build, cbmc=dispatch_cbmc)}")
+        say(f"  {fresh_start_command(selection, no_build=dispatch_no_build, **dispatch_choices)}")
         return OK
 
     if args.dry_run:
@@ -1784,7 +1795,7 @@ def build_parser() -> argparse.ArgumentParser:
                         help="finish normally at catalog publication instead of running the downstream review")
     review.add_argument("--no-build", action="store_true",
                         help="run a source-only review without executing target builds (sets appsec/no_build=true)")
-    add_cbmc_options(review, per_run=True)
+    add_checker_options(review, per_run=True)
     review.add_argument("--run-id", help="resume this existing application run (adds the appsec/application_run_id tag)")
     review.add_argument("--parent-run-id", help="terminal Dagster parent whose successful outputs are retained")
     review.add_argument("--restart-from-job", action="append",

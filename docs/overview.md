@@ -16,7 +16,7 @@ decisions, citations, named coverage gaps, and execution receipts. These make th
 they do not prove every claim is correct or every relevant behavior was checked.
 
 For the complete operator and engineering manual—covering host setup, container provisioning,
-all 53 semantic jobs, analyzer and language support matrices, the 17 runtime model profiles
+all 60 semantic jobs, analyzer and language support matrices, the 17 runtime model profiles
 (including `copilot-prod-neon`, `copilot-prod-neon-hydrogen`, `copilot-prod-neon-no-build`,
 `copilot-prod-hybrid`, `fast-triage`, and `copilot-fast-triage`),
 Day-2 monitoring/recovery, and deliverable triage—read the
@@ -30,7 +30,7 @@ Day-2 monitoring/recovery, and deliverable triage—read the
 |---|---|---|---|
 | 1 Acquire | A configured system's pinned components are acquired or existing components are re-verified. A supplied checkout can also be reviewed without acquisition. Intake records the bounded source snapshot; image readiness verifies declared identities. | Retained source/provenance identities and explicit acquisition limits. | [Target acquisition](operations/job_target_acquisition.md), [Image-pin verification](operations/job_image_pin_verification.md) |
 | 2 Understand and build | The code is catalogued by language, component and build system. An analysis plan selects build/analysis work. Isolated build lanes capture compiler invocations, link graphs, sanitizer builds and debug symbols under declared container/host policies. | A code map, build/capture receipts, DWARF/PDB symbols and named unavailable or incomplete work; not an unconditional reproducibility guarantee. | [Target analysis planning](operations/job_target_analysis_plan.md), [Acquisition and build architecture](architecture/target-acquisition-and-build.md) |
-| 3 Analyze and formalize | Declared producers analyze source, compiled C/C++ AST/IR, asynchronous Lean 4 `formalization/` packages (`job_lean_formalization`: Python SHA-256 excerpt check, `coverage.md` scope/fidelity map, offline `tool-lean` `lake build` + `leanchecker` + `#print axioms`), opt-in CBMC seeds, decompiled and `peelf_viewer`-dissected binaries (`peelf_dissection/1`), dependencies, history, CI configuration and produced artifacts. Applicable CodeQL and Tree-sitter branches add relational, AST and CFG facts. | Normalized observations, sealed `.olean` formalization cache & coverage map, binary function/guard facts, SBOM/reachability context and graph facts with source or artifact references where available. A scanner lead is not yet a finding. | [CodeQL analysis](operations/job_codeql_analysis.md), [Lean formalization](architecture/lean-formalization-verification.md), [Scanner architecture](architecture/scanners-and-evidence-collection.md), [Dependency intelligence](operations/job_dependency_intelligence.md) |
+| 3 Analyze and formalize | Declared producers analyze source, compiled C/C++ AST/IR, asynchronous Lean 4 `formalization/` packages (`job_lean_formalization`: Python SHA-256 excerpt check, `coverage.md` scope/fidelity map, offline `tool-lean` `lake build` + `leanchecker` + `#print axioms`), ESBMC (and opt-in CBMC) checks of functions with scanner findings, decompiled and `peelf_viewer`-dissected binaries (`peelf_dissection/1`), dependencies, history, CI configuration and produced artifacts. Applicable CodeQL and Tree-sitter branches add relational, AST and CFG facts. | Normalized observations, sealed `.olean` formalization cache & coverage map, binary function/guard facts, SBOM/reachability context and graph facts with source or artifact references where available. A scanner lead is not yet a finding. | [CodeQL analysis](operations/job_codeql_analysis.md), [Lean formalization](architecture/lean-formalization-verification.md), [Scanner architecture](architecture/scanners-and-evidence-collection.md), [Dependency intelligence](operations/job_dependency_intelligence.md) |
 | 4 Index & posture | Supported outputs are linked into unified code-graph/Alternate-CPG slices, security tags, the OWASP ASVS 5.0.0 control workbench (`FM-*` -> MITRE crosswalk), automated DFD/STRIDE threat models and `RetrievalCore` SQLite/FTS5 shards. | Accepted searchable evidence, threat boundaries and control-gap records with producer and coverage identities, while keeping protected raw artifacts isolated. | [Review data indexing](operations/job_review_data_indexing.md), [OWASP workbench](architecture/owasp-control-workbench.md), [DFD & threat model](architecture/dfd-and-threat-model-generation.md) |
 | 5 AI review & forked Lean check | Three discovery cohorts—the SAST-blind Independent Hunt Club (`job_independent_review_club`), SAST/tool-seeded Lane A (`lead_review`), and multi-area threat/control-gap Lane B (`hunt_review`)—stream through `CooperatingStagePipeline` and lock-free `AtomicMaildirSpool` (`max_reanalysis_bounces = 2` in `copilot-prod-hybrid`) under the global 3-retry [LLM response contract](architecture/llm-response-remediation.md), overlapping `club_verification` concurrently with `lead_review` + `hunt_review` before deterministic R5 adjudication (`adjudication-rules/1` + opt-in `r3-verifier-judge-tiebreak/1`), novel Club finding promotion, and multi-finding attack-chain composition. Candidate/adjudicated findings fork into `job_lean_finding_verification` (`tool-lean` 2 CPU / 4 GiB, 3-layer `COMPLETED_WITH_GAPS` fault barrier) to produce `COUNTEREXAMPLE_CHECKED` witnesses and `SOURCE_PROPERTY_PROVEN` vs `MODEL_PROVEN` verdicts. | Structured predicate decisions, kernel-checked Lean witnesses and qualified safety proofs, citations, falsified/unreachable dispositions, coverage limitations and model receipts. | [Independent Review Club](architecture/independent-review-club.md), [Inference security review](operations/job_inference_security_review.md), [Forked Lean check](operations/job_lean_finding_verification.md), [Review architecture](architecture/review-inference-and-guidance.md) |
 | 6 Validate & report | Decoupled parallel `PoC || Remediation` lanes—multi-language AST/policy-checked PoC unit-test generation (`compile_check = true` native object/sanitizer replay, enriched with Lean counterexample witnesses) and `4x` parallel `WireCodec`-canonicalized exact byte-offset remediation planning/validation—feed `4x` parallel protected developer dossiers before one deterministic final publication gate, which feeds `4x` parallel executive report PDFs, workbench/suite HTML verified by `truth_audit.py` for zero placeholder/redaction drift and exact metrics parity, detailed `3a`/`3b`/`3c` finding reports, SARIF and `1x` single-load OpenVEX exports. | Certified executive reports, truth-audited HTML deliverables, developer dossiers, code-flow visuals, SARIF 2.1.0 and OpenVEX documents with explicit evidence and availability boundaries. | [Final report](operations/job_final_report_publication.md), [Dossier publication](operations/job_dossier_publication.md), [Reporting architecture](architecture/reporting-and-metrics.md) |
@@ -39,9 +39,10 @@ Day-2 monitoring/recovery, and deliverable triage—read the
 
 This is a conceptual evidence flow, not the complete scheduling graph or a grant to consume
 every predecessor. Typed `Artifact` `PRODUCES`/`CONSUMES` contracts (`src/appsec_review/jobs/artifacts.py`)
-govern consumption. The checked-in recipe registers **53 jobs**: **51 `review_graph` declarations**,
+govern consumption. The checked-in recipe registers **60 jobs**: **58 `review_graph` declarations**,
 of which **49 are enabled** by default (`job_cpg_analysis` and `job_svf_alias_analysis` remain
-disabled by default for manual opt-in, and `job_cbmc_analysis` opts in via `--cbmc`); standalone
+disabled by default for manual opt-in, `job_cbmc_analysis` opts in via `--cbmc`, and six later Lean
+jobs are opt-in); standalone
 maintenance sync (`job_third_party_data_sync`) and internal build iteration (`job_build_iteration`)
 have separate dispatch boundaries.
 
@@ -61,12 +62,15 @@ flowchart TB
     cql --> cgi
     cpp --> cgi
     cat --> leanf["job_lean_formalization: SHA-256 excerpt check + coverage.md + offline tool-lean .olean cache"]
-    cpp --> cbmc["job_cbmc_analysis: bounded original-source function-entry checks"]
+    cpp --> cbmc["job_cbmc_analysis (opt-in): bounded original-source function-entry checks"]
     cql --> cbmc
+    cpp --> esbmc["job_esbmc_analysis: bounded function-entry checks, C and modern C++"]
+    cql --> esbmc
     cat --> ev["job_evidence_collection: corroborated SAST + OSV index"]
     cat --> dep["job_dependency_intelligence: appsec-review/sca-reachability/1"]
     ev --> dep
     ev --> cbmc
+    ev --> esbmc
     cat --> ctx["job_ci_configuration_analysis / job_source_history_analysis / job_artifact_security_analysis / job_binary_evidence_indexing"]
     retired["job_cpg_analysis / job_svf_alias_analysis: disabled by default; manual opt-in"]
   end
@@ -82,6 +86,7 @@ flowchart TB
     cgi --> idx["job_review_data_indexing: RetrievalCore shards + validation_snapshot"]
     ev --> idx
     cbmc --> idx
+    esbmc --> idx
     dep --> idx
     prio --> idx
     owasp --> idx
