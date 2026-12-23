@@ -252,6 +252,13 @@ def test_the_earlier_run_still_starts_the_next_one_when_nothing_was_saved(tmp_pa
     assert now.run.record.previous_run == before.run.record.ref
 
 
+def test_a_contract_file_that_cannot_be_used_is_not_taken_for_none(tmp_path: Path) -> None:
+    status = record(tmp_path, Upstream(ONE, ALL, unreadable=("component contract packet.json cannot be used: no title",)))
+    assert not isinstance(status, Outcome) and status["terminal_status"] == "COMPLETED_WITH_GAPS"
+    assert status["gaps"] == [("contracts", "This run found no contract for the target, and component contract "
+                               "packet.json cannot be used: no title")]
+
+
 def test_an_unanswered_claim_names_its_contract_without_a_model(tmp_path: Path) -> None:
     before = saved(tmp_path, first_run())
     now = saved(tmp_path, Upstream(TWO, later(*ALL), (serving(TWO),), failed=(TWO,)), before)

@@ -1,14 +1,16 @@
 """Made-up saved runs for the reports, and the folders of a review run in which the report jobs look for them."""
 from __future__ import annotations
 
+import json
 import os
+from collections import Counter
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, fields, replace
+from dataclasses import asdict, dataclass, fields, replace
 from functools import cached_property
 from pathlib import Path
 from typing import Any
 
-from appsec_review.interchange import GapCode, ProducerStatus
+from appsec_review.interchange import GapCode, ProducerStatus, producer_gap
 from appsec_review.jobs.artifacts import LEAN_CLAIM_INTAKE, LEAN_ROUND_BUNDLE, LEAN_RUN_RECORD
 from appsec_review.jobs.job_lean_claim_intake.job import RUN_SOURCE_ID
 from appsec_review.jobs.job_lean_round_record.records import round_folder
@@ -152,29 +154,55 @@ def supplied(target: Target, name: str, title: str, *places: SourceLocation) -> 
 
 
 def intake(run: Run, findings: Mapping[str, Sequence[str]]) -> dict[str, Any]:
-    """The part of the intake record that the reports read. ``findings`` has the claims made from each finding."""
-    claims = run.saved.claims
+    """The parts of the intake record that the reports read. ``findings`` has the claims made from each finding."""
+    claims, earlier = run.saved.claims, run.saved.record.previous_run
     of = {claim_id: finding for finding, claim_ids in findings.items() for claim_id in claim_ids}
-    return {"claim_set": {"id": claims.claim_set_id, "sha256": claims.identity_sha256}, "claims": [
+    left_out = Counter(row.source_id for row in claims.excluded)
+    return {
+        "run_id": run.saved.record.run_id, "target": claims.target, "snapshot": asdict(run.saved.record.snapshot),
+        "claim_set": {"id": claims.claim_set_id, "sha256": claims.identity_sha256},
+        "previous_rounds": [], "previous_run": asdict(earlier) if earlier else None,
+        "sources": [{"source_id": row.source_id, "records": row.records, "excluded": left_out[row.source_id]}
+                    for row in claims.sources], "claims": [
         {"claim_id": row.claim_id, "source_id": RUN_SOURCE_ID if row.claim_id in of else row.source_id,
-         "reported": {"claim_id": row.claim_id, "source_finding_id": of.get(row.claim_id, row.source_finding_id)}}
+         "reported": {"claim_id": row.claim_id, "source_finding_id": of.get(row.claim_id, row.source_finding_id),
+                      "locations": [asdict(place) for place in row.locations]}}
         for row in claims.claims]}
 
 
 def publish(run_root: Path, run: Run, findings: Mapping[str, Sequence[str]], before: Run | None = None) -> Path:
     """Returns the folder of the attempt that has the run record. ``before`` is the run that ``run`` follows."""
-    outputs = {job: run_root / "jobs" / job / "default/attempt_0001/out"
-               for job in (LEAN_RUN_RECORD.job, LEAN_CLAIM_INTAKE.job)}
-    for job, folder in outputs.items():
-        folder.mkdir(parents=True)
-        os.symlink("attempt_0001", folder.parents[1] / "current")
-        write_instance_status(folder.parent, run_id=run_root.name, job_id=job, instance="default",
-                              attempt_id="attempt_0001", terminal_status=ProducerStatus.SUCCEEDED.value,
-                              started_at="2030-01-01T00:00:00Z", completed_at="2030-01-01T00:01:00Z", duration_ms=60_000)
-    saved = outputs[LEAN_RUN_RECORD.job]
+    saved = _attempt(run_root, LEAN_RUN_RECORD.job)
     save_run(saved / LEAN_RUN_RECORD.name, run.saved, run.bundles, before.parts if before else ())
     for bundle in run.bundles:
         save_bundle(saved / LEAN_ROUND_BUNDLE.name / round_folder(bundle.contract_id), bundle)
-    atomic_json(outputs[LEAN_CLAIM_INTAKE.job] / LEAN_CLAIM_INTAKE.name / LEAN_CLAIM_INTAKE.pattern,
-                intake(run, findings))
+    _publish_intake(run_root, intake(run, findings))
     return saved
+
+
+def publish_without_decisions(run_root: Path, run: Run, status: ProducerStatus | None,
+                              gaps: Sequence[tuple[str, str]] = ()) -> None:
+    """The same findings in a run that saved no decision. Without ``status`` the job that saves them never ended.
+
+    ``gaps`` has the scope and the reason of each gap of that job.
+    """
+    if status:
+        folder = _attempt(run_root, LEAN_RUN_RECORD.job, status).parent
+        (folder / "gaps.jsonl").write_text("".join(json.dumps(producer_gap(
+            GapCode.INPUT_UNAVAILABLE, reason, unit_id="made.up", scope_id=scope)) + "\n"
+            for scope, reason in gaps), encoding="utf-8")
+    _publish_intake(run_root, intake(run, {}))
+
+
+def _publish_intake(run_root: Path, record: Mapping[str, Any]) -> None:
+    atomic_json(_attempt(run_root, LEAN_CLAIM_INTAKE.job) / LEAN_CLAIM_INTAKE.name / LEAN_CLAIM_INTAKE.pattern, record)
+
+
+def _attempt(run_root: Path, job: str, status: ProducerStatus = ProducerStatus.SUCCEEDED) -> Path:
+    folder = run_root / "jobs" / job / "default/attempt_0001/out"
+    folder.mkdir(parents=True)
+    os.symlink("attempt_0001", folder.parents[1] / "current")
+    write_instance_status(folder.parent, run_id=run_root.name, job_id=job, instance="default",
+                          attempt_id="attempt_0001", terminal_status=status.value,
+                          started_at="2030-01-01T00:00:00Z", completed_at="2030-01-01T00:01:00Z", duration_ms=60_000)
+    return folder

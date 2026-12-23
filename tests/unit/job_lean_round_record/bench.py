@@ -49,6 +49,7 @@ READER = "job_reader"
 class Upstream:
     """What the other jobs of one run published. ``unfinished`` ones left nothing behind.
 
+    ``unreadable`` are the reasons why contract files could not be used.
     ``real`` gets the run's ID and returns files that replace every made-up file of the same artifacts.
     """
 
@@ -56,6 +57,7 @@ class Upstream:
     claims: tuple[Claim, ...]
     contracts: tuple[Target, ...] = ()
     failed: tuple[Target, ...] = ()
+    unreadable: tuple[str, ...] = ()
     propositions: tuple[FrozenProposition, ...] = ()
     unfrozen: tuple[DeterminationResult, ...] = ()
     results: tuple[DeterminationResult, ...] = ()
@@ -114,7 +116,8 @@ def _summary(up: Upstream) -> dict[str, Any]:
 
     return {"components": [*(row(item, status="generated", contract=plain(item.contract.ref),
                                  manifest=plain(item.manifest.ref)) for item in up.contracts),
-                           *(row(item, status="failed", reason="Clang ran out of memory.") for item in up.failed)]}
+                           *(row(item, status="failed", reason="Clang ran out of memory.") for item in up.failed)],
+            "gaps": [producer_gap("input_unavailable", reason, unit_id="made.up") for reason in up.unreadable]}
 
 
 def _determination(up: Upstream, run_id: str) -> D.DeterminationRoundItems:

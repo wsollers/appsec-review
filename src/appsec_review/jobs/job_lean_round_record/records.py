@@ -13,6 +13,8 @@ from appsec_review.runtime.job import JobContext
 
 JOB_ID = "job_lean_round_record"
 SETTINGS_NAME = "next-run.toml"
+# Stands between the contract and the reason in the gaps of a run without any model.
+NO_MODEL = " got no model: "
 _SETTINGS = "jobs.job_lean_model_generation.settings"
 
 

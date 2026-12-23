@@ -29,15 +29,16 @@ from appsec_review.reporting.code_flow import (
 from appsec_review.reporting.html import render_html
 from appsec_review.reporting.latex import render_latex
 from appsec_review.reporting.lean_marks import (
-    IN_FULL,
     LABEL,
     NONE_LEFT,
     NOTICE,
     NOTICE_TITLE,
     SECTION,
+    SEE_PAGE,
     main_list,
     mark_cells,
     mark_fields,
+    mark_heads,
     set_apart,
 )
 from appsec_review.reporting.model import (
@@ -2325,14 +2326,14 @@ def render_detailed_markdown(report: Mapping[str, Any]) -> str:
     ]
 
     if NOTICE in report:
-        lines.extend([f"**{NOTICE_TITLE}**", "", *(f"- {_md_escape(text)}" for text in (*report[NOTICE], IN_FULL)), ""])
+        lines.extend([f"**{NOTICE_TITLE}**", "", *(f"- {_md_escape(text)}" for text in (*report[NOTICE], SEE_PAGE)), ""])
 
     all_defects = [*(report.get("defects") or ()), *(report.get("backlog_defects") or ())]
     indexed = main_list(all_defects)
     if all_defects and not indexed:
         lines.extend(["## 1. Certified Defect Index", "", _md_escape(NONE_LEFT), ""])
     elif all_defects:
-        more = NOTICE in report
+        more = mark_heads(report)
         lines.extend([
             "## 1. Certified Defect Index",
             "",
@@ -2841,9 +2842,9 @@ def build_report_document(
         ),
     ]
 
-    more = NOTICE in report
-    if more:
-        blocks.append(Box(kind=BoxKind.PROVENANCE, title=NOTICE_TITLE, items=(Bullets(items=(*report[NOTICE], IN_FULL)),)))
+    more = mark_heads(report)
+    if NOTICE in report:
+        blocks.append(Box(kind=BoxKind.PROVENANCE, title=NOTICE_TITLE, items=(Bullets(items=(*report[NOTICE], SEE_PAGE)),)))
 
     all_defects = [*(report.get("defects") or ()), *(report.get("backlog_defects") or ())]
     indexed = main_list(all_defects)

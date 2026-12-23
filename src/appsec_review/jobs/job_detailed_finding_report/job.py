@@ -1261,7 +1261,7 @@ def build_job(
                 "artifact": artifact_ref(run_root, out_path),
                 "counts": counts,
                 "settings": settings.identity(),
-                **({"lean": {"marks": lean.marks.as_json()}} if lean else {}),
+                **({"lean": lean.shown} if lean else {}),
                 "gaps": assemble_gaps,
                 "terminal_status": (
                     ProducerStatus.COMPLETED_WITH_GAPS.value

@@ -131,9 +131,14 @@ one, the next run can still start from that earlier saved run: leave its setting
 the run says the same. The job does not ask for a retry. `job_lean_model_generation` does that itself when a
 tool or the host failed, and a resume then runs this job again too.
 
+It ends the same way if the run found no contract for the target and a contract file could not be read. That
+file may be the one for this target. If all files are readable and none is for this target, the job ends
+`NOT_APPLICABLE`.
+
 | Gap | Scope | Cause | What to do |
 | --- | --- | --- | --- |
 | `INPUT_UNAVAILABLE` | A job | That job did not run, failed, or reported gaps of its own. | Read the gaps of that job. |
+| `INPUT_UNAVAILABLE` | `contracts` | No contract is for this target, and a contract file could not be used. | Fix that file and rerun `job_lean_model_generation` and the jobs after it. |
 | `INPUT_UNAVAILABLE` | A contract | It got no model, so it has no round. | Fix the reason that is given and rerun `job_lean_model_generation` and the jobs after it. |
 | `PRODUCER_REPORTED_GAP` | `claims` | Claims are undecided because a tool failed or stopped. | They are decided again in the next round. |
 

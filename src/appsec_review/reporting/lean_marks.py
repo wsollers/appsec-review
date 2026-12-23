@@ -10,13 +10,13 @@ from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any
 
-MARK, SET_APART, NOTICE = "lean_decision", "lean_set_apart", "lean_notice"
+MARK, SET_APART, MARKED, NOTICE = "lean_decision", "lean_set_apart", "lean_marked", "lean_notice"
 PAGE_MARKDOWN, PAGE_HTML = "lean-decisions.md", "lean-decisions.html"
 LABEL = "Lean decision"
 NO_DECISION = "No decision"
 NOTICE_TITLE = "Lean decisions"
 SECTION = "Refuted by a Lean proof"
-IN_FULL = f"Every decision in full: {PAGE_MARKDOWN} and {PAGE_HTML}, in the folder of the final report."
+SEE_PAGE = f"Details of the Lean run: {PAGE_MARKDOWN} and {PAGE_HTML}, in the folder of the final report."
 NONE_LEFT = f'Every finding of this list was refuted. See "{SECTION}".'
 
 
@@ -89,7 +89,7 @@ def marked_view(report: Mapping[str, Any], marks: LeanMarks | None, id_key: str,
                          SET_APART: marks.move_refuted and mark.refuted and key not in fixed_lists})
             names.append(row[id_key])
         view[key] = rows
-    view[NOTICE] = marks.notice(names)
+    view[NOTICE], view[MARKED] = marks.notice(names), True
     return view
 
 
@@ -97,6 +97,11 @@ def mark_fields(row: Mapping[str, Any]) -> tuple[tuple[str, str], ...]:
     """The decision as a named value for a finding's details, or nothing without marks."""
     mark = row.get(MARK)
     return ((LABEL, mark.text),) if mark else ()
+
+
+def mark_heads(report: Mapping[str, Any]) -> tuple[str, ...]:
+    """The head of the column that ``mark_cells`` fills, or nothing if the findings of this report have no marks."""
+    return (LABEL,) if report.get(MARKED) else ()
 
 
 def mark_cells(row: Mapping[str, Any]) -> tuple[str, ...]:

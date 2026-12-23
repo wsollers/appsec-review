@@ -5,7 +5,7 @@ settings by digest. Nothing here or there looks for the latest one.
 """
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -25,7 +25,7 @@ from appsec_review.runtime import Job, JobContext, TargetAccess, Unit, UnitConte
 
 from .assemble import assemble
 from .inputs import CONSUMES, continues_earlier, load_published, model_summary, nothing_modeled
-from .records import JOB_ID, SETTINGS_NAME, next_run_settings, read_saved, round_folder
+from .records import JOB_ID, NO_MODEL, SETTINGS_NAME, next_run_settings, read_saved, round_folder
 from .settings import RoundRecordSettings
 
 PRODUCES = (LEAN_RUN_RECORD, LEAN_ROUND_BUNDLE, LEAN_MAINTENANCE_ROUND, LEAN_NEXT_RUN_SETTINGS)
@@ -67,6 +67,10 @@ def _gaps(run: SavedRun, unanswered: int) -> list[dict[str, Any]]:
     return found
 
 
+def _nothing_saved(gaps: Iterable[dict[str, Any]]) -> dict[str, Any]:
+    return {"terminal_status": ProducerStatus.COMPLETED_WITH_GAPS.value, "rounds": 0, "gaps": list(gaps)}
+
+
 def record_round(unit: UnitContext) -> dict[str, Any]:
     context = unit.job
     summary = model_summary(context)
@@ -74,12 +78,15 @@ def record_round(unit: UnitContext) -> dict[str, Any]:
         if continues_earlier(context):
             raise ValueError("an earlier run is configured, but no contract is for this target, so its claims would "
                              "have no round to follow it")
+        if unusable := summary["gaps"]:
+            # A contract that cannot be read names no target, so it may be the one that is missing here.
+            return _nothing_saved(_gap(GapCode.INPUT_UNAVAILABLE, f"This run found no contract for the target, and "
+                                       f"{row['reason']}", row["scope_id"] or "contracts") for row in unusable)
         return {"terminal_status": ProducerStatus.NOT_APPLICABLE.value, "gaps": []}
     if lost := nothing_modeled(context, summary):
         # Nothing was judged, so there is nothing to save. The model job asks for the retry if one can help.
-        return {"terminal_status": ProducerStatus.COMPLETED_WITH_GAPS.value, "rounds": 0, "gaps": [
-            _gap(GapCode.INPUT_UNAVAILABLE, f"{row.contract.id} got no model: {row.explanation}", row.contract.id)
-            for row in lost]}
+        return _nothing_saved(_gap(GapCode.INPUT_UNAVAILABLE, f"{row.contract.id}{NO_MODEL}{row.explanation}",
+                                   row.contract.id) for row in lost)
     made = assemble(context.run_id, load_published(context, summary))
     for row in made.rounds:
         folder = round_folder(row.contract_id)

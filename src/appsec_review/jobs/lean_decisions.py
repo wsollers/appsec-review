@@ -11,19 +11,22 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, ClassVar
 
+from appsec_review.interchange import ProducerStatus
 from appsec_review.lean.determination.claims import ClaimSet
 from appsec_review.reporting.lean_marks import (
+    NOTICE,
     PAGE_HTML,
     PAGE_MARKDOWN,
     LeanMarks,
     LeanReportError,
     marked_view,
 )
-from appsec_review.reporting.linked_page import render_html, render_markdown
+from appsec_review.reporting.linked_page import Block, render_html, render_markdown
 from appsec_review.reporting.suite.lean_determination import LeanDecisions, make_marks, words
 from appsec_review.reporting.suite.lean_determination_pages import TITLE, Places, decision_page
+from appsec_review.reporting.suite.lean_nothing_judged import Cause, NothingJudged, Supplied, group
 from appsec_review.reporting.suite.library_advisories import LibraryAdvisories
 from appsec_review.runtime.artifacts import Artifact, ResolvedInput
 from appsec_review.runtime.job import JobContext
@@ -38,7 +41,7 @@ from .artifacts import (
 )
 from .bound_artifacts import read_bound
 from .job_lean_claim_intake.job import RUN_SOURCE_ID
-from .job_lean_round_record.records import published_run, round_folder
+from .job_lean_round_record.records import NO_MODEL, published_run, round_folder
 
 INPUTS = (LEAN_RUN_RECORD, LEAN_ROUND_BUNDLE, LEAN_CLAIM_INTAKE)
 PAGE_INPUTS = (*INPUTS, DEPENDENCY_HANDOFF, NATIVE_ADVISORY_LOOKUP)
@@ -48,12 +51,57 @@ PAGE_INPUTS = (*INPUTS, DEPENDENCY_HANDOFF, NATIVE_ADVISORY_LOOKUP)
 class PublishedDecisions:
     decisions: LeanDecisions
     marks: LeanMarks
+    event: ClassVar[str] = "LEAN_DECISIONS_REPORTED"
+
+    @property
+    def shown(self) -> dict[str, Any]:
+        """What the report keeps of this for ``with_decisions``."""
+        return {"marks": self.marks.as_json()}
+
+    @property
+    def measures(self) -> dict[str, Any]:
+        return {"findings": len(self.decisions.findings),
+                "outcomes": {key.value: count for key, count in sorted(self.decisions.outcomes.items())},
+                "undecided_reasons": {key.value: count for key, count in self.decisions.reasons},
+                "complete": self.decisions.record.complete, "move_refuted_findings": self.marks.move_refuted}
+
+    def page(self, context: JobContext, folder: Path) -> tuple[Block, ...]:
+        rounds = context.inputs(LEAN_ROUND_BUNDLE)
+        beside = _from(folder, rounds[0], context) if rounds else None
+        return decision_page(self.decisions, Places(
+            _from(folder, context.inputs(LEAN_RUN_RECORD)[0], context),
+            {row.contract.id: f"{beside}/{round_folder(row.contract.id)}" for row in self.decisions.record.rounds}
+            if beside else {}),
+            LibraryAdvisories(_context(context, DEPENDENCY_HANDOFF), _context(context, NATIVE_ADVISORY_LOOKUP)))
 
 
-def read_decisions(context: JobContext, *, move_refuted: bool) -> PublishedDecisions | None:
-    """The decisions of this run, or nothing if the Lean jobs were off or had no contract for the target."""
-    if LEAN_RUN_RECORD not in context.consumes or (published := published_run(context)) is None:
+@dataclass(frozen=True, slots=True)
+class NoDecisions:
+    """The Lean jobs were on and no decision was saved."""
+
+    found: NothingJudged
+    event: ClassVar[str] = "LEAN_DECISIONS_MISSING"
+
+    @property
+    def shown(self) -> dict[str, Any]:
+        return {"notice": list(self.found.notice())}
+
+    @property
+    def measures(self) -> dict[str, Any]:
+        return {"findings": self.found.supplied.count if self.found.supplied else None,
+                "reasons": [row.short for row in self.found.causes]}
+
+    def page(self, context: JobContext, folder: Path) -> tuple[Block, ...]:
+        return self.found.page(_from(folder, context.inputs(LEAN_CLAIM_INTAKE)[0], context)
+                               if self.found.supplied else None)
+
+
+def read_decisions(context: JobContext, *, move_refuted: bool) -> PublishedDecisions | NoDecisions | None:
+    """The decisions of this run or why it has none. Nothing at all if the Lean jobs were off."""
+    if LEAN_RUN_RECORD not in context.consumes:
         return None
+    if (published := published_run(context)) is None:
+        return _no_decisions(context)
     run, bundles = published
     decisions = LeanDecisions.of(run, bundles)
     found = context.require_inputs(LEAN_CLAIM_INTAKE)
@@ -79,15 +127,33 @@ def _findings_of_review(intake: Mapping[str, Any], claims: ClaimSet) -> tuple[di
                              if row.source_id == RUN_SOURCE_ID}
 
 
-def write_page(context: JobContext, decisions: LeanDecisions, folder: Path) -> tuple[Path, Path]:
-    """Write the page with every decision in full, as Markdown and as HTML."""
-    rounds = context.inputs(LEAN_ROUND_BUNDLE)
-    beside = _from(folder, rounds[0], context) if rounds else None
-    page = decision_page(decisions, Places(
-        _from(folder, context.inputs(LEAN_RUN_RECORD)[0], context),
-        {row.contract.id: f"{beside}/{round_folder(row.contract.id)}" for row in decisions.record.rounds}
-        if beside else {}),
-        LibraryAdvisories(_context(context, DEPENDENCY_HANDOFF), _context(context, NATIVE_ADVISORY_LOOKUP)))
+def _no_decisions(context: JobContext) -> NoDecisions | None:
+    ended = {row["terminal_status"] for row in context.upstream_statuses(LEAN_RUN_RECORD.job).values()}
+    intake = context.inputs(LEAN_CLAIM_INTAKE) if context.upstream_statuses(LEAN_CLAIM_INTAKE.job) else []
+    if not ended and not intake:
+        return None
+    causes = group([_reason(gap.scope_id, gap.reason, context)
+                    for _, gap in context.iter_upstream_gaps(LEAN_RUN_RECORD.job)])
+    if ProducerStatus.NOT_APPLICABLE in ended:
+        causes = (Cause("No component contract is for this target, so there was nothing to make a model of."),)
+    elif not ended:
+        causes = (Cause(f"{LEAN_RUN_RECORD.job} did not run or did not finish, so no decision was saved."),)
+    elif not causes:
+        raise LeanReportError(f"{LEAN_RUN_RECORD.job} finished without a run record and does not say why")
+    return NoDecisions(NothingJudged(causes, Supplied.from_intake(intake[0].read_json()) if intake else None))
+
+
+def _reason(contract: str | None, reason: str, context: JobContext) -> tuple[str | None, str]:
+    """The contract that a gap is about and its reason, without where on this machine the run lies."""
+    for folder in (context.run_root, context.repository_root):
+        reason = reason.replace(f"{folder}/", "").replace(f"{Path(folder).resolve()}/", "")
+    text = reason.removeprefix(f"{contract}{NO_MODEL}")
+    return (contract if text != reason else None), text
+
+
+def write_page(context: JobContext, found: PublishedDecisions | NoDecisions, folder: Path) -> tuple[Path, Path]:
+    """Write the page about the Lean run, as Markdown and as HTML."""
+    page = found.page(context, folder)
     markdown, html = folder / PAGE_MARKDOWN, folder / PAGE_HTML
     atomic_bytes(markdown, render_markdown(page).encode())
     atomic_bytes(html, render_html(page, TITLE).encode())
@@ -117,8 +183,10 @@ def _from(folder: Path, item: ResolvedInput, context: JobContext) -> str | None:
 
 def with_decisions(report: Mapping[str, Any], assembled: Mapping[str, Any], id_key: str, lists: Sequence[str],
                    fixed_lists: Sequence[str] = ()) -> Mapping[str, Any]:
-    """The report as its readable forms show it. Without Lean decisions it is the report itself."""
-    lean = assembled.get("lean")
+    """The report as its readable forms show it. If the Lean jobs were off, it is the report itself."""
+    lean = assembled.get("lean") or {}
+    if "notice" in lean:
+        return {**report, NOTICE: tuple(lean["notice"])}
     return marked_view(report, LeanMarks.from_json(lean["marks"]) if lean else None, id_key, lists, fixed_lists)
 
 

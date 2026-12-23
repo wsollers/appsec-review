@@ -29,7 +29,6 @@ from .executive_candidates import (
 from .executive_posture import SUPPLY_CHAIN_REACHABILITY_REASON, build_attack_chain_cards, build_named_coverage_gaps
 from .html import render_html
 from .lean_marks import (
-    IN_FULL,
     LABEL,
     MARK,
     NONE_LEFT,
@@ -37,10 +36,12 @@ from .lean_marks import (
     NOTICE_TITLE,
     PAGE_HTML,
     SECTION,
+    SEE_PAGE,
     SET_APART,
     main_list,
     mark_cells,
     mark_fields,
+    mark_heads,
     set_apart,
 )
 from .model import Box, Bullets, Cell, Document, Field, Fields, Heading, Para, Table
@@ -449,7 +450,7 @@ def _summary_blocks(
     states = accounting.get("claims_by_state") or {}
     ranked = [row for row in (ordered_rows if ordered_rows is not None else _ordered_findings(report))
               if not row[0].get(SET_APART)]
-    marked = NOTICE in report
+    more = mark_heads(report)
     club = _extract_independent_club_summary(report)
     complete = ("It may be presented as complete." if status["review_complete"] else
                 "It may not be presented as complete. See Coverage and limitations for the recorded gaps.")
@@ -490,7 +491,7 @@ def _summary_blocks(
         ))
     scope_items.append(
         _table(
-            ("ID", "Technical issue", "Severity", "PoC", "Fix validation", *((LABEL,) if marked else ())),
+            ("ID", "Technical issue", "Severity", "PoC", "Fix validation", *more),
             (
                 (
                     f"F{index:02}",
@@ -510,7 +511,7 @@ def _summary_blocks(
                 )
                 for index, (row, poc_lbl, fix_lbl) in enumerate(ranked, 1)
             ),
-            (.08, .34, .12, .16, .16, .14) if marked else (.08, .48, .12, .16, .16),
+            (.08, .34, .12, .16, .16, .14) if more else (.08, .48, .12, .16, .16),
         )
         if ranked else Para(NONE_LEFT if report["findings"] else "No publishable confirmed findings. " + NOT_CLEAN)
     )
@@ -522,7 +523,7 @@ def _summary_blocks(
     ))
     return [
         Heading(1, "Scope and summary", "summary"),
-        *((Box(BoxKind.PROVENANCE, NOTICE_TITLE, items=(_bullets((*report[NOTICE], IN_FULL)),)),) if marked else ()),
+        *((Box(BoxKind.PROVENANCE, NOTICE_TITLE, items=(_bullets((*report[NOTICE], SEE_PAGE)),)),) if NOTICE in report else ()),
         Box(BoxKind.RESULT, "Review scope", items=tuple(scope_items)),
         Box(BoxKind.RESULT, "Method and assurance", items=(
             Para(POLICY_STATEMENT),
@@ -633,7 +634,7 @@ def _set_apart_blocks(report: Mapping[str, Any], ordered_rows: Sequence[tuple[Ma
     findings = [(index, row, poc) for index, (row, poc, _fix) in enumerate(ordered_rows, 1) if row.get(SET_APART)]
     if not backlog and not findings:
         return []
-    blocks: list[Any] = [Heading(1, SECTION, "lean-refuted"), Box(BoxKind.PROVENANCE, "Where the reasons are", items=(Para(IN_FULL),))]
+    blocks: list[Any] = [Heading(1, SECTION, "lean-refuted"), Box(BoxKind.PROVENANCE, "Where the reasons are", items=(Para(SEE_PAGE),))]
     for index, row, poc in findings:
         blocks += _finding_blocks(index, row, by_claim.get(row["claim_id"]), poc_label=poc)
     if backlog:
@@ -645,7 +646,7 @@ def _set_apart_blocks(report: Mapping[str, Any], ordered_rows: Sequence[tuple[Ma
 
 def _backlog_blocks(report: Mapping[str, Any]) -> list[Any]:
     backlog, withheld = main_list(report["verification_backlog"]), report["withheld"]
-    more = (LABEL,) if NOTICE in report else ()
+    more = mark_heads(report)
     return [
         Heading(1, "Verification backlog and withheld packages", "backlog"),
         Box(BoxKind.COUNTER, "Supported but not independently confirmed", items=(

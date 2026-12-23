@@ -3,18 +3,26 @@ from __future__ import annotations
 
 import json
 import re
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
 
+from appsec_review.interchange import ProducerStatus
 from appsec_review.jobs.artifacts import LEAN_CLAIM_INTAKE, LEAN_RUN_RECORD
 from appsec_review.jobs.job_final_report_publication import build_job
 from appsec_review.jobs.job_final_report_publication import job as report_job
 from appsec_review.jobs.lean_decisions import PAGE_INPUTS, read_decisions
 from appsec_review.orchestration.topology import wave1_dependencies
-from appsec_review.reporting.lean_marks import PAGE_HTML, PAGE_MARKDOWN, SECTION, LeanReportError
+from appsec_review.reporting.lean_marks import LABEL, PAGE_HTML, PAGE_MARKDOWN, SECTION, LeanReportError
 from appsec_review.runtime.registry import builtin_registry
-from tests.unit.lean_determination.published import full_run, publish, run_before
+from tests.unit.lean_determination.published import (
+    full_run,
+    publish,
+    publish_without_decisions,
+    run_before,
+    small_run,
+)
 
 from .test_job_units import _setup_run, fake_executor, run_units
 
@@ -24,10 +32,11 @@ REFUTED, UNDECIDED = "V-1", "V-6"
 
 
 def written(root: Path, monkeypatch: pytest.MonkeyPatch, *, lean: bool = True, saved: bool = True,
-            move: bool = False) -> dict[str, str]:
+            move: bool = False, publishing: Callable[[Path], None] | None = None) -> dict[str, str]:
     """The text files that the job publishes, without the digests that differ from folder to folder.
 
-    Without ``lean`` the job is the one from before, which did not know the Lean jobs.
+    Without ``lean`` the job is the one from before, which did not know the Lean jobs. ``publishing`` gets
+    the run folder and leaves there what the Lean jobs of another run would have.
     """
     with monkeypatch.context() as patch:
         if not lean:
@@ -36,7 +45,9 @@ def written(root: Path, monkeypatch: pytest.MonkeyPatch, *, lean: bool = True, s
         run = _setup_run(root, patch)
         if move:
             run.job_ctx.config.settings["move_refuted_findings"] = True
-        if saved:
+        if publishing:
+            publishing(run.root)
+        elif lean and saved:
             ids = [row["claim_id"] for row in run.verified["packages"]]
             decided = zip(ids, (REFUTED, UNDECIDED), strict=True)
             publish(run.root, full_run(), {name: [claim] for name, claim in decided}, run_before())
@@ -78,6 +89,41 @@ def test_the_decisions_change_only_what_people_read(tmp_path: Path, monkeypatch:
 
 def test_a_run_without_a_saved_lean_run_reports_as_before(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert written(tmp_path / "off", monkeypatch, lean=False) == written(tmp_path / "none", monkeypatch, saved=False)
+
+
+def test_a_run_without_any_model_shows_the_reason_and_marks_no_finding(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    off = written(tmp_path / "off", monkeypatch, lean=False)
+    none = written(tmp_path / "none", monkeypatch, publishing=lambda root: publish_without_decisions(
+        root, full_run(), ProducerStatus.COMPLETED_WITH_GAPS,
+        [("packet", f"packet got no model: {root}/tool.log says that memory ran out.")]))
+    assert set(none) - set(off) == PAGES
+    assert {name for name in off if none[name] != off[name]} == READ_BY_PEOPLE
+    titles = [row["title"] for name in ("findings", "verification_backlog")
+              for row in json.loads(off["final-report.json"])[name]]
+    for name in READ_BY_PEOPLE:
+        assert all(title in none[name] for title in titles)
+        assert "judged no finding. They were given 7 findings." in none[name]
+        assert "No model for packet: tool.log says that memory ran out." in none[name]
+        assert "The next run can still start from the earlier saved run." in none[name]
+        assert LABEL not in none[name].replace(f"{LABEL}s", "")
+    assert "- No model for `packet`: tool.log says" in none[PAGE_MARKDOWN]
+    assert "## Findings without a decision (7)" in none[PAGE_MARKDOWN]
+
+
+@pytest.mark.parametrize(("status", "reason"), [
+    (ProducerStatus.NOT_APPLICABLE, "No component contract is for this target"),
+    (None, "job_lean_round_record did not run or did not finish"),
+    (ProducerStatus.SUCCEEDED, None)], ids=["no contract", "unfinished", "no reason"])
+def test_a_run_without_a_run_record_says_why(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                             status: ProducerStatus | None, reason: str | None) -> None:
+    run = _setup_run(tmp_path, monkeypatch)
+    publish_without_decisions(run.root, small_run(), status)
+    if reason is None:
+        with pytest.raises(LeanReportError, match="without a run record and does not say why"):
+            read_decisions(run.job_ctx, move_refuted=False)
+        return
+    found = read_decisions(run.job_ctx, move_refuted=False)
+    assert found is not None and reason in " ".join(found.shown["notice"])
 
 
 def test_no_page_names_a_path_outside_the_run(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

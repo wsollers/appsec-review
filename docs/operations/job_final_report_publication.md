@@ -268,6 +268,9 @@ it was.
 - For each refuted finding, the statement and what it rests on, in separate groups: proved, judged by an
   agent, described functions of the target, and libraries that are assumed to work as documented.
 - Links to the records behind each decision. They stay inside the run folder.
+- Findings that were refuted only because the reported input never arrives, as an agent judged. The code
+  may well fail on that input. The page counts them and marks each one, because the decision is wrong if
+  the agent was.
 - For each library, whether the run found known vulnerabilities. See below.
 
 **Refuted findings** always have their own section on the page. They also stay in the lists of the final
@@ -306,6 +309,12 @@ looked up.
 [`job_lean_round_record`](job_lean_round_record.md). If a Lean job before it fails, both reports wait until it
 is run again. A Lean job that finishes with gaps does not stop them. The page then says that the Lean run is
 not complete, and why.
+
+**When no contract got a model:** The Lean jobs judged nothing and saved no run. This job and
+`job_detailed_finding_report` still make their reports and say at the top that no finding was judged, and
+why. `lean-decisions.md` and `.html` then list the reason for each contract and every finding that was given
+to Lean. No finding is marked. If the run continues an earlier one, the reports also say that the next run
+can still start from the earlier saved run. The same happens if no contract is for this target.
 
 ## Gaps
 

@@ -23,13 +23,13 @@ from appsec_review.observability.funnel import (
 from appsec_review.reporting.dimensions import build_radar_tracker
 from appsec_review.reporting.dossier_receipts import FORMAT_LEGACY, FORMAT_UNLOADED
 from appsec_review.reporting.lean_marks import (
-    IN_FULL,
     NONE_LEFT,
     NOTICE,
     NOTICE_TITLE,
     PAGE_HTML,
     PAGE_MARKDOWN,
     SECTION,
+    SEE_PAGE,
     main_list,
     mark_fields,
     set_apart,
@@ -170,7 +170,7 @@ def _set_apart_lines(report: Mapping[str, Any], settings: Mapping[str, int]) -> 
     findings, backlog = set_apart(report["findings"]), set_apart(report["verification_backlog"])
     if not findings and not backlog:
         return []
-    lines = [f"## {SECTION}", "", IN_FULL, ""]
+    lines = [f"## {SECTION}", "", SEE_PAGE, ""]
     for index, item in enumerate([*findings, *backlog], 1):
         lines += _finding(index, item, settings, unconfirmed=index > len(findings))
     return lines
@@ -622,7 +622,7 @@ def render_markdown(report: Mapping[str, Any], *, evidence_ids: int, gap_ids: in
     lines += _effectiveness_funnel_lines(funnel)
     if NOTICE in report:
         lines += [f"## {NOTICE_TITLE}", "", *(f"- {plain(text)}" for text in report[NOTICE]),
-                  f"- Every decision in full: [{PAGE_MARKDOWN}]({PAGE_MARKDOWN}), [{PAGE_HTML}]({PAGE_HTML})", ""]
+                  f"- Details of the Lean run: [{PAGE_MARKDOWN}]({PAGE_MARKDOWN}), [{PAGE_HTML}]({PAGE_HTML})", ""]
     lines += ["## Summary", "",
               f"- executive risk posture: confirmed critical {sev['critical']}, high {sev['high']}, "
               f"medium {sev['medium']}, low {sev['low']}, unrated {sev['unrated']}; "

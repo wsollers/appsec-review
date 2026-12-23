@@ -697,18 +697,14 @@ def _settings(unit: UnitContext) -> FinalReportSettings:
 
 
 def _lean_decisions(unit: UnitContext) -> dict[str, Any]:
-    """Write the page with every Lean decision. Returns the marks for this report, or nothing without decisions."""
+    """Write the page about the Lean run. Returns what this report shows of it, or nothing if the Lean jobs were off."""
     root = unit.job.run_root
     found = read_decisions(unit.job, move_refuted=_settings(unit).move_refuted_findings)
     if found is None:
         return {}
-    markdown, html = write_page(unit.job, found.decisions, unit.job.output_dir(FINAL_REPORT_PUBLICATIONS))
-    unit.job.events.write(
-        "LEAN_DECISIONS_REPORTED", findings=len(found.decisions.findings),
-        outcomes={key.value: count for key, count in sorted(found.decisions.outcomes.items())},
-        undecided_reasons={key.value: count for key, count in found.decisions.reasons},
-        complete=found.decisions.record.complete, move_refuted_findings=found.marks.move_refuted)
-    return {"lean": {"marks": found.marks.as_json(),
+    markdown, html = write_page(unit.job, found, unit.job.output_dir(FINAL_REPORT_PUBLICATIONS))
+    unit.job.events.write(found.event, **found.measures)
+    return {"lean": {**found.shown,
                      "page": {"markdown": artifact_ref(root, markdown), "html": artifact_ref(root, html)}}}
 
 
