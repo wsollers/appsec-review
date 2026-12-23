@@ -35,6 +35,7 @@ from .vocabulary import (
     NotModeledReason,
     RepresentationKind,
     ReturnKind,
+    UncaughtKind,
 )
 
 MODEL_MANIFEST_SCHEMA = "appsec-review/lean-model-manifest/1"
@@ -322,10 +323,79 @@ class BoundaryFunction:
 
 
 @dataclass(frozen=True, slots=True)
+class UncaughtReason:
+    """One thing above a function that could keep an exception from ending the program at once."""
+
+    kind: UncaughtKind
+    detail: str
+    source_path: str | None
+    line: int | None
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> UncaughtReason:
+        read = Fields(raw, where)
+        result = cls(read.enum("kind", UncaughtKind), read.text("detail", 2000),
+                     read.optional("source_path", read.path), read.optional("line", lambda name: read.integer(name, 1)))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class UncaughtException:
+    """Whether an exception that leaves one function ends a program before any other code runs.
+
+    The function is one of the manifest, or one that ``assumption_ids`` describe instead of a model. For
+    the latter only the calls in functions of the manifest count. ``reasons`` has the nearest things that
+    speak against it, and is not always complete. Whether the function throws at all is not said here.
+    """
+
+    function_id: str | None
+    assumption_ids: tuple[str, ...]
+    ends_at_once: bool
+    reasons: tuple[UncaughtReason, ...]
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> UncaughtException:
+        read = Fields(raw, where)
+        result = cls(read.optional("function_id", read.identifier), read.scalars("assumption_ids", "identifier"),
+                     read.boolean("ends_at_once"), read.items("reasons", UncaughtReason.from_mapping))
+        read.done()
+        if (result.function_id is None) != bool(result.assumption_ids):
+            raise read.fail("function_id", "or assumption_ids has to name the function, and not both")
+        if result.ends_at_once == bool(result.reasons):
+            raise read.fail("reasons", "has to say why the program may go on, and only then")
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class ProgramExceptions:
+    """What happens in one program of the contract to exceptions that nothing in the component handles."""
+
+    program_id: str
+    main_path: str
+    functions: tuple[UncaughtException, ...]
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> ProgramExceptions:
+        read = Fields(raw, where)
+        result = cls(read.identifier("program_id"), read.path("main_path"),
+                     read.items("functions", UncaughtException.from_mapping, limit=100_000))
+        read.done()
+        unique_by(tuple(item for row in result.functions for item in (row.function_id, *row.assumption_ids) if item),
+                  str, f"{where}.functions")
+        return result
+
+    def of(self, name: str) -> UncaughtException | None:
+        """The answer for a function of the manifest or for an assumption, by its ID."""
+        return next((row for row in self.functions if name == row.function_id or name in row.assumption_ids), None)
+
+
+@dataclass(frozen=True, slots=True)
 class ModelManifest(Document):
     """What one translator run produced for one contract, snapshot and build.
 
-    ``boundary_functions`` is left out of the document when there are none.
+    ``boundary_functions`` is left out of the document when there are none, and ``uncaught_exceptions``
+    when the contract lists no program.
     """
 
     SCHEMA: ClassVar[str] = MODEL_MANIFEST_SCHEMA
@@ -345,6 +415,7 @@ class ModelManifest(Document):
     generated_assumptions: tuple[ExternalAssumption, ...]
     cost: Cost
     boundary_functions: tuple[BoundaryFunction, ...] = ()
+    uncaught_exceptions: tuple[ProgramExceptions, ...] = ()
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> ModelManifest:
@@ -360,6 +431,7 @@ class ModelManifest(Document):
             read.items("functions", ModelFunction.from_mapping, limit=100_000, minimum=1),
             read.items("generated_assumptions", ExternalAssumption.from_mapping), read_cost(read),
             read.optional("boundary_functions", lambda name: read.items(name, BoundaryFunction.from_mapping)) or (),
+            read.optional("uncaught_exceptions", lambda name: read.items(name, ProgramExceptions.from_mapping)) or (),
         )
         read.done()
         unique_by(result.modules, lambda row: row.module, "manifest.modules")
@@ -367,6 +439,7 @@ class ModelManifest(Document):
         functions = unique_by(result.functions, lambda row: row.function_id, "manifest.functions")
         unique_by(result.generated_assumptions, lambda row: row.assumption_id, "manifest.generated_assumptions")
         unique_by(result.boundary_functions, lambda row: row.key, "manifest.boundary_functions")
+        unique_by(result.uncaught_exceptions, lambda row: row.program_id, "manifest.uncaught_exceptions")
         for row in result.functions:
             for callee in row.callees:
                 if callee not in functions:
@@ -378,8 +451,9 @@ class ModelManifest(Document):
 
     def to_dict(self) -> dict[str, Any]:
         result = Document.to_dict(self)
-        if not self.boundary_functions:
-            del result["boundary_functions"]
+        for name in ("boundary_functions", "uncaught_exceptions"):
+            if not result[name]:
+                del result[name]
         return result
 
     @property
@@ -448,6 +522,13 @@ def check_manifest(manifest: ModelManifest, contract: ComponentContract) -> tupl
                     for item in row.assumption_ids if item in ending.difference(row.said_to_end))
     problems.extend(f"boundary function {row.key} names unknown assumption {item}"
                     for row in manifest.boundary_functions for item in row.assumption_ids if item not in known)
+    programs = {row.program_id: row.main_path for row in contract.programs}
+    for program in manifest.uncaught_exceptions:
+        if programs.get(program.program_id) != program.main_path:
+            problems.append(f"uncaught exceptions are listed for {program.program_id}, which is not a program of the contract")
+        problems.extend(f"uncaught exceptions in {program.program_id} name unknown {item}"
+                        for row in program.functions for item in (row.function_id, *row.assumption_ids)
+                        if item is not None and item not in listed and item not in known)
     return tuple(problems)
 
 

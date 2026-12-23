@@ -241,6 +241,28 @@ def test_code_that_contradicts_the_contract_is_a_gap_of_its_own(bench: Bench, co
     assert functions_of(got)["next"].modeled, "the manifest says what cannot be relied on"
 
 
+@pytest.mark.parametrize("handles, says, expected", [
+    (False, "returns or ends", ""),
+    (True, "returns or throws", ""),
+    (True, "returns or ends; requires x = 1",
+     f"Component {NAME}: external:low says that a call returns or ends the program. In server an exception from it may not "
+     "end the program at once: main has a handler for exceptions from its call of next. (main.c:1)"),
+], ids=["ends", "thrown", "caught"])
+def test_an_exception_that_the_contract_says_ends_the_program_is_checked(
+        bench: Bench, handles: bool, says: str, expected: str) -> None:
+    catches = ("%r = invoke i32 @next(i32 %x) to label %on unwind label %bad ; on: ; ret i32 %r ; "
+               "bad: ; %p = landingpad { ptr, i32 } catch ptr null ; ret i32 1")
+    files = {"a.c": "low and 1\nnext call low\n", "main.c": f"main ir {catches}\n" if handles else "main call next\n"}
+    contract = fakes.describing(bench.contract(files, ("next",)), "low")
+    contract["assumptions"][-1]["lean_expr"] = says
+    contract["programs"] = [{"program_id": "server", "main_path": "main.c", "callers_checked": True, "function_ids": None}]
+    got = bench.run({NAME: contract}, files)
+
+    next_id, = (row.function_id for row in manifest_of(got).functions)
+    assert got.messages == expected
+    assert got.component(NAME)["exceptions_end_program"] == {"server": [] if handles else [next_id, "external:low"]}
+
+
 def test_a_contract_that_describes_its_own_function_is_refused(bench: Bench) -> None:
     got = bench.run({NAME: fakes.describing(bench.contract(), "low")})
     assert got.component(NAME)["status"] == "failed" and not got.has("lean_model_manifest")

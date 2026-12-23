@@ -98,6 +98,14 @@
       "items": {
         "$ref": "#/$defs/boundary_function"
       }
+    },
+    "uncaught_exceptions": {
+      "type": "array",
+      "description": "For each program of the contract, whether an exception that leaves a function ends it at once. Absent when the contract lists no program.",
+      "maxItems": 1024,
+      "items": {
+        "$ref": "#/$defs/program_exceptions"
+      }
     }
   },
   "$defs": {
@@ -741,6 +749,122 @@
         "contradicted": {
           "type": "boolean",
           "description": "True if said_to_end is not empty and the code of a body can return. Nothing may rest on these assumptions then."
+        }
+      }
+    },
+    "uncaught_reason": {
+      "type": "object",
+      "description": "handler: a function above catches exceptions there. ends_late: the program ends at a function that lets no exception out, but destructors run first. unknown_caller: the address of a function is used, or library code can call it. The other kinds say that the program's code is not known well enough, or that it sets a function that runs first.",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "detail",
+        "source_path",
+        "line"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "handler",
+            "ends_late",
+            "unknown_caller",
+            "not_called",
+            "unread",
+            "callers_not_checked",
+            "terminate_handler"
+          ]
+        },
+        "detail": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000,
+          "pattern": "\\S"
+        },
+        "source_path": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
+        },
+        "line": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        }
+      }
+    },
+    "uncaught_exception": {
+      "type": "object",
+      "description": "The answer for one function: a function of the manifest, or one that assumptions describe instead of a model. Exactly one of function_id and assumption_ids names it.",
+      "additionalProperties": false,
+      "required": [
+        "function_id",
+        "assumption_ids",
+        "ends_at_once",
+        "reasons"
+      ],
+      "properties": {
+        "function_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "assumption_ids": {
+          "type": "array",
+          "description": "Every assumption about the function. Only its calls in functions of the manifest count.",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "uniqueItems": true
+        },
+        "ends_at_once": {
+          "type": "boolean",
+          "description": "True only if every exception that leaves the function ends the program before a destructor or any other code runs. It does not say whether the function throws."
+        },
+        "reasons": {
+          "type": "array",
+          "description": "Empty exactly if ends_at_once is true. Otherwise the nearest reasons, not always all of them.",
+          "maxItems": 1024,
+          "items": {
+            "$ref": "#/$defs/uncaught_reason"
+          }
+        }
+      }
+    },
+    "program_exceptions": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "program_id",
+        "main_path",
+        "functions"
+      ],
+      "properties": {
+        "program_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "main_path": {
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$",
+          "type": "string"
+        },
+        "functions": {
+          "type": "array",
+          "maxItems": 100000,
+          "items": {
+            "$ref": "#/$defs/uncaught_exception"
+          }
         }
       }
     },

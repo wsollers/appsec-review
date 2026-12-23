@@ -117,6 +117,21 @@ class ReturnKind(StrEnum):
     UNKNOWN = "unknown"
 
 
+class UncaughtKind(StrEnum):
+    """Why an exception that leaves a function is not known to end the program at once.
+
+    With ``ends_late`` the program does end, but destructors further down the stack run first.
+    """
+
+    HANDLER = "handler"
+    ENDS_LATE = "ends_late"
+    UNKNOWN_CALLER = "unknown_caller"
+    NOT_CALLED = "not_called"
+    UNREAD = "unread"
+    CALLERS_NOT_CHECKED = "callers_not_checked"
+    TERMINATE_HANDLER = "terminate_handler"
+
+
 class ModelGeneration(StrEnum):
     MECHANICAL = "mechanical"
     AUTHORED = "authored"

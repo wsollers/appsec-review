@@ -47,6 +47,7 @@ from appsec_review.lean.extract.inventory import Origins, Program, build_invento
 from appsec_review.lean.extract.library import LeanBuild, LeanBuildError, Library, support_modules
 from appsec_review.lean.extract.manifest import BlockingFunction, ModelPackage, Toolchain, build_manifest
 from appsec_review.lean.extract.returning import doubt
+from appsec_review.lean.extract.uncaught import Exceptions, caught
 from appsec_review.lean.fault_barrier import record_lean_gap, wrap_non_halting_unit
 from appsec_review.lean.images import lean_toolchain
 from appsec_review.lean.runner import LeanContainerRunner
@@ -127,6 +128,7 @@ class _Profile:
     graph: CallGraph
     origins: Origins
     chain: Toolchain
+    exceptions: Exceptions
 
 
 @dataclass
@@ -252,7 +254,9 @@ class _Generation:
             raise ValueError("no compile unit could be compiled")
         if self.lean is None:
             self.lean = self.lean_factory(self.repository, self.run_root, self.settings, self.tool_io / "lean-version")
-        ready = _Profile(program, CallGraph(inventory), origins, Toolchain(compiler, self.lean.tool, native.image))
+        graph = CallGraph(inventory)
+        ready = _Profile(program, graph, origins, Toolchain(compiler, self.lean.tool, native.image),
+                         Exceptions(program, graph, origins))
         for contract in contracts:
             self.attempt(f"component {contract.contract_id}", [contract], partial(self.component, contract, ready))
 
@@ -291,9 +295,14 @@ class _Generation:
         for row in manifest.boundary_functions:
             if text := doubt(row):
                 self.gap(f"Component {name}: {text}", name)
+        for text in caught(rebound.contract, manifest):
+            self.gap(f"Component {name}: {text}", name)
         self.components[name].update(
             status="generated", contract=plain(rebound.contract.ref), manifest=plain(manifest.ref),
             boundary_functions=plain(manifest.boundary_functions),
+            exceptions_end_program={row.program_id: [name for item in row.functions if item.ends_at_once
+                                                     for name in (item.function_id, *item.assumption_ids) if name]
+                                    for row in manifest.uncaught_exceptions},
             functions=len(manifest.functions), seconds=round(time.monotonic() - started, 1),
             not_modeled=[{"function_id": row.function_id, "reason": plain(row.not_modeled_reason),
                           "detail": row.not_modeled_detail,
@@ -312,7 +321,7 @@ class _Generation:
 
         def make(moved: ComponentContract, **rejected: Mapping[str, str]) -> ModelPackage:
             return build_manifest(program, profile.graph, moved, profile.chain, profile.origins, f"manifest:{name}",
-                                  library=library, blocking=blocking, **rejected)
+                                  library=library, blocking=blocking, exceptions=profile.exceptions, **rejected)
 
         rebound = rebind_contract(contract, profile.graph, {})
         package = make(rebound.contract)

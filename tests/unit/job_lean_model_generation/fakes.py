@@ -3,6 +3,7 @@
 Each line of a source file is one function of one argument: ``low and 1``, ``next call low``,
 ``print call puts``, or ``wait asm``. ``both call low puts`` calls one after the other, ``near alias low``
 is a second name for ``low``. ``stop ir unreachable`` has the IR of its body, with ``;`` between instructions.
+``table top constant ptr null`` is a variable, and ``text assembly .globl low`` is assembly outside functions.
 In front of a line, ``local`` keeps a function to its own file, ``image`` says it comes from a header of the
 compiler image and ``never`` declares that it does not return. A file whose first word is ``error`` does not
 compile.
@@ -87,6 +88,9 @@ def compiled_form(path: str, text: str) -> str:
         if kind == "alias":
             body.append(f"@{name} = dso_local alias i32 (i32), ptr @{rest[0]}\n")
             continue
+        if kind in ("top", "assembly"):
+            body.append(f"@{name} = {rest[0]}\n" if kind == "top" else f'module asm "{rest[0]}"\n')
+            continue
         scope, place = 100 + 2 * line, 101 + 2 * line
         steps = {
             "and": lambda: f"  %r = and i32 %x, {rest[0]}, !dbg !{place}\n",
@@ -95,7 +99,8 @@ def compiled_form(path: str, text: str) -> str:
             "asm": lambda: f'  %r = call i32 asm "nop", "=r,r"(i32 %x), !dbg !{place}\n',
         }
         code = body_of(rest[0], place) if kind == "ir" else f"{steps[kind]()}  ret i32 %r, !dbg !{place}\n"
-        body.append(f"define {'internal' if name in local else 'dso_local'} i32 @{name}(i32 noundef %x){' #1' * (name in never)} "
+        marks = " #1" * (name in never) + " personality ptr @__gxx_personality_v0" * (" landingpad " in code)
+        body.append(f"define {'internal' if name in local else 'dso_local'} i32 @{name}(i32 noundef %x){marks} "
                     f"!dbg !{scope} {{\nentry:\n{code}}}\n")
         file = "!6" if name in image else "!1"
         debug.append(f'!{scope} = distinct !DISubprogram(name: "{name}", scope: {file}, file: {file}, line: {line}, type: !3, '
@@ -104,6 +109,8 @@ def compiled_form(path: str, text: str) -> str:
     outside = sorted({called for _, _, kind, *rest in rows if kind == "call" for called in rest[0].split()} - here)
     body.extend(f"declare i32 @{name}(i32 noundef)\n" for name in outside)
     body.extend(declared("\n".join(rest[0] for _, _, kind, *rest in rows if kind == "ir"), {*here, *outside}))
+    if any(" landingpad " in rest[0] for _, _, kind, *rest in rows if kind == "ir"):
+        body.append("declare i32 @__gxx_personality_v0(...)\n")
     body.append("attributes #1 = { noreturn }\n")
     body.extend(f"@{rest[0]} = dso_local constant i32 7, align 4\n" for _, _, kind, *rest in rows if kind == "read")
     return "\n".join([*body, *debug])
