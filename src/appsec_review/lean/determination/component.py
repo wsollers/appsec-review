@@ -81,6 +81,7 @@ class FactKeepers:
     ``ended_by`` it is no longer claimed: destructors, and a constructor that leaves the object
     unusable until an establishing function has run. ``classes`` are the qualified names of the
     classes whose members can reach the object, so that a member missing from the lists is noticed.
+    A fact that no function in the contract establishes stays unproved.
     """
 
     classes: tuple[str, ...]
@@ -92,7 +93,7 @@ class FactKeepers:
     def from_mapping(cls, raw: object, where: str) -> FactKeepers:
         read = Fields(raw, where)
         result = cls(read.scalars("classes", "text", limit=64),
-                     read.scalars("established_by", "identifier", minimum=1),
+                     read.scalars("established_by", "identifier"),
                      read.scalars("kept_by", "identifier"), read.scalars("ended_by", "identifier"))
         read.done()
         if len(set(result.listed)) != len(result.listed):

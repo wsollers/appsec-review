@@ -24,6 +24,13 @@ def Model.t.wait.run (ext : Ext) : M (BitVec 64) := do
   let after ← ext.int 64 "clock" [] (site 1)
   pure (after - before)
 """, "[]"),
+    # Two calls of one function with different arguments, as with `printf`.
+    "say": ("""
+def Model.t.say.run (ext : Ext) (p : Ptr) (n : BitVec 32) : M (BitVec 32) := do
+  ext.unit "log" [.ptr p] (site 0)
+  ext.unit "log" [.ptr p, .int 32 n] (site 1)
+  pure n
+""", "[]"),
     "mixed": ("""
 def Model.t.mixed.run (ext : Ext) (loud : Bool) : M Bool := do
   let made ← ext.ptr "make" [.int 64 4#64] (site 0)
@@ -54,6 +61,9 @@ STATEMENTS = {
     "HALTED": waiting("returns").ending("assert_failed").statement(STOPS),
     "FROZEN": waiting("returns; ensures result.toInt = 5").statement(ensures("result.toInt = 0")),
     "ABSURD": waiting("returns; ensures result.toInt > 5 ∧ result.toInt < 3").statement(NO_UB),
+    "TWICE": Scene.of(parameters=(("p", "char *", "Ptr"), ("n", "int", "BitVec 32")), result="BitVec 32",
+                      model="Model.t.say", outside={
+        "log": ("void (ptr)", "returns"), "log/2": ("void (ptr, i32)", "returns")}).statement(NO_UB),
     "MIXED": Scene.of(parameters=(("loud", "bool", "Bool"),), result="Bool", model="Model.t.mixed", outside={
         "make": ("ptr (i64)", "returns; creates; ensures result = null ∨ writable(result, arg1.toNat)"),
         "note": ("void (ptr, i1)", "returns or throws; requires arg2 → writable(arg1, 4)"),
@@ -72,6 +82,24 @@ example : HALTED.Holds halt 0 {} := by decide
 example : ¬ HALTED.Outside halt := by
   intro h
   exact h {} trivial
+
+-- Each list of arguments has its own assumption, and the statement needs both.
+example : TWICE.statement := by
+  intro e ⟨one, two⟩ m p n _
+  refine ⟨0, ?_⟩
+  have h := one m p trivial
+  simp only [TWICE.Holds, TWICE.outcome, Model.t.say.run, Ext.unit, M.bind_apply, Ext.call]
+  revert h
+  cases e "log" [.ptr p] m <;> intro h <;> try exact h.elim
+  rename_i a
+  have h := two { a with calls := m.calls + 1 } p n trivial
+  simp only [M.pure_apply]
+  revert h
+  cases e "log" [.ptr p, .int 32 n] { a with calls := m.calls + 1 } <;> intro h <;> first | exact h.elim | trivial
+example : TWICE.Outside fun _ _ m => .ok .unit m := ⟨fun _ _ _ => ⟨rfl, trivial⟩, fun _ _ _ _ => ⟨rfl, trivial⟩⟩
+def picky : Ext := fun f args m => if args.length = 1 then .ok .unit m else .ub .libPrecondition ⟨f, 0⟩
+example : ¬ TWICE.Holds picky 0 {} .null 1#32 := by decide
+example : ¬ TWICE.Outside picky := fun h => h.2 {} .null 1#32 trivial
 
 -- Two looks at the clock may differ, unless the assumption fixes the answer.
 example : ¬ STILL.statement := by

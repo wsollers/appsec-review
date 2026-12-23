@@ -218,6 +218,8 @@ def _needs_of(fact: ExternalAssumption, contract: ComponentContract, manifest: M
     if graph.inventory.incomplete_units:
         rows.append(FactNeed(name, None, None, "part of the target did not compile, so other functions that can change "
                              "the object are unknown"))
+    if not keepers.established_by:
+        rows.append(FactNeed(name, None, None, "the contract names no function that makes it true"))
     for item in (*keepers.established_by, *keepers.kept_by):
         try:
             rows.append(FactNeed(name, item, fact_statement(fact, item, contract, manifest, graph), None))
@@ -295,7 +297,7 @@ def misfiled_state(function_ids: Iterable[str], contract: ComponentContract,
 
 
 def _conjuncts(term: Term) -> list[Term]:
-    return [item for part in term.args for item in _conjuncts(part)] if term.op == "?" else [term]
+    return [item for part in term.args for item in _conjuncts(part)] if term.op == "∧" else [term]
 
 
 def _is_state(term: Term) -> bool:

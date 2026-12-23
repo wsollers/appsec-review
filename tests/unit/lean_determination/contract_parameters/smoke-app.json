@@ -49,5 +49,8 @@
     "camera.register_matchmaking_routes.-unnamed-.operator:80cd7ff9b7": "this_:Ptr req:Ptr res:Ptr",
     "camera.register_matchmaking_routes.-unnamed-.operator:b11f72d9e6": "this_:Ptr req:Ptr res:Ptr"
   },
-  "outside": {}
+  "outside": {
+    "getenv": "ptr (ptr)",
+    "atoi": "i32 (ptr)"
+  }
 }

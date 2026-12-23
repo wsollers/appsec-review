@@ -91,6 +91,30 @@
           ]
         },
         {
+          "precondition_id": "key-text",
+          "statement": "key is not empty and contains no zero byte.",
+          "lean_expr": "terminated(ptr(key)) ∧ strlen(ptr(key)) = u64(key + 8) ∧ 1 ≤ u64(key + 8)",
+          "assumption_ids": [
+            "mac-key-text"
+          ]
+        },
+        {
+          "precondition_id": "key-size",
+          "statement": "key has at most 128 KiB.",
+          "lean_expr": "u64(key + 8) ≤ 0x20000",
+          "assumption_ids": [
+            "mac-key-size"
+          ]
+        },
+        {
+          "precondition_id": "message-size",
+          "statement": "message has between 1 and 65534 bytes.",
+          "lean_expr": "1 ≤ u64(message + 8) ∧ u64(message + 8) < 65535",
+          "assumption_ids": [
+            "mac-message-size"
+          ]
+        },
+        {
           "precondition_id": "memory",
           "statement": "Every request for memory succeeds.",
           "lean_expr": "allocations_succeed",
@@ -273,10 +297,42 @@
         },
         {
           "precondition_id": "claims-storage",
-          "statement": "out is a live SessionTicketClaims with four empty strings, apart from the arguments.",
-          "lean_expr": "writable(out, 136) ∧ aligned(out, 8) ∧ ptr(out + 0) = out + 16 ∧ u64(out + 8) = 0 ∧ ptr(out + 32) = out + 48 ∧ u64(out + 40) = 0 ∧ ptr(out + 64) = out + 80 ∧ u64(out + 72) = 0 ∧ ptr(out + 96) = out + 112 ∧ u64(out + 104) = 0 ∧ separate(out, 136, token, 32) ∧ separate(out, 136, ptr(token), u64(token + 8) + 1) ∧ separate(out, 136, hmac_key, 32) ∧ separate(out, 136, ptr(hmac_key), u64(hmac_key + 8) + 1)",
+          "statement": "out is a new SessionTicketClaims with four empty strings and expiry time 0, apart from the arguments.",
+          "lean_expr": "writable(out, 136) ∧ aligned(out, 8) ∧ ptr(out + 0) = out + 16 ∧ u64(out + 8) = 0 ∧ u8(out + 16) = 0 ∧ ptr(out + 32) = out + 48 ∧ u64(out + 40) = 0 ∧ u8(out + 48) = 0 ∧ ptr(out + 64) = out + 80 ∧ u64(out + 72) = 0 ∧ u8(out + 80) = 0 ∧ ptr(out + 96) = out + 112 ∧ u64(out + 104) = 0 ∧ u8(out + 112) = 0 ∧ u64(out + 128) = 0 ∧ separate(out, 136, token, 32) ∧ separate(out, 136, ptr(token), u64(token + 8) + 1) ∧ separate(out, 136, hmac_key, 32) ∧ separate(out, 136, ptr(hmac_key), u64(hmac_key + 8) + 1)",
           "assumption_ids": [
             "ticket-claims-storage"
+          ]
+        },
+        {
+          "precondition_id": "ticket-size",
+          "statement": "token has fewer than 65535 bytes.",
+          "lean_expr": "u64(token + 8) < 65535",
+          "assumption_ids": [
+            "ticket-size"
+          ]
+        },
+        {
+          "precondition_id": "key-text",
+          "statement": "hmac_key is not empty and contains no zero byte.",
+          "lean_expr": "terminated(ptr(hmac_key)) ∧ strlen(ptr(hmac_key)) = u64(hmac_key + 8) ∧ 1 ≤ u64(hmac_key + 8)",
+          "assumption_ids": [
+            "ticket-key-text"
+          ]
+        },
+        {
+          "precondition_id": "key-size",
+          "statement": "hmac_key has at most 128 KiB.",
+          "lean_expr": "u64(hmac_key + 8) ≤ 0x20000",
+          "assumption_ids": [
+            "ticket-key-size"
+          ]
+        },
+        {
+          "precondition_id": "clock-range",
+          "statement": "now_epoch_sec is between 0 and 2^40.",
+          "lean_expr": "0 ≤ now_epoch_sec.toInt ∧ now_epoch_sec.toInt ≤ 0x10000000000",
+          "assumption_ids": [
+            "ticket-clock-range"
           ]
         },
         {
@@ -309,10 +365,42 @@
         },
         {
           "precondition_id": "claims-storage",
-          "statement": "out is a live SessionTicketClaims with four empty strings, apart from the arguments.",
-          "lean_expr": "writable(out, 136) ∧ aligned(out, 8) ∧ ptr(out + 0) = out + 16 ∧ u64(out + 8) = 0 ∧ ptr(out + 32) = out + 48 ∧ u64(out + 40) = 0 ∧ ptr(out + 64) = out + 80 ∧ u64(out + 72) = 0 ∧ ptr(out + 96) = out + 112 ∧ u64(out + 104) = 0 ∧ separate(out, 136, token, 32) ∧ separate(out, 136, ptr(token), u64(token + 8) + 1) ∧ separate(out, 136, hmac_key, 32) ∧ separate(out, 136, ptr(hmac_key), u64(hmac_key + 8) + 1)",
+          "statement": "out is a new SessionTicketClaims with four empty strings and expiry time 0, apart from the arguments.",
+          "lean_expr": "writable(out, 136) ∧ aligned(out, 8) ∧ ptr(out + 0) = out + 16 ∧ u64(out + 8) = 0 ∧ u8(out + 16) = 0 ∧ ptr(out + 32) = out + 48 ∧ u64(out + 40) = 0 ∧ u8(out + 48) = 0 ∧ ptr(out + 64) = out + 80 ∧ u64(out + 72) = 0 ∧ u8(out + 80) = 0 ∧ ptr(out + 96) = out + 112 ∧ u64(out + 104) = 0 ∧ u8(out + 112) = 0 ∧ u64(out + 128) = 0 ∧ separate(out, 136, token, 32) ∧ separate(out, 136, ptr(token), u64(token + 8) + 1) ∧ separate(out, 136, hmac_key, 32) ∧ separate(out, 136, ptr(hmac_key), u64(hmac_key + 8) + 1)",
           "assumption_ids": [
             "ticket-claims-storage"
+          ]
+        },
+        {
+          "precondition_id": "ticket-size",
+          "statement": "token has fewer than 65535 bytes.",
+          "lean_expr": "u64(token + 8) < 65535",
+          "assumption_ids": [
+            "ticket-size"
+          ]
+        },
+        {
+          "precondition_id": "key-text",
+          "statement": "hmac_key is not empty and contains no zero byte.",
+          "lean_expr": "terminated(ptr(hmac_key)) ∧ strlen(ptr(hmac_key)) = u64(hmac_key + 8) ∧ 1 ≤ u64(hmac_key + 8)",
+          "assumption_ids": [
+            "ticket-key-text"
+          ]
+        },
+        {
+          "precondition_id": "key-size",
+          "statement": "hmac_key has at most 128 KiB.",
+          "lean_expr": "u64(hmac_key + 8) ≤ 0x20000",
+          "assumption_ids": [
+            "ticket-key-size"
+          ]
+        },
+        {
+          "precondition_id": "clock-range",
+          "statement": "now_epoch_sec is between 0 and 2^40.",
+          "lean_expr": "0 ≤ now_epoch_sec.toInt ∧ now_epoch_sec.toInt ≤ 0x10000000000",
+          "assumption_ids": [
+            "ticket-clock-range"
           ]
         },
         {
@@ -493,6 +581,22 @@
           "lean_expr": "aligned(input, 8) ∧ u64(input + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(input), u64(input + 8) + 1) ∧ separate(agg_result, 32, input, 32) ∧ separate(agg_result, 32, ptr(input), u64(input + 8) + 1)",
           "assumption_ids": [
             "digest-text"
+          ]
+        },
+        {
+          "precondition_id": "key-text",
+          "statement": "input is not empty and contains no zero byte.",
+          "lean_expr": "terminated(ptr(input)) ∧ strlen(ptr(input)) = u64(input + 8) ∧ 1 ≤ u64(input + 8)",
+          "assumption_ids": [
+            "digest-key-text"
+          ]
+        },
+        {
+          "precondition_id": "key-size",
+          "statement": "input has at most 128 KiB.",
+          "lean_expr": "u64(input + 8) ≤ 0x20000",
+          "assumption_ids": [
+            "digest-key-size"
           ]
         },
         {
@@ -713,7 +817,7 @@
     {
       "assumption_id": "hmac-inputs",
       "kind": "caller_obligation",
-      "statement": "key and message are live std::string objects that do not overlap the result. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. verify_session_ticket passes the server's key and the part of the client's ticket before the dot, before anything has checked the ticket. The test program passes constants. The key and the message may have any length and content. Only sha256(const std::string&) and hmac_sha256 call the pointer form of sha256, and only that one calls rotr32.",
+      "statement": "key and message are live std::string objects that do not overlap the result. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. verify_session_ticket passes the server's key and the part of the client's ticket before the dot, before anything has checked the ticket. The test program passes constants. The client chooses the content of the message. Only sha256(const std::string&) and hmac_sha256 call the pointer form of sha256, and only that one calls rotr32.",
       "guarantor": "caller",
       "guarantor_detail": "verify_session_ticket and the main function of the test program",
       "formal_role": "hypothesis",
@@ -738,6 +842,116 @@
           "kind": "direct_callers",
           "subject": "_ZN10studio_udp6sha256EPKhm",
           "sha256": "456646a951651661dfe1525c8ce9792fde448f9a835d4b64739133f30beddf3b"
+        }
+      ]
+    },
+    {
+      "assumption_id": "mac-key-text",
+      "kind": "caller_obligation",
+      "statement": "key is not empty and contains no zero byte. verify_session_ticket passes the result of ticket_hmac_key(), which copies the environment variable as zero-terminated text when it is set and not empty, and a constant otherwise. The test program passes constants. Nothing here says that the key is secret, random or long.",
+      "guarantor": "caller",
+      "guarantor_detail": "ticket_hmac_key, through on_ticket_join and verify_session_ticket, and the main function of the test program",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(ptr(key)) ∧ strlen(ptr(key)) = u64(key + 8) ∧ 1 ≤ u64(key + 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: ticket_hmac_key, StudioUdpServer::on_ticket_join",
+        "gameserver/src/udp_protocol.hpp: verify_session_ticket",
+        "gameserver/src/udp_protocol_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp11hmac_sha256ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_",
+          "sha256": "11adf5212a0b973d8d5ca62611298cb48a517ff4c686d898c621c1ca299cecd2"
+        }
+      ]
+    },
+    {
+      "assumption_id": "mac-key-size",
+      "kind": "environment",
+      "statement": "key has at most 128 KiB. The server's key comes from one environment variable, and Linux refuses to start a program with a longer one. The constant used without the variable and the keys of the test program are at most 131 bytes long.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "Linux, through the limit on one environment string",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(key + 8) ≤ 0x20000",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: ticket_hmac_key",
+        "gameserver/src/udp_protocol_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp11hmac_sha256ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_",
+          "sha256": "11adf5212a0b973d8d5ca62611298cb48a517ff4c686d898c621c1ca299cecd2"
+        }
+      ]
+    },
+    {
+      "assumption_id": "mac-message-size",
+      "kind": "caller_obligation",
+      "statement": "message has between 1 and 65534 bytes. verify_session_ticket passes the part of the ticket before the first dot and has already returned if that part is empty. The ticket is a string from the JSON text of one datagram, which the server receives into 65535 bytes, and decoding a JSON string never makes it longer. The test program passes constants shorter than 200 bytes.",
+      "guarantor": "caller",
+      "guarantor_detail": "verify_session_ticket, main of the server through its receive buffer, and main of the test program",
+      "formal_role": "hypothesis",
+      "lean_expr": "1 ≤ u64(message + 8) ∧ u64(message + 8) < 65535",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_protocol.hpp: verify_session_ticket, payload_b64u",
+        "gameserver/src/udp_server.cpp: main, recv_buf",
+        "gameserver/src/udp_server.cpp: StudioUdpServer::on_ticket_join, token",
+        "gameserver/src/udp_protocol_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp11hmac_sha256ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_",
+          "sha256": "11adf5212a0b973d8d5ca62611298cb48a517ff4c686d898c621c1ca299cecd2"
+        }
+      ]
+    },
+    {
+      "assumption_id": "digest-key-text",
+      "kind": "caller_obligation",
+      "statement": "input is not empty and contains no zero byte. hmac_sha256 passes its key, which the server copies from zero-terminated text or a constant and never leaves empty. The test program passes constants.",
+      "guarantor": "caller",
+      "guarantor_detail": "ticket_hmac_key, through the callers of hmac_sha256, and the main function of the test program",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(ptr(input)) ∧ strlen(ptr(input)) = u64(input + 8) ∧ 1 ≤ u64(input + 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_protocol.hpp: hmac_sha256",
+        "gameserver/src/udp_server.cpp: ticket_hmac_key",
+        "gameserver/src/udp_protocol_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp6sha256ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "3241456cd31deaecd7ef6a89756e5444258a57b8729599585fa38d36221fcb0c"
+        }
+      ]
+    },
+    {
+      "assumption_id": "digest-key-size",
+      "kind": "environment",
+      "statement": "input has at most 128 KiB. The server only hashes its key this way. That key comes from one environment variable, and Linux refuses to start a program with a longer one, or from a constant. The test program passes 3 and 131 bytes.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "Linux, through the limit on one environment string",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(input + 8) ≤ 0x20000",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: ticket_hmac_key",
+        "gameserver/src/udp_protocol.hpp: hmac_sha256",
+        "gameserver/src/udp_protocol_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp6sha256ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "3241456cd31deaecd7ef6a89756e5444258a57b8729599585fa38d36221fcb0c"
         }
       ]
     },
@@ -1047,11 +1261,11 @@
     {
       "assumption_id": "ticket-claims-storage",
       "kind": "caller_obligation",
-      "statement": "out is a live SessionTicketClaims whose four strings are still empty and stored inside the object, and it overlaps neither string argument. on_ticket_join passes a local variable that it declares directly before the call. The test program does the same, and it uses one object again only after a rejected ticket, which leaves the object unchanged.",
+      "statement": "out is a live SessionTicketClaims whose four strings are still empty and stored inside the object and whose expiry time is 0. It overlaps neither string argument. on_ticket_join passes a local variable that it declares directly before the call. The test program does the same, and it uses one object again only after a rejected ticket, which leaves the object unchanged.",
       "guarantor": "caller",
       "guarantor_detail": "StudioUdpServer::on_ticket_join and the main function of the test program",
       "formal_role": "hypothesis",
-      "lean_expr": "writable(out, 136) ∧ aligned(out, 8) ∧ ptr(out + 0) = out + 16 ∧ u64(out + 8) = 0 ∧ ptr(out + 32) = out + 48 ∧ u64(out + 40) = 0 ∧ ptr(out + 64) = out + 80 ∧ u64(out + 72) = 0 ∧ ptr(out + 96) = out + 112 ∧ u64(out + 104) = 0 ∧ separate(out, 136, token, 32) ∧ separate(out, 136, ptr(token), u64(token + 8) + 1) ∧ separate(out, 136, hmac_key, 32) ∧ separate(out, 136, ptr(hmac_key), u64(hmac_key + 8) + 1)",
+      "lean_expr": "writable(out, 136) ∧ aligned(out, 8) ∧ ptr(out + 0) = out + 16 ∧ u64(out + 8) = 0 ∧ u8(out + 16) = 0 ∧ ptr(out + 32) = out + 48 ∧ u64(out + 40) = 0 ∧ u8(out + 48) = 0 ∧ ptr(out + 64) = out + 80 ∧ u64(out + 72) = 0 ∧ u8(out + 80) = 0 ∧ ptr(out + 96) = out + 112 ∧ u64(out + 104) = 0 ∧ u8(out + 112) = 0 ∧ u64(out + 128) = 0 ∧ separate(out, 136, token, 32) ∧ separate(out, 136, ptr(token), u64(token + 8) + 1) ∧ separate(out, 136, hmac_key, 32) ∧ separate(out, 136, ptr(hmac_key), u64(hmac_key + 8) + 1)",
       "origin": "model",
       "source_refs": [
         "gameserver/src/udp_server.cpp: StudioUdpServer::on_ticket_join, claims",
@@ -1127,6 +1341,111 @@
           "subject": "_ZN10studio_udp21verify_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_lRNS_19SessionTicketClaimsE@gameserver/src/udp_server.cpp",
           "sha256": "003450f72fe5ffb95987786fe63d0839d54cff91afadaaf04a25740bb2f64a11"
         },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp21verify_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_lRNS_19SessionTicketClaimsE@gameserver/src/udp_protocol_test.cpp",
+          "sha256": "558d9b817fa7d526e3385122b0d50e775fb5b3fd0068291a3c20c8519188c924"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp21verify_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_lRNS_19SessionTicketClaimsE@gameserver/src/udp_server.cpp",
+          "sha256": "4a131a315363a0341b4705d21d2e24911659b797682cd7445f88bf7e5626cbbd"
+        }
+      ]
+    },
+    {
+      "assumption_id": "ticket-size",
+      "kind": "caller_obligation",
+      "statement": "token has fewer than 65535 bytes. on_ticket_join takes it from the JSON text of one datagram, which the server receives into 65535 bytes, and decoding a JSON string never makes it longer. The test program passes tokens of 171 bytes.",
+      "guarantor": "caller",
+      "guarantor_detail": "main of the server, through its receive buffer, and main of the test program",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(token + 8) < 65535",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: main, recv_buf",
+        "gameserver/src/udp_server.cpp: StudioUdpServer::handle_datagram, on_ticket_join",
+        "gameserver/src/udp_protocol_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp21verify_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_lRNS_19SessionTicketClaimsE@gameserver/src/udp_protocol_test.cpp",
+          "sha256": "558d9b817fa7d526e3385122b0d50e775fb5b3fd0068291a3c20c8519188c924"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp21verify_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_lRNS_19SessionTicketClaimsE@gameserver/src/udp_server.cpp",
+          "sha256": "4a131a315363a0341b4705d21d2e24911659b797682cd7445f88bf7e5626cbbd"
+        }
+      ]
+    },
+    {
+      "assumption_id": "ticket-key-text",
+      "kind": "caller_obligation",
+      "statement": "hmac_key is not empty and contains no zero byte. ticket_hmac_key copies the environment variable as zero-terminated text when it is set and not empty, and a constant otherwise. The test program passes a constant. Nothing here says that the key is secret, random or long.",
+      "guarantor": "caller",
+      "guarantor_detail": "ticket_hmac_key, whose result on_ticket_join passes on, and the main function of the test program",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(ptr(hmac_key)) ∧ strlen(ptr(hmac_key)) = u64(hmac_key + 8) ∧ 1 ≤ u64(hmac_key + 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: ticket_hmac_key, StudioUdpServer::on_ticket_join",
+        "gameserver/src/udp_protocol_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp21verify_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_lRNS_19SessionTicketClaimsE@gameserver/src/udp_protocol_test.cpp",
+          "sha256": "558d9b817fa7d526e3385122b0d50e775fb5b3fd0068291a3c20c8519188c924"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp21verify_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_lRNS_19SessionTicketClaimsE@gameserver/src/udp_server.cpp",
+          "sha256": "4a131a315363a0341b4705d21d2e24911659b797682cd7445f88bf7e5626cbbd"
+        }
+      ]
+    },
+    {
+      "assumption_id": "ticket-key-size",
+      "kind": "environment",
+      "statement": "hmac_key has at most 128 KiB. The server reads it from one environment variable, and Linux refuses to start a program with a longer one. The constant used without the variable has 34 bytes.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "Linux, through the limit on one environment string",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(hmac_key + 8) ≤ 0x20000",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: ticket_hmac_key",
+        "gameserver/src/udp_protocol_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp21verify_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_lRNS_19SessionTicketClaimsE@gameserver/src/udp_protocol_test.cpp",
+          "sha256": "558d9b817fa7d526e3385122b0d50e775fb5b3fd0068291a3c20c8519188c924"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp21verify_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_lRNS_19SessionTicketClaimsE@gameserver/src/udp_server.cpp",
+          "sha256": "4a131a315363a0341b4705d21d2e24911659b797682cd7445f88bf7e5626cbbd"
+        }
+      ]
+    },
+    {
+      "assumption_id": "ticket-clock-range",
+      "kind": "environment",
+      "statement": "now_epoch_sec is between 0 and 2^40. on_ticket_join passes the system clock in seconds. x86-64 Linux keeps the time as a signed 64-bit number of nanoseconds since 1970, which ends in the year 2262, and refuses to set an earlier date than 1970. The test program passes 1796400000 and 1893456001. Nothing here says that the clock is right.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "x86-64 Linux, through the range of its real-time clock",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ now_epoch_sec.toInt ∧ now_epoch_sec.toInt ≤ 0x10000000000",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: now_epoch_ms, StudioUdpServer::on_ticket_join",
+        "gameserver/src/udp_protocol_test.cpp: main"
+      ],
+      "describes": [
         {
           "kind": "transitive_callers",
           "subject": "_ZN10studio_udp21verify_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_lRNS_19SessionTicketClaimsE@gameserver/src/udp_protocol_test.cpp",
@@ -1245,11 +1564,11 @@
     },
     {
       "subject": "the system clock behind now_epoch_sec",
-      "reason": "on_ticket_join passes std::chrono::system_clock in seconds. Whether a ticket has expired is only as right as that clock, which the host's operator can set and which can go backwards. Two identical requests can see different times. A model treats the time as an input with any value."
+      "reason": "on_ticket_join passes std::chrono::system_clock in seconds. Whether a ticket has expired is only as right as that clock, which the host's operator can set and which can go backwards. Two identical requests can see different times. A model treats the time as an input between 0 and 2^40."
     },
     {
       "subject": "the ticket key (STUDIO_TICKET_HMAC_KEY)",
-      "reason": "The server reads the key from its environment on every ticket and uses a constant from the source when the variable is missing or empty. Nothing here says that the key is secret, random or long. A model treats it as an input with any value."
+      "reason": "The server reads the key from its environment on every ticket and uses a constant from the source when the variable is missing or empty. Nothing here says that the key is secret, random or long. A model treats it as an input: any text of 1 byte to 128 KiB without a zero byte."
     },
     {
       "subject": "the strength of HMAC-SHA-256",
@@ -1257,7 +1576,19 @@
     },
     {
       "subject": "the JSON library (nlohmann::json)",
-      "reason": "pack_datagram relies on dump() to return complete, correctly escaped text. unpack_datagram relies on parse(text, nullptr, false) to return a discarded value for malformed text instead of throwing. Clients choose the text. Identical calls give identical results. The analysed build uses the stand-in in third_party/studio_compat, while gameserver/Dockerfile builds the server with the real nlohmann-json package, GCC and -O2. A statement about these two functions holds only for the analysed build."
+      "reason": "pack_datagram relies on dump() to return complete, correctly escaped text. unpack_datagram relies on parse(text, nullptr, false) to return a discarded value for malformed text instead of throwing. Clients choose the text. Identical calls give identical results. None of its functions is described for the model. dump() needs the whole tree below the value to be intact and of limited depth, and assigning a parsed value can free the old one. No condition can say either of these, so both functions stay outside the model."
+    },
+    {
+      "subject": "growing a byte vector (std::vector<unsigned char>::_M_range_insert)",
+      "reason": "sha256 and hmac_sha256 append bytes to a vector through this library function. It can move the content to a new block and free the old one, and no condition can say that memory was freed. It is left undescribed, so claims that depend on its result stay undecided until the function itself is part of the model. The ticket check calls both functions."
+    },
+    {
+      "subject": "the build that was analysed",
+      "reason": "The models come from an unoptimised debug build with Clang 18 for x86-64 Linux and the stand-in JSON library in third_party/studio_compat. gameserver/Dockerfile builds the server that is deployed on Ubuntu 20.04 with GCC, the Release setting and the nlohmann-json3-dev package. A result holds for the analysed build. It does not carry over by itself to the deployed one, whose compiler, optimisation, JSON library and object sizes differ."
+    },
+    {
+      "subject": "memory limits of the deployed server",
+      "reason": "The deployment files set no memory limit for the game server. If an operator adds one, the assumption that every request for memory succeeds has to be checked again."
     }
   ],
   "differences": [

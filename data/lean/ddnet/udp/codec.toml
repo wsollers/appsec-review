@@ -1,0 +1,343 @@
+title = "DDNet 20.2.1 UDP stack: variable-length integers, packer and unpacker"
+code = '/(compression|packer)\.'
+entry = [
+  "CVariableInt::Pack", "CVariableInt::Compress", "CVariableInt::Decompress",
+  "CUnpacker::Reset", "CUnpacker::GetInt", "CUnpacker::GetIntOrDefault", "CUnpacker::GetString", "CUnpacker::GetRaw",
+  "CAbstractPacker::AddInt", "CAbstractPacker::AddString", "CAbstractPacker::AddRaw",
+]
+
+[[interface]]
+id = "datagrams"
+description = "UDP datagrams from any sender. The server receives them on its socket and unpacks their messages here."
+
+[[interface]]
+id = "demo-files"
+description = "Demo files that the server reads back, for example to cut a part out of one."
+
+[[assumption]]
+id = "PACK-ROOM"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """The size passed to `CVariableInt::Pack` is the number of bytes left in the destination, or not positive if none is
+left."""
+why = """AddInt and Compress pass end minus position (packer.cpp:28, compression.cpp:67). UndiffItem passes the size of a local
+buffer (snapshot.cpp:258)."""
+refs = ["src/engine/shared/packer.cpp:23-35", "src/engine/shared/compression.cpp:57-74", "src/engine/shared/snapshot.cpp:246-296"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "UNPACK-BYTES"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """The size passed to `CVariableInt::Unpack` is the number of initialized bytes left in the source, or not positive if none
+is left. The values of the bytes are not limited in any way."""
+why = "GetInt and Decompress pass end minus position (packer.cpp:116, compression.cpp:49)."
+refs = ["src/engine/shared/packer.cpp:104-124", "src/engine/shared/compression.cpp:37-55"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "UNPACK-RESULT"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "`CVariableInt::Unpack` stores its result in an aligned `int` that is not part of the source."
+why = """GetInt passes a local variable (packer.cpp:115-116). Decompress passes the next element of its destination, which is an
+array of `int` apart from the source (compression.cpp:46-49)."""
+refs = ["src/engine/shared/packer.cpp:104-124", "src/engine/shared/compression.cpp:37-55"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "CONVERSION-BUFFERS"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """Compress and Decompress get two separate buffers with their true sizes, neither of them negative. The source bytes are
+initialized."""
+why = """Compress: DoSnapshot passes CreateDelta's result and a local array (server.cpp:1123-1132). Write limits the size to
+64 KiB (demo.cpp:263-276). Decompress: DoTick passes the size that CNetBase::Decompress returned after rejecting a
+negative one, and the size of a 64 KiB member (demo.cpp:675-682)."""
+refs = ["src/engine/server/server.cpp:1121-1132", "src/engine/shared/demo.cpp:258-278", "src/engine/shared/demo.cpp:666-688"]
+pins = ["direct_callers", "direct_callers:_ZN13CDemoRecorder5WriteEiPKvi"]
+
+[[assumption]]
+id = "COMPRESS-INTEGERS"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "The source of Compress is an array of `int`: it is aligned to 4 bytes, and its size is a multiple of 4."
+why = """CSnapshotDeltaBuffer is alignas(int32_t) (snapshot.h:82), and CreateDelta returns whole integers. Write pads the size to
+a multiple of 4 (demo.cpp:263-276). Its buffer is a local array, which the x86-64 ABI aligns to 16 bytes."""
+refs = ["src/engine/shared/snapshot.h:82-89", "src/engine/server/server.cpp:1121-1132", "src/engine/shared/demo.cpp:258-278"]
+pins = ["direct_callers", "direct_callers:_ZN13CDemoRecorder5WriteEiPKvi"]
+
+[[assumption]]
+id = "DECOMPRESS-INTEGERS"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "The destination of Decompress is an array of `int`: it is aligned to 4 bytes, and its size is a multiple of 4."
+why = """The only caller in this build passes CDemoPlayer::m_aChunkData, an array of 64 KiB (demo.cpp:682). In this build it is at
+offset {CDemoPlayer.m_aChunkData} of its class, a multiple of 4."""
+refs = ["src/engine/shared/demo.h:122-133", "src/engine/shared/demo.cpp:666-688"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "UNPACKER-INPUT"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """CUnpacker::Reset gets a pointer to `Size` initialized bytes of one buffer, where `Size` is not negative. The bytes may be
+written, although the parameter is a pointer to const. The unpacker is not part of the buffer. The values of the bytes are
+not limited in any way."""
+why = """Server packets and connectionless packets (server.cpp:1760, 3087; register.cpp:704) point into the receive buffer, and
+their sizes were checked by CNetBase::UnpackPacket or right before (server.cpp:3066, register.cpp:700).
+network_server.cpp:473-485 takes the smaller of the chunk size and what is left. teehistorian.cpp:504 passes a message on."""
+refs = ["src/engine/server/server.cpp:1756-1760", "src/engine/server/server.cpp:3060-3089", "src/engine/server/register.cpp:694-712", "src/engine/shared/network_server.cpp:470-486", "src/game/server/teehistorian.cpp:490-505"]
+pins = ["direct_callers", "function_closure:_ZN10CNetServer4RecvEP9CNetChunkPi"]
+
+[[assumption]]
+id = "NO-ANTIBOT-MODULE"
+kind = "environment"
+guarantor = "deployment"
+statement = """The server is built without an antibot module, so no module hands packets to the unpacker or changes received
+ones."""
+why = """CMakeLists.txt:123 turns the ANTIBOT option off by default, and then CAntibot::OnEngineSimulateClientMessage always
+returns false (antibot.cpp:266). It is the only other source of packets (server.cpp:3140-3153)."""
+refs = ["CMakeLists.txt:123", "src/engine/server/antibot.cpp:202-266", "src/engine/server/server.cpp:3140-3153"]
+pins = ["function_closure:_ZN8CAntibot29OnEngineSimulateClientMessageEPiPviS0_S0_"]
+
+[[assumption]]
+id = "UNPACKER-RESET"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """CUnpacker::Reset is called before any other method. The class has no constructor, so its fields are indeterminate until
+then."""
+why = """Every unpacker in this build is a local variable, and Reset is the first call on it: server.cpp:1759, 3086;
+register.cpp:703; network_server.cpp:484; teehistorian.cpp:503."""
+refs = ["src/engine/server/server.cpp:1756-1760", "src/engine/server/server.cpp:3084-3089", "src/engine/server/register.cpp:700-706", "src/engine/shared/network_server.cpp:480-488", "src/game/server/teehistorian.cpp:500-506"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "UNPACKER-LIFETIME"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """The buffer given to CUnpacker::Reset stays alive until the last call of any method, and nobody else changes it in between.
+So its bytes stay initialized and may still be written, and the unpacker is still not part of it."""
+why = """The callers unpack right after Reset, while they handle the packet. The receive buffer keeps its bytes until the next
+net_udp_recv for the same socket, and nothing receives while a packet is handled (server.cpp:3040-3160). The code that
+unpacks keeps the strings it gets no longer than that, or copies them."""
+refs = ["src/engine/server/server.cpp:3040-3160", "src/engine/server/register.cpp:694-712", "src/engine/shared/network_server.cpp:470-500", "src/base/net.cpp:1163-1240"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "UNPACKER-STATE"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The class keeps this fact: start ≤ current ≤ end, all three point into the same buffer or just past its end, start and
+end are at most 2 GiB apart, and the error flag is 0 or 1. It holds when Reset returns. If it holds before a call of any
+other method, it holds after that call. Start and end are those that Reset stored for the live buffer it was given."""
+why = """Reset stores the buffer's start, start plus an `int`, and a cleared flag (packer.cpp:96-102). The getters only move the
+current position, forward and no further than the end, and only set the flag (packer.cpp:104-222). The four fields are
+private, and the class has no friend and no subclass (packer.h:53-79)."""
+refs = ["src/engine/shared/packer.h:53-79", "src/engine/shared/packer.cpp:96-222"]
+state = ["CUnpacker.m_pStart", "CUnpacker.m_pCurrent", "CUnpacker.m_pEnd", "CUnpacker.m_Error"]
+established = ["CUnpacker::Reset"]
+pins = ["program"]
+
+[[assumption]]
+id = "PACKER-BUFFER"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """The constructor of CAbstractPacker gets a writable buffer of `Size` bytes that does not overlap the packer's own fields
+and is smaller than 2 GiB."""
+why = """The constructor is protected. Its two subclasses pass a member array and its size: CPacker with 2048 bytes
+(packer.h:37-51) and CTeehistorianPacker with 64 KiB (teehistorian.cpp:16-26)."""
+refs = ["src/engine/shared/packer.h:11-51", "src/game/server/teehistorian.cpp:16-26"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "PACKER-LIFETIME"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """A packer is used only after its constructor and only while the buffer given to the constructor is alive. So the packer
+still holds that writable buffer and its size, and its own fields are not part of the buffer."""
+why = """The buffer is a member of the same object in both subclasses, so it lives exactly as long as the packer (packer.h:37-51,
+teehistorian.cpp:16-26). The two fields that hold the buffer and its size are const."""
+refs = ["src/engine/shared/packer.h:11-51", "src/game/server/teehistorian.cpp:16-26"]
+pins = ["direct_callers", "direct_callers:_ZN15CAbstractPackerC2EPhm"]
+
+[[assumption]]
+id = "PACKER-RESET"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """CAbstractPacker::Reset is called before anything is added to a packer or read from it. The constructor does not do this,
+so the position, the end and the error flag are indeterminate until then."""
+why = """CMsgPacker calls Reset in its constructor (message.h:15-19). The other packers are local variables, and Reset is the first
+call on each: server.cpp:882, 3101, network_server.cpp:407, and every packer in teehistorian.cpp."""
+refs = ["src/engine/message.h:12-25", "src/engine/server/server.cpp:879-930", "src/engine/server/server.cpp:3098-3105", "src/engine/shared/network_server.cpp:404-460"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "PACKER-STATE"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The class keeps this fact: buffer ≤ current ≤ end, the end is the buffer plus its size, and the error flag is 0 or 1. It
+holds when Reset returns, and AddInt keeps it. AddRaw keeps it if `Size` is not negative, and AddString if at least one byte
+of the buffer is free when it is called. The buffer and its size are those that the constructor stored."""
+why = """The constructor stores the buffer and its size in const fields (packer.cpp:10-14), and Reset sets the other three
+(packer.cpp:16-21). The Add methods compare with the end before they move the position forward (packer.cpp:23-94). All
+fields are private, so the two subclasses cannot write them either (packer.h:11-32)."""
+refs = ["src/engine/shared/packer.h:11-51", "src/engine/shared/packer.cpp:10-94"]
+state = ["CAbstractPacker.m_pBuffer", "CAbstractPacker.m_BufferSize", "CAbstractPacker.m_pCurrent", "CAbstractPacker.m_pEnd", "CAbstractPacker.m_Error"]
+classes = ["CPacker"]
+established = ["CAbstractPacker::Reset"]
+pins = ["program"]
+
+[[assumption]]
+id = "ADDED-STRING"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "AddString gets a zero-terminated string that is not part of the packer."
+why = """The callers pass literals, members and configuration strings that are always terminated, and strings that an unpacker
+returned."""
+refs = ["src/engine/server/server.cpp:879-930", "src/engine/server/server.cpp:2742-2805", "src/game/server/teehistorian.cpp:490-500"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "ADDED-DATA"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """AddRaw gets `Size` readable bytes that are not part of the packer's buffer, and `Size` is not negative. A null pointer is
+passed only with size 0."""
+why = """The callers pass sizeof of an object, the size of a vector or of another packer, or a chunk that was cut to the size of its
+source (server.cpp:1141-1165, 1442-1466). An empty vector may give a null pointer (server.cpp:2769-2799)."""
+refs = ["src/engine/server/server.cpp:1141-1167", "src/engine/server/server.cpp:1434-1470", "src/engine/server/server.cpp:2742-2805", "src/game/server/teehistorian.cpp:490-500"]
+pins = ["direct_callers"]
+
+[[require]]
+id = "room"
+of = "CVariableInt::Pack"
+text = "If `DstSize` is positive, `pDst` points to `DstSize` writable bytes."
+lean = "0 < DstSize.toInt → writable(pDst, DstSize.toInt)"
+assumption = "PACK-ROOM"
+
+[[require]]
+id = "input"
+of = "CVariableInt::Unpack"
+text = "If `SrcSize` is positive, `pSrc` points to `SrcSize` initialized bytes with any values."
+lean = "0 < SrcSize.toInt → plain(pSrc, SrcSize.toInt)"
+assumption = "UNPACK-BYTES"
+
+[[require]]
+id = "result"
+of = "CVariableInt::Unpack"
+text = "If `SrcSize` is positive, `pInOut` points to an aligned, writable `int` that is not part of the input."
+lean = "0 < SrcSize.toInt → writable(pInOut, 4) ∧ aligned(pInOut, 4) ∧ separate(pSrc, SrcSize.toInt, pInOut, 4)"
+assumption = "UNPACK-RESULT"
+
+[[require]]
+id = "buffers"
+of = 'CVariableInt::(Compress|Decompress)'
+text = """`pSrc` points to `SrcSize` initialized bytes, `pDst` to `DstSize` writable bytes, and the two do not overlap. Neither size
+is negative."""
+lean = "plain(pSrc, SrcSize.toInt) ∧ writable(pDst, DstSize.toInt) ∧ separate(pSrc, SrcSize.toInt, pDst, DstSize.toInt)"
+assumption = "CONVERSION-BUFFERS"
+
+[[require]]
+id = "integers"
+of = "CVariableInt::Compress"
+text = "`pSrc` is aligned to 4 bytes and `SrcSize` is a multiple of 4, so the source ends at an aligned position too."
+lean = "aligned(pSrc, 4) ∧ aligned(pSrc + SrcSize.toInt, 4)"
+assumption = "COMPRESS-INTEGERS"
+
+[[require]]
+id = "integers"
+of = "CVariableInt::Decompress"
+text = "`pDst` is aligned to 4 bytes and `DstSize` is a multiple of 4, so the destination ends at an aligned position too."
+lean = "aligned(pDst, 4) ∧ aligned(pDst + DstSize.toInt, 4)"
+assumption = "DECOMPRESS-INTEGERS"
+
+[[require]]
+id = "buffer"
+of = "CUnpacker::Reset"
+text = """`pData` points to `Size` initialized, writable bytes with any values, and `Size` is not negative. The unpacker itself is
+not part of them."""
+lean = "plain(pData, Size.toInt) ∧ writable(pData, Size.toInt) ∧ separate(this_, {CUnpacker}, pData, Size.toInt)"
+assumption = ["UNPACKER-INPUT", "NO-ANTIBOT-MODULE"]
+
+[[require]]
+id = "reset"
+of = 'CUnpacker::(Get\w+|CompleteSize|CompleteData|Error)'
+text = "Reset was called, so all four fields are set."
+lean = "initialized(this_, {CUnpacker.m_Error} + 1)"
+assumption = "UNPACKER-RESET"
+
+[[require]]
+id = "position"
+of = 'CUnpacker::(Get\w+|CompleteSize|Error)'
+text = """The start, the current position and the end point into one live buffer or just past its end, in this order and at most
+2 GiB apart. The error flag is 0 or 1."""
+lean = "{unpacker_position:this_}"
+assumption = "UNPACKER-STATE"
+
+[[require]]
+id = "bytes"
+of = 'CUnpacker::Get\w+'
+text = """All bytes from the current position to the end are initialized, have any values and may be written. The unpacker itself is
+not part of them."""
+lean = """plain(ptr(this_ + {CUnpacker.m_pCurrent}), {unread:this_}) ∧ writable(ptr(this_ + {CUnpacker.m_pCurrent}), {unread:this_})
+∧ separate(this_, {CUnpacker}, ptr(this_ + {CUnpacker.m_pCurrent}), {unread:this_})"""
+assumption = "UNPACKER-LIFETIME"
+
+[[require]]
+id = "buffer"
+of = "CAbstractPacker::CAbstractPacker"
+text = "`pBuffer` points to `Size` writable bytes, fewer than 2 GiB, that do not overlap the packer's own fields."
+lean = "Size.toNat ≤ 0x7fffffff ∧ writable(pBuffer, Size.toNat) ∧ separate(this_, {CAbstractPacker.m_Error} + 1, pBuffer, Size.toNat)"
+assumption = "PACKER-BUFFER"
+
+[[require]]
+id = "buffer"
+of = 'CAbstractPacker::(Reset|AddInt|AddString|AddRaw|Size|Data)'
+text = "The packer was constructed. Its buffer has the recorded size, is writable and does not overlap the packer's own fields."
+lean = "{packer_buffer:this_}"
+assumption = "PACKER-LIFETIME"
+
+[[require]]
+id = "reset"
+of = 'CAbstractPacker::(AddInt|AddString|AddRaw|Size|Error)'
+text = "Reset was called, so the current position, the end and the error flag are set."
+lean = "initialized(this_ + {CAbstractPacker.m_pCurrent}, {CAbstractPacker.m_Error} + 1 - {CAbstractPacker.m_pCurrent})"
+assumption = "PACKER-RESET"
+
+[[require]]
+id = "position"
+of = 'CAbstractPacker::(AddInt|AddString|AddRaw|Size|Error)'
+text = "The end is the buffer plus its size, and the current position is in the buffer or at its end. The error flag is 0 or 1."
+lean = "{packer_position:this_}"
+assumption = "PACKER-STATE"
+
+[[require]]
+id = "string"
+of = "CAbstractPacker::AddString"
+text = "`pStr` is a zero-terminated string that is not part of the packer or its buffer. `Limit` has any value."
+lean = """terminated(pStr) ∧ separate(pStr, strlen(pStr) + 1, ptr(this_ + {CAbstractPacker.m_pBuffer}), u64(this_ + {CAbstractPacker.m_BufferSize}))
+∧ separate(pStr, strlen(pStr) + 1, this_, {CAbstractPacker.m_Error} + 1)"""
+assumption = "ADDED-STRING"
+
+[[require]]
+id = "data"
+of = "CAbstractPacker::AddRaw"
+text = """`Size` is not negative. If it is positive, `pData` points to `Size` readable bytes that are not part of the packer's
+buffer."""
+lean = """0 ≤ Size.toInt ∧ (0 < Size.toInt → readable(pData, Size.toInt)
+∧ separate(pData, Size.toInt, ptr(this_ + {CAbstractPacker.m_pBuffer}), u64(this_ + {CAbstractPacker.m_BufferSize})))"""
+assumption = "ADDED-DATA"
+
+[[exclusion]]
+subject = "Calls of GetUncompressedInt and GetUncompressedIntOrDefault"
+reason = "Nothing in this build calls them, so they are not entries, and no caller supports the conditions on them."
+
+[[exclusion]]
+subject = "Pointer arithmetic that leaves a buffer without reading or writing there"
+reason = """The compiled code marks additions to a pointer as in bounds, and the model checks that. This contract leaves open whether
+such an addition alone counts as a failure."""
+
+[[exclusion]]
+subject = "How much of a packer's buffer is free when something is added"
+reason = "Not established from the source, so no condition mentions it."

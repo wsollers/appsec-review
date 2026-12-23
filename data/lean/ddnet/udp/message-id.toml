@@ -1,0 +1,491 @@
+title = "DDNet 20.2.1 UDP stack: message numbers and registered UUIDs"
+code = '/(uuid_manager|protocol_ex)\.'
+entry = ["UnpackMessageId", "CUuidManager::LookupUuid", "ParseUuid"]
+
+[[interface]]
+id = "datagrams"
+description = "UDP datagrams from connected clients. The server reads the number or the UUID of each message in them here."
+
+[[interface]]
+id = "map-and-demo-files"
+description = "Map files that the server loads and copies, and demo files that it reads back. Both name item types by UUID."
+
+[[interface]]
+id = "score-database"
+description = "The server's score database. It returns the UUID of a saved team as text."
+
+[[assumption]]
+id = "MESSAGE-UNPACKER"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """UnpackMessageId gets an unpacker that was just reset with the data of one received message and not used since. The data is
+at most 1395 initialized bytes that may be written. The unpacker, the packer and the three results are not part of it. The
+values of the bytes are not limited in any way, and there may be none."""
+why = """The only caller resets a local unpacker with the packet's data and size right before (server.cpp:1759-1767). The data is a
+chunk inside m_aChunkData, which has 1397 bytes (network.h:186), behind a chunk header of at least 2 bytes
+(network.cpp:57-127)."""
+refs = ["src/engine/server/server.cpp:1756-1772", "src/engine/server/server.cpp:3116-3136", "src/engine/shared/network.h:179-188", "src/engine/shared/network.cpp:57-127"]
+pins = ["direct_callers", "function_closure:_ZN10CNetServer4RecvEP9CNetChunkPi"]
+
+[[assumption]]
+id = "NO-ANTIBOT-MODULE"
+kind = "environment"
+guarantor = "deployment"
+statement = "The server is built without an antibot module, so no module hands messages to it or changes received ones."
+why = """CMakeLists.txt:123 turns the ANTIBOT option off by default, and then CAntibot::OnEngineSimulateClientMessage always
+returns false (antibot.cpp:266). It is the only other source of messages (server.cpp:3140-3153)."""
+refs = ["CMakeLists.txt:123", "src/engine/server/antibot.cpp:202-266", "src/engine/server/server.cpp:3140-3153"]
+pins = ["function_closure:_ZN8CAntibot29OnEngineSimulateClientMessageEPiPviS0_S0_"]
+
+[[assumption]]
+id = "MESSAGE-OUTPUTS"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """UnpackMessageId gets pointers to an `int`, a `bool` and a UUID for its results. These three, the unpacker and the packer
+are five separate live objects. The results need not be initialized."""
+why = "The only caller passes the addresses of five local variables (server.cpp:1759-1768)."
+refs = ["src/engine/server/server.cpp:1756-1772"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "MESSAGE-PACKER"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """The packer given to UnpackMessageId is a live, writable CMsgPacker. Its contents do not matter: before UnpackMessageId adds
+anything, it constructs the packer anew in the same place."""
+why = """The only caller passes a local CMsgPacker (server.cpp:1761). protocol_ex.cpp:67 and 72 construct it anew with placement new,
+and nothing reads it before that."""
+refs = ["src/engine/server/server.cpp:1756-1772", "src/engine/shared/protocol_ex.cpp:57-77", "src/engine/message.h:9-31"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "UNPACKER-IN-USE"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """UnpackUuid gets a live unpacker that was reset. Its position is where the `codec` component leaves it: between the start
+and the end of its live buffer. The bytes from there to the end are initialized, have any values, may be written and do not
+contain the unpacker."""
+why = """All calls are in UnpackMessageId (protocol_ex.cpp:46, 60, 82, 94), which passes on the unpacker it got. In between it only
+calls GetInt, UnpackUuid and Error. The contract of `codec` states what these keep."""
+refs = ["src/engine/shared/protocol_ex.cpp:20-106", "src/engine/shared/packer.cpp:96-222"]
+pins = ["direct_callers", "function_closure:_ZN9CUnpacker6GetIntEv", "function_closure:_ZN9CUnpacker6GetRawEi"]
+
+[[assumption]]
+id = "UUID-RESULT"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "UnpackUuid stores the UUID in 16 writable bytes that are not part of the unpacker or of its buffer."
+why = """The callers pass the caller's result variable or a local one (protocol_ex.cpp:46, 60, 82, 94). The overload without a
+result passes a local variable (uuid_manager.cpp:188-189)."""
+refs = ["src/engine/shared/protocol_ex.cpp:20-106", "src/engine/shared/uuid_manager.cpp:186-201"]
+pins = ["direct_callers", "direct_callers:_Z15UnpackMessageIdPiPbP5CUuidP9CUnpackerP10CMsgPacker"]
+
+[[assumption]]
+id = "PACKER-IN-USE"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """PackUuid gets a live CPacker that was reset. Its buffer and position are as the `codec` component leaves them: the buffer is
+writable and apart from the packer's other fields, and the position is in it or at its end."""
+why = "The only caller resets the packer and adds one integer before the call (server.cpp:881-923)."
+refs = ["src/engine/server/server.cpp:879-928", "src/engine/shared/packer.h:11-51", "src/engine/shared/packer.cpp:10-94"]
+pins = ["direct_callers", "function_closure:_ZN15CAbstractPacker6AddIntEi"]
+
+[[assumption]]
+id = "REGISTERED-ID"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """GetUuid, GetName and PackUuid only get IDs that are registered in the manager: 65536 plus the position of one of its
+names."""
+why = """Types of messages, snapshot items and map items are constants of enums that start at OFFSET_UUID and are registered in
+order before main (global_uuid_manager.cpp:7-16), or results of LookupUuid other than -1. Callers check for smaller
+values first (server.cpp:916, snapshot.cpp:79, datafile.cpp:888). teehistorian.cpp:219-225 counts up to NumUuids."""
+refs = ["src/engine/shared/global_uuid_manager.cpp:7-16", "src/engine/shared/protocol_ex.h:10-23", "src/engine/shared/protocol_ex.cpp:57-77", "src/engine/server/server.cpp:879-928", "src/engine/shared/snapshot.cpp:76-103", "src/engine/shared/snapshot.cpp:826-900", "src/engine/shared/datafile.cpp:855-910", "src/engine/shared/datafile.cpp:1068-1120", "src/game/server/teehistorian.cpp:215-230"]
+pins = ["direct_callers", "direct_callers:_ZN15CDataFileWriter24GetExtendedItemTypeIndexEiPK5CUuid", "direct_callers:_ZN16CSnapshotBuilder24GetExtendedItemTypeIndexEi"]
+
+[[assumption]]
+id = "ID-TO-INDEX"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "GetIndex only gets IDs from 65536 on, so the subtraction does not overflow."
+why = "RegisterName gets the constants of the ID enums, which start at OFFSET_UUID. GetUuid and GetName get registered IDs."
+refs = ["src/engine/shared/uuid_manager.cpp:132-166", "src/engine/shared/protocol_ex.h:10-23", "src/engine/shared/teehistorian_ex.h:5-12"]
+pins = ["direct_callers", "transitive_callers:_ZN12CUuidManager12RegisterNameEiPKc"]
+
+[[assumption]]
+id = "INDEX-TO-ID"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "GetId only gets the position of a registered name, which is not negative and far below 2 billion."
+why = """LookupUuid passes the m_Id of an index entry (uuid_manager.cpp:176). RegisterName stores the position there (line 154), and
+the names are a short list in the source."""
+refs = ["src/engine/shared/uuid_manager.cpp:137-179"]
+pins = ["direct_callers", "function_closure:_ZN12CUuidManager12RegisterNameEiPKc"]
+
+[[assumption]]
+id = "NEXT-ID"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "RegisterName gets the next free ID: 65536 plus the number of names registered so far."
+why = """Each list of names is included once to define the constants and once to register them, so the order is the same. Each list
+starts at the end of the one before (protocol_ex.h:10-23, teehistorian_ex.h:5-12), and global_uuid_manager.cpp:7-16
+registers the lists in that order."""
+refs = ["src/engine/shared/global_uuid_manager.cpp:7-16", "src/engine/shared/protocol_ex.h:10-23", "src/engine/shared/protocol_ex.cpp:13-18", "src/engine/shared/teehistorian_ex.h:5-12", "src/engine/shared/teehistorian_ex.cpp:5-10", "src/game/mapitems_ex.h:7-14", "src/game/mapitems_ex.cpp:5-10"]
+pins = ["transitive_callers"]
+
+[[assumption]]
+id = "EMPTY-MANAGER"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "RegisterUuids gets a live manager without any names."
+why = "It is called once, for a local manager that was constructed on the line before (global_uuid_manager.cpp:9-10)."
+refs = ["src/engine/shared/global_uuid_manager.cpp:7-16"]
+pins = ["direct_callers", "function_closure:_ZN12CUuidManagerC2Ev"]
+
+[[assumption]]
+id = "NAME-TEXT"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "The name given to RegisterName and CalculateUuid is a zero-terminated string of less than 2 GiB."
+why = """All names are literals: those of the registration lists, and those in teehistorian.cpp:29-33 and save.cpp:446.
+RegisterName passes its own on."""
+refs = ["src/engine/shared/protocol_ex.cpp:13-18", "src/engine/shared/teehistorian_ex.cpp:5-10", "src/game/mapitems_ex.cpp:5-10", "src/game/server/teehistorian.cpp:27-36", "src/game/server/save.cpp:440-450"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "TEXT-BUFFER"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """FormatUuid gets a writable buffer and its true size, which is at least 37 bytes (UUID_MAXSTRSIZE) and less than 2 GiB."""
+why = """All callers but one pass an array of at least UUID_MAXSTRSIZE bytes and its sizeof. register.cpp:536 passes what is left of
+m_aVerifyPacketPrefix (register.cpp:142) behind a header of fixed length."""
+refs = ["src/engine/shared/uuid_manager.h:31-32", "src/engine/server/register.cpp:142-144", "src/engine/server/register.cpp:530-540", "src/engine/shared/protocol_ex.cpp:79-104", "src/game/server/teehistorian.cpp:96-112", "src/game/server/scoreworker.cpp:1755-1762"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "PARSED-TEXT"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """ParseUuid gets a zero-terminated text of at most 36 characters. The characters are not limited in any way, and the text may be
+shorter or empty."""
+why = """The only caller passes a local array of UUID_MAXSTRSIZE bytes. GetString filled it from the database and always terminates
+it (scoreworker.cpp:1881-1885, sqlite.cpp:333-336, mysql.cpp:636-665)."""
+refs = ["src/game/server/scoreworker.cpp:1868-1892", "src/engine/server/databases/sqlite.cpp:333-336", "src/engine/server/databases/mysql.cpp:636-665"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "PARSED-RESULT"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "ParseUuid stores its result in 16 writable bytes that are not part of the text."
+why = "The only caller passes a member of its result object and a local array (scoreworker.cpp:1883-1885)."
+refs = ["src/game/server/scoreworker.cpp:1868-1892"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "STORED-UUID"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """UuidFromInts gets a pointer to four aligned, initialized integers. Their values are not limited in any way."""
+why = """Both callers check first that the item they read has at least 16 bytes (snapshot.cpp:50, datafile.cpp:868, 899). Items
+start at multiples of 4: CSnapshot::IsValid checks the offsets (snapshot.cpp:151-159), and for maps the sizes add up to
+the offsets and are multiples of 4 (datafile.cpp:410-449)."""
+refs = ["src/engine/shared/snapshot.cpp:42-58", "src/engine/shared/snapshot.cpp:136-173", "src/engine/shared/datafile.cpp:48-66", "src/engine/shared/datafile.cpp:410-450", "src/engine/shared/datafile.cpp:855-910"]
+pins = ["direct_callers", "direct_callers:_ZNK7CItemEx6ToUuidEv"]
+
+[[assumption]]
+id = "CONVERTED-UUID"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """UuidToInts reads a UUID whose 16 bytes are all initialized and writes four aligned integers that are not part of it."""
+why = """The callers pass a UUID that GetUuid returned or that a map file held, and a local array, a member, or an item of 16 bytes
+in the snapshot builder's aligned buffer (snapshot.cpp:81-83, 831-839, datafile.cpp:55-60)."""
+refs = ["src/engine/shared/snapshot.cpp:76-84", "src/engine/shared/snapshot.cpp:826-841", "src/engine/shared/datafile.cpp:48-66", "src/engine/shared/datafile.cpp:1068-1105"]
+pins = ["direct_callers", "direct_callers:_ZN7CItemEx8FromUuidE5CUuid"]
+
+[[assumption]]
+id = "COMPARED-UUIDS"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "Both UUIDs of a comparison are complete: all 16 bytes of each were set. They may be the same object."
+why = """The callers compare constants, registered UUIDs, UUIDs that a complete read from a file returned (datafile.cpp:868, 899,
+demo.cpp:1294), results of ParseUuid that it reported as valid, and team IDs from the database."""
+refs = ["src/engine/shared/datafile.cpp:886-910", "src/engine/shared/datafile.cpp:1068-1105", "src/engine/shared/demo.cpp:1290-1300", "src/game/server/scoreworker.cpp:66-100", "src/game/server/scoreworker.cpp:1880-1890"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "DATABASE-IDS"
+kind = "environment"
+guarantor = "deployment"
+statement = "Every team ID in the score database has 16 bytes, as the server wrote it."
+why = """The server stores team IDs only as whole UUIDs (scoreworker.cpp:837, 869), in a column for 16 bytes (connection.cpp:65). The
+database is the operator's own, and clients cannot write to it directly."""
+refs = ["src/game/server/scoreworker.cpp:720-770", "src/game/server/scoreworker.cpp:830-872", "src/engine/server/databases/connection.cpp:55-75"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "NAMES-STATE"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The class keeps this fact: the list of names is empty and owns no memory, or it lies in live memory. Then its entries come
+first and are initialized, and behind them is nothing or room for at least one more. It holds after construction. If it and
+the other facts about the lists hold before a call of any method, it holds after that call."""
+why = """It is a private std::vector (uuid_manager.h:77), and the class has no friend and no subclass. Only RegisterName changes it, by
+adding one entry (uuid_manager.cpp:150). The other methods are const."""
+refs = ["src/engine/shared/uuid_manager.h:55-92", "src/engine/shared/uuid_manager.cpp:142-217"]
+state = ["CUuidManager.m_vNames"]
+established = ["CUuidManager::CUuidManager"]
+pins = ["program"]
+
+[[assumption]]
+id = "INDEX-STATE"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The class keeps this fact: the sorted index is empty and owns no memory, or it lies in live memory. Then its entries come
+first and are initialized, and behind them is nothing or room for at least one more. It holds after construction. If it and
+the other facts about the lists hold before a call of any method, it holds after that call."""
+why = """It is a private std::vector (uuid_manager.h:78), and the class has no friend and no subclass. Only RegisterName changes it, by
+adding one entry (uuid_manager.cpp:155). The other methods are const."""
+refs = ["src/engine/shared/uuid_manager.h:55-92", "src/engine/shared/uuid_manager.cpp:142-217"]
+state = ["CUuidManager.m_vNamesSorted"]
+established = ["CUuidManager::CUuidManager"]
+pins = ["program"]
+
+[[assumption]]
+id = "EQUAL-LENGTHS"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The class keeps this fact: the list of names and the sorted index have the same number of entries. It holds after construction. If it and
+the other facts about the lists hold before a call of any method, it holds after that call."""
+why = """Both are private (uuid_manager.h:77-78). Only RegisterName changes them, and it adds one entry to each
+(uuid_manager.cpp:142-156). An exception for lack of memory between the two additions ends the process, because names are
+registered before main."""
+refs = ["src/engine/shared/uuid_manager.h:55-92", "src/engine/shared/uuid_manager.cpp:142-217"]
+state = ["CUuidManager.m_vNames", "CUuidManager.m_vNamesSorted"]
+established = ["CUuidManager::CUuidManager"]
+pins = ["program"]
+
+[[assumption]]
+id = "MANAGER-MEMORY"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The class keeps this fact: unless both are empty, the list of names and the sorted index each own one block from
+`operator new`, and the two blocks are different."""
+why = """std::vector with the default allocator gets its memory from `operator new`, and no other code touches the two private
+members (uuid_manager.h:77-78). The manager is returned from its creating function as the same object or by a move
+(global_uuid_manager.cpp:7-16)."""
+refs = ["src/engine/shared/uuid_manager.h:75-92", "src/engine/shared/global_uuid_manager.cpp:7-16"]
+state = ["CUuidManager.m_vNames", "CUuidManager.m_vNamesSorted"]
+established = ["CUuidManager::CUuidManager"]
+pins = ["program"]
+
+[[require]]
+id = "outputs"
+of = "UnpackMessageId"
+text = """`pId`, `pSys` and `pUuid` point to a writable `int`, `bool` and UUID. These, `*pUnpacker` and `*pPacker` do not
+overlap."""
+lean = """writable(pId, 4) ∧ aligned(pId, 4) ∧ writable(pSys, 1) ∧ writable(pUuid, {CUuid})
+∧ separate(pId, 4, pSys, 1) ∧ separate(pId, 4, pUuid, {CUuid}) ∧ separate(pSys, 1, pUuid, {CUuid})
+∧ separate(pId, 4, pUnpacker, {CUnpacker}) ∧ separate(pSys, 1, pUnpacker, {CUnpacker}) ∧ separate(pUuid, {CUuid}, pUnpacker, {CUnpacker})
+∧ separate(pId, 4, pPacker, {CMsgPacker}) ∧ separate(pSys, 1, pPacker, {CMsgPacker}) ∧ separate(pUuid, {CUuid}, pPacker, {CMsgPacker})
+∧ separate(pUnpacker, {CUnpacker}, pPacker, {CMsgPacker})"""
+assumption = "MESSAGE-OUTPUTS"
+
+[[require]]
+id = "unpacker"
+of = "UnpackMessageId"
+text = """`pUnpacker` was just reset: its position is the start of its data and its error flag is 0. The data is 0 to 1395
+initialized, writable bytes with any values. None of the five objects is part of it."""
+lean = """writable(pUnpacker, {CUnpacker}) ∧ aligned(pUnpacker, 8) ∧ u8(pUnpacker + {CUnpacker.m_Error}) = 0
+∧ ptr(pUnpacker + {CUnpacker.m_pStart}) = ptr(pUnpacker + {CUnpacker.m_pCurrent})
+∧ 0 ≤ {unread:pUnpacker} ∧ {unread:pUnpacker} ≤ 1395
+∧ {unread_bytes:pUnpacker}
+∧ separate(pId, 4, {unread_start:pUnpacker}, {unread:pUnpacker})
+∧ separate(pSys, 1, {unread_start:pUnpacker}, {unread:pUnpacker})
+∧ separate(pUuid, {CUuid}, {unread_start:pUnpacker}, {unread:pUnpacker})
+∧ separate(pPacker, {CMsgPacker}, {unread_start:pUnpacker}, {unread:pUnpacker})"""
+assumption = ["MESSAGE-UNPACKER", "NO-ANTIBOT-MODULE"]
+
+[[require]]
+id = "packer"
+of = "UnpackMessageId"
+text = "`pPacker` points to a live, writable CMsgPacker with any contents."
+lean = "writable(pPacker, {CMsgPacker}) ∧ aligned(pPacker, 8)"
+assumption = "MESSAGE-PACKER"
+
+[[require]]
+id = "unpacker"
+of = "CUuidManager::UnpackUuid"
+text = """`pUnpacker` was reset. Its position is between the start and the end of its live buffer. The bytes from there to the end are
+initialized and writable, have any values and do not contain the unpacker."""
+lean = """writable(pUnpacker, {CUnpacker}) ∧ aligned(pUnpacker, 8) ∧ initialized(pUnpacker, {CUnpacker.m_Error} + 1)
+∧ {unpacker_position:pUnpacker} ∧ {unread_bytes:pUnpacker}"""
+assumption = "UNPACKER-IN-USE"
+
+[[require]]
+id = "result"
+of = "CUuidManager::UnpackUuid"
+with = "pOut"
+text = "`pOut` points to 16 writable bytes that are not part of the unpacker or of its remaining data."
+lean = """writable(pOut, {CUuid}) ∧ separate(pOut, {CUuid}, pUnpacker, {CUnpacker})
+∧ separate(pOut, {CUuid}, {unread_start:pUnpacker}, {unread:pUnpacker})"""
+assumption = "UUID-RESULT"
+
+[[require]]
+id = "packer"
+of = "CUuidManager::PackUuid"
+text = """`pPacker` was reset. Its buffer has the recorded size, is writable and does not overlap the packer's other fields. The
+current position is in the buffer or at its end."""
+lean = """writable(pPacker, {CPacker}) ∧ aligned(pPacker, 8)
+∧ initialized(pPacker + {CAbstractPacker.m_pCurrent}, {CAbstractPacker.m_Error} + 1 - {CAbstractPacker.m_pCurrent})
+∧ {packer_buffer:pPacker} ∧ {packer_position:pPacker}"""
+assumption = "PACKER-IN-USE"
+
+[[require]]
+id = "names"
+of = 'CUuidManager::(RegisterName|GetUuid|GetName|LookupUuid|NumUuids|UnpackUuid|PackUuid|DebugDump|~CUuidManager)'
+text = """The list of names is empty and owns no memory, or it has live memory with its initialized entries first and then nothing or room for
+at least one more."""
+lean = """{vector_empty:{CUuidManager.m_vNames}} ∨ {vector_filled:{CUuidManager.m_vNames}|{CName}|8}"""
+assumption = "NAMES-STATE"
+
+[[require]]
+id = "index"
+of = 'CUuidManager::(RegisterName|GetUuid|GetName|LookupUuid|NumUuids|UnpackUuid|PackUuid|DebugDump|~CUuidManager)'
+text = """The sorted index is empty and owns no memory, or it has live memory with its initialized entries first and then nothing or room for
+at least one more."""
+lean = """{vector_empty:{CUuidManager.m_vNamesSorted}} ∨ {vector_filled:{CUuidManager.m_vNamesSorted}|{CNameIndexed}|4}"""
+assumption = "INDEX-STATE"
+
+[[require]]
+id = "lengths"
+of = 'CUuidManager::(RegisterName|GetUuid|GetName|LookupUuid|NumUuids|UnpackUuid|PackUuid|DebugDump|~CUuidManager)'
+text = """The list of names and the sorted index have the same number of entries."""
+lean = """{vector_start:{CUuidManager.m_vNames}} = null ∧ {vector_start:{CUuidManager.m_vNamesSorted}} = null
+∨ {CNameIndexed} * {vector_used:{CUuidManager.m_vNames}} = {CName} * {vector_used:{CUuidManager.m_vNamesSorted}}"""
+assumption = "EQUAL-LENGTHS"
+
+[[require]]
+id = "memory"
+of = 'CUuidManager::(RegisterName|~CUuidManager)'
+text = "Unless both are empty, the list of names and the sorted index each own a block of their own from `operator new`."
+lean = """{vector_start:{CUuidManager.m_vNames}} = null ∧ {vector_start:{CUuidManager.m_vNamesSorted}} = null
+∨ from_new({vector_start:{CUuidManager.m_vNames}}) ∧ from_new({vector_start:{CUuidManager.m_vNamesSorted}})
+∧ separate({vector_start:{CUuidManager.m_vNames}}, 1, {vector_start:{CUuidManager.m_vNamesSorted}}, 1)"""
+assumption = "MANAGER-MEMORY"
+
+[[require]]
+id = "registered"
+of = 'CUuidManager::(GetUuid|GetName|PackUuid)'
+text = "`Id` is 65536 plus the position of a registered name."
+lean = "65536 ≤ Id.toInt ∧ {CName} * (Id.toInt - 65536) < {vector_used:{CUuidManager.m_vNames}}"
+assumption = "REGISTERED-ID"
+
+[[require]]
+id = "next"
+of = "CUuidManager::RegisterName"
+text = "`Id` is 65536 plus the number of registered names."
+lean = """{vector_start:{CUuidManager.m_vNames}} = null ∧ Id.toInt = 65536
+∨ {CName} * (Id.toInt - 65536) = {vector_used:{CUuidManager.m_vNames}}"""
+assumption = "NEXT-ID"
+
+[[require]]
+id = "name"
+of = 'CUuidManager::RegisterName|CalculateUuid'
+text = "`pName` is a zero-terminated string of less than 2 GiB."
+lean = "terminated(pName) ∧ strlen(pName) < 0x7fffffff"
+assumption = "NAME-TEXT"
+
+[[require]]
+id = "range"
+of = "GetIndex"
+text = "`Id` is at least 65536."
+lean = "65536 ≤ Id.toInt"
+assumption = "ID-TO-INDEX"
+
+[[require]]
+id = "range"
+of = "GetId"
+text = "`Index` is not negative, and adding 65536 to it does not overflow."
+lean = "0 ≤ Index.toInt ∧ Index.toInt ≤ 0x7fffffff - 65536"
+assumption = "INDEX-TO-ID"
+
+[[require]]
+id = "empty"
+of = "RegisterUuids"
+text = "`pManager` points to a live manager whose list of names and sorted index are empty."
+lean = """writable(pManager, {CUuidManager}) ∧ aligned(pManager, 8)
+∧ ptr(pManager) = null ∧ ptr(pManager + 8) = null ∧ ptr(pManager + 16) = null
+∧ ptr(pManager + 24) = null ∧ ptr(pManager + 32) = null ∧ ptr(pManager + 40) = null"""
+assumption = "EMPTY-MANAGER"
+
+[[require]]
+id = "buffer"
+of = "FormatUuid"
+text = "`pBuffer` points to `BufferLength` writable bytes, at least 37 and less than 2 GiB."
+lean = "37 ≤ BufferLength.toNat ∧ BufferLength.toNat ≤ 0x7fffffff ∧ writable(pBuffer, BufferLength.toNat)"
+assumption = "TEXT-BUFFER"
+
+[[require]]
+id = "text"
+of = "ParseUuid"
+text = "`pBuffer` is a zero-terminated text of at most 36 characters with any values."
+lean = "terminated(pBuffer) ∧ strlen(pBuffer) ≤ 36"
+assumption = "PARSED-TEXT"
+
+[[require]]
+id = "result"
+of = "ParseUuid"
+text = "`pUuid` points to 16 writable bytes that are not part of the text."
+lean = "writable(pUuid, {CUuid}) ∧ separate(pUuid, {CUuid}, pBuffer, strlen(pBuffer) + 1)"
+assumption = "PARSED-RESULT"
+
+[[require]]
+id = "integers"
+of = "UuidFromInts"
+text = "`pInts` points to four aligned, initialized integers with any values."
+lean = "plain(pInts, 16) ∧ aligned(pInts, 4)"
+assumption = "STORED-UUID"
+
+[[require]]
+id = "conversion"
+of = "UuidToInts"
+text = "All bytes of `Uuid` are initialized. `pInts` points to four aligned, writable integers that are not part of it."
+lean = "plain(Uuid, {CUuid}) ∧ writable(pInts, 16) ∧ aligned(pInts, 4) ∧ separate(Uuid, {CUuid}, pInts, 16)"
+assumption = "CONVERTED-UUID"
+
+[[require]]
+id = "complete"
+of = 'CUuid::operator(==|!=|<)'
+text = "All 16 bytes of both UUIDs are initialized."
+lean = "plain(this_, {CUuid}) ∧ plain(Other, {CUuid})"
+assumption = ["COMPARED-UUIDS", "DATABASE-IDS"]
+
+[[require]]
+id = "complete"
+of = 'CNameIndexed::operator<'
+text = "All 16 bytes of the UUIDs in both entries are initialized."
+lean = "plain(this_, {CUuid}) ∧ plain(Other, {CUuid})"
+assumption = "COMPARED-UUIDS"
+
+[[exclusion]]
+subject = "What the global objects hold when UnpackMessageId runs"
+reason = """A condition can only name what an argument leads to. g_UuidManager is filled before main (global_uuid_manager.cpp:16), and
+g_Config.m_Debug, which decides whether some messages are logged, has any value the operator set."""
+
+[[exclusion]]
+subject = "What single entries of the list of names and of the sorted index hold"
+reason = """No condition can speak about every entry of a list. So a statement cannot use that names are zero-terminated literals, that
+the index is sorted, or that the numbers in it are positions in the list."""
+
+[[exclusion]]
+subject = "How many whole entries fit into the memory that the two lists own"
+reason = """No condition can say that a number is a multiple of 24 or 20. For the used part this follows from the other conditions.
+For the free part it stays open, which only affects RegisterName and the destructor."""
+
+[[exclusion]]
+subject = "Whether two registered names have the same UUID"
+reason = "This depends on the MD5 values of the names. RegisterName checks it and stops the server before main if so."
+
+[[exclusion]]
+subject = "Calls of UnpackUuid without a result argument"
+reason = "Nothing in this build calls this overload, so no caller supports the conditions on it."
