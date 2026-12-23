@@ -572,9 +572,9 @@ a named gap, and live enrichment still requires the configured credentials and e
 
 ## Build the tool container images
 
-[`containers/catalog.toml`](containers/catalog.toml) is the inventory of every image (`70` catalog
-entries; `53` enabled runtime images: `38` tool images including manual `tool-lean`, `tool-esbmc` and
-`tool-klee`, `4` shared runtime bases, and `11` language build environments under `containers/buildenv/` built on a shared
+[`containers/catalog.toml`](containers/catalog.toml) is the inventory of every image (`71` catalog
+entries; `54` enabled runtime images: `39` tool images including manual `tool-lean`, `tool-esbmc`,
+`tool-klee` and `tool-native-cpp-packages`, `4` shared runtime bases, and `11` language build environments under `containers/buildenv/` built on a shared
 native toolchain image). The Bash and PowerShell launchers call the same engine,
 [`containers/build.py`](containers/build.py). Downloads are checked against `assets.lock.json`
 before each build, and Docker build steps run without network access. Results go to

@@ -55,11 +55,11 @@ class Bench:
 
     def run(self, contracts: Mapping[str, Any], files: Mapping[str, str] = FILES, settings: str = "", *,
             native: FakeNative | None = None, lean: Any = None, commit: str | None = fakes.COMMIT,
-            scopes: Callable[[Path], Any] | None = None) -> Outcome:
+            scopes: Callable[[Path], Any] | None = None, topology: Mapping[str, Any] | None = None) -> Outcome:
         identity = identity_of(fakes.TARGET, commit, None if commit else "0" * 64)
         return run_job(self.folder, self.monkeypatch, identity, contracts,
-                       scopes or fakes.scopes(files), lambda *_: native or FakeNative(), lean or fakes.lean(), settings)
-
+                       scopes or fakes.scopes(files), lambda *_: native or FakeNative(), lean or fakes.lean(), settings,
+                       topology)
 
     def resumed(self, outcome: Outcome) -> Any:
         """What a resume of the run decides about the job."""
