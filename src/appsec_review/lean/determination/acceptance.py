@@ -61,7 +61,7 @@ from .result import (
     SharedPart,
 )
 from .searching import why_not_met
-from .statement_check import FINDING, has_known_caller, input_limits_sha256, reported_inputs, start_problem
+from .statement_check import FINDING, has_known_caller, input_limits_sha256, map_problem, reported_inputs, start_problem
 from .tracing import follow_claim, functions_at, may_be_generated, removal_neighbours
 from .unmodeled import may_wait, never_ends, not_modeled, why_may_wait
 from .vocabulary import (
@@ -688,8 +688,9 @@ def _confirmation_problems(result: DeterminationResult, claim: Claim, propositio
     if example.native is None or not example.native.reproduced:
         yield "the counterexample was not reproduced in the native code"
     else:
-        if problem := start_problem(example.native, state.contract):
-            yield problem
+        for problem in (start_problem(example.native, state.contract), map_problem(example.native, state.contract)):
+            if problem is not None:
+                yield problem
         yield from why_no_program_ends(example, proposition, state)
         start = state.contract.function(example.native.started_at)
         if start is not None and start.limits and example.satisfies_limits is not True:
@@ -731,6 +732,10 @@ def _undecided_problems(result: DeterminationResult, claim: Claim, proposition: 
             example is None or example.native is None or not example.native.reproduced
             or start_problem(example.native, state.contract) is None):
         yield "the result keeps no failure that was seen only below an entry function"
+    if reason is UndecidedReason.MAP_ORDER_NOT_CHECKED and (
+            example is None or example.native is None or not example.native.reproduced
+            or map_problem(example.native, state.contract) is None):
+        yield "the result keeps no failure of a run that started with an unchecked std::map"
     if reason is UndecidedReason.EXCEPTION_MAY_BE_CAUGHT and (
             example is None or not why_no_program_ends(example, proposition, state)):
         yield "the result keeps no exception that is not shown to end a program"

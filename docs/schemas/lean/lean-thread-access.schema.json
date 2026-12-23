@@ -1,0 +1,382 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://appsec-review.local/schemas/lean/lean-thread-access.schema.json",
+  "title": "What Other Threads Can Write of the Memory a Function Uses",
+  "description": "Shape only. Rules between fields and between records are enforced by appsec_review.lean.determination (thread_access).",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "access_id",
+    "inventory",
+    "programs"
+  ],
+  "properties": {
+    "schema": {
+      "const": "appsec-review/lean-thread-access/1"
+    },
+    "access_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+    },
+    "inventory": {
+      "$ref": "#/$defs/reference"
+    },
+    "programs": {
+      "type": "array",
+      "maxItems": 10000,
+      "items": {
+        "$ref": "#/$defs/program_threads"
+      }
+    }
+  },
+  "$defs": {
+    "reference": {
+      "type": "object",
+      "description": "Another record by ID and identity digest.",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "sha256"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    },
+    "found_object": {
+      "type": "object",
+      "description": "An object in memory: a variable by its name, any other by the function that makes it.",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "name",
+        "line"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "variable",
+            "local",
+            "heap",
+            "outside"
+          ]
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 5000,
+          "pattern": "\\S"
+        },
+        "line": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        }
+      }
+    },
+    "thread_start": {
+      "type": "object",
+      "description": "Something that runs code by itself. Functions are given by their keys in the inventory.",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "functions",
+        "started_in",
+        "passed_on_by"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "main",
+            "thread",
+            "signal"
+          ]
+        },
+        "functions": {
+          "type": "array",
+          "maxItems": 100000,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 5000,
+            "pattern": "\\S"
+          },
+          "uniqueItems": true,
+          "description": "The first of the target's functions that it runs. Empty for the first thread."
+        },
+        "started_in": {
+          "type": "array",
+          "maxItems": 100000,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 5000,
+            "pattern": "\\S"
+          },
+          "uniqueItems": true,
+          "description": "The functions that start the thread or install the signal handler."
+        },
+        "passed_on_by": {
+          "type": "array",
+          "maxItems": 100000,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 5000,
+            "pattern": "\\S"
+          },
+          "uniqueItems": true,
+          "description": "Functions of the target that only call what they were given."
+        }
+      }
+    },
+    "route": {
+      "type": "object",
+      "description": "A start, by its position in starts, and the target's functions on every call path from there, in order.",
+      "additionalProperties": false,
+      "required": [
+        "start",
+        "through"
+      ],
+      "properties": {
+        "start": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "through": {
+          "type": "array",
+          "maxItems": 100000,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 5000,
+            "pattern": "\\S"
+          },
+          "uniqueItems": true
+        }
+      }
+    },
+    "code_lines": {
+      "type": "object",
+      "description": "Lines of one function. None if only library code that it uses does it.",
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "lines"
+      ],
+      "properties": {
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 5000,
+          "pattern": "\\S"
+        },
+        "lines": {
+          "type": "array",
+          "maxItems": 1000000,
+          "items": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "uniqueItems": true
+        }
+      }
+    },
+    "contested": {
+      "type": "object",
+      "description": "An object that the function uses and that another thread or signal handler could write at the same place.",
+      "additionalProperties": false,
+      "required": [
+        "object",
+        "used_in",
+        "written_in",
+        "routes"
+      ],
+      "properties": {
+        "object": {
+          "$ref": "#/$defs/found_object"
+        },
+        "used_in": {
+          "type": "array",
+          "maxItems": 100000,
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/code_lines"
+          }
+        },
+        "written_in": {
+          "type": "array",
+          "maxItems": 100000,
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/code_lines"
+          }
+        },
+        "routes": {
+          "type": "array",
+          "maxItems": 10000,
+          "minItems": 1,
+          "items": {
+            "$ref": "#/$defs/route"
+          },
+          "description": "From each start that can run one of the writes."
+        }
+      }
+    },
+    "function_threads": {
+      "type": "object",
+      "description": "One function of a contract, with everything it calls.",
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "runs_on",
+        "own",
+        "thread_local",
+        "quiet",
+        "contested",
+        "unknown"
+      ],
+      "properties": {
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 5000,
+          "pattern": "\\S"
+        },
+        "runs_on": {
+          "type": "array",
+          "maxItems": 10000,
+          "items": {
+            "$ref": "#/$defs/route"
+          },
+          "description": "Empty when nothing in the program calls the function."
+        },
+        "own": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Objects that only the calling thread knows."
+        },
+        "thread_local": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Objects that each thread has for itself."
+        },
+        "quiet": {
+          "type": "array",
+          "maxItems": 100000,
+          "items": {
+            "$ref": "#/$defs/found_object"
+          },
+          "description": "Objects that other threads know and of which they write no part that the function uses."
+        },
+        "contested": {
+          "type": "array",
+          "maxItems": 100000,
+          "items": {
+            "$ref": "#/$defs/contested"
+          }
+        },
+        "unknown": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "pattern": "\\S"
+          },
+          "uniqueItems": true,
+          "description": "What could not be followed, so that a write could be missing."
+        }
+      }
+    },
+    "program_threads": {
+      "type": "object",
+      "description": "One program, by the file with its main function. With obstacles it was not followed, and the rest is empty.",
+      "additionalProperties": false,
+      "required": [
+        "main_path",
+        "starts",
+        "functions",
+        "unknown",
+        "obstacles"
+      ],
+      "properties": {
+        "main_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
+        },
+        "starts": {
+          "type": "array",
+          "maxItems": 10000,
+          "items": {
+            "$ref": "#/$defs/thread_start"
+          }
+        },
+        "functions": {
+          "type": "array",
+          "maxItems": 100000,
+          "items": {
+            "$ref": "#/$defs/function_threads"
+          }
+        },
+        "unknown": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "pattern": "\\S"
+          },
+          "uniqueItems": true
+        },
+        "obstacles": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "pattern": "\\S"
+          },
+          "uniqueItems": true
+        }
+      },
+      "if": {
+        "properties": {
+          "obstacles": {
+            "maxItems": 0
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "starts": {
+            "minItems": 1
+          }
+        }
+      },
+      "else": {
+        "properties": {
+          "starts": {
+            "maxItems": 0
+          }
+        }
+      }
+    }
+  }
+}

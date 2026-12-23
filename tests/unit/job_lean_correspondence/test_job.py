@@ -15,17 +15,25 @@ from appsec_review.jobs.artifacts import (
     LEAN_COMPONENT_CONTRACT,
     LEAN_CORRESPONDENCE_ROUND_ITEMS,
     LEAN_CORRESPONDENCE_TOOL_IO,
+    LEAN_DESCRIPTION_TESTS,
     LEAN_FUNCTION_CORRESPONDENCE,
     LEAN_MODEL_GENERATION_TOOL_IO,
     LEAN_MODEL_MANIFEST,
     LEAN_SNAPSHOT_INVENTORY,
 )
 from appsec_review.jobs.job_lean_correspondence import job as correspondence_job, saved
+from appsec_review.jobs.job_lean_correspondence.correspond import ComponentUpdate, ImageNotUsable
 from appsec_review.jobs.job_lean_correspondence.job import JOB_ID, UNIT_ID, ROUND_ITEMS_NAME, record_name
 from appsec_review.jobs.job_lean_model_generation import JOB_ID as MODEL_JOB_ID
+from appsec_review.lean.compare.descriptions import CallChecks, Contradiction
 from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.bundle import save_bundle
-from appsec_review.lean.determination.model import BoundaryBody, BoundaryFunction, FunctionCorrespondence
+from appsec_review.lean.determination.model import (
+    BoundaryBody,
+    BoundaryFunction,
+    DescriptionTests,
+    FunctionCorrespondence,
+)
 from appsec_review.lean.determination.vocabulary import BoundarySource
 from appsec_review.lean.saved_capture import save_capture
 from appsec_review.runtime import JobContext, UnitContext
@@ -40,7 +48,7 @@ from appsec_review.storage.atomic import atomic_json, file_sha256
 from tests.unit.job_lean_claim_intake.review import undecided_round
 from tests.unit.job_lean_correspondence.fakes import DISAGREED, HARNESS, Fake
 from tests.unit.lean.test_saved_capture import made
-from tests.unit.lean_determination.examples import Target, claim
+from tests.unit.lean_determination.examples import RECV, Target, claim, throwing
 
 ROOT = Path(__file__).resolve().parents[3]
 Outputs = Mapping[tuple[Any, str], dict[str, Any]]
@@ -106,7 +114,7 @@ def install(monkeypatch: pytest.MonkeyPatch, fake: Fake) -> None:
     monkeypatch.setattr(saved, "Program", lambda capture: None)
     monkeypatch.setattr(saved, "with_boundary", lambda _program, symbols: list(symbols))
     monkeypatch.setattr(correspondence_job, "start_comparisons", lambda *_: fake)
-    fake.comparer = type("Notes", (), {"notes": []})()  # type: ignore[attr-defined]
+    monkeypatch.setattr(correspondence_job, "names_for_callbacks", lambda *_: lambda _row: ())
 
 
 def test_a_target_without_a_contract_is_not_applicable(tmp_path: Path) -> None:
@@ -136,6 +144,24 @@ def test_each_function_gets_one_record_with_what_it_rests_on(tmp_path: Path, mon
         (Path(job.attempt_root) / "steps" / "compare" / "function_correspondence" / "work").iterdir())
 
 
+def test_what_the_calls_say_about_a_description_is_published(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    target = Target(**throwing(("server", True)))
+    wrong = CallChecks("recv", checked=2, contradicted=1, contradictions=[Contradiction("0 p 0", 1, "returns", "ends")])
+    install(monkeypatch, Fake({"parse": {"described": {RECV.assumption_id: wrong}}}))
+    job = context(tmp_path / "run", published(target, "p"), target.graph.inventory)
+
+    row, = execute(job)["components"]
+
+    assert (row["descriptions"], row["contradicted"]) == (1, 1)
+    file, = (job.output_dir(LEAN_DESCRIPTION_TESTS) / "p").iterdir()
+    tests = DescriptionTests.from_mapping(json.loads(file.read_bytes()))
+    assert file.name == Path(record_name("p", tests.tests_id)).name
+    assert tests.assumption.id == RECV.assumption_id and tests.contradictions[0].function_id == "parse"
+    file.unlink()
+    with pytest.raises(ValueError):
+        correspondence_job._validate_output(job, {"outputs": {UNIT_ID: {"components": [row]}}})
+
+
 @pytest.mark.parametrize("named", ["", "bundle.json"], ids=["folder", "file"])
 def test_the_configured_round_is_the_one_continued_from(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch, named: str) -> None:
@@ -163,20 +189,24 @@ def test_a_component_that_cannot_be_read_does_not_stop_the_others(tmp_path: Path
     assert gap["scope_id"] == "another" and "no model was generated for this contract" in gap["reason"]
 
 
-@pytest.mark.parametrize("blocked, retryable", [({"packet", "another"}, True), ({"another"}, False)],
-                         ids=["no-result", "one-component"])
-def test_only_a_job_without_any_result_is_worth_repeating(
-        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, blocked: set[str], retryable: bool) -> None:
+@pytest.mark.parametrize("blocked, error, retryable", [
+    ({"packet", "another"}, RuntimeError("no space left"), True),
+    ({"another"}, RuntimeError("no space left"), False),
+    ({"another"}, ImageNotUsable("local image digest mismatch"), True),
+], ids=["no-result", "one-component", "one-component-without-image"])
+def test_a_job_is_worth_repeating_without_any_result_or_without_its_image(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, blocked: set[str], error: Exception, retryable: bool) -> None:
     target, fake = Target(), Fake()
     install(monkeypatch, fake)
 
     def start(state: Any, *_: Any) -> Fake:
         if state.contract.contract_id in blocked:
-            raise RuntimeError("the image is missing")
+            raise error
         return fake
 
     monkeypatch.setattr(correspondence_job, "start_comparisons", start)
-    outputs = {**published(target, "a", "another"), **published(target, "p")}
+    # With other models, neither can use what was compared for the other one.
+    outputs = {**published(replace(target, rewritten=("parse", "read_u16")), "a", "another"), **published(target, "p")}
 
     result = execute(context(tmp_path / "run", outputs, target.graph.inventory))
 
@@ -188,13 +218,13 @@ def test_the_largest_component_goes_last_and_gets_the_time_the_others_left(
     small, large = Target(), Target(scope=("serve",))
     install(monkeypatch, Fake())
     deadlines = []
-    update = correspondence_job.update_component
+    compare = ComponentUpdate.compare
 
-    def watched(state: Any, harness: Any, start: Any, budget: Any, previous: Any) -> Any:
-        deadlines.append((state.contract.contract_id, budget.deadline - time.monotonic()))
-        return update(state, harness, start, budget, previous)
+    def watched(self: ComponentUpdate, budget: Any) -> None:
+        deadlines.append((self.state.contract.contract_id, budget.deadline - time.monotonic()))
+        compare(self, budget)
 
-    monkeypatch.setattr(correspondence_job, "update_component", watched)
+    monkeypatch.setattr(ComponentUpdate, "compare", watched)
     outputs = {**published(large, "a", "another"), **published(small, "p")}
 
     execute(context(tmp_path / "run", outputs, small.graph.inventory, total_seconds=1000))
@@ -202,6 +232,32 @@ def test_the_largest_component_goes_last_and_gets_the_time_the_others_left(
     (first, share), (last, rest) = deadlines
     assert (first, last) == ("packet", "another")
     assert share <= 500 < 900 < rest
+
+
+def test_a_component_that_ran_out_of_its_share_gets_the_time_that_is_left(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    small, large, fake = Target(), Target(scope=("serve",)), Fake()
+    install(monkeypatch, fake)
+    passes = []
+    compare = ComponentUpdate.compare
+
+    def watched(self: ComponentUpdate, budget: Any) -> None:
+        contract_id = self.state.contract.contract_id
+        late = contract_id == "another" and contract_id not in passes
+        passes.append(contract_id)
+        compare(self, replace(budget, deadline=0) if late else budget)
+
+    monkeypatch.setattr(ComponentUpdate, "compare", watched)
+    outputs = {**published(large, "a", "another"), **published(small, "p")}
+    job = context(tmp_path / "run", outputs, small.graph.inventory)
+
+    result = execute(job)
+
+    assert passes == ["packet", "another", "another"] and result["gaps"] == []
+    assert sorted(name for call in fake.calls for name in call) == ["parse", "read_u16", "serve"]
+    assert {row["contract_id"]: (row["tested"], row["taken_over"]) for row in result["components"]} == {
+        "packet": (2, 0), "another": (3, 2)}
+    assert len(list(job.output_dir(LEAN_CORRESPONDENCE_TOOL_IO).glob("*/transcripts/*.jsonl"))) == 3
 
 
 def test_each_component_is_compared_with_the_boundary_its_models_were_made_with(

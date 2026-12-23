@@ -362,6 +362,16 @@
             "$ref": "#/$defs/unused_name"
           },
           "description": "For program_code only: what no program of the contract uses."
+        },
+        "not_defined": {
+          "type": "array",
+          "maxItems": 256,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z_$.?][A-Za-z0-9_$.@?]*$"
+          },
+          "description": "For program_code only: what no program of the contract has its own definition of. Calling it is fine."
         }
       }
     },

@@ -457,6 +457,10 @@ REASONS: Mapping[UndecidedReason, ReasonText] = {
     _R.COUNTEREXAMPLE_NOT_FROM_ENTRY: ReasonText(
         "The failure was seen only below an entry",
         "It happened when an inner function was called directly. Nothing shows that the program gets there."),
+    _R.MAP_ORDER_NOT_CHECKED: ReasonText(
+        "The order of a map was not checked",
+        "The failing input contains a std::map. Nothing shows that its keys are in order, as they are in every map that "
+        "a program builds."),
     _R.EXCEPTION_MAY_BE_CAUGHT: ReasonText(
         "The exception may be handled",
         "The function throws on an allowed input. Nothing shows that this ends one of the programs."),

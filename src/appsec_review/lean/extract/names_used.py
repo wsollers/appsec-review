@@ -1,4 +1,4 @@
-"""Which code of a program uses certain functions and variables of a library.
+"""Which code of a program uses certain functions and variables of a library, or defines its own.
 
 A description of library code can hold only while nothing in the program does something else, such as giving a
 stream its own buffer. This looks for the names that would do it: in every function that can run, in the first
@@ -6,25 +6,30 @@ contents of the variables those functions name, and in the libraries that become
 
 Naming a function counts as using it, whether the code calls it or stores its address. A part that can't be read
 is listed as missing, so that nobody takes a name without a use there for one that is never used.
+
+A definition of its own, such as ``operator new``, takes the place of the library's in the whole program, whether or
+not the program's code ever names it. It can come from the program's files or from anything that the build linked.
+That is why this search also reads the finished program: its symbol table and the libraries that it asks for.
 """
 
 from __future__ import annotations
 
 import re
 from collections import deque
-from collections.abc import Collection, Iterable, Iterator, Mapping
-from dataclasses import dataclass
+from collections.abc import Iterable, Iterator, Mapping
+from dataclasses import dataclass, field
 
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.component import Program as ContractProgram
 from appsec_review.lean.determination.dependencies import callers_unseen
 from appsec_review.lean.determination.model import ModelManifest
-from appsec_review.lean.determination.searching import NameUse, ProgramSearch, why_not_met
+from appsec_review.lean.determination.searching import DefinitionSearch, NameUse, ProgramSearch, WantedNames, why_not_met
 
 from .debuginfo import variable_text
 from .inventory import DEBUG_CALL, TOKEN, Key, Program, printable
 from .llir import unquote
 from .returning import place_of
+from .translate import exported
 from .uncaught import ASSEMBLY, Exceptions
 
 #: They bring in code that no build shows.
@@ -33,39 +38,65 @@ LOADERS = ("dlmopen", "dlopen", "dlsym", "dlvsym")
 _LISTS = re.compile(r', section "\.(?:preinit_array|init_array|ctors|fini_array|dtors)')
 _CONTINUED = re.compile(r"\s{3,}|\s*\]")
 _DEBUG = re.compile(r"!dbg !(\d+)")
+_KIND = re.compile(r"\b(?:global|constant|alias|ifunc)\b")
 _SHOWN = 20
 _REASONS = 5
 
 
 @dataclass(frozen=True)
 class LinkedFile:
-    """A library file, or one object of an archive, with the searched names it imports and what it needs."""
+    """A library file, or one object of an archive, with the searched names it imports and what it needs.
+
+    ``defines`` has the names of which it is an additional definition, not the usual one.
+    """
 
     sha256: str
     imports: frozenset[str]
     needs: tuple[str, ...]
     missing: tuple[str, ...]
+    defines: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
 class LibraryImports:
     """What the libraries of a build import. ``names`` are those that were looked for, ``always`` the files of
-    every program, and ``homes`` those that define a symbol."""
+    every program, and ``homes`` those that define a symbol. ``defined`` are the names whose definitions were looked
+    for, and ``sonames`` has the file of each library that a finished program asks for, or None without one."""
 
     names: frozenset[str]
     always: tuple[str, ...]
     homes: Mapping[str, tuple[str, ...]]
     files: Mapping[str, LinkedFile]
+    defined: frozenset[str] = frozenset()
+    sonames: Mapping[str, str | None] = field(default_factory=dict)
 
     def linked(self, symbols: Iterable[str]) -> dict[str, LinkedFile]:
         """The files that become part of a program that needs these symbols."""
+        return self._with_needs((*self.always, *(name for symbol in symbols for name in self.homes.get(symbol, ()))))
+
+    def loaded(self, sonames: Iterable[str]) -> dict[str, LinkedFile]:
+        """The files that the loader adds to a finished program that asks for these libraries."""
+        return self._with_needs(file for name in sonames if (file := self.sonames.get(name)))
+
+    def _with_needs(self, files: Iterable[str]) -> dict[str, LinkedFile]:
         found: dict[str, LinkedFile] = {}
-        pending = deque([*self.always, *(name for symbol in symbols for name in self.homes.get(symbol, ()))])
+        pending = deque(files)
         while pending:
             if (name := pending.popleft()) not in found:
                 found[name] = self.files[name]
                 pending += found[name].needs
         return found
+
+
+@dataclass(frozen=True)
+class BuiltFile:
+    """A finished program, or a library of the project that it loads. ``needs`` are the libraries of the image."""
+
+    file: str
+    sha256: str
+    defines: frozenset[str]
+    needs: tuple[str, ...]
+    missing: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -83,15 +114,19 @@ class _Mention:
 
 
 class NamesUsed:
-    """Searches the programs of one build. ``libraries`` can also say why they are not known."""
+    """Searches the programs of one build. ``libraries`` can also say why they are not known.
 
-    def __init__(self, code: Exceptions, libraries: LibraryImports | str) -> None:
-        self.code, self.program, self.libraries = code, code.program, libraries
+    ``built`` has what the build linked for each file with a ``main``. Only definitions are looked for in there.
+    """
+
+    def __init__(self, code: Exceptions, libraries: LibraryImports | str,
+                 built: Mapping[str, tuple[BuiltFile, ...]] | None = None) -> None:
+        self.code, self.program, self.libraries, self.built = code, code.program, libraries, built or {}
         self._mentions: dict[Key, tuple[_Mention, ...]] = {}
         self._led: dict[Key, dict[str, Key | None]] = {}
-        self._searched: dict[tuple[ContractProgram, tuple[str, ...], tuple[Key, ...]], ProgramSearch] = {}
+        self._searched: dict[tuple[ContractProgram, WantedNames, tuple[Key, ...]], ProgramSearch] = {}
 
-    def searches(self, contract: ComponentContract, names: Collection[str],
+    def searches(self, contract: ComponentContract, names: WantedNames,
                  functions: Mapping[str, str]) -> tuple[ProgramSearch, ...]:
         """One row for each program. ``functions`` has the inventory key of each modeled function of the contract."""
         if not names:
@@ -99,7 +134,7 @@ class NamesUsed:
         keys = {row.function_id: functions[row.function_id] for row in contract.functions if row.function_id in functions}
         found = []
         for item in contract.programs:
-            asked = item, tuple(sorted(names)), tuple(
+            asked = item, names, tuple(
                 self.program.by_key[key] for name, key in sorted(keys.items())
                 if item.function_ids is None or name in item.function_ids)
             if asked not in self._searched:
@@ -107,7 +142,13 @@ class NamesUsed:
             found.append(self._searched[asked])
         return tuple(found)
 
-    def _search(self, item: ContractProgram, names: tuple[str, ...], own: tuple[Key, ...]) -> ProgramSearch:
+    def _search(self, item: ContractProgram, names: WantedNames, own: tuple[Key, ...]) -> ProgramSearch:
+        uses, missing = self._uses(item, names.used, own) if names.used else ((), ())
+        return ProgramSearch(item.program_id, item.main_path, names.used, uses, missing,
+                             self._definitions(item.main_path, names.defined) if names.defined else None)
+
+    def _uses(self, item: ContractProgram, names: tuple[str, ...],
+              own: tuple[Key, ...]) -> tuple[tuple[NameUse, ...], tuple[str, ...]]:
         bodies = self._reached(item.main_path, own)
         uses: dict[tuple[str, str], NameUse] = {}
         outside: set[str] = set()
@@ -128,8 +169,52 @@ class NamesUsed:
             missing.append(f"The program uses {', '.join(loading)}, which can load code that is not known here.")
         for use in self._of_libraries(outside, names, missing):
             uses.setdefault((use.name, use.user), use)
-        return ProgramSearch(item.program_id, item.main_path, names, tuple(uses[key] for key in sorted(uses)),
-                             tuple(dict.fromkeys(printable(text) for text in missing)))
+        return tuple(uses[key] for key in sorted(uses)), tuple(dict.fromkeys(printable(text) for text in missing))
+
+    def _definitions(self, main_path: str, names: tuple[str, ...]) -> DefinitionSearch:
+        """Every definition of these names that the program has in addition to the usual one, reached or not."""
+        found: dict[tuple[str, str], NameUse] = {}
+        missing = [f"{unit} did not compile." for unit in sorted(self.program.incomplete)]
+        for unit, digests in sorted(self.program.digests.items()):
+            if unit != main_path and "main" in digests.m.defines:
+                continue
+            if digests.m.module_asm and self.code.has_assembly(unit):
+                missing.append(f"{unit} has assembly outside its functions.")
+            for name in names:
+                for symbol in (name, f"\x01{name}"):
+                    if use := self._definition(unit, symbol, name):
+                        found.setdefault((name, use.user), use)
+        in_code = {name for name, _ in found}
+        built = self.built.get(main_path, ())
+        if not built:
+            missing.append(f"The build left no finished program with the main of {main_path}, so what it links is not known.")
+        for file in built:
+            missing += file.missing
+            for name in sorted(file.defines.intersection(names) - in_code):
+                found[name, file.file] = NameUse(name, file.file, None, None, file.sha256)
+        for use in self._of_loaded(sorted({name for file in built for name in file.needs}), names, missing):
+            found.setdefault((use.name, use.user), use)
+        return DefinitionSearch(names, tuple(found[key] for key in sorted(found)),
+                                tuple(dict.fromkeys(printable(text) for text in missing)))
+
+    def _definition(self, unit: str, symbol: str, name: str) -> NameUse | None:
+        m = self.program.digests[unit].m
+        if symbol in m.defines or symbol in m.aliases:
+            if not exported(m, symbol):
+                return None
+            if (body := (unit, m.resolve(symbol))) in self.program.keys:
+                path, line = place_of(self.program, self.code.graph, self.code.origins, body, None)
+                return NameUse(name, printable(self.code.name(body), 5000), path, line if path else None, None)
+            return NameUse(name, printable(name, 5000), unit, None, None)
+        if not m.defines_global(symbol):
+            return None
+        kind = _KIND.search(text := m.globals_text[symbol])
+        if {"internal", "private"}.intersection(text[:kind.start() if kind else 0].split()):
+            return None
+        shown = symbol.lstrip("\x01")
+        if kind and kind[0] in ("global", "constant"):
+            shown, _ = variable_text(self.program.project.units[unit].module, symbol, self.program.places[unit].scope)
+        return NameUse(name, printable(shown, 5000), unit, None, None)
 
     def _reached(self, main_path: str, own: Iterable[Key]) -> tuple[Key, ...]:
         """Every function that can run: from ``main``, from the loader's lists, and from the contract's functions."""
@@ -243,12 +328,29 @@ class NamesUsed:
                 if name in file.imports:
                     yield NameUse(name, path, None, None, file.sha256)
 
+    def _of_loaded(self, sonames: list[str], names: tuple[str, ...], missing: list[str]) -> Iterator[NameUse]:
+        """The definitions in the libraries that a finished program asks for."""
+        libraries = self.libraries
+        if isinstance(libraries, str):
+            missing.append(f"The libraries of the program were not searched: {libraries}.")
+            return
+        if unknown := sorted(set(names) - libraries.defined):
+            missing.append(f"The libraries of the program were not searched for definitions of {_some(unknown)}.")
+        if absent := [name for name in sonames if not libraries.sonames.get(name)]:
+            missing.append(f"The build image does not have {_some(absent)}, which the finished program needs.")
+        for path, file in sorted(libraries.loaded(sonames).items()):
+            if file.missing:
+                missing.append(f"The build image does not have {_some(file.missing)}, which {path} needs.")
+            for name in names:
+                if name in file.defines:
+                    yield NameUse(name, path, None, None, file.sha256)
+
 
 def unmet(contract: ComponentContract, manifest: ModelManifest) -> Iterator[str]:
     """What the searches of a component leave unproved, one text for all conditions with the same reasons."""
     found: dict[tuple[str, ...], list[str]] = {}
     for item in (*contract.assumptions, *manifest.generated_assumptions):
-        if item.not_used and (reasons := why_not_met(item, contract, manifest.searches)):
+        if item.searched and (reasons := why_not_met(item, contract, manifest.searches)):
             found.setdefault(reasons, []).append(item.assumption_id)
     for reasons, ids in found.items():
         more = [f"and {len(reasons) - _REASONS} more reasons"] * (len(reasons) > _REASONS)

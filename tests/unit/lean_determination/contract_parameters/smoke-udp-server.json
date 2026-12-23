@@ -1,5 +1,7 @@
 {
-  "sources": ["gameserver/src/udp_server.cpp"],
+  "sources": [
+    "gameserver/src/udp_server.cpp"
+  ],
   "parameters": {
     "(anonymous namespace)::CameraRig::CameraRig": "this_:Ptr",
     "(anonymous namespace)::CameraRig::~CameraRig": "this_:Ptr",
@@ -15,5 +17,18 @@
     "(anonymous namespace)::StudioUdpServer::on_camera_sync": "agg_result:Ptr this_:Ptr req:Ptr sequence:32 peer_endpoint:Ptr",
     "(anonymous namespace)::StudioUdpServer::on_diag_console": "agg_result:Ptr this_:Ptr req:Ptr"
   },
-  "outside": {}
+  "outside": {
+    "_ZNSt6chrono3_V212system_clock3nowEv": "i64 ()",
+    "__errno_location": "ptr ()",
+    "__isoc23_strtol": "i64 (ptr, ptr, i32)",
+    "__isoc23_strtoll": "i64 (ptr, ptr, i32)",
+    "__isoc23_strtoull": "i64 (ptr, ptr, i32)",
+    "close": "i32 (i32)",
+    "fcntl": "i32 (i32, i32, i32)",
+    "getenv": "ptr (ptr)",
+    "poll": "i32 (ptr, i64, i32)",
+    "recv": "i64 (i32, ptr, i64, i32)",
+    "send": "i64 (i32, ptr, i64, i32)",
+    "strtod": "double (ptr, ptr)"
+  }
 }

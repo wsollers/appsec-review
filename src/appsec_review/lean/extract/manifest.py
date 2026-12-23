@@ -32,7 +32,7 @@ from appsec_review.lean.determination.identity import (
     symbol_key,
 )
 from appsec_review.lean.determination.inventory import CallGraph, FunctionFingerprint
-from appsec_review.lean.determination.libraries import outside_id, without_type
+from appsec_review.lean.determination.libraries import UnusedName, limit_assumption_id, outside_id, without_type
 from appsec_review.lean.determination.model import (
     BoundaryFunction,
     CallPlace,
@@ -53,7 +53,7 @@ from appsec_review.lean.determination.model import (
     VariableStart,
 )
 from appsec_review.lean.determination.outside import ends_program
-from appsec_review.lean.determination.searching import ProgramSearch, names_to_search
+from appsec_review.lean.determination.searching import ProgramSearch, WantedNames
 from appsec_review.lean.determination.vocabulary import (
     AssumptionKind,
     AuthorKind,
@@ -78,7 +78,7 @@ from .leanprint import lean_type
 from .library import Key, Library, support_digest
 from .limits import Limits, Place
 from .names_used import NamesUsed
-from .outcomes import error_kinds, model_errors, plain, refusal_reason, short_name
+from .outcomes import clipped, error_kinds, model_errors, plain, refusal_reason, short_name
 from .returning import Returning
 from .starts import variable_starts
 from .statics import Storage
@@ -235,6 +235,15 @@ def _assumption(
         name, kind, printable(statement), guarantor, printable(detail, 500), FormalRole.AMBIENT, None,
         AuthorKind.DETERMINISTIC, (), rows,
     )  # fmt: skip
+
+
+def _limit(name: str) -> ExternalAssumption:
+    """What rules take for granted about the whole program. A search of every program decides whether it holds."""
+    limit = contracts.LIMITS[name]
+    return replace(
+        _assumption(limit_assumption_id("model", name), AssumptionKind.PROGRAM_CODE, limit.statement,
+                    Guarantor.COMPONENT_OWNER, "for the rules of the support library", ()),
+        source_refs=(limit.documentation,), not_used=tuple(UnusedName(item) for item in limit.names))
 
 
 def base_assumptions(chain: Toolchain) -> list[ExternalAssumption]:
@@ -467,7 +476,7 @@ class _Outside:
 
     def library(self, unit: str, symbol: str) -> ExternalAssumption:
         rows, detail = self.pins(unit, symbol)
-        return _assumption(
+        row = _assumption(
             outside_id("library", symbol),
             AssumptionKind.LIBRARY_BEHAVIOR,
             contracts.statement(symbol),
@@ -475,6 +484,7 @@ class _Outside:
             detail,
             rows,
         )
+        return replace(row, limits=tuple(limit_assumption_id("model", name) for name in contracts.limits(symbol)))
 
     def storage(self, s: Storage) -> ExternalAssumption:
         """What a declaration says about storage that no unit of the build defines."""
@@ -586,12 +596,12 @@ def refusal_detail(
             said.setdefault((False, f"It {plain(r.construct, readable(r.detail))}"), []).append(place(r))
             continue
         chain = cause(r.callee, frozenset())
-        name = name_of(r.callee)
+        name = clipped(name_of(r.callee))
         if chain is None:
             text = f"It calls {name}, which is not modeled"
         else:
             keys, own = chain
-            last = name_of(keys[-1])
+            last = clipped(name_of(keys[-1]))
             where = place(own)
             text = f"It calls {name}, which " if len(keys) == 1 else f"It calls {name}, which needs {last}. {last} "
             text += plain(own.construct, readable(own.detail)) + (f" ({where})" if where else "")
@@ -692,10 +702,14 @@ class _Builder:
         if old != item:
             # The same symbol can name different code in different units. Keep every pin.
             merged = {d.key: d for d in (*old.describes, *item.describes)}
-            self.assumptions[item.assumption_id] = _assumption(
-                old.assumption_id, old.kind, old.statement, old.guarantor, old.guarantor_detail, merged.values()
-            )
+            self.assumptions[item.assumption_id] = replace(old, describes=tuple(merged[key] for key in sorted(merged)))
         return item.assumption_id
+
+    def limits(self, used: Iterable[str]) -> set[str]:
+        """What the rules among these assumptions take for granted, unless the contract says it in its own words."""
+        own = {row.assumption_id for row in self.contract.assumptions}
+        wanted = {item for name in used if name not in own for item in self.assumptions[name].limits}
+        return {self.note(row) for row in map(_limit, contracts.LIMITS) if row.assumption_id in wanted}
 
     def boundary(self, sources: Mapping[str, BoundarySource], used: Iterable[str],
                  variables: Iterable[ModelVariable]) -> tuple[BoundaryFunction, ...]:
@@ -740,8 +754,8 @@ class _Builder:
                              lambda unit, symbol: about.get(assumption_name(name_of(unit, symbol)), ()))
 
     def searches(self, code: NamesUsed, rows: Iterable[ModelFunction], used: Iterable[str]) -> tuple[ProgramSearch, ...]:
-        """What each program uses of the names that a condition of the contract, or of a model, rules out."""
-        names = names_to_search((*self.contract.assumptions, *(self.assumptions[name] for name in used)))
+        """What each program uses or defines of the names that a condition of the contract, or of a model, rules out."""
+        names = WantedNames.of((*self.contract.assumptions, *(self.assumptions[name] for name in used)))
         return code.searches(self.contract, names, {row.function_id: row.key for row in rows if row.key in self.graph.rows})
 
     def assumption_ids(self, key: str, name: str, t: Translated) -> tuple[str, ...]:
@@ -893,7 +907,7 @@ class _Builder:
 
         def name(m: re.Match[str]) -> str:
             found = self.program.project.body(t.unit, m[0])
-            return self.called(found) if found else m[0]
+            return clipped(self.called(found) if found else m[0])
 
         return lambda detail: re.sub(r"\b_Z\w+", name, detail)
 
@@ -987,6 +1001,7 @@ def build_manifest(
     modeled = [row.key for row in rows if row.modeled]
     modules = {name: text for key in modeled for name, text in library.texts(program.by_key[key]).items()}
     used = {name for row in rows for name in row.assumption_ids}
+    used |= make.limits(used)
     for what, count, limit in (("modules", len(modules), MODEL_LIST_LIMIT), ("assumptions", len(used), MODEL_LIST_LIMIT),
                                ("named functions", len(named), LIST_LIMIT)):
         if count > limit:

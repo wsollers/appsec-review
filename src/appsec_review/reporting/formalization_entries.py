@@ -15,13 +15,16 @@ import json
 from pathlib import Path
 import re
 import subprocess
+import tomllib
 from typing import Any
 
+from appsec_review.config.host_pins import load_host_pins
 from appsec_review.jobs.job_lean_model_generation.project import folder_identity, select_contracts
 from appsec_review.lean.determination.answering import choose_contracts
 from appsec_review.lean.determination.component import ComponentContract, ContractFunction
 from appsec_review.lean.determination.vocabulary import FunctionRole
 
+from .formalization_attempts import MODEL_JOB, OTHER_PROJECTS_IMAGE
 from .formalization_score import REGISTRY_PATH
 
 LIBRARIES_DIR = Path("data/lean/libraries")
@@ -89,6 +92,24 @@ def _missing_commits(required: Sequence[Mapping[str, Any]], target: str, checkou
         row["commit"] is None or _git(checkout, "merge-base", "--is-ancestor", row["commit"], "HEAD").returncode)]
 
 
+def _wrong_settings(config: Path, wanted: Mapping[str, str]) -> list[str]:
+    """What this configuration file sets otherwise than the run needs. A profile cannot change these settings."""
+    job = tomllib.loads(config.read_text(encoding="utf-8")).get("jobs", {}).get(MODEL_JOB, {})
+    settings = job.get("settings", {})
+    return [f"{config} sets {name} of {MODEL_JOB} to {settings.get(name)!r}, and the run needs {value!r}"
+            for name, value in wanted.items() if settings.get(name) != value]
+
+
+def _wrong_pin(image: Mapping[str, str], checkout: Path) -> list[str]:
+    """Why the host pins of this checkout do not name the registered image."""
+    try:
+        pinned = load_host_pins(checkout).document["images"].get(image["name"])
+    except ValueError as error:
+        return [str(error)]
+    return [] if pinned == f"sha256:{image['sha256']}" else [
+        f"the host pins give {pinned or 'no image'} for {image['name']}, and sha256:{image['sha256']} is registered"]
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Name a pipeline run in the registry, before the run starts.")
     parser.add_argument("list_id")
@@ -99,6 +120,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument("--pipeline", type=Path, required=True, help="the checkout that the run uses")
     parser.add_argument("--target", default="", help="the target setting of the run")
     parser.add_argument("--contracts-dir", default="data/lean/components", help="the contracts_dir setting of the run")
+    parser.add_argument("--config", type=Path, help="the configuration file of the run, if not that of the checkout")
     parser.add_argument("--repair", action="store_true", help="the run is named already and continues with a new commit")
     parser.add_argument("--root", type=Path, default=Path(__file__).resolve().parents[3], help=argparse.SUPPRESS)
     args = parser.parse_args(argv)
@@ -128,6 +150,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     found = compare_entries(listed, selection.readable, args.source)
     refused = [f"the pipeline lacks {row}" for row in _missing_commits(
         registry["required_commits"], known["target"], args.pipeline)]
+    image = registry.get(OTHER_PROJECTS_IMAGE, {}).get(known["target"])
+    refused += _wrong_settings(args.config or args.pipeline / "appsec-review.toml", {
+        "target": args.target, "contracts_dir": args.contracts_dir,
+        **({"other_projects_tool_id": image["tool_id"]} if image else {})})
+    refused += _wrong_pin(image, args.pipeline) if image else []
     if _git(args.pipeline, "status", "--porcelain", "--untracked-files=no").stdout:
         refused.append(f"{args.pipeline} has changes that are not committed")
     refused += [f"{name} in {path} is not on the list" for path, name in found.added]

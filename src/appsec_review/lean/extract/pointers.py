@@ -92,6 +92,7 @@ class Effect:
 
     ``size`` is None if it is not a constant. ``length`` is then the operand that holds it, if one
     does. ``ins`` is the instruction as compiled; the effects of a library function have none.
+    ``called_at`` is the target's own call if ``ins`` is inside a library function that was repeated in its place.
     """
 
     op: str
@@ -103,6 +104,13 @@ class Effect:
     what: str = ""
     length: Value | str | None = None
     ins: Instr | None = None
+    called_at: Instr | None = None
+
+    @property
+    def line(self) -> int | None:
+        """The debug information of the line in the function that has this effect."""
+        ins = self.called_at or self.ins
+        return ins.dbg if ins is not None else None
 
 
 @dataclass
@@ -450,16 +458,23 @@ class Reader:
 # -- libraries -----------------------------------------------------------------------
 
 
+#: What ``what`` says about a call that does not run where it is written: on a new thread, at the end of that
+#: thread, in a signal handler, or when the program ends.
+ELSEWHERE = ("thread", "threadend", "signal", "exit")
+
+
 def _rule(text: str) -> Effects:
     """Effects written as words; numbers are arguments.
 
     ``r0`` reads what argument 0 points at, ``w0`` writes it, ``f0`` releases it, ``k0`` keeps the
     address. ``r0:2`` says that argument 2 holds the number of bytes, ``r0=8`` that it is 8, and
     ``r0"`` that it is a text up to its end. ``r3+`` stands for argument 3 and all later ones.
-    ``c0<1:2`` copies from 1 to 0 and ``s0<1`` stores the address 1 at 0. ``x0(1)`` calls 0 with 1.
+    ``c0<1:2`` copies from 1 to 0 and ``s0<1`` stores the address 1 at 0. ``x0(1)`` calls 0 with 1,
+    and ``x0(1)exit`` does so when the program ends: see ``ELSEWHERE``.
     ``l0`` stores the address of memory of a library at 0. ``=0`` returns argument 0, ``>0`` an address
     inside the same object, ``>new:0`` a new object of as many bytes as argument 0 says, ``>libc``
-    memory of a library, and ``>kept`` any address that code outside the build has.
+    memory of a library, ``>own`` such memory that each thread has for itself, and ``>kept`` any address
+    that code outside the build has.
     """
     out = Effects(tuple(str(k) for k in range(12)))
     ops = {"r": "read", "w": "write", "f": "free", "k": "keep", "c": "copy", "s": "store"}
@@ -474,8 +489,8 @@ def _rule(text: str) -> Effects:
                     out.steps.append(Effect("move", " s", (m[4],), shift=ANYWHERE))
                     src = (str(k), " s")
                 out.steps.append(Effect(ops[m[1]], None, src, size, length=m[5], what=what))
-        elif m := re.fullmatch(r"x(\d+)\((\d*)\)", word):
-            out.steps.append(Effect("call", None, (m[2],) if m[2] else (), callee=m[1]))
+        elif m := re.fullmatch(r"x(\d+)\((\d*)\)([a-z]*)", word):
+            out.steps.append(Effect("call", None, (m[2],) if m[2] else (), callee=m[1], what=m[3]))
         elif m := re.fullmatch(r"l(\d+)", word):
             out.steps.append(Effect("recall", " l", what="library"))
             out.steps.append(Effect("store", None, (m[1], " l"), 8))
@@ -526,9 +541,8 @@ RULES = {
     "sscanf __isoc99_sscanf __isoc23_sscanf": 'r0" r1" w2+',
     "tolower toupper isalpha isdigit isspace isalnum isxdigit isupper islower ispunct isprint": "",
     "htons ntohs htonl ntohl": "",
-    "strerror gai_strerror getenv __errno_location __ctype_b_loc __ctype_tolower_loc __ctype_toupper_loc setlocale": (
-        'r0" >libc'
-    ),
+    "strerror gai_strerror getenv setlocale": 'r0" >libc',
+    "__errno_location __ctype_b_loc __ctype_tolower_loc __ctype_toupper_loc": ">own",
     "strftime": 'w0:1 r2" r3',
     # files, processes and sockets
     "fopen fopen64 freopen popen": 'r0" r1" >libc',
@@ -594,17 +608,16 @@ RULES = {
     # The order of statements plays no role here, so a jump changes nothing.
     "setjmp _setjmp __sigsetjmp": "w0=200",
     "longjmp siglongjmp": "r0",
-    "atexit": "x0()",
-    "signal": "x1() >libc",
+    "atexit": "x0()exit",
+    "signal bsd_signal": "x1()signal >libc",
     "asin asinf acos acosf atan atanf atan2 atan2f sin sinf cos cosf tan tanf sinh cosh tanh exp expf exp2 log logf log2"
     " log2f log10 log10f pow powf sqrt sqrtf cbrt fmod fmodf floor floorf ceil ceilf round roundf trunc fabs hypot lround"
     " llround nextafter nextafterf": "",
     "qsort": "w0 x3(0)",
     # threads
-    "pthread_create": "w0=8 x2(3)",
     "pthread_once": "w0=4 x1()",
     "pthread_self pthread_detach": "",
-    "pthread_join": "w1=8",
+    "pthread_exit": "k0",
     "pthread_setname_np": 'r1"',
     "pthread_mutex_init pthread_mutex_lock pthread_mutex_trylock pthread_mutex_unlock pthread_mutex_destroy"
     " pthread_mutexattr_init pthread_mutexattr_settype pthread_mutexattr_destroy pthread_cond_init pthread_cond_signal"
@@ -622,7 +635,8 @@ RULES = {
     "_ZNSt10_Sp_lockerC1EPKv _ZNSt10_Sp_lockerC1EPKvS1_": "w0=2",
     "_ZNSt10_Sp_lockerD1Ev": "",
     # the C++ runtime
-    "__cxa_atexit __cxa_thread_atexit": "x0(1)",
+    "__cxa_atexit": "x0(1)exit",
+    "__cxa_thread_atexit": "x0(1)",
     "__clang_call_terminate": "",
     "__cxa_guard_acquire __cxa_guard_release __cxa_guard_abort": "w0=8",
     "__cxa_begin_catch __cxa_get_exception_ptr": "=0",
@@ -936,8 +950,22 @@ def _written_out(name: str) -> Effects | None:
         state = b.load("1")
         b.add("store", None, "1", None, size=8)
         table = b.load(state)
-        for k in (16, 8):
-            b.add("call", None, state, callee=b.load(table, k))
+        for k, what in (16, "thread"), (8, "threadend"):
+            b.add("call", None, state, callee=b.load(table, k), what=what)
+    elif name in ("pthread_create", "thrd_create"):
+        # Whoever joins the thread gets the address that its function returns.
+        run, given = ("2", "3") if name == "pthread_create" else ("1", "2")
+        b.add("write", None, "0", size=8)
+        b.add("keep", None, b.add("call", b.temp(), given, callee=run, what="thread"), what="library")
+    elif name == "pthread_join":
+        b.add("store", None, "1", b.add("recall", b.temp(), what="kept"), size=8)
+    elif name == "sigaction":
+        # The handler is the first member of the structure, and gets structures of the system.
+        b.add("read", None, "1", size=152)
+        b.add("write", None, "2", size=152)
+        b.add("store", None, "2", b.add("recall", b.temp(), what="libc"), size=8)
+        system = b.add("recall", b.temp(), what="libc")
+        b.add("call", None, None, system, system, callee=b.load("1"), what="signal")
     elif re.match(r"_ZSt18_Rb_tree_(in|de)crementPK?St18_Rb_tree_node_base$", name):
         n = b.temp()
         b.add("join", n, "0")
