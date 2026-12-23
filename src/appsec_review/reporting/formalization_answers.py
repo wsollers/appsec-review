@@ -8,12 +8,14 @@ from __future__ import annotations
 
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, field, replace
+import json
 from pathlib import Path
 import re
 from typing import Any
 
 from appsec_review.lean.determination.acceptance import check_determination, check_uses
 from appsec_review.lean.determination.bundle import RoundBundle, SavedPart, load_bundle
+from appsec_review.lean.determination.claims import ClaimSet
 from appsec_review.lean.determination.component import ExternalAssumption
 from appsec_review.lean.determination.dependencies import DecisionState
 from appsec_review.lean.determination.facts import index_facts
@@ -45,11 +47,20 @@ from appsec_review.lean.determination.vocabulary import (
     ReproductionLevel,
     UndecidedReason,
 )
-from appsec_review.reporting.formalization_attempts import ENDED, attempt_folder, ran_again, read_attempts
+from appsec_review.reporting.formalization_attempts import (
+    ENDED,
+    ROUND_JOB,
+    attempt_folder,
+    attempts_without_round,
+    ran_again,
+    read_attempts,
+)
 from appsec_review.runtime.artifacts import sanitize_instance_slug
 
 ANSWERS_SCHEMA = "appsec-review/formalization-answers/1"
 RUN_FOLDER, ROUNDS_FOLDER = "lean_run_record", "lean_round_bundle"
+INTAKE_JOB, CLAIM_FILE = "job_lean_claim_intake", Path("lean_claim_set", "lean-claim-set.json")
+NO_SAVED_ROUND = "no_saved_round"
 
 PIPELINE = "pipeline"
 TOOLS = ("cbmc", "esbmc", "sanitizers")
@@ -334,11 +345,14 @@ def _rests_on(run: _Run, part: SavedPart, result: DeterminationResult,
     assumption a library fact. A function of a library, linked or bundled, is third-party code instead. If the
     models leave out a body that is not known, the function counts as described, so doubt cannot help the pipeline.
     A described function only stops the program if its compiled code confirms that it never returns and the
-    assumption states nothing else for the proof.
+    assumption states nothing else for the proof. The result lists the conditions that leave out the reported
+    input; of these, only a judged one about callers makes them rule out the input.
     """
     if result.outcome is not Outcome.REFUTED or not isinstance(part, RoundBundle):
         return {}
     callers, threads, described, effects, libraries = False, False, set[str](), set[str](), set[str]()
+    left_out_input = {row.assumption_id for row in result.ruled_out_inputs or ()}
+    never_arrives = False
 
     def sort(row: FunctionFingerprint, item: ExternalAssumption, only_stops: bool) -> None:
         library = next((copy.library for copy in bundled if copy.has(row)), None)
@@ -380,11 +394,13 @@ def _rests_on(run: _Run, part: SavedPart, result: DeterminationResult,
                 threads = True
             elif item.differs_by_program:
                 callers = True
+                never_arrives |= bundle is part and item.assumption_id in left_out_input
             else:
                 for key in subjects & functions.keys():
                     if functions[key].in_target:
                         sort(functions[key], item, (item.assumption_id, key) in stops)
-    return {"judged_callers": callers, "judged_threads": threads, "described": tuple(sorted(described)),
+    return {"judged_callers": callers, "judged_threads": threads, "callers_rule_out_input": never_arrives,
+            "described": tuple(sorted(described)),
             "stops_only": tuple(sorted(described - effects)), "third_party": tuple(sorted(libraries))}
 
 
@@ -411,7 +427,8 @@ def _answer(run: _Run, part: SavedPart, result: DeterminationResult, proposition
             result.checks != check_uses(proposition, state, result.run_use))
     said = {subject: {row.subject_id: row.answer for row in result.checks if row.subject is subject}
             for subject in CheckSubject}
-    relied = (CheckSubject.ASSUMPTION, *((CheckSubject.ASSUMPTION_KIND,) if result.outcome is Outcome.REFUTED else ()))
+    relied = (CheckSubject.ASSUMPTION, *((CheckSubject.ASSUMPTION_KIND, CheckSubject.REPORTED_INPUT)
+                                         if result.outcome is Outcome.REFUTED else ()))
     tries = [row.attempt for row in part.statement_checks for use in result.checks
              if use.subject is CheckSubject.LEAN_STATEMENT and use.record == row.ref]
     native = result.counterexample.native if result.counterexample else None
@@ -438,8 +455,9 @@ def _joined(first: Answer, second: Answer) -> Answer:
         found = min(decided, key=lambda row: (REFUTED, REMOVED, CONFIRMED).index(row.outcome))
         return replace(found, cost=cost, problems=(*found.problems, "another component decided it differently"))
     # A run on one version of the code says of every finding about another version only that it does not fit.
+    # Of two refutations, the one that stands without callers ruling out the reported input says more.
     return replace(max((*decided, first, second), key=lambda row: (
-        row.outcome != UNDECIDED, row.modelled, row.reason != UndecidedReason.SNAPSHOT_MISMATCH)), cost=cost)
+        row.outcome != UNDECIDED, not row.problems, not row.callers_rule_out_input, row.modelled, row.reason != UndecidedReason.SNAPSHOT_MISMATCH)), cost=cost)
 
 
 def _upkeep(items: Iterable[RoundItem], never_modelled: set[str]) -> tuple[Mapping[str, Any], ...]:
@@ -528,17 +546,50 @@ def _history(tries: Sequence[_Saved]) -> dict[str, Any]:
     return {"attempts": [asdict(row) for row in found], "ran_again": list(ran_again(found))}
 
 
+def _without_round(list_id: str, list_sha256: str, output: Path) -> tuple[dict[str, Any], tuple[str, ...]]:
+    """How a run went that saved no round, and the claims it had read from the list.
+
+    ``output`` is that of the attempt of ``job_lean_claim_intake``, still in its run folder.
+    """
+    folder = output.resolve()
+    if folder.name != "out" or folder.parents[2].name != INTAKE_JOB:
+        raise ValueError(f"{output} is not the output of an attempt of {INTAKE_JOB}")
+    run = folder.parents[4]
+    claims = ClaimSet.from_mapping(json.loads((folder / CLAIM_FILE).read_bytes()))
+    read = {row.source_id: row.sha256 for row in claims.sources}
+    if read.get(list_id) != list_sha256:
+        raise ValueError(f"{run.name} did not read the published version of {list_id}")
+    attempts = attempts_without_round(run)
+    last = {(row.job_id, row.instance): row for row in attempts}
+    unfinished = {job_id for (job_id, _), row in last.items() if not row.ended}
+    if ROUND_JOB not in {job_id for job_id, _ in last}:
+        unfinished.add(ROUND_JOB)
+    return {
+        "run_id": run.name, "attempt": None, "follows": None, "finished": not unfinished,
+        "unfinished_jobs": sorted(unfinished), "contracts_without_round": [], "claims_stopped_by_a_tool": 0, "gaps": {},
+        "attempts": [asdict(row) for row in attempts], "ran_again": [],
+    }, tuple(row.claim_id for row in claims.claims if row.source_id == list_id)
+
+
 def read_runs(list_id: str, known: Mapping[str, Any], rows: Iterable[Mapping[str, str]], folder: Path,
               bundled: Sequence[BundledLibrary] = ()) -> Answers:
-    """The pipeline's answers from saved runs, each given as the output of ``job_lean_round_record`` and a digest.
+    """The pipeline's answers from its runs, each given as the output of ``job_lean_round_record`` and a digest.
 
     The digest is that of the run record, which names the digest of every bundle. A run is refused if a bundle
     is missing or differs, if a claim is in no part of it, or if it did not read the list. A run given twice has
-    a second attempt, which is only accepted after a broad failure.
+    a second attempt, which is only accepted after a broad failure. A run that saved no round is given as the
+    output of ``job_lean_claim_intake`` instead, and leaves all its claims undecided.
     """
     runs: dict[str, list[_Saved]] = {}
+    lost: dict[str, tuple[dict[str, Any], tuple[str, ...]]] = {}
     named = {row["run_id"]: [row["pipeline_commit"], *row.get("repaired_commits", ())] for row in known.get("runs", [])}
     for row in rows:
+        if "claims" in row:
+            state, claims = _without_round(list_id, known["list_sha256"], folder / row["claims"])
+            if state["run_id"] not in named:
+                raise ValueError(f"{state['run_id']} is not a run that was named for {list_id}")
+            lost[state["run_id"]] = {**state, "commits": named[state["run_id"]]}, claims
+            continue
         saved = _Saved.load(folder / row["path"], row["sha256"])
         run_id = saved.record.run_id
         if list_id not in {source.source_id for part in saved.parts for source in part.claims.sources}:
@@ -555,7 +606,14 @@ def read_runs(list_id: str, known: Mapping[str, Any], rows: Iterable[Mapping[str
         runs=tuple({**row.state, "commits": named[run_id], **(history if row is tries[0] else {})}
                    for run_id, tries in runs.items() for history in (_history(tries),) for row in tries))
     again = [tries for tries in runs.values() if len(tries) == 2]
-    return _with_second_attempt(first, again, lists, bundled) if again else first
+    found = _with_second_attempt(first, again, lists, bundled) if again else first
+    if not runs:
+        found = replace(found, total=None, build=None)
+    # Another run may have read the same claim only to say that it is about another version of the code.
+    missing = {key for _, claims in lost.values() for key in claims
+               if key not in found.rows or found.rows[key].reason == UndecidedReason.SNAPSHOT_MISMATCH}
+    return replace(found, runs=(*found.runs, *(state for state, _ in lost.values())), rows={
+        **found.rows, **{key: Answer(key, UNDECIDED, NO_SAVED_ROUND, modelled=False) for key in sorted(missing)}})
 
 
 def _with_second_attempt(first: Answers, again: Sequence[Sequence[_Saved]], lists: Mapping[str, str],
