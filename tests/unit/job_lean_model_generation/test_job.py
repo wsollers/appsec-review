@@ -26,7 +26,7 @@ from appsec_review.lean.determination.libraries import (
     LibraryType,
 )
 from appsec_review.lean.determination.model import ModelManifest
-from appsec_review.lean.determination.vocabulary import AuthorKind, TypeForm
+from appsec_review.lean.determination.vocabulary import AuthorKind, NotModeledReason, TypeForm
 from appsec_review.lean.extract import library, returning
 from appsec_review.lean.saved_capture import load_capture
 from appsec_review.runtime.resume import ResumePlanner
@@ -533,6 +533,23 @@ def test_functions_of_two_files_with_the_same_name_are_not_shared(bench: Bench) 
     assert [row["linkage_name"] for contract in contracts.values() for row in contract["functions"]].count("low") == 2
     assert all(functions_of(got, name)["low"].modeled for name in contracts)
     assert got.result["gaps"] == [] and got.result["contract_choice"]["shared_functions"] == []
+
+
+def test_functions_that_are_gone_do_not_cost_the_contract_its_other_models(bench: Bench) -> None:
+    first = {"a.c": "local low and 1\nlocal high and 3\nnext call low\n",
+             "b.c": "local low and 2\nlocal high and 4\nlast call high\n"}
+    # One file lost its "low", and its "high" has another name now.
+    now = {**first, "b.c": "\nlocal top and 4\nlast call top\n"}
+    contract = bench.contract(first, ("low", "high", "next", "last"))
+
+    got = bench.run({NAME: contract}, now, commit="b" * 40)
+
+    rows = {row.key: row for row in manifest_of(got).functions}
+    assert {key for key, row in rows.items() if row.modeled} == {"low@a.c", "high@a.c", "next", "last", "top@b.c"}
+    for key in ("low@b.c", "high@b.c"):
+        assert rows[key].not_modeled_reason is NotModeledReason.SOURCE_UNAVAILABLE
+        assert "no compiled definition" in str(rows[key].not_modeled_detail)
+        assert rows[key].function_id in got.messages
 
 
 def test_a_contract_that_cannot_be_used_still_answers_instead_of_one_for_another_commit(bench: Bench) -> None:
