@@ -38,6 +38,10 @@ def add_parser(commands: Any) -> None:
     check.add_argument("--also", type=Path, nargs=2, action="append", default=[], metavar=("CONTRACT", "MANIFEST"),
                        help="another contract and its model manifest, made from the same inventory; needed when its "
                             "functions keep a fact that --contract states; repeatable")
+    check.add_argument("--object-access", type=Path, metavar="FILE",
+                       help="record of the compiled functions that can change the objects of the contracts' facts, "
+                            "made from the same inventory; without it the source decides what a question about a "
+                            "fact shows")
     check.add_argument("--source", type=Path, required=True, metavar="DIR", help="target source at that snapshot")
     check.add_argument("--claims", type=Path, action="append", required=True, metavar="FILE",
                        help="claim set; repeatable")
@@ -113,6 +117,7 @@ def check_statements(args: argparse.Namespace, load_config: Callable[[], Any], *
     from appsec_review.lean.determination.component import ComponentContract
     from appsec_review.lean.determination.inventory import CallGraph, SnapshotInventory
     from appsec_review.lean.determination.model import ModelManifest
+    from appsec_review.lean.determination.object_access import ObjectAccess
     from appsec_review.lean.determination.proposition import FrozenProposition
     from appsec_review.lean.determination.statement_check import HarnessReading, StatementCheck, in_random_order
     from appsec_review.lean.determination.vocabulary import CheckSubject
@@ -128,6 +133,7 @@ def check_statements(args: argparse.Namespace, load_config: Callable[[], Any], *
     contracts = _read((args.contract, *(row[0] for row in args.also)), ComponentContract.from_mapping)
     manifests = _read((args.manifest, *(row[1] for row in args.also)), ModelManifest.from_mapping)
     (inventory,) = _read([args.inventory], SnapshotInventory.from_mapping)
+    access = next(iter(_read([args.object_access] if args.object_access else [], ObjectAccess.from_mapping)), None)
     names, graph, files = [row.contract_id for row in contracts], CallGraph(inventory), SourceFiles(args.source)
     if len(set(names)) != len(names):
         raise ValueError("--contract and --also give the same contract twice")
@@ -136,7 +142,7 @@ def check_statements(args: argparse.Namespace, load_config: Callable[[], Any], *
         statements.get(row.contract.id, statements[names[0]]).append(row)
     readings = _read(args.harness, HarnessReading.from_mapping)
     parts = questions_for([
-        Component(Code(contract, manifest, graph, files, settings.max_source_characters),
+        Component(Code(contract, manifest, graph, files, settings.max_source_characters, access),
                   tuple(statements[contract.contract_id]), readings if contract is contracts[0] else ())
         for contract, manifest in zip(contracts, manifests, strict=True)], claims).values()
     questions = Questions(tuple(task for part in parts for task in part.tasks),

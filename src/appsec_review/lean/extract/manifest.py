@@ -32,7 +32,7 @@ from appsec_review.lean.determination.identity import (
     symbol_key,
 )
 from appsec_review.lean.determination.inventory import CallGraph, FunctionFingerprint
-from appsec_review.lean.determination.libraries import outside_id, without_type
+from appsec_review.lean.determination.libraries import UnusedName, limit_assumption_id, outside_id, without_type
 from appsec_review.lean.determination.model import (
     BoundaryFunction,
     CallPlace,
@@ -44,6 +44,7 @@ from appsec_review.lean.determination.model import (
     ModelManifest,
     ModelParameter,
     ModelVariable,
+    OwnObject,
     ProgramExceptions,
     RegisterLayout,
     RegisterMember,
@@ -52,7 +53,7 @@ from appsec_review.lean.determination.model import (
     VariableStart,
 )
 from appsec_review.lean.determination.outside import ends_program
-from appsec_review.lean.determination.searching import ProgramSearch, names_to_search
+from appsec_review.lean.determination.searching import ProgramSearch, WantedNames
 from appsec_review.lean.determination.vocabulary import (
     AssumptionKind,
     AuthorKind,
@@ -236,6 +237,15 @@ def _assumption(
     )  # fmt: skip
 
 
+def _limit(name: str) -> ExternalAssumption:
+    """What rules take for granted about the whole program. A search of every program decides whether it holds."""
+    limit = contracts.LIMITS[name]
+    return replace(
+        _assumption(limit_assumption_id("model", name), AssumptionKind.PROGRAM_CODE, limit.statement,
+                    Guarantor.COMPONENT_OWNER, "for the rules of the support library", ()),
+        source_refs=(limit.documentation,), not_used=tuple(UnusedName(item) for item in limit.names))
+
+
 def base_assumptions(chain: Toolchain) -> list[ExternalAssumption]:
     """What every generated model leaves out, whatever function it is about."""
     support = support_tool()
@@ -264,7 +274,8 @@ def base_assumptions(chain: Toolchain) -> list[ExternalAssumption]:
             "allocation is an error in the model only where the code names that part right at the access. All other "
             "accesses that may do so are listed with the function as unchecked limits. A pointer that the function "
             "receives, reads from memory it did not write or gets from a function outside the model is bounded only by "
-            "the memory that the contract describes.",
+            "the memory that the contract describes. A parameter named under own objects counts as pointing to one whole "
+            "object, so the list holds only if the contract describes nothing before or behind that object.",
             Guarantor.TRANSLATOR,
             "The list comes from the compiled code and its debug information, and covers everything the function calls.",
             [_member_rule()],
@@ -465,7 +476,7 @@ class _Outside:
 
     def library(self, unit: str, symbol: str) -> ExternalAssumption:
         rows, detail = self.pins(unit, symbol)
-        return _assumption(
+        row = _assumption(
             outside_id("library", symbol),
             AssumptionKind.LIBRARY_BEHAVIOR,
             contracts.statement(symbol),
@@ -473,6 +484,7 @@ class _Outside:
             detail,
             rows,
         )
+        return replace(row, limits=tuple(limit_assumption_id("model", name) for name in contracts.limits(symbol)))
 
     def storage(self, s: Storage) -> ExternalAssumption:
         """What a declaration says about storage that no unit of the build defines."""
@@ -621,7 +633,7 @@ class ModelFacts:
     def __init__(self, library: Library, graph: CallGraph) -> None:
         self.library, self.graph, self.limits = library, graph, Limits(library)
         self._digests: dict[Key, str] = {}
-        self._places: dict[Key, list[Place]] = {}
+        self._places: dict[Key, tuple[list[Place], dict[int, int]]] = {}
         self._stored: dict[Key, bool] = {}
         self._errors: dict[Key, frozenset[str]] = {}
         self._module_errors: dict[str, frozenset[str]] = {}
@@ -639,9 +651,9 @@ class ModelFacts:
             self._digests[key] = model_digest(self.library, key, self.support.sha256)
         return self._digests[key]
 
-    def places(self, key: Key) -> list[Place]:
+    def places(self, key: Key) -> tuple[list[Place], dict[int, int]]:
         if key not in self._places:
-            self._places[key] = self.limits.places(key)
+            self._places[key] = self.limits.checked(key)
         return self._places[key]
 
     def uses_stored_pointers(self, key: Key) -> bool:
@@ -690,10 +702,14 @@ class _Builder:
         if old != item:
             # The same symbol can name different code in different units. Keep every pin.
             merged = {d.key: d for d in (*old.describes, *item.describes)}
-            self.assumptions[item.assumption_id] = _assumption(
-                old.assumption_id, old.kind, old.statement, old.guarantor, old.guarantor_detail, merged.values()
-            )
+            self.assumptions[item.assumption_id] = replace(old, describes=tuple(merged[key] for key in sorted(merged)))
         return item.assumption_id
+
+    def limits(self, used: Iterable[str]) -> set[str]:
+        """What the rules among these assumptions take for granted, unless the contract says it in its own words."""
+        own = {row.assumption_id for row in self.contract.assumptions}
+        wanted = {item for name in used if name not in own for item in self.assumptions[name].limits}
+        return {self.note(row) for row in map(_limit, contracts.LIMITS) if row.assumption_id in wanted}
 
     def boundary(self, sources: Mapping[str, BoundarySource], used: Iterable[str],
                  variables: Iterable[ModelVariable]) -> tuple[BoundaryFunction, ...]:
@@ -738,8 +754,8 @@ class _Builder:
                              lambda unit, symbol: about.get(assumption_name(name_of(unit, symbol)), ()))
 
     def searches(self, code: NamesUsed, rows: Iterable[ModelFunction], used: Iterable[str]) -> tuple[ProgramSearch, ...]:
-        """What each program uses of the names that a condition of the contract, or of a model, rules out."""
-        names = names_to_search((*self.contract.assumptions, *(self.assumptions[name] for name in used)))
+        """What each program uses or defines of the names that a condition of the contract, or of a model, rules out."""
+        names = WantedNames.of((*self.contract.assumptions, *(self.assumptions[name] for name in used)))
         return code.searches(self.contract, names, {row.function_id: row.key for row in rows if row.key in self.graph.rows})
 
     def assumption_ids(self, key: str, name: str, t: Translated) -> tuple[str, ...]:
@@ -823,19 +839,21 @@ class _Builder:
         names = self.assumption_ids(key, ids[key], t)
         called = [*t.callees, *(table.functions if table else ())]
         callees = tuple(sorted({ids[self.program.keys[c]] for c in called}))
+        places, own = self.facts.places(definition)
         return ModelFunction(
             *common, FunctionModelStatus.MODELED, f"{module.name}.run",
             self.facts.digest(definition),
             self.parameters(t, module.needs_ext, module.needs_fuel, table is not None or bool(self.library.recursive(definition))),
             lean_type(t.program.ret), self.variables(definition), callees, names,
-            error_kinds(self.facts.errors(definition)), None, None, self.depends(key, names), self.unchecked(definition),
+            error_kinds(self.facts.errors(definition)), None, None, self.depends(key, names), self.unchecked(definition, places),
             self.registers(t), self.facts.uses_stored_pointers(definition),
+            tuple(OwnObject(t.program.params[n][0], size) for n, size in sorted(own.items())),
         )  # fmt: skip
 
-    def unchecked(self, key: Key) -> tuple[UncheckedLimit, ...]:
+    def unchecked(self, key: Key, places: Iterable[Place]) -> tuple[UncheckedLimit, ...]:
         """The accesses past a part of an object that the model does not report, with the calls that lead there."""
         rows: dict[tuple[str, int, int, str, str, int], UncheckedLimit] = {}
-        for place in self.facts.places(key):
+        for place in places:
             path, line, column = self.position(place.function, place.dbg) or (None, None, None)
             access = LimitAccess(place.access)
             # Compiled code that no line stands for has line 0.
@@ -983,6 +1001,7 @@ def build_manifest(
     modeled = [row.key for row in rows if row.modeled]
     modules = {name: text for key in modeled for name, text in library.texts(program.by_key[key]).items()}
     used = {name for row in rows for name in row.assumption_ids}
+    used |= make.limits(used)
     for what, count, limit in (("modules", len(modules), MODEL_LIST_LIMIT), ("assumptions", len(used), MODEL_LIST_LIMIT),
                                ("named functions", len(named), LIST_LIMIT)):
         if count > limit:

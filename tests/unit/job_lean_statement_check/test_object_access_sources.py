@@ -2,17 +2,21 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import json
 from pathlib import Path
 
 import pytest
 
+from appsec_review.jobs import artifacts as A
 from appsec_review.jobs.job_lean_statement_check.sources import Code, for_assumption
 from appsec_review.lean.determination.identity import DocumentRef
 from appsec_review.lean.determination.object_access import (
     AccessWay, FactAccess, FoundObject, FunctionAccess, ObjectAccess, ObjectKind,
 )
-from tests.unit.job_lean_statement_check.scene import BUFFER_SOURCE, buffer_target, code_of, functions_in
+from tests.unit.job_lean_statement_check.scene import BUFFER_SOURCE, buffer_target, code_of, finding, functions_in
+from tests.unit.job_lean_statement_check.test_job import command, inputs, run
 from tests.unit.job_lean_statement_check.test_missing_functions import DEEP, LONG, grown, headed
+from tests.unit.lean_determination.examples import claim_set, freeze
 
 #: A static member that the contract does not list. It gets no object as ``this`` and changes the one it is passed.
 STATIC = """\
@@ -120,3 +124,27 @@ def test_a_static_member_that_no_list_has_is_shown_or_named_until_it_cannot_chan
     headings = ("NOT SHOWN, BUT THEY MAY CHANGE IT", "THE ONLY FUNCTIONS THAT CAN CHANGE IT")
     assert tuple(heading for heading in headings if any(
         row.startswith(heading) and "net::Buffer::refill (src/packet.cpp:" in row for row in omitted)) == named
+
+
+def test_the_job_and_the_command_use_the_record_made_from_their_inventory(tmp_path: Path) -> None:
+    scene, claim = buffer_target(), finding()
+    fact = scene.contract.assumption("buffer-count")
+    assert fact is not None
+    record = ObjectAccess("access", scene.graph.inventory.ref, (FactAccess(
+        scene.contract.contract_id, fact.assumption_id, fact.content_sha256, LISTED, ("src/main.cpp",), (BUFFER,),
+        (FunctionAccess("buffer_add", (AccessWay.WRITE,), ()),), (), (), ()),))
+    other = replace(record, inventory=DocumentRef("inventory:debug", "0" * 64))
+    files = {**inputs((freeze(scene, claim),), (claim,)),
+             A.LEAN_CLAIM_SET: {"lean-claim-set.json": claim_set(scene, claim).to_dict()},
+             A.LEAN_COMPONENT_CONTRACT: {"packet/component-contract.json": scene.contract.to_dict()},
+             A.LEAN_MODEL_MANIFEST: {"packet/model-manifest.json": scene.manifest.to_dict()},
+             A.LEAN_SNAPSHOT_INVENTORY: {"release/snapshot-inventory.json": scene.graph.inventory.to_dict()},
+             A.LEAN_OBJECT_ACCESS: {"debug/object-access.json": other.to_dict(), "release/object-access.json": record.to_dict()}}
+    done = run(tmp_path, files, source=BUFFER_SOURCE)
+    asked = done.documents(A.LEAN_STATEMENT_CHECK_REQUEST)
+    assert sum(any(row.startswith("THE ONLY FUNCTIONS THAT CAN CHANGE IT") for row in document["omitted"])
+               for document in asked.values()) == 1
+    path = next(row.path for row in done.context.inputs(A.LEAN_OBJECT_ACCESS) if row.path.parent.name == "release")
+    command(done, tmp_path, "--requests-only", "--object-access", str(path))
+    assert asked == {row.name: json.loads(row.read_bytes()) for row in sorted(
+        (tmp_path / "command" / A.LEAN_STATEMENT_CHECK_REQUEST.name).glob("*.json"))}

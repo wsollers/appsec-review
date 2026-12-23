@@ -305,6 +305,22 @@
       "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Descriptor-Flags.html, https://sourceware.org/glibc/manual/2.39/html_node/Getting-File-Status-Flags.html, https://manpages.ubuntu.com/manpages/noble/en/man2/fcntl.2.html"
     },
     {
+      "entry_id": "fgets",
+      "symbols": [
+        {
+          "symbol": "fgets",
+          "compiled": "ptr (ptr, i32, ptr)"
+        }
+      ],
+      "statement": "fgets reads one line from an open FILE into the buffer, up to and including the newline, but never more than arg2 - 1 bytes, and puts a zero byte after them. The buffer has to have room for arg2 bytes, at least 1, and must not overlap the FILE. It returns the buffer, or null at the end of the file or after an error, and then the buffer can hold anything. The line can contain zero bytes of its own, and then the string in the buffer is shorter than the line. It changes only the buffer, the FILE, memory that belongs to the stream and errno, and the FILE stays open. The first call can also allocate a buffer for the stream. In this version a FILE takes 216 bytes, and while the stream is open the upper half of its first 4 bytes holds the number 0xFBAD. Two calls with the same arguments and the same memory behind them can have different results.",
+      "lean_expr": "returns; requires 1 ≤ arg2.toInt ∧ 0xFBAD0000 ≤ u32(arg3) ∧ u32(arg3) ≤ 0xFBADFFFF ∧ separate(arg1, arg2.toNat, arg3, 216); changes arg1, arg2.toNat; changes arg3, 216; creates; ensures (result = null ∨ (result = arg1 ∧ terminated(arg1) ∧ strlen(arg1) < arg2.toNat)) ∧ 0xFBAD0000 ≤ u32(arg3) ∧ u32(arg3) ≤ 0xFBADFFFF",
+      "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Line-Input.html#index-fgets, https://manpages.ubuntu.com/manpages/noble/en/man3/fgets.3.html, https://github.com/bminor/glibc/blob/glibc-2.39/libio/bits/types/struct_FILE.h, https://github.com/bminor/glibc/blob/glibc-2.39/libio/libio.h",
+      "limits": [
+        "stream-buffers",
+        "no-cancellation"
+      ]
+    },
+    {
       "entry_id": "fopen",
       "symbols": [
         {
@@ -611,6 +627,21 @@
       "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Symbolic-Links.html#index-realpath, https://manpages.ubuntu.com/manpages/noble/en/man3/realpath.3.html"
     },
     {
+      "entry_id": "recv",
+      "symbols": [
+        {
+          "symbol": "recv",
+          "compiled": "i64 (i32, ptr, i64, i32)"
+        }
+      ],
+      "statement": "recv puts at most arg3 bytes from a socket into the buffer, which has to have room for all of them. It returns how many bytes it received, which can be fewer and can be 0, and those bytes are set. The other side chooses them. If it fails, for example because arg1 is not a socket, it returns -1. The rest of the buffer can hold anything. It changes nothing else except errno. This covers calls without flags, where arg4 is 0. Two calls with the same arguments and the same memory behind them can have different results.",
+      "lean_expr": "returns; requires 0 ≤ arg3.toInt ∧ arg4.toInt = 0; changes arg2, arg3.toNat; ensures result.toInt = -1 ∨ (0 ≤ result.toInt ∧ result.toInt ≤ arg3.toInt ∧ plain(arg2, result.toNat))",
+      "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Receiving-Data.html#index-recv, https://manpages.ubuntu.com/manpages/noble/en/man2/recv.2.html",
+      "limits": [
+        "no-cancellation"
+      ]
+    },
+    {
       "entry_id": "send",
       "symbols": [
         {
@@ -639,6 +670,18 @@
       "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Search-Functions.html#index-strcspn, https://manpages.ubuntu.com/manpages/noble/en/man3/strcspn.3.html"
     },
     {
+      "entry_id": "strtod",
+      "symbols": [
+        {
+          "symbol": "strtod",
+          "compiled": "double (ptr, ptr)"
+        }
+      ],
+      "statement": "strtod reads a floating-point number from a zero-terminated string and stores in *arg2 where it stopped, which is inside the string or at its end. If arg2 is null, it stores nothing. If it found no number, it returns 0 and stores the start of the string, which cannot happen if the string starts with a digit. The result can be infinite or not a number. If the string starts with a digit, or with a sign that no i, I, n or N follows, that happens only if the number does not fit into a double. It leaves errno as it was, except that errno becomes 34, which is ERANGE, if a number in the string is too large or too small and can become 22, which is EINVAL, if there is no number. That is only said for an arg2 that does not point into errno. It changes nothing else. This covers a second argument that is null or an aligned pointer apart from the string. What counts as a number can also depend on the locale of the program.",
+      "lean_expr": "returns; requires terminated(arg1) ∧ (arg2 = null ∨ (aligned(arg2, 8) ∧ separate(arg1, strlen(arg1) + 1, arg2, 8))); changes arg2, 8 if arg2 ≠ null; ensures (arg2 = null ∨ (0 ≤ distance(arg1, ptr(arg2)) ∧ distance(arg1, ptr(arg2)) ≤ old(strlen(arg1)) ∧ (ptr(arg2) = arg1 → finite(result) ∧ trunc(result) = 0) ∧ (48 ≤ old(u8(arg1)) ∧ old(u8(arg1)) ≤ 57 → ptr(arg2) ≠ arg1))) ∧ ((arg2 = null ∨ separate(arg2, 8, errno, 4)) → (unchanged(errno, 4) ∨ u32(errno) = 34 ∨ (u32(errno) = 22 ∧ (arg2 = null ∨ ptr(arg2) = arg1) ∧ finite(result) ∧ trunc(result) = 0)) ∧ ((48 ≤ old(u8(arg1)) ∧ old(u8(arg1)) ≤ 57) ∨ ((old(u8(arg1)) = 43 ∨ old(u8(arg1)) = 45) ∧ old(u8(arg1 + 1)) ≠ 73 ∧ old(u8(arg1 + 1)) ≠ 105 ∧ old(u8(arg1 + 1)) ≠ 78 ∧ old(u8(arg1 + 1)) ≠ 110) → finite(result) ∨ u32(errno) = 34))",
+      "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Parsing-of-Floats.html#index-strtod, https://manpages.ubuntu.com/manpages/noble/en/man3/strtod.3.html, https://pubs.opengroup.org/onlinepubs/9699919799/functions/strtod.html"
+    },
+    {
       "entry_id": "strtol",
       "symbols": [
         {
@@ -646,9 +689,33 @@
           "compiled": "i64 (ptr, ptr, i32)"
         }
       ],
-      "statement": "__isoc23_strtol, which is strtol, reads a decimal number from a zero-terminated string and stores in *arg2 where it stopped, which is inside the string or at its end. If it found no number, it returns 0 and stores the start of the string. If arg2 is null, it stores nothing. It changes nothing else except errno. This covers calls with base 10 and a second argument that is null or an aligned pointer apart from the string. The number and the place where it stops depend only on the string and on the locale of the program.",
-      "lean_expr": "returns; requires terminated(arg1) ∧ arg3.toInt = 10 ∧ (arg2 = null ∨ (aligned(arg2, 8) ∧ separate(arg1, strlen(arg1) + 1, arg2, 8))); changes arg2, 8 if arg2 ≠ null; ensures arg2 = null ∨ (0 ≤ distance(arg1, ptr(arg2)) ∧ distance(arg1, ptr(arg2)) ≤ strlen(arg1) ∧ (ptr(arg2) = arg1 → result.toInt = 0))",
-      "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Parsing-of-Integers.html#index-strtol, https://manpages.ubuntu.com/manpages/noble/en/man3/strtol.3.html"
+      "statement": "__isoc23_strtol, which is strtol, reads a decimal number from a zero-terminated string and stores in *arg2 where it stopped, which is inside the string or at its end. If arg2 is null, it stores nothing. If it found no number, it returns 0 and stores the start of the string, which cannot happen if the string starts with a digit. If the number does not fit, it returns the largest or smallest long. It leaves errno as it was, except that errno becomes 34, which is ERANGE, if the number does not fit and can become 22, which is EINVAL, if there is no number. That is only said for an arg2 that does not point into errno. It changes nothing else. This covers calls with base 10 and a second argument that is null or an aligned pointer apart from the string. The number and the place where it stops depend only on the string and on the locale of the program.",
+      "lean_expr": "returns; requires terminated(arg1) ∧ arg3.toInt = 10 ∧ (arg2 = null ∨ (aligned(arg2, 8) ∧ separate(arg1, strlen(arg1) + 1, arg2, 8))); changes arg2, 8 if arg2 ≠ null; ensures (arg2 = null ∨ (0 ≤ distance(arg1, ptr(arg2)) ∧ distance(arg1, ptr(arg2)) ≤ old(strlen(arg1)) ∧ (ptr(arg2) = arg1 → result.toInt = 0) ∧ (48 ≤ old(u8(arg1)) ∧ old(u8(arg1)) ≤ 57 → ptr(arg2) ≠ arg1))) ∧ ((arg2 = null ∨ separate(arg2, 8, errno, 4)) → unchanged(errno, 4) ∨ (u32(errno) = 34 ∧ (result.toInt = 9223372036854775807 ∨ result.toInt = -9223372036854775808)) ∨ (u32(errno) = 22 ∧ (arg2 = null ∨ ptr(arg2) = arg1) ∧ result.toInt = 0))",
+      "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Parsing-of-Integers.html#index-strtol, https://manpages.ubuntu.com/manpages/noble/en/man3/strtol.3.html, https://pubs.opengroup.org/onlinepubs/9699919799/functions/strtol.html"
+    },
+    {
+      "entry_id": "strtoll",
+      "symbols": [
+        {
+          "symbol": "__isoc23_strtoll",
+          "compiled": "i64 (ptr, ptr, i32)"
+        }
+      ],
+      "statement": "__isoc23_strtoll, which is strtoll, reads a decimal number from a zero-terminated string and stores in *arg2 where it stopped, which is inside the string or at its end. If arg2 is null, it stores nothing. If it found no number, it returns 0 and stores the start of the string, which cannot happen if the string starts with a digit. If the number does not fit, it returns the largest or smallest long long. It leaves errno as it was, except that errno becomes 34, which is ERANGE, if the number does not fit and can become 22, which is EINVAL, if there is no number. That is only said for an arg2 that does not point into errno. It changes nothing else. This covers calls with base 10 and a second argument that is null or an aligned pointer apart from the string. The number and the place where it stops depend only on the string and on the locale of the program.",
+      "lean_expr": "returns; requires terminated(arg1) ∧ arg3.toInt = 10 ∧ (arg2 = null ∨ (aligned(arg2, 8) ∧ separate(arg1, strlen(arg1) + 1, arg2, 8))); changes arg2, 8 if arg2 ≠ null; ensures (arg2 = null ∨ (0 ≤ distance(arg1, ptr(arg2)) ∧ distance(arg1, ptr(arg2)) ≤ old(strlen(arg1)) ∧ (ptr(arg2) = arg1 → result.toInt = 0) ∧ (48 ≤ old(u8(arg1)) ∧ old(u8(arg1)) ≤ 57 → ptr(arg2) ≠ arg1))) ∧ ((arg2 = null ∨ separate(arg2, 8, errno, 4)) → unchanged(errno, 4) ∨ (u32(errno) = 34 ∧ (result.toInt = 9223372036854775807 ∨ result.toInt = -9223372036854775808)) ∨ (u32(errno) = 22 ∧ (arg2 = null ∨ ptr(arg2) = arg1) ∧ result.toInt = 0))",
+      "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Parsing-of-Integers.html#index-strtoll, https://manpages.ubuntu.com/manpages/noble/en/man3/strtol.3.html, https://pubs.opengroup.org/onlinepubs/9699919799/functions/strtol.html"
+    },
+    {
+      "entry_id": "strtoull",
+      "symbols": [
+        {
+          "symbol": "__isoc23_strtoull",
+          "compiled": "i64 (ptr, ptr, i32)"
+        }
+      ],
+      "statement": "__isoc23_strtoull, which is strtoull, reads a decimal number from a zero-terminated string and stores in *arg2 where it stopped, which is inside the string or at its end. If arg2 is null, it stores nothing. If it found no number, it returns 0 and stores the start of the string, which cannot happen if the string starts with a digit. A minus sign is allowed, and the result is then the negated number as an unsigned one. If the number does not fit, it returns the largest unsigned long long. It leaves errno as it was, except that errno becomes 34, which is ERANGE, if the number does not fit and can become 22, which is EINVAL, if there is no number. That is only said for an arg2 that does not point into errno. It changes nothing else. This covers calls with base 10 and a second argument that is null or an aligned pointer apart from the string. The number and the place where it stops depend only on the string and on the locale of the program.",
+      "lean_expr": "returns; requires terminated(arg1) ∧ arg3.toInt = 10 ∧ (arg2 = null ∨ (aligned(arg2, 8) ∧ separate(arg1, strlen(arg1) + 1, arg2, 8))); changes arg2, 8 if arg2 ≠ null; ensures (arg2 = null ∨ (0 ≤ distance(arg1, ptr(arg2)) ∧ distance(arg1, ptr(arg2)) ≤ old(strlen(arg1)) ∧ (ptr(arg2) = arg1 → result.toInt = 0) ∧ (48 ≤ old(u8(arg1)) ∧ old(u8(arg1)) ≤ 57 → ptr(arg2) ≠ arg1))) ∧ ((arg2 = null ∨ separate(arg2, 8, errno, 4)) → unchanged(errno, 4) ∨ (u32(errno) = 34 ∧ result.toNat = 18446744073709551615) ∨ (u32(errno) = 22 ∧ (arg2 = null ∨ ptr(arg2) = arg1) ∧ result.toInt = 0))",
+      "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Parsing-of-Integers.html#index-strtoull, https://manpages.ubuntu.com/manpages/noble/en/man3/strtoull.3.html, https://pubs.opengroup.org/onlinepubs/9699919799/functions/strtoul.html"
     },
     {
       "entry_id": "system",

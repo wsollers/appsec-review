@@ -206,7 +206,8 @@ def _misfit(claim: Claim, chosen: Property, faults: Collection[E], named: Collec
                 + ("an exception" if chosen.may_throw else "that the program stops"))
     if other := sorted({*faults} - faults_of(shared) - {*(() if hint is None else hint.error_kinds)}):
         return f"{', '.join(other)} is not what {_listed(shared)} means"
-    if chosen.template is T.NO_UNDEFINED_BEHAVIOR and not faults and faults_of(shared):
+    if not faults and faults_of(shared) and (
+            chosen.template is T.NO_UNDEFINED_BEHAVIOR or not confirmed_by_result(claim, shared)):
         return f"claimed_error_kinds has to name the fault that {_listed(shared)} means here"
     return None
 
@@ -214,10 +215,11 @@ def _misfit(claim: Claim, chosen: Property, faults: Collection[E], named: Collec
 def confirmed_by_result(claim: Claim, shared: Collection[F]) -> bool:
     """Whether a call that returned without a fault can show the claimed failure, because the statement is false then.
 
-    Where a call ended in another way, ``endings_of`` decides. A statement can say more than the finding does. If the finding reports only faults, a wrong result shows
-    something else.
+    A statement can say more than the finding does. If the finding reports only faults, or its rule says how the
+    call ends, a wrong result shows something else. ``endings_of`` decides about calls that did not return.
     """
-    return not needs_classes(claim) or any(kind in _TEMPLATES or kind is F.UNSET_DATA for kind in shared)
+    return rule_of(claim) not in _RULE_ENDINGS and (
+        not needs_classes(claim) or any(kind in _TEMPLATES or kind is F.UNSET_DATA for kind in shared))
 
 
 def _listed(kinds: Iterable[F]) -> str:

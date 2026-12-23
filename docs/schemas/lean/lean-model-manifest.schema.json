@@ -525,6 +525,16 @@
             "$ref": "#/$defs/unused_name"
           },
           "description": "For program_code only: what no program of the contract uses."
+        },
+        "not_defined": {
+          "type": "array",
+          "maxItems": 256,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z_$.?][A-Za-z0-9_$.@?]*$"
+          },
+          "description": "For program_code only: what no program of the contract has its own definition of. Calling it is fine."
         }
       }
     },
@@ -1040,6 +1050,25 @@
         }
       }
     },
+    "own_object": {
+      "type": "object",
+      "description": "A parameter that points to an object of a class with size bytes.",
+      "additionalProperties": false,
+      "required": [
+        "parameter",
+        "size"
+      ],
+      "properties": {
+        "parameter": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "size": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    },
     "model_function": {
       "type": "object",
       "description": "A modeled function has a symbol, digest and result type. A function that is not modeled has a reason and detail instead. A modeled function may call only modeled functions.",
@@ -1275,6 +1304,18 @@
             "null"
           ],
           "description": "Whether the function, or anything it calls, uses memory or may use memory through a pointer that it reads from memory, makes from a number, or gets from outside the model. False only when every access goes through a parameter, a variable, or memory that the code creates itself. Releasing memory does not count. Absent or null when nobody looked, and for a function that is not modeled."
+        },
+        "own_objects": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "description": "The parameters for which unchecked_limits is shorter, because the model reports the left out accesses if the memory ends with the one object the parameter points to. The list holds only if the contract describes nothing outside these objects. Absent when there is none.",
+          "minItems": 1,
+          "maxItems": 256,
+          "items": {
+            "$ref": "#/$defs/own_object"
+          }
         }
       }
     },
@@ -1818,7 +1859,7 @@
     },
     "name_use": {
       "type": "object",
-      "description": "user is a function, a variable whose first contents have the name, or the file of a linked library.",
+      "description": "user is a function, a variable whose first contents have the name, the variable or alias that is the definition, or the file of a library or finished program.",
       "additionalProperties": false,
       "required": [
         "name",
@@ -2067,7 +2108,7 @@
     },
     "program_search": {
       "type": "object",
-      "description": "missing says which parts of the program could not be read.",
+      "description": "missing says which parts of the program could not be read. names is empty only when definitions is there.",
       "additionalProperties": false,
       "required": [
         "program_id",
@@ -2089,7 +2130,6 @@
         },
         "names": {
           "type": "array",
-          "minItems": 1,
           "maxItems": 1024,
           "uniqueItems": true,
           "items": {
@@ -2098,6 +2138,56 @@
           }
         },
         "uses": {
+          "type": "array",
+          "maxItems": 100000,
+          "items": {
+            "$ref": "#/$defs/name_use"
+          }
+        },
+        "missing": {
+          "type": "array",
+          "maxItems": 1024,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "pattern": "\\S"
+          }
+        },
+        "definitions": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/definition_search"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "Which names the program defines, apart from what the libraries of every program define. Absent when no assumption rules a definition out."
+        }
+      }
+    },
+    "definition_search": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "names",
+        "found",
+        "missing"
+      ],
+      "properties": {
+        "names": {
+          "type": "array",
+          "maxItems": 1024,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z_$.?][A-Za-z0-9_$.@?]*$"
+          },
+          "minItems": 1
+        },
+        "found": {
           "type": "array",
           "maxItems": 100000,
           "items": {

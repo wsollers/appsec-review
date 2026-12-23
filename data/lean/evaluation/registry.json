@@ -142,6 +142,12 @@
       "commit": "f1a0605ccfdb3aa98688c17e15538888e4bd6ad6"
     },
     {
+      "commit": "8039fe12ef4a8cd52759dc3f742f29ead40ab86a"
+    },
+    {
+      "commit": "adb340c6f97ab8343b744fe0bbf1965629fbd342"
+    },
+    {
       "commit": "fd89b5e7387bb9f1f19a900f71da7ea06f22deb6",
       "target": "ddnet"
     },
@@ -165,14 +171,6 @@
       "commit": null,
       "target": "appsec-review-smoke-cpp",
       "still_missing": "the fix for the build plan, which leaves out the separate builds of app and gameserver"
-    },
-    {
-      "commit": null,
-      "still_missing": "the comparison of the kinds of failure that the author and the second agent named with what the statement claims"
-    },
-    {
-      "commit": null,
-      "still_missing": "the fix so that a wrong result confirms only a finding that reports one"
     },
     {
       "commit": null,
@@ -347,7 +345,13 @@
       "conditions_sha256": "afada941cd2e75455b0d69124c2a3c96fff40dc40fda30e0b6319514862ec891",
       "draw_script_sha256": "1912a6f39659b9ab3d52f0dc155afa1e5292f0a6728f99b431ce3c2c4cd4fbdc",
       "functions": 45,
-      "conditions": 90
+      "conditions": 90,
+      "set_sha256": "8ddf29a9d9e630266d8bc5a89c30d13471a9c04a0d6db069c40107918b11c0a3",
+      "key_sha256": "124ad6d50a4073e438c99850cec0b03bee69324e89086e3b6656ce4bff94a113",
+      "wrong": 20,
+      "correct": 20,
+      "replaced": 0,
+      "native_runs": 20
     }
   ]
 }

@@ -28,6 +28,7 @@ from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.describing import expand, load_libraries
 from appsec_review.lean.determination.identity import OutsideSource, SnapshotRef
 from appsec_review.lean.determination.model import LinkedLibrary
+from appsec_review.lean.determination.searching import WantedNames
 from appsec_review.lean.extract.build_difference import BuildCommand, Invocation, front_end
 from appsec_review.lean.extract.build_image import BuildImageError, build_image_request
 from appsec_review.lean.extract.capture import (
@@ -41,11 +42,13 @@ from appsec_review.lean.extract.capture import (
 )
 from appsec_review.lean.extract.inventory import Origins, Program, code_arguments
 from appsec_review.lean.extract.linked import Ask, library_imports, linked_libraries
-from appsec_review.lean.extract.names_used import LibraryImports
+from appsec_review.lean.extract.names_used import BuiltFile, LibraryImports
 from appsec_review.lean.extract.regions import SourceRegions, source_regions
 from appsec_review.lean.left_files import read_left_file
 from appsec_review.lean.saved_capture import folder_sha256
 from appsec_review.observability.findings.target_identity import ResolvedTargetIdentity
+
+from .built import Outputs, outputs_of
 
 NATIVE_TOOL_ID = "tool-native-cpp"
 TARGET = "/target"
@@ -180,7 +183,7 @@ class Project:
 
     ``repeats`` has the further commands of files that the build compiles more than once. ``commands`` has
     all commands of each file with what the build's own command has besides. ``image`` is the image that the build
-    receipt names.
+    receipt names, and ``outputs`` are the files that the build left.
     """
 
     source_root: Path
@@ -191,6 +194,7 @@ class Project:
     repeats: Mapping[str, tuple[CompileUnit, ...]] = field(default_factory=dict)
     commands: Mapping[str, tuple[BuildCommand, ...]] = field(default_factory=dict)
     image: Mapping[str, Any] | None = None
+    outputs: Outputs = field(default_factory=Outputs)
 
 
 def optimization(argv: Sequence[str]) -> str:
@@ -247,7 +251,7 @@ def open_project(scope: IndexScope, folder: Path) -> Project:
     return Project(source, recorded, mounts, tuple(found[0] for found in units.values()), failed,
                    {path: found[1:] for path, found in units.items() if len(found) > 1},
                    {path: tuple(sorted(found, key=repr)) for path, found in sorted(built.items())},
-                   None if uses_windows_container(receipt) else receipt_build_image(receipt))
+                   None if uses_windows_container(receipt) else receipt_build_image(receipt), outputs_of(scope))
 
 
 class NativeTools(Protocol):
@@ -263,7 +267,8 @@ class NativeTools(Protocol):
         """The library files that have the functions this project calls and doesn't define."""
         ...
 
-    def imports(self, project: Project, program: Program, names: Collection[str], work: Path) -> LibraryImports | str:
+    def imports(self, project: Project, program: Program, names: WantedNames, work: Path,
+                sonames: Collection[str] = ()) -> LibraryImports | str:
         """What the libraries of the build import of these names, or why that isn't known."""
         ...
 
@@ -312,9 +317,10 @@ class ContainerTools:
     def libraries(self, project: Project, program: Program, work: Path) -> tuple[LinkedLibrary, ...]:
         return linked_libraries(library_image(project, self.executor), program, work)
 
-    def imports(self, project: Project, program: Program, names: Collection[str], work: Path) -> LibraryImports | str:
+    def imports(self, project: Project, program: Program, names: WantedNames, work: Path,
+                sonames: Collection[str] = ()) -> LibraryImports | str:
         try:
-            return library_imports(library_image(project, self.executor), program, names, work)
+            return library_imports(library_image(project, self.executor), program, names, work, sonames)
         except BuildImageError as error:
             return str(error)
 
@@ -390,14 +396,18 @@ def library_image(project: Project, executor: ContainerExecutor) -> Ask:
 
 
 def library_record(project: Project, tool_image: OutsideSource, libraries: Collection[LinkedLibrary],
-                   imports: LibraryImports | str | None) -> dict[str, Any]:
-    """From which image and which library files the answers about the libraries come."""
+                   imports: LibraryImports | str | None,
+                   built: Mapping[str, tuple[BuiltFile, ...]] | None = None) -> dict[str, Any]:
+    """From which image, library files and finished programs the answers about the libraries come."""
     built_in = project.image
     return {
         "image": ({"tag": built_in["image_tag"], "image_id": built_in["image_id"], "role": "build image"} if built_in
                   else {"tag": tool_image.name, "image_id": f"sha256:{tool_image.sha256}", "role": "tool image"}),
         "linked_libraries": [plain(row) for row in libraries],
-        "searched_files": {path: {"sha256": file.sha256, "missing": list(file.missing)}
+        "programs": {path: [{"file": file.file, "sha256": file.sha256, "needs": list(file.needs),
+                             "defines": sorted(file.defines), "missing": list(file.missing)} for file in files]
+                     for path, files in sorted((built or {}).items())},
+        "searched_files": {path: {"sha256": file.sha256, "missing": list(file.missing), "defines": sorted(file.defines)}
                            for path, file in sorted(imports.files.items())}
         if isinstance(imports, LibraryImports) else {},
         "not_searched": imports if isinstance(imports, str) else None,

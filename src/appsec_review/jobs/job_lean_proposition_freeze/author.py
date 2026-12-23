@@ -148,6 +148,8 @@ def describe_question(claim: Claim, component: Component, functions: Mapping[str
     contract, manifest = component.contract, component.manifest
     finding = plain(FindingText.of(claim))
     hint = claim.hint or hint_for(claim.alert.rule_id if claim.alert else None, claim.cwe)
+    unnamed = failures.needs_classes(claim)
+    fixed = [] if hint is None else [row.value for row in hint.error_kinds]
     named = assumption_index(contract, manifest)
     used = sorted({item for first, *others in functions.values()
                    for item in used_assumptions(first, contract, manifest, tuple(others))})
@@ -158,12 +160,12 @@ def describe_question(claim: Claim, component: Component, functions: Mapping[str
         "finding": finding,
         "claimed_failure_needed": claim.statement is None,
         "templates": [row.value for row in templates],
-        "error_kinds": ({"fixed_by_the_rule": [row.value for row in hint.error_kinds]} if hint else
-                        {"choose_from": [row.value for row in ModelErrorKind]}),
+        "error_kinds": {**({"fixed_by_the_rule": fixed} if fixed or hint and not unnamed else {}),
+                        **({"choose_from": [row.value for row in ModelErrorKind]} if unnamed or hint is None else {})},
         **({"failure_classes": {
             "how_to_name": failures.HOW_TO_NAME,
             "choose_from": [{"failure_class": row.value, "means": text} for row, text in failures.MEANINGS.items()],
-        }} if failures.needs_classes(claim) else {}),
+        }} if unnamed else {}),
         "functions": [_function(first, others, component) for first, *others in functions.values()],
         "assumptions": [{"assumption_id": item, "kind": named[item].kind.value, "statement": named[item].statement,
                          **({"formal_text": named[item].lean_expr} if named[item].lean_expr else {})}

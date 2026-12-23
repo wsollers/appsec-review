@@ -23,7 +23,7 @@ A function with `other_compiled_versions` was compiled in several source files. 
 
 Use only a name listed in `templates`. Set every expression that the template does not use to `null`.
 
-- With `no_undefined_behavior`, the call never does anything undefined. Use it for invalid memory access, invalid release, signed overflow and other undefined operations. It takes no expression. An unsigned number that wraps around is defined, so this template does not cover it.
+- With `no_undefined_behavior`, the call never does anything undefined. Use it for invalid memory access, invalid release, signed overflow and other undefined operations. It takes no expression. An unsigned number that wraps around is defined, so this template does not cover it. The statement also says that every call ends, so it fits a finding that reports nothing but a call that never ends. A proof can then dismiss the finding, but no run can confirm it. How long a call takes and what it waits for are not covered.
 - With `postcondition`, when the call returns, `ensures` is true. Use it when the finding says that the result or the memory left behind is wrong. For wraparound, relate the output to the exact value computed from the input, with input that is read from memory inside `old(...)`. Arithmetic here never wraps.
 - For data that was never set, `no_undefined_behavior` covers only its use, not a copy that is handed on. If the function can hand memory to its caller, use `postcondition` and say that the bytes in question are set, as in `result.toInt = 0 → initialized(out, 16)`. For a result in `structures_in_registers`, write `is_set(result)`. That leaves out every `part_of_a_union`. If the finding is about one, also say when it has a value, as in `is_set(result) ∧ (result.ok.toNat = 1 → is_set(result.value))`.
 - With `guarded_effect`, if `effect` is true after the call, `guard` was true before it. Use it when something is granted or done without a required check. `effect` has to include every way in which this function can grant it.
@@ -52,7 +52,7 @@ Use only a name listed in `templates`. Set every expression that the template do
 
 ## Error kinds and the failure
 
-- Leave `error_kinds` empty when `error_kinds` in the task says `fixed_by_the_rule`, for every template except `no_undefined_behavior`, and for a finding that only says a call never ends. Otherwise name each kind of error that the finding describes.
+- When `error_kinds` in the task has `choose_from`, name each kind of error that the finding describes, whatever template you choose. Leave `error_kinds` empty when the task has only `fixed_by_the_rule`, when the finding describes no such error but for example only a wrong result, and when it only says that a call never ends or that the program stops.
 - When `claimed_failure_needed` is true, the finding names no failure of its own. State the specific failure that the reported code and rule describe in one sentence of `claimed_failure`, and name the same kind of failure there as in `error_kinds`: "reads past the end of the frame" for `out_of_bounds_read`, not only "crashes". Otherwise it has to be `null`.
 
 ## Kinds of failure
