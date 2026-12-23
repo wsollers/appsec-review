@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 import json
 from pathlib import Path
 import re
@@ -16,11 +17,13 @@ from appsec_review.jobs.artifacts import (
     LEAN_PROPOSITION_FREEZE_TOOL_IO,
 )
 from appsec_review.jobs.job_lean_proposition_freeze import job as freeze_job
+from appsec_review.jobs.job_lean_proposition_freeze.freeze import candidate_functions
+from appsec_review.jobs.job_lean_proposition_freeze.inputs import Component
 from appsec_review.lean.determination.claims import Alert, Claim
-from appsec_review.lean.determination.identity import DocumentRef, NamedValue
-from appsec_review.lean.determination.render import describe
+from appsec_review.lean.determination.identity import DocumentRef, NamedValue, SourceLocation
+from appsec_review.lean.determination.render import NotRendered, describe
 from appsec_review.lean.determination.vocabulary import ClaimSourceKind
-from tests.unit.lean_determination.examples import claim, lead, sha
+from tests.unit.lean_determination.examples import FUNCTIONS, PATH, claim, lead, sha
 
 from .run import NOTHING_FITS, Bench, Lean, Model, Outcome, answer
 
@@ -75,6 +78,20 @@ def test_no_model_is_asked_when_no_answer_could_be_used(
     assert model.asked == [] and outcome.frozen == {}
     assert (result.undecided_reason, outcome.status["terminal_status"]) == (reason, status)
     assert text in result.explanation and result.explanation == outcome.row().explanation
+
+
+@pytest.mark.parametrize("settings, line, reason, text", [
+    ({"own": (("odd", "", "Odd"),)}, 3, "tool_failure", "the model manifest entry of read_u16 cannot be used"),
+    ({"functions": (FUNCTIONS[0], *(replace(FUNCTIONS[1], unit=unit) for unit in ("b.cpp", "a.cpp"))),
+      "scope": ("read_u16",)}, 14, "function_not_in_scope", "several of the claimed code: parse in a.cpp, parse in b.cpp"),
+], ids=["before-its-callers", "several-versions"])
+def test_a_reason_names_the_claimed_code(repository: Bench, settings: dict[str, Any], line: int, reason: str,
+                                         text: str) -> None:
+    target = replace(repository.target(), **settings)
+    reported = claim(target, locations=(SourceLocation(PATH, line),))
+    with pytest.raises(NotRendered, match=text) as raised:
+        candidate_functions(reported, Component(target.contract, target.manifest, target.graph, target.modules))
+    assert raised.value.reason == reason
 
 
 def test_a_target_without_a_contract_is_not_applicable_and_a_missing_model_is_a_gap(repository: Bench) -> None:

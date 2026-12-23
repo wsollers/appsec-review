@@ -29115,10 +29115,14 @@
       "strict_gaps": true,
       "tests": {
         "acceptance": [],
-        "integration": [],
+        "integration": [
+          "tests/integration/job_lean_proposition_freeze/test_freeze_in_container.py"
+        ],
         "live": [],
         "unit": [
-          "tests/unit/job_lean_proposition_freeze/test_contract.py"
+          "tests/unit/job_lean_proposition_freeze/test_contract.py",
+          "tests/unit/job_lean_proposition_freeze/test_rounds.py",
+          "tests/unit/job_lean_proposition_freeze/test_statements.py"
         ]
       },
       "workers": 1
@@ -49968,11 +49972,11 @@
     "src/appsec_review/jobs/job_lean_model_generation/rounds.py": "8a96ebab606788291c5c5f9a2189b29fe272b0c5308a905e4ee178cdebc26d73",
     "src/appsec_review/jobs/job_lean_model_generation/settings.py": "9b9ce9ae72cc673959e694c200bb747586487cf9d6d4320a76bc5f5953317de4",
     "src/appsec_review/jobs/job_lean_proposition_freeze/__init__.py": "97677b09576bba31cb4a75b712977fe8efc8dfdccaf1b5d40c735eef707baa96",
-    "src/appsec_review/jobs/job_lean_proposition_freeze/author.py": "6fc7b89008d4ff37a42499cbcdab001b90a58664b4acc1f59b43e145db6e9ba5",
+    "src/appsec_review/jobs/job_lean_proposition_freeze/author.py": "011535c5a1351aa195179c397d87f2e5cbfe62b6e957618f39070ccc61d00e37",
     "src/appsec_review/jobs/job_lean_proposition_freeze/compiler.py": "2cda878791662ba30e1f205d674c72a8a91dfb8b66c5f40c48b2e5913630ac1a",
-    "src/appsec_review/jobs/job_lean_proposition_freeze/freeze.py": "563c3ef07d42adf3178b4bbafb55df3b5190b560cec04f0f4aa8888c81724e5f",
-    "src/appsec_review/jobs/job_lean_proposition_freeze/inputs.py": "dd65402a3d0cee81bdb6bfa456d4e2ffaa596ac436991ff35489455765ac2c3f",
-    "src/appsec_review/jobs/job_lean_proposition_freeze/job.py": "d254b76b0ac286839035c28cf1bd34ef10424b80f7be9fa6d06532f1bd3339dc",
+    "src/appsec_review/jobs/job_lean_proposition_freeze/freeze.py": "f5967313c1c4aedfd1df992d00945f46cf5c3e31f76655d24db50983832624cc",
+    "src/appsec_review/jobs/job_lean_proposition_freeze/inputs.py": "fcba6ecbe03272a36006f6a26f34b18862b1c4800d473f09a833f8fa4a67195c",
+    "src/appsec_review/jobs/job_lean_proposition_freeze/job.py": "33d6dab89cbbf28b3d656d82a8f8feca53178402b59b23099cd10a7c1e1cb8af",
     "src/appsec_review/jobs/job_lean_proposition_freeze/records.py": "77aa76e5e9965c16ca74d056f309ebe0972429d7ccd9a900e5c1b4000227d3a5",
     "src/appsec_review/jobs/job_lean_proposition_freeze/settings.py": "728213a22235915a8e846c15417b361a8048843eb197682cd4ae7c539547edbd",
     "src/appsec_review/jobs/job_lean_proposition_freeze/source.py": "70b8f104ab7e012fb974ec6c25bedb3497ce881291e1086bfae0c932ba6794b8",
@@ -50591,7 +50595,7 @@
     "src/appsec_review/threat_model/view.py": "977fe251e2fe3199d94ab7e8b92592d1495432099f43001c34c82abd8c0fc4da",
     "src/appsec_review/tool_inputs.py": "922bb60a37a3571ff36643ed23dd164b9cdc4752390924dc19c30897ba03b038",
     "tests/acceptance_review_stages.py": "4ebdaf2e6a7c9918d38ee55194962a8ab8472b4aa72d24fbd4eb322b670c57d1",
-    "tests/job-test-map.json": "1389b9180ce257b5f22a2827807f94f9a737dc80ddbd1ecdbbdda33a2fbaceec"
+    "tests/job-test-map.json": "445b2cf4a7d9356a68e957c7a7ffd87e7cb9b9beb149323a6e486a6ffdf48467"
   },
   "tool_policy": {
     "disable_grype": true,

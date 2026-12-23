@@ -205,9 +205,9 @@ These are job-level declarations; exact per-task selection is not declared ([T-1
 | Tier | Files or selectors |
 | --- | --- |
 | acceptance | None declared |
-| integration | None declared |
+| integration | `tests/integration/job_lean_proposition_freeze/test_freeze_in_container.py` |
 | live | None declared |
-| unit | `tests/unit/job_lean_proposition_freeze/test_contract.py` |
+| unit | `tests/unit/job_lean_proposition_freeze/test_contract.py`<br>`tests/unit/job_lean_proposition_freeze/test_rounds.py`<br>`tests/unit/job_lean_proposition_freeze/test_statements.py` |
 
 ### Dagster placement
 
