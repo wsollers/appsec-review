@@ -106,7 +106,7 @@ from .helper_module import ending, shared_modules, with_definitions
 from .identity import SourceLocation
 from .inventory import FunctionFingerprint
 from .libraries import outside_id, without_type
-from .library_calls import LibraryCall
+from .library_calls import LibraryCall, read_outside
 from .library_module import OBJECTS, LibraryModule, described_libraries, lean_modules, scope_with
 from .library_words import needs_objects, shared_glossary
 from .member_bounds import TEXT_TYPE, only_past_the_end, promises_bytes, unseen, why_out_of_bounds
@@ -566,7 +566,7 @@ def _outside_function(assumption: ExternalAssumption, generated: ExternalAssumpt
     for row in libraries:
         if assumption.library is not None and row.words.library_id == assumption.library.library_id:
             return LibraryCall.read(assumption.assumption_id, signature, callers, text, row.words, variables, code)
-    return Outside.read(assumption.assumption_id, signature, callers, text, variables, code, manifest.function_names)
+    return read_outside(assumption.assumption_id, signature, callers, text, variables, code, manifest.function_names)
 
 
 def _behind(generated: ExternalAssumption, variables: Iterable[ModelVariable], manifest: ModelManifest) -> Code:
@@ -610,9 +610,9 @@ def describe_outside(assumption: ExternalAssumption, manifest: ModelManifest,
                           f"assumption {assumption.assumption_id}: {error}", assumption.assumption_id) from error
     if not isinstance(found, LibraryCall):
         return (*found.reading(), *found.warnings())
-    home = next(row for row in libraries if row.words.library_id == found.words.library_id)
-    return (home.reading(), *found.reading(), *found.warnings(), *home.words.glossary(found.terms),
-            *shared_glossary(found.terms))
+    home = next((row for row in libraries if row.words.library_id == found.words.library_id), None)
+    return (*((home.reading(),) if home is not None else ()), *found.reading(), *found.warnings(),
+            *(home.words.glossary(found.terms) if home is not None else ()), *shared_glossary(found.terms))
 
 
 def _places_to_stop(function: ModelFunction, manifest: ModelManifest,
@@ -818,7 +818,7 @@ def _definitions(question: Question, name: str) -> tuple[str, ...]:
                *([f"{use(f'Allowed{number}')}{on}" for number, _ in enumerate(needs)] if long else needs)]
     assumed = " ∧ ".join((
         *(f"{row.name}.Lawful {row.words.variable}" for row in question.libraries),
-        *(f"Outside{number}{f' {row.words.variable}' if isinstance(row, LibraryCall) else ''}{ext}"
+        *(f"Outside{number}{row.meaning if isinstance(row, LibraryCall) else ''}{ext}"
           for number, row in enumerate(question.outside))))
     about = "functions outside the model" if not libs else (
         "objects of the described libraries" + " and functions outside the model" * bool(ext))

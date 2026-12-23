@@ -29,6 +29,16 @@ the call altered or ended, and no two objects own the same.
 Other functions outside the model may do anything when no return could answer as assumed. Here a call is always
 answered as described, because the stand-in of the library shows that this is possible (``library_module.py``). It
 knows no variables and leaves them alone, which is always one of the answers.
+
+A function whose library has no words of its own can be described in this way too, with the words that need no library
+(``LibraryWords.shared``), as in::
+
+    returns or throws; changes arg1, 280; alters string(arg2); requires initialized(arg1, 280); ensures result = arg1
+
+``alters string(p)`` leaves open whether the string keeps its block of memory, releases it or gets a new one. Such a
+function has no stand-in. So it may do anything, like every other function outside the model, when it could not return as
+``ensures`` says or could not throw as ``thrown`` says. That the objects are valid afterwards needs no such condition: a
+new string can be empty, and one that is altered can stay as it is.
 """
 from __future__ import annotations
 
@@ -86,6 +96,7 @@ if TYPE_CHECKING:
 _FIRST = ("returns", "returns or throws", "returns or ends")
 _MANY, _ONCE = ("changes", "makes", "alters", "ends"), ("requires", "ensures", "thrown", "creates")
 _SOME = re.compile(r"for some ([A-Za-z_][A-Za-z0-9_]*) ([a-z][0-9]*)")
+_CALLED = re.compile(r"([A-Za-z_][A-Za-z0-9_]*)\s*\(")
 _K = ModelErrorKind
 _NO_OBJECT = frozenset({_K.NULL_DEREFERENCE, _K.DANGLING_POINTER, _K.OUT_OF_BOUNDS_READ, _K.UNINITIALIZED_READ})
 
@@ -110,6 +121,8 @@ class LibraryCall:
     ensures: Term | None
     thrown: Term | None
     frame: Frame = Frame()
+    # The clauses that say more than which objects are valid, so that it is not certain that a call can end that way.
+    says: tuple[str, ...] = ()
 
     releases = None
     unstated = Outside.unstated
@@ -127,7 +140,8 @@ class LibraryCall:
         while found := _SOME.fullmatch(rows[0]):
             kind, name = found.groups()
             if not words.is_object(kind):
-                raise ExpressionError(f"{rows[0]!r}: {kind} is not a type of objects in library {words.library_id}")
+                raise ExpressionError(f"{rows[0]!r}: {kind} is not a type of objects"
+                                      + (f" in library {words.library_id}" if words.library_id else ""))
             if name in dict(some) or name in dict(signature.parameters) or name in words.readers:
                 raise ExpressionError(f"{rows[0]!r}: {name} already has a meaning")
             some.append((name, kind))
@@ -148,7 +162,7 @@ class LibraryCall:
                 continue
             word, _, rest = row.partition(" ")
             if word == "releases":
-                raise ExpressionError("releases: a function of a library with objects says which object it ends or alters")
+                raise ExpressionError("releases: a description with objects says which of them the call ends or alters")
             if word not in (*_MANY, *_ONCE) or bool(rest) == (word == "creates"):
                 raise ExpressionError(f"{row!r} is not a clause; the clauses are {', '.join((*_MANY, *_ONCE))}")
             if word in once:
@@ -191,6 +205,9 @@ class LibraryCall:
             if True not in truth(term, () if covered is None else (covered,)):
                 raise ExpressionError(f"{word}: nothing can meet {show(term, False)}")
         always = dict.fromkeys((*made, *altered), ())
+        valid = {words.valid(row, False) for row in always}
+        says = tuple(word for word, term in (("ensures", ensures), ("thrown", thrown))
+                     if term is not None and any(row not in valid for _, row in _told(term)))
         kept = _kept(words, always, (*altered, *ended))
         if thrown is not None:
             if any(words.valid(row, False) in thrown.walk() for row in made):
@@ -204,7 +221,7 @@ class LibraryCall:
         return cls(assumption_id, signature, callers, first == "returns or throws", first == "returns or ends", words,
                    tuple(some), covered, changes, made, altered, ended, creates, ensures, thrown,
                    Frame.of(signature.parameters, variables, code, calls_back=calls_back,
-                            data=only_data(signature, needed, words.is_object)))
+                            data=only_data(signature, needed, words.is_object)), says)
 
     def with_errno(self) -> LibraryCall:
         """The same for a statement that needs to know what may happen to ``errno``."""
@@ -213,6 +230,11 @@ class LibraryCall:
     @property
     def symbol(self) -> str:
         return self.signature.symbol
+
+    @property
+    def meaning(self) -> str:
+        """The Lean name of the library's unknown meaning, as an argument. Empty if the description needs none."""
+        return f" {self.words.variable}" if self.words.module else ""
 
     @property
     def terms(self) -> tuple[Term, ...]:
@@ -252,10 +274,10 @@ class LibraryCall:
         With ``symbols`` it is about all of these functions, which must be compiled alike and not end the program.
         """
         words, parameters = self.words, (*self.signature.parameters, *((name, "Ptr") for name, _ in self.some))
-        library = f" ({words.variable} : {words.module}.Meaning)"
+        library = f" ({words.variable} : {words.module}.Meaning)" if words.module else ""
         inputs = f" ({BEFORE} : {MEM})" + "".join(f" ({name} : {lean_type(kind)})" for name, kind in parameters)
         binders = library + inputs
-        on = f" {words.variable} {BEFORE}" + "".join(f" {name}" for name, _ in parameters)
+        on = f"{self.meaning} {BEFORE}" + "".join(f" {name}" for name, _ in parameters)
         values = ", ".join(encoded(kind, name) for name, kind in self.signature.parameters)
         returns = self.signature.result != "Unit"
         left = f"{f' ({RESULT} : {lean_type(self.signature.result)})' if returns else ''} ({AFTER} : {MEM})"
@@ -270,6 +292,10 @@ class LibraryCall:
         each = ""
         if len(symbols) > 1:
             each, named = f" ∀ symbol' ∈ [{', '.join(f'{chr(34)}{row}{chr(34)}' for row in symbols)}],\n ", "symbol'"
+        possible = "" if words.module else "".join(f"(∃ {free}{AFTER}, Answer{number}{on} ({end} {AFTER})) →\n    " for word, free, end in (
+            ("ensures", f"{value} " if returns else "", f".ok {value}"), ("thrown", "place' ", ".threw place'")) if word in self.says)
+        open_ways = _and(f"no {way} could answer as described" for word, way in (("ensures", "return"), ("thrown", "exception"))
+                         if word in self.says) if possible else ""
         thrown = () if self.thrown is None else (
             f"/-- What is true once such a call has thrown an exception. -/\n"
             f"def Raised{number}{binders} ({AFTER} : {MEM}) : Prop :=\n  {lean_condition(self.thrown)}",
@@ -289,9 +315,10 @@ class LibraryCall:
             + (f"  | .threw _ {AFTER} => {failed}{f' ∧ Raised{number}{on} {AFTER}' if thrown else ''}\n" if self.throws else "")
             + (f"  | .aborted place' {AFTER} => place' = \"{self.symbol}\" ∧ {failed}\n" if self.ends else "")
             + "  | _ => False",
-            f"/-- The description of {about}. A call that is not covered may do anything. -/\n"
+            f"/-- The description of {about}. A call that is not covered may do anything"
+            f"{f', and so may one that {open_ways}' if possible else ''}. -/\n"
             f"def Outside{number}{library} (ext' : {EXT}) : Prop :=\n {each} ∀{inputs}, Covered{number}{on} →\n"
-            f"    Answer{number}{on} (ext' {named} [{values}] {BEFORE})",
+            f"    {possible}Answer{number}{on} (ext' {named} [{values}] {BEFORE})",
         )
 
     def possible(self, number: int) -> tuple[tuple[str, str], ...]:
@@ -355,8 +382,8 @@ class LibraryCall:
     def reading(self) -> Iterator[str]:
         name, library = self.symbol, self.words.terms
         taken = [f"{row} ({kind_words(kind)})" for row, kind in self.signature.parameters]
-        yield (f"{name} belongs to {library.name} {library.version}, which is described and not modeled. It is called by "
-               f"{', '.join(self.callers)}, compiled as {self.signature.compiled}"
+        yield (f"{name} {f'belongs to {library.name} {library.version}, which is described and not modeled' if self.meaning else 'is outside the model'}. "
+               f"It is called by {', '.join(self.callers)}, compiled as {self.signature.compiled}"
                f"{', with arguments ' + ', '.join(taken) if taken else ''}. A compiled type does not tell which integers are signed.")
         if self.some:
             yield (f"A call to {name} is covered if there is {' and '.join(f'a {kind} {row}' for row, kind in self.some)} for which "
@@ -395,6 +422,10 @@ class LibraryCall:
         yield (f"{name} may do anything these limits allow, and equal calls may get different answers wherever they leave "
                "room. A call that is not covered, or that is compiled with types not listed here, may do anything at all, so "
                "the statement is false if one can be reached.")
+        if self.says and not self.meaning:
+            ways = {"ensures": "return", "thrown": "throw an exception"}
+            yield (f"The same goes for a covered call to {name} that could not "
+                   f"{' or could not '.join(ways[word] for word in self.says)} as described.")
 
     def warnings(self, unset: bool = False) -> Iterator[str]:
         """What a reader has to check. ``unset``: whether the claim is about data that was never set."""
@@ -411,10 +442,27 @@ class LibraryCall:
                    "the same call with the same memory always gets the same answer. Check that it really does.")
 
 
+def read_outside(assumption_id: str, signature: Signature, callers: tuple[str, ...], text: str,
+                 variables: Iterable[ModelVariable] = (), code: Code | None = Code(),
+                 functions: tuple[str, ...] = ()) -> Outside | LibraryCall:
+    """The description of a function whose library has no words of its own. Raises ``ExpressionError``."""
+    words = LibraryWords.shared()
+    first, *rows = (row.split() for row in text.split(";"))
+    if first[:2] == ["for", "some"] or any(row[:1] in (["makes"], ["alters"], ["ends"], ["thrown"]) for row in rows) or any(
+            name in words.readers for name in _CALLED.findall(text)):
+        return LibraryCall.read(assumption_id, signature, callers, text, words, variables, code)
+    return Outside.read(assumption_id, signature, callers, text, variables, code, functions)
+
+
+def _and(rows: Iterable[str]) -> str:
+    return " or that ".join(rows)
+
+
 def _thing(word: str, text: str, scope: Scope, words: LibraryWords) -> Thing:
     term = clause(word, condition, text, scope)
     if term.op != "fact" or term.meaning is None or not words.is_object(term.name) or not term.before:
-        raise ExpressionError(f"{word}: {text} is no object; write it as {words.objects[0].name}(p)")
+        raise ExpressionError(f"{word}: {text} is no object; write it as "
+                              f"{words.objects[0].name if words.objects else 'string'}(p)")
     return Thing(term.name, term.args)
 
 

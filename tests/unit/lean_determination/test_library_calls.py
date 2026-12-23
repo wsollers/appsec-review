@@ -7,13 +7,14 @@ import pytest
 
 from appsec_review.lean.determination.expressions import ExpressionError, condition, defined, say, show
 from appsec_review.lean.determination.frame import Code
-from appsec_review.lean.determination.library_calls import LibraryCall
+from appsec_review.lean.determination.library_calls import LibraryCall, read_outside
 from appsec_review.lean.determination.library_module import library_module
 from appsec_review.lean.determination.model import ModelVariable
-from appsec_review.lean.determination.outside import Signature
+from appsec_review.lean.determination.outside import Outside, Signature
 from appsec_review.lean.determination.vocabulary import ModelErrorKind as K
 
 from .boxes import RAW, box
+from .scenes import NO_UB, Scene
 
 WORDS = library_module(box()[1]).words
 TEXTS = {row["entry_id"]: row["lean_expr"] for row in RAW["functions"]}
@@ -166,12 +167,75 @@ def test_function_can_make_and_change_a_string_of_the_standard_library() -> None
     assert "(CxxObjects.string mem' arg2).isSome = true" in text and "library_box_1'.string" not in text
 
 
+LINE = ("returns or throws; changes arg1, 280; alters string(arg2); requires initialized(arg1, 280); ensures result = arg1", "ptr (ptr, ptr)")
+
+
+def _plain(text: str, compiled: str) -> LibraryCall:
+    call = read_outside("external:f", Signature.of("f", compiled), ("caller",), text)
+    assert isinstance(call, LibraryCall)
+    return call
+
+
+def test_function_of_a_library_without_words_can_change_a_string() -> None:
+    call = _plain(*LINE)
+    covered = show(call.covered)
+    assert "string(arg2)" in covered and "apart(string(arg2), arg1, 280)" in covered and call.unclear == ()
+    assert "that the string at arg2 owned before the call" in say(call.ensures, False)
+    text = "\n".join(call.definitions(0))
+    # The old block of the string is taken from the memory after the call, so it may be kept, changed or released.
+    assert "CxxObjects.privately" in text and "Meaning" not in text and "library" not in text
+    lines = " ".join(call.reading())
+    assert "f is outside the model. It is called by caller" in lines and "belongs to" not in lines
+
+
+def test_way_of_ending_that_the_text_says_more_about_has_to_be_possible() -> None:
+    def ways(text: str, compiled: str = "void (ptr, ptr)") -> list[str]:
+        lines = _plain(text, compiled).definitions(0)[-1].splitlines()
+        return [line.strip() for line in lines if line.strip().startswith("(∃")]
+
+    returned = "(∃ value' after', Answer0 mem' arg1 arg2 (.ok value' after')) →"
+    thrown = "(∃ place' after', Answer0 mem' arg1 arg2 (.threw place' after')) →"
+    assert ways(*LINE) == [returned]
+    assert ways("returns or throws; alters string(arg1); ensures string(arg1); thrown string(arg1)") == []
+    assert ways("returns or throws; alters string(arg1); ensures result = arg1; thrown string(arg1) ∧ size' = 0"
+                .replace("size'", "u64(arg1 + 8)"), "ptr (ptr, ptr)") == [returned, thrown]
+    assert ways("returns; alters string(arg1); ensures has_text(arg1)") == ["(∃ after', Answer0 mem' arg1 arg2 (.ok .unit after')) →"]
+    assert "could not return as described" in " ".join(_plain(*LINE).reading())
+    # The stand-in of a described library shows it once for all calls.
+    assert "(∃" not in read("returns; makes box(arg1); ensures count(arg1) = 1").definitions(0)[-1]
+
+
+@pytest.mark.parametrize("text", [
+    "returns; requires readable(arg1, 4) ∧ initialized(arg1, 4)", "returns or throws; changes arg1, 8; releases arg2",
+    "returns; creates; ensures result = null ∨ created(result)"])
+def test_text_without_objects_is_read_as_before(text: str) -> None:
+    assert isinstance(read_outside("external:f", Signature.of("f", "ptr (ptr, ptr)"), (), text), Outside)
+
+
+def test_statement_about_a_string_from_outside_needs_no_library() -> None:
+    scene = Scene.of("readable(p, 4)", outside={"next_line": LINE[::-1]}, model="Model.t.lines")
+    statement = scene.statement(NO_UB)
+    assert "import CxxObjects\n" in statement.source and "CxxObjects" in statement.sources
+    assert "Outside0 ext'" in statement.source and "Meaning" not in statement.source
+
+
+@pytest.mark.parametrize(("text", "message"), [
+    ("returns; alters string(arg1); releases arg2", "releases: a description with objects says which"),
+    ("returns; makes arg1 = null", r"write it as string\(p\)"),
+    ("for some box o; returns", "box is not a type of objects$"),
+    ("returns; alters string(arg1); ensures count(arg1) = 1", "count"),
+])
+def test_text_with_strings_is_refused_with_a_reason(text: str, message: str) -> None:
+    with pytest.raises(ExpressionError, match=message):
+        _plain(text, "void (ptr, ptr)")
+
+
 @pytest.mark.parametrize(("text", "message"), [
     (ROW.format("arg1 = null").replace("arg3.toNat, arg1", "4, arg1"), "write every"),
     (ROW.format("arg1 = null"), "does not use"),
     (ROW.format("i = 0").replace("each(i,", "each(arg1,"), "arg1"),
     ("returns; requires box(arg1) ∧ size(stone) = 0", "stone"),
-    ("returns; releases arg1", "says which object it ends or alters"),
+    ("returns; releases arg1", "says which of them the call ends or alters"),
     ("returns; ends arg1 = null", "is no object"),
     ("returns; ends box(old(arg1))", "ends"),
     ("returns; ends box(arg1, 2)", "one object at a time"),
