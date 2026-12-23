@@ -18,6 +18,8 @@ from appsec_review.interchange import ProducerStatus
 ROUND_JOB, MODEL_JOB = "job_lean_round_record", "job_lean_model_generation"
 ENDED = frozenset({ProducerStatus.COMPLETED, ProducerStatus.COMPLETE, ProducerStatus.SUCCEEDED,
                    ProducerStatus.NOT_APPLICABLE, ProducerStatus.COMPLETED_WITH_GAPS})
+# In the registry: the image that a target needs for comparing its other C++ projects.
+OTHER_PROJECTS_IMAGE = "other_projects_image"
 ALL_CLAIMS, STOPPED_CLAIMS, NO_CLAIM = "all", "missed_attempt", "none"
 _LEAN = "job_lean_"
 _EVENTS = Path("data", "logs", "pipeline.jsonl")
@@ -108,6 +110,24 @@ def check_contracts(run: Path, target: str, contracts_dir: str, contracts_sha256
         if any((folder / _SUMMARY).is_file() and not json.loads((folder / _SUMMARY).read_bytes())["components"]
                for folder in last):
             raise ValueError(f"{run.name} is no result: it found no contract that it could use for its target")
+
+
+def check_other_projects(run: Path, image: Mapping[str, str]) -> None:
+    """Refuse a run that was not told to use this image for the target's other projects, or that used another one.
+
+    Without its packages those projects cannot be configured, and then no finding in shared code can be refuted.
+    The record does not say why no image was used, so that is no reason to refuse the run.
+    """
+    used = json.loads((run / _SETTINGS).read_bytes())["jobs"][MODEL_JOB]["settings"].get("other_projects_tool_id")
+    if used != image["tool_id"]:
+        raise ValueError(f"{run.name} is no result: it was started with other_projects_tool_id {used!r}, "
+                         f"and its target needs {image['tool_id']!r}")
+    for folder in sorted((run / "jobs" / MODEL_JOB).glob("*/attempt_*")):
+        summary = json.loads((folder / _SUMMARY).read_bytes()) if _ended(folder) and (folder / _SUMMARY).is_file() else {}
+        if any(row["image"] and row["image"]["sha256"] != image["sha256"]
+               for row in summary.get("other_projects", {}).values()):
+            raise ValueError(f"{run.name} is no result: it compared the other projects in an image "
+                             f"that is not the registered {image['name']}")
 
 
 def _forbidden_repeat(tries: Sequence[Path], first: Path) -> str | None:

@@ -524,6 +524,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5290 | [Reconcile the documentation with the code since b51de8986](#t-5290-reconcile-the-documentation-with-the-code-since-b51de8986) | pipeline | open |
 | T-5291 | [Look up known vulnerabilities of the system libraries that the target links](#t-5291-look-up-known-vulnerabilities-of-the-system-libraries-that-the-target-links) | data | open |
 | T-5292 | [Build a CMake project whose directories come from add_subdirectory](#t-5292-build-a-cmake-project-whose-directories-come-from-add_subdirectory) | topology | open |
+| T-5293 | [Model the code of app that its own Dockerfile builds](#t-5293-model-the-code-of-app-that-its-own-dockerfile-builds) | native | open |
 
 ## Active entries
 
@@ -6934,6 +6935,15 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** Treat a directory that discovery folded into a parent as part of that parent: read its declarations and resolve its targets there. A directory that neither is a unit nor was folded must still block, and so must one that two parents include.
 - **Done when:** a test with a root `CMakeLists.txt`, a library in a directory added with `add_subdirectory` and an executable that links it gives one build unit without blocking gaps, and the two cases that must still block have a test each.
 - **Refs:** `src/appsec_review/jobs/build_topology.py`, `src/appsec_review/jobs/build_discovery.py`, `src/appsec_review/jobs/build_points.py` (`FOLDING_VIAS`), `docs/architecture/build-topology-and-iterations.md`
+
+### T-5293 ? Model the code of app that its own Dockerfile builds
+
+- **State:** open
+- **Area:** native
+- **Why:** the review of Smoke C++ builds the top folder, which uses replacement headers for `cpp-httplib`, OpenSSL and JSON. The Dockerfile builds `app` on its own with the real libraries. The Lean models describe the first version, so a finding in a function that differs can be confirmed but not refuted. On the real code, 58 of the 124 modeled functions of `app` differ, and only 25 places in its files can be refuted.
+- **Scope:** Make `app` the main build for the `smoke-app-*` contracts, so that their models describe the code its Dockerfile builds. The top folder then becomes the other project in the comparison. This needs the image `tool-native-cpp-packages` for the main build of these contracts, and contracts for the library functions that the replacement headers hide today. The image's package versions and its Clang still differ from those of the Dockerfile. Decide this after the first registered Smoke C++ run.
+- **Done when:** the manifests of the `smoke-app-*` contracts name the `app` build, and a finding in a function that uses the real JSON or HTTP library can be refuted.
+- **Refs:** `src/appsec_review/jobs/job_lean_model_generation/other_projects.py`, `src/appsec_review/jobs/job_lean_model_generation/other_code.py`, `containers/tools/native-cpp-packages/README.md`, `docs/operations/job_lean_model_generation.md`
 
 ## Legacy backlog
 
