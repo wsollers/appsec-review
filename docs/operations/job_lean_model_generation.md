@@ -343,8 +343,11 @@ are the entries of the vtables that this code uses.
   one. Its hash, callees, assumptions and possible errors cover the functions in the table too.
 - **Endless chains:** Each call through the table uses up one unit of depth. A chain that is too long ends as
   `outOfFuel`, like a loop, and never counts as safe.
-- **Refused:** calls with variable arguments, calls that pass or return a structure in registers or on the
-  stack, and pointers to member functions.
+- **Pointers to member functions** consist of the function's address and a number that is added to the address
+  of the object. The model keeps both. A pointer to a virtual member function holds an offset into the vtable
+  instead of an address. Creating one is refused, and calling one that comes from memory ends as `stuck`.
+- **Refused:** calls with variable arguments, and calls that pass or return a structure in registers or on the
+  stack.
 - **Pointer of a different type:** Calling a function through a pointer of another C++ type is undefined. If
   the number or size of the arguments differs, the model never runs that function. If only the C++ types
   differ, it runs the function and reports nothing.
