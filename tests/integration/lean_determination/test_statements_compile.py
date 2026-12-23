@@ -164,7 +164,8 @@ EVERY_FACT = " ∧ ".join((
     "readable(p, 1)", "writable(p, 1)", "initialized(p, 1)", "plain(p, 1)", "aligned(p, 4)", "terminated(p)",
     "strlen(p) < 9", *(f"{kind}{size}(p) > 0" for kind in "ui" for size in (8, 16, 32, 64)), "ptr(p) ≠ null",
     "same(p, out, 4)", "separate(p, 1, out, 1)", "different_objects(ptr(p), p)", "dangling(ptr(p))",
-    "distance(ptr(p), out) = 0", "from_malloc(p)", "from_new(p)", "lacks(p, 0x25)", "from_heap(p)", "from_new_array(out + 4 - n.toInt)"))
+    "distance(ptr(p), out) = 0", "from_malloc(p)", "from_new(p)", "lacks(p, 0x25)", "from_heap(p)",
+    "from_new_array(out + 4 - n.toInt)", "not_in_variable(ptr(p) + 4)"))
 TWO = (("token", "const void *", "Ptr"), ("want", "const void *", "Ptr"))
 FUELED = (("fuel", "", "Nat"), *COPY)
 THROWS = Property(T.NO_UNDEFINED_BEHAVIOR, may_throw=True)

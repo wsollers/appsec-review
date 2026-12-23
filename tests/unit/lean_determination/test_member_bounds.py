@@ -12,10 +12,11 @@ from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.member_bounds import (
     MEMBER_ASSUMPTION,
     only_past_the_end,
+    promises_bytes,
     unseen,
     why_out_of_bounds,
 )
-from appsec_review.lean.determination.model import CallPlace, UncheckedLimit
+from appsec_review.lean.determination.model import CallPlace, ModelVariable, UncheckedLimit
 from appsec_review.lean.determination.render import describe
 from tests.unit.lean_determination.examples import Target, claim, confirmed, freeze, refuted
 from tests.unit.lean_determination.scenes import COPY, NO_UB, Scene
@@ -24,6 +25,7 @@ from tests.unit.lean_determination.test_acceptance import case, reopened
 R = V.UndecidedReason
 LIMIT = UncheckedLimit("src/packet.cpp", 12, 9, V.LimitAccess.WRITE, None)
 CALLED = UncheckedLimit("src/packet.cpp", 40, 3, V.LimitAccess.ADDRESS, CallPlace("src/packet.cpp", 15))
+ROWS = ModelVariable("rows", "net::rows", "Row[8]", 96, False)
 WHOLE = ("readable(p, n.toNat)", "writable(out, cap.toNat)")
 READER = (("r", "Reader *", "Ptr"), ("n", "size_t", "BitVec 64"))
 TEXT = (("s", "std::string *", "Ptr"), ("n", "size_t", "BitVec 64"))
@@ -41,6 +43,27 @@ def scene(*needs: str, **changes: Any) -> Scene:
 
 def reasons(*needs: str, only_past_end: bool = False, **changes: Any) -> tuple[str, ...]:
     return unseen(scene(*needs, **changes).question(NO_UB), only_past_end=only_past_end)
+
+
+def test_a_pointer_into_a_variable_leads_to_all_of_it() -> None:
+    def of(*needs: str, follows: bool | None = None) -> tuple[str, ...]:
+        return reasons(*needs, variables=(ROWS,), uses_stored_pointers=follows)
+
+    # The variable has 96 bytes, however few of them the contract names. Without it the same is one object of 48 bytes.
+    both = "writable(p, 48)", "writable({}, 48)", "p = {}"
+    assert not reasons(*(row.format("out") for row in both))
+    for needs in ([row.format("variable(rows)") for row in both], ["p = variable(rows)"], ["p = variable(rows) + 48"],
+                  ["readable(p, distance(p, variable(rows)))"]):
+        assert of(*needs), needs
+    # Only what the contract says about the variable itself, or a stored pointer into it that no code follows.
+    assert not of("i32(variable(rows)) = 0", "writable(p, 48)", "not_in_variable(p)", "separate(p, 48, variable(rows), 96)")
+    stored = "ptr(variable(rows) + 8) = variable(rows) + 16"
+    assert of(stored) and not of(stored, follows=False)
+
+
+def test_bytes_promised_at_a_variable_need_no_warning_about_their_number() -> None:
+    assert promises_bytes(scene("readable(p, 4)").question(NO_UB))
+    assert not promises_bytes(scene("i32(variable(rows)) = 0", variables=(ROWS,)).question(NO_UB))
 
 
 def test_entries_tie_the_pointers_that_their_condition_and_their_size_compare() -> None:

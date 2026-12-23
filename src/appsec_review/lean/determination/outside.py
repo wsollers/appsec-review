@@ -88,6 +88,7 @@ from .expressions import (
     parameters_of,
     pins_output,
     place,
+    pointer_start,
     region,
     required,
     say,
@@ -147,6 +148,28 @@ BROKEN = {"writable": _BAD_POINTER | {_K.OUT_OF_BOUNDS_WRITE}, "readable": _BAD_
 # The facts that are false, or have no value, where memory was never set.
 READS_SET = frozenset({"initialized", "plain", "terminated", "lacks", "strlen", "same", "ptr", "format",
                         *(f"{sign}{bits}" for sign in "iu" for bits in (8, 16, 32, 64))})
+
+
+def only_data(signature: Signature, needed: Iterable[Term], objects: Callable[[str], bool] = lambda _: False) -> tuple[str, ...]:
+    """The pointers that are null or lead to data in every call that meets ``needed``. None is the address of a function.
+
+    ``objects`` tells the words for an object of a library.
+    """
+    def is_null(row: Term, name: str, op: str = "=") -> bool:
+        return row.op == op and {side.op for side in row.args} == {"null", "parameter"} and name in parameters_of(row)
+
+    def shows(row: Term, name: str) -> bool:
+        if row.op == "→":
+            return is_null(row.args[0], name, "≠") and shows(row.args[1], name)
+        if row.op in ("∧", "∨"):
+            return (any if row.op == "∧" else all)(shows(item, name) for item in row.args)
+        if row.op != "fact" or not (row.name in BROKEN or objects(row.name)):
+            return is_null(row, name)
+        start = pointer_start(row.args[0])
+        return start.op == "parameter" and start.name == name
+
+    needed = tuple(needed)
+    return tuple(name for name, kind in signature.parameters if kind == "Ptr" and any(shows(row, name) for row in needed))
 
 
 def ends_program(statement: str) -> bool:
@@ -321,7 +344,7 @@ class Outside:
             raise ExpressionError("ensures: created(...) needs the clause 'creates'; without it the call creates nothing")
         if ensures is not None and True not in truth(ensures, () if covered is None else (covered,)):
             raise ExpressionError(f"ensures: nothing can meet {show(ensures, False)}")
-        frame = Frame.of(signature.parameters, variables, code, calls_back=calls_back)
+        frame = Frame.of(signature.parameters, variables, code, calls_back=calls_back, data=only_data(signature, needed))
         return cls(assumption_id, signature, callers, first == "returns or throws", ends, covered, tuple(changes), releases,
                    "creates" in found, ensures, frame, tuple(sorted(unknown)))
 

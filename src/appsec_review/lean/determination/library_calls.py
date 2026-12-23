@@ -75,6 +75,7 @@ from .outside import (
     encoded,
     kind_words,
     lean_type,
+    only_data,
     only_written,
 )
 from .vocabulary import ModelErrorKind
@@ -115,7 +116,7 @@ class LibraryCall:
 
     @classmethod
     def read(cls, assumption_id: str, signature: Signature, callers: tuple[str, ...], text: str,
-             words: LibraryWords, variables: Iterable[ModelVariable] = (), code: Code = Code()) -> LibraryCall:
+             words: LibraryWords, variables: Iterable[ModelVariable] = (), code: Code | None = Code()) -> LibraryCall:
         """Raises ``ExpressionError`` if the text has no exact meaning. The rest is as for ``Outside``."""
         if signature.copies:
             raise ExpressionError(f"{' and '.join(signature.copies)} is a structure passed by value in memory, which cannot be "
@@ -202,7 +203,8 @@ class LibraryCall:
             ensures = _joined(words, always, kept, () if ensures is None else tuple(_told(ensures)))
         return cls(assumption_id, signature, callers, first == "returns or throws", first == "returns or ends", words,
                    tuple(some), covered, changes, made, altered, ended, creates, ensures, thrown,
-                   Frame.of(signature.parameters, variables, code, calls_back=calls_back))
+                   Frame.of(signature.parameters, variables, code, calls_back=calls_back,
+                            data=only_data(signature, needed, words.is_object)))
 
     def with_errno(self) -> LibraryCall:
         """The same for a statement that needs to know what may happen to ``errno``."""

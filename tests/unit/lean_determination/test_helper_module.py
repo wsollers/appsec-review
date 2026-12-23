@@ -37,7 +37,8 @@ def test_a_later_definition_changes_only_the_statements_that_use_it() -> None:
     first, *later = helper_module.every_module()
     plain = Scene.of("n.toNat = 1").statement(NO_UB)
     assert [row.name for row in plain.modules] == [first[0]]
-    for condition, name in (("different_objects(p, out)", "differentObjects'"), ("dangling(p)", "dangling'")):
+    for condition, name in (("different_objects(p, out)", "differentObjects'"), ("dangling(p)", "dangling'"),
+                            ("not_in_variable(p)", "notInVariable'")):
         (own,) = [row for row in later if name in names((row[1],))]
         using = Scene.of("n.toNat = 1", condition).statement(NO_UB)
         assert name not in first[1]

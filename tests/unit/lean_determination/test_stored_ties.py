@@ -24,6 +24,7 @@ INSIDE = {
     "at the end": ("writable(this_, 80)", "ptr(this_ + 64) = this_ + 80"),
     "one of several": ("writable(this_, 80)", "ptr(this_ + 64) = null ∨ ptr(this_ + 64) = this_ ∨ ptr(this_ + 64) = this_ + 8"),
     "two in a row": ("readable(this_, 48)", "ptr(this_) = this_ + 16", "ptr(ptr(this_)) = ptr(this_) + 24"),
+    "no variable": ("writable(this_, 32)", "ptr(this_ + 8) = this_ + 16", "not_in_variable(ptr(this_ + 8))", "not_in_variable(this_ + 40)"),
     "stored only": ("from_new(ptr(this_))", "ptr(this_ + 8) = ptr(this_) + 16", "writable(ptr(this_), 500)"),
     "each entry": ("writable(this_, 96)", "every(i, 2, ptr(this_ + 48 * i) = this_ + 48 * i + 16)",
                    "every(i, 2, plain(ptr(this_ + 48 * i), 32))"),

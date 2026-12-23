@@ -8,7 +8,8 @@ that objects can have every combination of answers.
 The statement about the stand-in then is: some meaning and some behaviour of the library's functions are lawful, meet
 every description in the file, and are rich. Descriptions that contradict each other, even if only for some contents,
 make it false. For a function that returns or throws, each of the two has to be possible, so that it cannot meet a
-contradiction about one by always doing the other. A decision may rest on the descriptions only if the statement is
+contradiction about one by always doing the other. The stand-in's functions change no variable of the program, which is
+more than any statement assumes about the real ones. A decision may rest on the descriptions only if the statement is
 proved, for exactly this text.
 """
 from __future__ import annotations
@@ -114,11 +115,11 @@ def stand_in_statement(library: LibraryDescriptions, use: LibraryUse) -> LeanSta
             kinds.setdefault(item.compiled, []).append(item.symbol)
         for kind, symbols in kinds.items():
             try:
-                call = LibraryCall.read(row.entry_id, Signature.of(symbols[0], kind), (), row.lean_expr, words)
+                call = LibraryCall.read(row.entry_id, Signature.of(symbols[0], kind), (), row.lean_expr, words, code=None)
             except ExpressionError as error:
                 raise ExpressionError(f"{row.entry_id}: {error}") from error
             calls.extend([(call, tuple(symbols))] if not call.ends else [
-                (LibraryCall.read(row.entry_id, Signature.of(symbol, kind), (), row.lean_expr, words), (symbol,))
+                (LibraryCall.read(row.entry_id, Signature.of(symbol, kind), (), row.lean_expr, words, code=None), (symbol,))
                 for symbol in symbols])
     parts = [f"open {NAMESPACE}"]
     met = [f"Outside{number} {words.variable} ext'" for number in range(len(calls))]

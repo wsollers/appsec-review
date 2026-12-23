@@ -8,6 +8,7 @@ import pytest
 
 from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.expressions import ExpressionError
+from appsec_review.lean.determination.frame import Code
 from appsec_review.lean.determination.libraries import outside_id
 from appsec_review.lean.determination.model import BoundaryBody, BoundaryFunction, ModelVariable, ReturnReason
 from appsec_review.lean.determination.outside import Outside, Signature
@@ -19,9 +20,10 @@ OWN = ModelVariable("retries@src/a.cpp", "net::retries", "int", 4, False)
 SHARED = ModelVariable("stderr", "stderr", "FILE *", 8, False)
 FIXED = ModelVariable("limit", "limit", "const int", 4, True)
 PLACE = "returns; ensures result = errno ∧ unchanged(errno, 4)"
-ERRNO = "(CxxModel.Ptr.loc (.glob \"(errno)\") 0)"
-MINE, THEIRS = '("retries@src/a.cpp", 4)', '("stderr", 8)'
-ALL = f"(varied' mem' after' [{MINE}, {THEIRS}])"
+NAME = '"(errno)"'
+ERRNO = f"(CxxModel.Ptr.loc (.glob {NAME}) 0)"
+THEIRS = "(varied' {} after' [(\"stderr\", 8)])"
+ALL = "(variedBut' mem' after' [])"
 
 
 def in_project(scene: Scene, symbol: str, *written: str, reason: str | None = None) -> Scene:
@@ -55,17 +57,35 @@ def left(scene: Scene, asked: V.Property = NO_UB) -> str:
 
 
 def test_library_changes_its_own_variables_and_others_only_by_calling_back() -> None:
-    assert left(logging("returns")) == (
-        f"(varied' mem' after' ([{THEIRS}] ++ (if function' [arg1] then [{MINE}] else [])))")
-    assert left(logging("returns", compiled="void (i32)")) == f"(varied' mem' after' [{THEIRS}])"
+    assert left(logging("returns")) == THEIRS.format("(calledBack' mem' after' [arg1] [])")
+    assert left(logging("returns", compiled="void (i32)")) == THEIRS.format("mem'")
     assert left(logging("returns; changes variables")) == ALL
+    called = f"(calledBack' mem' after' [arg1] [{NAME}])"
+    assert left(logging("returns", "i32(errno) = 0")) == f"(errnoFrom' {THEIRS.format(called)} after')"
 
 
-def test_compiled_code_changes_the_variables_that_it_can_write() -> None:
+@pytest.mark.parametrize(("needs", "functions"), [
+    ("readable(arg1, 1)", "arg2"), ("terminated(arg1 + 4) ∧ from_heap(arg2)", ""), ("arg1 = null ∧ arg2 ≠ null", "arg2"),
+    ("(arg1 = null ∨ (plain(arg1, 4) ∧ aligned(arg1, 4))) ∧ (arg2 ≠ null → writable(arg2, 8))", ""),
+    # None of these says anything about what is at the address of a function.
+    ("arg1 = null ∨ readable(arg2, 1)", "arg1, arg2"), ("¬readable(arg1, 1) ∧ separate(arg1, 1, arg2, 1)", "arg1, arg2"),
+    ("is_function(arg1, \"log\") ∧ (arg1 ≠ arg2 → readable(arg2, 1))", "arg1, arg2")])
+def test_argument_that_is_null_or_leads_to_data_is_no_function(needs: str, functions: str) -> None:
+    row = Outside.read("external:log", Signature.of("log", "void (ptr, ptr)"), ("parse",), f"returns; requires {needs}",
+                       code=Code(library=True), functions=("log",))
+    assert row.kept() == (f"(calledBack' mem' after' [{functions}] [])" if functions else "mem'")
+
+
+def test_compiled_code_changes_all_but_the_variables_that_it_cannot_write() -> None:
+    """A pointer can lead into a variable that the model does not name, and nothing tells whether the code writes that one."""
     scene = logging("returns")
-    assert left(in_project(scene, "log", OWN.name)) == f"(varied' mem' after' [{MINE}])"
+    assert left(in_project(scene, "log", OWN.name)) == "(variedBut' mem' after' [\"stderr\"])"
     assert left(in_project(scene, "log", OWN.name, SHARED.name)) == ALL
-    assert "varied'" not in in_project(scene, "log").statement(NO_UB).source, "it writes none of them"
+    assert left(in_project(scene, "log")) == "(variedBut' mem' after' [\"retries@src/a.cpp\", \"stderr\"])"
+    named = in_project(logging("returns", "i32(errno) = 0"), "log")
+    assert left(named) == f"(errnoFrom' (variedBut' mem' after' [\"retries@src/a.cpp\", \"stderr\", {NAME}]) after')"
+    alone = in_project(Scene.of(outside={"log": ("void (i32)", "returns")}), "log")
+    assert left(alone) == ALL, "the model has no variable"
     assert left(in_project(logging("returns; changes variables"), "log")) == ALL
     assert left(in_project(scene, "other", OWN.name)) == left(scene), "the row is about another function"
 
@@ -81,7 +101,7 @@ def test_code_of_which_nothing_is_known_changes_every_variable() -> None:
 def test_change_comes_after_the_ranges_and_before_new_objects() -> None:
     scene = logging("returns; creates; changes arg1, 2; changes variables")
     assert left(scene) == (
-        f"(grown' (varied' (taken' mem' after' arg1 (2 : Int)) after' [{MINE}, {THEIRS}]) after')")
+        "(grown' (variedBut' (taken' mem' after' arg1 (2 : Int)) after' []) after')")
 
 
 def test_only_a_statement_that_names_errno_lets_calls_change_it() -> None:
@@ -151,11 +171,13 @@ def test_reading_says_what_a_call_may_change() -> None:
         return "\n".join(scene.reading(row, scene.frozen(row)).lines)
 
     unknown = said(in_project(logging("returns"), "log", reason="log calls through a pointer"))
-    assert "It may change every variable of the program that is not constant, to anything, and nothing else." in unknown
+    every = "It may change every variable of the program that is not constant, also one that the statement does not name"
+    assert f"{every}, and errno, to anything, and nothing else." in unknown
     assert "not known which variables the compiled code of log can write: log calls through a pointer." in unknown
     known = said(in_project(logging("returns"), "log", OWN.name))
-    assert "It may change the program's net::retries, to anything, and nothing else." in known
+    assert f"{every}, except stderr, and errno, to anything, and nothing else." in known
     assert "of log and of everything it calls cannot write stderr. So the statement takes it to stay the same." in known
     library = said(logging("returns"))
     assert "It may change the library's own stderr, to anything, and nothing else." in library
     assert "does not change the program's own variables, unless arg1 is the address of a function" in library
+    assert "stays the same if it is a variable of the library that is not named here, or errno." in library

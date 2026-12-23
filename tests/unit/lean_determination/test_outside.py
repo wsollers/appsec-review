@@ -63,10 +63,12 @@ def test_only_what_is_named_may_change() -> None:
         return found[1]
 
     size = "(BitVec.toNat arg3 : Int)"
-    assert kept("returns") == "{ mem' with calls := after'.calls }"
+    called = "(calledBack' mem' after' [arg2] [])"  # a call with the address of a function can run it
+    assert kept("returns") == f"{{ {called} with calls := after'.calls }}"
+    assert kept("returns; requires arg2 = null ∨ initialized(arg2, 1)") == "{ mem' with calls := after'.calls }"
     assert kept("returns; changes arg2, arg3.toNat") == (
         f"{{ (taken' mem' after' arg2 {size}) with calls := after'.calls }}")
-    assert kept("returns; creates") == "{ (grown' mem' after') with calls := after'.calls }"
+    assert kept("returns; creates") == f"{{ (grown' {called} after') with calls := after'.calls }}"
     assert kept("returns; changes arg2, arg3.toNat; creates; changes arg2, 1") == (
         f"{{ (grown' (taken' (taken' mem' after' arg2 {size}) after' arg2 (1 : Int)) after')"
         " with calls := after'.calls }")

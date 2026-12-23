@@ -239,6 +239,14 @@ def differentObjects' (p q : {POINTER}) : Bool :=
   match p, q with
   | .loc b _, .loc c _ => b != c
   | _, _ => true""", ()),
+    "notInVariable'": (f"""\
+/-- Whether `p` does not lead into a variable of the program that can change. -/
+def notInVariable' (m : {MEM}) (p : {POINTER}) : Bool :=
+  match p with
+  | .loc (.glob g) _ => match m.glob.lookup g with
+    | some b => b.kind != .global
+    | none => true
+  | _ => true""", ()),
     "dangling'": (f"""\
 /-- Whether `p` points into an object that is gone: it was released, or its scope has ended. -/
 def dangling' (m : {MEM}) (p : {POINTER}) : Bool :=
@@ -363,6 +371,18 @@ def function' (ps : List {POINTER}) : Bool :=
   ps.any fun p => match p with
     | .loc (.code _) _ => true
     | _ => false""", ()),
+    "variedBut'": (f"""\
+/-- `m` with every variable that can change as it is in `a`, except those with one of these names. -/
+def variedBut' (m a : {MEM}) (kept : List String) : {MEM} :=
+  {{ m with glob := m.glob.map fun row =>
+    if row.2.kind != .global || kept.contains row.1 then row else
+      match a.glob.lookup row.1 with
+      | some b => if b.data.size = row.2.data.size then (row.1, {{ row.2 with data := b.data }}) else row
+      | none => row }}""", ()),
+    "calledBack'": (f"""\
+/-- The same if one of the pointers `ps` is the address of a function, and otherwise just `m`. -/
+def calledBack' (m a : {MEM}) (ps : List {POINTER}) (kept : List String) : {MEM} :=
+  if function' ps then variedBut' m a kept else m""", ("function'", "variedBut'")),
     "errno'": (f"""\
 /-- The storage of `errno`. -/
 def errno' : List CxxModel.Storage := {ERRNO_STORAGE}""", ()),
@@ -484,6 +504,13 @@ FACTS = MappingProxyType({
                      "p is not null, and the object it points into was there but is gone: it was released, or it was a "
                      "local variable of a call that has ended. Nothing can be read or written through p. The condition is "
                      "false for a pointer that never led to an object.", needs=("dangling'",)),
+    "not_in_variable": Fact((P,), C, "(notInVariable' {m} {0} = true)",
+                            "{0} does not point into a variable of the program or into errno",
+                            "p is null or leads to something else: a heap allocation, a local variable of a caller, a "
+                            "constant or a function. A variable is any object that exists as long as the program runs and can "
+                            "be changed, also one that the function does not name itself. So writing to a variable leaves what "
+                            "p leads to as it is. Pointers stored at p can still lead into one.",
+                            needs=("notInVariable'",)),
     "unchanged": Fact((P, N), C, "(unchanged' {before} {m} {0} {1} = true)",
                       "the {1} bytes at {0} are the same after the call as before it",
                       "readable(p, n) both before and after the call, with the same n bytes. The exact bits of a NaN that "
@@ -919,15 +946,17 @@ class Parser:
             raise ExpressionError("the byte that lacks(p, n) rules out has to be a number from 1 to 255")
         if name == "distance":
             self.informative(*args)
-        if name == "different_objects" and _start(args[0]) == _start(args[1]):
+        if name == "not_in_variable" and pointer_start(args[0]).op in ("null", "variable"):
+            raise ExpressionError(f"not_in_variable({show(args[0], self.before)}) is known without any condition")
+        if name == "different_objects" and pointer_start(args[0]) == pointer_start(args[1]):
             raise ExpressionError(f"both pointers in different_objects({show(args[0], self.before)}, {show(args[1], self.before)}) "
-                                  f"are counted from {show(_start(args[0]), self.before)}, so they never point into different ones")
+                                  f"are counted from {show(pointer_start(args[0]), self.before)}, so they never point into different ones")
         return self.make("fact", fact.gives, tuple(args), name=name, before=self.before or not fact.memory,
                          low=fact.low, high=fact.high)
 
     def functions(self, pointer: Term) -> list[Term]:
         """The names after the pointer in ``is_function``."""
-        if _start(pointer).op in ("null", "variable"):
+        if pointer_start(pointer).op in ("null", "variable"):
             raise ExpressionError(f"{show(pointer, self.before)} is never the address of a function")
         found: list[Term] = []
         while self.take(","):
@@ -948,10 +977,10 @@ class Parser:
     def informative(self, p: Term, q: Term) -> None:
         """Refuse a distance whose value is known without looking at what the function does."""
         shown = f"distance({show(p, self.before)}, {show(q, self.before)})"
-        if _start(p).op == _start(q).op == "variable" and _start(p) != _start(q):
+        if pointer_start(p).op == pointer_start(q).op == "variable" and pointer_start(p) != pointer_start(q):
             raise ExpressionError(f"both ends of {shown} are in different objects, so it has no value")
-        if _start(p) == _start(q):
-            raise ExpressionError(f"both ends of {shown} are counted from {show(_start(p), self.before)}, so its value "
+        if pointer_start(p) == pointer_start(q):
+            raise ExpressionError(f"both ends of {shown} are counted from {show(pointer_start(p), self.before)}, so its value "
                                   "is fixed; use readable(p, n) to say that memory is there")
         if not self.before and not has_output(p) and not has_output(q):
             raise ExpressionError(f"the call cannot change {shown}; write old(distance({show(p)}, {show(q)}))")
@@ -1117,9 +1146,9 @@ def at_least_one(term: Term) -> Term:
     return Term("<", C, (Term("number", N, low=0, high=0), term))
 
 
-def _start(term: Term) -> Term:
+def pointer_start(term: Term) -> Term:
     """The pointer that offsets are added to."""
-    return _start(term.args[0]) if term.op.startswith("move") else term
+    return pointer_start(term.args[0]) if term.op.startswith("move") else term
 
 
 def _fact(term: Term) -> Fact:

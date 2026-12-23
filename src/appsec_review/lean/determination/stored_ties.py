@@ -27,7 +27,7 @@ from .expressions import Sort, Term, alternatives, required
 _PROMISES = ("readable", "writable", "initialized", "plain")
 _TEXTS = ("terminated", "strlen", "lacks")
 _FROM_HEAP = ("from_heap", "from_new", "from_new_array", "from_malloc")
-_ONLY_PLACES = (*_FROM_HEAP, "separate", "different_objects")  # what they say stays true in a smaller object
+_ONLY_PLACES = (*_FROM_HEAP, "separate", "different_objects", "not_in_variable")  # what they say stays true in a smaller object
 _FLIPPED = {"≤": "≥", "<": ">", "≥": "≤", ">": "<", "=": "="}
 _OPPOSITE = {"≤": ">", "<": "≥", "≥": "<", ">": "≤", "≠": "="}
 _POINTER_SIZE = 8

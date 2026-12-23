@@ -23,7 +23,7 @@ from typing import TYPE_CHECKING
 
 from .blind_spots import NAMES_NO_FAILURE, failure_of, hint_of, rule_of, words_of
 from .claims import Claim
-from .expressions import Sort, Term, alternatives, required, show
+from .expressions import Scope, Sort, Term, alternatives, condition, required, show
 from .model import ModelFunction, UncheckedLimit
 from .stored_ties import harmless_ties, plain
 from .vocabulary import ModelErrorKind, PropertyTemplate
@@ -161,8 +161,10 @@ def unseen(question: Question, *, only_past_end: bool) -> tuple[str, ...]:
     reports it. One before the text reaches the length of the string.
     """
     texts = [row.name for row in question.inputs if _STRING.fullmatch(row.source_type)]
-    tied, inline = _tied(
-        question.allowed, texts, harmless_ties(question.allowed) if question.function.uses_stored_pointers is False else ())
+    tied, inline = _tied(question.allowed, texts, () if question.function.uses_stored_pointers is not False else harmless_ties(
+        # Every statement requires that a variable is in memory with its size.
+        (*question.allowed, *(condition(f"readable(variable({row.name}), {row.size})", Scope((), variables=(row.name,)))
+                              for row in question.function.variables if row.size > 0))))
     found = [f"The contract says {row}" for row in tied]
     for item in question.outside:
         if item.ensures is not None and _SAME_ARRAY.fullmatch(item.symbol) is None:
@@ -178,8 +180,9 @@ def unseen(question: Question, *, only_past_end: bool) -> tuple[str, ...]:
 
 
 def promises_bytes(question: Question) -> bool:
-    """Whether a condition says how many bytes there are behind a pointer."""
-    return any(True for _ in _ranges([row for term in question.allowed for row in _said(term)]))
+    """Whether a condition says how many bytes there are behind a pointer. Those of a variable are known."""
+    return any(_name(start).op != "variable"
+               for start, _ in _ranges([row for term in question.allowed for row in _said(term)]))
 
 
 def _said(term: Term, holds: bool = True, without: Term | None = None) -> Iterator[tuple[Term, bool]]:
@@ -267,7 +270,8 @@ def _tied(terms: Collection[Term], texts: Collection[str],
         else:
             problems.append(show(leaf))
     ranges = list(_ranges(rows))
-    problems.extend(show(group[0].leaf) for group in _groups(links) if not (
+    # A variable has all bytes of its type, so another pointer into it can always lead to a part of something larger.
+    problems.extend(show(group[0].leaf) for group in _groups(links) if _with_variable(group) or not (
         _is_one_thing(group, ranges) or _is_one_array(group, ranges)))
     seen = []
     for text, leaves in inline.items():
@@ -316,6 +320,10 @@ def _groups(links: Iterable[_Link]) -> list[list[_Link]]:
 def _name(pointer: Term) -> Term:
     """The pointer that offsets are added to, whether it was read before or after the call."""
     return plain(_root(pointer)[0])
+
+
+def _with_variable(group: Iterable[_Link]) -> bool:
+    return any(_name(item).op == "variable" for link in group for item in (link.left, link.right))
 
 
 def _is_one_thing(group: list[_Link], ranges: Iterable[tuple[Term, Term]]) -> bool:
