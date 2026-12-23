@@ -81,16 +81,28 @@ class FactWording:
     """The same fact about the same object, written with what one function calls it.
 
     ``session = null`` becomes ``result = null`` for the function that returns the session.
+
+    A function that never receives the object, such as a static member of its class, could still write
+    into it. ``object`` then names the object in ``lean_expr``, and what has to be proved is about every
+    object there may be. ``apart_by`` names the ``caller_obligation`` that says what such a function
+    writes to is not part of the object, in terms of ``object`` and the parameters.
     """
 
     function_id: str
     lean_expr: str
+    object: str | None = None
+    apart_by: str | None = None
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> FactWording:
         read = Fields(raw, where)
-        result = cls(read.identifier("function_id"), read.text("lean_expr"))
+        result = cls(read.identifier("function_id"), read.text("lean_expr"),
+                     read.optional("object", read.lean_name), read.optional("apart_by", read.identifier))
         read.done()
+        if (result.object is None) != (result.apart_by is None):
+            raise ValueError(f"{where} requires object and apart_by together")
+        if result.object is not None and "." in result.object:
+            raise ValueError(f"{where}.object must be one name")
         return result
 
 
@@ -107,6 +119,11 @@ class FactKeepers:
 
     ``wordings`` has an entry for each function whose parameters do not name the object as the fact's
     own expression does. The independent check has to agree that both say the same.
+
+    ``contracts`` names the other contracts whose functions keep the same fact. Each of them states it
+    with the same ID, words, expression and classes, and lists its own functions. It is proved when it
+    is proved in all of them. ``starts_by`` names a ``caller_obligation`` for an object that somebody
+    outside every contract creates with the fact already true, such as a local variable of a caller.
     """
 
     classes: tuple[str, ...]
@@ -114,6 +131,8 @@ class FactKeepers:
     kept_by: tuple[str, ...]
     ended_by: tuple[str, ...]
     wordings: tuple[FactWording, ...] = ()
+    contracts: tuple[str, ...] = ()
+    starts_by: str | None = None
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> FactKeepers:
@@ -121,7 +140,9 @@ class FactKeepers:
         result = cls(read.scalars("classes", "text", limit=64),
                      read.scalars("established_by", "identifier"),
                      read.scalars("kept_by", "identifier"), read.scalars("ended_by", "identifier"),
-                     read.items("wordings", FactWording.from_mapping))
+                     read.items("wordings", FactWording.from_mapping),
+                     read.optional("contracts", lambda name: read.scalars(name, "identifier", limit=64)) or (),
+                     read.optional("starts_by", read.identifier))
         read.done()
         unknown = sorted(unique_by(result.wordings, lambda row: row.function_id, f"{where}.wordings").keys()
                          - set(result.listed))
@@ -135,8 +156,11 @@ class FactKeepers:
     def listed(self) -> tuple[str, ...]:
         return (*self.established_by, *self.kept_by, *self.ended_by)
 
+    def worded(self, function_id: str) -> FactWording | None:
+        return next((row for row in self.wordings if row.function_id == function_id), None)
+
     def wording(self, function_id: str) -> str | None:
-        return next((row.lean_expr for row in self.wordings if row.function_id == function_id), None)
+        return row.lean_expr if (row := self.worded(function_id)) is not None else None
 
 
 @dataclass(frozen=True, slots=True)
@@ -392,7 +416,8 @@ class Program:
         return result
 
 
-def _check_facts(functions: Mapping[str, ContractFunction], assumptions: Mapping[str, ExternalAssumption]) -> None:
+def _check_facts(contract_id: str, functions: Mapping[str, ContractFunction],
+                 assumptions: Mapping[str, ExternalAssumption]) -> None:
     """Facts about objects name functions of the contract and do not depend on each other in a circle."""
     needs: dict[str, set[str]] = {}
     for name, fact in assumptions.items():
@@ -401,7 +426,11 @@ def _check_facts(functions: Mapping[str, ContractFunction], assumptions: Mapping
         unknown = sorted(set(fact.keepers.listed) - functions.keys())
         if unknown:
             raise ValueError(f"contract assumption {name} names {unknown}, which are not functions of this contract. "
-                             "A fact that another contract's functions keep cannot be stated here yet")
+                             "When another contract has them, state the fact there as well, list them there, and name "
+                             "each contract in the other's keepers.contracts")
+        if contract_id in fact.keepers.contracts:
+            raise ValueError(f"contract assumption {name} names its own contract in keepers.contracts")
+        _check_duties(name, fact.keepers, functions, assumptions)
         for item in (*fact.keepers.established_by, *fact.keepers.ended_by):
             owner = constructed_class(functions[item].qualified_name)
             if owner is not None and owner not in fact.keepers.classes:
@@ -414,6 +443,22 @@ def _check_facts(functions: Mapping[str, ContractFunction], assumptions: Mapping
         if not ready:
             raise ValueError(f"contract assumptions {sorted(needs)} are each needed to establish the other")
         needs = {name: others for name, others in needs.items() if name not in ready}
+
+
+def _check_duties(name: str, keepers: FactKeepers, functions: Mapping[str, ContractFunction],
+                  assumptions: Mapping[str, ExternalAssumption]) -> None:
+    """What a fact leaves to somebody outside the component is an assumption of its own, so it is judged."""
+    wanted = {item for item in (keepers.starts_by, *(row.apart_by for row in keepers.wordings)) if item is not None}
+    wrong = sorted(item for item in wanted
+                   if item not in assumptions or assumptions[item].kind is not AssumptionKind.CALLER_OBLIGATION)
+    if wrong:
+        raise ValueError(f"contract assumption {name} names {wrong} in its keepers, which must each be a "
+                         "caller_obligation of this contract")
+    for item in sorted({row.apart_by for row in keepers.wordings if row.apart_by is not None}):
+        if assumptions[item].formal_role is not FormalRole.HYPOTHESIS or any(
+                item in row.assumption_ids for function in functions.values() for row in function.preconditions):
+            raise ValueError(f"contract assumption {item} says that {name}'s object is left alone, so it needs a formal "
+                             "expression, and no precondition can name it")
 
 
 def _check_precondition(function: ContractFunction, row: Precondition,
@@ -498,7 +543,7 @@ class ComponentContract(Document):
             unknown = sorted(set(program.function_ids or ()) - functions.keys())
             if unknown:
                 raise ValueError(f"contract program {name} contains unknown functions {unknown}")
-        _check_facts(functions, assumptions)
+        _check_facts(result.contract_id, functions, assumptions)
         result._check_uses(assumptions)
         return result
 
