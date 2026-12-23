@@ -61,7 +61,8 @@ def test_an_accepted_proof_refutes_and_a_failing_input_confirms(tmp_path: Path) 
     assert done.steps("V-1") == [(SEARCH, "not_found"), (VARIANT, "found"), (PROVE, "found")]
     assert done.steps("V-2") == [(SEARCH, "found")]
     (source,) = done.sources.values()
-    assert source.decode().endswith(f"{PROOF}\n")
+    constant = done.given.statements[0].statement.constant
+    assert f"theorem statement_holds : {constant} :=\n{PROOF}\n" in source.decode()
 
 
 def test_every_claim_records_what_it_cost(tmp_path: Path) -> None:
@@ -147,6 +148,12 @@ def test_an_open_result_that_matches_no_run_is_reported_and_decides_nothing(tmp_
     assert "On 1 inputs whose result the language leaves open" in done.row().steps[0].detail
 
 
+def test_a_statement_that_is_false_only_for_unset_bytes_gets_no_proof_search(tmp_path: Path) -> None:
+    done = run(tmp_path, one(), searched=lambda _, statement: passes(statement, unset="bytes 8 to 15 of f are unset"))
+    assert done.decided == {"V-1": ("undecided", "no_proof_or_counterexample")} and not done.writer.requests
+    assert "bytes 8 to 15 of f are unset" in done.results["V-1"].explanation
+
+
 def test_a_statement_that_no_changed_copy_breaks_is_not_proved(tmp_path: Path) -> None:
     done = run(tmp_path, one(), varied=lambda *_: SensitivityResult(None, ()))
     assert done.decided == {"V-1": ("undecided", "sensitivity_not_shown")} and not done.writer.requests
@@ -183,7 +190,7 @@ def test_every_model_call_is_in_the_telemetry_of_the_run(tmp_path: Path) -> None
 
 
 def test_tries_run_out(tmp_path: Path) -> None:
-    done = run(tmp_path, one(), refuses=lambda _: "unsolved goals: n < 2", settings={"max_proof_tries": 2})
+    done = run(tmp_path, one(), refuses=lambda _: "unsolved goals: n < 2", settings={"tries_per_function": 2})
     assert done.decided == {"V-1": ("undecided", "no_proof_or_counterexample")}
     assert done.steps()[-1] == (PROVE, "spent") and len(done.writer.requests) == 2
     assert "unsolved goals: n < 2" in json.dumps(done.writer.requests[1].summary)

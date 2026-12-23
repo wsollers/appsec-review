@@ -481,8 +481,8 @@ def keep_earlier(current: P, previous: SavedPart | None, elsewhere: Iterable[Sav
     facts = {key: row for key, row in by_ref(*(part.fact_proofs for part in parts)).items() if key in proved} | by_ref(
         current.fact_proofs)
     stated = by_ref(*(part.fact_statements for part in parts), current.fact_statements)
-    proofs = {row.proof.proof_source_sha256
-              for row in (*current.results, *kept_results.values(), *facts.values()) if row.proof}
+    proofs = {key for row in (*current.results, *kept_results.values(), *facts.values()) if row.proof
+              for key in row.proof.source_sha256s}
     propositions = {key: row for key, row in by_ref(*(part.propositions for part in parts)).items() if key in named}
     moved = {part.round_id: {results[row.previous.result].claim.id for row in current.results
                              if row.previous and owners[row.previous.result] is part} for part in others}

@@ -274,6 +274,10 @@ class Decider:
             leave_undecided(case, UndecidedReason.ASSUMPTIONS_NOT_SATISFIABLE,
                             "No proof was looked for, because no input was seen that meets the assumptions and reaches "
                             f"what the statement is about. {_read_search(found)[1]}")
+        elif found.unset:
+            leave_undecided(case, UndecidedReason.NO_PROOF_OR_COUNTEREXAMPLE,
+                            "No proof was looked for, because the statement is false when bytes that nobody has set "
+                            f"are read. That is no failure of the code. {found.unset}")
 
     def _keep_files(self, folder: str, files: Sequence[Path]) -> None:
         if files:
@@ -405,6 +409,8 @@ def _read_search(found: SearchResult) -> tuple[StepResult, str]:
         text += " Without an answer: " + ", ".join(f"{count} {name}" for name, count in counts)
     if found.entry_notes:
         text += " Not replayed from an entry function: " + "; ".join(found.entry_notes)
+    if found.unset:
+        text += " On at least one more the statement is false only because it reads bytes that the input leaves unset."
     if found.disagreements:
         text += f" The compiled code disagreed with the model on {len(found.disagreements)} inputs."
     if found.unmatched:
@@ -433,8 +439,7 @@ def _earlier_proofs(case: Case) -> tuple[KnownProof, ...]:
     for link in (upkeep.evidence, upkeep.previous):
         result = case.earlier_result(link)
         if result is not None and result.proof is not None:
-            source = case.earlier.bundle.sources.get(result.proof.proof_source_sha256)
-            if source is not None:
-                found[result.proof.proof_source_sha256] = KnownProof(
-                    result.proof.theorem, source, statements.get(result.proposition))
+            known = KnownProof.of(result.proof, case.earlier.bundle.sources, statements.get(result.proposition))
+            if known is not None:
+                found[result.proof.source_sha256s] = known
     return tuple(found.values())

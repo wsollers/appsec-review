@@ -20,6 +20,7 @@ _QUESTIONS = {"value": "Does formalization have value? (DDNet fix-history list)"
               "harder_over_non_lean": "Harder Smoke C++ cases: does it add value over the best non-Lean check?"}
 _NAMES = {"pipeline": "Lean pipeline", "best_non_lean": "Best non-Lean check", "cbmc": "CBMC", "esbmc": "ESBMC",
           "sanitizers": "Sanitizers", "model_reading": "Model reading source", "existing_review": "Existing review"}
+_VENDORS = {"claude": "Anthropic", "gpt": "OpenAI", "gemini": "Google"}
 _JUDGED = {"callers": "callers", "threads": "other threads", "both": "callers and other threads", "neither": "neither"}
 _COUNTING = {None: "(a) All of them. This is the verdict",
              "without_described_effects": "(b) Not those that use what a described function returns, writes or needs",
@@ -37,6 +38,25 @@ def _share(row: Mapping[str, Any]) -> str:
     if not row["of"]:
         return "none judged"
     return f"{row['count']} of {row['of']} (95% range {row['low']:.1%} to {row['high']:.1%})"
+
+
+def _vendor(model: str) -> str:
+    return next((name for start, name in _VENDORS.items() if model.startswith(start)), f"the vendor of {model}")
+
+
+def _agents(found: Mapping[str, Any]) -> list[str]:
+    """Who wrote and who checked, because two models of one vendor may make the same mistake."""
+    lines = []
+    if found["written_by"] and found["checked_by"]:
+        writers, checkers = ({_vendor(name) for name in found[key]} for key in ("written_by", "checked_by"))
+        lines.append(f"- Statements written by {', '.join(found['written_by'])} and checked by "
+                     f"{', '.join(found['checked_by'])}. " + (
+                         f"Both come from {', '.join(sorted(writers & checkers))}, so they may share mistakes that no "
+                         "planted test shows." if writers & checkers else "They come from different vendors."))
+    if found["tested_another"]:
+        lines.append(f"- The planted tests asked another version of the checking agent ({found['tested']}) than the one "
+                     "that checked these decisions, so they count as not run.")
+    return lines
 
 
 def _minutes(wall_ms: float | None) -> str:
@@ -85,7 +105,7 @@ def _counting(row: Mapping[str, Any], tested: Mapping[str, Any]) -> list[str]:
             "compiled code says so too. It still assumes that no exception leaves that function where one could.",
             "- (d) is about callers only. It leaves out part of the refutations that rest on judged callers.",
             "- (b), (c) and (d) also leave out wrong refutations, so they can look better than (a).",
-            f"- {_description_test(tested)}", f"- {_ruled_out_test(tested)}"]
+            f"- {_description_test(tested)}", f"- {_ruled_out_test(tested)}", *_agents(tested["agents"])]
 
 
 def _verdict(name: str, row: Mapping[str, Any], tested: Mapping[str, Any]) -> list[str]:
@@ -224,7 +244,8 @@ def render(result: Mapping[str, Any]) -> str:
               f"- Planted false facts about callers: {facts['wrong']} tried"
               + (f", {facts['wrong_accepted']} accepted by the checking agent" if facts["wrong"] else ""),
               f"- Planted wrong descriptions of functions: {_description_test(tested)}",
-              f"- Planted false statements that no caller passes an input: {_ruled_out_test(tested)}", ""]
+              f"- Planted false statements that no caller passes an input: {_ruled_out_test(tested)}",
+              *_agents(tested["agents"]), ""]
     if harder:
         lines[-1:] = ["- Harder Smoke C++ cases, real ones wrongly refuted: "
                       f"{_share(harder['certain']['share_of_real_wrongly_refuted'])}", ""]
@@ -302,9 +323,12 @@ def render(result: Mapping[str, Any]) -> str:
             for name, part in inputs["by_passed_by"].items()))
     for row in result["lists"]:
         lines += _list(row)
+    if result.get("no_result"):
+        lines += ["", "## Runs that are no result", ""]
+        lines += [f"- {row['list_id']}, {row['run_id']}: {row['no_result']}" for row in result["no_result"]]
     if result.get("exposures"):
         lines += ["", "## Who saw a list before the pipeline ran", ""]
-        lines += [f"- {row['list_id']}, {row['date']}: {row['who']} {row['saw']}" for row in result["exposures"]]
+        lines += [f"- {'all lists' if row['list_id'] == 'all' else row['list_id']}, {row['date']}: {row['who']} {row['saw']}" for row in result["exposures"]]
     return "\n".join(lines).rstrip() + "\n"
 
 

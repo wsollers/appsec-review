@@ -59,9 +59,15 @@ class StepResult(StrEnum):
 
 
 class TryResult(StrEnum):
-    """How one model call for a proof ended. ``gave_up`` means that the agent said it cannot be proved."""
+    """How one model call for a proof ended.
+
+    ``accepted`` is the finished proof. ``kept`` lemmas compile and later answers can use them, which is
+    no evidence yet. ``gave_up`` means that the agent said it cannot be proved.
+    """
 
     ACCEPTED = "accepted"
+    KEPT = "kept"
+    ASKED_FOR_LEMMAS = "asked_for_lemmas"
     REFUSED = "refused"
     GAVE_UP = "gave_up"
     BAD_ANSWER = "bad_answer"
@@ -96,15 +102,19 @@ def _read_use(read: Fields) -> LeanUse:
 class ProofTry:
     """One model call and what the checker said about the proof in its answer.
 
+    ``function`` is the module of the model that the lemmas are about. ``compiled_lemmas`` counts those of
+    the answer that compile, which can be some of a refused one.
     ``usage_reported`` is false when the provider gave no token counts; the counts are then zero.
     ``folder`` holds the request, the answer and the checker's output in ``lean_determination_tool_io``.
     """
 
     number: int
+    function: str
     result: TryResult
     refusal: Refusal | None
     explanation: str
     proof_source_sha256: str | None
+    compiled_lemmas: int
     cost: Cost
     lean: LeanUse
     usage_reported: bool
@@ -116,14 +126,15 @@ class ProofTry:
     def from_mapping(cls, raw: object, where: str) -> ProofTry:
         read = Fields(raw, where)
         result = cls(
-            read.integer("number", 1), read.enum("result", TryResult),
+            read.integer("number", 1), read.lean_name("function"), read.enum("result", TryResult),
             read.optional("refusal", lambda name: read.enum(name, Refusal)), read.text("explanation", 20_000),
-            read.optional("proof_source_sha256", read.sha256), read_cost(read), _read_use(read),
-            read.boolean("usage_reported"), read.text("provider"), read.text("model"), read.text("folder"))
+            read.optional("proof_source_sha256", read.sha256), read.integer("compiled_lemmas"), read_cost(read),
+            _read_use(read), read.boolean("usage_reported"), read.text("provider"), read.text("model"), read.text("folder"))
         read.done()
         if (result.refusal is not None) != (result.result is TryResult.REFUSED):
             raise ValueError(f"{where} requires refusal exactly when the checker refused the proof")
-        if result.proof_source_sha256 is None and result.result in (TryResult.ACCEPTED, TryResult.REFUSED):
+        if result.proof_source_sha256 is None and result.result in (
+                TryResult.ACCEPTED, TryResult.KEPT, TryResult.REFUSED):
             raise ValueError(f"{where} was checked and must name the proof")
         return result
 

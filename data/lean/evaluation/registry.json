@@ -87,6 +87,12 @@
     {
       "list_id": "smoke-cpp-r0",
       "date": "2026-12-23",
+      "who": "The design session",
+      "saw": "wrote the five weakness types that `f5ce11875` added to the pipeline's mapping, after it had read this list without labels on 2026-12-22. By the coordinating session's account, that session ordered them at 10:33 UTC because new checks covered them, before it asked for or learned the numbers recorded below."
+    },
+    {
+      "list_id": "smoke-cpp-r0",
+      "date": "2026-12-23",
       "who": "The session that writes the recursion model",
       "saw": "saw that the list has an entry with CWE-674, and by its account no function, place or description. Its model was already committed."
     },
@@ -107,6 +113,54 @@
       "date": "2026-12-23",
       "who": "The session that builds global variables",
       "saw": "had this list on its branch for a time, and by its account did not open the evaluation folder."
+    },
+    {
+      "list_id": "smoke-cpp-r0",
+      "date": "2026-12-23",
+      "who": "The coordinating session",
+      "saw": "asked the evaluator how many findings on this list have neither a rule nor a CWE that the pipeline maps. It learned the number, but not which findings or CWEs they are. It then had the failure classes extended, so that a finding whose CWE is not mapped can be decided too. That change is general and applies to every target."
+    },
+    {
+      "list_id": "ddnet-fix-history-r0",
+      "date": "2026-12-23",
+      "who": "The coordinating session",
+      "saw": "asked the evaluator how many findings on this list have neither a rule nor a CWE that the pipeline maps. It learned the number, but not which findings or CWEs they are. It then had the failure classes extended, so that a finding whose CWE is not mapped can be decided too. That change is general and applies to every target."
+    },
+    {
+      "list_id": "smoke-cpp-hard-r0",
+      "date": "2026-12-23",
+      "who": "The coordinating session",
+      "saw": "asked the evaluator how many findings on this list have neither a rule nor a CWE that the pipeline maps. It learned the number, but not which findings or CWEs they are. It then had the failure classes extended, so that a finding whose CWE is not mapped can be decided too. That change is general and applies to every target."
+    },
+    {
+      "list_id": "smoke-cpp-r0",
+      "date": "2026-12-23",
+      "who": "The session that works on the determination job (D5)",
+      "saw": "saw four file names from the evaluation folder in a listing early in its trial, and by the coordinating session's account opened none of the files."
+    },
+    {
+      "list_id": "ddnet-fix-history-r0",
+      "date": "2026-12-23",
+      "who": "The session that works on the determination job (D5)",
+      "saw": "saw four file names from the evaluation folder in a listing early in its trial, and by the coordinating session's account opened none of the files."
+    },
+    {
+      "list_id": "all",
+      "date": "2026-12-23",
+      "who": "The session that writes the DDNet contracts for connections and the server",
+      "saw": "once saw a diff of the evaluation registry, with list names, snapshot IDs and hashes. By the coordinating session's account it saw no finding and no label."
+    },
+    {
+      "list_id": "all",
+      "date": "2026-12-23",
+      "who": "The session that compares models with the native code",
+      "saw": "saw the name and line count of the evaluation registry in a commit's file list. By the coordinating session's account it saw no finding and no label."
+    },
+    {
+      "list_id": "all",
+      "date": "2026-12-23",
+      "who": "The session that builds the decision report",
+      "saw": "saw a few lines of the scoring code and one line of the evaluation plan in search results. By the coordinating session's account it saw no finding and no label."
     }
   ],
   "third_party": [

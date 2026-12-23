@@ -4,9 +4,9 @@ from __future__ import annotations
 import json
 import re
 import threading
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, fields, replace
-from hashlib import sha256
+from functools import cached_property
 from pathlib import Path, PurePosixPath
 from types import SimpleNamespace
 from typing import Any
@@ -19,7 +19,7 @@ from appsec_review.jobs.job_lean_determination.job import UNIT_ID
 from appsec_review.jobs.job_lean_determination.records import ClaimRow, DeterminationRoundItems, FactRow
 from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.bundle import RoundBundle, complete_bundle, save_bundle
-from appsec_review.lean.determination.checker import ProofCheck, ProofChecker, Refusal
+from appsec_review.lean.determination.checker import Compiled, ProofCheck, ProofChecker, ProofModule, Refusal
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.counterexample import (
@@ -39,6 +39,7 @@ from appsec_review.lean.determination.result import (
     DeterminationResult,
     NamedValue,
     ProofEvidence,
+    ProofPart,
     SatisfiabilityCheck,
     SensitivityCheck,
 )
@@ -50,7 +51,7 @@ from appsec_review.lean.determination.rounds import (
 )
 from appsec_review.lean.determination.run_record import SavedRun, UncoveredClaims, record_run, save_run
 from appsec_review.lean.determination.statement_check import StatementCheck
-from appsec_review.lean.extract.library import support_digest
+from appsec_review.lean.extract.library import IMPORT, support_digest
 from appsec_review.observability import EventLog
 from appsec_review.runtime import JobContext
 from appsec_review.runtime.artifacts import (
@@ -78,8 +79,8 @@ from tests.unit.lean_determination.examples import (
 from tests.unit.lean_determination.scenes import Scene
 
 OUT_OF_BOUNDS = V.ModelErrorKind.OUT_OF_BOUNDS_READ
-ANSWER = "appsec-review/lean-proof-answer/1"
-PROOF = "theorem statement_holds : stated := by\n  omega"
+ANSWER = "appsec-review/lean-proof-answer/2"
+PROOF = "by\n  omega"
 
 
 def target(**changes: Any) -> Target:
@@ -126,6 +127,22 @@ class CompiledTwice(Target):
         return self._scene.manifest
 
 
+class Calling(Target):
+    """A target in which each model imports those of the functions it calls, as generated models do."""
+
+    @classmethod
+    def of(cls, place: Target) -> Calling:
+        return cls(**_settings(place))
+
+    @cached_property
+    def manifest(self) -> ModelManifest:
+        made = super().manifest
+        digests = {row.module: sha(_module(self, row.module)) for row in made.modules}
+        return closed(replace(
+            made, modules=tuple(replace(row, sha256=digests[row.module]) for row in made.modules),
+            functions=tuple(replace(row, model_sha256=digests[f"Model.t.{row.function_id}"]) for row in made.functions)))
+
+
 def edited(place: Target, name: str, **settings: Any) -> Target:
     """The next snapshot, in which one function was compiled to something else."""
     row = next(row for row in place.functions if row.linkage_name == name)
@@ -138,12 +155,42 @@ def finding(place: Target, number: int = 1, **changes: Any) -> Claim:
                            "locations": (SourceLocation(PATH, 7, 7),), **changes})
 
 
-def proves(text: str = PROOF, rationale: str = "The bounds follow.") -> ModelResult:
-    return reply({"schema": ANSWER, "answer": "proof", "proof": text, "missing": None, "rationale": rationale})
+def answered(answer: str, **changes: Any) -> dict[str, Any]:
+    return {"schema": ANSWER, "answer": answer, "definitions": None, "lemmas": [], "more": False, "needs": [],
+            "missing": None, "rationale": "The bounds follow.", **changes}
+
+
+def lemma(name: str, proof: str = PROOF, statement: str | None = ": 1 < 2", offered: bool = True) -> dict[str, Any]:
+    return {"name": name, "statement": statement, "proof": proof, "offered": offered}
+
+
+def lemmas(*rows: dict[str, Any], **changes: Any) -> ModelResult:
+    return reply(answered("lemmas", lemmas=list(rows), **changes))
+
+
+def proves(proof: str = PROOF, *before: dict[str, Any], **changes: Any) -> ModelResult:
+    """The proof of the statement, with lemmas ``before`` it."""
+    return lemmas(*before, lemma("statement_holds", proof, None, False), **changes)
+
+
+def needs(*names: str, what: str = "It returns.") -> ModelResult:
+    return reply(answered("needs", needs=[{"function": f"Model.t.{name}", "lemma": what} for name in names]))
 
 
 def gives_up(missing: str = "Nothing bounds n.") -> ModelResult:
-    return reply({"schema": ANSWER, "answer": "gave_up", "proof": None, "missing": missing, "rationale": "Tried."})
+    return reply(answered("gave_up", missing=missing))
+
+
+def is_about(task: Mapping[str, Any], name: str) -> bool:
+    """Whether the writer is asked to prove a statement about this function."""
+    return "statement" in task and re.search(rf"\b{name}\b", task["statement"]["meaning"][1]) is not None
+
+
+def error_in(text: str, name: str, message: str = "unsolved goals") -> str:
+    """What Lean says when the proof of one lemma in a module is wrong."""
+    module, lines = re.search(r"^namespace Lemmas\.(\S+)", text, re.M)[1], text.split("\n")
+    line = next(number for number, row in enumerate(lines, 1) if row.startswith(f"theorem {name} ")) + 2
+    return f"/scratch/AppsecReviewProof/{module}.lean:{line}:2: error: {message}"
 
 
 class Writer:
@@ -175,7 +222,7 @@ def broken(tool: str, function_id: str, name: str) -> dict[str, Any]:
     error, mark = OSError(f"the {tool} is gone"), f"  -- {function_id}"
 
     def write(task: Mapping[str, Any]) -> ModelResult | Exception:
-        if not re.search(rf"\b{name}\b", task["statement"]["meaning"][1]):
+        if not is_about(task, name):
             return proves()
         return error if tool == "model" else proves(PROOF + mark)
 
@@ -205,6 +252,7 @@ class Workbench:
     refuses: Callable[[str], str | tuple[Refusal, str] | Exception | None] = lambda source: None
     used: list[tuple[str, str]] = field(default_factory=list)
     entries: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    statements: set[str] = field(default_factory=set)
     closed: bool = False
 
     def execute(self) -> None:
@@ -252,17 +300,29 @@ class Workbench:
         return self.tried(statement)
 
     def prepare(self, statement: Any) -> Any:
+        self.statements.add(statement.statement.module)
         return statement
 
-    def check(self, question: Any, theorem: str, proof: str) -> ProofCheck:
+    def check(self, question: Any, theorem: str, proof: Sequence[ProofModule]) -> ProofCheck:
         self._run("check", question.function_id)
-        said, log = self.refuses(proof), self._log("check.json")
+        refusal, said = self._verdict(proof[-1])
+        parts = tuple(ProofPart(row.name, row.sha256) for row in _reached(proof))
+        evidence = None if refusal else ProofEvidence(
+            question.ref.sha256, theorem, parts, None, True, True, (), self.checker, sha("log"))
+        return ProofCheck(evidence, refusal, said, self._log("check.json"), sha("log"))
+
+    def compile_module(self, question: Any, proof: Sequence[ProofModule]) -> Compiled:
+        self._run("compile", proof[-1].name)
+        used = {name for row in _reached(proof) for name in IMPORT.findall(row.text)}
+        assert question is not None or not used & self.statements, "without a statement none can be imported"
+        refusal, said = self._verdict(proof[-1])
+        return Compiled(refusal, proof[-1].name if refusal else None, said, self._log("compile.json"), sha("log"))
+
+    def _verdict(self, module: ProofModule) -> tuple[Refusal | None, str]:
+        said = self.refuses(module.text)
         if isinstance(said, Exception):
             raise said
-        refusal, said = said if isinstance(said, tuple) else (Refusal.DOES_NOT_COMPILE if said else None, said)
-        evidence = ProofEvidence(question.ref.sha256, theorem, sha256(proof.encode()).hexdigest(), True, True, (),
-                                 self.checker, sha("log")) if said is None else None
-        return ProofCheck(evidence, refusal, said or "", log, sha("log"))
+        return said if isinstance(said, tuple) else (Refusal.DOES_NOT_COMPILE if said else None, said or "")
 
     def fact_proof(self, *args: Any) -> FactProof:
         return ProofChecker.fact_proof(SimpleNamespace(tool=self.checker), *args)
@@ -272,6 +332,17 @@ class Workbench:
         path = self.logs / f"{threading.get_ident()}-{name}"
         path.write_text(json.dumps({"log": name}))
         return path
+
+
+def _reached(modules: Sequence[ProofModule]) -> list[ProofModule]:
+    """The last module and those it needs. Each one may only import earlier ones."""
+    named, found = {modules[-1].name}, []
+    for row in reversed(modules):
+        if row.name in named:
+            found.append(row)
+            named |= set(IMPORT.findall(row.text))
+    assert named & {row.name for row in modules} == {row.name for row in found}
+    return found[::-1]
 
 
 def satisfiable(statement: Any, exercised: bool = True) -> SatisfiabilityCheck:
@@ -371,7 +442,9 @@ def _module(place: Target, name: str) -> str:
     key = name.removeprefix("Model.t.")
     if isinstance(place, CompiledTwice):
         return name if key == "parse_b" else _module(place.once, name)
-    return f"model {place.graph.digest(V.DependencyKind.FUNCTION_CLOSURE, place.graph.rows[key].key)}" + (
+    calls = place.graph.rows[key].callees if isinstance(place, Calling) else ()
+    imports = "".join(f"import Model.t.{callee}\n" for callee in calls)
+    return imports + f"model {place.graph.digest(V.DependencyKind.FUNCTION_CLOSURE, place.graph.rows[key].key)}" + (
         " rewritten" * (key in place.rewritten))
 
 
@@ -448,7 +521,7 @@ class Ran:
         facts = [row for row in self.items.facts if row.contract_id == place.component]
         named = {ref for row in facts for ref in (row.statement, row.proof)}
         proofs = [row for row in self.fact_proofs if row.ref in named]
-        used = {row.proof.proof_source_sha256 for row in (*results, *proofs) if row.proof is not None}
+        used = {key for row in (*results, *proofs) if row.proof is not None for key in row.proof.source_sha256s}
         items = (*(row.item for row in self.items.claims if mine), *(row.item for row in facts))
         before = previous.inventory if previous else None
         record = MaintenanceRound(
