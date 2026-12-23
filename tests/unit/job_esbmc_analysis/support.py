@@ -1,4 +1,4 @@
-"""ESBMC 8.9 output recorded for two small sources, and an executor that replays it.
+"""ESBMC 8.9 output recorded for a few small sources, and an executor that replays it.
 
 ``python -m tests.unit.job_esbmc_analysis.support`` records it again with the local image. Do that
 when the harness, the options or the ESBMC version change what a check prints.
@@ -22,7 +22,8 @@ IMAGE = "sha256:" + "e" * 64
 #: Lines inside each recorded function, where a scanner finding would point.
 LINES = {"f": ("main.c", 2), "read_at": ("unit.c", 9), "read_at_fixed": ("unit.c", 16), "set_tag": ("unit.c", 22),
          "find_marker": ("unit.c", 29), "mix": ("unit.c", 38), "pick": ("unit.c", 47),
-         "push": ("unit.cpp", 10), "last": ("unit.cpp", 19), "at": ("unit.cpp", 24)}
+         "push": ("unit.cpp", 10), "last": ("unit.cpp", 19), "at": ("unit.cpp", 24),
+         "last_byte": ("outside.cpp", 5), "scaled": ("outside.cpp", 10)}
 
 
 def settings(**overrides: Any) -> EsbmcSettings:
@@ -120,13 +121,13 @@ def _trimmed(key: str, text: str) -> str:
     """Drop solver progress, and the library's own entries from the two listings."""
     if key.endswith(" symbols"):
         blocks = re.split(r"(?=^Symbol\.+: )", text, flags=re.M)
-        keep = [block for block in blocks if re.search(r"unit\.c|main\.c|Window|@F@(?:%s|use|lookup)\b" % "|".join(LINES),
-                                                       block.split("\n", 1)[0])]
+        own = re.compile(r"unit\.c|main\.c|Window|@scale$|@F@(?:%s|use|lookup)\b" % "|".join(LINES))
+        keep = [block for block in blocks if own.search(block.split("\n", 1)[0])]
         return "".join(re.sub(r"^Value\.*:.*?(?=^\w[\w ]*\.+:)", "", block, flags=re.M | re.S) for block in keep)
     if key.endswith(" goto"):
         bar = "^" * 44
         return "".join(f"{bar}\n{part.strip(chr(10))}\n" for part in text.split(bar)
-                       if "/target/source/" in part)
+                       if "/target/source/" in part and "\n__ESBMC_main (" not in part)
     return _PROGRESS.sub("", text)
 
 
@@ -134,7 +135,7 @@ def record(tmp_path: Path) -> None:
     from appsec_review.container_runtime.catalog import load_catalog
     from appsec_review.container_runtime.executor import ContainerExecutor
     answers: dict[str, list[Any]] = {}
-    for name in ("main.c", "unit.c", "unit.cpp"):
+    for name in ("main.c", "unit.c", "unit.cpp", "outside.cpp"):
         scope, row, unit = unit_fixture(tmp_path / name.replace(".", "-"), name)
         root = unit.job.repository_root
         real = ContainerExecutor(load_catalog(root), unit.job.run_root)
