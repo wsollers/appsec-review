@@ -86,7 +86,8 @@ PRODUCES = (
 TOPOLOGY = {"generate": ("component_models",)}
 UNIT_ID = "generate.component_models"
 COMPILER = "clang++-18"
-RETRYABLE = (ImageUnavailableError, LeanBuildError, CaptureError, OSError)
+# Failures of a tool or of the host. A file or a model that a compiler rejects is not one of them.
+FIXED_BY_OPERATOR = (ImageUnavailableError, LeanBuildError, CaptureError, OSError)
 # The plan for models and assumptions does not read the settings or environment of a decision.
 NOT_A_DECISION = "0" * 64
 
@@ -143,6 +144,7 @@ class _Generation:
     gaps: list[dict[str, Any]] = field(default_factory=list)
     folders: dict[tuple[str, str], str] = field(default_factory=dict)
     lean: LeanTools | None = None
+    host_failures: list[str] = field(default_factory=list)
 
     @property
     def job(self) -> JobContext:
@@ -185,14 +187,24 @@ class _Generation:
             (folder / f"{len(list(folder.iterdir())):04d}.txt").write_text(traceback.format_exc(), encoding="utf-8")
             lost = [row for row in contracts if self.components[row.contract_id]["status"] != "generated"]
             for row in lost:
-                self.lose(row, f"{what} failed: {reason}", isinstance(error, RETRYABLE))
+                self.lose(row, f"{what} failed: {reason}")
             if not lost:
-                self.gap(f"{what} failed: {reason}", retryable=isinstance(error, RETRYABLE))
+                self.gap(f"{what} failed: {reason}")
+            self.blame(error, f"{what}: {reason}")
 
-    def lose(self, contract: ComponentContract, reason: str, retryable: bool = False,
-             code: GapCode = GapCode.OUTPUT_MISSING) -> None:
+    def lose(self, contract: ComponentContract, reason: str, code: GapCode = GapCode.OUTPUT_MISSING) -> None:
         self.components[contract.contract_id].update(status="failed", reason=reason[:4000])
-        self.gap(f"component {contract.contract_id} has no model: {reason}", contract.contract_id, code, retryable)
+        self.gap(f"component {contract.contract_id} has no model: {reason}", contract.contract_id, code)
+
+    def blame(self, error: Exception, what: str) -> None:
+        if isinstance(error, FIXED_BY_OPERATOR):
+            self.host_failures.append(what)
+
+    def ask_for_a_retry(self) -> None:
+        """Only a job without any model is worth repeating. A repeat makes every later Lean job run again."""
+        if self.host_failures and all(row["status"] != "generated" for row in self.components.values()):
+            self.gap(f"no component has a model because a tool or the host failed; resume the run after fixing it: "
+                     f"{self.host_failures[0]}", code=GapCode.OUTPUT_MISSING, retryable=True)
 
     # Build profiles
 
@@ -205,7 +217,8 @@ class _Generation:
             _, scopes, unavailable = self.scope_loader(self.run_root)
         except (OSError, ValueError) as error:
             for contract in contracts:
-                self.lose(contract, f"the C++ build output cannot be used: {error}", True, GapCode.INPUT_UNAVAILABLE)
+                self.lose(contract, f"the C++ build output cannot be used: {error}", GapCode.INPUT_UNAVAILABLE)
+            self.blame(error, f"the C++ build output: {error}")
             return
         for case, reason in sorted(unavailable.items()):
             self.gap(f"C++ project {case} was not built: {reason}", case, GapCode.INPUT_UNAVAILABLE)
@@ -214,7 +227,7 @@ class _Generation:
             try:
                 profiles[contract.build_profile].append((choose_scope(scopes, contract), contract))
             except ValueError as error:
-                self.lose(contract, str(error), code=GapCode.INPUT_UNAVAILABLE)
+                self.lose(contract, str(error), GapCode.INPUT_UNAVAILABLE)
         for name, rows in sorted(profiles.items()):
             scope = rows[0][0]
             for other, contract in rows:
@@ -398,6 +411,7 @@ def _generate(unit: UnitContext, native_factory: NativeFactory, lean_factory: Le
         run.gap(problem, code=GapCode.INPUT_UNAVAILABLE)
     if selection.contracts:
         run.generate(selection.contracts)
+        run.ask_for_a_retry()
     status = (ProducerStatus.COMPLETED_WITH_GAPS if run.gaps else ProducerStatus.COMPLETED if selection.contracts
               else ProducerStatus.NOT_APPLICABLE)
     known = {contract.contract_id for contract in selection.contracts}

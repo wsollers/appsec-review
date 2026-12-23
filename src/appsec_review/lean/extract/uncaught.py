@@ -48,7 +48,6 @@ REPLACEABLE = re.compile(
 _NAMES_ONLY = re.compile(r"\s*\.(?:globl|global|weak|hidden|symver)\s[^;\\]*")
 _ASSEMBLY = re.compile(r'\basm [^"]*"([^"]*)"')
 SET_TERMINATE = "_ZSt13set_terminatePFvvE"
-_SAID_TO_END = "returns or ends"
 
 
 @dataclass(frozen=True)
@@ -356,14 +355,14 @@ def _pad(instrs: list[Instr]) -> UncaughtKind | None:
 
 
 def caught(contract: ComponentContract, manifest: ModelManifest) -> Iterator[str]:
-    """Where a contract says that a call returns or ends the program, and an exception from it may do neither."""
+    """Where a description leaves out exceptions as the end of the program, and one of them may not be."""
     for item in contract.assumptions:
-        if (item.lean_expr or "").split(";")[0].strip() != _SAID_TO_END:
+        if not item.ends_by_exception:
             continue
         for program in manifest.uncaught_exceptions:
             row = program.of(item.assumption_id)
             reasons = [reason for reason in row.reasons if reason.kind is not UncaughtKind.NOT_CALLED] if row else []
             if reasons:
                 text = [reason.detail + (f" ({reason.source_path}:{reason.line})" if reason.line else "") for reason in reasons]
-                yield (f"{item.assumption_id} says that a call returns or ends the program. In {program.program_id} an "
-                       f"exception from it may not end the program at once: {' '.join(text)}")
+                yield (f"{item.assumption_id} leaves out exceptions because they end the program. In {program.program_id} "
+                       f"one may not end it at once: {' '.join(text)}")

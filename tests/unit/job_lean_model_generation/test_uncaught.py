@@ -167,7 +167,7 @@ def test_the_manifest_has_the_answers_for_its_functions_and_its_assumptions(tmp_
     code = Code(tmp_path, {"a.cpp": f"main {tries('serve', CATCHES)}\nserve call low recv\nlow and 1\nother call low\n"},
                 ("serve", "other"))
     raw = fakes.describing(code.draft, "low", "recv")
-    raw["assumptions"][-1]["lean_expr"] = "returns or ends; ensures result.toInt = 1"
+    raw["assumptions"][-1]["ends_by_exception"] = True
     contract = ComponentContract.from_mapping({**raw, "programs": programs("a")})
     manifest = code.manifest(contract)
     item, = manifest.uncaught_exceptions
@@ -180,8 +180,8 @@ def test_the_manifest_has_the_answers_for_its_functions_and_its_assumptions(tmp_
     assert closed(manifest) == manifest
 
     text, = caught(contract, manifest)
-    assert text == ("external:recv says that a call returns or ends the program. In a an exception from it may not end the "
-                    "program at once: main has a handler for exceptions from its call of serve. (a.cpp:1)")
+    assert text == ("external:recv leaves out exceptions because they end the program. In a one may not end it at once: "
+                    "main has a handler for exceptions from its call of serve. (a.cpp:1)")
     wrong = replace(manifest, uncaught_exceptions=(ProgramExceptions("b", "b.cpp", (
         replace(item.functions[0], function_id="lost"),)),))
     assert check_manifest(wrong, contract) == (

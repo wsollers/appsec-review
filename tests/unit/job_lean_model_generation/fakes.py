@@ -148,9 +148,13 @@ class FakeNative:
 
 @dataclass
 class FakeLean:
-    """Accepts every module, except those whose text contains a word of ``refuse``."""
+    """Accepts every module, except those whose text contains a word of ``refuse``.
+
+    For the components of ``without`` the Lean image is missing.
+    """
 
     refuse: Collection[str] = ()
+    without: Collection[str] = ()
     compiled: list[str] = field(default_factory=list)
     tool_id: str = "tool-lean"
 
@@ -159,6 +163,8 @@ class FakeLean:
 
     def execute(self, argv: Sequence[str], *, target_mount_dir: Path, scratch_dir: Path,
                 environment: Mapping[str, str]) -> LeanCommandOutcome:
+        if set(self.without) & set(scratch_dir.parts):
+            return LeanCommandOutcome(False, "image_unavailable", None, "", "", "no such image")
         for level in sorted((scratch_dir / "build").glob("level-*")):
             for name in level.read_text().split():
                 text, out = (scratch_dir / f"{name}.lean").read_text(), scratch_dir / "out" / name
