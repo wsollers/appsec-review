@@ -922,6 +922,30 @@ def _preflight_runtime_environments(unit: UnitContext, scopes: Sequence[CodeQLSc
         f"(preinstalled_undeclared={settings.preinstalled_undeclared}): " + "; ".join(entries))
 
 
+# Names in a scope's scratch folder that the steps after the database step create, read or delete,
+# and how many folder levels below each one they use by name.
+_LATER_STEP_NAMES = {"database-checkpoint.json": 0, "executions": 1, "export": 0,
+                     "export-checkpoint.json": 0, "exports": 0, "queries": 2}
+
+
+def _linked_step_names(scope_root: Path) -> list[str]:
+    """Names of later steps where the database container, which can write here too, left a link.
+
+    A folder that cannot be listed counts too, because a link inside it would go unseen.
+    """
+    def linked(path: Path, levels: int) -> bool:
+        if path.is_symlink():
+            return True
+        if not levels or not path.is_dir():
+            return False
+        try:
+            return any(linked(child, levels - 1) for child in path.iterdir())
+        except PermissionError:
+            return True
+
+    return [name for name, levels in _LATER_STEP_NAMES.items() if linked(scope_root / name, levels)]
+
+
 def _database_one(unit: UnitContext, scope: CodeQLScope,
                   receipts: Mapping[str, Mapping[str, Any]]) -> Mapping[str, Any]:
     from uuid import uuid4
@@ -1000,11 +1024,14 @@ def _database_one(unit: UnitContext, scope: CodeQLScope,
                           database_identity=identity, image_id=image.image_id)
     result = executor.execute("database", tuple(argv), scratch_root=root)
     shutil.rmtree(root / "workspace", ignore_errors=True)
-    safety.failed_result(result.timed_out or result.exit_code != 0,
+    failed = result.timed_out or result.exit_code != 0
+    linked = [] if failed else _linked_step_names(root)
+    safety.failed_result(failed or bool(linked),
                          "CodeQL database creation failed", action="codeql.database")
-    status = "FAILED" if result.timed_out or result.exit_code != 0 else "SUCCEEDED"
+    status = "FAILED" if failed or linked else "SUCCEEDED"
     gaps = (["CodeQL database creation timed out"] if result.timed_out else
-            [f"CodeQL database creation exited {result.exit_code}"] if result.exit_code != 0 else [])
+            [f"CodeQL database creation exited {result.exit_code}"] if result.exit_code != 0 else
+            [f"CodeQL database creation left a link or unreadable folder at {name}" for name in linked])
     execution = _execution_artifact(unit, root, "database")
     unit.job.events.write("TOOL_INVOCATION_COMPLETED", unit_id=unit.unit_id, tool_id="codeql", tool_invocation_id=invocation,
                           **_metrics_scope(scope), action="database",

@@ -90,13 +90,15 @@ def test_pointers_are_never_used_without_a_condition(contract: ComponentContract
 
 @contracts
 def test_what_the_component_guarantees_can_be_restated_after_a_call(contract: ComponentContract) -> None:
-    """Such a fact is to be proved, not assumed, so it may only be about the object the functions share."""
+    """Such a fact is to be proved, not assumed, so it is about one object, named by one pointer."""
     own = {row.assumption_id for row in contract.assumptions if row.guarantor is V.Guarantor.COMPONENT_OWNER}
     for function in contract.functions:
         for need in function.preconditions:
             if own & set(need.assumption_ids):
                 assert set(need.assumption_ids) <= own, need.precondition_id
-                assert parameters_of(condition(need.lean_expr, scope(contract, function))) == {"this_"}
+                here = scope(contract, function)
+                named = parameters_of(condition(need.lean_expr, here))
+                assert sum(kind == "Ptr" and name in named for name, kind in here.parameters) == 1, need.precondition_id
 
 
 @contracts

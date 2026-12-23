@@ -559,6 +559,22 @@
           ]
         },
         {
+          "precondition_id": "key-text",
+          "statement": "key is not empty and contains no zero byte.",
+          "lean_expr": "terminated(ptr(key)) ∧ strlen(ptr(key)) = u64(key + 8) ∧ 1 ≤ u64(key + 8)",
+          "assumption_ids": [
+            "receipt-key-text"
+          ]
+        },
+        {
+          "precondition_id": "message-size",
+          "statement": "message holds at most 3 MiB.",
+          "lean_expr": "u64(message + 8) ≤ 0x300000",
+          "assumption_ids": [
+            "mac-message-size"
+          ]
+        },
+        {
           "precondition_id": "memory",
           "statement": "Every request for memory succeeds.",
           "lean_expr": "allocations_succeed",
@@ -588,8 +604,8 @@
         },
         {
           "precondition_id": "request-object",
-          "statement": "req is a live httplib::Request apart from the result.",
-          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(agg_result, 136, req, 224) ∧ separate(agg_result, 136, ptr(req), u64(req + 8) + 1) ∧ separate(agg_result, 136, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(agg_result, 136, ptr(req + 112), u64(req + 112 + 8) + 1)",
+          "statement": "req is a live httplib::Request with a body of at most 3 MiB, apart from the result.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(agg_result, 136, req, 224) ∧ separate(agg_result, 136, ptr(req), u64(req + 8) + 1) ∧ separate(agg_result, 136, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(agg_result, 136, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 120) ≤ 0x300000",
           "assumption_ids": [
             "json-request"
           ]
@@ -744,8 +760,8 @@
         },
         {
           "precondition_id": "request-object",
-          "statement": "req is a live httplib::Request apart from the result.",
-          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(agg_result, 136, req, 224) ∧ separate(agg_result, 136, ptr(req), u64(req + 8) + 1) ∧ separate(agg_result, 136, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(agg_result, 136, ptr(req + 112), u64(req + 112 + 8) + 1)",
+          "statement": "req is a live httplib::Request with a body of at most 3 MiB, apart from the result.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(agg_result, 136, req, 224) ∧ separate(agg_result, 136, ptr(req), u64(req + 8) + 1) ∧ separate(agg_result, 136, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(agg_result, 136, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 120) ≤ 0x300000",
           "assumption_ids": [
             "json-request"
           ]
@@ -909,6 +925,30 @@
           ]
         },
         {
+          "precondition_id": "key-text",
+          "statement": "hmac_key is not empty and contains no zero byte.",
+          "lean_expr": "terminated(ptr(hmac_key)) ∧ strlen(ptr(hmac_key)) = u64(hmac_key + 8) ∧ 1 ≤ u64(hmac_key + 8)",
+          "assumption_ids": [
+            "ticket-key-text"
+          ]
+        },
+        {
+          "precondition_id": "text-size",
+          "statement": "region and playlist each hold at most 3 MiB.",
+          "lean_expr": "u64(region + 8) ≤ 0x300000 ∧ u64(playlist + 8) ≤ 0x300000",
+          "assumption_ids": [
+            "ticket-text-size"
+          ]
+        },
+        {
+          "precondition_id": "end-range",
+          "statement": "expires_at is between 600 and 2^40 + 600.",
+          "lean_expr": "600 ≤ expires_at.toInt ∧ expires_at.toInt ≤ 0x10000000258",
+          "assumption_ids": [
+            "ticket-end-range"
+          ]
+        },
+        {
           "precondition_id": "memory",
           "statement": "Every request for memory succeeds.",
           "lean_expr": "allocations_succeed",
@@ -958,6 +998,30 @@
           "assumption_ids": [
             "receipt-check-key-size"
           ]
+        },
+        {
+          "precondition_id": "key-text",
+          "statement": "hmac_key is not empty and contains no zero byte.",
+          "lean_expr": "terminated(ptr(hmac_key)) ∧ strlen(ptr(hmac_key)) = u64(hmac_key + 8) ∧ 1 ≤ u64(hmac_key + 8)",
+          "assumption_ids": [
+            "receipt-check-key-text"
+          ]
+        },
+        {
+          "precondition_id": "text-size",
+          "statement": "receipt_b64 and signature_hex each hold at most 3 MiB.",
+          "lean_expr": "u64(receipt_b64 + 8) ≤ 0x300000 ∧ u64(signature_hex + 8) ≤ 0x300000",
+          "assumption_ids": [
+            "receipt-text-size"
+          ]
+        },
+        {
+          "precondition_id": "clock-range",
+          "statement": "now_epoch is between 0 and 2^40.",
+          "lean_expr": "0 ≤ now_epoch.toInt ∧ now_epoch.toInt ≤ 0x10000000000",
+          "assumption_ids": [
+            "receipt-clock-range"
+          ]
         }
       ]
     },
@@ -984,6 +1048,14 @@
           "lean_expr": "aligned(sku_id, 8) ∧ u64(sku_id + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(sku_id), u64(sku_id + 8) + 1) ∧ separate(agg_result, 48, sku_id, 32) ∧ separate(agg_result, 48, ptr(sku_id), u64(sku_id + 8) + 1)",
           "assumption_ids": [
             "order-inputs"
+          ]
+        },
+        {
+          "precondition_id": "text-size",
+          "statement": "sku_id holds at most 3 MiB.",
+          "lean_expr": "u64(sku_id + 8) ≤ 0x300000",
+          "assumption_ids": [
+            "order-text-size"
           ]
         },
         {
@@ -1030,6 +1102,30 @@
           ]
         },
         {
+          "precondition_id": "key-text",
+          "statement": "secret is not empty and contains no zero byte.",
+          "lean_expr": "terminated(ptr(secret)) ∧ strlen(ptr(secret)) = u64(secret + 8) ∧ 1 ≤ u64(secret + 8)",
+          "assumption_ids": [
+            "webhook-secret-text"
+          ]
+        },
+        {
+          "precondition_id": "body-size",
+          "statement": "raw_body holds at most 3 MiB.",
+          "lean_expr": "u64(raw_body + 8) ≤ 0x300000",
+          "assumption_ids": [
+            "webhook-body-size"
+          ]
+        },
+        {
+          "precondition_id": "header-size",
+          "statement": "timestamp_header and signature_header each hold at most 70000 bytes.",
+          "lean_expr": "u64(timestamp_header + 8) ≤ 70000 ∧ u64(signature_header + 8) ≤ 70000",
+          "assumption_ids": [
+            "webhook-header-size"
+          ]
+        },
+        {
           "precondition_id": "memory",
           "statement": "Every request for memory succeeds.",
           "lean_expr": "allocations_succeed",
@@ -1070,6 +1166,22 @@
           "lean_expr": "u64(key + 8) ≤ 0x20000",
           "assumption_ids": [
             "receipt-key-size"
+          ]
+        },
+        {
+          "precondition_id": "key-text",
+          "statement": "key is not empty and contains no zero byte.",
+          "lean_expr": "terminated(ptr(key)) ∧ strlen(ptr(key)) = u64(key + 8) ∧ 1 ≤ u64(key + 8)",
+          "assumption_ids": [
+            "receipt-key-text"
+          ]
+        },
+        {
+          "precondition_id": "message-size",
+          "statement": "message holds at most 3 MiB.",
+          "lean_expr": "u64(message + 8) ≤ 0x300000",
+          "assumption_ids": [
+            "mac-message-size"
           ]
         },
         {
@@ -1132,16 +1244,24 @@
       "preconditions": [
         {
           "precondition_id": "handler-object",
-          "statement": "The handler object is live and holds a resolver function.",
-          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "statement": "The handler object is live, aligned storage for one std::function.",
+          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "handler-object"
+          ]
+        },
+        {
+          "precondition_id": "handler-resolver",
+          "statement": "The handler's copy of require_subject holds a function.",
+          "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
           "assumption_ids": [
             "handler-resolver"
           ]
         },
         {
           "precondition_id": "request-object",
-          "statement": "req is a live httplib::Request apart from res.",
-          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1)",
+          "statement": "req is a live httplib::Request apart from res, and the server's size limits hold.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
           "assumption_ids": [
             "economy-request"
           ]
@@ -1168,16 +1288,24 @@
       "preconditions": [
         {
           "precondition_id": "handler-object",
-          "statement": "The handler object is live and holds a resolver function.",
-          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "statement": "The handler object is live, aligned storage for one std::function.",
+          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "handler-object"
+          ]
+        },
+        {
+          "precondition_id": "handler-resolver",
+          "statement": "The handler's copy of require_subject holds a function.",
+          "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
           "assumption_ids": [
             "handler-resolver"
           ]
         },
         {
           "precondition_id": "request-object",
-          "statement": "req is a live httplib::Request apart from res.",
-          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1)",
+          "statement": "req is a live httplib::Request apart from res, and the server's size limits hold.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
           "assumption_ids": [
             "economy-request"
           ]
@@ -1204,16 +1332,24 @@
       "preconditions": [
         {
           "precondition_id": "handler-object",
-          "statement": "The handler object is live and holds a resolver function.",
-          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "statement": "The handler object is live, aligned storage for one std::function.",
+          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "handler-object"
+          ]
+        },
+        {
+          "precondition_id": "handler-resolver",
+          "statement": "The handler's copy of require_subject holds a function.",
+          "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
           "assumption_ids": [
             "handler-resolver"
           ]
         },
         {
           "precondition_id": "request-object",
-          "statement": "req is a live httplib::Request apart from res.",
-          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1)",
+          "statement": "req is a live httplib::Request apart from res, and the server's size limits hold.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
           "assumption_ids": [
             "economy-request"
           ]
@@ -1240,16 +1376,24 @@
       "preconditions": [
         {
           "precondition_id": "handler-object",
-          "statement": "The handler object is live and holds a resolver function.",
-          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "statement": "The handler object is live, aligned storage for one std::function.",
+          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "handler-object"
+          ]
+        },
+        {
+          "precondition_id": "handler-resolver",
+          "statement": "The handler's copy of require_subject holds a function.",
+          "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
           "assumption_ids": [
             "handler-resolver"
           ]
         },
         {
           "precondition_id": "request-object",
-          "statement": "req is a live httplib::Request apart from res.",
-          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1)",
+          "statement": "req is a live httplib::Request apart from res, and the server's size limits hold.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
           "assumption_ids": [
             "economy-request"
           ]
@@ -1276,16 +1420,24 @@
       "preconditions": [
         {
           "precondition_id": "handler-object",
-          "statement": "The handler object is live and holds a resolver function.",
-          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "statement": "The handler object is live, aligned storage for one std::function.",
+          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "handler-object"
+          ]
+        },
+        {
+          "precondition_id": "handler-resolver",
+          "statement": "The handler's copy of require_subject holds a function.",
+          "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
           "assumption_ids": [
             "handler-resolver"
           ]
         },
         {
           "precondition_id": "request-object",
-          "statement": "req is a live httplib::Request apart from res.",
-          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1)",
+          "statement": "req is a live httplib::Request apart from res, and the server's size limits hold.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
           "assumption_ids": [
             "economy-request"
           ]
@@ -1312,16 +1464,24 @@
       "preconditions": [
         {
           "precondition_id": "handler-object",
-          "statement": "The handler object is live and holds a resolver function.",
-          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "statement": "The handler object is live, aligned storage for one std::function.",
+          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "handler-object"
+          ]
+        },
+        {
+          "precondition_id": "handler-resolver",
+          "statement": "The handler's copy of require_subject holds a function.",
+          "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
           "assumption_ids": [
             "handler-resolver"
           ]
         },
         {
           "precondition_id": "request-object",
-          "statement": "req is a live httplib::Request apart from res.",
-          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1)",
+          "statement": "req is a live httplib::Request apart from res, and the server's size limits hold.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
           "assumption_ids": [
             "matchmaking-request"
           ]
@@ -1348,16 +1508,24 @@
       "preconditions": [
         {
           "precondition_id": "handler-object",
-          "statement": "The handler object is live and holds a resolver function.",
-          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "statement": "The handler object is live, aligned storage for one std::function.",
+          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "handler-object"
+          ]
+        },
+        {
+          "precondition_id": "handler-resolver",
+          "statement": "The handler's copy of require_subject holds a function.",
+          "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
           "assumption_ids": [
             "handler-resolver"
           ]
         },
         {
           "precondition_id": "request-object",
-          "statement": "req is a live httplib::Request apart from res.",
-          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1)",
+          "statement": "req is a live httplib::Request apart from res, and the server's size limits hold.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
           "assumption_ids": [
             "matchmaking-request"
           ]
@@ -1384,16 +1552,24 @@
       "preconditions": [
         {
           "precondition_id": "handler-object",
-          "statement": "The handler object is live and holds a resolver function.",
-          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "statement": "The handler object is live, aligned storage for one std::function.",
+          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "handler-object"
+          ]
+        },
+        {
+          "precondition_id": "handler-resolver",
+          "statement": "The handler's copy of require_subject holds a function.",
+          "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
           "assumption_ids": [
             "handler-resolver"
           ]
         },
         {
           "precondition_id": "request-object",
-          "statement": "req is a live httplib::Request apart from res.",
-          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1)",
+          "statement": "req is a live httplib::Request apart from res, and the server's size limits hold.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
           "assumption_ids": [
             "matchmaking-request"
           ]
@@ -1420,16 +1596,24 @@
       "preconditions": [
         {
           "precondition_id": "handler-object",
-          "statement": "The handler object is live and holds a resolver function.",
-          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+          "statement": "The handler object is live, aligned storage for one std::function.",
+          "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "handler-object"
+          ]
+        },
+        {
+          "precondition_id": "handler-resolver",
+          "statement": "The handler's copy of require_subject holds a function.",
+          "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
           "assumption_ids": [
             "handler-resolver"
           ]
         },
         {
           "precondition_id": "request-object",
-          "statement": "req is a live httplib::Request apart from res.",
-          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1)",
+          "statement": "req is a live httplib::Request apart from res, and the server's size limits hold.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
           "assumption_ids": [
             "matchmaking-request"
           ]
@@ -1464,8 +1648,8 @@
         },
         {
           "precondition_id": "request-object",
-          "statement": "req is a live httplib::Request apart from res.",
-          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1)",
+          "statement": "req is a live httplib::Request apart from res, and the server's size limits hold.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
           "assumption_ids": [
             "matchmaking-request"
           ]
@@ -1940,11 +2124,11 @@
     {
       "assumption_id": "json-request",
       "kind": "caller_obligation",
-      "statement": "req is a live httplib::Request, 224 bytes in the analysed build, that does not overlap the result. Its method, path and body are live strings. Only the POST handlers call parse_json_object and parse_json_body, each with the request that the HTTP server gave it. The client chooses every header and every byte of the body. The headers and parameters inside are valid containers as well, which no expression can say.",
+      "statement": "req is a live httplib::Request, 224 bytes in the analysed build, that does not overlap the result. Its method, path and body are live strings. Only the POST handlers call parse_json_object and parse_json_body, each with the request that the HTTP server gave it. The client chooses every header and every byte of the body, of which the server accepts at most 3 MiB. The headers and parameters inside are valid containers as well, which no expression can say.",
       "guarantor": "caller",
       "guarantor_detail": "The checkout, gift, redeem-receipt, ticket and heartbeat handlers",
       "formal_role": "hypothesis",
-      "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(agg_result, 136, req, 224) ∧ separate(agg_result, 136, ptr(req), u64(req + 8) + 1) ∧ separate(agg_result, 136, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(agg_result, 136, ptr(req + 112), u64(req + 112 + 8) + 1)",
+      "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(agg_result, 136, req, 224) ∧ separate(agg_result, 136, ptr(req), u64(req + 8) + 1) ∧ separate(agg_result, 136, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(agg_result, 136, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 120) ≤ 0x300000",
       "origin": "model",
       "source_refs": [
         "app/src/economy.cpp: register_economy_routes, the parse_json_object calls",
@@ -2201,7 +2385,7 @@
     {
       "assumption_id": "receipt-check-inputs",
       "kind": "caller_obligation",
-      "statement": "The four texts are live std::string objects that do not overlap the result. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. The redeem-receipt handler passes two strings of the client's JSON body as receipt and signature, so the client chooses their length and content. The test program passes constants and a receipt it signed itself. now_epoch may be any number. Only verify_store_receipt calls hex_decode and base64_decode_str, and only those call hex_nibble and b64_value.",
+      "statement": "The four texts are live std::string objects that do not overlap the result. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. The redeem-receipt handler passes two strings of the client's JSON body as receipt and signature, so the client chooses their length and content. The test program passes constants and a receipt it signed itself. Only verify_store_receipt calls hex_decode and base64_decode_str, and only those call hex_nibble and b64_value.",
       "guarantor": "caller",
       "guarantor_detail": "The redeem-receipt handler and the main function of the test program",
       "formal_role": "hypothesis",
@@ -2274,7 +2458,7 @@
     {
       "assumption_id": "ticket-inputs",
       "kind": "caller_obligation",
-      "statement": "The four texts are live std::string objects that do not overlap the result. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. The ticket handler passes two strings of the client's JSON body as region and playlist, so the client chooses their length and content. The test program passes constants. expires_at may be any number. Only mint_session_ticket calls base64url_encode and this hex_encode.",
+      "statement": "The four texts are live std::string objects that do not overlap the result. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. The ticket handler passes two strings of the client's JSON body as region and playlist, so the client chooses their length and content. The test program passes constants. Only mint_session_ticket calls base64url_encode and this hex_encode.",
       "guarantor": "caller",
       "guarantor_detail": "The ticket handler and the main function of the test program",
       "formal_role": "hypothesis",
@@ -2673,6 +2857,336 @@
       ]
     },
     {
+      "assumption_id": "receipt-key-text",
+      "kind": "caller_obligation",
+      "statement": "key is not empty and contains no zero byte. store_hmac_key copies the environment variable as zero-terminated text when it is set and not empty, and a constant otherwise. The test program passes a constant. Nothing here says that the key is secret, random or long.",
+      "guarantor": "caller",
+      "guarantor_detail": "store_hmac_key, whose result the callers pass on, and the main function of the test program",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(ptr(key)) ∧ strlen(ptr(key)) = u64(key + 8) ∧ 1 ≤ u64(key + 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/economy.cpp: store_hmac_key and its caller",
+        "app/src/economy_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_115hmac_sha256_rawERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_@app/src/economy.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN6camera23compute_hmac_sha256_hexERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_",
+          "sha256": "baad19b8d08e384af6a10a8f63dda9a93fbe9753d887396a7e52584198fdc76a"
+        }
+      ]
+    },
+    {
+      "assumption_id": "receipt-check-key-text",
+      "kind": "caller_obligation",
+      "statement": "hmac_key is not empty and contains no zero byte. store_hmac_key copies the environment variable as zero-terminated text when it is set and not empty, and a constant otherwise. The test program passes a constant. Nothing here says that the key is secret, random or long.",
+      "guarantor": "caller",
+      "guarantor_detail": "store_hmac_key, whose result the callers pass on, and the main function of the test program",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(ptr(hmac_key)) ∧ strlen(ptr(hmac_key)) = u64(hmac_key + 8) ∧ 1 ≤ u64(hmac_key + 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/economy.cpp: store_hmac_key and its caller",
+        "app/src/economy_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN6camera20verify_store_receiptERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_S7_l",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "ticket-key-text",
+      "kind": "caller_obligation",
+      "statement": "hmac_key is not empty and contains no zero byte. ticket_hmac_key copies the environment variable as zero-terminated text when it is set and not empty, and a constant otherwise. The test program passes a constant. Nothing here says that the key is secret, random or long.",
+      "guarantor": "caller",
+      "guarantor_detail": "ticket_hmac_key, whose result the callers pass on, and the main function of the test program",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(ptr(hmac_key)) ∧ strlen(ptr(hmac_key)) = u64(hmac_key + 8) ∧ 1 ≤ u64(hmac_key + 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/matchmaking.cpp: ticket_hmac_key and its caller",
+        "app/src/matchmaking_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN6camera19mint_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_lS7_",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "webhook-secret-text",
+      "kind": "caller_obligation",
+      "statement": "secret is not empty and contains no zero byte. webhook_secret copies the environment variable as zero-terminated text when it is set and not empty, and a constant otherwise. The test program passes a constant. Nothing here says that the key is secret, random or long.",
+      "guarantor": "caller",
+      "guarantor_detail": "webhook_secret, whose result the callers pass on, and the main function of the test program",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(ptr(secret)) ∧ strlen(ptr(secret)) = u64(secret + 8) ∧ 1 ≤ u64(secret + 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/matchmaking.cpp: webhook_secret and its caller",
+        "app/src/matchmaking_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN6camera22verify_partner_webhookERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_S7_l",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "order-text-size",
+      "kind": "caller_obligation",
+      "statement": "sku_id holds at most 3 MiB. The server of the analysed build accepts a body of at most 3 MiB, and a decoded JSON string is never longer than the text it came from. The test program passes far shorter texts.",
+      "guarantor": "caller",
+      "guarantor_detail": "The checkout handler and the main function of the test program, within the server's limits",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(sku_id + 8) ≤ 0x300000",
+      "origin": "model",
+      "source_refs": [
+        "third_party/studio_compat/httplib.h: Server::handle_connection",
+        "app/src/api.cpp: main, set_payload_max_length",
+        "app/src/media.hpp: archive_limit",
+        "app/src/economy.cpp: checkout handler",
+        "app/src/economy_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN6camera22compute_checkout_orderERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEl",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "ticket-text-size",
+      "kind": "caller_obligation",
+      "statement": "region and playlist each hold at most 3 MiB. The server of the analysed build accepts a body of at most 3 MiB, and a decoded JSON string is never longer than the text it came from. The test program passes far shorter texts.",
+      "guarantor": "caller",
+      "guarantor_detail": "The ticket handler and the main function of the test program, within the server's limits",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(region + 8) ≤ 0x300000 ∧ u64(playlist + 8) ≤ 0x300000",
+      "origin": "model",
+      "source_refs": [
+        "third_party/studio_compat/httplib.h: Server::handle_connection",
+        "app/src/api.cpp: main, set_payload_max_length",
+        "app/src/media.hpp: archive_limit",
+        "app/src/matchmaking.cpp: ticket handler",
+        "app/src/matchmaking_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN6camera19mint_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_lS7_",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "receipt-text-size",
+      "kind": "caller_obligation",
+      "statement": "receipt_b64 and signature_hex each hold at most 3 MiB. The server of the analysed build accepts a body of at most 3 MiB, and a decoded JSON string is never longer than the text it came from. The test program passes far shorter texts.",
+      "guarantor": "caller",
+      "guarantor_detail": "The redeem-receipt handler and the main function of the test program, within the server's limits",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(receipt_b64 + 8) ≤ 0x300000 ∧ u64(signature_hex + 8) ≤ 0x300000",
+      "origin": "model",
+      "source_refs": [
+        "third_party/studio_compat/httplib.h: Server::handle_connection",
+        "app/src/api.cpp: main, set_payload_max_length",
+        "app/src/media.hpp: archive_limit",
+        "app/src/economy.cpp: redeem-receipt handler",
+        "app/src/economy_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN6camera20verify_store_receiptERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_S7_l",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "mac-message-size",
+      "kind": "caller_obligation",
+      "statement": "message holds at most 3 MiB. The server of the analysed build accepts a body of at most 3 MiB, and a decoded JSON string is never longer than the text it came from. The test program passes far shorter texts. verify_store_receipt passes the receipt.",
+      "guarantor": "caller",
+      "guarantor_detail": "verify_store_receipt and the main function of the test program, within the server's limits",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(message + 8) ≤ 0x300000",
+      "origin": "model",
+      "source_refs": [
+        "third_party/studio_compat/httplib.h: Server::handle_connection",
+        "app/src/api.cpp: main, set_payload_max_length",
+        "app/src/media.hpp: archive_limit",
+        "app/src/economy.cpp: verify_store_receipt",
+        "app/src/economy_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_115hmac_sha256_rawERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_@app/src/economy.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN6camera23compute_hmac_sha256_hexERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_",
+          "sha256": "baad19b8d08e384af6a10a8f63dda9a93fbe9753d887396a7e52584198fdc76a"
+        }
+      ]
+    },
+    {
+      "assumption_id": "webhook-body-size",
+      "kind": "caller_obligation",
+      "statement": "raw_body holds at most 3 MiB. The server of the analysed build accepts a body of at most 3 MiB. The test program passes far shorter texts.",
+      "guarantor": "caller",
+      "guarantor_detail": "The webhook handler and the main function of the test program, within the server's limits",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(raw_body + 8) ≤ 0x300000",
+      "origin": "model",
+      "source_refs": [
+        "third_party/studio_compat/httplib.h: Server::handle_connection",
+        "app/src/api.cpp: main, set_payload_max_length",
+        "app/src/media.hpp: archive_limit",
+        "app/src/matchmaking.cpp: webhook handler",
+        "app/src/matchmaking_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN6camera22verify_partner_webhookERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_S7_l",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "webhook-header-size",
+      "kind": "caller_obligation",
+      "statement": "timestamp_header and signature_header each hold at most 70000 bytes. The server of the analysed build stops reading headers before 70000 bytes. The test program passes far shorter texts.",
+      "guarantor": "caller",
+      "guarantor_detail": "The webhook handler and the main function of the test program, within the server's limits",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(timestamp_header + 8) ≤ 70000 ∧ u64(signature_header + 8) ≤ 70000",
+      "origin": "model",
+      "source_refs": [
+        "third_party/studio_compat/httplib.h: Server::handle_connection",
+        "app/src/api.cpp: main, set_payload_max_length",
+        "app/src/media.hpp: archive_limit",
+        "app/src/matchmaking.cpp: webhook handler",
+        "app/src/matchmaking_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN6camera22verify_partner_webhookERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_S7_l",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "receipt-clock-range",
+      "kind": "environment",
+      "statement": "now_epoch is between 0 and 2^40. The redeem-receipt handler passes std::time in seconds. x86-64 Linux keeps the time as a signed 64-bit number of nanoseconds since 1970, which ends in the year 2262, and refuses to set an earlier date than 1970. The test program passes 1800000000 and 1900000000. Nothing here says that the clock is right.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "x86-64 Linux, through the range of its real-time clock",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ now_epoch.toInt ∧ now_epoch.toInt ≤ 0x10000000000",
+      "origin": "model",
+      "source_refs": [
+        "app/src/economy.cpp: register_economy_routes, std::time",
+        "app/src/economy_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera20verify_store_receiptERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_S7_l",
+          "sha256": "31258ab6191927c98df8c22a836f8fadf5f0f0386fb23264e5ff5d801378e482"
+        }
+      ]
+    },
+    {
+      "assumption_id": "ticket-end-range",
+      "kind": "environment",
+      "statement": "expires_at is between 600 and 2^40 + 600. The ticket handler adds 600 to std::time in seconds. x86-64 Linux keeps the time as a signed 64-bit number of nanoseconds since 1970, which ends in the year 2262, and refuses to set an earlier date than 1970. The test program passes 1893456000. Nothing here says that the clock is right.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "x86-64 Linux, through the range of its real-time clock",
+      "formal_role": "hypothesis",
+      "lean_expr": "600 ≤ expires_at.toInt ∧ expires_at.toInt ≤ 0x10000000258",
+      "origin": "model",
+      "source_refs": [
+        "app/src/matchmaking.cpp: register_matchmaking_routes, expires_at",
+        "app/src/matchmaking_test.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera19mint_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_S7_lS7_",
+          "sha256": "e85bb980337f2794661e6bf3108a272ecff949f6618d19df7fa4db78f7548058"
+        }
+      ]
+    },
+    {
       "assumption_id": "test-memory",
       "kind": "environment",
       "statement": "Every request for memory during the call succeeds. Only the test program reaches these two functions. It passes a constant key and a receipt of fewer than 1000 bytes, so a request is far below 1 MiB. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and no deployment file sets a limit that would change this.",
@@ -2958,7 +3472,7 @@
       "guarantor": "caller",
       "guarantor_detail": "httplib::Server::handle_connection, for any client that can reach the server",
       "formal_role": "hypothesis",
-      "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1)",
+      "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
       "origin": "model",
       "source_refs": [
         "third_party/studio_compat/httplib.h: Server::handle_connection",
@@ -3065,7 +3579,7 @@
       "guarantor": "caller",
       "guarantor_detail": "httplib::Server::handle_connection, for any client that can reach the server",
       "formal_role": "hypothesis",
-      "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1)",
+      "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(res, 88, req, 224) ∧ separate(res, 88, ptr(req), u64(req + 8) + 1) ∧ separate(res, 88, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(res, 88, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ u64(req + 8) < 70000 ∧ u64(req + 40) < 70000 ∧ u64(req + 120) ≤ 0x300000",
       "origin": "model",
       "source_refs": [
         "third_party/studio_compat/httplib.h: Server::handle_connection",
@@ -3251,13 +3765,13 @@
       ]
     },
     {
-      "assumption_id": "handler-resolver",
+      "assumption_id": "handler-object",
       "kind": "caller_obligation",
-      "statement": "The handler object is live and its copy of require_subject holds a function. main passes the function subject when it registers the routes, each handler keeps its own copy, and nothing changes that copy later. The server keeps the handler until the program ends.",
+      "statement": "The handler object is live. It holds one std::function of 32 bytes. The server gets the handler when main registers the routes, calls it only through its own copy, and keeps that copy until the program ends.",
       "guarantor": "caller",
-      "guarantor_detail": "The main function in api.cpp, which passes subject, and httplib::Server, which keeps the handlers",
+      "guarantor_detail": "httplib::Server, which keeps the handlers",
       "formal_role": "hypothesis",
-      "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8) ∧ initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+      "lean_expr": "readable(this_, 32) ∧ aligned(this_, 8)",
       "origin": "model",
       "source_refs": [
         "app/src/api.cpp: main",
@@ -3324,6 +3838,48 @@
       ]
     },
     {
+      "assumption_id": "handler-resolver",
+      "kind": "data_invariant",
+      "statement": "While a handler object lives, its copy of require_subject holds a function. The two register functions build each handler from the resolver that main passes, which is the function subject, and a copy of a std::function that holds a function holds one too. The handlers are const lambdas without the word mutable, so a call cannot change that copy, and no other code can reach it.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The two register functions, which build the handlers; a handler cannot change its own copy",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
+      "origin": "model",
+      "source_refs": [
+        "app/src/economy.cpp: register_economy_routes",
+        "app/src/matchmaking.cpp: register_matchmaking_routes",
+        "app/src/api.cpp: main"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "950a700ae8216135d87482337f3d077f665a113dd23cce35476dc359cb0a1c52"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "71a8ca339af708941cd200a0c9184e10c0ed002565c3c9593dc2fb6d09ac12f5"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "52ca76fd1ba627991947e2215be9c53cf4250655cd89f19ef457dcea741ffbc3"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "d95f6aee27cba5a17278a1f86b7bc7ae4cb0aa3ddff84c7ca9a9595eec97920d"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
       "assumption_id": "webhook-handler-object",
       "kind": "caller_obligation",
       "statement": "The handler object of the webhook route is live. It captures nothing. The server keeps it until the program ends.",
@@ -3343,16 +3899,65 @@
           "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
       ]
+    },
+    {
+      "assumption_id": "external:getenv",
+      "kind": "library_behavior",
+      "statement": "getenv returns null, or a zero-terminated text that belongs to the environment. It changes no memory. The caller passes a zero-terminated name. The text is shorter than 2^47 bytes, because x86-64 Linux gives a process no more addresses than that. No code of the application changes its environment, so the text stays as it is. Nothing is said about its content or about whether the variable is set.",
+      "guarantor": "library",
+      "guarantor_detail": "The C library, as installed in image appsec-review/tool-native-cpp:1.0.0",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires terminated(arg1); ensures result = null ∨ (terminated(result) ∧ strlen(result) < 0x800000000000)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/economy.cpp: storage_host, storage_port, store_hmac_key",
+        "app/src/matchmaking.cpp: storage_host, storage_port, ticket_hmac_key, webhook_secret",
+        "getenv(3), Linux manual, and C11 7.22.4.6: returns a pointer to the value, or null when the name is not found"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "getenv",
+          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:atoi",
+      "kind": "library_behavior",
+      "statement": "For a zero-terminated text of at most 9 characters, atoi returns a number and changes no memory. Nine characters cannot hold a number outside the range of an int. For a longer text the C standard promises nothing when the number does not fit, so such a call is not covered. Nothing is said about which number comes back.",
+      "guarantor": "library",
+      "guarantor_detail": "The C library, as installed in image appsec-review/tool-native-cpp:1.0.0",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires terminated(arg1) ∧ strlen(arg1) ≤ 9",
+      "origin": "model",
+      "source_refs": [
+        "app/src/economy.cpp: storage_port",
+        "app/src/matchmaking.cpp: storage_port",
+        "C11 7.22.1: the behaviour is undefined if the value cannot be represented",
+        "atoi(3), Linux manual"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "atoi",
+          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
+        }
+      ]
     }
   ],
   "exclusions": [
     {
+      "subject": "the build that was analysed",
+      "reason": "The models come from an unoptimised debug build with Clang 18 for x86-64 Linux. app/Dockerfile builds the server that is deployed on Debian 12 with GCC and the Release setting. A result holds for the analysed build. It does not carry over by itself to the deployed one, whose compiler, optimisation, libraries and object sizes differ."
+    },
+    {
       "subject": "the stand-in libraries of the analysed build (third_party/studio_compat)",
-      "reason": "The analysed build uses small replacements for cpp-httplib, OpenSSL and nlohmann-json. app/Dockerfile builds the server that is deployed with the real Debian packages, GCC and the Release setting. A statement about code that includes library code holds only for the analysed build. This also covers every object size and every request limit above."
+      "reason": "The analysed build uses small replacements for cpp-httplib, OpenSSL and nlohmann-json. The deployed server uses the real Debian packages. A statement about code that includes library code holds only for the replacements. This also covers every object size above, the limit of 70000 bytes for headers, and the way the limit of 3 MiB for a body is enforced."
     },
     {
       "subject": "HTTP clients (httplib::SSLServer in app/src/api.cpp)",
-      "reason": "The server listens on every address at port 8443. Everything in a request comes from the client, and identical requests can arrive in any number and order. The analysed build handles one request at a time. The deployed server asks for two worker threads, so two handlers can run at once. The handlers share the statics that are set up on first use, the environment and the clock."
+      "reason": "The server listens on every address at port 8443. Everything in a request comes from the client, and identical requests can arrive in any number and order. The analysed build handles one request at a time, and every statement about this component assumes that. The deployed server asks for two worker threads, so two handlers can run at once, and a result says nothing about what they do to each other. The handlers share the statics that are set up on first use, the environment and the clock."
     },
     {
       "subject": "the exception handler of the server (app/src/api.cpp)",
@@ -3364,11 +3969,11 @@
     },
     {
       "subject": "the storage service (CAMERA_STORAGE_HOST and CAMERA_STORAGE_PORT)",
-      "reason": "The handlers send the user name in the header X-Subject and rely on the storage service to accept that header only from this server and to enforce balances, ownership and single use of receipts. Its status, headers and body are data from another program, can differ for identical requests and have no size limit. The host defaults to storage and the port to 8090. The port text goes through atoi."
+      "reason": "The handlers send the user name in the header X-Subject and rely on the storage service to accept that header only from this server and to enforce balances, ownership and single use of receipts. Its status, headers and body are data from another program, can differ for identical requests and have no size limit. The host defaults to storage and the port to 8090. The description of atoi covers a port text of at most 9 characters, and no file of the project limits how long CAMERA_STORAGE_PORT may be."
     },
     {
       "subject": "the keys (STUDIO_STORE_HMAC_KEY, STUDIO_TICKET_HMAC_KEY, STUDIO_WEBHOOK_SECRET)",
-      "reason": "Each key is read from the environment on every use, and a constant from the source is used when the variable is missing or empty. Nothing here says that a key is secret, random or long. The three readers and storage_host and storage_port rely on getenv to return null or a zero-terminated text that stays unchanged."
+      "reason": "Each key is read from the environment on every use, and a constant from the source is used when the variable is missing or empty. Nothing here says that a key is secret, random or long. A result holds for whatever text the variables contain."
     },
     {
       "subject": "the system clock (std::time)",

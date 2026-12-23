@@ -8,9 +8,9 @@
     python tools/ddnet/udp_model.py features 20.2.1   # what stops the remaining functions translating
 
 ``database`` and ``capture`` need the checkout and build image that ``ddnet.py`` makes; ``describe`` and
-``lean`` need the Lean image. What is written by hand is in ``data/lean/ddnet/udp-components.toml``. Lines, hashes,
-callers and translation results are measured, so running ``describe`` on a new snapshot shows what
-changed. Working files stay under ``test/tmp/ddnet``.
+``lean`` need the Lean image. What is written by hand is in ``data/lean/ddnet/udp-components.toml`` and, for each
+component, in ``data/lean/ddnet/udp/<component>.toml``. Lines, hashes, callers and translation results
+are measured, so running ``describe`` on a new snapshot shows what changed. Working files stay under ``test/tmp/ddnet``.
 """
 from __future__ import annotations
 
@@ -94,6 +94,16 @@ def settings() -> dict[str, Any]:
     document = tomllib.loads(SETTINGS.read_text(encoding="utf-8"))
     if document["schema"] != "appsec-review/ddnet-udp-components/1":
         raise SystemExit("unsupported udp-components.toml")
+    document["component"] = []
+    for name in document["components"]:
+        part = tomllib.loads((SETTINGS.parent / "udp" / f"{name}.toml").read_text(encoding="utf-8"))
+        if shared := part.get("macros", {}).keys() & document["macros"].keys():
+            raise SystemExit(f"{name}.toml redefines {sorted(shared)}")
+        document["outside"] += part.pop("outside", [])
+        document["component"].append({"id": name, **part, "macros": {**document["macros"], **part.get("macros", {})}})
+    symbols = [row["symbol"] for row in document["outside"]]
+    if repeated := {symbol for symbol in symbols if symbols.count(symbol) > 1}:
+        raise SystemExit(f"more than one [[outside]] row for {sorted(repeated)}")
     return document
 
 
@@ -717,7 +727,7 @@ class ContractWriter:
                 "assumption_ids": names}
 
     def fill(self, text: str) -> str:
-        return expand(text, self.d.config["macros"], self.d.members)
+        return expand(text, self.component["macros"], self.d.members)
 
     def objects(self, function: Function) -> Iterator[dict[str, Any]]:
         """Pointers that C++ itself requires to refer to a live object: ``this`` and references.
