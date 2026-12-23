@@ -40,7 +40,7 @@
         {
           "precondition_id": "tools-board-owners",
           "statement": "Every slot holds a live owner text of its own.",
-          "lean_expr": "every(i, 8, u64(this_ + 232 + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 8) + 1) ∧ ((ptr(this_ + 232 + 48 * i) = this_ + 232 + 48 * i + 16 ∧ u64(this_ + 232 + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 232 + 48 * i)) ∧ writable(ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 16) + 2) ∧ separate(this_, 1392, ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 16) + 1))) ∧ initialized(this_ + 232 + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 232 + 48 * i) ≠ ptr(this_ + 232 + 48 * j)))",
+          "lean_expr": "every(i, 8, u64(this_ + 232 + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 8) + 1) ∧ ((ptr(this_ + 232 + 48 * i) = this_ + 232 + 48 * i + 16 ∧ u64(this_ + 232 + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 232 + 48 * i)) ∧ writable(ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 16) + 2) ∧ separate(this_, 1392, ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 16) + 1) ∧ different_objects(this_ + 232, ptr(this_ + 232 + 48 * i)))) ∧ initialized(this_ + 232 + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 232 + 48 * i) ≠ ptr(this_ + 232 + 48 * j)))",
           "assumption_ids": [
             "tools-board-owners"
           ]
@@ -222,7 +222,7 @@
         {
           "precondition_id": "tools-board-owners",
           "statement": "Every slot holds a live owner text of its own.",
-          "lean_expr": "every(i, 8, u64(this_ + 232 + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 8) + 1) ∧ ((ptr(this_ + 232 + 48 * i) = this_ + 232 + 48 * i + 16 ∧ u64(this_ + 232 + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 232 + 48 * i)) ∧ writable(ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 16) + 2) ∧ separate(this_, 1392, ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 16) + 1))) ∧ initialized(this_ + 232 + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 232 + 48 * i) ≠ ptr(this_ + 232 + 48 * j)))",
+          "lean_expr": "every(i, 8, u64(this_ + 232 + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 8) + 1) ∧ ((ptr(this_ + 232 + 48 * i) = this_ + 232 + 48 * i + 16 ∧ u64(this_ + 232 + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 232 + 48 * i)) ∧ writable(ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 16) + 2) ∧ separate(this_, 1392, ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 16) + 1) ∧ different_objects(this_ + 232, ptr(this_ + 232 + 48 * i)))) ∧ initialized(this_ + 232 + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 232 + 48 * i) ≠ ptr(this_ + 232 + 48 * j)))",
           "assumption_ids": [
             "tools-board-owners"
           ]
@@ -395,8 +395,8 @@
         },
         {
           "precondition_id": "position",
-          "statement": "at is a live position whose four numbers are set.",
-          "lean_expr": "readable(at, 32) ∧ aligned(at, 8) ∧ initialized(at, 32)",
+          "statement": "at (at_ in the model) is a live position whose four numbers are set.",
+          "lean_expr": "readable(at_, 32) ∧ aligned(at_, 8) ∧ initialized(at_, 32)",
           "assumption_ids": [
             "rail-position"
           ]
@@ -404,7 +404,7 @@
         {
           "precondition_id": "separate",
           "statement": "The result does not overlap the position.",
-          "lean_expr": "separate(agg_result, 136, at, 32)",
+          "lean_expr": "separate(agg_result, 136, at_, 32)",
           "assumption_ids": [
             "rail-position-apart"
           ]
@@ -439,8 +439,8 @@
         },
         {
           "precondition_id": "position",
-          "statement": "at is a live position whose four numbers are set.",
-          "lean_expr": "readable(at, 32) ∧ aligned(at, 8) ∧ initialized(at, 32)",
+          "statement": "at (at_ in the model) is a live position whose four numbers are set.",
+          "lean_expr": "readable(at_, 32) ∧ aligned(at_, 8) ∧ initialized(at_, 32)",
           "assumption_ids": [
             "rail-position"
           ]
@@ -448,7 +448,7 @@
         {
           "precondition_id": "separate",
           "statement": "The result does not overlap the position.",
-          "lean_expr": "separate(agg_result, 136, at, 32)",
+          "lean_expr": "separate(agg_result, 136, at_, 32)",
           "assumption_ids": [
             "rail-position-apart"
           ]
@@ -1532,11 +1532,11 @@
           ]
         },
         {
-          "precondition_id": "tools-log-oldest",
-          "statement": "The log is empty, or its first byte is from 4 to 244.",
-          "lean_expr": "u64(this_ + 1288) = 0 ∨ (4 ≤ u8(this_ + 776) ∧ u8(this_ + 776) ≤ 244)",
+          "precondition_id": "tools-log-history",
+          "statement": "The bytes of the log in use are whole entries without gaps, each of which starts with its own length from 4 to 244.",
+          "lean_expr": "chained(i, u64(this_ + 1288), 4, u8(this_ + 776 + i), u8(this_ + 776 + i) ≤ 244)",
           "assumption_ids": [
-            "tools-log-oldest"
+            "tools-log-history"
           ]
         },
         {
@@ -1545,14 +1545,6 @@
           "lean_expr": "initialized(this_, 8)",
           "assumption_ids": [
             "tools-tick"
-          ]
-        },
-        {
-          "precondition_id": "whole-entries",
-          "statement": "The bytes of the event log in use are whole entries without gaps, each of which starts with its own length from 4 to 244. No expression can say this.",
-          "lean_expr": null,
-          "assumption_ids": [
-            "log-history"
           ]
         },
         {
@@ -1689,11 +1681,11 @@
           ]
         },
         {
-          "precondition_id": "tools-log-oldest",
-          "statement": "The log is empty, or its first byte is from 4 to 244.",
-          "lean_expr": "u64(this_ + 1288) = 0 ∨ (4 ≤ u8(this_ + 776) ∧ u8(this_ + 776) ≤ 244)",
+          "precondition_id": "tools-log-history",
+          "statement": "The bytes of the log in use are whole entries without gaps, each of which starts with its own length from 4 to 244.",
+          "lean_expr": "chained(i, u64(this_ + 1288), 4, u8(this_ + 776 + i), u8(this_ + 776 + i) ≤ 244)",
           "assumption_ids": [
-            "tools-log-oldest"
+            "tools-log-history"
           ]
         },
         {
@@ -1702,14 +1694,6 @@
           "lean_expr": "initialized(this_, 8)",
           "assumption_ids": [
             "tools-tick"
-          ]
-        },
-        {
-          "precondition_id": "whole-entries",
-          "statement": "The bytes of the event log in use are whole entries without gaps, each of which starts with its own length from 4 to 244. No expression can say this.",
-          "lean_expr": null,
-          "assumption_ids": [
-            "log-history"
           ]
         },
         {
@@ -1830,11 +1814,11 @@
           ]
         },
         {
-          "precondition_id": "tools-log-oldest",
-          "statement": "The log is empty, or its first byte is from 4 to 244.",
-          "lean_expr": "u64(this_ + 1288) = 0 ∨ (4 ≤ u8(this_ + 776) ∧ u8(this_ + 776) ≤ 244)",
+          "precondition_id": "tools-log-history",
+          "statement": "The bytes of the log in use are whole entries without gaps, each of which starts with its own length from 4 to 244.",
+          "lean_expr": "chained(i, u64(this_ + 1288), 4, u8(this_ + 776 + i), u8(this_ + 776 + i) ≤ 244)",
           "assumption_ids": [
-            "tools-log-oldest"
+            "tools-log-history"
           ]
         },
         {
@@ -1843,14 +1827,6 @@
           "lean_expr": "initialized(this_, 8)",
           "assumption_ids": [
             "tools-tick"
-          ]
-        },
-        {
-          "precondition_id": "whole-entries",
-          "statement": "The bytes of the event log in use are whole entries without gaps, each of which starts with its own length from 4 to 244. No expression can say this.",
-          "lean_expr": null,
-          "assumption_ids": [
-            "log-history"
           ]
         },
         {
@@ -1971,11 +1947,11 @@
           ]
         },
         {
-          "precondition_id": "tools-log-oldest",
-          "statement": "The log is empty, or its first byte is from 4 to 244.",
-          "lean_expr": "u64(this_ + 1288) = 0 ∨ (4 ≤ u8(this_ + 776) ∧ u8(this_ + 776) ≤ 244)",
+          "precondition_id": "tools-log-history",
+          "statement": "The bytes of the log in use are whole entries without gaps, each of which starts with its own length from 4 to 244.",
+          "lean_expr": "chained(i, u64(this_ + 1288), 4, u8(this_ + 776 + i), u8(this_ + 776 + i) ≤ 244)",
           "assumption_ids": [
-            "tools-log-oldest"
+            "tools-log-history"
           ]
         },
         {
@@ -1984,14 +1960,6 @@
           "lean_expr": "initialized(this_, 8)",
           "assumption_ids": [
             "tools-tick"
-          ]
-        },
-        {
-          "precondition_id": "whole-entries",
-          "statement": "The bytes of the event log in use are whole entries without gaps, each of which starts with its own length from 4 to 244. No expression can say this.",
-          "lean_expr": null,
-          "assumption_ids": [
-            "log-history"
           ]
         },
         {
@@ -3435,11 +3403,11 @@
           ]
         },
         {
-          "precondition_id": "tools-log-oldest",
-          "statement": "The log is empty, or its first byte is from 4 to 244.",
-          "lean_expr": "u64(this_ + 1288) = 0 ∨ (4 ≤ u8(this_ + 776) ∧ u8(this_ + 776) ≤ 244)",
+          "precondition_id": "tools-log-history",
+          "statement": "The bytes of the log in use are whole entries without gaps, each of which starts with its own length from 4 to 244.",
+          "lean_expr": "chained(i, u64(this_ + 1288), 4, u8(this_ + 776 + i), u8(this_ + 776 + i) ≤ 244)",
           "assumption_ids": [
-            "tools-log-oldest"
+            "tools-log-history"
           ]
         },
         {
@@ -3448,14 +3416,6 @@
           "lean_expr": "initialized(this_, 8)",
           "assumption_ids": [
             "tools-tick"
-          ]
-        },
-        {
-          "precondition_id": "whole-entries",
-          "statement": "The bytes of the event log in use are whole entries without gaps, each of which starts with its own length from 4 to 244. No expression can say this.",
-          "lean_expr": null,
-          "assumption_ids": [
-            "log-history"
           ]
         },
         {
@@ -3545,7 +3505,7 @@
         {
           "precondition_id": "tools-table-invites",
           "statement": "The list of invitations is empty or a block of its own.",
-          "lean_expr": "initialized(this_ + 200, 24) ∧ (ptr(this_ + 200) = null ∧ ptr(this_ + 208) = null ∧ ptr(this_ + 216) = null ∨ aligned(ptr(this_ + 200), 8) ∧ 0 ≤ distance(ptr(this_ + 208), ptr(this_ + 216)) ∧ (distance(ptr(this_ + 200), ptr(this_ + 208)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 200), ptr(this_ + 208)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 200)) ∧ writable(ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216))) ∧ ¬ writable(ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216)) + 1) ∧ separate(this_, 1392, ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216))))",
+          "lean_expr": "initialized(this_ + 200, 24) ∧ (ptr(this_ + 200) = null ∧ ptr(this_ + 208) = null ∧ ptr(this_ + 216) = null ∨ aligned(ptr(this_ + 200), 8) ∧ 0 ≤ distance(ptr(this_ + 208), ptr(this_ + 216)) ∧ (distance(ptr(this_ + 200), ptr(this_ + 208)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 200), ptr(this_ + 208)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 200)) ∧ writable(ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216))) ∧ ¬ writable(ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216)) + 1) ∧ separate(this_, 1392, ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216))) ∧ different_objects(this_ + 152, ptr(this_ + 200)))",
           "assumption_ids": [
             "tools-table-invites"
           ]
@@ -3561,7 +3521,7 @@
         {
           "precondition_id": "tools-table-invite-owners",
           "statement": "Every player text is stored as std::string stores it.",
-          "lean_expr": "(ptr(this_ + 200) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 200), ptr(this_ + 208)) → ((ptr(ptr(this_ + 200) + 40 * i) = ptr(this_ + 200) + 40 * i + 16 ∧ u64(ptr(this_ + 200) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 200) + 40 * i)) ∧ writable(ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 2) ∧ separate(this_, 1392, ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 1) ∧ separate(ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216)), ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 1)))))",
+          "lean_expr": "(ptr(this_ + 200) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 200), ptr(this_ + 208)) → ((ptr(ptr(this_ + 200) + 40 * i) = ptr(this_ + 200) + 40 * i + 16 ∧ u64(ptr(this_ + 200) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 200) + 40 * i)) ∧ writable(ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 2) ∧ separate(this_, 1392, ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 1) ∧ different_objects(this_ + 152, ptr(ptr(this_ + 200) + 40 * i)) ∧ different_objects(ptr(this_ + 200), ptr(ptr(this_ + 200) + 40 * i))))))",
           "assumption_ids": [
             "tools-table-invite-owners"
           ]
@@ -3585,7 +3545,7 @@
         {
           "precondition_id": "tools-board-owners",
           "statement": "Every slot holds a live owner text of its own.",
-          "lean_expr": "every(i, 8, u64(this_ + 232 + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 8) + 1) ∧ ((ptr(this_ + 232 + 48 * i) = this_ + 232 + 48 * i + 16 ∧ u64(this_ + 232 + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 232 + 48 * i)) ∧ writable(ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 16) + 2) ∧ separate(this_, 1392, ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 16) + 1))) ∧ initialized(this_ + 232 + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 232 + 48 * i) ≠ ptr(this_ + 232 + 48 * j)))",
+          "lean_expr": "every(i, 8, u64(this_ + 232 + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 8) + 1) ∧ ((ptr(this_ + 232 + 48 * i) = this_ + 232 + 48 * i + 16 ∧ u64(this_ + 232 + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 232 + 48 * i)) ∧ writable(ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 16) + 2) ∧ separate(this_, 1392, ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 16) + 1) ∧ different_objects(this_ + 232, ptr(this_ + 232 + 48 * i)))) ∧ initialized(this_ + 232 + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 232 + 48 * i) ≠ ptr(this_ + 232 + 48 * j)))",
           "assumption_ids": [
             "tools-board-owners"
           ]
@@ -3623,11 +3583,11 @@
           ]
         },
         {
-          "precondition_id": "tools-log-oldest",
-          "statement": "The log is empty, or its first byte is from 4 to 244.",
-          "lean_expr": "u64(this_ + 1288) = 0 ∨ (4 ≤ u8(this_ + 776) ∧ u8(this_ + 776) ≤ 244)",
+          "precondition_id": "tools-log-history",
+          "statement": "The bytes of the log in use are whole entries without gaps, each of which starts with its own length from 4 to 244.",
+          "lean_expr": "chained(i, u64(this_ + 1288), 4, u8(this_ + 776 + i), u8(this_ + 776 + i) ≤ 244)",
           "assumption_ids": [
-            "tools-log-oldest"
+            "tools-log-history"
           ]
         },
         {
@@ -3649,7 +3609,7 @@
         {
           "precondition_id": "tools-ballot-topic",
           "statement": "The topic is a live text of its own.",
-          "lean_expr": "u64(this_ + 1312) < 65535 ∧ plain(ptr(this_ + 1304), u64(this_ + 1312) + 1) ∧ ((ptr(this_ + 1304) = this_ + 1320 ∧ u64(this_ + 1312) ≤ 15) ∨ (from_new(ptr(this_ + 1304)) ∧ writable(ptr(this_ + 1304), u64(this_ + 1320) + 1) ∧ ¬ writable(ptr(this_ + 1304), u64(this_ + 1320) + 2) ∧ separate(this_, 1392, ptr(this_ + 1304), u64(this_ + 1320) + 1)))",
+          "lean_expr": "u64(this_ + 1312) < 65535 ∧ plain(ptr(this_ + 1304), u64(this_ + 1312) + 1) ∧ ((ptr(this_ + 1304) = this_ + 1320 ∧ u64(this_ + 1312) ≤ 15) ∨ (from_new(ptr(this_ + 1304)) ∧ writable(ptr(this_ + 1304), u64(this_ + 1320) + 1) ∧ ¬ writable(ptr(this_ + 1304), u64(this_ + 1320) + 2) ∧ separate(this_, 1392, ptr(this_ + 1304), u64(this_ + 1320) + 1) ∧ different_objects(this_ + 1296, ptr(this_ + 1304))))",
           "assumption_ids": [
             "tools-ballot-topic"
           ]
@@ -3660,14 +3620,6 @@
           "lean_expr": "i32(this_ + 1384) = u64(this_ + 1376)",
           "assumption_ids": [
             "tools-voters-counted"
-          ]
-        },
-        {
-          "precondition_id": "whole-entries",
-          "statement": "The bytes of the event log in use are whole entries without gaps, each of which starts with its own length from 4 to 244. No expression can say this.",
-          "lean_expr": null,
-          "assumption_ids": [
-            "log-history"
           ]
         },
         {
@@ -3911,7 +3863,7 @@
         {
           "precondition_id": "tools-table-invites",
           "statement": "The list of invitations is empty or a block of its own.",
-          "lean_expr": "initialized(this_ + 200, 24) ∧ (ptr(this_ + 200) = null ∧ ptr(this_ + 208) = null ∧ ptr(this_ + 216) = null ∨ aligned(ptr(this_ + 200), 8) ∧ 0 ≤ distance(ptr(this_ + 208), ptr(this_ + 216)) ∧ (distance(ptr(this_ + 200), ptr(this_ + 208)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 200), ptr(this_ + 208)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 200)) ∧ writable(ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216))) ∧ ¬ writable(ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216)) + 1) ∧ separate(this_, 1392, ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216))))",
+          "lean_expr": "initialized(this_ + 200, 24) ∧ (ptr(this_ + 200) = null ∧ ptr(this_ + 208) = null ∧ ptr(this_ + 216) = null ∨ aligned(ptr(this_ + 200), 8) ∧ 0 ≤ distance(ptr(this_ + 208), ptr(this_ + 216)) ∧ (distance(ptr(this_ + 200), ptr(this_ + 208)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 200), ptr(this_ + 208)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 200)) ∧ writable(ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216))) ∧ ¬ writable(ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216)) + 1) ∧ separate(this_, 1392, ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216))) ∧ different_objects(this_ + 152, ptr(this_ + 200)))",
           "assumption_ids": [
             "tools-table-invites"
           ]
@@ -3927,7 +3879,7 @@
         {
           "precondition_id": "tools-table-invite-owners",
           "statement": "Every player text is stored as std::string stores it.",
-          "lean_expr": "(ptr(this_ + 200) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 200), ptr(this_ + 208)) → ((ptr(ptr(this_ + 200) + 40 * i) = ptr(this_ + 200) + 40 * i + 16 ∧ u64(ptr(this_ + 200) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 200) + 40 * i)) ∧ writable(ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 2) ∧ separate(this_, 1392, ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 1) ∧ separate(ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216)), ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 1)))))",
+          "lean_expr": "(ptr(this_ + 200) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 200), ptr(this_ + 208)) → ((ptr(ptr(this_ + 200) + 40 * i) = ptr(this_ + 200) + 40 * i + 16 ∧ u64(ptr(this_ + 200) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 200) + 40 * i)) ∧ writable(ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 2) ∧ separate(this_, 1392, ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 1) ∧ different_objects(this_ + 152, ptr(ptr(this_ + 200) + 40 * i)) ∧ different_objects(ptr(this_ + 200), ptr(ptr(this_ + 200) + 40 * i))))))",
           "assumption_ids": [
             "tools-table-invite-owners"
           ]
@@ -3951,7 +3903,7 @@
         {
           "precondition_id": "tools-board-owners",
           "statement": "Every slot holds a live owner text of its own.",
-          "lean_expr": "every(i, 8, u64(this_ + 232 + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 8) + 1) ∧ ((ptr(this_ + 232 + 48 * i) = this_ + 232 + 48 * i + 16 ∧ u64(this_ + 232 + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 232 + 48 * i)) ∧ writable(ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 16) + 2) ∧ separate(this_, 1392, ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 16) + 1))) ∧ initialized(this_ + 232 + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 232 + 48 * i) ≠ ptr(this_ + 232 + 48 * j)))",
+          "lean_expr": "every(i, 8, u64(this_ + 232 + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 8) + 1) ∧ ((ptr(this_ + 232 + 48 * i) = this_ + 232 + 48 * i + 16 ∧ u64(this_ + 232 + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 232 + 48 * i)) ∧ writable(ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 16) + 2) ∧ separate(this_, 1392, ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 16) + 1) ∧ different_objects(this_ + 232, ptr(this_ + 232 + 48 * i)))) ∧ initialized(this_ + 232 + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 232 + 48 * i) ≠ ptr(this_ + 232 + 48 * j)))",
           "assumption_ids": [
             "tools-board-owners"
           ]
@@ -3989,11 +3941,11 @@
           ]
         },
         {
-          "precondition_id": "tools-log-oldest",
-          "statement": "The log is empty, or its first byte is from 4 to 244.",
-          "lean_expr": "u64(this_ + 1288) = 0 ∨ (4 ≤ u8(this_ + 776) ∧ u8(this_ + 776) ≤ 244)",
+          "precondition_id": "tools-log-history",
+          "statement": "The bytes of the log in use are whole entries without gaps, each of which starts with its own length from 4 to 244.",
+          "lean_expr": "chained(i, u64(this_ + 1288), 4, u8(this_ + 776 + i), u8(this_ + 776 + i) ≤ 244)",
           "assumption_ids": [
-            "tools-log-oldest"
+            "tools-log-history"
           ]
         },
         {
@@ -4015,7 +3967,7 @@
         {
           "precondition_id": "tools-ballot-topic",
           "statement": "The topic is a live text of its own.",
-          "lean_expr": "u64(this_ + 1312) < 65535 ∧ plain(ptr(this_ + 1304), u64(this_ + 1312) + 1) ∧ ((ptr(this_ + 1304) = this_ + 1320 ∧ u64(this_ + 1312) ≤ 15) ∨ (from_new(ptr(this_ + 1304)) ∧ writable(ptr(this_ + 1304), u64(this_ + 1320) + 1) ∧ ¬ writable(ptr(this_ + 1304), u64(this_ + 1320) + 2) ∧ separate(this_, 1392, ptr(this_ + 1304), u64(this_ + 1320) + 1)))",
+          "lean_expr": "u64(this_ + 1312) < 65535 ∧ plain(ptr(this_ + 1304), u64(this_ + 1312) + 1) ∧ ((ptr(this_ + 1304) = this_ + 1320 ∧ u64(this_ + 1312) ≤ 15) ∨ (from_new(ptr(this_ + 1304)) ∧ writable(ptr(this_ + 1304), u64(this_ + 1320) + 1) ∧ ¬ writable(ptr(this_ + 1304), u64(this_ + 1320) + 2) ∧ separate(this_, 1392, ptr(this_ + 1304), u64(this_ + 1320) + 1) ∧ different_objects(this_ + 1296, ptr(this_ + 1304))))",
           "assumption_ids": [
             "tools-ballot-topic"
           ]
@@ -4026,14 +3978,6 @@
           "lean_expr": "i32(this_ + 1384) = u64(this_ + 1376)",
           "assumption_ids": [
             "tools-voters-counted"
-          ]
-        },
-        {
-          "precondition_id": "whole-entries",
-          "statement": "The bytes of the event log in use are whole entries without gaps, each of which starts with its own length from 4 to 244. No expression can say this.",
-          "lean_expr": null,
-          "assumption_ids": [
-            "log-history"
           ]
         },
         {
@@ -4575,7 +4519,7 @@
         {
           "precondition_id": "tools-table-invites",
           "statement": "The list of invitations is empty or a block of its own.",
-          "lean_expr": "initialized(this_ + 200, 24) ∧ (ptr(this_ + 200) = null ∧ ptr(this_ + 208) = null ∧ ptr(this_ + 216) = null ∨ aligned(ptr(this_ + 200), 8) ∧ 0 ≤ distance(ptr(this_ + 208), ptr(this_ + 216)) ∧ (distance(ptr(this_ + 200), ptr(this_ + 208)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 200), ptr(this_ + 208)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 200)) ∧ writable(ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216))) ∧ ¬ writable(ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216)) + 1) ∧ separate(this_, 1392, ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216))))",
+          "lean_expr": "initialized(this_ + 200, 24) ∧ (ptr(this_ + 200) = null ∧ ptr(this_ + 208) = null ∧ ptr(this_ + 216) = null ∨ aligned(ptr(this_ + 200), 8) ∧ 0 ≤ distance(ptr(this_ + 208), ptr(this_ + 216)) ∧ (distance(ptr(this_ + 200), ptr(this_ + 208)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 200), ptr(this_ + 208)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 200)) ∧ writable(ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216))) ∧ ¬ writable(ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216)) + 1) ∧ separate(this_, 1392, ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216))) ∧ different_objects(this_ + 152, ptr(this_ + 200)))",
           "assumption_ids": [
             "tools-table-invites"
           ]
@@ -4591,7 +4535,7 @@
         {
           "precondition_id": "tools-table-invite-owners",
           "statement": "Every player text is stored as std::string stores it.",
-          "lean_expr": "(ptr(this_ + 200) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 200), ptr(this_ + 208)) → ((ptr(ptr(this_ + 200) + 40 * i) = ptr(this_ + 200) + 40 * i + 16 ∧ u64(ptr(this_ + 200) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 200) + 40 * i)) ∧ writable(ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 2) ∧ separate(this_, 1392, ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 1) ∧ separate(ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216)), ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 1)))))",
+          "lean_expr": "(ptr(this_ + 200) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 200), ptr(this_ + 208)) → ((ptr(ptr(this_ + 200) + 40 * i) = ptr(this_ + 200) + 40 * i + 16 ∧ u64(ptr(this_ + 200) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 200) + 40 * i)) ∧ writable(ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 2) ∧ separate(this_, 1392, ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 1) ∧ different_objects(this_ + 152, ptr(ptr(this_ + 200) + 40 * i)) ∧ different_objects(ptr(this_ + 200), ptr(ptr(this_ + 200) + 40 * i))))))",
           "assumption_ids": [
             "tools-table-invite-owners"
           ]
@@ -4613,11 +4557,11 @@
           ]
         },
         {
-          "precondition_id": "tools-log-oldest",
-          "statement": "The log is empty, or its first byte is from 4 to 244.",
-          "lean_expr": "u64(this_ + 1288) = 0 ∨ (4 ≤ u8(this_ + 776) ∧ u8(this_ + 776) ≤ 244)",
+          "precondition_id": "tools-log-history",
+          "statement": "The bytes of the log in use are whole entries without gaps, each of which starts with its own length from 4 to 244.",
+          "lean_expr": "chained(i, u64(this_ + 1288), 4, u8(this_ + 776 + i), u8(this_ + 776 + i) ≤ 244)",
           "assumption_ids": [
-            "tools-log-oldest"
+            "tools-log-history"
           ]
         },
         {
@@ -4626,14 +4570,6 @@
           "lean_expr": "initialized(this_, 8)",
           "assumption_ids": [
             "tools-tick"
-          ]
-        },
-        {
-          "precondition_id": "whole-entries",
-          "statement": "The bytes of the event log in use are whole entries without gaps, each of which starts with its own length from 4 to 244. No expression can say this.",
-          "lean_expr": null,
-          "assumption_ids": [
-            "log-history"
           ]
         },
         {
@@ -4756,7 +4692,7 @@
         {
           "precondition_id": "tools-table-invites",
           "statement": "The list of invitations is empty or a block of its own.",
-          "lean_expr": "initialized(this_ + 200, 24) ∧ (ptr(this_ + 200) = null ∧ ptr(this_ + 208) = null ∧ ptr(this_ + 216) = null ∨ aligned(ptr(this_ + 200), 8) ∧ 0 ≤ distance(ptr(this_ + 208), ptr(this_ + 216)) ∧ (distance(ptr(this_ + 200), ptr(this_ + 208)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 200), ptr(this_ + 208)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 200)) ∧ writable(ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216))) ∧ ¬ writable(ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216)) + 1) ∧ separate(this_, 1392, ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216))))",
+          "lean_expr": "initialized(this_ + 200, 24) ∧ (ptr(this_ + 200) = null ∧ ptr(this_ + 208) = null ∧ ptr(this_ + 216) = null ∨ aligned(ptr(this_ + 200), 8) ∧ 0 ≤ distance(ptr(this_ + 208), ptr(this_ + 216)) ∧ (distance(ptr(this_ + 200), ptr(this_ + 208)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 200), ptr(this_ + 208)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 200)) ∧ writable(ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216))) ∧ ¬ writable(ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216)) + 1) ∧ separate(this_, 1392, ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216))) ∧ different_objects(this_ + 152, ptr(this_ + 200)))",
           "assumption_ids": [
             "tools-table-invites"
           ]
@@ -4772,7 +4708,7 @@
         {
           "precondition_id": "tools-table-invite-owners",
           "statement": "Every player text is stored as std::string stores it.",
-          "lean_expr": "(ptr(this_ + 200) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 200), ptr(this_ + 208)) → ((ptr(ptr(this_ + 200) + 40 * i) = ptr(this_ + 200) + 40 * i + 16 ∧ u64(ptr(this_ + 200) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 200) + 40 * i)) ∧ writable(ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 2) ∧ separate(this_, 1392, ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 1) ∧ separate(ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216)), ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 1)))))",
+          "lean_expr": "(ptr(this_ + 200) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 200), ptr(this_ + 208)) → ((ptr(ptr(this_ + 200) + 40 * i) = ptr(this_ + 200) + 40 * i + 16 ∧ u64(ptr(this_ + 200) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 200) + 40 * i)) ∧ writable(ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 2) ∧ separate(this_, 1392, ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 1) ∧ different_objects(this_ + 152, ptr(ptr(this_ + 200) + 40 * i)) ∧ different_objects(ptr(this_ + 200), ptr(ptr(this_ + 200) + 40 * i))))))",
           "assumption_ids": [
             "tools-table-invite-owners"
           ]
@@ -4794,11 +4730,11 @@
           ]
         },
         {
-          "precondition_id": "tools-log-oldest",
-          "statement": "The log is empty, or its first byte is from 4 to 244.",
-          "lean_expr": "u64(this_ + 1288) = 0 ∨ (4 ≤ u8(this_ + 776) ∧ u8(this_ + 776) ≤ 244)",
+          "precondition_id": "tools-log-history",
+          "statement": "The bytes of the log in use are whole entries without gaps, each of which starts with its own length from 4 to 244.",
+          "lean_expr": "chained(i, u64(this_ + 1288), 4, u8(this_ + 776 + i), u8(this_ + 776 + i) ≤ 244)",
           "assumption_ids": [
-            "tools-log-oldest"
+            "tools-log-history"
           ]
         },
         {
@@ -4807,14 +4743,6 @@
           "lean_expr": "initialized(this_, 8)",
           "assumption_ids": [
             "tools-tick"
-          ]
-        },
-        {
-          "precondition_id": "whole-entries",
-          "statement": "The bytes of the event log in use are whole entries without gaps, each of which starts with its own length from 4 to 244. No expression can say this.",
-          "lean_expr": null,
-          "assumption_ids": [
-            "log-history"
           ]
         },
         {
@@ -4945,7 +4873,7 @@
         {
           "precondition_id": "tools-ballot-topic",
           "statement": "The topic is a live text of its own.",
-          "lean_expr": "u64(this_ + 1312) < 65535 ∧ plain(ptr(this_ + 1304), u64(this_ + 1312) + 1) ∧ ((ptr(this_ + 1304) = this_ + 1320 ∧ u64(this_ + 1312) ≤ 15) ∨ (from_new(ptr(this_ + 1304)) ∧ writable(ptr(this_ + 1304), u64(this_ + 1320) + 1) ∧ ¬ writable(ptr(this_ + 1304), u64(this_ + 1320) + 2) ∧ separate(this_, 1392, ptr(this_ + 1304), u64(this_ + 1320) + 1)))",
+          "lean_expr": "u64(this_ + 1312) < 65535 ∧ plain(ptr(this_ + 1304), u64(this_ + 1312) + 1) ∧ ((ptr(this_ + 1304) = this_ + 1320 ∧ u64(this_ + 1312) ≤ 15) ∨ (from_new(ptr(this_ + 1304)) ∧ writable(ptr(this_ + 1304), u64(this_ + 1320) + 1) ∧ ¬ writable(ptr(this_ + 1304), u64(this_ + 1320) + 2) ∧ separate(this_, 1392, ptr(this_ + 1304), u64(this_ + 1320) + 1) ∧ different_objects(this_ + 1296, ptr(this_ + 1304))))",
           "assumption_ids": [
             "tools-ballot-topic"
           ]
@@ -4967,11 +4895,11 @@
           ]
         },
         {
-          "precondition_id": "tools-log-oldest",
-          "statement": "The log is empty, or its first byte is from 4 to 244.",
-          "lean_expr": "u64(this_ + 1288) = 0 ∨ (4 ≤ u8(this_ + 776) ∧ u8(this_ + 776) ≤ 244)",
+          "precondition_id": "tools-log-history",
+          "statement": "The bytes of the log in use are whole entries without gaps, each of which starts with its own length from 4 to 244.",
+          "lean_expr": "chained(i, u64(this_ + 1288), 4, u8(this_ + 776 + i), u8(this_ + 776 + i) ≤ 244)",
           "assumption_ids": [
-            "tools-log-oldest"
+            "tools-log-history"
           ]
         },
         {
@@ -4980,14 +4908,6 @@
           "lean_expr": "initialized(this_, 8)",
           "assumption_ids": [
             "tools-tick"
-          ]
-        },
-        {
-          "precondition_id": "whole-entries",
-          "statement": "The bytes of the event log in use are whole entries without gaps, each of which starts with its own length from 4 to 244. No expression can say this.",
-          "lean_expr": null,
-          "assumption_ids": [
-            "log-history"
           ]
         },
         {
@@ -5118,7 +5038,7 @@
         {
           "precondition_id": "tools-ballot-topic",
           "statement": "The topic is a live text of its own.",
-          "lean_expr": "u64(this_ + 1312) < 65535 ∧ plain(ptr(this_ + 1304), u64(this_ + 1312) + 1) ∧ ((ptr(this_ + 1304) = this_ + 1320 ∧ u64(this_ + 1312) ≤ 15) ∨ (from_new(ptr(this_ + 1304)) ∧ writable(ptr(this_ + 1304), u64(this_ + 1320) + 1) ∧ ¬ writable(ptr(this_ + 1304), u64(this_ + 1320) + 2) ∧ separate(this_, 1392, ptr(this_ + 1304), u64(this_ + 1320) + 1)))",
+          "lean_expr": "u64(this_ + 1312) < 65535 ∧ plain(ptr(this_ + 1304), u64(this_ + 1312) + 1) ∧ ((ptr(this_ + 1304) = this_ + 1320 ∧ u64(this_ + 1312) ≤ 15) ∨ (from_new(ptr(this_ + 1304)) ∧ writable(ptr(this_ + 1304), u64(this_ + 1320) + 1) ∧ ¬ writable(ptr(this_ + 1304), u64(this_ + 1320) + 2) ∧ separate(this_, 1392, ptr(this_ + 1304), u64(this_ + 1320) + 1) ∧ different_objects(this_ + 1296, ptr(this_ + 1304))))",
           "assumption_ids": [
             "tools-ballot-topic"
           ]
@@ -5140,11 +5060,11 @@
           ]
         },
         {
-          "precondition_id": "tools-log-oldest",
-          "statement": "The log is empty, or its first byte is from 4 to 244.",
-          "lean_expr": "u64(this_ + 1288) = 0 ∨ (4 ≤ u8(this_ + 776) ∧ u8(this_ + 776) ≤ 244)",
+          "precondition_id": "tools-log-history",
+          "statement": "The bytes of the log in use are whole entries without gaps, each of which starts with its own length from 4 to 244.",
+          "lean_expr": "chained(i, u64(this_ + 1288), 4, u8(this_ + 776 + i), u8(this_ + 776 + i) ≤ 244)",
           "assumption_ids": [
-            "tools-log-oldest"
+            "tools-log-history"
           ]
         },
         {
@@ -5153,14 +5073,6 @@
           "lean_expr": "initialized(this_, 8)",
           "assumption_ids": [
             "tools-tick"
-          ]
-        },
-        {
-          "precondition_id": "whole-entries",
-          "statement": "The bytes of the event log in use are whole entries without gaps, each of which starts with its own length from 4 to 244. No expression can say this.",
-          "lean_expr": null,
-          "assumption_ids": [
-            "log-history"
           ]
         },
         {
@@ -5334,7 +5246,7 @@
         {
           "precondition_id": "tools-table-invites",
           "statement": "The list of invitations is empty or a block of its own.",
-          "lean_expr": "initialized(this_ + 200, 24) ∧ (ptr(this_ + 200) = null ∧ ptr(this_ + 208) = null ∧ ptr(this_ + 216) = null ∨ aligned(ptr(this_ + 200), 8) ∧ 0 ≤ distance(ptr(this_ + 208), ptr(this_ + 216)) ∧ (distance(ptr(this_ + 200), ptr(this_ + 208)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 200), ptr(this_ + 208)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 200)) ∧ writable(ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216))) ∧ ¬ writable(ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216)) + 1) ∧ separate(this_, 1392, ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216))))",
+          "lean_expr": "initialized(this_ + 200, 24) ∧ (ptr(this_ + 200) = null ∧ ptr(this_ + 208) = null ∧ ptr(this_ + 216) = null ∨ aligned(ptr(this_ + 200), 8) ∧ 0 ≤ distance(ptr(this_ + 208), ptr(this_ + 216)) ∧ (distance(ptr(this_ + 200), ptr(this_ + 208)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 200), ptr(this_ + 208)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 200)) ∧ writable(ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216))) ∧ ¬ writable(ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216)) + 1) ∧ separate(this_, 1392, ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216))) ∧ different_objects(this_ + 152, ptr(this_ + 200)))",
           "assumption_ids": [
             "tools-table-invites"
           ]
@@ -5350,7 +5262,7 @@
         {
           "precondition_id": "tools-table-invite-owners",
           "statement": "Every player text is stored as std::string stores it.",
-          "lean_expr": "(ptr(this_ + 200) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 200), ptr(this_ + 208)) → ((ptr(ptr(this_ + 200) + 40 * i) = ptr(this_ + 200) + 40 * i + 16 ∧ u64(ptr(this_ + 200) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 200) + 40 * i)) ∧ writable(ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 2) ∧ separate(this_, 1392, ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 1) ∧ separate(ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216)), ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 1)))))",
+          "lean_expr": "(ptr(this_ + 200) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 200), ptr(this_ + 208)) → ((ptr(ptr(this_ + 200) + 40 * i) = ptr(this_ + 200) + 40 * i + 16 ∧ u64(ptr(this_ + 200) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 200) + 40 * i)) ∧ writable(ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 2) ∧ separate(this_, 1392, ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 1) ∧ different_objects(this_ + 152, ptr(ptr(this_ + 200) + 40 * i)) ∧ different_objects(ptr(this_ + 200), ptr(ptr(this_ + 200) + 40 * i))))))",
           "assumption_ids": [
             "tools-table-invite-owners"
           ]
@@ -5374,7 +5286,7 @@
         {
           "precondition_id": "tools-board-owners",
           "statement": "Every slot holds a live owner text of its own.",
-          "lean_expr": "every(i, 8, u64(this_ + 232 + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 8) + 1) ∧ ((ptr(this_ + 232 + 48 * i) = this_ + 232 + 48 * i + 16 ∧ u64(this_ + 232 + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 232 + 48 * i)) ∧ writable(ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 16) + 2) ∧ separate(this_, 1392, ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 16) + 1))) ∧ initialized(this_ + 232 + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 232 + 48 * i) ≠ ptr(this_ + 232 + 48 * j)))",
+          "lean_expr": "every(i, 8, u64(this_ + 232 + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 8) + 1) ∧ ((ptr(this_ + 232 + 48 * i) = this_ + 232 + 48 * i + 16 ∧ u64(this_ + 232 + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 232 + 48 * i)) ∧ writable(ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 16) + 2) ∧ separate(this_, 1392, ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 16) + 1) ∧ different_objects(this_ + 232, ptr(this_ + 232 + 48 * i)))) ∧ initialized(this_ + 232 + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 232 + 48 * i) ≠ ptr(this_ + 232 + 48 * j)))",
           "assumption_ids": [
             "tools-board-owners"
           ]
@@ -5412,11 +5324,11 @@
           ]
         },
         {
-          "precondition_id": "tools-log-oldest",
-          "statement": "The log is empty, or its first byte is from 4 to 244.",
-          "lean_expr": "u64(this_ + 1288) = 0 ∨ (4 ≤ u8(this_ + 776) ∧ u8(this_ + 776) ≤ 244)",
+          "precondition_id": "tools-log-history",
+          "statement": "The bytes of the log in use are whole entries without gaps, each of which starts with its own length from 4 to 244.",
+          "lean_expr": "chained(i, u64(this_ + 1288), 4, u8(this_ + 776 + i), u8(this_ + 776 + i) ≤ 244)",
           "assumption_ids": [
-            "tools-log-oldest"
+            "tools-log-history"
           ]
         },
         {
@@ -5438,7 +5350,7 @@
         {
           "precondition_id": "tools-ballot-topic",
           "statement": "The topic is a live text of its own.",
-          "lean_expr": "u64(this_ + 1312) < 65535 ∧ plain(ptr(this_ + 1304), u64(this_ + 1312) + 1) ∧ ((ptr(this_ + 1304) = this_ + 1320 ∧ u64(this_ + 1312) ≤ 15) ∨ (from_new(ptr(this_ + 1304)) ∧ writable(ptr(this_ + 1304), u64(this_ + 1320) + 1) ∧ ¬ writable(ptr(this_ + 1304), u64(this_ + 1320) + 2) ∧ separate(this_, 1392, ptr(this_ + 1304), u64(this_ + 1320) + 1)))",
+          "lean_expr": "u64(this_ + 1312) < 65535 ∧ plain(ptr(this_ + 1304), u64(this_ + 1312) + 1) ∧ ((ptr(this_ + 1304) = this_ + 1320 ∧ u64(this_ + 1312) ≤ 15) ∨ (from_new(ptr(this_ + 1304)) ∧ writable(ptr(this_ + 1304), u64(this_ + 1320) + 1) ∧ ¬ writable(ptr(this_ + 1304), u64(this_ + 1320) + 2) ∧ separate(this_, 1392, ptr(this_ + 1304), u64(this_ + 1320) + 1) ∧ different_objects(this_ + 1296, ptr(this_ + 1304))))",
           "assumption_ids": [
             "tools-ballot-topic"
           ]
@@ -5522,7 +5434,7 @@
         {
           "precondition_id": "tools-table-invites",
           "statement": "The list of invitations is empty or a block of its own.",
-          "lean_expr": "initialized(this_ + 200, 24) ∧ (ptr(this_ + 200) = null ∧ ptr(this_ + 208) = null ∧ ptr(this_ + 216) = null ∨ aligned(ptr(this_ + 200), 8) ∧ 0 ≤ distance(ptr(this_ + 208), ptr(this_ + 216)) ∧ (distance(ptr(this_ + 200), ptr(this_ + 208)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 200), ptr(this_ + 208)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 200)) ∧ writable(ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216))) ∧ ¬ writable(ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216)) + 1) ∧ separate(this_, 1392, ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216))))",
+          "lean_expr": "initialized(this_ + 200, 24) ∧ (ptr(this_ + 200) = null ∧ ptr(this_ + 208) = null ∧ ptr(this_ + 216) = null ∨ aligned(ptr(this_ + 200), 8) ∧ 0 ≤ distance(ptr(this_ + 208), ptr(this_ + 216)) ∧ (distance(ptr(this_ + 200), ptr(this_ + 208)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 200), ptr(this_ + 208)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 200)) ∧ writable(ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216))) ∧ ¬ writable(ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216)) + 1) ∧ separate(this_, 1392, ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216))) ∧ different_objects(this_ + 152, ptr(this_ + 200)))",
           "assumption_ids": [
             "tools-table-invites"
           ]
@@ -5538,7 +5450,7 @@
         {
           "precondition_id": "tools-table-invite-owners",
           "statement": "Every player text is stored as std::string stores it.",
-          "lean_expr": "(ptr(this_ + 200) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 200), ptr(this_ + 208)) → ((ptr(ptr(this_ + 200) + 40 * i) = ptr(this_ + 200) + 40 * i + 16 ∧ u64(ptr(this_ + 200) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 200) + 40 * i)) ∧ writable(ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 2) ∧ separate(this_, 1392, ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 1) ∧ separate(ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216)), ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 1)))))",
+          "lean_expr": "(ptr(this_ + 200) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 200), ptr(this_ + 208)) → ((ptr(ptr(this_ + 200) + 40 * i) = ptr(this_ + 200) + 40 * i + 16 ∧ u64(ptr(this_ + 200) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 200) + 40 * i)) ∧ writable(ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 2) ∧ separate(this_, 1392, ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 1) ∧ different_objects(this_ + 152, ptr(ptr(this_ + 200) + 40 * i)) ∧ different_objects(ptr(this_ + 200), ptr(ptr(this_ + 200) + 40 * i))))))",
           "assumption_ids": [
             "tools-table-invite-owners"
           ]
@@ -5562,7 +5474,7 @@
         {
           "precondition_id": "tools-board-owners",
           "statement": "Every slot holds a live owner text of its own.",
-          "lean_expr": "every(i, 8, u64(this_ + 232 + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 8) + 1) ∧ ((ptr(this_ + 232 + 48 * i) = this_ + 232 + 48 * i + 16 ∧ u64(this_ + 232 + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 232 + 48 * i)) ∧ writable(ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 16) + 2) ∧ separate(this_, 1392, ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 16) + 1))) ∧ initialized(this_ + 232 + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 232 + 48 * i) ≠ ptr(this_ + 232 + 48 * j)))",
+          "lean_expr": "every(i, 8, u64(this_ + 232 + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 8) + 1) ∧ ((ptr(this_ + 232 + 48 * i) = this_ + 232 + 48 * i + 16 ∧ u64(this_ + 232 + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 232 + 48 * i)) ∧ writable(ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 16) + 2) ∧ separate(this_, 1392, ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 16) + 1) ∧ different_objects(this_ + 232, ptr(this_ + 232 + 48 * i)))) ∧ initialized(this_ + 232 + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 232 + 48 * i) ≠ ptr(this_ + 232 + 48 * j)))",
           "assumption_ids": [
             "tools-board-owners"
           ]
@@ -5600,11 +5512,11 @@
           ]
         },
         {
-          "precondition_id": "tools-log-oldest",
-          "statement": "The log is empty, or its first byte is from 4 to 244.",
-          "lean_expr": "u64(this_ + 1288) = 0 ∨ (4 ≤ u8(this_ + 776) ∧ u8(this_ + 776) ≤ 244)",
+          "precondition_id": "tools-log-history",
+          "statement": "The bytes of the log in use are whole entries without gaps, each of which starts with its own length from 4 to 244.",
+          "lean_expr": "chained(i, u64(this_ + 1288), 4, u8(this_ + 776 + i), u8(this_ + 776 + i) ≤ 244)",
           "assumption_ids": [
-            "tools-log-oldest"
+            "tools-log-history"
           ]
         },
         {
@@ -5626,7 +5538,7 @@
         {
           "precondition_id": "tools-ballot-topic",
           "statement": "The topic is a live text of its own.",
-          "lean_expr": "u64(this_ + 1312) < 65535 ∧ plain(ptr(this_ + 1304), u64(this_ + 1312) + 1) ∧ ((ptr(this_ + 1304) = this_ + 1320 ∧ u64(this_ + 1312) ≤ 15) ∨ (from_new(ptr(this_ + 1304)) ∧ writable(ptr(this_ + 1304), u64(this_ + 1320) + 1) ∧ ¬ writable(ptr(this_ + 1304), u64(this_ + 1320) + 2) ∧ separate(this_, 1392, ptr(this_ + 1304), u64(this_ + 1320) + 1)))",
+          "lean_expr": "u64(this_ + 1312) < 65535 ∧ plain(ptr(this_ + 1304), u64(this_ + 1312) + 1) ∧ ((ptr(this_ + 1304) = this_ + 1320 ∧ u64(this_ + 1312) ≤ 15) ∨ (from_new(ptr(this_ + 1304)) ∧ writable(ptr(this_ + 1304), u64(this_ + 1320) + 1) ∧ ¬ writable(ptr(this_ + 1304), u64(this_ + 1320) + 2) ∧ separate(this_, 1392, ptr(this_ + 1304), u64(this_ + 1320) + 1) ∧ different_objects(this_ + 1296, ptr(this_ + 1304))))",
           "assumption_ids": [
             "tools-ballot-topic"
           ]
@@ -6238,7 +6150,7 @@
       "guarantor": "component_owner",
       "guarantor_detail": "SquadTable: its functions are the only ones that change the list",
       "formal_role": "hypothesis",
-      "lean_expr": "initialized(this_ + 200, 24) ∧ (ptr(this_ + 200) = null ∧ ptr(this_ + 208) = null ∧ ptr(this_ + 216) = null ∨ aligned(ptr(this_ + 200), 8) ∧ 0 ≤ distance(ptr(this_ + 208), ptr(this_ + 216)) ∧ (distance(ptr(this_ + 200), ptr(this_ + 208)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 200), ptr(this_ + 208)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 200)) ∧ writable(ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216))) ∧ ¬ writable(ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216)) + 1) ∧ separate(this_, 1392, ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216))))",
+      "lean_expr": "initialized(this_ + 200, 24) ∧ (ptr(this_ + 200) = null ∧ ptr(this_ + 208) = null ∧ ptr(this_ + 216) = null ∨ aligned(ptr(this_ + 200), 8) ∧ 0 ≤ distance(ptr(this_ + 208), ptr(this_ + 216)) ∧ (distance(ptr(this_ + 200), ptr(this_ + 208)) = 0 ∨ ¬ every(n, 64, distance(ptr(this_ + 200), ptr(this_ + 208)) ≠ 40 * n + 40)) ∧ from_new(ptr(this_ + 200)) ∧ writable(ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216))) ∧ ¬ writable(ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216)) + 1) ∧ separate(this_, 1392, ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216))) ∧ different_objects(this_ + 152, ptr(this_ + 200)))",
       "origin": "model",
       "source_refs": [
         "gameserver/src/session_tools.hpp: SessionTools::squads_",
@@ -6399,7 +6311,7 @@
       "guarantor": "component_owner",
       "guarantor_detail": "SquadTable and the std::string code of the C++ library",
       "formal_role": "hypothesis",
-      "lean_expr": "(ptr(this_ + 200) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 200), ptr(this_ + 208)) → ((ptr(ptr(this_ + 200) + 40 * i) = ptr(this_ + 200) + 40 * i + 16 ∧ u64(ptr(this_ + 200) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 200) + 40 * i)) ∧ writable(ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 2) ∧ separate(this_, 1392, ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 1) ∧ separate(ptr(this_ + 200), distance(ptr(this_ + 200), ptr(this_ + 216)), ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 1)))))",
+      "lean_expr": "(ptr(this_ + 200) = null ∨ every(i, 64, 40 * i < distance(ptr(this_ + 200), ptr(this_ + 208)) → ((ptr(ptr(this_ + 200) + 40 * i) = ptr(this_ + 200) + 40 * i + 16 ∧ u64(ptr(this_ + 200) + 40 * i + 8) ≤ 15) ∨ (from_new(ptr(ptr(this_ + 200) + 40 * i)) ∧ writable(ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 1) ∧ ¬ writable(ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 2) ∧ separate(this_, 1392, ptr(ptr(this_ + 200) + 40 * i), u64(ptr(this_ + 200) + 40 * i + 16) + 1) ∧ different_objects(this_ + 152, ptr(ptr(this_ + 200) + 40 * i)) ∧ different_objects(ptr(this_ + 200), ptr(ptr(this_ + 200) + 40 * i))))))",
       "origin": "model",
       "source_refs": [
         "gameserver/src/session_tools.hpp: SessionTools::squads_",
@@ -6634,7 +6546,7 @@
       "guarantor": "component_owner",
       "guarantor_detail": "PinBoard: store and release, through the assignments of MapPin and the allocator of the C++ library",
       "formal_role": "hypothesis",
-      "lean_expr": "every(i, 8, u64(this_ + 232 + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 8) + 1) ∧ ((ptr(this_ + 232 + 48 * i) = this_ + 232 + 48 * i + 16 ∧ u64(this_ + 232 + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 232 + 48 * i)) ∧ writable(ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 16) + 2) ∧ separate(this_, 1392, ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 16) + 1))) ∧ initialized(this_ + 232 + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 232 + 48 * i) ≠ ptr(this_ + 232 + 48 * j)))",
+      "lean_expr": "every(i, 8, u64(this_ + 232 + 48 * i + 8) < 65535 ∧ plain(ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 8) + 1) ∧ ((ptr(this_ + 232 + 48 * i) = this_ + 232 + 48 * i + 16 ∧ u64(this_ + 232 + 48 * i + 8) ≤ 15) ∨ (from_new(ptr(this_ + 232 + 48 * i)) ∧ writable(ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 16) + 1) ∧ ¬ writable(ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 16) + 2) ∧ separate(this_, 1392, ptr(this_ + 232 + 48 * i), u64(this_ + 232 + 48 * i + 16) + 1) ∧ different_objects(this_ + 232, ptr(this_ + 232 + 48 * i)))) ∧ initialized(this_ + 232 + 48 * i + 32, 16)) ∧ every(i, 8, every(j, 8, i < j → ptr(this_ + 232 + 48 * i) ≠ ptr(this_ + 232 + 48 * j)))",
       "origin": "model",
       "source_refs": [
         "gameserver/src/session_tools.hpp: SessionTools::pins_",
@@ -7019,13 +6931,13 @@
       }
     },
     {
-      "assumption_id": "tools-log-oldest",
+      "assumption_id": "tools-log-history",
       "kind": "data_invariant",
-      "statement": "The member events_ is an EventLog at offset 776 of SessionTools in the analysed build, and the offsets below count from its start. Between calls, the log is empty or its first byte is from 4 to 244. The first byte is the length of the oldest entry, which append wrote as 4 plus a text length of at most 240. After drop_oldest it is the length of the next entry. The number of bytes in use is at offset 512 in the analysed build.",
+      "statement": "The member events_ is an EventLog at offset 776 of SessionTools in the analysed build, and the offsets below count from its start. Between calls, the bytes of the log in use are whole entries, one after the other without a gap. Each entry starts with its own length in bytes, which is from 4 to 244, because append writes 4 plus a text length of at most 240. A new log has no entries, and drop_oldest takes the first one away. put adds a single byte, does not need the fact and is called only by append. From the first put until append returns, nothing runs that needs the fact: append calls drop_oldest only before the first put, and it does not call used or records. When append returns, it has added a whole entry, and the fact is claimed again. The number of bytes in use is at offset 512 in the analysed build.",
       "guarantor": "component_owner",
       "guarantor_detail": "EventLog: append, put and drop_oldest are its only functions that change it",
       "formal_role": "hypothesis",
-      "lean_expr": "u64(this_ + 1288) = 0 ∨ (4 ≤ u8(this_ + 776) ∧ u8(this_ + 776) ≤ 244)",
+      "lean_expr": "chained(i, u64(this_ + 1288), 4, u8(this_ + 776 + i), u8(this_ + 776 + i) ≤ 244)",
       "origin": "model",
       "source_refs": [
         "gameserver/src/session_tools.hpp: SessionTools::events_",
@@ -7257,7 +7169,7 @@
       "guarantor": "component_owner",
       "guarantor_detail": "Ballot: open is its only function that changes the topic",
       "formal_role": "hypothesis",
-      "lean_expr": "u64(this_ + 1312) < 65535 ∧ plain(ptr(this_ + 1304), u64(this_ + 1312) + 1) ∧ ((ptr(this_ + 1304) = this_ + 1320 ∧ u64(this_ + 1312) ≤ 15) ∨ (from_new(ptr(this_ + 1304)) ∧ writable(ptr(this_ + 1304), u64(this_ + 1320) + 1) ∧ ¬ writable(ptr(this_ + 1304), u64(this_ + 1320) + 2) ∧ separate(this_, 1392, ptr(this_ + 1304), u64(this_ + 1320) + 1)))",
+      "lean_expr": "u64(this_ + 1312) < 65535 ∧ plain(ptr(this_ + 1304), u64(this_ + 1312) + 1) ∧ ((ptr(this_ + 1304) = this_ + 1320 ∧ u64(this_ + 1312) ≤ 15) ∨ (from_new(ptr(this_ + 1304)) ∧ writable(ptr(this_ + 1304), u64(this_ + 1320) + 1) ∧ ¬ writable(ptr(this_ + 1304), u64(this_ + 1320) + 2) ∧ separate(this_, 1392, ptr(this_ + 1304), u64(this_ + 1320) + 1) ∧ different_objects(this_ + 1296, ptr(this_ + 1304))))",
       "origin": "model",
       "source_refs": [
         "gameserver/src/session_tools.hpp: SessionTools::ballot_",
@@ -7407,78 +7319,6 @@
           "smoke-udp-dispatch"
         ]
       }
-    },
-    {
-      "assumption_id": "log-history",
-      "kind": "caller_obligation",
-      "statement": "Between calls, the bytes of the log in use are whole entries, one after the other without a gap. Each entry starts with its own length in bytes, which is from 4 to 244. This is what the log itself holds, not something that a caller passes: the log starts empty, and only its own functions append, put and drop_oldest change it. No expression can say this, because the place of an entry depends on the lengths of all entries before it.",
-      "guarantor": "caller",
-      "guarantor_detail": "SessionTools, which uses its log only through append, records and used",
-      "formal_role": "ambient",
-      "lean_expr": null,
-      "origin": "model",
-      "source_refs": [
-        "gameserver/src/session_tools.hpp: SessionTools::events_",
-        "gameserver/src/event_log.hpp: EventLog::append, EventLog::put, EventLog::drop_oldest",
-        "gameserver/src/session_tools.hpp: class SessionTools, events_"
-      ],
-      "describes": [
-        {
-          "kind": "transitive_callers",
-          "subject": "_ZN10studio_udp12SessionTools11on_spectateERKN8nlohmann4jsonE@gameserver/src/session_tools_test.cpp",
-          "sha256": "69af6505c9a20071603dab02cdafadcd3834143f5d9b41970119877b93720f48"
-        },
-        {
-          "kind": "transitive_callers",
-          "subject": "_ZN10studio_udp12SessionTools11on_spectateERKN8nlohmann4jsonE@gameserver/src/udp_server.cpp",
-          "sha256": "2b9186e4654260410353a9a1306735ffa42dc1ff145833485b60ad9c960473d5"
-        },
-        {
-          "kind": "transitive_callers",
-          "subject": "_ZN10studio_udp12SessionTools12on_event_logERKN8nlohmann4jsonE@gameserver/src/session_tools_test.cpp",
-          "sha256": "3719e4f6ca64bcc5b451e13e47ad26080e1544621b5cceedc50d228d36db3e32"
-        },
-        {
-          "kind": "transitive_callers",
-          "subject": "_ZN10studio_udp12SessionTools12on_event_logERKN8nlohmann4jsonE@gameserver/src/udp_server.cpp",
-          "sha256": "0c3ea4ccf6c7bca7db0cf4eeaca930efa0d5bb0c75779090fd93d2e155d8acbd"
-        },
-        {
-          "kind": "transitive_callers",
-          "subject": "_ZN10studio_udp12SessionTools4noteEhRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "9eb665a808799d1727bc4543cb41d3e54c8b4069cd45376e5efb8abcdb78445d"
-        },
-        {
-          "kind": "transitive_callers",
-          "subject": "_ZN10studio_udp12SessionTools6handleEhRKN8nlohmann4jsonERKSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESB_St4lessISB_ESaISt4pairIKSB_SB_EEE@gameserver/src/session_tools_test.cpp",
-          "sha256": "3fcfc796932fae43033949c5e51de4facc624f75977f3050a7b457fdd79f2eeb"
-        },
-        {
-          "kind": "transitive_callers",
-          "subject": "_ZN10studio_udp12SessionTools6handleEhRKN8nlohmann4jsonERKSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEESB_St4lessISB_ESaISt4pairIKSB_SB_EEE@gameserver/src/udp_server.cpp",
-          "sha256": "841f01cb5ca1e3f6ed13249a40a6ad3861de06cd7c5e95b10ca6e2e09b758055"
-        },
-        {
-          "kind": "transitive_callers",
-          "subject": "_ZN10studio_udp12SessionTools8on_squadERKN8nlohmann4jsonE@gameserver/src/session_tools_test.cpp",
-          "sha256": "8de3534a70b2c81cce22e24248ec46da584ffac5278e266cc1230213a1e82b33"
-        },
-        {
-          "kind": "transitive_callers",
-          "subject": "_ZN10studio_udp12SessionTools8on_squadERKN8nlohmann4jsonE@gameserver/src/udp_server.cpp",
-          "sha256": "7056b4cced279ba8df44567d6403a19a986aed54b121edcf3331c3e23b3290b8"
-        },
-        {
-          "kind": "transitive_callers",
-          "subject": "_ZN10studio_udp12SessionTools9on_ballotERKN8nlohmann4jsonE@gameserver/src/session_tools_test.cpp",
-          "sha256": "e47378ecbada64fd7107da8f0906c42e1f727d4172af7afea481b67e6e99281e"
-        },
-        {
-          "kind": "transitive_callers",
-          "subject": "_ZN10studio_udp12SessionTools9on_ballotERKN8nlohmann4jsonE@gameserver/src/udp_server.cpp",
-          "sha256": "10978f4c263211764dffffb1ec2037c63950ea71403d0152c139da104ea3aea5"
-        }
-      ]
     },
     {
       "assumption_id": "server-operations",
@@ -9633,11 +9473,11 @@
     {
       "assumption_id": "rail-position",
       "kind": "caller_obligation",
-      "statement": "at is a live RailKey of 32 bytes whose four numbers are set. It is a value that RailPlayer returned to on_camera_rail.",
+      "statement": "at (at_ in the model) is a live RailKey of 32 bytes whose four numbers are set. It is a value that RailPlayer returned to on_camera_rail.",
       "guarantor": "caller",
       "guarantor_detail": "SessionTools::on_camera_rail",
       "formal_role": "hypothesis",
-      "lean_expr": "readable(at, 32) ∧ aligned(at, 8) ∧ initialized(at, 32)",
+      "lean_expr": "readable(at_, 32) ∧ aligned(at_, 8) ∧ initialized(at_, 32)",
       "origin": "model",
       "source_refs": [
         "gameserver/src/session_tools.hpp: SessionTools::on_camera_rail, the rail_point calls"
@@ -9662,7 +9502,7 @@
       "guarantor": "toolchain",
       "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
       "formal_role": "hypothesis",
-      "lean_expr": "separate(agg_result, 136, at, 32)",
+      "lean_expr": "separate(agg_result, 136, at_, 32)",
       "origin": "model",
       "source_refs": [
         "gameserver/src/session_tools.hpp: SessionTools::on_camera_rail, the rail_point calls"
@@ -10474,6 +10314,18 @@
       "main_path": "gameserver/src/udp_server.cpp",
       "callers_checked": true,
       "function_ids": null
+    }
+  ],
+  "libraries": [
+    {
+      "library_id": "glibc-2.39",
+      "sha256": "83468d044374b4478bd4fba011d9314c3306e59120f799a063b0c7c84a459bb2",
+      "sizes": []
+    },
+    {
+      "library_id": "libstdcxx-14.2.0",
+      "sha256": "df6dab7eaecda3548d2bbe3f8659be7637fb61568c8ae10bb66382c16716e89b",
+      "sizes": []
     }
   ]
 }

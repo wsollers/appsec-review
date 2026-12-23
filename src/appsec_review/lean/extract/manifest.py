@@ -32,7 +32,7 @@ from appsec_review.lean.determination.identity import (
     symbol_key,
 )
 from appsec_review.lean.determination.inventory import CallGraph, FunctionFingerprint
-from appsec_review.lean.determination.libraries import outside_id, without_type
+from appsec_review.lean.determination.libraries import UnusedName, limit_assumption_id, outside_id, without_type
 from appsec_review.lean.determination.model import (
     BoundaryFunction,
     CallPlace,
@@ -235,6 +235,15 @@ def _assumption(
         name, kind, printable(statement), guarantor, printable(detail, 500), FormalRole.AMBIENT, None,
         AuthorKind.DETERMINISTIC, (), rows,
     )  # fmt: skip
+
+
+def _limit(name: str) -> ExternalAssumption:
+    """What rules take for granted about the whole program. A search of every program decides whether it holds."""
+    limit = contracts.LIMITS[name]
+    return replace(
+        _assumption(limit_assumption_id("model", name), AssumptionKind.PROGRAM_CODE, limit.statement,
+                    Guarantor.COMPONENT_OWNER, "for the rules of the support library", ()),
+        source_refs=(limit.documentation,), not_used=tuple(UnusedName(item) for item in limit.names))
 
 
 def base_assumptions(chain: Toolchain) -> list[ExternalAssumption]:
@@ -467,7 +476,7 @@ class _Outside:
 
     def library(self, unit: str, symbol: str) -> ExternalAssumption:
         rows, detail = self.pins(unit, symbol)
-        return _assumption(
+        row = _assumption(
             outside_id("library", symbol),
             AssumptionKind.LIBRARY_BEHAVIOR,
             contracts.statement(symbol),
@@ -475,6 +484,7 @@ class _Outside:
             detail,
             rows,
         )
+        return replace(row, limits=tuple(limit_assumption_id("model", name) for name in contracts.limits(symbol)))
 
     def storage(self, s: Storage) -> ExternalAssumption:
         """What a declaration says about storage that no unit of the build defines."""
@@ -692,10 +702,14 @@ class _Builder:
         if old != item:
             # The same symbol can name different code in different units. Keep every pin.
             merged = {d.key: d for d in (*old.describes, *item.describes)}
-            self.assumptions[item.assumption_id] = _assumption(
-                old.assumption_id, old.kind, old.statement, old.guarantor, old.guarantor_detail, merged.values()
-            )
+            self.assumptions[item.assumption_id] = replace(old, describes=tuple(merged[key] for key in sorted(merged)))
         return item.assumption_id
+
+    def limits(self, used: Iterable[str]) -> set[str]:
+        """What the rules among these assumptions take for granted, unless the contract says it in its own words."""
+        own = {row.assumption_id for row in self.contract.assumptions}
+        wanted = {item for name in used if name not in own for item in self.assumptions[name].limits}
+        return {self.note(row) for row in map(_limit, contracts.LIMITS) if row.assumption_id in wanted}
 
     def boundary(self, sources: Mapping[str, BoundarySource], used: Iterable[str],
                  variables: Iterable[ModelVariable]) -> tuple[BoundaryFunction, ...]:
@@ -987,6 +1001,7 @@ def build_manifest(
     modeled = [row.key for row in rows if row.modeled]
     modules = {name: text for key in modeled for name, text in library.texts(program.by_key[key]).items()}
     used = {name for row in rows for name in row.assumption_ids}
+    used |= make.limits(used)
     for what, count, limit in (("modules", len(modules), MODEL_LIST_LIMIT), ("assumptions", len(used), MODEL_LIST_LIMIT),
                                ("named functions", len(named), LIST_LIMIT)):
         if count > limit:

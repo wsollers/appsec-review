@@ -118,7 +118,7 @@ def test_reading_warns_of_errno_only_where_a_rule_of_the_model_leaves_it_out() -
     """The real ``malloc`` sets it when it fails, and the model's does not."""
     def warned(needs: str, *symbols: str) -> list[str]:
         scene = Scene.of(needs)
-        made = [replace(left_open(symbol, None), assumption_id=f"library:{symbol}") for symbol in symbols]
+        made = [replace(left_open(symbol, None), assumption_id=f"library:{symbol}", limits=()) for symbol in symbols]
         scene = replace(scene, manifest=replace(
             scene.manifest, generated_assumptions=(*scene.manifest.generated_assumptions, *made),
             functions=tuple(replace(row, assumption_ids=(*row.assumption_ids, *(new.assumption_id for new in made)))
