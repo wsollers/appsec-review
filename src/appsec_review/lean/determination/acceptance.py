@@ -5,7 +5,7 @@ dismissing a real issue is the failure this pipeline must not make.
 """
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Collection, Iterable
 from dataclasses import dataclass
 import re
 from typing import Any
@@ -29,12 +29,17 @@ from .dependencies import (
     exception_answers,
     ground_questions,
     leaves_out_exceptions,
+    other_builds_touching,
     proposition_dependencies,
     questions,
+    reader_classes,
+    relies_on_callers,
     rests_on_callers,
     searched_for,
+    uncalled_mains,
 )
 from .facts import entry_problems, misfiled_state, relying_on_facts
+from .failures import confirmed_by_result, endings_of, faults_of, needs_classes, why_not_covered
 from .identity import Cost, Dependency, DocumentRef, SourceLocation
 from .inventory import CallGraph
 from .library_module import libraries_behind
@@ -56,17 +61,19 @@ from .result import (
     SharedPart,
 )
 from .searching import why_not_met
-from .statement_check import has_known_caller, input_limits_sha256, reported_inputs, start_problem
+from .statement_check import FINDING, has_known_caller, input_limits_sha256, reported_inputs, start_problem
 from .tracing import follow_claim, functions_at, may_be_generated, removal_neighbours
-from .unmodeled import NOT_NAMED, may_wait, names_fault, never_ends, not_modeled, why_may_wait
+from .unmodeled import may_wait, never_ends, not_modeled, why_may_wait
 from .vocabulary import (
     AssumptionKind,
     AssumptionSupport,
+    BuildComparisonResult,
     CheckAnswer,
     CheckSubject,
     CorrespondenceLevel,
     DecisionBasis,
     DependencyKind,
+    FailureClass,
     FunctionRole,
     ModelErrorKind,
     ModelGeneration,
@@ -96,6 +103,8 @@ _REFUSED_BY = {
     CheckSubject.FAILURE_CLASS: UndecidedReason.FAILURE_CLASS_NOT_CONFIRMED,
 }
 _CALLERS = (DependencyKind.DIRECT_CALLERS, DependencyKind.TRANSITIVE_CALLERS)
+# When a statement is written, a claim about one of these gets a check that no later step repeats.
+_CHECKED_WHEN_WRITTEN = frozenset({FailureClass.RELEASED_MEMORY, FailureClass.UNSET_DATA})
 
 
 def _within(site: SourceLocation, places: Iterable[SourceLocation]) -> bool:
@@ -128,27 +137,55 @@ def _kind_matches(proposition: FrozenProposition, error: ModelErrorKind | None) 
     return error is None or error in proposition.claimed_error_kinds
 
 
-def _variant_matches(proposition: FrozenProposition, check: SensitivityCheck) -> bool:
+def shared_classes(claim: Claim, proposition: FrozenProposition, state: DecisionState) -> frozenset[FailureClass]:
+    """The kinds of failure that both agents read in the finding. Empty as long as the checking agent gave no answer."""
+    return frozenset(proposition.mapping.failure_classes).intersection(reader_classes(claim, proposition, state) or ())
+
+
+def not_covered(claim: Claim, proposition: FrozenProposition, state: DecisionState) -> Obstacle | None:
+    """Why the statement does not answer what the two agents read in the finding, if no rule says what it reports.
+
+    That the checking agent gave no answer, or found no failure, is an obstacle of its own.
+    """
+    why = why_not_covered(claim, proposition.property, proposition.claimed_error_kinds, proposition.mapping.failure_classes,
+                          reader_classes(claim, proposition, state) or None)
+    return None if why is None else Obstacle(why.reason, FINDING, why.text)
+
+
+def _ending_matches(claim: Claim, proposition: FrozenProposition, ending: RunEnding,
+                    shared: Collection[FailureClass]) -> bool:
+    """Whether a call that ended like this fails as claimed. If no rule says so, both agents have to."""
+    return ending in proposition.claimed_endings and (
+        not needs_classes(claim) or ending in endings_of(claim, shared))
+
+
+def _variant_matches(claim: Claim, proposition: FrozenProposition, check: SensitivityCheck,
+                     shared: Collection[FailureClass]) -> bool:
     """Whether the broken variant fails as claimed. If it did not return, only how it ended counts."""
     if check.ending is not None:
-        return check.ending in proposition.claimed_endings
-    return _kind_matches(proposition, check.model_error)
+        return _ending_matches(claim, proposition, check.ending, shared)
+    return _kind_matches(proposition, check.model_error) and (
+        check.model_error is not None or confirmed_by_result(claim, shared))
 
 
-def counterexample_matches(claim: Claim, proposition: FrozenProposition, example: Counterexample) -> bool:
+def counterexample_matches(claim: Claim, proposition: FrozenProposition, example: Counterexample,
+                           shared: Collection[FailureClass]) -> bool:
     """A failure must be of the claimed kind and inside a claimed location; the rest is recorded only.
 
     A run that did not return is judged by how it ended alone, although it can make a property about the
     result false as well. That a call never ends is not shown by a run that was stopped at a limit.
+    ``shared`` are the ``shared_classes``, which say what counts if no rule does.
     """
     ending, site = example.ending, example.site
     if ending is not None:
-        if ending not in proposition.claimed_endings or ending is RunEnding.NEVER_ENDS or site is None:
+        if not _ending_matches(claim, proposition, ending, shared) or ending is RunEnding.NEVER_ENDS or site is None:
             return False
         return _within(site, claim.locations) if ending is RunEnding.ABORTS else _about_function(site, claim.locations)
     if not _kind_matches(proposition, example.model_error):
         return False
-    return example.model_error is None or example.site is not None and _within(example.site, claim.locations)
+    if example.model_error is None:
+        return confirmed_by_result(claim, shared)
+    return site is not None and _within(site, claim.locations)
 
 
 def uncovered_locations(claim: Claim, proposition: FrozenProposition,
@@ -240,7 +277,7 @@ def build_use(claim: Claim, proposition: FrozenProposition, state: DecisionState
     return BuildUse(
         state.manifest.build.profile, state.contract.differences,
         tuple(row.difference_id for row in differences_touching(Grounds.of(proposition, state), state)),
-        tuple(row.program_id for row in containing_programs(claim, proposition, state)))
+        tuple(row.program_id for row in containing_programs(claim, proposition, state)), state.manifest.build.project)
 
 
 def remaining_effects(proposition: FrozenProposition) -> tuple[RemainingEffect, ...]:
@@ -350,6 +387,8 @@ def refutation_obstacles(claim: Claim, proposition: FrozenProposition, state: De
                               "refutation needs a mechanically generated model"))
     found.extend(Obstacle(_REFUSED_BY[row.subject], row.subject_id, text)
                  for row in check_uses(claim, proposition, state) if (text := _refused(row)))
+    if misfit := not_covered(claim, proposition, state):
+        found.append(misfit)
     asked = reported_inputs(proposition, state.contract)
     found.extend(Obstacle(R.DISPUTED_ASSUMPTION, item, "the claim disputes an assumption the proof uses")
                  for item in proposition.disputed_assumption_ids if item not in asked)
@@ -369,6 +408,7 @@ def refutation_obstacles(claim: Claim, proposition: FrozenProposition, state: De
         found.extend(_shared_obstacles(part))
     found.extend(_left_out_stops(claim, proposition, ground, state))
     found.extend(_unseen_callers(claim, proposition, ground, state))
+    found.extend(Obstacle(R.OTHER_BUILD_NOT_COVERED, name, text) for name, text in _other_code(claim, ground, state))
     found.extend(_blind_spots(claim, proposition, state))
     found.extend(Obstacle(R.ASSUMPTION_UNCONFIRMED, name, text)
                  for name, text in _not_shown_possible(proposition, ground, state))
@@ -388,6 +428,12 @@ def refutation_obstacles(claim: Claim, proposition: FrozenProposition, state: De
     return tuple(found)
 
 
+def _reported_kinds(claim: Claim, proposition: FrozenProposition, state: DecisionState) -> tuple[ModelErrorKind, ...]:
+    """The claimed faults, and every other one that either agent may have read in the finding."""
+    return tuple(sorted({*proposition.claimed_error_kinds, *faults_of(
+        (*proposition.mapping.failure_classes, *(reader_classes(claim, proposition, state) or ())))}))
+
+
 def _blind_spots(claim: Claim, proposition: FrozenProposition, state: DecisionState) -> Iterable[Obstacle]:
     """Failures that the model does not show, or not in this function."""
     failure = proposition.mapping.derived_failure
@@ -395,11 +441,17 @@ def _blind_spots(claim: Claim, proposition: FrozenProposition, state: DecisionSt
         yield Obstacle(UndecidedReason.STACK_USE_NOT_MODELED, STACK_ASSUMPTION, why)
     if about := not_modeled(claim, failure):
         yield Obstacle(about.reason, None, about.text)
-    kinds, endless = proposition.claimed_error_kinds, never_ends(claim, failure)
+    author, reader = proposition.mapping.failure_classes, reader_classes(claim, proposition, state) or ()
+    kinds = _reported_kinds(claim, proposition, state)
+    endless = never_ends(claim, failure) or FailureClass.ENDLESS_LOOP in (*author, *reader)
     if proposition.property.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR and not (
-            names_fault(claim, kinds, failure) if kinds else endless):
-        yield Obstacle(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE, None, f"{NOT_NAMED}: {', '.join(kinds)}" if kinds else (
-            "neither the rule nor the words of the claim say that a call never ends, and the statement names no fault"))
+            proposition.claimed_error_kinds or proposition.claimed_endings or endless):
+        yield Obstacle(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE, None, (
+            "neither the rule nor the words of the claim say how a call ends that fails, and the statement names no fault"))
+    if late := sorted(_CHECKED_WHEN_WRITTEN.intersection(reader).difference(author)):
+        yield Obstacle(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE, None, (
+            f"only the checking agent reads {' and '.join(late)} in the finding, so the statement was written without the "
+            "checks that a claim about it needs"))
     why = why_out_of_bounds(claim, kinds, failure)
     counted = _counts_memory(claim, proposition)
     if why is None and not endless and not counted:
@@ -495,9 +547,12 @@ def why_no_program_ends(example: Counterexample, proposition: FrozenProposition,
 def _left_out_stops(claim: Claim, proposition: FrozenProposition, ground: Grounds,
                     state: DecisionState) -> Iterable[Obstacle]:
     """The end of the program is no answer to a claim about a crash, also where only a description leaves it out."""
-    why = about_a_stop(claim, proposition.claimed_error_kinds, proposition.mapping.derived_failure)
+    why = about_a_stop(claim, _reported_kinds(claim, proposition, state), proposition.mapping.derived_failure)
     if why is None:
         return
+    if proposition.property.may_abort:
+        yield Obstacle(UndecidedReason.STOP_NOT_ACCEPTED, proposition.function_id,
+                       f"the statement accepts that the program stops, but {why}")
     for used, where in ((ground, state), *((part.ground, part.state) for part in ground.parts)):
         for name in leaves_out_exceptions(used, where):
             yield Obstacle(UndecidedReason.STOP_NOT_ACCEPTED, name,
@@ -524,7 +579,10 @@ def _shared_obstacles(part: Part) -> Iterable[Obstacle]:
               for name, text in misfiled_state(ground.stated, state.contract, state.manifest)]
     texts += [f"function {item} has no correspondence evidence" for item in ground.functions
               if correspondence_use(item, state).level is CorrespondenceLevel.NONE]
-    texts += [text for _, text in (*_limits_not_met(ground, state), *_may_be_caught(ground, state))]
+    texts += [text for _, text in (*_limits_not_met(ground, state), *_may_be_caught(ground, state),
+                                   *_other_code(None, ground, state))]
+    if relies_on_callers(ground, state):
+        texts += [text for _, text in _uncalled(None, ground, state)]
     for text in texts:
         yield Obstacle(reason, part.facts[0], f"{where}, whose functions keep {', '.join(part.facts)}: {text}")
 
@@ -541,6 +599,27 @@ def _unseen_callers(claim: Claim, proposition: FrozenProposition, ground: Ground
     for row in programs:
         if problem := callers_unseen(row, state.graph):
             yield Obstacle(reason, row.program_id, f"program {row.program_id} contains this code, but {problem}")
+    yield from (Obstacle(reason, name, text) for name, text in _uncalled(claim, ground, state))
+
+
+def _other_code(claim: Claim | None, ground: Grounds, state: DecisionState) -> Iterable[tuple[str | None, str]]:
+    """Projects that make other code from the same files, or may do so. The proof is not about their code."""
+    rows = other_builds_touching(claim, ground, state)
+    if rows is None:
+        yield None, "nothing shows whether another project of the target compiles this code in another way"
+    for row in rows or ():
+        if row.result is BuildComparisonResult.DIFFERENT:
+            yield row.project, f"project {row.project} compiles other code for {row.place}: {row.reason}"
+        elif row.result is BuildComparisonResult.NOT_COMPARED:
+            yield row.project, f"the code of project {row.project} for {row.place} was not compared: {row.reason}"
+
+
+def _uncalled(claim: Claim | None, ground: Grounds, state: DecisionState) -> Iterable[tuple[str, str]]:
+    """Projects with the same code, whose programs may call it in ways that nobody looked at."""
+    for project, path in uncalled_mains(other_builds_touching(claim, ground, state) or (), state):
+        yield project, f"project {project} has the same code, and " + (
+            f"its main function in {path} belongs to no program of the contract" if path else
+            "no program of it is known, so nothing shows what calls that code")
 
 
 def _why_uncovered(place: SourceLocation, proposition: FrozenProposition,
@@ -563,7 +642,7 @@ def _refutation_problems(result: DeterminationResult, claim: Claim, proposition:
     if proof is None or result.satisfiability is None or result.sensitivity is None:
         yield "refutation lacks proof, satisfiability or sensitivity evidence"
         return
-    frozen = proposition.ref.sha256
+    frozen, shared = proposition.ref.sha256, shared_classes(claim, proposition, state)
     yield from proof.problems(frozen, state.checker, state.proof_library_sha256)
     if {row.function_id for row in result.other_versions} != set(proposition.other_versions):
         yield "the evidence is not about the compiled versions that the statement covers"
@@ -578,7 +657,7 @@ def _refutation_problems(result: DeterminationResult, claim: Claim, proposition:
         if sensitive.statement_sha256 != proposition.statement_sha256:
             yield f"sensitivity was checked with a different statement{where}"
         if not (sensitive.statement_fails and sensitive.native.reproduced
-                and _variant_matches(proposition, sensitive)):
+                and _variant_matches(claim, proposition, sensitive, shared)):
             yield f"the statement was not shown to fail where the claimed issue is real{where}"
         modeled = state.manifest.function(name)
         if modeled is not None and sensitive.variant_model_sha256 == modeled.model_sha256:
@@ -597,6 +676,8 @@ def _confirmation_problems(result: DeterminationResult, claim: Claim, propositio
     # up and what stood in for outside functions count.
     yield from _not_accepted(result, CheckSubject.LEAN_STATEMENT, CheckSubject.FAILURE_CLASS,
                              CheckSubject.INPUT_LIMITS, CheckSubject.OUTSIDE_ANSWER)
+    if misfit := not_covered(claim, proposition, state):
+        yield misfit.text
     if example.proposition_sha256 != proposition.ref.sha256:
         yield "the counterexample is for a different statement"
     yield from (text for _, text in _not_shown_possible(proposition, Grounds.of(proposition, state), state))
@@ -620,7 +701,7 @@ def _confirmation_problems(result: DeterminationResult, claim: Claim, propositio
                 yield f"the run set up {item}, which the contract does not list"
             elif item not in supported:
                 yield f"the run set up {item}, which the independent check did not support"
-    if not counterexample_matches(claim, proposition, example):
+    if not counterexample_matches(claim, proposition, example, shared_classes(claim, proposition, state)):
         yield "the counterexample shows a different fault from the one claimed"
 
 
@@ -629,11 +710,13 @@ def _undecided_problems(result: DeterminationResult, claim: Claim, proposition: 
     """A reason that names evidence has to be true of that evidence."""
     reason, example = result.undecided_reason, result.counterexample
     if reason in (UndecidedReason.OBJECT_STATE_ASSUMED, UndecidedReason.INTERNAL_FACT_NOT_PROVED,
-                  UndecidedReason.CALLERS_NOT_COVERED, UndecidedReason.STACK_USE_NOT_MODELED,
+                  UndecidedReason.CALLERS_NOT_COVERED, UndecidedReason.OTHER_BUILD_NOT_COVERED,
+                  UndecidedReason.STACK_USE_NOT_MODELED,
                   UndecidedReason.DISPUTED_ASSUMPTION, UndecidedReason.MEMBER_BOUNDS_NOT_CHECKED,
                   UndecidedReason.RELEASE_NOT_MODELED, UndecidedReason.CONCURRENCY_NOT_MODELED,
                   UndecidedReason.COST_NOT_MODELED, UndecidedReason.ASSUMPTION_UNCONFIRMED,
-                  UndecidedReason.STOP_NOT_ACCEPTED, UndecidedReason.FAILURE_CLASS_NOT_CONFIRMED) and not any(
+                  UndecidedReason.STOP_NOT_ACCEPTED, UndecidedReason.FAILURE_CLASS_NOT_CONFIRMED,
+                  UndecidedReason.FAILURE_NOT_COVERED, UndecidedReason.NO_CLAIMED_FAILURE) and not any(
             (row.reason, row.subject) == (reason, result.undecided_subject)
             for row in refutation_obstacles(claim, proposition, state)):
         yield f"nothing shows that {result.undecided_subject or 'the finding'} is {reason.value}"

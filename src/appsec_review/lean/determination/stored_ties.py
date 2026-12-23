@@ -87,11 +87,12 @@ def harmless_ties(terms: Collection[Term]) -> frozenset[Term]:
 def leaves_object(terms: Collection[Term], parameter: str, size: int) -> bool:
     """Whether the contract promises or reads bytes at the parameter that are not surely among the first ``size``.
 
-    That includes what it says at pointers which it ties to the parameter.
+    That includes what it says at pointers which it ties to the parameter, and a variable of the program there:
+    that has all bytes of its own type.
     """
     said, root = _contract(terms), Term("parameter", Sort.POINTER, name=parameter, before=True)
     routes = said.routes(root, [tie for group in said.groups() for tie in group])
-    if routes is None:
+    if routes is None or any(name.op != "parameter" and not _is_stored(name) for name in routes):
         return True
     routes[root] = {((0, 0), _ALWAYS)}
     return not all(said.is_inside(root, item, route, size) for item in said.ranges

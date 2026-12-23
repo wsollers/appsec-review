@@ -25,7 +25,7 @@ from .blind_spots import NAMES_NO_FAILURE, failure_of, hint_of, rule_of, words_o
 from .claims import Claim
 from .expressions import Scope, Sort, Term, alternatives, condition, required, show
 from .model import ModelFunction, UncheckedLimit
-from .stored_ties import harmless_ties, plain
+from .stored_ties import harmless_ties, leaves_object, plain
 from .vocabulary import ModelErrorKind, PropertyTemplate
 
 if TYPE_CHECKING:
@@ -156,6 +156,9 @@ def _places(rows: Collection[UncheckedLimit], most: int = 5) -> str:
 def unseen(question: Question, *, only_past_end: bool) -> tuple[str, ...]:
     """Why an access outside an array could be there although the statement is true. Empty if it cannot.
 
+    The generator can leave an access out because a parameter leads to one object of a class and the access would
+    leave that object too. This holds only while the contract says nothing about bytes outside that object.
+
     ``only_past_end`` is for a claim that is only about accesses behind the last byte. A string keeps a
     short text inside itself, at its end. An access behind that text leaves the string, so the model
     reports it. One before the text reaches the length of the string.
@@ -170,8 +173,12 @@ def unseen(question: Question, *, only_past_end: bool) -> tuple[str, ...]:
         if item.ensures is not None and _SAME_ARRAY.fullmatch(item.symbol) is None:
             found.extend(f"The contract says about {item.symbol} that {row}" for row in _tied((item.ensures,), ())[0])
     lost = lost_track(question.function)
+    larger = [row for row in question.function.own_objects if leaves_object(question.allowed, row.parameter, row.size)]
     return tuple(dict.fromkeys((
         *(() if lost is None else (lost,)),
+        *(f"The parameter {row.parameter} leads to one object of {row.size} bytes, but the contract describes other bytes "
+          "there too, or a number of bytes that is not known. The model does not report an access that leaves its part of "
+          "the object and ends in those bytes." for row in larger),
         *(f"{row}. That can put a pointer inside a larger object, and then the model does not report an access that "
           "leaves its part of it." for row in found),
         *(f"The contract says that the text of {name} is stored inside the string itself. The model does not report an "

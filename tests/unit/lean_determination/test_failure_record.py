@@ -13,7 +13,7 @@ from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.dependencies import DecisionState, decision_dependencies, reader_classes
 from appsec_review.lean.determination.finding_words import FindingWords
 from appsec_review.lean.determination.identity import Agent, Cost
-from appsec_review.lean.determination.proposition import FrozenProposition
+from appsec_review.lean.determination.proposition import FrozenProposition, Property
 from appsec_review.lean.determination.statement_check import (
     StatementCheck,
     checking_agents,
@@ -35,6 +35,10 @@ from tests.unit.lean_determination.examples import (
 )
 
 BOUNDS, LEAK = V.FailureClass.OUT_OF_BOUNDS, V.FailureClass.RESOURCE_NOT_RELEASED
+F, R, WRONG = V.FailureClass, V.UndecidedReason, V.FailureClass.WRONG_VALUE
+RESULT = Property(V.PropertyTemplate.POSTCONDITION, ensures="result.toNat < 9")
+OTHER_FAULT = "the counterexample shows a different fault from the one claimed"
+NOT_NOTICED = "the statement was not shown to fail where the claimed issue is real"
 SUBJECT, NOT_CONFIRMED = V.CheckSubject.FAILURE_CLASS, V.UndecidedReason.FAILURE_CLASS_NOT_CONFIRMED
 READER = agent("failure-reader", "model-b")
 CHECKERS = checking_agents(CHECKER, READER)
@@ -51,23 +55,28 @@ def reads(row: Claim, *classes: V.FailureClass, reader: Agent = READER, said: st
                                 response_sha256=sha(said), cost=Cost(model_calls=1)))
 
 
-def stated(target: Target, row: Claim, *classes: V.FailureClass) -> FrozenProposition:
+def stated(target: Target, row: Claim, *classes: V.FailureClass, **changes: Any) -> FrozenProposition:
     """A statement whose author named ``classes``."""
-    return freeze(target, row, mapping=replace(freeze(target, row).mapping, failure_classes=classes))
+    mapping = replace(freeze(target, row, **changes).mapping, failure_classes=tuple(sorted(classes)))
+    return freeze(target, row, mapping=mapping, **changes)
 
 
-def case(*answers: Callable[[Claim], StatementCheck],
-         classes: tuple[V.FailureClass, ...] = (BOUNDS,)) -> tuple[Target, Claim, FrozenProposition, DecisionState]:
+def case(*answers: Callable[[Claim], StatementCheck], classes: tuple[V.FailureClass, ...] = (BOUNDS,),
+         cwe: str | None = None, **changes: Any) -> tuple[Target, Claim, FrozenProposition, DecisionState]:
     """Every other question has a yes, so only ``answers`` can be in the way."""
     target = Target()
-    row = unnamed(target)
-    statement = stated(target, row, *classes)
+    row = unnamed(target, cwe=cwe)
+    statement = stated(target, row, *classes, **changes)
     rows = [answer(row) for answer in answers]
     return target, row, statement, replace(target.checked(row, statement), failures=index_failures(rows))
 
 
 def bounds(row: Claim) -> StatementCheck:
     return reads(row, BOUNDS)
+
+
+def says(*classes: V.FailureClass) -> Callable[[Claim], StatementCheck]:
+    return lambda row: reads(row, *classes)
 
 
 def nothing(row: Claim) -> StatementCheck:
@@ -194,3 +203,87 @@ def test_another_answer_reopens_a_decision() -> None:
              for item in decision_dependencies(row, statement, replace(state, failures=index_failures(answers)))
              if item.subject == "failure_class:finding"]
     assert len(rests) == len(set(rests)) == 4 and rests[-1] is None
+
+
+@pytest.mark.parametrize("decided", [refuted, confirmed], ids=["refuted", "confirmed"])
+@pytest.mark.parametrize("author, reader, reason, said", [
+    ((BOUNDS,), (BOUNDS, WRONG), R.FAILURE_NOT_COVERED, "does not cover out_of_bounds and wrong_value"),
+    ((BOUNDS,), (BOUNDS, LEAK), R.RELEASE_NOT_MODELED, "no statement covers that"),
+    ((BOUNDS,), (BOUNDS, F.OTHER), R.FAILURE_NOT_COVERED, "no statement covers that"),
+    ((BOUNDS,), (WRONG,), NOT_CONFIRMED, "the checking agent wrong_value"),
+    ((BOUNDS,), (F.NULL_POINTER,), NOT_CONFIRMED, "the checking agent null_pointer"),
+    ((F.NULL_POINTER,), (F.NULL_POINTER,), R.FAILURE_NOT_COVERED, "out_of_bounds_read is not what null_pointer means"),
+    ((), (BOUNDS,), R.NO_CLAIMED_FAILURE, "the author finds no failure"),
+], ids=["one-more", "one-more-without-a-template", "other", "another", "another-fault", "chosen-fault", "older-statement"])
+def test_a_statement_that_misses_what_one_agent_reads_decides_nothing(
+        decided: Any, author: tuple[F, ...], reader: tuple[F, ...], reason: R, said: str) -> None:
+    target, row, statement, state = case(says(*reader), classes=author)
+    (obstacle,) = refutation_obstacles(row, statement, state)
+    assert (obstacle.reason, obstacle.subject) == (reason, "finding") and said in obstacle.text
+    problems = check_determination(decided(target, row, statement, state=state), row, statement, state)
+    assert obstacle.text in problems, problems
+
+
+@pytest.mark.parametrize("decided", [refuted, confirmed], ids=["refuted", "confirmed"])
+def test_a_statement_that_covers_what_both_read_decides(decided: Any) -> None:
+    for author, reader in (((BOUNDS,), (BOUNDS, F.NULL_POINTER)), ((BOUNDS, F.ENDLESS_LOOP), (BOUNDS,))):
+        target, row, statement, state = case(says(*reader), classes=author)
+        assert check_determination(decided(target, row, statement, state=state), row, statement, state) == ()
+
+
+@pytest.mark.parametrize("author, reader, counts", [
+    ((BOUNDS,), (BOUNDS,), False),
+    ((BOUNDS, WRONG), (BOUNDS,), False),
+    ((BOUNDS,), (BOUNDS, WRONG), False),
+    ((BOUNDS, WRONG), None, False),
+    ((BOUNDS, WRONG), (BOUNDS, WRONG), True),
+], ids=["neither", "only-the-author", "only-the-reader", "no-answer", "both"])
+def test_a_wrong_result_counts_only_if_both_agents_read_one_in_the_finding(
+        author: tuple[F, ...], reader: tuple[F, ...] | None, counts: bool) -> None:
+    answers = () if reader is None else (says(*reader),)
+    target, row, statement, state = case(*answers, classes=author, cwe="CWE-20", property=RESULT)
+    failed, holds = confirmed(target, row, statement, state=state), refuted(target, row, statement, state=state)
+    assert failed.counterexample is not None and holds.sensitivity is not None
+    for fault, shown in ((None, counts), (V.ModelErrorKind.OUT_OF_BOUNDS_READ, True)):
+        example = replace(failed, counterexample=replace(failed.counterexample, model_error=fault))
+        variant = replace(holds, sensitivity=replace(holds.sensitivity, model_error=fault))
+        assert (OTHER_FAULT not in check_determination(example, row, statement, state)) is shown
+        assert (NOT_NOTICED not in check_determination(variant, row, statement, state)) is shown
+
+
+@pytest.mark.parametrize("author, reader, shown", [
+    ((F.PROGRAM_STOPS,), (F.PROGRAM_STOPS,), True),
+    ((WRONG, F.PROGRAM_STOPS), (WRONG,), False),
+    ((WRONG, F.PROGRAM_STOPS), None, False),
+], ids=["both", "only-the-author", "no-answer"])
+def test_a_stop_counts_only_if_both_agents_read_one_in_the_finding(
+        author: tuple[F, ...], reader: tuple[F, ...] | None, shown: bool) -> None:
+    answers, stops = () if reader is None else (says(*reader),), V.RunEnding.ABORTS
+    target, row, statement, state = case(
+        *answers, classes=author, property=RESULT, claimed_error_kinds=(), claimed_endings=(stops, V.RunEnding.THROWS))
+    failed, holds = confirmed(target, row, statement, state=state, ending=stops), refuted(target, row, statement, state=state)
+    assert holds.sensitivity is not None
+    variant = replace(holds, sensitivity=replace(holds.sensitivity, model_error=None, ending=stops))
+    assert (OTHER_FAULT not in check_determination(failed, row, statement, state)) is shown
+    assert (NOT_NOTICED not in check_determination(variant, row, statement, state)) is shown
+
+
+@pytest.mark.parametrize("late", [F.UNSET_DATA, F.RELEASED_MEMORY])
+def test_a_kind_that_only_the_checking_agent_reads_had_no_checks_when_the_statement_was_written(late: F) -> None:
+    for classes, reasons in (((WRONG,), [R.PROPERTY_NOT_EXPRESSIBLE]), ((WRONG, late), [])):
+        _, row, statement, state = case(says(WRONG, late), classes=classes, property=RESULT, claimed_error_kinds=())
+        found = [item for item in refutation_obstacles(row, statement, state) if "only the checking agent" in item.text]
+        assert [item.reason for item in found] == reasons and all(late.value in item.text for item in found)
+
+
+@pytest.mark.parametrize("reader, reason", [
+    ((WRONG, F.PROGRAM_STOPS), R.FAILURE_NOT_COVERED),
+    ((WRONG, F.NULL_POINTER), R.STOP_NOT_ACCEPTED),
+    ((WRONG,), None),
+], ids=["a-stop", "a-fault-that-ends-the-program", "neither"])
+def test_a_statement_that_accepts_a_stop_answers_no_finding_in_which_the_checking_agent_reads_one(
+        reader: tuple[F, ...], reason: R | None) -> None:
+    _, row, statement, state = case(says(*reader), classes=(WRONG,), property=RESULT, claimed_error_kinds=())
+    accepts = replace(statement, property=replace(RESULT, may_abort=True))
+    found = {item.reason for item in refutation_obstacles(row, accepts, state)}
+    assert found & {R.FAILURE_NOT_COVERED, R.STOP_NOT_ACCEPTED} == ({reason} if reason else set())

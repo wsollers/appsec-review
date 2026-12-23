@@ -43,6 +43,9 @@ KEPT = 40
 #: Functions whose lines are kept at the same time.
 KEPT_LINES = 500
 
+#: The fields of a `Place`, in the order in which `astuple` saves them.
+PLACE = tuple(row.name for row in fields(Place))
+
 #: Memory functions that change what their first argument points to, and only that.
 FILLS = re.compile(r"llvm\.mem(cpy|set|move)|_Z8mem_(zero|copy|move)Pv")
 
@@ -154,8 +157,8 @@ class SavedPlaces(Places):
         self.rows = rows
 
     def of(self, name: str) -> Place:
-        *place, elsewhere = self.rows[name]
-        return Place(*place, tuple((file, line) for file, line in elsewhere))
+        row = dict(zip(PLACE, self.rows[name], strict=True))
+        return Place(**{**row, "elsewhere": tuple((file, line) for file, line in row["elsewhere"])})
 
 
 @dataclass

@@ -7,7 +7,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 from appsec_review.lean.determination import vocabulary as V
-from appsec_review.lean.determination.blind_spots import hint_of, rule_of
+from appsec_review.lean.determination.blind_spots import hint_of
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.component import ComponentContract, ExternalAssumption, Precondition
 from appsec_review.lean.determination.describing import expand, pin_descriptions
@@ -49,8 +49,6 @@ def named(claim: Claim, asked: Property, faults: tuple[V.ModelErrorKind, ...] = 
         return ()
     if hint := hint_of(claim):
         faults = hint.error_kinds
-    elif rule_of(claim) is not None:
-        faults = (K.UNINITIALIZED_READ,)  # a statement for a rule that is not in the table exists only for unset data
     found = {kind for kind in V.FailureClass if faults_of([kind]) & {*faults}} | {
         T.POSTCONDITION: {V.FailureClass.WRONG_VALUE}, T.GUARDED_EFFECT: {V.FailureClass.CHECK_BYPASSED},
         T.BOUNDED_OUTPUT: {V.FailureClass.OVER_LIMIT}}.get(asked.template, set())

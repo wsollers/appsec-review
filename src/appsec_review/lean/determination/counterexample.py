@@ -52,6 +52,7 @@ from .code_edits import Edit, candidate_edits
 from .component import ComponentContract
 from .expressions import ERRNO, ERRNO_STORAGE
 from .facts import FactStatement
+from .failures import confirmed_by_result
 from .identity import NamedValue, SourceLocation, lines_sha256
 from .library_module import about_contents
 from .model import ModelFunction
@@ -60,6 +61,7 @@ from .repair import Types, repaired
 from .result import Counterexample, NativeReproduction, SatisfiabilityCheck, SensitivityCheck, VersionEvidence
 from .vocabulary import (
     AssumptionKind,
+    FailureClass,
     FunctionRole,
     ModelErrorKind,
     PropertyTemplate,
@@ -266,8 +268,19 @@ def used_null(native: Run, place: Place | None) -> bool:
     return place is not None and place in (null_crash(native), null_crash(native.memory))
 
 
-def _ended(run: Run, native: Run, verdict: Verdict, refused: bool, noreturn: Callable[[str], bool]) -> Failure:
-    """An input on which the model has no undefined behaviour and the statement is false."""
+def never_set(run: Run, used: Collection[int]) -> list[int]:
+    """The bytes of members in a returned structure that the model never set. ``used`` are those of all members."""
+    texts = [str(value) for kind, value in run.values if kind == "h"]
+    return [k for text in texts for k in range(len(text) // 2) if k in used and text[2 * k:2 * k + 2] == "??"]
+
+
+def _ended(run: Run, native: Run, verdict: Verdict, refused: bool, used: Collection[int],
+           noreturn: Callable[[str], bool]) -> Failure:
+    """An input on which the model has no undefined behaviour and the statement is false.
+
+    The address build prints some value for a member that was never set. Only the memory build shows
+    that it has none, so without its result nothing is reproduced.
+    """
     ending = {"threw": RunEnding.THROWS, "aborted": RunEnding.ABORTS}.get(run.status)
     if refused:
         return Failure(None, None, False, f"Memory ran out under the {ALLOCATION_LIMIT_MB} MB limit of the test, "
@@ -276,7 +289,14 @@ def _ended(run: Run, native: Run, verdict: Verdict, refused: bool, noreturn: Cal
         return Failure(None, None, False, f"Not reproduced: {verdict.why or verdict.result}; {said(native)}.", ending=ending)
     if ending is not RunEnding.ABORTS:
         how = "threw the same exception" if ending else "gave the same result"
-        return Failure(None, None, True, f"The native run {how}, which breaks the property.", ending=ending)
+        text = f"The native run {how}, which breaks the property."
+        if unset := never_set(run, used):
+            which = f"that the bytes {', '.join(map(str, unset))} of the result were never set"
+            if native.memory is None:
+                return Failure(None, None, False, f"Not reproduced: only the memory build can show {which}, "
+                               f"and it gave no result; {said(native)}.")
+            return Failure(None, None, True, f"{text} The memory build shows {which}.", True)
+        return Failure(None, None, True, text, ending=ending)
     if not aborted(native):
         return Failure(None, None, False, "The program ended itself with a regular exit. The property rules that out, "
                        "but it is neither an abort nor a wrong result.")
@@ -299,7 +319,7 @@ def examine(run: Run, relaxed: Run | None, native: Run, case: Case, claimed: Col
     """
     verdict = judge(native, run, relaxed, case)
     if run.status != "ub":
-        return _ended(run, native, verdict, refused, noreturn)
+        return _ended(run, native, verdict, refused, case.used, noreturn)
     # With "<kind> after <kind>", the model went on past a rule that no sanitizer checks.
     last = relaxed if relaxed is not None and " after " in verdict.why else run
     assert run.site is not None and last.site is not None
@@ -568,7 +588,8 @@ class Question:
 
     ``functions`` are the manifest's rows for the functions the statement covers. ``entries`` are
     the component's entry functions to replay a failure through when the function is internal.
-    ``version`` is set only in the questions that ``versions`` makes.
+    ``version`` is set only in the questions that ``versions`` makes. ``shared`` are the kinds of failure
+    that both agents read in the finding, where no rule says what it reports.
     """
 
     comparer: Comparer
@@ -579,6 +600,7 @@ class Question:
     contract: ComponentContract
     entries: tuple[Entry, ...] = ()
     version: str | None = None
+    shared: frozenset[FailureClass] = frozenset()
 
     @property
     def start(self) -> Entry:
@@ -1025,7 +1047,8 @@ class _Runs(_Asked):
             return not answer.refused
         if status != "ub":
             # Nothing says where an exception or a wrong result came from, so only this function's own count.
-            plain = self.question.proposition.property.template is not PropertyTemplate.NO_UNDEFINED_BEHAVIOR
+            plain = (self.question.proposition.property.template is not PropertyTemplate.NO_UNDEFINED_BEHAVIOR
+                     and confirmed_by_result(self.question.claim, self.question.shared))
             counts = {"ok": plain, "threw": RunEnding.THROWS in endings}.get(status, False)
             return counts and not answer.refused and self.start == self.question.start
         runs = [r for r in (answer.run, answer.relaxed) if r is not None and r.status == "ub"]
@@ -1241,7 +1264,7 @@ def _best(runs: _Runs, failures: Mapping[str, Failure], log_sha256: str) -> tupl
         example = Counterexample(question.proposition.ref.sha256, runs.values(cid), True, failure.kind,
                                  runs.site(failure), log_sha256, runs.reproduction(failure), version=question.version,
                                  satisfies_limits=runs.answers[cid].within, ending=failure.ending)
-        matches = counterexample_matches(question.claim, question.proposition, example)
+        matches = counterexample_matches(question.claim, question.proposition, example, question.shared)
         rows.append(((not (failure.reproduced and matches), not failure.reproduced, not matches,
                       runs.answers[cid].within is False, runs.size(cid), cid), example))
     if not rows:
@@ -1317,7 +1340,7 @@ def _outside(runs: _Runs, log_sha256: str) -> Counterexample | None:
         site = runs.location(here and in_target(*here))
         example = Counterexample(question.proposition.ref.sha256, runs.values(cid), False, kind, site, log_sha256, None,
                                  version=question.version)
-        if kind is not None and counterexample_matches(question.claim, question.proposition, example):
+        if kind is not None and counterexample_matches(question.claim, question.proposition, example, question.shared):
             return example
     return None
 

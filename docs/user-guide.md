@@ -449,8 +449,9 @@ verification and deterministic adjudication contract:
 
 ### Container Image Catalog Overview
 
-[`containers/catalog.toml`](../containers/catalog.toml) declares **70 entries** (**53 enabled runtime
-images** across `base` (`4`), `buildenv` (`11`), and `tool` (`38`, including manual `tool-lean`, `tool-esbmc` and `tool-klee`),
+[`containers/catalog.toml`](../containers/catalog.toml) declares **71 entries** (**54 enabled runtime
+images** across `base` (`4`), `buildenv` (`11`), and `tool` (`39`, including manual `tool-lean`, `tool-esbmc`, `tool-klee` and
+`tool-native-cpp-packages`),
 plus **17 non-enabled migration and deferral entries** across `replacement` (`8`), `redesign` (`4`),
 `build-asset` (`1`, `audit-doc-convert` deferred), and `retired` (`4`)), built networkless
 (`--network none`) after hash-pinned asset verification via `containers/build.py`:
@@ -459,7 +460,7 @@ plus **17 non-enabled migration and deferral entries** across `replacement` (`8`
 | --- | --- | --- |
 | `base` | 4 | `base-ubuntu`, `base-python`, `base-php`, `base-jre` — pinned shared OS and language runtime bases |
 | `buildenv` | 11 | `buildenv-native-toolchain`, `audit-buildenv-cpp`, `audit-buildenv-msvc`, `audit-buildenv-rust-wasm`, `audit-buildenv-dotnet`, `audit-buildenv-go`, `audit-buildenv-java`, `audit-buildenv-php`, `audit-buildenv-python`, `audit-buildenv-typescript`, `audit-buildenv-android` — isolated hermetic build & compiler-capture environments |
-| `tool` | 38 | Security scanners, compilers/AST extractors, `tool-lean` (Lean 4.37.1 + `lean4checker` + Mathlib `.olean` cache), `tool-esbmc` and `tool-cbmc` formal verifiers, `tool-klee` (KLEE 3.3 symbolic execution; no job uses it yet), decompilers, `tool-exe-viewer` (`peelf_viewer` v1.1.0) headless PE/ELF/Mach-O/.NET dissector, SBOM/SCA tools, FTS5 indexer, and LaTeX/TikZ PDF renderer (detailed below) |
+| `tool` | 39 | Security scanners, compilers/AST extractors, `tool-lean` (Lean 4.37.1 + `lean4checker` + Mathlib `.olean` cache), `tool-esbmc` and `tool-cbmc` formal verifiers, `tool-klee` (KLEE 3.3 symbolic execution; no job uses it yet), decompilers, `tool-exe-viewer` (`peelf_viewer` v1.1.0) headless PE/ELF/Mach-O/.NET dissector, SBOM/SCA tools, FTS5 indexer, and LaTeX/TikZ PDF renderer (detailed below) |
 | Out-of-catalog CodeQL | Local | Built via `containers/tools/codeql/build-source-image.sh` on Linux/WSL from hash-verified GitHub CodeQL CLI, extractors, coding-standard packs, and custom graph-export queries |
 
 ### Analyzer and Producer Capability Reference
