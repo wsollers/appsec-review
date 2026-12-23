@@ -16,15 +16,20 @@ from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from math import gcd
 
-from ..determination.expressions import ERRNO, Scope, Term, condition, function_names
+from ..determination.expressions import ERRNO, IS_SET, Scope, Term, condition, function_names
 from .leanprint import lean_type
 from .llir import Function, Module, Type
 from .objects import WORD, Access, Objects, Thing
 from .pointers import ANYWHERE, INLINE, STRING, ZERO, Shift, shift
 from .translate import RESERVED, ident, scalar
 
-#: Facts about what the bytes hold. All others are about the allocation, which only a release changes.
+#: Facts about what the bytes hold.
 CONTENTS = {"initialized", "plain", "terminated", "strlen", "lacks", "same", "ptr"}
+#: Facts about the allocation, which only a release changes, and those about a value that is already read.
+ALLOCATION = {"readable", "writable", "aligned", "distance", "separate", "different_objects", "dangling", "allocated", "created",
+              "from_malloc", "from_new", "from_new_array", "from_heap", "is_function", "finite", "trunc", "a member", IS_SET}
+#: Objects that are never released. One of a library can be, by another function of the library.
+UNRELEASED = {"variable", "local", "constant", "text", "function", "versions"}
 #: More bytes than this are treated as everything up to the end of the object.
 FAR = 1 << 40
 
@@ -50,7 +55,7 @@ class Region:
 
     def meets(self, a: Access) -> bool:
         if a.op == "free":
-            return self.thing.kind == "heap" and a.at.meets(1, ZERO, 1)
+            return self.thing.kind not in UNRELEASED and a.at.meets(1, ZERO, 1)
         return self.contents and a.at.meets(a.size, self.at, self.size)
 
 
@@ -235,6 +240,8 @@ class _Look:
                 self.region(p, _most(n), False)
         elif t.name in ("initialized", "plain", "readable", "writable"):
             self.region(t.args[0], _most(t.args[1]), contents)
+        elif t.name not in ALLOCATION:
+            raise ValueError(f"cannot follow the word {t.name}")
         else:
             for p in t.args:
                 if p.sort.name == "POINTER":
@@ -284,7 +291,7 @@ def _shift(n: Term) -> Shift:
     if n.op == "number":
         return Shift(n.value)
     if n.op == "index":
-        return Shift(0, 1) if n.high else ZERO
+        return ZERO if n.high == 0 else ANYWHERE  # how many there are can be open
     if n.op in ("+", "-"):
         a, b = (_shift(x) for x in n.args)
         return a.plus(b if n.op == "+" else shift(-b.at, b.every))

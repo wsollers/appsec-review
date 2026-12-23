@@ -385,6 +385,41 @@ def test_the_order_matters_where_an_object_exists_and_a_listed_function_can_run(
     assert changes.order(listed, ("fill", "drop"), found.things) == WITHIN | more
 
 
+#: ``kept`` has an object with a count, a list behind it and one more field after the list.
+LIST = """define void @kept(ptr %p) {
+  ret void
+}
+define void @first(ptr %p) {
+  %at = getelementptr inbounds i8, ptr %p, i64 8
+  store i8 1, ptr %at, align 1
+  ret void
+}
+define void @later(ptr %p) {
+  %at = getelementptr inbounds i8, ptr %p, i64 20
+  store i8 1, ptr %at, align 1
+  ret void
+}
+define i32 @main() {
+  %object = alloca [32 x i8], align 8
+  call void @kept(ptr %object)
+  call void @first(ptr %object)
+  call void @later(ptr %object)
+  ret i32 0
+}
+"""
+
+
+@pytest.mark.parametrize(("text", "writers"), [
+    ("chained(i, u64(p), 4, u8(p + 8 + i), u8(p + 8 + i) \u2264 244)", {"first", "later"}),
+    ("every(i, 16, u8(p + 8 + i) \u2264 244)", {"first", "later"}),
+    ("every(i, 1, u8(p + 8 + i) \u2264 244)", {"first"}),
+    ("every(i, 4, u8(p + 8 + 8 * i) \u2264 244)", {"first"}),
+], ids=["chained", "every", "one-entry", "steps"])
+def test_a_condition_about_each_entry_speaks_of_all_of_them(tmp_path: Path, text: str, writers: set[str]) -> None:
+    changes = Changes(objects(tmp_path, TARGET + of_the_target(LIST), ["kept"]))
+    assert {name for name, ways in changes.about([Listed("kept", text)]).changes.items() if "write" in ways} == writers
+
+
 PARAMETERS = """define void @f(ptr %this, i32 %s.coerce, i64 %s.coerce1, i32 %0, ptr %fuel, i1 %a.b, double %x) {
 entry:
   ret void
