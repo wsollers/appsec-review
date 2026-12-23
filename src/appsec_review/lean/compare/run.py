@@ -42,6 +42,8 @@ from .descriptions import (
     Description,
     applying,
     argument_letters,
+    result_letters,
+    untried,
     check_calls,
     lean_modules,
     module_name,
@@ -230,6 +232,8 @@ class Comparison:
     chosen: Counter[str] = field(default_factory=Counter)
     #: How the calls of such functions fit what assumptions say about them, by assumption ID.
     described: dict[str, CallChecks] = field(default_factory=dict)
+    #: What the assumptions behind chosen answers allow and no answer may have done, by assumption ID.
+    untried: dict[str, tuple[str, ...]] = field(default_factory=dict)
     #: The functions outside the compared model with the types of the calls. None if nobody asked for them.
     externals: Mapping[str, Sequence[str]] | None = None
     #: Whether the inputs, or the lack of some, depend on which functions behind a pointer have a model.
@@ -380,17 +384,19 @@ class Comparer:
             why = str(e)
         # A description that only allows an exception does not say which one.
         described = {
-            (d.symbol, argument_letters(d))
+            (d.symbol, argument_letters(d), result_letters(d))
             for d in rows
             if d.returns and not result.described[d.assumption_id].not_run
         }
         for checks in result.described.values():
             checks.not_run = why
         try:
-            return chosen_calls(library, result.key, described)
+            found = chosen_calls(library, result.key, described)
         except NotRecorded as e:
             result.reason = both_reasons(why, str(e))
             return None
+        result.untried = {d.assumption_id: clauses for d in rows if (clauses := untried(d))}
+        return found
 
     def plan(self, key: Key, count: int, seed: int, controls: int, *, answers: bool = False) -> _Plan | Comparison:
         """The inputs and wrong models for a function, or why it can't be compared.
@@ -515,8 +521,7 @@ class Comparer:
         scopes = [sorted({k[1] for k in p.library.closure(p.result.key)}) if p.outside or last else []
                   for p, last in zip(plans, ends, strict=True)]
         numbers = wrappers(calls, stopped, ends)
-        recorded = {c.symbol for row in calls for c in row} - stopped
-        chosen = {c.symbol for row in calls for c in row if c.chosen}
+        covered = sorted({s for scope in scopes for s in scope})
         (folder / CALLS).write_text(
             f"{shims}{native_outside(calls, scopes, stopped, ends)}{native_symbols(symbols, numbers)}"
             f"{variables.native_variables(state, hidden)}"
@@ -536,8 +541,8 @@ class Comparer:
                 "sanitize": SANITIZE,
                 "runtime": [RUNTIME[0], CALLS],
                 "wrapped": WRAPPED,
-                "outside": {"address": numbers, "memory": {s: n for s, n in numbers.items() if s in stopped | chosen}},
-                "code": {"address": sorted({s for scope in scopes for s in scope}), "memory": sorted(recorded)},
+                "outside": {"address": numbers, "memory": numbers},
+                "code": {"address": covered, "memory": covered},
                 "libraries": list(LIBRARIES),
                 "cases": "cases.txt",
                 "allocation_limit_mb": ALLOCATION_LIMIT_MB,
@@ -696,7 +701,8 @@ class Comparer:
             registers = self.library.project.registers(p.translated.unit, p.translated.symbol)
             entries.append(Entry(p.translated, p.module, step_limit(p.library, p.result.key), None, registers))
             rows += [c.line(f"{n}.{i}.{p.result.seed}", fn) for i, c in enumerate(p.cases)]
-        used = sorted({d for _, p in found for d in applying(self.descriptions, p.library.externals(p.result.key))})
+        used = sorted({d for _, p in found for d in applying(self.descriptions, p.library.externals(p.result.key))
+                       if self.descriptions[d].scan is None})
         modules |= lean_modules(used, self.descriptions, self.leaving_out_throws)
         self.build.add(modules)
         rejected = self.build.compile([*sorted(modules), "CxxModel.Choose"])
@@ -874,9 +880,9 @@ class Comparer:
             kinds = (here.kind, native_kind(there))
             row = {"case": case.line(str(i), 0), "result": v.result, "why": v.why, "kinds": list(kinds)}
             fits = [(self.descriptions[d].assumption_id, *rest) for d, *rest in check_calls(there, here, context)]
+            # Lean reports on the descriptions of every function in the group.
+            fits = [x for x in fits if x[0] in r.described and not r.described[x[0]].not_run]
             for assumption, call, result, clause, seen in fits:
-                if r.described[assumption].not_run:
-                    continue  # Checked for another function.
                 r.described[assumption].add(case.line(str(i), 0), call, result, clause, seen)
             row["calls"] = [list(x) for x in fits]
             transcript.append({k: x for k, x in row.items() if x and x != ["", ""]})
