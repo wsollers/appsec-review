@@ -1,0 +1,1037 @@
+{
+  "schema": "appsec-review/lean-component-contract/1",
+  "contract_id": "smoke-udp-motion",
+  "title": "Smoke C++ game server: aim lead and link statistics",
+  "snapshot": {
+    "target": "appsec-review-smoke-cpp",
+    "snapshot_id": "944563fb01bcb4861e6f8dd0e39fb18a4af96bb6",
+    "content_algorithm": null,
+    "content_sha256": null,
+    "git_sha": "944563fb01bcb4861e6f8dd0e39fb18a4af96bb6"
+  },
+  "build_profile": "debug-o0",
+  "functions": [
+    {
+      "function_id": "studio_udp.LeadEstimator.set_window:6efd459508",
+      "role": "entry",
+      "qualified_name": "studio_udp::LeadEstimator::set_window",
+      "linkage_name": "_ZN10studio_udp13LeadEstimator10set_windowEl",
+      "source_path": "gameserver/src/motion.hpp",
+      "start_line": 18,
+      "end_line": 20,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 12 bytes.",
+          "lean_expr": "writable(this_, 12) ∧ aligned(this_, 4)",
+          "assumption_ids": [
+            "lead-storage"
+          ]
+        },
+        {
+          "precondition_id": "ranges",
+          "statement": "Speed, window and scale are within their limits.",
+          "lean_expr": "-10000 ≤ i32(this_) ∧ i32(this_) ≤ 10000 ∧ 0 ≤ i32(this_ + 4) ∧ i32(this_ + 4) ≤ 1500 ∧ 1 ≤ i32(this_ + 8) ∧ i32(this_ + 8) ≤ 128",
+          "assumption_ids": [
+            "lead-ranges"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.LeadEstimator.set_unit_scale:f0a1796e06",
+      "role": "entry",
+      "qualified_name": "studio_udp::LeadEstimator::set_unit_scale",
+      "linkage_name": "_ZN10studio_udp13LeadEstimator14set_unit_scaleEi",
+      "source_path": "gameserver/src/motion.hpp",
+      "start_line": 22,
+      "end_line": 22,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 12 bytes.",
+          "lean_expr": "writable(this_, 12) ∧ aligned(this_, 4)",
+          "assumption_ids": [
+            "lead-storage"
+          ]
+        },
+        {
+          "precondition_id": "scale",
+          "statement": "units_per_cm is from 1 to 128.",
+          "lean_expr": "1 ≤ units_per_cm.toInt ∧ units_per_cm.toInt ≤ 128",
+          "assumption_ids": [
+            "unit-scale"
+          ]
+        },
+        {
+          "precondition_id": "ranges",
+          "statement": "Speed, window and scale are within their limits.",
+          "lean_expr": "-10000 ≤ i32(this_) ∧ i32(this_) ≤ 10000 ∧ 0 ≤ i32(this_ + 4) ∧ i32(this_ + 4) ≤ 1500 ∧ 1 ≤ i32(this_ + 8) ∧ i32(this_ + 8) ≤ 128",
+          "assumption_ids": [
+            "lead-ranges"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.LeadEstimator.set_speed:e3751eb6a8",
+      "role": "entry",
+      "qualified_name": "studio_udp::LeadEstimator::set_speed",
+      "linkage_name": "_ZN10studio_udp13LeadEstimator9set_speedEl",
+      "source_path": "gameserver/src/motion.hpp",
+      "start_line": 14,
+      "end_line": 16,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 12 bytes.",
+          "lean_expr": "writable(this_, 12) ∧ aligned(this_, 4)",
+          "assumption_ids": [
+            "lead-storage"
+          ]
+        },
+        {
+          "precondition_id": "ranges",
+          "statement": "Speed, window and scale are within their limits.",
+          "lean_expr": "-10000 ≤ i32(this_) ∧ i32(this_) ≤ 10000 ∧ 0 ≤ i32(this_ + 4) ∧ i32(this_ + 4) ≤ 1500 ∧ 1 ≤ i32(this_ + 8) ∧ i32(this_ + 8) ≤ 128",
+          "assumption_ids": [
+            "lead-ranges"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.LeadEstimator.LeadEstimator:18d70030da",
+      "role": "internal",
+      "qualified_name": "studio_udp::LeadEstimator::LeadEstimator",
+      "linkage_name": "_ZN10studio_udp13LeadEstimatorC2Ev",
+      "source_path": "gameserver/src/motion.hpp",
+      "start_line": 12,
+      "end_line": 38,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 12 bytes.",
+          "lean_expr": "writable(this_, 12) ∧ aligned(this_, 4)",
+          "assumption_ids": [
+            "lead-storage"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.LinkStats.report:484da3c674",
+      "role": "entry",
+      "qualified_name": "studio_udp::LinkStats::report",
+      "linkage_name": "_ZN10studio_udp9LinkStats6reportEll",
+      "source_path": "gameserver/src/motion.hpp",
+      "start_line": 62,
+      "end_line": 70,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 24 bytes.",
+          "lean_expr": "writable(this_, 24) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "link-storage"
+          ]
+        },
+        {
+          "precondition_id": "sums",
+          "statement": "Both sums of the filter are set and not negative.",
+          "lean_expr": "0 ≤ i32(this_) ∧ 0 ≤ i32(this_ + 4)",
+          "assumption_ids": [
+            "filter-sums"
+          ]
+        },
+        {
+          "precondition_id": "counters",
+          "statement": "Both counters are set.",
+          "lean_expr": "initialized(this_ + 8, 16)",
+          "assumption_ids": [
+            "link-counters"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.LinkStats.LinkStats:f721b187bb",
+      "role": "internal",
+      "qualified_name": "studio_udp::LinkStats::LinkStats",
+      "linkage_name": "_ZN10studio_udp9LinkStatsC2Ev",
+      "source_path": "gameserver/src/motion.hpp",
+      "start_line": 60,
+      "end_line": 83,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 24 bytes.",
+          "lean_expr": "writable(this_, 24) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "link-storage"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.RttFilter.fold:d51af7ce9e",
+      "role": "internal",
+      "qualified_name": "studio_udp::RttFilter::fold",
+      "linkage_name": "_ZN10studio_udp9RttFilter4foldEi",
+      "source_path": "gameserver/src/motion.hpp",
+      "start_line": 46,
+      "end_line": 50,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 8 bytes.",
+          "lean_expr": "writable(this_, 8) ∧ aligned(this_, 4)",
+          "assumption_ids": [
+            "filter-storage"
+          ]
+        },
+        {
+          "precondition_id": "round-trip",
+          "statement": "rtt_us is from 1 to 300000000.",
+          "lean_expr": "1 ≤ rtt_us.toInt ∧ rtt_us.toInt ≤ 300000000",
+          "assumption_ids": [
+            "round-trip"
+          ]
+        },
+        {
+          "precondition_id": "sums",
+          "statement": "Both sums of the filter are set and not negative.",
+          "lean_expr": "0 ≤ i32(this_) ∧ 0 ≤ i32(this_ + 4)",
+          "assumption_ids": [
+            "filter-sums"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.RttFilter.RttFilter:ab5d2eea47",
+      "role": "internal",
+      "qualified_name": "studio_udp::RttFilter::RttFilter",
+      "linkage_name": "_ZN10studio_udp9RttFilterC2Ev",
+      "source_path": "gameserver/src/motion.hpp",
+      "start_line": 44,
+      "end_line": 57,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 8 bytes.",
+          "lean_expr": "writable(this_, 8) ∧ aligned(this_, 4)",
+          "assumption_ids": [
+            "filter-storage"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.LeadEstimator.lead_units:e69b12fec0",
+      "role": "internal",
+      "qualified_name": "studio_udp::LeadEstimator::lead_units",
+      "linkage_name": "_ZNK10studio_udp13LeadEstimator10lead_unitsEv",
+      "source_path": "gameserver/src/motion.hpp",
+      "start_line": 24,
+      "end_line": 25,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 12 bytes.",
+          "lean_expr": "writable(this_, 12) ∧ aligned(this_, 4)",
+          "assumption_ids": [
+            "lead-storage"
+          ]
+        },
+        {
+          "precondition_id": "ranges",
+          "statement": "Speed, window and scale are within their limits.",
+          "lean_expr": "-10000 ≤ i32(this_) ∧ i32(this_) ≤ 10000 ∧ 0 ≤ i32(this_ + 4) ∧ i32(this_ + 4) ≤ 1500 ∧ 1 ≤ i32(this_ + 8) ∧ i32(this_ + 8) ≤ 128",
+          "assumption_ids": [
+            "lead-ranges"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.LeadEstimator.aim_at:b3fb0678dd",
+      "role": "entry",
+      "qualified_name": "studio_udp::LeadEstimator::aim_at",
+      "linkage_name": "_ZNK10studio_udp13LeadEstimator6aim_atEl",
+      "source_path": "gameserver/src/motion.hpp",
+      "start_line": 28,
+      "end_line": 29,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 12 bytes.",
+          "lean_expr": "writable(this_, 12) ∧ aligned(this_, 4)",
+          "assumption_ids": [
+            "lead-storage"
+          ]
+        },
+        {
+          "precondition_id": "position",
+          "statement": "position_units is from -1000000 to 1000000.",
+          "lean_expr": "-1000000 ≤ position_units.toInt ∧ position_units.toInt ≤ 1000000",
+          "assumption_ids": [
+            "aim-position"
+          ]
+        },
+        {
+          "precondition_id": "ranges",
+          "statement": "Speed, window and scale are within their limits.",
+          "lean_expr": "-10000 ≤ i32(this_) ∧ i32(this_) ≤ 10000 ∧ 0 ≤ i32(this_ + 4) ∧ i32(this_ + 4) ≤ 1500 ∧ 1 ≤ i32(this_ + 8) ∧ i32(this_ + 8) ≤ 128",
+          "assumption_ids": [
+            "lead-ranges"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.LeadEstimator.speed_cms:905ede8d7f",
+      "role": "internal",
+      "qualified_name": "studio_udp::LeadEstimator::speed_cms",
+      "linkage_name": "_ZNK10studio_udp13LeadEstimator9speed_cmsEv",
+      "source_path": "gameserver/src/motion.hpp",
+      "start_line": 32,
+      "end_line": 32,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 12 bytes.",
+          "lean_expr": "writable(this_, 12) ∧ aligned(this_, 4)",
+          "assumption_ids": [
+            "lead-storage"
+          ]
+        },
+        {
+          "precondition_id": "ranges",
+          "statement": "Speed, window and scale are within their limits.",
+          "lean_expr": "-10000 ≤ i32(this_) ∧ i32(this_) ≤ 10000 ∧ 0 ≤ i32(this_ + 4) ∧ i32(this_ + 4) ≤ 1500 ∧ 1 ≤ i32(this_ + 8) ∧ i32(this_ + 8) ≤ 128",
+          "assumption_ids": [
+            "lead-ranges"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.LeadEstimator.window_ms:0d595a9e80",
+      "role": "internal",
+      "qualified_name": "studio_udp::LeadEstimator::window_ms",
+      "linkage_name": "_ZNK10studio_udp13LeadEstimator9window_msEv",
+      "source_path": "gameserver/src/motion.hpp",
+      "start_line": 33,
+      "end_line": 33,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 12 bytes.",
+          "lean_expr": "writable(this_, 12) ∧ aligned(this_, 4)",
+          "assumption_ids": [
+            "lead-storage"
+          ]
+        },
+        {
+          "precondition_id": "ranges",
+          "statement": "Speed, window and scale are within their limits.",
+          "lean_expr": "-10000 ≤ i32(this_) ∧ i32(this_) ≤ 10000 ∧ 0 ≤ i32(this_ + 4) ∧ i32(this_ + 4) ≤ 1500 ∧ 1 ≤ i32(this_ + 8) ∧ i32(this_ + 8) ≤ 128",
+          "assumption_ids": [
+            "lead-ranges"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.LinkStats.retry_after_us:68376cc946",
+      "role": "internal",
+      "qualified_name": "studio_udp::LinkStats::retry_after_us",
+      "linkage_name": "_ZNK10studio_udp9LinkStats14retry_after_usEv",
+      "source_path": "gameserver/src/motion.hpp",
+      "start_line": 72,
+      "end_line": 73,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 24 bytes.",
+          "lean_expr": "writable(this_, 24) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "link-storage"
+          ]
+        },
+        {
+          "precondition_id": "sums",
+          "statement": "Both sums of the filter are set and not negative.",
+          "lean_expr": "0 ≤ i32(this_) ∧ 0 ≤ i32(this_ + 4)",
+          "assumption_ids": [
+            "filter-sums"
+          ]
+        },
+        {
+          "precondition_id": "counters",
+          "statement": "Both counters are set.",
+          "lean_expr": "initialized(this_ + 8, 16)",
+          "assumption_ids": [
+            "link-counters"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.LinkStats.rtt:a3671842b8",
+      "role": "internal",
+      "qualified_name": "studio_udp::LinkStats::rtt",
+      "linkage_name": "_ZNK10studio_udp9LinkStats3rttEv",
+      "source_path": "gameserver/src/motion.hpp",
+      "start_line": 76,
+      "end_line": 76,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 24 bytes.",
+          "lean_expr": "writable(this_, 24) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "link-storage"
+          ]
+        },
+        {
+          "precondition_id": "sums",
+          "statement": "Both sums of the filter are set and not negative.",
+          "lean_expr": "0 ≤ i32(this_) ∧ 0 ≤ i32(this_ + 4)",
+          "assumption_ids": [
+            "filter-sums"
+          ]
+        },
+        {
+          "precondition_id": "counters",
+          "statement": "Both counters are set.",
+          "lean_expr": "initialized(this_ + 8, 16)",
+          "assumption_ids": [
+            "link-counters"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.LinkStats.lost:843a0af3d8",
+      "role": "internal",
+      "qualified_name": "studio_udp::LinkStats::lost",
+      "linkage_name": "_ZNK10studio_udp9LinkStats4lostEv",
+      "source_path": "gameserver/src/motion.hpp",
+      "start_line": 77,
+      "end_line": 77,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 24 bytes.",
+          "lean_expr": "writable(this_, 24) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "link-storage"
+          ]
+        },
+        {
+          "precondition_id": "sums",
+          "statement": "Both sums of the filter are set and not negative.",
+          "lean_expr": "0 ≤ i32(this_) ∧ 0 ≤ i32(this_ + 4)",
+          "assumption_ids": [
+            "filter-sums"
+          ]
+        },
+        {
+          "precondition_id": "counters",
+          "statement": "Both counters are set.",
+          "lean_expr": "initialized(this_ + 8, 16)",
+          "assumption_ids": [
+            "link-counters"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.LinkStats.reports:1652d2f171",
+      "role": "internal",
+      "qualified_name": "studio_udp::LinkStats::reports",
+      "linkage_name": "_ZNK10studio_udp9LinkStats7reportsEv",
+      "source_path": "gameserver/src/motion.hpp",
+      "start_line": 78,
+      "end_line": 78,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 24 bytes.",
+          "lean_expr": "writable(this_, 24) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "link-storage"
+          ]
+        },
+        {
+          "precondition_id": "sums",
+          "statement": "Both sums of the filter are set and not negative.",
+          "lean_expr": "0 ≤ i32(this_) ∧ 0 ≤ i32(this_ + 4)",
+          "assumption_ids": [
+            "filter-sums"
+          ]
+        },
+        {
+          "precondition_id": "counters",
+          "statement": "Both counters are set.",
+          "lean_expr": "initialized(this_ + 8, 16)",
+          "assumption_ids": [
+            "link-counters"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.RttFilter.smoothed_us:b67859d92c",
+      "role": "internal",
+      "qualified_name": "studio_udp::RttFilter::smoothed_us",
+      "linkage_name": "_ZNK10studio_udp9RttFilter11smoothed_usEv",
+      "source_path": "gameserver/src/motion.hpp",
+      "start_line": 52,
+      "end_line": 52,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 8 bytes.",
+          "lean_expr": "writable(this_, 8) ∧ aligned(this_, 4)",
+          "assumption_ids": [
+            "filter-storage"
+          ]
+        },
+        {
+          "precondition_id": "sums",
+          "statement": "Both sums of the filter are set and not negative.",
+          "lean_expr": "0 ≤ i32(this_) ∧ 0 ≤ i32(this_ + 4)",
+          "assumption_ids": [
+            "filter-sums"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.RttFilter.deviation_us:efc73732a4",
+      "role": "internal",
+      "qualified_name": "studio_udp::RttFilter::deviation_us",
+      "linkage_name": "_ZNK10studio_udp9RttFilter12deviation_usEv",
+      "source_path": "gameserver/src/motion.hpp",
+      "start_line": 53,
+      "end_line": 53,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 8 bytes.",
+          "lean_expr": "writable(this_, 8) ∧ aligned(this_, 4)",
+          "assumption_ids": [
+            "filter-storage"
+          ]
+        },
+        {
+          "precondition_id": "sums",
+          "statement": "Both sums of the filter are set and not negative.",
+          "lean_expr": "0 ≤ i32(this_) ∧ 0 ≤ i32(this_ + 4)",
+          "assumption_ids": [
+            "filter-sums"
+          ]
+        }
+      ]
+    }
+  ],
+  "interfaces": [
+    {
+      "interface_id": "game-port",
+      "description": "One datagram on the UDP game port. main passes it to handle_datagram, which decodes its JSON text, and SessionTools::handle passes values from it on. Any host that can reach the port chooses them.",
+      "calls": []
+    },
+    {
+      "interface_id": "settings-table",
+      "description": "The table of settings that SessionTools::handle receives. The diagnostic console of the same port (on_diag_console, set_cvar) can write any name and any text into it.",
+      "calls": []
+    }
+  ],
+  "assumptions": [
+    {
+      "assumption_id": "lead-storage",
+      "kind": "caller_obligation",
+      "statement": "this_ is live, aligned storage for one LeadEstimator, 12 bytes in the analysed build. Estimators exist only inside the nodes of the map leads_, which the C++ library allocates and constructs, and on_aim_lead gets the address of one from session_slot.",
+      "guarantor": "caller",
+      "guarantor_detail": "std::map in SessionTools::session_slot and SessionTools::on_aim_lead",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 12) ∧ aligned(this_, 4)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::on_aim_lead",
+        "gameserver/src/session_tools.hpp: SessionTools::session_slot",
+        "gameserver/src/motion.hpp: class LeadEstimator"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp13LeadEstimator10set_windowEl",
+          "sha256": "2c0ea0f5b6b212d2e3bff16aeba4031f813bd818837b38b20bdab28cb7e4be77"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp13LeadEstimator14set_unit_scaleEi",
+          "sha256": "5fa5f36e96438edacf581ef8150a13bfd1384e4dad9454e01457d0451919366e"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp13LeadEstimator9set_speedEl",
+          "sha256": "33f1f09e462cbb6b8b2ebfbf534647d22d9271316fd616e55aa62bac95ec8a5d"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp13LeadEstimatorC2Ev",
+          "sha256": "1795f5569a2fe78f20e74edbb0b779f867eade00e7f58d8c3ae2a0c7b840037f"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK10studio_udp13LeadEstimator10lead_unitsEv",
+          "sha256": "9ad9635105b424ef51134dda5ad6b38f2796437e500f8d1eca00a3402740dd16"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK10studio_udp13LeadEstimator6aim_atEl",
+          "sha256": "0ce6574db9a64bbad549bb350d241a9ebca232cde983ab5da4238272601b8e19"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK10studio_udp13LeadEstimator9speed_cmsEv",
+          "sha256": "83d68f9677e5778c312d2cb865388d83120f856d691c0b525af05ca04e9c3537"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK10studio_udp13LeadEstimator9window_msEv",
+          "sha256": "317fcc53f47ec60e04fafd775187bef2f001151469571319a9d3e6b4189dd538"
+        }
+      ]
+    },
+    {
+      "assumption_id": "unit-scale",
+      "kind": "caller_obligation",
+      "statement": "units_per_cm is from 1 to 128. on_aim_lead takes it from the setting phys_unit_scale. cvar_int moves every number outside these limits to the nearest one and gives 16 when the setting is missing.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::on_aim_lead, through cvar_int",
+      "formal_role": "hypothesis",
+      "lean_expr": "1 ≤ units_per_cm.toInt ∧ units_per_cm.toInt ≤ 128",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::on_aim_lead",
+        "gameserver/src/session_tools.hpp: cvar_int"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp13LeadEstimator14set_unit_scaleEi",
+          "sha256": "5fa5f36e96438edacf581ef8150a13bfd1384e4dad9454e01457d0451919366e"
+        }
+      ]
+    },
+    {
+      "assumption_id": "aim-position",
+      "kind": "caller_obligation",
+      "statement": "position_units is from -1000000 to 1000000. The client chooses the number, and on_aim_lead moves every number outside these limits to the nearest one with field_clamped.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::on_aim_lead, through field_clamped",
+      "formal_role": "hypothesis",
+      "lean_expr": "-1000000 ≤ position_units.toInt ∧ position_units.toInt ≤ 1000000",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::on_aim_lead",
+        "gameserver/src/session_tools.hpp: field_clamped, kMaxRailCoordinate"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK10studio_udp13LeadEstimator6aim_atEl",
+          "sha256": "0ce6574db9a64bbad549bb350d241a9ebca232cde983ab5da4238272601b8e19"
+        }
+      ]
+    },
+    {
+      "assumption_id": "lead-ranges",
+      "kind": "data_invariant",
+      "statement": "Between calls, speed_cms_ is from -10000 to 10000, window_ms_ from 0 to 1500 and units_per_cm_ from 1 to 128. The three numbers are the whole LeadEstimator, at offsets 0, 4 and 8 in the analysed build.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "LeadEstimator: its initial values and its three set functions, of which set_unit_scale relies on its caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "-10000 ≤ i32(this_) ∧ i32(this_) ≤ 10000 ∧ 0 ≤ i32(this_ + 4) ∧ i32(this_ + 4) ≤ 1500 ∧ 1 ≤ i32(this_ + 8) ∧ i32(this_ + 8) ≤ 128",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/motion.hpp: class LeadEstimator, set_speed, set_window, set_unit_scale",
+        "gameserver/src/session_tools.hpp: SessionTools::on_aim_lead"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp13LeadEstimator10set_windowEl",
+          "sha256": "4d81ee1e6d3dd7a48cd9217529cebcddfdb7590af3627a5f31aaaeb88f0fc294"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp13LeadEstimator14set_unit_scaleEi",
+          "sha256": "0fcab9caf89b3a8f1bb1c6a264a5d0f033af28c518eed0834f08ab32f4233a2d"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp13LeadEstimator9set_speedEl",
+          "sha256": "ff9082c4a0f93c479a0d92356872789a05432c977102b5e97d77ff0ecb9b981f"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp13LeadEstimatorC2Ev",
+          "sha256": "dbf257a6cec30aff952476ffe55394edb6f5bc84820ac5b882aadb07d1673d43"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK10studio_udp13LeadEstimator10lead_unitsEv",
+          "sha256": "00340b4d99a6a2d146011d3420e04305e8d5069eb401a41e2ebc1db94a3ed562"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK10studio_udp13LeadEstimator6aim_atEl",
+          "sha256": "c51d94c9f478b6caf098224cce9baba096a70d9502b554b112c3e6d468214424"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK10studio_udp13LeadEstimator9speed_cmsEv",
+          "sha256": "3b8db991711484ea87438bdd411e624b3ddbc0a12bd21d3354deb7f6b417a370"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK10studio_udp13LeadEstimator9window_msEv",
+          "sha256": "a8216899198bf30f181f71de1bd5cd17140c5d56840580f0111de97ce515ac09"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::LeadEstimator"
+        ],
+        "established_by": [
+          "studio_udp.LeadEstimator.LeadEstimator:18d70030da"
+        ],
+        "kept_by": [
+          "studio_udp.LeadEstimator.set_speed:e3751eb6a8",
+          "studio_udp.LeadEstimator.set_window:6efd459508",
+          "studio_udp.LeadEstimator.set_unit_scale:f0a1796e06",
+          "studio_udp.LeadEstimator.lead_units:e69b12fec0",
+          "studio_udp.LeadEstimator.aim_at:b3fb0678dd",
+          "studio_udp.LeadEstimator.speed_cms:905ede8d7f",
+          "studio_udp.LeadEstimator.window_ms:0d595a9e80"
+        ],
+        "ended_by": [],
+        "wordings": []
+      }
+    },
+    {
+      "assumption_id": "link-storage",
+      "kind": "caller_obligation",
+      "statement": "this_ is live, aligned storage for one LinkStats, 24 bytes in the analysed build. They exist only inside the nodes of the map links_, which the C++ library allocates and constructs, and on_link_report gets the address of one from session_slot.",
+      "guarantor": "caller",
+      "guarantor_detail": "std::map in SessionTools::session_slot and SessionTools::on_link_report",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 24) ∧ aligned(this_, 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::on_link_report",
+        "gameserver/src/session_tools.hpp: SessionTools::session_slot",
+        "gameserver/src/motion.hpp: class LinkStats"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp9LinkStats6reportEll",
+          "sha256": "a6859f77ee3f26bf4c9eea23fd585f2b5e28634b34a0ab982deb21557556b7ab"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp9LinkStatsC2Ev",
+          "sha256": "d54b723315f61ff7c27fe0520e0bbf151d38e2cc96243fa2a3f02bb7c28ae775"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK10studio_udp9LinkStats14retry_after_usEv",
+          "sha256": "cc663e268dd726fe15dfb7ec67a36d95c75ffc04d62244453e5cfa324742d952"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK10studio_udp9LinkStats3rttEv",
+          "sha256": "d7fc88b8a401926be31ae3e97c366143577ea72f83cbe34d92eea403d4e1d787"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK10studio_udp9LinkStats4lostEv",
+          "sha256": "234a4b3be496758b6934aacb6ba34c2b00bfa6be81d3cb2498f6bfadee6d831f"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK10studio_udp9LinkStats7reportsEv",
+          "sha256": "351eba107c8ba100379f98633a42ed0c6b8260ca213c4afe66d076b7a75ad0fe"
+        }
+      ]
+    },
+    {
+      "assumption_id": "filter-storage",
+      "kind": "caller_obligation",
+      "statement": "this_ is live, aligned storage for one RttFilter, 8 bytes in the analysed build. It is always the member rtt_ at the start of a LinkStats. The functions of LinkStats pass it on, and on_link_report gets it from LinkStats::rtt.",
+      "guarantor": "caller",
+      "guarantor_detail": "The functions of LinkStats, and SessionTools::on_link_report through LinkStats::rtt",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 8) ∧ aligned(this_, 4)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/motion.hpp: class LinkStats, rtt_",
+        "gameserver/src/session_tools.hpp: SessionTools::on_link_report"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp9RttFilter4foldEi",
+          "sha256": "d91593aa65120b6e06be236df8c6b50f6fadf30eb8aab4e0b8d3854dbc371a9e"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp9RttFilterC2Ev",
+          "sha256": "f6a6f5b7b1150587f26e6308f07ab5d0efd191ec5881b60c8b049ee77b516944"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK10studio_udp9RttFilter11smoothed_usEv",
+          "sha256": "06ef8ccc5d16e95b63bf8e1e919df361a83817d38fa9ca7fef25c558db704051"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK10studio_udp9RttFilter12deviation_usEv",
+          "sha256": "db0d1ae39eb3f41af11365bc71b99e3e299ad5c5af2a386c09ec50f9f5136ef0"
+        }
+      ]
+    },
+    {
+      "assumption_id": "round-trip",
+      "kind": "caller_obligation",
+      "statement": "rtt_us is from 1 to 300000000, which is 300 seconds. The client chooses the number, and LinkStats::report refuses every other one before it calls fold.",
+      "guarantor": "caller",
+      "guarantor_detail": "LinkStats::report",
+      "formal_role": "hypothesis",
+      "lean_expr": "1 ≤ rtt_us.toInt ∧ rtt_us.toInt ≤ 300000000",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/motion.hpp: LinkStats::report, kMaxRttUs"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp9RttFilter4foldEi",
+          "sha256": "d91593aa65120b6e06be236df8c6b50f6fadf30eb8aab4e0b8d3854dbc371a9e"
+        }
+      ]
+    },
+    {
+      "assumption_id": "filter-sums",
+      "kind": "data_invariant",
+      "statement": "Between calls, scaled_rtt_ and scaled_dev_ are set and not negative. They start at 800000 and 0. A call of fold takes an eighth of the first away and adds a time of at least 1. It takes a quarter of the second away and adds an amount that is not negative. They are the two numbers of an RttFilter, at offsets 0 and 4, and an RttFilter is the start of its LinkStats in the analysed build.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "RttFilter: its initial values and fold, which relies on LinkStats::report",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ i32(this_) ∧ 0 ≤ i32(this_ + 4)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/motion.hpp: class RttFilter, fold",
+        "gameserver/src/motion.hpp: class LinkStats, rtt_"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp9LinkStats6reportEll",
+          "sha256": "69910a3634e211b1ace387e3489761c813cf7dd8ef71246277ec2ab7e259354e"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp9LinkStatsC2Ev",
+          "sha256": "512b81dd3bd504358f8ec9981ac48b045d2e406bf671a1b22ddf72ad24421669"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp9RttFilter4foldEi",
+          "sha256": "374a01e0752da5cb78e41908e80225b58ca0d127db9673cfa560d8655fd81321"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp9RttFilterC2Ev",
+          "sha256": "72599041c491caea21fd7f63d2a967deda379b6f299e04c1a238073477ed8e4f"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK10studio_udp9LinkStats14retry_after_usEv",
+          "sha256": "e80785568988b9cb0a9174d5809810c3bb1a0c5bfa4e62a5c875e74585f9bd96"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK10studio_udp9LinkStats3rttEv",
+          "sha256": "e5e39ebd481faec14a728c467d12a50db42e4f90361d1e75b47c2e362f5ecc96"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK10studio_udp9LinkStats4lostEv",
+          "sha256": "1f04cba14390070438f3bda4be4051190614428cfaa13db7f309c954d2d339b1"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK10studio_udp9LinkStats7reportsEv",
+          "sha256": "f6abd69663067facb52fded831e87033b5c903f4f632a5fb58b5959ed184016e"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK10studio_udp9RttFilter11smoothed_usEv",
+          "sha256": "946ea0ed569ea878b61a8270af4b44276d23c2e0ee226f1cb8aa36e350da346a"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK10studio_udp9RttFilter12deviation_usEv",
+          "sha256": "40df926743bd4345b21710fd6c73356c84a361b5141ec9b08ef5a37c30f4ab41"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::RttFilter",
+          "studio_udp::LinkStats"
+        ],
+        "established_by": [
+          "studio_udp.RttFilter.RttFilter:ab5d2eea47",
+          "studio_udp.LinkStats.LinkStats:f721b187bb"
+        ],
+        "kept_by": [
+          "studio_udp.RttFilter.fold:d51af7ce9e",
+          "studio_udp.RttFilter.smoothed_us:b67859d92c",
+          "studio_udp.RttFilter.deviation_us:efc73732a4",
+          "studio_udp.LinkStats.report:484da3c674",
+          "studio_udp.LinkStats.retry_after_us:68376cc946",
+          "studio_udp.LinkStats.rtt:a3671842b8",
+          "studio_udp.LinkStats.lost:843a0af3d8",
+          "studio_udp.LinkStats.reports:1652d2f171"
+        ],
+        "ended_by": [],
+        "wordings": []
+      }
+    },
+    {
+      "assumption_id": "link-counters",
+      "kind": "data_invariant",
+      "statement": "Between calls, lost_ and reports_ are set. They are unsigned 64-bit counters at offsets 8 and 16 of a LinkStats in the analysed build, start at 0 and grow with every accepted report.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "LinkStats: its initial values and report",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_ + 8, 16)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/motion.hpp: class LinkStats, report"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp9LinkStats6reportEll",
+          "sha256": "69910a3634e211b1ace387e3489761c813cf7dd8ef71246277ec2ab7e259354e"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp9LinkStatsC2Ev",
+          "sha256": "512b81dd3bd504358f8ec9981ac48b045d2e406bf671a1b22ddf72ad24421669"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK10studio_udp9LinkStats14retry_after_usEv",
+          "sha256": "e80785568988b9cb0a9174d5809810c3bb1a0c5bfa4e62a5c875e74585f9bd96"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK10studio_udp9LinkStats3rttEv",
+          "sha256": "e5e39ebd481faec14a728c467d12a50db42e4f90361d1e75b47c2e362f5ecc96"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK10studio_udp9LinkStats4lostEv",
+          "sha256": "1f04cba14390070438f3bda4be4051190614428cfaa13db7f309c954d2d339b1"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK10studio_udp9LinkStats7reportsEv",
+          "sha256": "f6abd69663067facb52fded831e87033b5c903f4f632a5fb58b5959ed184016e"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::LinkStats"
+        ],
+        "established_by": [
+          "studio_udp.LinkStats.LinkStats:f721b187bb"
+        ],
+        "kept_by": [
+          "studio_udp.LinkStats.report:484da3c674",
+          "studio_udp.LinkStats.retry_after_us:68376cc946",
+          "studio_udp.LinkStats.rtt:a3671842b8",
+          "studio_udp.LinkStats.lost:843a0af3d8",
+          "studio_udp.LinkStats.reports:1652d2f171"
+        ],
+        "ended_by": [],
+        "wordings": []
+      }
+    }
+  ],
+  "exclusions": [
+    {
+      "subject": "the numbers a client sends (speed, window_ms, rtt_us and lost)",
+      "reason": "set_speed, set_window and LinkStats::report receive any signed 64-bit number. The first two move it to their own limits, and report refuses a time outside 1 to 300000000 and a loss outside 0 to 1000. No assumption limits these arguments."
+    },
+    {
+      "subject": "the table of sessions (std::map in SessionTools)",
+      "reason": "The C++ library creates each object of this contract inside a node of a map, with at most 64 sessions per map. The map stays outside this contract. The contract for session_tools.hpp covers the functions that use it."
+    },
+    {
+      "subject": "the build that was analysed",
+      "reason": "The models come from an unoptimised debug build with Clang 18 for x86-64 Linux and the stand-in JSON library in third_party/studio_compat. gameserver/Dockerfile builds the server that is deployed on Ubuntu 20.04 with GCC, the Release setting and the nlohmann-json3-dev package. A result holds for the analysed build. It does not carry over by itself to the deployed one, whose compiler, optimisation, JSON library and object sizes differ."
+    }
+  ],
+  "differences": [
+    {
+      "difference_id": "json-library",
+      "analysed": "A small replacement for nlohmann-json from third_party/studio_compat. Its values have other sizes and another layout, and its strings end at the first zero byte.",
+      "deployed": "gameserver/Dockerfile builds the server with the nlohmann-json3-dev package of Ubuntu 20.04.",
+      "assumptions": [],
+      "source_paths": [
+        "third_party/studio_compat"
+      ]
+    },
+    {
+      "difference_id": "compiler",
+      "analysed": "Clang 18 without optimisation and the C++ library of GCC 13 on x86-64 Linux.",
+      "deployed": "gameserver/Dockerfile builds the server on Ubuntu 20.04 with the GCC and the C++ library of that system, the Release setting and -O2.",
+      "assumptions": [],
+      "source_paths": []
+    }
+  ],
+  "programs": [
+    {
+      "program_id": "studio-udp-server",
+      "main_path": "gameserver/src/udp_server.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    }
+  ]
+}
