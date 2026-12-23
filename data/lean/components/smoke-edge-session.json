@@ -1,0 +1,675 @@
+{
+  "schema": "appsec-review/lean-component-contract/1",
+  "contract_id": "smoke-edge-session",
+  "title": "Smoke C++ edge daemon: the session of a request and the worker helpers",
+  "snapshot": {
+    "target": "appsec-review-smoke-cpp",
+    "snapshot_id": "60a3030cabfd3b89ae8b25c61c6829abbc509fb2",
+    "content_algorithm": null,
+    "content_sha256": null,
+    "git_sha": "60a3030cabfd3b89ae8b25c61c6829abbc509fb2"
+  },
+  "build_profile": "debug-o0",
+  "functions": [
+    {
+      "function_id": "emit_session_audit:c4e3acdb5e",
+      "role": "entry",
+      "qualified_name": "emit_session_audit",
+      "linkage_name": "_Z18emit_session_auditPK7SessioniPcm",
+      "source_path": "src/worker.cpp",
+      "start_line": 11,
+      "end_line": 19,
+      "preconditions": [
+        {
+          "precondition_id": "session-storage",
+          "statement": "session is null or the live malloc block from session_open, with scratch null or a live malloc block of 64 bytes.",
+          "lean_expr": "session = null ∨ (from_malloc(session) ∧ writable(session, 96) ∧ aligned(session, 8) ∧ (ptr(session + 40) = null ∨ (from_malloc(ptr(session + 40)) ∧ writable(ptr(session + 40), 64) ∧ separate(session, 96, ptr(session + 40), 64))))",
+          "assumption_ids": [
+            "session-storage"
+          ]
+        },
+        {
+          "precondition_id": "session-fresh",
+          "statement": "A session that is not null still holds what session_open wrote.",
+          "lean_expr": "session = null ∨ (u64(session) = 0x00746c7561666564 ∧ u32(session + 32) = 0 ∧ u8(session + 48) = 0 ∧ (ptr(session + 40) = null ∨ u8(ptr(session + 40)) = 0))",
+          "assumption_ids": [
+            "session-fresh"
+          ]
+        },
+        {
+          "precondition_id": "audit-output",
+          "statement": "out has 512 writable bytes apart from the session, and out_cap is 512.",
+          "lean_expr": "writable(out, 512) ∧ out_cap.toNat = 512 ∧ (session = null ∨ (separate(out, 512, session, 96) ∧ (ptr(session + 40) = null ∨ separate(out, 512, ptr(session + 40), 64))))",
+          "assumption_ids": [
+            "audit-output"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "sample_pid_rss:396a360577",
+      "role": "entry",
+      "qualified_name": "sample_pid_rss",
+      "linkage_name": "_Z14sample_pid_rssPKcPcm",
+      "source_path": "src/worker.cpp",
+      "start_line": 21,
+      "end_line": 41,
+      "preconditions": [
+        {
+          "precondition_id": "pid-text",
+          "statement": "pid_arg is a zero-terminated string of at most 1014 bytes.",
+          "lean_expr": "terminated(pid_arg) ∧ strlen(pid_arg) ≤ 1014",
+          "assumption_ids": [
+            "pid-text"
+          ]
+        },
+        {
+          "precondition_id": "rss-output",
+          "statement": "out has 512 writable bytes apart from pid_arg, and out_cap is 512.",
+          "lean_expr": "writable(out, 512) ∧ out_cap.toNat = 512 ∧ separate(pid_arg, strlen(pid_arg) + 1, out, 512)",
+          "assumption_ids": [
+            "rss-output"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "session_close:c5cb861e42",
+      "role": "entry",
+      "qualified_name": "session_close",
+      "linkage_name": "_Z13session_closeP7Session",
+      "source_path": "src/session.cpp",
+      "start_line": 82,
+      "end_line": 88,
+      "preconditions": [
+        {
+          "precondition_id": "session-storage",
+          "statement": "session is null or the live malloc block from session_open, with scratch null or a live malloc block of 64 bytes.",
+          "lean_expr": "session = null ∨ (from_malloc(session) ∧ writable(session, 96) ∧ aligned(session, 8) ∧ (ptr(session + 40) = null ∨ (from_malloc(ptr(session + 40)) ∧ writable(ptr(session + 40), 64) ∧ separate(session, 96, ptr(session + 40), 64))))",
+          "assumption_ids": [
+            "session-storage"
+          ]
+        },
+        {
+          "precondition_id": "session-at-close",
+          "statement": "A session that is not null has its first name and at most one hit.",
+          "lean_expr": "session = null ∨ (u64(session) = 0x00746c7561666564 ∧ u32(session + 32) ≤ 1)",
+          "assumption_ids": [
+            "session-at-close"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "session_open:46cf0a4467",
+      "role": "entry",
+      "qualified_name": "session_open",
+      "linkage_name": "_Z12session_openPKc",
+      "source_path": "src/session.cpp",
+      "start_line": 7,
+      "end_line": 25,
+      "preconditions": [
+        {
+          "precondition_id": "session-name",
+          "statement": "name is the constant text \"default\".",
+          "lean_expr": "terminated(name) ∧ u64(name) = 0x00746c7561666564",
+          "assumption_ids": [
+            "session-name"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "session_rekey:2447be895f",
+      "role": "entry",
+      "qualified_name": "session_rekey",
+      "linkage_name": "_Z13session_rekeyP7SessionPKcm",
+      "source_path": "src/session.cpp",
+      "start_line": 67,
+      "end_line": 80,
+      "preconditions": [
+        {
+          "precondition_id": "session-storage",
+          "statement": "session is null or the live malloc block from session_open, with scratch null or a live malloc block of 64 bytes.",
+          "lean_expr": "session = null ∨ (from_malloc(session) ∧ writable(session, 96) ∧ aligned(session, 8) ∧ (ptr(session + 40) = null ∨ (from_malloc(ptr(session + 40)) ∧ writable(ptr(session + 40), 64) ∧ separate(session, 96, ptr(session + 40), 64))))",
+          "assumption_ids": [
+            "session-storage"
+          ]
+        },
+        {
+          "precondition_id": "session-fresh",
+          "statement": "A session that is not null still holds what session_open wrote.",
+          "lean_expr": "session = null ∨ (u64(session) = 0x00746c7561666564 ∧ u32(session + 32) = 0 ∧ u8(session + 48) = 0 ∧ (ptr(session + 40) = null ∨ u8(ptr(session + 40)) = 0))",
+          "assumption_ids": [
+            "session-fresh"
+          ]
+        },
+        {
+          "precondition_id": "rekey-text",
+          "statement": "seed is a zero-terminated string of at most 1017 bytes, apart from the session, and seed_len is its length.",
+          "lean_expr": "terminated(seed) ∧ strlen(seed) ≤ 1017 ∧ strlen(seed) = seed_len.toNat ∧ (session = null ∨ (separate(seed, strlen(seed) + 1, session, 96) ∧ (ptr(session + 40) = null ∨ separate(seed, strlen(seed) + 1, ptr(session + 40), 64))))",
+          "assumption_ids": [
+            "rekey-text"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "session_set_tag:9deb212e9c",
+      "role": "entry",
+      "qualified_name": "session_set_tag",
+      "linkage_name": "_Z15session_set_tagP7SessionPKc",
+      "source_path": "src/session.cpp",
+      "start_line": 50,
+      "end_line": 65,
+      "preconditions": [
+        {
+          "precondition_id": "session-storage",
+          "statement": "session is null or the live malloc block from session_open, with scratch null or a live malloc block of 64 bytes.",
+          "lean_expr": "session = null ∨ (from_malloc(session) ∧ writable(session, 96) ∧ aligned(session, 8) ∧ (ptr(session + 40) = null ∨ (from_malloc(ptr(session + 40)) ∧ writable(ptr(session + 40), 64) ∧ separate(session, 96, ptr(session + 40), 64))))",
+          "assumption_ids": [
+            "session-storage"
+          ]
+        },
+        {
+          "precondition_id": "session-fresh",
+          "statement": "A session that is not null still holds what session_open wrote.",
+          "lean_expr": "session = null ∨ (u64(session) = 0x00746c7561666564 ∧ u32(session + 32) = 0 ∧ u8(session + 48) = 0 ∧ (ptr(session + 40) = null ∨ u8(ptr(session + 40)) = 0))",
+          "assumption_ids": [
+            "session-fresh"
+          ]
+        },
+        {
+          "precondition_id": "tag-text",
+          "statement": "tag is a zero-terminated string of at most 1019 bytes, apart from the session.",
+          "lean_expr": "terminated(tag) ∧ strlen(tag) ≤ 1019 ∧ (session = null ∨ (separate(tag, strlen(tag) + 1, session, 96) ∧ (ptr(session + 40) = null ∨ separate(tag, strlen(tag) + 1, ptr(session + 40), 64))))",
+          "assumption_ids": [
+            "tag-text"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "session_touch:0895ee94b6",
+      "role": "entry",
+      "qualified_name": "session_touch",
+      "linkage_name": "_Z13session_touchP7SessionPKc",
+      "source_path": "src/session.cpp",
+      "start_line": 28,
+      "end_line": 48,
+      "preconditions": [
+        {
+          "precondition_id": "session-storage",
+          "statement": "session is null or the live malloc block from session_open, with scratch null or a live malloc block of 64 bytes.",
+          "lean_expr": "session = null ∨ (from_malloc(session) ∧ writable(session, 96) ∧ aligned(session, 8) ∧ (ptr(session + 40) = null ∨ (from_malloc(ptr(session + 40)) ∧ writable(ptr(session + 40), 64) ∧ separate(session, 96, ptr(session + 40), 64))))",
+          "assumption_ids": [
+            "session-storage"
+          ]
+        },
+        {
+          "precondition_id": "session-fresh",
+          "statement": "A session that is not null still holds what session_open wrote.",
+          "lean_expr": "session = null ∨ (u64(session) = 0x00746c7561666564 ∧ u32(session + 32) = 0 ∧ u8(session + 48) = 0 ∧ (ptr(session + 40) = null ∨ u8(ptr(session + 40)) = 0))",
+          "assumption_ids": [
+            "session-fresh"
+          ]
+        },
+        {
+          "precondition_id": "touch-text",
+          "statement": "arg is null or a zero-terminated string of at most 1015 bytes, apart from the session.",
+          "lean_expr": "arg = null ∨ (terminated(arg) ∧ strlen(arg) ≤ 1015 ∧ (session = null ∨ (separate(arg, strlen(arg) + 1, session, 96) ∧ (ptr(session + 40) = null ∨ separate(arg, strlen(arg) + 1, ptr(session + 40), 64)))))",
+          "assumption_ids": [
+            "touch-text"
+          ]
+        }
+      ]
+    }
+  ],
+  "interfaces": [
+    {
+      "interface_id": "request-socket",
+      "description": "The bytes of one request, which serve_once receives from the socket whose number is the second command line argument. The client chooses them.",
+      "calls": []
+    }
+  ],
+  "assumptions": [
+    {
+      "assumption_id": "session-name",
+      "kind": "caller_obligation",
+      "statement": "name is the constant text \"default\". serve_once is the only caller and passes that literal. No client input reaches this function.",
+      "guarantor": "caller",
+      "guarantor_detail": "serve_once, which passes a string literal",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(name) ∧ u64(name) = 0x00746c7561666564",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp serve_once: session_open, handle_request, session_close"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_Z12session_openPKc",
+          "sha256": "d24dcc33fd05f8e6c722b3090cc319c9d18b8b6b1dc794595af5e2ae04ea4879"
+        }
+      ]
+    },
+    {
+      "assumption_id": "session-storage",
+      "kind": "caller_obligation",
+      "statement": "session is null, or it is the start of the live malloc block of 96 bytes that session_open returned. Its scratch pointer is then null or the start of another live malloc block of at least 64 bytes. serve_once opens the session, lets handle_request run one command with it, and closes it once. session_touch, session_set_tag and session_rekey leave scratch null or pointing to a live malloc block of 64 bytes. session is null only if there was no memory for it.",
+      "guarantor": "caller",
+      "guarantor_detail": "serve_once and handle_request, which pass on what session_open returned and release nothing themselves",
+      "formal_role": "hypothesis",
+      "lean_expr": "session = null ∨ (from_malloc(session) ∧ writable(session, 96) ∧ aligned(session, 8) ∧ (ptr(session + 40) = null ∨ (from_malloc(ptr(session + 40)) ∧ writable(ptr(session + 40), 64) ∧ separate(session, 96, ptr(session + 40), 64))))",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp serve_once: session_open, handle_request, session_close",
+        "src/request.cpp handle_request: SESSION, TAG, AUDIT and REKEY branches",
+        "src/session.cpp session_open",
+        "src/session.cpp session_touch",
+        "src/session.cpp session_rekey",
+        "src/cache.h struct Session"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z12session_openPKc",
+          "sha256": "a1342b1839b55a4a0004a5729dee524ef024c6ca286322ebcd83bd9660a9598c"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_Z13session_rekeyP7SessionPKcm",
+          "sha256": "c205d4e7b4769ee79f656ab17645c647c4ff8a580a9f1a24243da29001a006f0"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_Z13session_touchP7SessionPKc",
+          "sha256": "216afa22437efaae6f28471c71a24df0579229cef0ce9057bbcfca7d253205ca"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_Z15session_set_tagP7SessionPKc",
+          "sha256": "1add9d0626b439d9dbce69d5b6c58c8cf6c2fec6eeae6ac7dabdfb89982bdd02"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_Z18emit_session_auditPK7SessioniPcm",
+          "sha256": "c6913b89640aa14d66f5b2f7dda9c4783d5e476df2af6aff06ab3f5c518f693f"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z13session_closeP7Session",
+          "sha256": "85e7a5bd36a5171f11ca70c2a25532f360e26796fc31057a855a12646aee0740"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z13session_rekeyP7SessionPKcm",
+          "sha256": "017de15dbf5de07bdba485785c20f311b420fef173f7c7ae7c7a91043aef99e3"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z13session_touchP7SessionPKc",
+          "sha256": "0ec830ec448a2533b9d920f4fab52e5c8022e98c09658b06d757575eca88bc2e"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z15session_set_tagP7SessionPKc",
+          "sha256": "c5068d7fe1d574abf86a8ca02fa3b4b0c7165691f64824066c6bde68f1c36d69"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z18emit_session_auditPK7SessioniPcm",
+          "sha256": "f098dc9b4324a5845f89f8833d11a7699d85cf09f402755d192039b8e5befba9"
+        }
+      ]
+    },
+    {
+      "assumption_id": "session-fresh",
+      "kind": "caller_obligation",
+      "statement": "If session is not null, it still holds what session_open wrote: the name \"default\", no hits, an empty audit tag and, if there is a scratch block, an empty text in it. Each request gets its own session, and handle_request runs exactly one command, so no other command has changed it. The rest of the name, of the tag and of the scratch block has never been written.",
+      "guarantor": "caller",
+      "guarantor_detail": "serve_once, which opens a new session for each request, and handle_request, which runs one command",
+      "formal_role": "hypothesis",
+      "lean_expr": "session = null ∨ (u64(session) = 0x00746c7561666564 ∧ u32(session + 32) = 0 ∧ u8(session + 48) = 0 ∧ (ptr(session + 40) = null ∨ u8(ptr(session + 40)) = 0))",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp serve_once: session_open, handle_request, session_close",
+        "src/request.cpp handle_request: one chain of if and else if",
+        "src/session.cpp session_open"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z12session_openPKc",
+          "sha256": "a1342b1839b55a4a0004a5729dee524ef024c6ca286322ebcd83bd9660a9598c"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z13session_rekeyP7SessionPKcm",
+          "sha256": "017de15dbf5de07bdba485785c20f311b420fef173f7c7ae7c7a91043aef99e3"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z13session_touchP7SessionPKc",
+          "sha256": "0ec830ec448a2533b9d920f4fab52e5c8022e98c09658b06d757575eca88bc2e"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z15session_set_tagP7SessionPKc",
+          "sha256": "c5068d7fe1d574abf86a8ca02fa3b4b0c7165691f64824066c6bde68f1c36d69"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z18emit_session_auditPK7SessioniPcm",
+          "sha256": "f098dc9b4324a5845f89f8833d11a7699d85cf09f402755d192039b8e5befba9"
+        }
+      ]
+    },
+    {
+      "assumption_id": "session-at-close",
+      "kind": "caller_obligation",
+      "statement": "If session is not null, its name is still \"default\" and it has at most one hit. session_open sets both, no function changes the name, and only session_touch counts a hit, once per call.",
+      "guarantor": "caller",
+      "guarantor_detail": "serve_once and handle_request, which run at most one session command before the session is closed",
+      "formal_role": "hypothesis",
+      "lean_expr": "session = null ∨ (u64(session) = 0x00746c7561666564 ∧ u32(session + 32) ≤ 1)",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp serve_once: session_open, handle_request, session_close",
+        "src/request.cpp handle_request: one chain of if and else if",
+        "src/session.cpp session_touch"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z12session_openPKc",
+          "sha256": "a1342b1839b55a4a0004a5729dee524ef024c6ca286322ebcd83bd9660a9598c"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_Z13session_rekeyP7SessionPKcm",
+          "sha256": "c205d4e7b4769ee79f656ab17645c647c4ff8a580a9f1a24243da29001a006f0"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_Z13session_touchP7SessionPKc",
+          "sha256": "216afa22437efaae6f28471c71a24df0579229cef0ce9057bbcfca7d253205ca"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_Z15session_set_tagP7SessionPKc",
+          "sha256": "1add9d0626b439d9dbce69d5b6c58c8cf6c2fec6eeae6ac7dabdfb89982bdd02"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_Z18emit_session_auditPK7SessioniPcm",
+          "sha256": "c6913b89640aa14d66f5b2f7dda9c4783d5e476df2af6aff06ab3f5c518f693f"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z13session_closeP7Session",
+          "sha256": "85e7a5bd36a5171f11ca70c2a25532f360e26796fc31057a855a12646aee0740"
+        }
+      ]
+    },
+    {
+      "assumption_id": "touch-text",
+      "kind": "caller_obligation",
+      "statement": "arg is null or a zero-terminated string of at most 1015 bytes that overlaps neither the session nor its scratch block. handle_request passes the argument of the SESSION command. serve_once receives at most 1023 bytes into a static array of 1024 and writes a zero after them, and the command word and the space before the argument take 8. It is null when the command has no argument. The session and its scratch block are malloc blocks, and the argument lies in the static request line of serve_once, so they do not overlap. The client chooses the text.",
+      "guarantor": "caller",
+      "guarantor_detail": "serve_once, which receives and terminates the line, and handle_request, which passes part of it",
+      "formal_role": "hypothesis",
+      "lean_expr": "arg = null ∨ (terminated(arg) ∧ strlen(arg) ≤ 1015 ∧ (session = null ∨ (separate(arg, strlen(arg) + 1, session, 96) ∧ (ptr(session + 40) = null ∨ separate(arg, strlen(arg) + 1, ptr(session + 40), 64)))))",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: SESSION branch",
+        "src/request.cpp serve_once: recv into line, then line[n] = 0"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z12session_openPKc",
+          "sha256": "a1342b1839b55a4a0004a5729dee524ef024c6ca286322ebcd83bd9660a9598c"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z13session_touchP7SessionPKc",
+          "sha256": "0ec830ec448a2533b9d920f4fab52e5c8022e98c09658b06d757575eca88bc2e"
+        }
+      ]
+    },
+    {
+      "assumption_id": "tag-text",
+      "kind": "caller_obligation",
+      "statement": "tag is a zero-terminated string of at most 1019 bytes that overlaps neither the session nor its scratch block. handle_request passes the argument of the TAG command. serve_once receives at most 1023 bytes into a static array of 1024 and writes a zero after them, and the command word and the space before the argument take 4. The session and its scratch block are malloc blocks, and the argument lies in the static request line of serve_once, so they do not overlap. The client chooses the text.",
+      "guarantor": "caller",
+      "guarantor_detail": "serve_once, which receives and terminates the line, and handle_request, which passes part of it",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(tag) ∧ strlen(tag) ≤ 1019 ∧ (session = null ∨ (separate(tag, strlen(tag) + 1, session, 96) ∧ (ptr(session + 40) = null ∨ separate(tag, strlen(tag) + 1, ptr(session + 40), 64))))",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: TAG branch",
+        "src/request.cpp serve_once: recv into line, then line[n] = 0"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z12session_openPKc",
+          "sha256": "a1342b1839b55a4a0004a5729dee524ef024c6ca286322ebcd83bd9660a9598c"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z15session_set_tagP7SessionPKc",
+          "sha256": "c5068d7fe1d574abf86a8ca02fa3b4b0c7165691f64824066c6bde68f1c36d69"
+        }
+      ]
+    },
+    {
+      "assumption_id": "rekey-text",
+      "kind": "caller_obligation",
+      "statement": "seed is a zero-terminated string of at most 1017 bytes that overlaps neither the session nor its scratch block. handle_request passes the argument of the REKEY command. serve_once receives at most 1023 bytes into a static array of 1024 and writes a zero after them, and the command word and the space before the argument take 6. seed_len is the strlen of the argument. The session and its scratch block are malloc blocks, and the argument lies in the static request line of serve_once, so they do not overlap. The client chooses the text.",
+      "guarantor": "caller",
+      "guarantor_detail": "serve_once, which receives and terminates the line, and handle_request, which passes part of it",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(seed) ∧ strlen(seed) ≤ 1017 ∧ strlen(seed) = seed_len.toNat ∧ (session = null ∨ (separate(seed, strlen(seed) + 1, session, 96) ∧ (ptr(session + 40) = null ∨ separate(seed, strlen(seed) + 1, ptr(session + 40), 64))))",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: REKEY branch",
+        "src/request.cpp serve_once: recv into line, then line[n] = 0"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z12session_openPKc",
+          "sha256": "a1342b1839b55a4a0004a5729dee524ef024c6ca286322ebcd83bd9660a9598c"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z13session_rekeyP7SessionPKcm",
+          "sha256": "017de15dbf5de07bdba485785c20f311b420fef173f7c7ae7c7a91043aef99e3"
+        }
+      ]
+    },
+    {
+      "assumption_id": "audit-output",
+      "kind": "caller_obligation",
+      "statement": "out points to 512 writable bytes, out_cap is 512, and the buffer overlaps neither the session nor its scratch block. handle_request passes its local array reply with sizeof(reply). status_code can be any number, because it is the atoi of the client's text.",
+      "guarantor": "caller",
+      "guarantor_detail": "handle_request, which passes reply and sizeof(reply)",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(out, 512) ∧ out_cap.toNat = 512 ∧ (session = null ∨ (separate(out, 512, session, 96) ∧ (ptr(session + 40) = null ∨ separate(out, 512, ptr(session + 40), 64))))",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: reply and AUDIT branch"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_Z18emit_session_auditPK7SessioniPcm",
+          "sha256": "ac817688980e859f1dfb0b495b5882c856d19aaa289769dcb20b4ee2b6db6cbd"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_Z12session_openPKc",
+          "sha256": "a1342b1839b55a4a0004a5729dee524ef024c6ca286322ebcd83bd9660a9598c"
+        }
+      ]
+    },
+    {
+      "assumption_id": "pid-text",
+      "kind": "caller_obligation",
+      "statement": "pid_arg is a zero-terminated string of at most 1014 bytes. handle_request passes the argument of the PROC_RSS command. serve_once receives at most 1023 bytes into a static array of 1024 and writes a zero after them, and the command word and the space before the argument take 9. The client chooses the text.",
+      "guarantor": "caller",
+      "guarantor_detail": "serve_once, which receives and terminates the line, and handle_request, which passes part of it",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(pid_arg) ∧ strlen(pid_arg) ≤ 1014",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: PROC_RSS branch",
+        "src/request.cpp serve_once: recv into line, then line[n] = 0"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z14sample_pid_rssPKcPcm",
+          "sha256": "e32a257d9fb20591d781842684b86f65f046a55421dd3ff08035f35e4e9a3742"
+        }
+      ]
+    },
+    {
+      "assumption_id": "rss-output",
+      "kind": "caller_obligation",
+      "statement": "out points to 512 writable bytes that do not overlap pid_arg, and out_cap is 512. handle_request passes its local array reply with sizeof(reply). pid_arg lies in the static request line of serve_once.",
+      "guarantor": "caller",
+      "guarantor_detail": "handle_request, which passes reply and sizeof(reply)",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(out, 512) ∧ out_cap.toNat = 512 ∧ separate(pid_arg, strlen(pid_arg) + 1, out, 512)",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: reply and PROC_RSS branch",
+        "src/request.cpp serve_once: static char line"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z14sample_pid_rssPKcPcm",
+          "sha256": "e32a257d9fb20591d781842684b86f65f046a55421dd3ff08035f35e4e9a3742"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:__errno_location",
+      "kind": "library_behavior",
+      "statement": "__errno_location returns the address of errno, a live and aligned int that is always set. errno belongs to the C library, so the model first sees it when this function returns its address. The formal text allows a different int with a different value on every call. That covers the changes that strtol, popen, fread and pclose may make to errno in between.",
+      "guarantor": "library",
+      "guarantor_detail": "The GNU C library of the image the program is built in",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; creates; ensures writable(result, 4) ∧ aligned(result, 4) ∧ plain(result, 4)",
+      "origin": "model",
+      "source_refs": [
+        "src/worker.cpp sample_pid_rss: errno"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "__errno_location",
+          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:__isoc23_strtol",
+      "kind": "library_behavior",
+      "statement": "__isoc23_strtol, which is strtol, reads a decimal number from a zero-terminated string and stores in *arg2 where it stopped, which is inside the string or at its end. If it found no number, it returns 0 and stores the start of the string. It changes nothing else except errno. The program reads errno only through __errno_location, and the assumption about that function covers the change. This covers calls with base 10 and an aligned pointer apart from the string. Calls with the same arguments and the same memory behind them always have the same result.",
+      "guarantor": "library",
+      "guarantor_detail": "The GNU C library of the image the program is built in",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires terminated(arg1) ∧ arg3.toInt = 10 ∧ aligned(arg2, 8) ∧ separate(arg1, strlen(arg1) + 1, arg2, 8); changes arg2, 8; ensures 0 ≤ distance(arg1, ptr(arg2)) ∧ distance(arg1, ptr(arg2)) ≤ strlen(arg1) ∧ (ptr(arg2) = arg1 → result.toInt = 0)",
+      "origin": "model",
+      "source_refs": [
+        "src/worker.cpp sample_pid_rss: strtol"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "__isoc23_strtol",
+          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:popen",
+      "kind": "library_behavior",
+      "statement": "popen runs the command, a zero-terminated string, in /bin/sh as a separate process and returns null or a new open FILE that is connected to it. The mode has to be a zero-terminated string too. The other process cannot change this one's memory. A FILE of the GNU C library is the start of a block from malloc and takes 216 bytes, and while the stream is open the upper half of its first 4 bytes holds the number 0xFBAD. Nothing is said about what the command prints. Two calls with the same arguments and the same memory behind them can have different results.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "The GNU C library of the image the program is built in, /bin/sh and the process handling of Linux",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires terminated(arg1) ∧ terminated(arg2); creates; ensures result = null ∨ (from_malloc(result) ∧ writable(result, 216) ∧ 0xFBAD0000 ≤ u32(result) ∧ u32(result) ≤ 0xFBADFFFF)",
+      "origin": "model",
+      "source_refs": [
+        "src/worker.cpp sample_pid_rss: popen"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "popen",
+          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:fread",
+      "kind": "library_behavior",
+      "statement": "fread reads at most arg3 items of arg2 bytes from an open FILE into the buffer, which has to have room for all of them and must not overlap the FILE. It returns how many whole items it read, and those bytes are set. It changes only the buffer, the FILE and errno, and the FILE stays open. A FILE of the GNU C library is the start of a block from malloc and takes 216 bytes, and while the stream is open the upper half of its first 4 bytes holds the number 0xFBAD. Two calls with the same arguments and the same memory behind them can have different results.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "The GNU C library of the image the program is built in, and the file or process the stream reads from",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires 0xFBAD0000 ≤ u32(arg4) ∧ u32(arg4) ≤ 0xFBADFFFF ∧ separate(arg1, arg2.toNat * arg3.toNat, arg4, 216); changes arg1, arg2.toNat * arg3.toNat; changes arg4, 216; ensures result.toNat ≤ arg3.toNat ∧ plain(arg1, arg2.toNat * result.toNat) ∧ 0xFBAD0000 ≤ u32(arg4) ∧ u32(arg4) ≤ 0xFBADFFFF",
+      "origin": "model",
+      "source_refs": [
+        "src/worker.cpp sample_pid_rss: fread"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "fread",
+          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:pclose",
+      "kind": "library_behavior",
+      "statement": "pclose ends a stream that popen opened, waits for the command and returns its wait status or -1, so any number is possible. It releases the FILE. The formal text says this as a change of all its 216 bytes to unknown ones, so the assumption covers no later call that needs an open FILE there. A FILE of the GNU C library is the start of a block from malloc and takes 216 bytes, and while the stream is open the upper half of its first 4 bytes holds the number 0xFBAD. Two calls with the same arguments and the same memory behind them can have different results.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "The GNU C library of the image the program is built in, and the command that popen started",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires 0xFBAD0000 ≤ u32(arg1) ∧ u32(arg1) ≤ 0xFBADFFFF; changes arg1, 216",
+      "origin": "model",
+      "source_refs": [
+        "src/worker.cpp sample_pid_rss: pclose"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "pclose",
+          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
+        }
+      ]
+    }
+  ],
+  "exclusions": [
+    {
+      "subject": "the ps command (/bin/ps in src/worker.cpp)",
+      "reason": "sample_pid_rss relies on /bin/sh and /bin/ps of the host being the real ones and on /proc showing the daemon other processes. The output and the exit status come from another program and can differ for identical requests. Nothing here limits them."
+    },
+    {
+      "subject": "signals and waiting",
+      "reason": "The assumptions about C library functions describe calls that return. A command that never ends keeps sample_pid_rss waiting, and nothing here says how long a call takes."
+    },
+    {
+      "subject": "other builds of the edge daemon",
+      "reason": "The models come from one x86-64 Linux build of CMakeLists.txt with Clang, without a build type and therefore without optimisation. No file in the repository builds an image of the daemon, so the build that runs elsewhere is not known. Object sizes, field positions and the behaviour of the C library above are those of this build."
+    }
+  ]
+}
