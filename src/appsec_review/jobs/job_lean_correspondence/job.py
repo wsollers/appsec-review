@@ -35,6 +35,7 @@ from appsec_review.lean.determination.inventory import CallGraph, SnapshotInvent
 from appsec_review.lean.determination.model import FunctionCorrespondence, ModelManifest
 from appsec_review.lean.determination.vocabulary import CorrespondenceLevel
 from appsec_review.lean.extract.inventory import Program, printable
+from appsec_review.lean.extract.translate import Project
 from appsec_review.lean.saved_capture import INDEX_NAME, SavedCapture, load_capture
 from appsec_review.runtime import Job, JobContext, TargetAccess, Unit, UnitContext, UnitExecutor
 from appsec_review.storage.atomic import canonical_json_sha256
@@ -92,7 +93,7 @@ class _Round:
         self.files = {row.relative_path: row.path for row in context.inputs(LEAN_MODEL_GENERATION_TOOL_IO)}
         self.receipts = 0
         self._captures: dict[str, SavedCapture] = {}
-        self._programs: dict[str, Program] = {}
+        self._programs: dict[tuple[str, tuple[str, ...]], Program] = {}
 
     def component(self, folder: str, contract: ComponentContract) -> Component:
         manifest = next((row for row in self.manifests if row.contract == contract.ref), None)
@@ -117,10 +118,15 @@ class _Round:
                 raise LookupError(f"no saved capture belongs to inventory {inventory.id}")
         return self._captures[inventory.sha256]
 
-    def program(self, inventory: DocumentRef) -> Program:
-        if inventory.sha256 not in self._programs:
-            self._programs[inventory.sha256] = Program(self.capture(inventory).capture)
-        return self._programs[inventory.sha256]
+    def program(self, item: Component) -> Program:
+        """The compiled code, read with the boundary functions the component's models were made with."""
+        inventory = item.manifest.inventory
+        boundary = next((row.functions for row in self.shared.boundary_functions
+                         if row.contract_id == item.contract.contract_id), ())
+        key = inventory.sha256, boundary
+        if key not in self._programs:
+            self._programs[key] = Program(self.capture(inventory).capture, Project(boundary))
+        return self._programs[key]
 
     def compiled(self, folder: str) -> Path:
         """Where the generation job left the compiled models. The folder need not exist."""
@@ -174,7 +180,7 @@ def _component(work: _Round, item: Component, budget: Budget) -> tuple[Component
 
     def start() -> Comparisons:
         comparisons = start_comparisons(
-            state, harness, saved, work.program(item.manifest.inventory), work.compiled(item.folder), scratch,
+            state, harness, saved, work.program(item), work.compiled(item.folder), scratch,
             work.shared, Path(context.repository_root), Path(context.run_root), work.resolved,
             lambda receipt: work.keep_receipt(item.folder, receipt))
         comparisons.comparer.notes = notes
