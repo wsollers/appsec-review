@@ -71,5 +71,31 @@
       "snapshot_id": "ddnet-c97e72",
       "sha256": "bef951ff96f788c37d3672b52f2bbe76d82cd3727f0adc183a1d91f2a7ccbc93"
     }
+  ],
+  "exposures": [
+    {
+      "list_id": "smoke-cpp-r0",
+      "date": "2026-12-22",
+      "who": "The design session",
+      "saw": "read the list, with finding texts and places but no labels, before it converted all contracts to the new format on 2026-12-22 and 2026-12-23. The contract authors have not read the list and are checking the converted facts."
+    },
+    {
+      "list_id": "smoke-cpp-r0",
+      "date": "2026-12-23",
+      "who": "The session that writes the recursion model",
+      "saw": "saw that the list has an entry with CWE-674, and by its account no function, place or description. Its model was already committed."
+    },
+    {
+      "list_id": "smoke-cpp-r0",
+      "date": "2026-12-23",
+      "who": "The session that compares models with the native code",
+      "saw": "saw file names, line counts and a script that opens the list, but no list contents."
+    },
+    {
+      "list_id": "smoke-cpp-hard-r0",
+      "date": "2026-12-23",
+      "who": "Every session that merged the shared branch",
+      "saw": "could read the list without labels from 01:08:27 until it was deleted at 01:13:07, and can still find it in the history."
+    }
   ]
 }
