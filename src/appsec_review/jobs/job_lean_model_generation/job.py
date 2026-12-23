@@ -57,6 +57,7 @@ from appsec_review.lean.extract.library import LeanBuild, LeanBuildError, suppor
 from appsec_review.lean.extract.manifest import (
     BlockingFunction,
     ManifestError,
+    ModelFacts,
     ModelPackage,
     Toolchain,
     build_manifest,
@@ -458,12 +459,14 @@ class _Generation:
         """Generate the models and compile them. A function Lean rejects is listed as not modeled."""
         assert self.lean is not None
         library = component_library(contract, program, profile.graph)
+        facts = ModelFacts(library, profile.graph)
         different: dict[Key, str] = {}
 
         def make(moved: ComponentContract, **rejected: Mapping[str, str]) -> ModelPackage:
             return build_manifest(program, profile.graph, moved, profile.chain, profile.origins, f"manifest:{name}",
                                   library=library, blocking=blocking, exceptions=profile.exceptions,
-                                  libraries=profile.libraries, different=different, uses=profile.uses, **rejected)
+                                  libraries=profile.libraries, different=different, uses=profile.uses, facts=facts,
+                                  **rejected)
 
         rebound = rebind_contract(contract, profile.graph, {})
         package = make(rebound.contract)
