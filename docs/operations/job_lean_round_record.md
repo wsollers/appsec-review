@@ -121,7 +121,9 @@ checks the record and all rounds against each other.
 no claim is undecided because a tool failed. Many useful runs are not complete, for example because one
 function could not be compared. `complete` says nothing about how many claims are decided.
 
-A run that is not complete is still saved, and the job ends `COMPLETED_WITH_GAPS`:
+A run that is not complete is still saved if at least one contract has a round, and the job ends
+`COMPLETED_WITH_GAPS`. These gaps are listed but not retryable, so a resume does not save a second round over
+the same decisions. If no round could be saved, the job fails instead, and a resume starts it again.
 
 | Gap | Scope | Cause | What to do |
 | --- | --- | --- | --- |
@@ -135,6 +137,7 @@ It is not saved at all, and the job fails, when a later run could not rely on it
 | --- | --- |
 | `published no claims` | Fix `job_lean_claim_intake`. |
 | `did not finish: it left no summary.json` | Fix `job_lean_model_generation`. The contracts of the run are unknown without it. |
+| `no contract got a model, so there is no round to save` | Fix the reasons it lists and rerun `job_lean_model_generation` and the jobs after it. |
 | `no build of the target was measured` | Fix the build. A later run could not tell what changed since. |
 | `an earlier run is configured, but no contract is for this target` | Check `target` and `contracts_dir`, or remove the earlier run from the settings. |
 | Anything about a document that is missing, was made for another version, or belongs to another claim set | The outputs of the Lean jobs do not belong together. Rerun them from the first one that is wrong. |
@@ -173,7 +176,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `publish` | `publish.round_record` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_round_record/job.py#L67) |
+| `publish` | `publish.round_record` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_round_record/job.py#L68) |
 
 ### Accepted input declarations
 
