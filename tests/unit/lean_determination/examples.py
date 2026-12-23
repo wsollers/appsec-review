@@ -187,7 +187,7 @@ RECV = ExternalAssumption(
     V.Guarantor.LIBRARY, "libnet 1.0", V.FormalRole.HYPOTHESIS, "returns or ends", V.AuthorKind.HUMAN, (),
     (Dependency(V.DependencyKind.LIBRARY, "recv", sha("libnet")),), ends_by_exception=True)
 NO_HOOK = ExternalAssumption(
-    "no-hook", V.AssumptionKind.PROGRAM_CODE, "The program sets no hook for recv.", V.Guarantor.COMPONENT_OWNER,
+    "limit:libc/no-hook", V.AssumptionKind.PROGRAM_CODE, "The program sets no hook for recv.", V.Guarantor.COMPONENT_OWNER,
     "for recv", V.FormalRole.AMBIENT, None, V.AuthorKind.HUMAN, (), (), not_used=(UnusedName(
         "set_recv_hook", (InspectedUse("libtls.so.1", sha("libtls"), "It sets one for its own sockets only."),)),))
 HOLDS = Precondition("counted", "The buffer is one that its constructor made.", "u32(p) ≤ 4", ("buffer-count",))

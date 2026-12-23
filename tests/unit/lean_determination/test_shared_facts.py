@@ -111,7 +111,7 @@ def test_what_a_description_in_the_other_contract_takes_for_granted_has_to_hold_
     buffers = searching(("server", uses), caller="buffer_add")
     found = obstacles(shared(buffers={**buffers, "facts": (*shared().beside[0].facts, *buffers["facts"])}))
     assert [(reason, subject) for reason, subject, _ in found] == ([(UNPROVED, "buffer-count")] if uses else [])
-    assert all("contract buffers, whose functions keep buffer-count: no-hook is not shown to hold for external:recv" in text
+    assert all("contract buffers, whose functions keep buffer-count: limit:libc/no-hook is not shown to hold for external:recv" in text
                for _, _, text in found)
 
 

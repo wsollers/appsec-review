@@ -688,10 +688,13 @@ class ComponentContract(Document):
 
     @property
     def always_used(self) -> frozenset[str]:
-        """The assumptions that every decision rests on, because nothing says which functions need them."""
-        named = {item for row in self.assumptions for item in row.limits}
+        """The assumptions that every decision rests on, because nothing says which functions need them.
+
+        Only the limits of a library file are left out, which exist for the descriptions that name them. An assumption
+        of the contract itself stays even when a description names it too, because other decisions may need it.
+        """
         return frozenset(row.assumption_id for row in self.assumptions
-                         if row.formal_role is FormalRole.AMBIENT and row.assumption_id not in named)
+                         if row.formal_role is FormalRole.AMBIENT and not row.assumption_id.startswith(LIMIT_PREFIX))
 
     def library(self, library_id: str) -> LibraryUse | None:
         return next((row for row in self.libraries if row.library_id == library_id), None)
