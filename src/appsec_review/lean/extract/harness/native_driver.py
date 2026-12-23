@@ -144,6 +144,11 @@ def installed(library: str) -> bool:
     return any(run(["clang++-18", f"-print-file-name={name}"], ".")[1].strip() != name for name in names)
 
 
+#: The target's objects may need fixed addresses below 2 GB. The usual ones start at 4 MB, where a number in an input
+#: is easily the address of a variable. The runtime would then take it for a pointer and print the variable.
+PLACED = ("-no-pie", "-Wl,-Ttext-segment=0x5d000000")
+
+
 def build(request: dict, name: str, sanitize: list[str]) -> dict | None:
     """Compile the target units and link them with the runtime. Returns an error record on failure.
 
@@ -173,7 +178,7 @@ def build(request: dict, name: str, sanitize: list[str]) -> dict | None:
     for argv in (
         *(["clang++-18", "-std=gnu++17", "-O1", "-g", "-fno-omit-frame-pointer", sanitize[0],
            "-I.", "-c", source, "-o", out] for source, out in harness.items()),
-        ["clang++-18", "-no-pie", *sanitize[:2], *wrapped, "-Wl,--unresolved-symbols=ignore-all", "-o", name, *objects,
+        ["clang++-18", *PLACED, *sanitize[:2], *wrapped, "-Wl,--unresolved-symbols=ignore-all", "-o", name, *objects,
          *harness.values(), *filter(installed, request["libraries"])],
     ):
         code, text = run(argv, ".")
