@@ -27,9 +27,10 @@ INDEX = "lean_coverage"
 #: The read-only operator tools, used by a person or an agent after a run.
 OPERATOR = "operator"
 
-#: The one list of readers. ``job_lean_round_record`` joins when it exists. Never add a job that finds,
-#: ranks, reviews, challenges or judges findings, or that writes, checks or proves Lean statements.
-#: Before adding a job, check that nothing it writes can reach such a job, in this run or a later one.
+#: The one list of readers. Never add a job that finds, ranks, reviews, challenges or judges findings, or
+#: that writes, checks or proves Lean statements. Before adding a job, check that nothing it writes can
+#: reach such a job, in this run or a later one. That is why ``job_lean_round_record`` must not join: later
+#: runs hand its records to the jobs that write, check and prove Lean statements.
 ALLOWED = frozenset({OPERATOR, "job_detailed_finding_report", "job_final_report_publication"})
 
 #: Jobs whose outputs only ``ALLOWED`` may read, and which are left out of every list of jobs that a
