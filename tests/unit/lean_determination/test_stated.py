@@ -10,6 +10,7 @@ from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.expressions import condition, lean_condition
 from appsec_review.lean.determination.proposition import Property
 from appsec_review.lean.determination.vocabulary import PropertyTemplate
+from tests.unit.lean_determination.boxes import box
 from tests.unit.lean_determination.scenes import NO_UB, Scene, ensures
 from tests.unit.lean_determination.test_smoke_contracts import contracts, scope
 
@@ -35,6 +36,13 @@ def test_every_condition_is_read_in_a_long_statement_and_in_each_version() -> No
     assert "def Allowed18 " in stated.text_of(statement, f"{space}.Version0")
     assert (len(first.allowed), first.unread, len(second.allowed), second.unread) == (19, (), 1, ())
     assert first.parameters == second.parameters == {"n": "BitVec 32", "out": "CxxModel.Ptr"}
+
+
+def test_only_what_a_call_is_given_counts_as_a_parameter() -> None:
+    """The meaning of a library's objects comes before the memory."""
+    statement = Scene.of("box(b)", parameters=(("b", "Box *", "Ptr"),), result="Unit").using(box()).statement(NO_UB)
+    said = stated.read(statement, statement.constant.rpartition(".")[0])
+    assert "(library_box" in statement.source and said.parameters == {"b": "CxxModel.Ptr"}
 
 
 @pytest.mark.parametrize("old, new", (("readable'", "odd'"), ("8", "8 - 2 - 1"), ("8", "other")))

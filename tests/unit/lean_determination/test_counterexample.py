@@ -16,7 +16,7 @@ import pytest
 from appsec_review.lean.compare.judge import Case, Run
 from appsec_review.lean.compare.run import Comparer, Comparison
 from appsec_review.lean.determination import counterexample as C
-from appsec_review.lean.determination.component import ContractFunction, Precondition
+from appsec_review.lean.determination.component import ContractFunction, FactWording, Precondition
 from appsec_review.lean.determination.counterexample import (
     Assumptions,
     Budget,
@@ -34,6 +34,7 @@ from appsec_review.lean.determination.facts import FactStatement
 from appsec_review.lean.determination.identity import SourceLocation
 from appsec_review.lean.determination.model import ModelFunction
 from appsec_review.lean.determination.proposition import LeanStatement
+from appsec_review.lean.determination.render import fact_question, render_statement
 from appsec_review.lean.determination.vocabulary import (
     AssumptionKind,
     FactPart,
@@ -42,10 +43,11 @@ from appsec_review.lean.determination.vocabulary import (
     ReproductionLevel,
     VariantKind,
 )
-from appsec_review.lean.compare.inputs import Case as Input
+from appsec_review.lean.compare.inputs import Buffer, Case as Input
 from appsec_review.lean.extract.capture import Capture, CapturedUnit
 from appsec_review.lean.extract.library import Library
 from appsec_review.lean.extract.translate import Project
+from tests.unit.lean_determination.examples import FACT as COUNTED
 from tests.unit.lean_determination.examples import Target, claim, freeze
 from tests.unit.lean_determination.scenes import NO_UB, Scene
 
@@ -760,6 +762,51 @@ def test_a_statement_changes_what_is_inside_a_structure_but_not_its_size(tmp_pat
     assert {len(data) for data in asked} <= {len(data) for data in other}
     assert sum(data[:4] == [0x92, 0x10, 0, 0] for data in asked) >= 300
     assert not any(data[:4] == [0x92, 0x10, 0, 0] for data in other)
+
+
+def about_an_object(said: str, apart: str, *needs: str, model: str = "Model.t.parse") -> FactStatement:
+    """``item(row, n)`` keeps what is ``said`` about ``object``, which it does not receive."""
+    scene = Scene.of(*needs, parameters=(("row", "row", "Ptr"), ("n", "n", "BitVec 32")), result="BitVec 8", model=model)
+    function, keepers = scene.manifest.function("parse"), COUNTED.keepers
+    assert function is not None and keepers is not None
+    fact = replace(COUNTED, keepers=replace(keepers, wordings=(FactWording("parse", said, "object", "apart"),)))
+    return replace(FACT, statement=render_statement(fact_question(fact, function, scene.contract, scene.manifest, tuple(
+        Precondition(name, name, text, (fact.assumption_id,)) for name, text in (("said", said), ("apart", apart))))))
+
+
+def test_a_fact_about_an_object_that_the_function_does_not_receive_gets_one(tmp_path: Path) -> None:
+    fact = about_an_object("u32(object + 8) = 4242", "separate(object, 12, row, 8)")
+    asked = comparer(tmp_path, lean=careful, native=model_only)
+    result = allowed_input(asked, (UNIT, "item"), fact, FEW)
+    assert result.reason is None and result.satisfiability is not None
+    assert [row.name for row in result.satisfiability.inputs][:3] == ["row", "n", "object"]
+    text = (asked.build.folder / "CounterexampleDriver.lean").read_text()
+    assert "| [.ptr x0, .int _ x1, .ptr x2] =>" in text
+    assert [line.endswith(" x2)") for line in text.splitlines() if ".Allowed mem" in line] == [True]
+
+    cases = C.planned(asked, Entry("item", (UNIT, "item"), fact.statement), 200, 1).cases
+    assert {(len(case.args), case.args[2][0]) for case in cases} == {(3, "p")}
+
+    def meets(case: Input) -> bool:
+        _, to, at = case.args[2]
+        apart = case.args[0][:2] != ("p", to) or not -8 < case.args[0][2] - at < 12
+        return case.buffers[to].data[at + 8:at + 12] == [0x92, 0x10, 0, 0] and apart
+    assert sum(map(meets, cases[1::2])) > 60 and not any(map(meets, cases[::2]))
+    assert any(case.args[2][:2] == case.args[0][:2] for case in cases), "none shares a buffer with an argument"
+
+
+def test_an_object_that_the_function_does_not_receive_comes_before_the_variables() -> None:
+    case = Input([Buffer("m", 8, [0] * 8, {0: (1, 4)}), Buffer("g:total", 8, [1] * 8, {0: (0, 0)})],
+                 [("p", 1, 2), ("i", 1, 0), ("p", 0, 0)])
+    added = [C.with_object(case, C.random.Random(n)) for n in range(40)]
+    new = [row for row in added if len(row.buffers) == 3]
+    assert new and len(new) < len(added)
+    for row in new:
+        assert [b.kind for b in row.buffers] == ["m", "m", "g:total"]
+        assert (row.buffers[0].links, row.buffers[2].links) == ({0: (2, 4)}, {0: (0, 0)})
+        assert row.args == [("p", 2, 2), ("i", 1, 0), ("p", 0, 0), ("p", 1, 0)]
+    assert all(row.args[:3] == case.args and row.args[3][1] in (0, 1) for row in added if len(row.buffers) == 2)
+    assert case.args == [("p", 1, 2), ("i", 1, 0), ("p", 0, 0)] and case.buffers[0].links == {0: (1, 4)}
 
 
 def test_a_version_uses_the_numbers_of_its_own_conditions() -> None:

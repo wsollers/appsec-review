@@ -30,7 +30,7 @@ MOST_TERMS = 4000
 FIRST_INDEXES = (8, 4, 2)
 
 _TOKEN = re.compile(r"[()¬∀]|[^\s()¬]+")
-_DEFINITION = re.compile(r"^def (Allowed|Limits)(\d*) \(\S+ : \S+\)(.*) : Prop :=\n((?:  .*(?:\n|\Z))+)", re.M)
+_DEFINITION = re.compile(r"^def (Allowed|Limits)(\d*) .*?\(mem' : \S+\)(.*) : Prop :=\n((?:  .*(?:\n|\Z))+)", re.M)
 _BINDER = re.compile(r"\((\S+) : ([^()]*)\)")
 _AFTERWARDS = re.compile(r"^def (?:Claimed|Thrown|Stopped) .* : Prop :=\n((?:  .*(?:\n|\Z))+)", re.M)
 _INFIX = (("→",), ("∨",), ("∧",), COMPARISONS, ("+", "-"), ("*",))

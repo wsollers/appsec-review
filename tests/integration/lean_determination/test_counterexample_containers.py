@@ -44,7 +44,7 @@ from appsec_review.lean.extract.translate import Project, Translated
 from appsec_review.lean.runner import LeanContainerRunner
 from tests.unit.lean_determination.examples import ROOT
 from tests.unit.lean_determination.scenes import NO_UB, Scene, ensures
-from tests.unit.lean_determination.test_counterexample import IR, SECOND, SOURCE, UNIT, question
+from tests.unit.lean_determination.test_counterexample import IR, SECOND, SOURCE, UNIT, about_an_object, question
 from tests.unit.lean_determination.test_repair import CONDITIONS, PARAMETERS
 
 ROW = (("row", "const char *", "Ptr"), ("n", "unsigned int", "BitVec 32"))
@@ -193,6 +193,17 @@ def test_lean_and_the_search_read_a_condition_alike(tmp_path: Path) -> None:
     assert set(asked.values()) == set(range(len(needs)))
     changed, others = ([answers[cid].allowed for cid in asked if int(cid) % 2 == odd] for odd in (1, 0))
     assert sum(changed) > 0.6 * len(changed) and sum(others) < 0.5 * len(others)
+
+
+def test_a_fact_about_an_object_that_no_function_receives(item: Question) -> None:
+    """``item`` writes nothing, so what is said about any object stays true."""
+    comparer, key = item.comparer, item.start.key
+    fact = about_an_object("u32(object + 8) = 4242", "separate(object, 12, row, 8)", "plain(row, n.toNat + 1)",
+                           model=comparer.library.module(key).name)
+    result = allowed_input(comparer, key, fact, FEW)
+    assert result.satisfiability is not None and result.satisfiability.satisfiable
+    assert (result.failing, result.reason) == (None, None)
+    assert "object" in {row.name for row in result.satisfiability.inputs}
 
 
 def test_padding_that_nobody_writes_is_no_failure(tmp_path: Path) -> None:

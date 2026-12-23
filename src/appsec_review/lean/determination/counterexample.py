@@ -316,6 +316,14 @@ class Answer:
         return self.false and not self.unset
 
 
+def unreceived(statement: LeanStatement, space: str, translated: Translated) -> tuple[str, ...]:
+    """What a fact's statement calls the objects it is about that the function does not receive.
+
+    Each is one more pointer, after the function's own parameters.
+    """
+    return tuple(stated.read(statement, space).parameters)[len(translated.program.params):]
+
+
 def driver(statement: LeanStatement, space: str, translated: Translated, imports: Mapping[str, str], fuel: int,
            limited: bool = False) -> str:
     """A Lean program that evaluates the definitions in a statement's namespace on the cases of a file.
@@ -329,6 +337,9 @@ def driver(statement: LeanStatement, space: str, translated: Translated, imports
         names.append(f".ptr x{i}" if ty == "p" else f".int _ x{i}")
         args.append(f"x{i}" if ty == "p" else f"(BitVec.getLsbD x{i} 0)" if ty == "b"
                     else f"(BitVec.setWidth {ty[1:]} x{i})")
+    for i, _ in enumerate(unreceived(statement, space, translated), len(args)):
+        names.append(f".ptr x{i}")
+        args.append(f"x{i}")
     ret = translated.program.ret
     parts = ret if isinstance(ret, tuple) else () if ret == "u" else (ret,)
     shown = []
@@ -671,20 +682,47 @@ def fitted(case: Input, near: Sequence[Sequence[int]], module: Module, rows: Seq
     return Input(buffers, args)
 
 
+def with_object(case: Input, rng: random.Random) -> Input:
+    """The case with one more argument, which leads to an object that the function does not receive.
+
+    Most are new objects. Some are part of what the function does receive, because a statement
+    about every object has to say itself which ones it leaves out.
+    """
+    shared = [n for n, b in enumerate(case.buffers) if b.data and not b.private]
+    if shared and rng.random() < 0.25:
+        to = rng.choice(shared)
+        return replace(case, args=[*case.args, ("p", to, rng.randrange(len(case.buffers[to].data)) & ~7)])
+    at = min(places(case).values(), default=len(case.buffers))  # Variables stay behind all other buffers.
+
+    def moved(b: int) -> int:
+        return b + (b >= at)
+
+    size = 8 * rng.randint(1, 32)
+    buffers = [replace(b, links={k: (moved(to), off) for k, (to, off) in b.links.items()}) for b in case.buffers]
+    buffers.insert(at, Buffer("m", 16, list(rng.randbytes(size) if rng.random() < 0.5 else bytes(size))))
+    return replace(case, buffers=buffers, args=[
+        *((kind, moved(x), y) if kind == "p" else (kind, x, y) for kind, x, y in case.args), ("p", at, 0)])
+
+
 def planned(comparer: Comparer, start: Entry, count: int, seed: int) -> Any:
     """Generated cases for a function. Every other one is changed to meet the conditions of its statement."""
     plan = comparer.plan(start.key, count, seed, CONTROLS)
-    near, said = numbers(start), stated.read(start.statement, start.space)
-    if isinstance(plan, Comparison) or not (any(near) or said.allowed or said.limits):
+    if isinstance(plan, Comparison):
         return plan
+    near, said = numbers(start), stated.read(start.statement, start.space)
+    objects = unreceived(start.statement, start.space, plan.translated)
     unit = comparer.library.project.units[plan.translated.unit]
     rows, types = parameters(unit.module, unit.layout, plan.translated.function), Types(unit.module)
 
-    def aimed(case: Input, rng: random.Random) -> Input:
-        return repaired(fitted(case, near, unit.module, rows, rng), said, types, rows, rng)
+    def aimed(case: Input, n: int) -> Input:
+        rng = random.Random(f"{seed}:{n}")
+        if n % 2:
+            case = fitted(case, near, unit.module, rows, rng)
+        for _ in objects:
+            case = with_object(case, rng)
+        return repaired(case, said, types, [*rows, *(None for _ in objects)], rng) if n % 2 else case
 
-    return replace(plan, cases=[aimed(case, random.Random(f"{seed}:{n}")) if n % 2 else case
-                                for n, case in enumerate(plan.cases)])
+    return replace(plan, cases=[aimed(case, n) for n, case in enumerate(plan.cases)])
 
 
 def _contents(buffer: Buffer) -> str:
@@ -750,11 +788,12 @@ class _Asked:
         translated = self.comparer.library.translated(self.start.key)
         assert isinstance(translated, Translated)
         unit = project.units[translated.unit]
-        rows = parameters(unit.module, unit.layout, translated.function)
+        names = [f"{row.name or f'argument {n}'}{f' from byte {row.offset}' if row.offset else ''}"
+                 for n, row in enumerate(parameters(unit.module, unit.layout, translated.function))]
+        names += unreceived(self.start.statement, self.start.space, translated)
         variables = {number: kind[2:] for kind, number in places(case).items()}
         out = []
-        for n, (row, (kind, x, y)) in enumerate(zip(rows, case.args, strict=True)):
-            name = f"{row.name or f'argument {n}'}{f' from byte {row.offset}' if row.offset else ''}"
+        for name, (kind, x, y) in zip(names, case.args, strict=True):
             block = f"variable {variables[x]}" if x in variables else f"buffer {x}"
             value = "null" if kind == "n" else f"{x:#x}" if kind == "i" else (
                 f"byte {y} of {block}, which has {len(case.buffers[x].data)} bytes")
