@@ -119,7 +119,8 @@ def _route(claim: Claim, components: tuple[ModeledComponent, ...], unmodeled: tu
     if not claim.locations:
         return undecided(claim, R.INCOMPLETE_CLAIM, "The claim names no source location.")
     if ClaimGap.LOCATION_NOT_IN_SNAPSHOT in claim.gaps:
-        return undecided(claim, R.SNAPSHOT_MISMATCH, "A claimed location does not exist in the named snapshot.",
+        return undecided(claim, R.SNAPSHOT_MISMATCH, "The named snapshot does not have a claimed place, or has other text "
+                         "there than the finding was reported for.",
                          subject=_place(claim.locations[0]))
     same_target = [row for row in components if row.contract.snapshot.target == claim.snapshot.target]
     if not same_target:

@@ -232,6 +232,19 @@ def test_undecided_findings_are_grouped_by_reason_and_the_reason_is_said_once() 
     assert "does not make the finding less likely to be real" in text
 
 
+def test_every_outcome_says_when_the_source_version_was_not_confirmed() -> None:
+    run = full_run()
+    remark = "**Source version not confirmed:**"
+    text = page(decisions(run))
+    assert remark not in text and count(text, "another version of the source") == "0"
+    unsure = tuple(row.with_gaps(V.ClaimGap.SOURCE_VERSION_NOT_CONFIRMED) if row.claim_id != "V-7" else row
+                   for row in run.saved.claims.claims)
+    text = page(LeanDecisions.of(replace(run.saved, claims=replace(run.saved.claims, claims=unsure)), run.bundles))
+    assert [section(text, rf"{title} \(").count(remark) for title in (
+        "Refuted", "Confirmed", "Code removed", "Undecided")] == [1, 1, 1, 3]
+    assert count(text, "another version of the source") == "6"
+
+
 def test_removed_code_is_not_called_a_false_positive() -> None:
     text = page(decisions(full_run()))
     assert "That does not make them false positives" in section(text, "Code removed")

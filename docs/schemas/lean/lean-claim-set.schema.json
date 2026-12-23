@@ -569,7 +569,8 @@
               "no_function",
               "no_statement",
               "location_not_in_snapshot",
-              "rule_not_mapped"
+              "rule_not_mapped",
+              "source_version_not_confirmed"
             ]
           },
           "uniqueItems": true

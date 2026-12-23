@@ -525,6 +525,7 @@ class ClaimGap(StrEnum):
     NO_STATEMENT = "no_statement"
     LOCATION_NOT_IN_SNAPSHOT = "location_not_in_snapshot"
     RULE_NOT_MAPPED = "rule_not_mapped"
+    SOURCE_VERSION_NOT_CONFIRMED = "source_version_not_confirmed"  # only a remark: it stops no decision
 
 
 class ExclusionReason(StrEnum):
