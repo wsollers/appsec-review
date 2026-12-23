@@ -36,4 +36,7 @@ struct LxVariable {
 
 extern const LxVariable lx_variables[];
 
+/// Whether functions of which C++ only fixes the sign, or only whether it is zero, return -1, 0 or 1.
+extern const bool lx_signs;
+
 [[noreturn]] void lx_bad(const char *why);

@@ -15,6 +15,7 @@ returns the proposition. It refuses a choice whose proof would leave room for th
 * a release by a function outside the model, for a claim that could be about the wrong way to release
 * a function that can hand on data that was never set, for a claim about such data, unless the property says
   that the data is set. The model reports such data where it is used, not where it is copied
+* any statement for a claim that is or could be about running out of stack, which no model shows
 
 An explanation says what to change, so it can be given back to whoever chose.
 """
@@ -26,6 +27,7 @@ import re
 from types import MappingProxyType
 
 from .acceptance import undecided
+from .blind_spots import STACK_ASSUMPTION, failure_of, hint_of, out_of_stack, rule_of, words_of
 from .claims import Claim, PropertyHint
 from .component import ComponentContract
 from .dependencies import proposition_dependencies
@@ -45,7 +47,6 @@ from .render import (
     version_of,
 )
 from .result import DeterminationResult
-from .rules import hint_for
 from .tracing import functions_at, may_be_generated
 from .vocabulary import (
     DependencyKind,
@@ -81,7 +82,6 @@ _ABOUT_EXCEPTIONS = frozenset(f"CWE-{number}" for number in (
 # Rules about using up memory, time or another resource. A program that stops is then no answer.
 _ABOUT_EXHAUSTION = frozenset(f"CWE-{number}" for number in (
     399, 401, 407, 409, 410, 730, *range(770, 777), 779, 789, 799, 833, 920, 1050, 1325, 1333))
-_NAMES_NO_FAILURE = ("CWE-20",)
 # A check that is said to be missing is not an exception that is said to happen.
 _THROWS_NOT = re.compile(r"\b(?:does not|doesn't|did not|didn't|never(?= throws)|fails? to|instead of|rather than) "
                          r"throw(?:s|ing)?\b(?: an?\b)?(?: exceptions?\b)?", re.I)
@@ -172,14 +172,10 @@ def freeze(claim: Claim, choice: Choice, contract: ComponentContract, manifest: 
                          model=manifest.ref)
 
 
-def rule_of(claim: Claim) -> str | None:
-    """The rule that says what kind of failure is claimed. An alert is judged by its rule alone."""
-    return claim.alert.rule_id if claim.alert is not None else claim.cwe
-
-
 def templates_for(claim: Claim) -> tuple[PropertyTemplate, ...]:
     """The templates that can answer the claim. Raises ``NotRendered`` when none can."""
     rule = rule_of(claim)
+    _check_stack(claim)
     if rule is not None and rule in _NOT_HONEST:
         raise NotRendered(UndecidedReason.RULE_NOT_MAPPED, f"{rule} has no template: {_NOT_HONEST[rule]}", rule)
     rows, unset = _by_rule(claim), _why_unset(claim) is not None
@@ -189,13 +185,14 @@ def templates_for(claim: Claim) -> tuple[PropertyTemplate, ...]:
     return _with_postcondition(rows) if unset or _why_left_over(claim) is not None else rows
 
 
-def _hint(claim: Claim) -> PropertyHint | None:
-    return claim.hint or hint_for(claim.alert.rule_id if claim.alert is not None else None, claim.cwe)
+def _check_stack(claim: Claim, derived_failure: str | None = None) -> None:
+    if why := out_of_stack(claim, derived_failure):
+        raise NotRendered(UndecidedReason.STACK_USE_NOT_MODELED, why, STACK_ASSUMPTION)
 
 
 def _by_rule(claim: Claim) -> tuple[PropertyTemplate, ...]:
     """The templates that answer the rule of the claim, or all of them if it has no rule."""
-    hint = _hint(claim)
+    hint = hint_of(claim)
     if hint is None:
         return tuple(PropertyTemplate) if rule_of(claim) is None else ()
     if PropertyTemplate.POSTCONDITION in hint.templates:
@@ -211,6 +208,7 @@ def _freeze(claim: Claim, choice: Choice, contract: ComponentContract, manifest:
             graph: CallGraph) -> FrozenProposition:
     _same_snapshot(claim, contract, manifest, graph)
     allowed = templates_for(claim)
+    _check_stack(claim, choice.derived_failure)
     if _why_unset(claim, choice.derived_failure) or _why_left_over(claim, choice.derived_failure):
         allowed = _with_postcondition(allowed)
     if claim.statement is None and choice.derived_failure is None:
@@ -368,20 +366,20 @@ def _why_unset(claim: Claim, derived_failure: str | None = None) -> str | None:
         return None
     if about := sorted({row for row in (rule, claim.cwe) if row is not None} & _ABOUT_UNSET):
         return f"{about[0]} is about data that was never set"
-    text = _words(claim, derived_failure)
+    text = words_of(claim, derived_failure)
     said = _UNSET.search(text) or (None if _is_about_released(claim) else _GARBAGE.search(text))
     return None if said is None else f"the claim says {said[0]!r}, so it could be about data that was never set"
 
 
 def _why_left_over(claim: Claim, derived_failure: str | None = None) -> str | None:
     """What makes the claim one about data that an earlier use left in memory, or None."""
-    said = None if _is_about_released(claim) else _LEFT_OVER.search(_words(claim, derived_failure))
+    said = None if _is_about_released(claim) else _LEFT_OVER.search(words_of(claim, derived_failure))
     return None if said is None else (
         f"the claim says {said[0]!r}, so it could be about data that an earlier use left there")
 
 
 def _is_about_released(claim: Claim) -> bool:
-    hint = _hint(claim)
+    hint = hint_of(claim)
     return hint is not None and bool({ModelErrorKind.DANGLING_POINTER, ModelErrorKind.INVALID_FREE} & {*hint.error_kinds})
 
 
@@ -474,16 +472,7 @@ def _excuses(row: Term, sign: str, what: Term, ways: set[str]) -> bool:
 
 def _said(claim: Claim, choice: Choice) -> tuple[str | None, PropertyHint | None, str]:
     """The rule of the claim, the failure that rule names if it names one, and all words that say what is claimed."""
-    alert, rule = claim.alert, rule_of(claim)
-    hint = None if rule in _NAMES_NO_FAILURE else hint_for(alert.rule_id if alert is not None else None, claim.cwe)
-    return rule, hint, _words(claim, choice.derived_failure)
-
-
-def _words(claim: Claim, derived_failure: str | None) -> str:
-    alert = claim.alert
-    return " ".join(filter(None, (
-        claim.title, claim.statement, derived_failure, (claim.property_class or "").replace("_", " "),
-        *(() if alert is None else (alert.rule_name, alert.rule_id.replace("-", " ").replace("/", " "))))))
+    return rule_of(claim), failure_of(claim), words_of(claim, choice.derived_failure)
 
 
 def _same_snapshot(claim: Claim, contract: ComponentContract, manifest: ModelManifest, graph: CallGraph) -> None:
@@ -504,7 +493,7 @@ def _same_snapshot(claim: Claim, contract: ComponentContract, manifest: ModelMan
 
 def _claimed_kinds(claim: Claim, choice: Choice) -> tuple[ModelErrorKind, ...]:
     """The faults that confirm the claim. A rule that names them leaves nothing to choose."""
-    hint, rule = _hint(claim), rule_of(claim)
+    hint, rule = hint_of(claim), rule_of(claim)
     chosen = tuple(sorted(set(choice.claimed_error_kinds)))
     if hint is not None or rule is not None:
         # A rule without an entry gets here only if the claim is about data that was never set.

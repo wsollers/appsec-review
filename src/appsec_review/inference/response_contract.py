@@ -1142,6 +1142,41 @@ def compile_request_response_contract(request: Any) -> dict[str, Any]:
         )
         return ResponseContract(schema, None, role, expected_format, enums, invariants).to_dict()
 
+    # 15. A proof of one fixed Lean statement; the proof checkers decide whether it holds
+    if schema == "appsec-review/lean-proof-answer/1":
+        enums = _load_schema_enums("lean/lean-proof-answer.schema.json")
+        expected_format = {
+            "required": ["schema", "answer", "proof", "missing", "rationale"],
+            "additionalProperties": False,
+            "variants": {
+                "proof": {
+                    "skeleton": {
+                        "schema": schema,
+                        "answer": "proof",
+                        "proof": "<Lean text that follows the supplied header>",
+                        "missing": None,
+                        "rationale": "<how the proof works>",
+                    },
+                },
+                "gave_up": {
+                    "skeleton": {
+                        "schema": schema,
+                        "answer": "gave_up",
+                        "proof": None,
+                        "missing": "<the input that breaks the statement, or the fact that is not stated>",
+                        "rationale": "<why no proof can work without it>",
+                    },
+                },
+            },
+        }
+        invariants = (
+            "Return exactly one of the two variants with all five keys.",
+            "`proof` MUST contain the supplied `theorem` at the start of a line with exactly the type `statement.constant`, and no `import`.",
+            "`proof` has at most 60000 characters and MUST NOT contain `sorry`, `axiom`, `native_decide` or `bv_decide`.",
+            "`missing` MUST name a concrete input or fact when `answer` is `\"gave_up\"`.",
+        )
+        return ResponseContract(schema, None, role, expected_format, enums, invariants).to_dict()
+
     # Fallback generic structured JSON contract for synthetic test schemas
     return ResponseContract(
         schema=schema or "json-object",

@@ -20,7 +20,7 @@ from appsec_review.jobs.artifacts import (
     LEAN_MODEL_MANIFEST,
     LEAN_SNAPSHOT_INVENTORY,
 )
-from appsec_review.jobs.job_lean_correspondence import job as correspondence_job
+from appsec_review.jobs.job_lean_correspondence import job as correspondence_job, saved
 from appsec_review.jobs.job_lean_correspondence.job import JOB_ID, UNIT_ID, ROUND_ITEMS_NAME, record_name
 from appsec_review.jobs.job_lean_model_generation import JOB_ID as MODEL_JOB_ID
 from appsec_review.lean.determination._fields import plain
@@ -101,8 +101,8 @@ def execute(job: JobContext) -> dict[str, Any]:
 
 
 def install(monkeypatch: pytest.MonkeyPatch, fake: Fake) -> None:
-    monkeypatch.setattr(correspondence_job, "Program", lambda capture: None)
-    monkeypatch.setattr(correspondence_job, "with_boundary", lambda _program, symbols: list(symbols))
+    monkeypatch.setattr(saved, "Program", lambda capture: None)
+    monkeypatch.setattr(saved, "with_boundary", lambda _program, symbols: list(symbols))
     monkeypatch.setattr(correspondence_job, "start_comparisons", lambda *_: fake)
     fake.comparer = type("Notes", (), {"notes": []})()  # type: ignore[attr-defined]
 
@@ -145,6 +145,26 @@ def test_a_component_that_cannot_be_read_does_not_stop_the_others(tmp_path: Path
     assert [row["contract_id"] for row in result["components"]] == ["packet"]
     gap, = result["gaps"]
     assert gap["scope_id"] == "another" and "no model was generated for this contract" in gap["reason"]
+
+
+@pytest.mark.parametrize("blocked, retryable", [({"packet", "another"}, True), ({"another"}, False)],
+                         ids=["no-result", "one-component"])
+def test_only_a_job_without_any_result_is_worth_repeating(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, blocked: set[str], retryable: bool) -> None:
+    target, fake = Target(), Fake()
+    install(monkeypatch, fake)
+
+    def start(state: Any, *_: Any) -> Fake:
+        if state.contract.contract_id in blocked:
+            raise RuntimeError("the image is missing")
+        return fake
+
+    monkeypatch.setattr(correspondence_job, "start_comparisons", start)
+    outputs = {**published(target, "a", "another"), **published(target, "p")}
+
+    result = execute(context(tmp_path / "run", outputs, target.graph.inventory))
+
+    assert {gap["scope_id"]: gap["retryable"] for gap in result["gaps"]} == dict.fromkeys(blocked, retryable)
 
 
 def test_the_largest_component_goes_last_and_gets_the_time_the_others_left(

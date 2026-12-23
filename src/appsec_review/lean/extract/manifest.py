@@ -22,6 +22,7 @@ from appsec_review.lean.determination.component import ComponentContract, Contra
 from appsec_review.lean.determination.dependencies import model_dependencies
 from appsec_review.lean.determination.identity import Cost, Dependency, OutsideSource, SnapshotRef, Tool
 from appsec_review.lean.determination.inventory import CallGraph, FunctionFingerprint
+from appsec_review.lean.determination.libraries import outside_id, without_type
 from appsec_review.lean.determination.model import (
     BoundaryFunction,
     CompiledBody,
@@ -31,6 +32,7 @@ from appsec_review.lean.determination.model import (
     ModelManifest,
     ModelParameter,
     ModelVariable,
+    ProgramExceptions,
     TranslationUnit,
 )
 from appsec_review.lean.determination.outside import ends_program
@@ -57,6 +59,7 @@ from .library import Key, Library, support_digest
 from .outcomes import error_kinds, model_errors, plain, refusal_reason, short_name
 from .returning import Returning
 from .statics import Storage
+from .uncaught import Exceptions
 from .translate import Reason, Refused, Translated, _Translator, exported
 
 #: The shared format lists at most this many modules, assumptions and callees.
@@ -250,7 +253,7 @@ def _zero_length() -> ExternalAssumption:
 def one_thread(name: str, qualified_name: str, graph: CallGraph) -> ExternalAssumption:
     """Asked for each function, because one that shares memory between threads says nothing about the others."""
     return _assumption(
-        _external_id("model:one-thread", name),
+        outside_id("model:one-thread", name),
         AssumptionKind.CONCURRENCY,
         f"While {qualified_name[:1000]} runs, including everything it calls, no other thread or signal handler "
         "changes memory that it uses.",
@@ -266,7 +269,7 @@ def nested_calls(name: str, qualified_name: str, nested: list[str], code: Depend
     more = f" and {len(nested) - 5} more" if len(nested) > 5 else ""
     shown = ", ".join(n[:200] for n in nested[:5])
     return _assumption(
-        _external_id("model:nested-calls", name),
+        outside_id("model:nested-calls", name),
         AssumptionKind.MODEL_ABSTRACTION,
         f"While {qualified_name[:1000]} runs, the thread has enough stack for every nested call of functions that can "
         f"call themselves: {shown}{more}.",
@@ -279,13 +282,7 @@ def nested_calls(name: str, qualified_name: str, nested: list[str], code: Depend
 
 def assumption_name(symbol: str) -> str:
     """The ID of the assumption that describes a function outside the model. Long names are shortened."""
-    return _external_id("external", symbol)
-
-
-def _external_id(prefix: str, symbol: str) -> str:
-    if len(symbol) > 150 or re.search(r"[^A-Za-z0-9._:@/+-]", symbol):
-        symbol = f"{re.sub(r'[^A-Za-z0-9_]+', '-', symbol)[:120]}-{hashlib.sha256(symbol.encode()).hexdigest()[:10]}"
-    return f"{prefix}:{symbol}"
+    return outside_id("external", symbol)
 
 
 def compiled_bodies(program: Program, graph: CallGraph, bodies: Iterable[Key]) -> tuple[CompiledBody, ...]:
@@ -322,13 +319,8 @@ class BlockingFunction:
         return name + (f" ({', '.join([*places[:3], *more])})" if places else "")
 
 
-def _stem(assumption_id: str) -> str:
-    """The ID without the ending that tells two types of one symbol apart."""
-    return re.sub(r"/[0-9a-f]{10}$", "", assumption_id)
-
-
 def _described_ids(contract: ComponentContract) -> set[str]:
-    return {_stem(row.assumption_id) for row in contract.assumptions}
+    return {without_type(row.assumption_id) for row in contract.assumptions}
 
 
 def exports(program: Program) -> dict[str, list[tuple[str, str]]]:
@@ -421,7 +413,7 @@ class _Outside:
     def library(self, unit: str, symbol: str) -> ExternalAssumption:
         rows, detail = self.pins(unit, symbol)
         return _assumption(
-            _external_id("library", symbol),
+            outside_id("library", symbol),
             AssumptionKind.LIBRARY_BEHAVIOR,
             contracts.statement(symbol),
             Guarantor.LIBRARY,
@@ -433,7 +425,7 @@ class _Outside:
         """What a declaration says about storage that no unit of the build defines."""
         rows, detail = self.pins(s.unit, s.symbol)
         return _assumption(
-            _external_id("storage", s.symbol),
+            outside_id("storage", s.symbol),
             AssumptionKind.LIBRARY_BEHAVIOR,
             f"The program has one {'constant' if s.constant else 'variable'} {s.symbol} of {s.size} bytes, aligned to "
             f"{s.align}, that shares no byte with another variable. The build declares it and does not define it.",
@@ -442,13 +434,17 @@ class _Outside:
             rows,
         )
 
-    def external(self, unit: str, symbol: str, signature: str) -> ExternalAssumption:
+    def external(self, unit: str, symbol: str, signature: str, fixed: int | None = None) -> ExternalAssumption:
+        """``fixed`` is the number of arguments before the variable ones, for a function that has those."""
         rows, detail = self.pins(unit, symbol)
+        more = "" if fixed is None else (
+            f" It takes {fixed} fixed argument{'s' * (fixed != 1)} and then a variable number of others."
+        )
         return _assumption(
-            _external_id("external", symbol),
+            outside_id("external", symbol),
             AssumptionKind.LIBRARY_BEHAVIOR,
             f"{symbol}, compiled as {signature}, is not modeled. A result about its callers holds only for the "
-            "behavior of this function that the statement spells out.",
+            f"behavior of this function that the statement spells out.{more}",
             Guarantor.LIBRARY,
             detail,
             rows,
@@ -457,7 +453,7 @@ class _Outside:
     def ending(self, unit: str, symbol: str, signature: str) -> ExternalAssumption:
         rows, detail = self.pins(unit, symbol)
         return _assumption(
-            _external_id("external", symbol),
+            outside_id("external", symbol),
             AssumptionKind.LIBRARY_BEHAVIOR,
             f"{symbol}, compiled as {signature}, ends the program. It never returns and never throws."
             + contracts.AT_EXIT.get(symbol, ""),
@@ -470,7 +466,7 @@ class _Outside:
         """The model stops at the call, so it cannot notice that an argument is bad."""
         rows, _ = self.pins(unit, symbol)
         return _assumption(
-            _external_id("arguments", symbol),
+            outside_id("arguments", symbol),
             AssumptionKind.MODEL_ABSTRACTION,
             f"Every pointer passed to {symbol} is valid for what that function reads, including the end of each text.",
             Guarantor.TRANSLATOR,
@@ -601,24 +597,35 @@ class _Builder:
 
     def boundary(self, sources: Mapping[str, BoundarySource], used: Iterable[str]) -> tuple[BoundaryFunction, ...]:
         """The functions left to assumptions. ``used`` are the generated assumptions that the manifest has."""
-        about: dict[str, set[str]] = {}
-        for name in {*used, *(row.assumption_id for row in self.contract.assumptions)}:
-            about.setdefault(_stem(name), set()).add(name)
+        about = self.about(used)
         bodies, local = boundary_names(self.program) if sources else {}, self.program.project.local
         code = Returning(self.program, self.graph, self.origins)
         rows = []
         for name, source in sources.items():
-            ids = tuple(sorted(x for kind in ("external", "library") for x in about.get(_external_id(kind, name), ())))
+            ids = tuple(sorted(x for kind in ("external", "library") for x in about.get(outside_id(kind, name), ())))
             never, first = code.declared(bodies[name]), bodies[name][0]
             ending = (x for x in ids if never or x in self.assumptions and ends_program(self.assumptions[x].statement))
             symbol, unit = (first[1], self.program.canonical(first)[0]) if first in local else (name, None)
             rows.append(BoundaryFunction.of(symbol, source, ids, code.bodies(bodies[name]), tuple(ending), unit))
         return tuple(rows)
 
+    def about(self, used: Iterable[str]) -> dict[str, tuple[str, ...]]:
+        """All assumptions by the ID they have without the ending for the type. ``used`` as in ``boundary``."""
+        out: dict[str, list[str]] = {}
+        for name in sorted({*used, *(row.assumption_id for row in self.contract.assumptions)}):
+            out.setdefault(without_type(name), []).append(name)
+        return {stem: tuple(names) for stem, names in out.items()}
+
+    def uncaught(self, code: Exceptions, rows: Iterable[ModelFunction], used: Iterable[str]) -> tuple[ProgramExceptions, ...]:
+        about, name_of = self.about(used), self.program.project.outside_name
+        return code.programs(self.contract, {row.function_id: row.key for row in rows if row.key in self.graph.rows},
+                             lambda unit, symbol: about.get(assumption_name(name_of(unit, symbol)), ()))
+
     def assumption_ids(self, key: str, name: str, t: Translated) -> tuple[str, ...]:
         used = {*self.base, self.note(one_thread(name, self.graph.rows[key].qualified_name, self.graph))}
         used |= {self.note(self.outside.library(t.unit, s)) for s in t.contracts}
-        used |= {self.note(self.outside.external(t.unit, s, sig)) for s, sigs in t.externals.items() for sig in sigs}
+        for s, sigs in t.externals.items():
+            used |= {self.note(self.outside.external(t.unit, s, sig, t.variadic.get((s, sig)))) for sig in sigs}
         used |= {self.note(self.outside.storage(s)) for s in t.state.values() if not s.defined}
         for s, sigs in t.endings.items():
             used |= {self.note(self.outside.ending(t.unit, s, sig)) for sig in sigs}
@@ -759,6 +766,7 @@ def build_manifest(
     library: Library | None = None,
     rejected: Mapping[str, str] | None = None,
     blocking: Mapping[str, Sequence[BlockingFunction]] | None = None,
+    exceptions: Exceptions | None = None,
     cost: Cost = Cost(),
 ) -> ModelPackage:
     """Model the functions of a contract and everything the modeled ones call.
@@ -767,7 +775,8 @@ def build_manifest(
     report on. ``rejected`` is what ``LeanBuild.compile`` returned for the modules of this library: a
     function that needs one of them is reported as not modeled. Without it, nothing here shows that
     Lean accepts the text. ``blocking`` is what ``blocking_functions`` in ``boundary`` returned, and
-    adds to the reasons of the functions it names.
+    adds to the reasons of the functions it names. ``exceptions`` is for the same build, and saves reading its
+    code again for each manifest.
     """
     if graph.inventory.build_profile != contract.build_profile:
         raise ManifestError("the inventory and the contract name different build profiles")
@@ -819,5 +828,6 @@ def build_manifest(
         generated_assumptions=tuple(a for name, a in sorted(make.assumptions.items()) if name in used),
         cost=cost,
         boundary_functions=make.boundary(boundary, used),
+        uncaught_exceptions=make.uncaught(exceptions or Exceptions(program, graph, origins), rows, used),
     )
     return ModelPackage(manifest, dict(sorted(modules.items())), {ids[key]: make.sites(key) for key in sorted(modeled)})

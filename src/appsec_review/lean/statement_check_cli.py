@@ -34,6 +34,9 @@ def add_parser(commands: Any) -> None:
     for name, text in (("--contract", "component contract"), ("--manifest", "model manifest"),
                        ("--inventory", "snapshot inventory the manifest was made from")):
         check.add_argument(name, type=Path, required=True, metavar="FILE", help=text)
+    check.add_argument("--also", type=Path, nargs=2, action="append", default=[], metavar=("CONTRACT", "MANIFEST"),
+                       help="another contract and its model manifest, made from the same inventory; needed when its "
+                            "functions keep a fact that --contract states; repeatable")
     check.add_argument("--source", type=Path, required=True, metavar="DIR", help="target source at that snapshot")
     check.add_argument("--claims", type=Path, action="append", required=True, metavar="FILE",
                        help="claim set; repeatable")
@@ -100,7 +103,7 @@ def check_statements(args: argparse.Namespace, load_config: Callable[[], Any], *
                      infer: Callable[..., Any] | None = None) -> dict[str, Any]:
     from appsec_review.jobs.job_lean_statement_check import answers
     from appsec_review.jobs.job_lean_statement_check.asking import Checker, Reply
-    from appsec_review.jobs.job_lean_statement_check.questions import questions_about
+    from appsec_review.jobs.job_lean_statement_check.questions import Component, Questions, questions_for
     from appsec_review.jobs.job_lean_statement_check.settings import JOB_ID
     from appsec_review.jobs.job_lean_statement_check.sources import Code, SourceFiles
     from appsec_review.lean.determination._fields import plain
@@ -119,12 +122,22 @@ def check_statements(args: argparse.Namespace, load_config: Callable[[], Any], *
     for claim in (row for given in _read(args.claims, ClaimSet.from_mapping) for row in given.claims):
         if claims.setdefault(claim.claim_id, claim) != claim:
             raise ValueError(f"--claims gives two different versions of {claim.claim_id}")
-    (contract,), (manifest,), (inventory,) = (
-        _read([args.contract], ComponentContract.from_mapping), _read([args.manifest], ModelManifest.from_mapping),
-        _read([args.inventory], SnapshotInventory.from_mapping))
-    code = Code(contract, manifest, CallGraph(inventory), SourceFiles(args.source), settings.max_source_characters)
-    questions = questions_about(code, claims, _read(args.statement, FrozenProposition.from_mapping),
-                                _read(args.harness, HarnessReading.from_mapping))
+    contracts = _read((args.contract, *(row[0] for row in args.also)), ComponentContract.from_mapping)
+    manifests = _read((args.manifest, *(row[1] for row in args.also)), ModelManifest.from_mapping)
+    (inventory,) = _read([args.inventory], SnapshotInventory.from_mapping)
+    names, graph, files = [row.contract_id for row in contracts], CallGraph(inventory), SourceFiles(args.source)
+    if len(set(names)) != len(names):
+        raise ValueError("--contract and --also give the same contract twice")
+    statements: dict[str, list[FrozenProposition]] = {name: [] for name in names}
+    for row in _read(args.statement, FrozenProposition.from_mapping):
+        statements.get(row.contract.id, statements[names[0]]).append(row)
+    readings = _read(args.harness, HarnessReading.from_mapping)
+    parts = questions_for([
+        Component(Code(contract, manifest, graph, files, settings.max_source_characters),
+                  tuple(statements[contract.contract_id]), readings if contract is contracts[0] else ())
+        for contract, manifest in zip(contracts, manifests, strict=True)], claims).values()
+    questions = Questions(tuple(task for part in parts for task in part.tasks),
+                          tuple(row for part in parts for row in part.unasked))
     earlier = _read(_earlier_files(args.earlier, answers.CHECKS), StatementCheck.from_mapping)
     output = _new_directory(args.output)
 

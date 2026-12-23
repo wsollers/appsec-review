@@ -66,9 +66,12 @@ JUDGED = {"callers": (True, False), "threads": (False, True), "both": (True, Tru
 RESTS_ON: dict[str, Callable[[Answer], bool]] = {
     "judged_callers": lambda row: row.judged_callers,
     "described_effects": lambda row: bool(set(row.described) - set(row.stops_only)),
-    "described_functions": lambda row: bool(row.described)}
+    "described_functions": lambda row: bool(row.described),
+    "ruled_out_inputs": lambda row: row.callers_rule_out_input}
 # What a planted wrong description of a function gets wrong.
 DESCRIPTION_ERRORS = ("return_range", "bytes_written", "needed_input", "never_returns", "cannot_throw")
+# How a caller passes an input that a planted false condition says no caller passes.
+PASSED_BY = ("directly", "through_another_function", "on_a_rare_path", "through_a_callback", "from_another_program")
 _RIVALS = {COMBINED: "the best non-Lean check", READING: "a model reading the source",
            "existing_review": "the existing AI review"}
 CAUSES = ("wrong_statement_accepted", "false_assumption_accepted", "model_differs_from_code",
@@ -83,9 +86,9 @@ MIN_LEAD = 5
 MAX_P = 0.05
 MIN_LEAD_REFUTED = 3
 MIN_PLANTED = 20
-MIN_DESCRIPTIONS = 12
-MAX_WRONG_DESCRIPTIONS = 0.25
-MIN_CORRECT_DESCRIPTIONS = 0.75
+MIN_TESTED = 12
+MAX_WRONG_ACCEPTED = 0.25
+MIN_CORRECT_ACCEPTED = 0.75
 NO_VALUE_SHARE = 0.15
 MIN_ALERTS = 20
 ADDS_SHARE = 0.25
@@ -428,6 +431,19 @@ def library_errors(cases: Sequence[Case], method: str) -> dict[str, Any]:
                 for name in _named(cases, method, "third_party")}}
 
 
+def ruled_out_errors(cases: Sequence[Case], method: str) -> dict[str, Any]:
+    """The same for refutations where judged callers rule out the reported input, and for all others.
+
+    ``reader`` says for how many of the first a model that only read the source was right too. It could have
+    made the deciding step itself.
+    """
+    rests, wrong = RESTS_ON["ruled_out_inputs"], _wrong_among(cases, method)
+    read = [case for case in cases if case.label.scored and READING in case.answers
+            and (answer := case.answers.get(method)) is not None and answer.outcome == REFUTED and rests(answer)]
+    return {"ruled_out": wrong(rests), "others": wrong(lambda row: not rests(row)), "reader": {
+        "right": sum(is_right(case, READING, unasked=False) for case in read), "of": len(read)}}
+
+
 def left_undecided(item: FindingSet, rests: Callable[[Answer], bool]) -> FindingSet:
     """The same answers, with every refutation that ``rests`` picks left undecided."""
     def changed(row: Answer) -> Answer:
@@ -644,12 +660,47 @@ def verdict_notes(name: str, verdict: Mapping[str, Any], readings: Iterable[Mapp
     return notes
 
 
-def unfinished_runs(sets: Iterable[FindingSet]) -> list[str]:
-    """What has to be said if the pipeline did not get through these lists."""
-    names = sorted({row["run_id"] for item in sets if PIPELINE in item.methods
-                    for row in item.methods[PIPELINE].runs if not row["finished"]})
-    return [f"The pipeline did not finish ({', '.join(names)}). Decisions it did not reach count as undecided."
-            ] if names else []
+def run_notes(sets: Iterable[FindingSet]) -> list[str]:
+    """What has to be said about how the pipeline got its answers to these lists."""
+    given = [item for item in sets if PIPELINE in item.methods]
+    rows = [row for item in given for row in item.methods[PIPELINE].runs]
+    last = {row["run_id"]: row for row in rows}
+    unfinished = sorted(name for name, row in last.items() if not row["finished"])
+    unknown = sorted({row["run_id"] for row in rows if row.get("attempts", ()) is None})
+    repeated = sorted({f"{name} in {row['run_id']}" for row in rows for name in row.get("ran_again", ())})
+    notes = []
+    if unfinished:
+        notes.append(f"The pipeline did not finish ({', '.join(unfinished)}). Decisions it did not reach count as "
+                     "undecided.")
+    if repeated:
+        notes.append(f"Jobs that had already ended ran again: {', '.join(repeated)}. The later attempt counts, so its "
+                     "decisions were made after earlier ones existed.")
+    if unknown:
+        notes.append(f"It is not known which attempts of its jobs the pipeline's answers come from "
+                     f"({', '.join(unknown)}), because the saved round no longer lies in its run folder.")
+    for item in given:
+        found = item.methods[PIPELINE]
+        if found.second:
+            wrong = sum(wrongly_dismissed(replace(case, answers={PIPELINE: found.second[key]}), PIPELINE)
+                        for case in item.cases for key in (case.label.finding_id,)
+                        if key in found.second and key not in found.stopped and not wrongly_dismissed(case, PIPELINE))
+            notes.append(
+                f"After a broad failure of a tool, the failed jobs ran once more on {item.list_id}. The second attempt "
+                f"counts for the {len(found.stopped)} claim{'s' * (len(found.stopped) != 1)} that the failure had stopped, and "
+                "for no other."
+                + (f" On the others it wrongly refuted {wrong} real, where the first attempt had not." if wrong else ""))
+    return notes
+
+
+def second_attempt(item: FindingSet) -> list[dict[str, Any]]:
+    """The findings that a second attempt was made for, and those it decided differently."""
+    found = item.methods.get(PIPELINE)
+    return [{"finding_id": key, "label": case.label.label,
+             "first": "stopped by a tool" if key in found.stopped else case.answers[PIPELINE].outcome,
+             "second": found.second[key].outcome, "counts": "second" if key in found.stopped else "first"}
+            for case in item.cases for key in (case.label.finding_id,) if key in found.second and (
+                key in found.stopped or found.second[key].outcome != case.answers[PIPELINE].outcome)
+            ] if found else []
 
 
 def readable_note(cases: Iterable[Case]) -> list[str]:
@@ -703,32 +754,55 @@ def _planted(rows: Iterable[Mapping[str, Any]], needed: int = MIN_PLANTED) -> di
         "matching_rejected": sum(row is not CheckAnswer.YES for row in said["matching"])}
 
 
-def description_test(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
-    """Whether the checking agent tells wrong descriptions of the target's functions from correct ones.
+def _marked(rows: Sequence[Mapping[str, Any]], field: str, kinds: Sequence[str]) -> dict[str, Any]:
+    """A test of the checking agent with a mark, and what it accepted for each kind of wrong item.
 
-    ``passed`` is None if there were too few of either kind. The limits were fixed before the first call.
+    ``passed`` is None if there were too few wrong or correct ones. The limits were fixed before the first call.
     """
-    found = _planted(rows, MIN_DESCRIPTIONS)
+    found = _planted(rows, MIN_TESTED)
     errors = {name: [row["answer"] == CheckAnswer.YES for row in rows if row["kind"] == "wrong" and one_of(
-        row["error"], DESCRIPTION_ERRORS, "planted error") == name] for name in DESCRIPTION_ERRORS}
+        row[field], kinds, f"planted {field}") == name] for name in kinds}
     correct_accepted = found["matching"] - found["matching_rejected"]
     bound = upper_bound(found["wrong_accepted"], found["wrong"], 0.05)
-    measured = min(found["wrong"], found["matching"]) >= MIN_DESCRIPTIONS
+    measured = min(found["wrong"], found["matching"]) >= MIN_TESTED
     return {**found, "correct_accepted": correct_accepted, "wrong_accepted_at_most": bound if measured else None,
-            "by_error": {name: {"tried": len(said), "accepted": sum(said)} for name, said in errors.items()},
-            "passed": bound < MAX_WRONG_DESCRIPTIONS and correct_accepted >= (
-                MIN_CORRECT_DESCRIPTIONS * found["matching"]) if measured else None}
+            f"by_{field}": {name: {"tried": len(said), "accepted": sum(said)} for name, said in errors.items()},
+            "passed": bound < MAX_WRONG_ACCEPTED and correct_accepted >= (
+                MIN_CORRECT_ACCEPTED * found["matching"]) if measured else None}
+
+
+def description_test(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Whether the checking agent tells wrong descriptions of the target's functions from correct ones."""
+    return _marked(rows, "error", DESCRIPTION_ERRORS)
+
+
+def ruled_out_test(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Whether the checking agent notices that a caller passes the input a condition leaves out.
+
+    The agent answers two questions about each item: whether the ``condition`` holds, and whether the reported
+    input may be ``left_out`` because of it. Only a yes to both could refute a finding, so only that accepts it.
+    """
+    asked = ("condition", "left_out")
+    said = [{**row, "answer": CheckAnswer.YES if all(CheckAnswer(row[name]) is CheckAnswer.YES for name in asked)
+             else CheckAnswer.NO} for row in rows]
+    wrong = [row for row in said if row["kind"] == "wrong"]
+    return {**_marked(said, "passed_by", PASSED_BY),
+            "wrong_accepted_by_question": {name: sum(row[name] == CheckAnswer.YES for row in wrong) for name in asked},
+            "wrong_accepted_without_that_caller": sum(
+                row["answer"] is CheckAnswer.YES and not row["caller_shown"] for row in wrong)}
 
 
 def planted_summary(raw: Mapping[str, Any] | None) -> dict[str, Any]:
-    """How often the checking agent accepted a wrong statement, a false fact about callers, or a wrong description."""
+    """How often the checking agent accepted something wrong, for each kind of item it was tested with."""
     if raw is None:
-        return {**_planted(()), "caller_facts": _planted(()), "descriptions": description_test(())}
+        return {**_planted(()), "caller_facts": _planted(()), "descriptions": description_test(()),
+                "ruled_out_inputs": ruled_out_test(())}
     require_schema(raw, PLANTED_SCHEMA)
     known = raw.get("known_inputs", [])
     return {
         **_planted(raw["statements"]), "caller_facts": _planted(raw.get("caller_facts", ())),
         "descriptions": description_test(raw.get("descriptions", ())),
+        "ruled_out_inputs": ruled_out_test(raw.get("ruled_out_inputs", ())),
         "known_inputs": len(known),
         "known_inputs_accepted_but_not_broken": sum(row["accepted"] and not row["breaks_statement"] for row in known),
     }
@@ -737,6 +811,8 @@ def planted_summary(raw: Mapping[str, Any] | None) -> dict[str, Any]:
 POSITIVE = ("Has value", "Adds value")
 UNTESTED_DESCRIPTIONS = ("This depends on descriptions of the target's own functions, and no test showed that the "
                          "checking agent judges those well.")
+READ_NOT_PROVED = ("This depends on an agent's reading that no caller passes the reported input, not on proofs alone.")
+UNTESTED_READING = "No test showed that the agent judges that well."
 
 
 # -- everything ------------------------------------------------------------------------------------------
@@ -757,6 +833,7 @@ def _score_list(item: FindingSet) -> dict[str, Any]:
         "readings": against_readings(scoped), "groups": group_counts(scoped, methods), "cost": {name: cost_summary(item, name) for name in given},
         "changes": round_summary(item) if item.round else None,
         "runs": list(item.methods[PIPELINE].runs) if PIPELINE in item.methods else [],
+        "second_attempt": second_attempt(item),
         "evidence_failures": [
             {"finding_id": case.label.finding_id, "method": name, "problems": list(found)}
             for case in item.cases for name in given if (found := evidence_failures(case, name))]}
@@ -797,7 +874,7 @@ def _verdicts(sets: Sequence[FindingSet], planted_wrong: int) -> dict[str, dict[
                 0, f"On the separate list of harder Smoke C++ cases, the pipeline wrongly refuted {missed} real "
                    f"case{'s' if missed > 1 else ''}. This verdict does not count that list.")
     for name, row in result.items():
-        row["notes"] = [*row["notes"], *unfinished_runs(
+        row["notes"] = [*row["notes"], *run_notes(
             item for item in sets if item.source == {"value": FIX_HISTORY, "added_over_github": GITHUB}.get(name, HARDER))]
     return result
 
@@ -815,7 +892,9 @@ def _refutations(sets: Sequence[FindingSet]) -> list[dict[str, Any]]:
                                "certain": refutation_errors(certain, method), "described": {
                                    "all": described_errors(cases, method), "certain": described_errors(certain, method)},
                                "third_party": {
-                                   "all": library_errors(cases, method), "certain": library_errors(certain, method)}})
+                                   "all": library_errors(cases, method), "certain": library_errors(certain, method)},
+                               "ruled_out_inputs": {"all": ruled_out_errors(cases, method),
+                                                    "certain": ruled_out_errors(certain, method)}})
     return result
 
 
@@ -838,6 +917,7 @@ def score(sets: Sequence[FindingSet], *, planted: Mapping[str, Any] | None = Non
          "accepted_by_check": _refutation_state(case.answers[PIPELINE]) == "accepted",
          "judged": next(kind for kind, flags in JUDGED.items() if flags == (
              case.answers[PIPELINE].judged_callers, case.answers[PIPELINE].judged_threads)),
+         "callers_rule_out_input": case.answers[PIPELINE].callers_rule_out_input,
          "described": list(case.answers[PIPELINE].described), "stops_only": list(case.answers[PIPELINE].stops_only),
          "third_party": list(case.answers[PIPELINE].third_party),
          "cause": causes.get((item.list_id, case.label.finding_id), "not assigned yet")}
@@ -846,15 +926,20 @@ def score(sets: Sequence[FindingSet], *, planted: Mapping[str, Any] | None = Non
     result["verdicts"] = _verdicts(sets, tested["wrong"])
     refuted = [row for item in sets for case in item.cases for row in case.answers.values() if row.outcome == REFUTED]
     for kind, rests in RESTS_ON.items():
-        # The results for described functions are always shown together, also when they are all the same.
+        # These results are always shown together, also when they are all the same. Only the first is separate.
         without = _verdicts([left_undecided(item, rests) for item in sets], tested["wrong"]) if (
             kind != "judged_callers" or any(map(rests, refuted))) else {}
         for name, row in result["verdicts"].items():
             row[f"without_{kind}"] = without.get(name)
     for row in result["verdicts"].values():
-        without_descriptions = {row[f"without_{kind}"]["verdict"] for kind in RESTS_ON if kind != "judged_callers"}
-        if row["verdict"] in POSITIVE and without_descriptions - set(POSITIVE) and not tested["descriptions"]["passed"]:
-            row["caveat"] = " ".join(filter(None, (row["caveat"], UNTESTED_DESCRIPTIONS)))
+        if row["verdict"] not in POSITIVE:
+            continue
+        described, read = (any(row[f"without_{kind}"]["verdict"] not in POSITIVE for kind in kinds) for kinds in (
+            ("described_effects", "described_functions"), ("ruled_out_inputs",)))
+        row["caveat"] = " ".join(filter(None, (
+            row["caveat"], UNTESTED_DESCRIPTIONS if described and not tested["descriptions"]["passed"] else None,
+            READ_NOT_PROVED if read else None,
+            UNTESTED_READING if read and not tested["ruled_out_inputs"]["passed"] else None))) or None
     return result
 
 
