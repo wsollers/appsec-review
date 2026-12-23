@@ -801,6 +801,10 @@ def _read_labels(entry: Mapping[str, Any], known: Mapping[str, Any], folder: Pat
         if second_sha != known.get("second_labels_sha256"):
             raise ValueError(f"the second labels of {entry['list_id']} are not the registered ones")
         labels, different = apply_second_labels(labels, second)
+    if known["source"] == HARDER:
+        # That file says how the second agent decided. The rules fix what these labels rest on: a run for each
+        # real case and an argument from the source for each other one, so this breakdown would repeat the label.
+        labels = {key: replace(label, evidence_kind=None) for key, label in labels.items()}
     return {key: labels[key] for key in ids}, different
 
 
