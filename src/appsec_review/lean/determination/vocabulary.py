@@ -394,6 +394,9 @@ class UndecidedReason(StrEnum):
     ASSUMPTION_UNCONFIRMED = "assumption_unconfirmed"
     DESCRIPTION_CONTRADICTED = "description_contradicted"
     DESCRIPTION_TESTS_MISSING = "description_tests_missing"
+    MODEL_CONTRADICTED = "model_contradicted"
+    NATIVE_RESULT_NOT_MODELED = "native_result_not_modeled"
+    INPUTS_NOT_COMPARED = "inputs_not_compared"
     OBJECT_STATE_ASSUMED = "object_state_assumed"
     INTERNAL_FACT_NOT_PROVED = "internal_fact_not_proved"
     CALLERS_NOT_COVERED = "callers_not_covered"
@@ -418,6 +421,17 @@ class BuildComparisonResult(StrEnum):
     SAME = "same"
     DIFFERENT = "different"
     NOT_COMPARED = "not_compared"
+
+
+class DisagreementKind(StrEnum):
+    """How the compiled code did something that the model of a function does not do on the same input.
+
+    ``differs``: the model has one run for the input, and the code did something else.
+    ``no_matching_run``: the language leaves the result open, and the code did what no tried run of the model did.
+    """
+
+    DIFFERS = "differs"
+    NO_MATCHING_RUN = "no_matching_run"
 
 
 class DependencyKind(StrEnum):
@@ -446,6 +460,7 @@ class DependencyKind(StrEnum):
     UNCAUGHT_EXCEPTIONS = "uncaught_exceptions"
     OTHER_BUILDS = "other_builds"
     DESCRIPTION_TESTS = "description_tests"
+    MODEL_DISAGREEMENT = "model_disagreement"
     SHARED_FACTS = "shared_facts"
     CHECKER = "checker"
     SETTINGS = "settings"

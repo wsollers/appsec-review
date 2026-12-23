@@ -160,6 +160,15 @@
       "commit": "d3e3aaec0184b06460208f6d91988d4c2a0ee2b0"
     },
     {
+      "commit": "df1ba8e2469e19ed068c3c30dcb31b8e7aaef8cc"
+    },
+    {
+      "commit": "957f7d37eb2c6f7e1893be51185cacbd28f38b2f"
+    },
+    {
+      "commit": "5096e72707875a72413c0be673493021dcd936d5"
+    },
+    {
       "commit": "fd89b5e7387bb9f1f19a900f71da7ea06f22deb6",
       "target": "ddnet"
     },
@@ -197,7 +206,7 @@
     },
     {
       "commit": null,
-      "still_missing": "the fix for descriptions that a real call contradicted: contradictions are cleared only by repeating the same call"
+      "still_missing": "the fix so that a yes of a model that stepped in for the checking agent supports no refutation"
     },
     {
       "commit": null,
@@ -210,10 +219,6 @@
     {
       "commit": null,
       "still_missing": "the fix so that a search result that the model never produced ends undecided"
-    },
-    {
-      "commit": null,
-      "still_missing": "the fix so that no refutation rests on a function never returning if its compiled code can return"
     },
     {
       "commit": null,
