@@ -218,13 +218,13 @@ theorem printing {covered : Mem → Ptr → BitVec 32 → Ptr → Prop} [∀ m p
     prints covered f [.ptr p, .int 32 n, .ptr q] m = .ok .unit m := ite_eq_left h
 example : NOTED.Holds (prints NOTED.Covered0) 0 (texts [[65, 0]]) 0#32 .null P := by decide
 -- A text from outside with `%n` in it, two conversions the wrong way round, and a name without an end.
-theorem given : ¬ GIVEN.Holds (prints GIVEN.Covered0) 0 (texts [[65, 0], [37, 110, 0]]) 1#32 second P := by decide
+theorem refuted : ¬ GIVEN.Holds (prints GIVEN.Covered0) 0 (texts [[65, 0], [37, 110, 0]]) 1#32 second P := by decide
 theorem crossed : ¬ CROSSED.Holds (prints CROSSED.Covered0) 0 (texts [[65, 0]]) 2#32 .null P := by decide
 theorem unended : ¬ OPEN.Holds (prints OPEN.Covered0) 0 (texts [[65, 66]]) 0#32 .null P := by decide
 example : ¬ GIVEN.statement := fun h =>
   have ⟨_, h⟩ := h (prints GIVEN.Covered0) (fun m p n q hc => by rw [printing _ hc]; exact ⟨rfl, trivial⟩)
     (texts [[65, 0], [37, 110, 0]]) 1#32 second P (by decide)
-  given h
+  refuted h
 example : ¬ CROSSED.statement := fun h =>
   have ⟨_, h⟩ := h (prints CROSSED.Covered0) (fun m p n q hc => by rw [printing _ hc]; exact ⟨rfl, trivial⟩)
     (texts [[65, 0]]) 2#32 .null P (by decide)
