@@ -76,8 +76,8 @@ def next_run(before: Outcome, contracts: tuple[Target, ...], *results: Determina
     return replace(Upstream(TWO, later(*ALL), contracts, unfrozen=made, results=made), **changes)
 
 
-def saved(root: Path, up: Upstream, previous: Outcome | None = None) -> Outcome:
-    made = record(root, up, previous)
+def saved(root: Path, up: Upstream, previous: Outcome | None = None, **settings: Any) -> Outcome:
+    made = record(root, up, previous, **settings)
     assert isinstance(made, Outcome)
     return made
 
@@ -123,6 +123,17 @@ def test_the_written_settings_start_the_next_run(tmp_path: Path) -> None:
     packet = now.parts["packet"]
     assert [row.decision.result.id for row in packet.history if row.decision] == [before.result("V-1").result_id]
     assert packet.moves == ()
+
+
+def test_a_setting_may_name_the_saved_file_instead_of_its_folder(tmp_path: Path) -> None:
+    before = saved(tmp_path, first_run())
+    written = before.settings
+    named = {"previous_run": {**written["previous_run"], "path": f"{written['previous_run']['path']}/run.json"},
+             "previous_rounds": [{**row, "path": f"{row['path']}/bundle.json"} for row in written["previous_rounds"]]}
+    now = saved(tmp_path, next_run(before, (TWO, serving(TWO)), still_open(TWO, later(FIRST)[0]),
+                                   still_open(serving(TWO), later(SECOND)[0]), loose(later(SCRIPT)[0])), before,
+                continues=named)
+    assert now.run.record.previous_run == before.run.record.ref and now.where == before.where
 
 
 @pytest.mark.parametrize(("contracts", "home", "reasons"), [
