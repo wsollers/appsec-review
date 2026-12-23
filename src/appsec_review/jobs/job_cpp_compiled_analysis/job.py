@@ -60,6 +60,7 @@ from appsec_review.jobs.compiler_options import (
     split_replayed_options,
 )
 from appsec_review.jobs.cpp_index_scopes import container_compile_database, project_prefix, workspace_root
+from appsec_review.jobs.precompiled_headers import split_forced_headers, wrapped_headers
 from appsec_review.jobs.build_bookkeeping import bookkeeping_reason
 from appsec_review.jobs.build_outcome import build_succeeded
 from appsec_review.config.windows_msvc import uses_windows_container
@@ -2146,7 +2147,8 @@ def _raw_arguments(row: Mapping[str, Any]) -> list[str]:
         raw = shlex.split(command)
     if not raw or len(raw) > 2048 or any(not isinstance(value, str) or "\x00" in value for value in raw):
         raise ValueError("compile command arguments are invalid")
-    return list(raw)
+    raw, forced = split_forced_headers(raw)
+    return [*raw, *(value for header in forced for value in ("-include", header))]
 
 
 def _compile_path(value: str, root: Path, mapping: Mapping[str, Any], *, directory: str = "",
@@ -2181,6 +2183,33 @@ def _rewrite_sysroot_include(flag: str, path_value: str, has_sysroot: bool) -> t
     if norm.startswith(("/usr/include/", "/usr/lib/")):
         return flag, "/scratch/sysroot" + norm
     return flag, path_value
+
+
+def _expand_precompiled_headers(arguments: list[str], case_root: Path, mapping: Mapping[str, Any]) -> list[str]:
+    """Replace each CMake precompiled-header wrapper with the headers it names, when the case has them all.
+
+    A replay cannot include the wrapper itself. It names headers by their path in the build container, and the
+    compiler would load the precompiled file next to it, which only fits the options of the original build.
+    """
+    def headers(option: list[str]) -> list[str]:
+        wrapper = option[-1].removeprefix("-include")
+        if not option[0].startswith("-include") or not wrapper.startswith("/scratch/build/"):
+            return []
+        path = case_root / wrapper.removeprefix("/scratch/")
+        if path.is_symlink() or not path.is_file() or case_root.resolve() not in path.resolve().parents:
+            return []
+        named = [_compile_path(name, case_root, mapping) if name.startswith("/") else name
+                 for name in wrapped_headers(path, cxx=arguments[0] == "clang++-18")]
+        inside = all(name.startswith(("/scratch/source/", "/scratch/build/")) for name in named if name.startswith("/"))
+        return named if inside else []
+
+    result: list[str] = []
+    index = 0
+    while index < len(arguments):
+        option = arguments[index:index + 2] if arguments[index] == "-include" else arguments[index:index + 1]
+        index += len(option)
+        result.extend([value for header in headers(option) for value in ("-include", header)] or option)
+    return result
 
 
 def _sanitize_arguments(row: Mapping[str, Any], case_root: Path, source_path: str,
@@ -2226,8 +2255,7 @@ def _sanitize_arguments(row: Mapping[str, Any], case_root: Path, source_path: st
             )
         ):
             result.append(base_flag)
-    result.append(source_path)
-    return result
+    return [*_expand_precompiled_headers(result, case_root, context), source_path]
 
 
 def _output_path(row: Mapping[str, Any], root: Path, target_root: str = "",

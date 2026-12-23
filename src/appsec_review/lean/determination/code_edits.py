@@ -13,7 +13,7 @@ from typing import NamedTuple
 
 from .identity import SourceLocation
 from .model import ModelFunction
-from .vocabulary import ModelErrorKind, VariantKind
+from .vocabulary import ModelErrorKind, RunEnding, VariantKind
 
 K = ModelErrorKind
 
@@ -61,6 +61,8 @@ KEYWORDS = frozenset((*EXITS, *"""if else for while do switch case default sizeo
 ASSIGN = frozenset("= += -= *= /= %= &= |= ^= <<= >>=".split())
 CLAMPS = re.compile(r"(?i)(min|max|clamp|minimum|maximum|limit)")
 CHECKS = re.compile(r"(?i)(?!static_)\w*assert\w*|D?CHECK\w*|ENSURE\w*|VERIFY\w*|REQUIRE\w*")
+#: A check that compares its first two arguments.
+COMPARES = re.compile(r"(?i)_(eq|ne|lt|le|gt|ge)$")
 
 #: How to make each kind of failure happen on a line: which part of the line to replace, and by what.
 _BEYOND = (("index", "({0}) + 1024"), ("pointer", "({0}) + 1"), ("argument", "({0}) + 1024"),
@@ -84,6 +86,14 @@ FAULTS: dict[ModelErrorKind, tuple[tuple[str, str], ...]] = {
     K.UNREACHABLE_EXECUTED: (("argument", "__builtin_unreachable(), ({0})"), ("value", "__builtin_unreachable(), ({0})")),
     K.CALLEE_PRECONDITION: (("argument", "0"), ("second argument", "(char *)({1}) + 1")),
 }
+#: The same for each way in which a call can stop the program.
+STOPS: dict[RunEnding, tuple[tuple[str, str], ...]] = {
+    ending: (("statement", f"{stop}; "), ("value", f"{stop}, ({{0}})"), ("argument", f"{stop}, ({{0}})"))
+    for ending, stop in ((RunEnding.ABORTS, "__builtin_abort()"), (RunEnding.THROWS, "throw 0"))
+}
+STOPS[RunEnding.ABORTS] = (("check", "0"), *STOPS[RunEnding.ABORTS])
+#: What a removed check leaves.
+_GONE = "((void)0)"
 WRONG_VALUES = (("value", "({0}) + 1"), ("value", "!({0})"), ("value", "0"))
 #: True, and read anew in every round. An optimizer may delete an endless loop that does nothing else.
 _ON = "__extension__ ({ volatile char on = 1; on; })"
@@ -249,7 +259,7 @@ def _guards(code: _Code, lo: int, hi: int, lines: Collection[int]) -> Iterator[_
                 ways = [code.change(first, code.pair[j] + 1, f"({code.said(*a)})") for a in args]
                 yield _Guard(line, code.names(j, code.pair[j]), tuple(ways), None)
             elif CHECKS.fullmatch(word) and code.at(first - 1) in (";", "{", "}", ")", ":", "else"):
-                gone = code.change(first, code.pair[j] + 1, "((void)0)")
+                gone = code.change(first, code.pair[j] + 1, _GONE)
                 yield _Guard(line, code.names(j, code.pair[j]), (gone,), gone)
         elif word in ("&", "%") and _operand(code, i - 1) and code.tokens[i + 1].kind in ("word", "number"):
             end = i + 2
@@ -263,8 +273,24 @@ def _operand(code: _Code, i: int) -> bool:
     return code.at(i) in (")", "]") or code.tokens[i].kind != "sign" and code.at(i) not in KEYWORDS - {"this"}
 
 
+def _starts(code: _Code, i: int) -> bool:
+    """Whether a statement starts here, so that another one fits before it."""
+    before, word = code.at(i - 1), code.at(i)
+    if word in ("}", ";", ")", ",", "else", "case", "default", "catch") or code.at(code.until(i, ())) != "}":
+        return False
+    if before == "{":
+        return code.at(i - 2) in (")", "]", "else", "do", "try", ";", "}", ":", "const", "noexcept", "override", "final")
+    if before == ")" and i - 1 in code.pair:
+        # With two statements before it, an ``else`` has no ``if``.
+        return code.at(code.pair[i - 1] - 1) in ("if", "for", "while", "constexpr") and code.at(code.statement(i)) != "else"
+    return before in (";", "}", "else")
+
+
 def _parts(code: _Code, lo: int, hi: int, lines: Collection[int]) -> dict[str, list[Change]]:
-    """The parts of the claimed lines that a fault can replace. The text is what ``{1}`` stands for."""
+    """The parts of the claimed lines that a fault can replace. The text is what ``{1}`` stands for.
+
+    The part of a ``statement`` is empty: something can be put in there.
+    """
     out: dict[str, list[Change]] = {}
 
     def add(role: str, a: int, b: int, other: str = "") -> None:
@@ -273,10 +299,14 @@ def _parts(code: _Code, lo: int, hi: int, lines: Collection[int]) -> dict[str, l
 
     for i in (i for i in range(lo, hi) if code.tokens[i].line in lines):
         word, before = code.at(i), _operand(code, i - 1)
+        if i > lo and _starts(code, i):
+            out.setdefault("statement", []).append((i, i, ""))
         if word == "(" and before and code.tokens[i - 1].kind == "word" and i in code.pair:
             args = code.split(i + 1, code.pair[i], ",")
             for a in args:
                 add("argument", *a)
+            if CHECKS.fullmatch(code.at(i - 1)) and not COMPARES.search(code.at(i - 1)):
+                add("check", *args[0])
             if len(args) > 1:
                 add("second argument", *args[1], code.said(*args[0]))
         elif word == "->":
@@ -306,14 +336,18 @@ def _parts(code: _Code, lo: int, hi: int, lines: Collection[int]) -> dict[str, l
 
 
 def _faults(code: _Code, lo: int, hi: int, lines: Collection[int],
-            kinds: Collection[ModelErrorKind]) -> Iterator[Change]:
+            kinds: Collection[ModelErrorKind], endings: Collection[RunEnding]) -> Iterator[Change]:
     parts = _parts(code, lo, hi, lines)
-    for row in zip_longest(*([FAULTS.get(k, ()) for k in sorted(kinds)] or [WRONG_VALUES])):
+    ways = [*(FAULTS.get(k, ()) for k in sorted(kinds)), *(STOPS.get(e, ()) for e in sorted(endings))]
+    for row in zip_longest(*(ways or [WRONG_VALUES])):
         for role, template in filter(None, row):
             found = parts.get(role, [])
             if role == "argument" and K.OUT_OF_BOUNDS_WRITE not in kinds:
                 found = [*found[1:], *found[:1]]
             for a, b, other in found:
+                if a == b:
+                    yield code.tokens[a].start, code.tokens[a].start, template
+                    continue
                 new = template.format(code.said(a, b), other)
                 yield code.change(a, b, new if code.tokens[a].kind == "sign" and b == a + 1 or not new else f"({new})")
 
@@ -474,22 +508,24 @@ def _loop_edits(bodies: Iterable[_Body]) -> Iterator[Edit]:
 
 
 def candidate_edits(files: Mapping[str, str], functions: Sequence[ModelFunction], locations: Sequence[SourceLocation],
-                    kinds: Collection[ModelErrorKind], endless: bool = False) -> Iterator[Edit]:
+                    kinds: Collection[ModelErrorKind], endings: Collection[RunEnding] = ()) -> Iterator[Edit]:
     """Edits that could make the claimed failure happen: missing checks first, then faults put in.
 
     Checks on the values used at the claimed place come before other checks, nearest first. If the claim
-    is that a call is ``endless``, only its loops change.
+    is only that a call never ends, only its loops change.
     """
     bodies = _bodies(files, functions, locations)
     # Versions of a function share their lines, so each edit is found once for each of them.
     seen = set()
-    for edit in _loop_edits(bodies) if endless else _fault_edits(bodies, kinds):
+    endless = not kinds and set(endings) == {RunEnding.NEVER_ENDS}
+    for edit in _loop_edits(bodies) if endless else _fault_edits(bodies, kinds, endings):
         if (edit.path, edit.changes) not in seen:
             seen.add((edit.path, edit.changes))
             yield edit
 
 
-def _fault_edits(bodies: Iterable[_Body], kinds: Collection[ModelErrorKind]) -> Iterator[Edit]:
+def _fault_edits(bodies: Iterable[_Body], kinds: Collection[ModelErrorKind],
+                 endings: Collection[RunEnding]) -> Iterator[Edit]:
     near: list[Edit] = []
     together: list[Edit] = []
     faults: list[Edit] = []
@@ -501,6 +537,9 @@ def _fault_edits(bodies: Iterable[_Body], kinds: Collection[ModelErrorKind]) -> 
         hops = _hops(code, lo, hi, _named(code, lo, hi, lines))
         guards = sorted(_guards(code, lo, hi, lines), key=lambda g: (
             g.line > max(lines, default=0), min((hops.get(n, 9) for n in g.names), default=9), -g.line))
+        if RunEnding.ABORTS in endings:
+            # The claimed check is what stops the program. Without it nothing does.
+            guards = [g for g in guards if g.line not in lines or g.whole is None or g.whole[2] != _GONE]
         relevant = [g for g in guards if lines and g.line <= max(lines) and any(n in hops for n in g.names)]
         near += [removed(g, way) for g in relevant for way in g.ways]
         rest += [removed(g, way) for g in guards if g not in relevant for way in g.ways]
@@ -509,6 +548,6 @@ def _fault_edits(bodies: Iterable[_Body], kinds: Collection[ModelErrorKind]) -> 
             together.append(Edit(VariantKind.GUARD_REMOVED, path, min(lines), "all checks on the values used here removed",
                                  whole))
         faults += [Edit(VariantKind.SEEDED_FAULT, path, code.line(change), code.words(change), (change,))
-                   for change in _faults(code, lo, hi, lines, kinds)] if lines else []
+                   for change in _faults(code, lo, hi, lines, kinds, endings)] if lines else []
     near, faults = list(dict.fromkeys(near)), list(dict.fromkeys(faults))
     yield from (*near[:6], *together, *faults[:6], *near[6:], *faults[6:], *rest)

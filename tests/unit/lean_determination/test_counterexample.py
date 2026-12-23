@@ -42,6 +42,7 @@ from appsec_review.lean.determination.vocabulary import (
     FunctionRole,
     ModelErrorKind,
     ReproductionLevel,
+    RunEnding,
     VariantKind,
 )
 from appsec_review.lean.compare.inputs import Buffer, Case as Input
@@ -53,6 +54,7 @@ from tests.unit.lean_determination.examples import Target, claim, freeze
 from tests.unit.lean_determination.scenes import NO_UB, Scene
 
 K = ModelErrorKind
+E = RunEnding
 UNIT = "src/row.c"
 #: Another file that compiles the same lines, as if they were in a header.
 SECOND = "src/other.c"
@@ -231,7 +233,8 @@ class Build:
             allowed, holds, outcome = True, True, "ok i 0"
         tag, site = self.runner.sites[module]
         occurs = self.runner.occurs if outcome.startswith("ok") else "0" * len(self.runner.occurs)
-        text = f"{cid} {allowed:d}{within} {holds:d} {occurs}- {outcome.format(tag=tag, site=site)}\n"
+        mark, outcome = ("!", outcome[2:]) if outcome.startswith("! ") else ("-", outcome)
+        text = f"{cid} {allowed:d}{within} {holds:d} {occurs}{mark} {outcome.format(tag=tag, site=site)}\n"
         text += f"{cid}~ 0 0 - {outcome.format(tag=tag, site=site)}\n" if outcome.startswith("ub") else ""
         if self.runner.filled is not None and outcome.startswith("ok") and not holds:
             allowed, holds, outcome = self.runner.filled(far, room, n)
@@ -267,6 +270,7 @@ def comparer(tmp: Path, *, lean: Lean = lean, native: Native = native, occurs: s
 
     The native function sees the ``item`` of the second file as ``other``.
 
+    An outcome of ``lean`` that starts with ``!`` is one in which a heap request failed.
     ``another_pick`` answers for the runs in which open results are something else, and ``filled`` for
     those in which every byte of the input has a value.
     """
@@ -294,17 +298,17 @@ def comparer(tmp: Path, *, lean: Lean = lean, native: Native = native, occurs: s
     return result
 
 
-def question(tmp: Path, *, role: FunctionRole = FunctionRole.INTERNAL, kind: K | None = K.OUT_OF_BOUNDS_READ, line: int = 2,
+def question(tmp: Path, *, role: FunctionRole = FunctionRole.INTERNAL, kind: K | E = K.OUT_OF_BOUNDS_READ, line: int = 2,
              entry: bool = False, limited: str = "", other: str = "", other_role: FunctionRole = FunctionRole.INTERNAL,
              **settings: Any) -> Question:
-    """Without a ``kind`` the claim is that a call never ends. ``limited`` names a function for which the contract has a limit that only a confirmation has to keep.
+    """``limited`` names a function for which the contract has a limit that only a confirmation has to keep.
 
     With ``other``, the statement also covers the ``item`` that the second file compiles to.
     """
     target = Target()
     row = claim(target, locations=(SourceLocation(UNIT, line),))
-    frozen = replace(freeze(target, row), function_id="item", model_functions=("item",), claimed_error_kinds=(kind,) if kind else (),
-                     statement=STATEMENT)
+    frozen = replace(freeze(target, row), function_id="item", model_functions=("item",), claimed_error_kinds=(kind,) if isinstance(kind, K) else (),
+                     claimed_endings=(kind,) if isinstance(kind, E) else (), statement=STATEMENT)
     base: ModelFunction = target.manifest.functions[0]
     functions = tuple(replace(base, function_id=name, linkage_name="item", qualified_name="item", unit=unit,
                               source_path=UNIT, start_line=1, end_line=3)
@@ -380,12 +384,63 @@ def test_an_uninitialized_read_needs_the_memory_build() -> None:
     assert (found.kind, found.reproduced, found.memory_build) == (K.UNINITIALIZED_READ, True, True)
 
 
-def test_running_out_of_memory_under_the_test_limit_is_not_a_reproduction() -> None:
-    def thrown(what: str) -> Failure:
-        run = Run("threw", what)
-        return examine(run, None, run, Case(0, frozenset(), frozenset(), lambda site: None), ())
+def stopped_itself(line: int = 2, above: tuple[tuple[str, str, int], ...] = (), *, tool: str = "asan") -> Run:
+    """A native run that ended the program at a line, or in what the line called."""
+    run = report("ABRT on unknown address 0x03e800000001", line, tool=tool, above=above)
+    return replace(run, report=run.report | {"state": ""})
 
-    assert (thrown("St13runtime_error").reproduced, thrown("St9bad_alloc").reproduced) == (True, False)
+
+def ended(run: Run, native: Run, *, refused: bool = False, noreturn: str = "die") -> Failure:
+    """How a claimed abort looks. The function ``noreturn`` never returns."""
+    case = Case(0, frozenset(), frozenset(), lambda site: ("/target/src/row.c", 2))
+    return examine(run, None, native, case, (), endings=(E.ABORTS,), refused=refused, noreturn=lambda name: name == noreturn)
+
+
+ABORTED = Run("aborted", "abort")
+#: A function of the target that prints a message and stops the program.
+DIE = (("abort", "/lib/x86_64-linux-gnu/libc.so.6", 0), ("die", "/target/src/die.c", 4))
+
+
+def test_an_abort_belongs_to_the_line_that_decided_to_stop() -> None:
+    failure = ended(ABORTED, stopped_itself(above=DIE))
+    assert (failure.kind, failure.ending, failure.place, failure.reproduced) == (None, E.ABORTS, ("src/row.c", 2), True)
+    # If ``die`` may return, it made the decision itself.
+    assert ended(ABORTED, stopped_itself(above=DIE), noreturn="").place == ("src/die.c", 4)
+
+
+def test_an_abort_without_a_line_is_no_reproduction() -> None:
+    # A caller of that function has a line, but it is not known whether it is the one.
+    unknown = ended(ABORTED, stopped_itself(9, above=(("item", "/target/src/row.c", 0),)))
+    assert (unknown.place, unknown.reproduced, unknown.ending) == (None, False, E.ABORTS)
+    assert "does not say where" in unknown.observation
+
+
+def test_a_regular_exit_is_no_abort() -> None:
+    failure = ended(Run("aborted", "exit"), stopped_itself(tool="exit"))
+    assert (failure.ending, failure.reproduced) == (None, False)
+    assert "regular exit" in failure.observation
+
+
+def test_a_trap_is_an_abort_only_where_the_model_has_it() -> None:
+    trap = Run("ub", kind="trap", site=("row.item", 0))
+    failure = ended(trap, stopped_itself())
+    assert (failure.kind, failure.ending, failure.place, failure.reproduced) == (None, E.ABORTS, ("src/row.c", 2), True)
+    for other in (stopped_itself(3), stopped_itself(tool="exit"), Run("ok")):
+        assert not ended(trap, other).reproduced
+
+
+def test_running_out_of_memory_under_the_test_limit_is_not_a_reproduction() -> None:
+    thrown, wrong = Run("threw", "St9bad_alloc"), Run("ok", values=[("i", 0)])
+    for run, native in ((thrown, thrown), (wrong, wrong), (ABORTED, stopped_itself())):
+        assert ended(run, native).reproduced
+        failure = ended(run, native, refused=True)
+        assert not failure.reproduced and "Memory ran out" in failure.observation
+    # A missing check of the result is a fault of the code, whatever the limit was.
+    crash = report("SEGV on unknown address 0x000000000000", access="read")
+    null = Run("ub", kind="nullDeref", site=("row.item", 0))
+    missed = examine(null, null, crash, Case(0, frozenset(), frozenset(), lambda site: ("/target/src/row.c", 2)),
+                     (K.NULL_DEREFERENCE,), refused=True)
+    assert (missed.kind, missed.reproduced) == (K.NULL_DEREFERENCE, True)
 
 
 # -- the search
@@ -566,6 +621,52 @@ def test_the_statement_decides_whether_an_exception_breaks_it(tmp_path: Path) ->
     assert ended("accepted", True).failing == 0
 
 
+def ending(kind: K | E, how: str, native: Run, tmp: Path, *, least: int = 0, **settings: Any) -> SearchResult:
+    """A search when ``item`` ends like this from ``n = least`` on."""
+    def ends(far: bool, room: int, n: int) -> tuple[bool, bool, str]:
+        return (True, False, how) if n >= least else (True, True, "ok i 0")
+
+    return search(question(tmp, kind=kind, lean=ends, native=lambda *_: native, **settings), FEW)
+
+
+def test_a_claimed_abort_is_confirmed_at_its_line(tmp_path: Path) -> None:
+    ir = IR.replace("!llvm.dbg.cu", "declare void @die() #0\n\nattributes #0 = { noreturn }\n\n!llvm.dbg.cu", 1)
+    result = ending(E.ABORTS, "aborted abort", stopped_itself(above=DIE), tmp_path, ir=ir)
+    example = result.counterexample
+    assert result.as_claimed and example is not None and example.site is not None and example.native is not None
+    assert (example.model_error, example.ending, example.site.start_line, example.site.function) == (None, E.ABORTS, 2, "item")
+    assert example.native.reproduced and "also stopped" in example.native.observation
+
+
+@pytest.mark.parametrize(("kind", "how", "native", "line"), (
+    (E.ABORTS, "aborted abort", stopped_itself(), 6),
+    (E.ABORTS, "aborted exit", stopped_itself(tool="exit"), 2),
+    (E.ABORTS, "! aborted abort", stopped_itself(), 2),
+    (E.ABORTS, "threw St13runtime_error", Run("threw", "St13runtime_error"), 2),
+    (E.THROWS, "aborted abort", stopped_itself(), 2),
+    (K.OUT_OF_BOUNDS_READ, "aborted abort", stopped_itself(), 2),
+), ids=("line", "exit", "memory", "exception", "abort", "fault"))
+def test_another_ending_than_the_claimed_one_confirms_nothing(tmp_path: Path, kind: K | E, how: str, native: Run,
+                                                              line: int) -> None:
+    result = ending(kind, how, native, tmp_path, line=line)
+    assert result.failing and not result.as_claimed
+    assert not result.disagreements
+
+
+def test_an_exception_is_known_by_the_function_that_let_it_out(tmp_path: Path) -> None:
+    def thrown(role: FunctionRole) -> SearchResult:
+        return ending(E.THROWS, "threw St13runtime_error", Run("threw", "St13runtime_error"), tmp_path / role, role=role,
+                      entry=role is FunctionRole.INTERNAL)
+
+    direct, inner = thrown(FunctionRole.ENTRY), thrown(FunctionRole.INTERNAL)
+    for result, level in ((direct, ReproductionLevel.COMPONENT_ENTRY), (inner, ReproductionLevel.FUNCTION_HARNESS)):
+        example = result.counterexample
+        assert result.as_claimed and example is not None and example.site is not None and example.native is not None
+        assert (example.ending, example.native.level) == (E.THROWS, level)
+        assert (example.site.start_line, example.site.end_line, example.site.function) == (1, 3, "item")
+    assert not direct.entry_notes and "does not say where an exception was thrown" in inner.entry_notes[0]
+
+
 @pytest.mark.parametrize("outcome", ("fuel", "stuck - 0 unknown call"), ids=("fuel", "stuck"))
 def test_a_run_without_an_answer_breaks_nothing(tmp_path: Path, outcome: str) -> None:
     result = search(question(tmp_path, lean=lambda *_: (True, False, outcome)), FEW)
@@ -600,6 +701,17 @@ def test_the_statement_file_reaches_lean_unchanged(tmp_path: Path) -> None:
     asked = question(tmp_path)
     search(asked, FEW)
     assert asked.comparer.build.texts["Determination.T"] == STATEMENT.source
+
+
+def test_the_modules_that_a_statement_imports_reach_lean_too(tmp_path: Path) -> None:
+    asked = question(tmp_path)
+    rendered = Scene.of("readable(p, 4)").statement(NO_UB)
+    assert rendered.modules
+    start = SimpleNamespace(key=(UNIT, "item"), space="Determination.T", statement=rendered)
+    with pytest.raises(C.NotRun, match="no answer"):
+        C.evaluate(asked.comparer, start, {})
+    texts = asked.comparer.build.texts
+    assert {row.name: texts[row.name] for row in rendered.modules} == {row.name: row.source for row in rendered.modules}
 
 
 def test_a_statement_that_lean_rejects_gives_only_a_reason(tmp_path: Path) -> None:
@@ -979,7 +1091,7 @@ def out_of_time(code: int = 1024) -> Run:
 
 def looping(tmp: Path, *, lean: Lean | None = None, native: Native = lambda *_: out_of_time()) -> Question:
     """A claim that ``item`` never ends. The model of its variant goes on and on."""
-    asked = question(tmp, kind=None, native=native, lean=lean or (
+    asked = question(tmp, kind=E.NEVER_ENDS, native=native, lean=lean or (
         lambda far, room, n: (room > n, not far, "fuel" if far else "ok i 0")))
     (tmp / "source" / UNIT).write_text(SOURCE.replace("  return row[n];", "  while (n > 99) n--; return row[n];"))
     return asked
@@ -991,7 +1103,7 @@ def test_a_variant_that_never_ends_makes_the_statement_fail(tmp_path: Path, comp
     result = sensitivity(asked, FEW)
     check = result.check
     assert check is not None and check.native is not None
-    assert (check.statement_fails, check.model_error, check.native.reproduced) == (True, None, True)
+    assert (check.statement_fails, check.model_error, check.ending, check.native.reproduced) == (True, None, E.NEVER_ENDS, True)
     assert check.description.startswith(f"{UNIT}:2: ") and check.description.endswith(", `--` removed")
     assert "after 500 rounds of a loop, and the native run used up its 5 seconds" in check.native.observation
     assert len(ran) == C.ENDLESS_RUNS
@@ -1010,6 +1122,21 @@ def test_a_variant_that_may_end_gives_no_check(tmp_path: Path, compiled: Any, se
     result = sensitivity(looping(tmp_path, **settings), replace(FEW, edits=2))
     assert result.check is None
     assert {a.result for a in result.attempts} == {why}
+
+
+@pytest.mark.parametrize(("kind", "how", "native", "put_in"), (
+    (E.ABORTS, "aborted abort", stopped_itself(), "__builtin_abort();"),
+    (E.THROWS, "threw i", Run("threw", "i"), "throw 0;"),
+), ids=("abort", "exception"))
+def test_a_variant_that_stops_the_program_makes_the_statement_fail(tmp_path: Path, compiled: Any, kind: E, how: str,
+                                                                   native: Run, put_in: str) -> None:
+    compiled(FAR)
+    asked = question(tmp_path, kind=kind, native=lambda *_: native,
+                     lean=lambda far, room, n: (True, not far, how if far else "ok i 0"))
+    check = sensitivity(asked, FEW).check
+    assert check is not None and check.native is not None
+    assert (check.model_error, check.ending, check.native.reproduced) == (None, kind, True)
+    assert check.description == f"{UNIT}:2: `{put_in}` put in"
 
 
 def test_a_call_that_takes_too_long_is_no_counterexample(tmp_path: Path) -> None:
@@ -1087,10 +1214,11 @@ GUARDED = """int checked_sum(unsigned n, const int *p) {
 """
 
 
-def proposed(line: int, *kinds: K, text: str = GUARDED, endless: bool = False) -> list[Edit]:
+def proposed(line: int, *kinds: K | E, text: str = GUARDED) -> list[Edit]:
     base = Target().manifest.functions[0]
     row = replace(base, function_id="f", source_path=UNIT, start_line=1, end_line=text.count("\n"))
-    return list(candidate_edits({UNIT: text}, [row], [SourceLocation(UNIT, line)], kinds, endless))
+    return list(candidate_edits({UNIT: text}, [row], [SourceLocation(UNIT, line)], [k for k in kinds if isinstance(k, K)],
+                                [k for k in kinds if isinstance(k, E)]))
 
 
 def test_checks_on_the_claimed_values_are_removed_before_faults_are_put_in() -> None:
@@ -1120,13 +1248,35 @@ def test_repeated_code_that_spans_lines_moves_no_other_line() -> None:
     assert all(edit.apply(text).splitlines()[4:] == text.splitlines()[4:] for edit in edits)
 
 
+def test_a_check_that_should_stop_the_program_is_made_to_fail() -> None:
+    text = "int f(int n) {\n  assert(n > 4 && n);\n  if (n < 9)\n    abort();\n  return n;\n}\n"
+    assert [e.what for e in proposed(2, E.ABORTS, text=text)][:2] == ["`n > 4 && n` replaced by `(0)`", "`__builtin_abort();` put in"]
+    assert "`n < 9` replaced by `1`" in [e.what for e in proposed(4, E.ABORTS, text=text)]
+    # Without the claimed check nothing stops, and with 0 as its first number this one still holds.
+    whats = [e.what for e in proposed(3, E.ABORTS)]
+    assert whats[0] == "`__builtin_abort();` put in" and not any("((void)0)" in what for what in whats)
+
+
+@pytest.mark.parametrize(("line", "at"), (
+    ("for (int i = 0; i < n; i++) p[i] = 0;", ("", "for (int i = 0; i < n; i++) ")),
+    ("int v[] = {n, 1}; use(v);", ("", "int v[] = {n, 1}; ")),
+    ("if (n) { go(p); } else stop(p);", ("", "if (n) { ", "if (n) { go(p); } else ")),
+    ("if (n) stop(p);", ("", "if (n) ")),
+    ("each(p, [&] { go(p); });", ("", "each(p, [&] { ")),
+), ids=("for", "braces", "else", "if", "lambda"))
+def test_a_statement_is_put_in_only_where_one_can_start(line: str, at: tuple[str, ...]) -> None:
+    text = f"void f(char *p, int n) {{\n{line}\n}}\n"
+    made = [e.apply(text).splitlines()[1] for e in proposed(2, E.ABORTS, text=text) if e.what == "`__builtin_abort();` put in"]
+    assert made == [f"{before}__builtin_abort(); {line.removeprefix(before)}" for before in at]
+
+
 def loop_edits(body: str, line: int = 2) -> list[str]:
     """What a file with a function of these lines becomes with each edit that could make a loop endless.
 
     Each edit also puts something in the loop's test that keeps an optimizer from deleting the loop.
     """
     text = f"void f(char *p, int n) {{\n{body}\n}}\n"
-    edits = proposed(line, text=text, endless=True)
+    edits = proposed(line, E.NEVER_ENDS, text=text)
     assert all(e.kind is VariantKind.SEEDED_FAULT for e in edits)
     on = "__extension__ ({ volatile char on = 1; on; })"
     assert all(e.apply(text).count(on) == 1 and e.apply(text).count("\n") == text.count("\n") for e in edits)

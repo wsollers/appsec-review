@@ -14,6 +14,7 @@ from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.counterexample import NotRun, evaluate
 from appsec_review.lean.determination.dependencies import DecisionState
 from appsec_review.lean.determination.facts import misfiled_state
+from appsec_review.lean.determination.helper_module import shared_modules
 from appsec_review.lean.determination.libraries import LibraryDescriptions
 from appsec_review.lean.determination.library_module import library_module, stand_in_statement
 from appsec_review.lean.determination.member_bounds import unseen
@@ -50,7 +51,7 @@ def without_calls(*needs: str) -> Scene:
 def test_statement_is_about_every_meaning_and_behaviour_that_fit_the_descriptions() -> None:
     statement = calling("box(b)", "box(q)", "apart(box(b), box(q))", calls=("add", "empty")).statement(ensures("count(b) ≤ 9"))
     source = statement.source
-    assert statement.imports == ("CxxModel", "Model.t.parse", MODULE)
+    assert statement.imports == ("CxxModel", shared_modules()[0][0], "Model.t.parse", MODULE)
     assert definition(source, "statement").splitlines()[1:] == [
         f"  ∀ {WORLD}, Outside {LIB} ext' → ∀ (mem' : CxxModel.Mem) (b : CxxModel.Ptr) (q : CxxModel.Ptr) (n : BitVec 64), "
         f"Allowed {LIB} mem' b q n →",
@@ -81,26 +82,29 @@ def test_library_named_only_in_a_condition_is_part_of_the_statement(need: str) -
 @pytest.mark.parametrize("need", ["string(b)", "has_text(b)"])
 def test_word_that_every_library_has_needs_no_library(need: str) -> None:
     statement = without_calls(need).statement(NO_UB)
-    assert statement.imports[-1] == "CxxObjects" and [row.name for row in statement.modules] == ["CxxObjects"]
+    assert statement.imports[-1] == "CxxObjects"
+    assert [row.name for row in statement.modules] == [shared_modules()[0][0], "CxxObjects"]
     assert LIB not in statement.source
     # Together with a library, that library's module brings the definitions.
     both = without_calls(need, "box(q)").statement(NO_UB)
-    assert both.imports[-1] == MODULE and [row.name for row in both.modules] == ["CxxObjects", MODULE]
+    assert both.imports[-1] == MODULE
+    assert [row.name for row in both.modules] == [shared_modules()[0][0], "CxxObjects", MODULE]
 
 
 def test_statement_brings_the_modules_it_needs() -> None:
     scene = calling("box(b)", "box(q)")
     frozen = scene.frozen(CLAIM)
     statement = frozen.statement
-    assert [row.name for row in statement.modules] == ["CxxObjects", MODULE]
+    assert [row.name for row in statement.modules] == [shared_modules()[0][0], "CxxObjects", MODULE]
     assert statement.modules == stand_in_statement(*box()).modules
     assert statement.sources == {**{row.name: row.source for row in statement.modules}, statement.module: statement.source}
     assert closed(frozen) == frozen
     with pytest.raises(ValueError, match="two modules of the same name"):
         LeanStatement.from_mapping(plain(replace(statement, modules=statement.modules * 2)), "statement")
     with pytest.raises(ValueError, match="not what its property and contract render to"):
-        changed = replace(statement.modules[1], source=f"{statement.modules[1].source}\n-- changed")
-        scene.reading(CLAIM, replace(frozen, statement=replace(statement, modules=(statement.modules[0], changed))))
+        *others, last = statement.modules
+        changed = replace(last, source=f"{last.source}\n-- changed")
+        scene.reading(CLAIM, replace(frozen, statement=replace(statement, modules=(*others, changed))))
 
 
 def test_statement_about_unknown_contents_is_not_run_on_inputs() -> None:

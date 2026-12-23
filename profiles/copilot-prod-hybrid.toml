@@ -6,7 +6,7 @@
 #   360s timeout, Attempt-2 reasoning step-down + Attempt-3 / cyber-refusal gemini-4-hydrogen high failover):
 #   affirmative vulnerability and control-gap discovery, hunt planning, inside-out code dissection,
 #   lead reconciliation, adjudication judging, PoC generation, and remediation writing.
-# - claude-sonnet-5.5 (high, <=200K context tier / 32768 output, 300s timeout): blind independent
+# - claude-sonnet-5.5 (high, <=200K context tier / 64000 output, 300s timeout): blind independent
 #   verification across a distinct 3rd model family from both Google gemini-4-neon and OpenAI gpt-6.3-astra
 #   so model_distinct == True and ship_blocking eligibility hold across Club and Lane A/B claims.
 # - gpt-6.3-astra (high, standard <=256K context tier): fast non-discovery target/build planning, post-build
@@ -137,7 +137,7 @@ provider = "copilot-sdk"
 model = "claude-sonnet-5.5"
 reasoning = "high"
 max_input_tokens = 200000
-max_output_tokens = 32768
+max_output_tokens = 64000
 max_queries = 24
 max_turns = 4
 timeout_seconds = 300
@@ -289,15 +289,17 @@ provider = "copilot-sdk"
 model = "claude-sonnet-5.5"
 reasoning = "high"
 max_input_tokens = 200000
-max_output_tokens = 32768
+max_output_tokens = 64000
 max_queries = 0
 max_turns = 2
 timeout_seconds = 360
 
 [jobs.job_lean_fact_proof.settings]
+workers = 8
 total_seconds = 43200
 
 [jobs.job_lean_determination.settings]
+workers = 8
 total_seconds = 43200
 
 [jobs.job_lean_determination.settings.models.default]

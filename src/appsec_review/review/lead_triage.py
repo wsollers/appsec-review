@@ -45,7 +45,8 @@ from uuid import uuid4
 
 from appsec_review.inference.cyber_filter import is_json_embedded_cyber_refusal
 from appsec_review.inference.errors import (
-    CopilotRoutingError, ExecutionLimit, FailureCategory, ModelOutputError, ModelTokenCapExceeded, ProviderError,
+    CopilotRoutingError, ExecutionLimit, FailureCategory, ModelOutputError, ModelTokenCapExceeded,
+    PromptLimitExceeded, ProviderError,
 )
 from appsec_review.runtime import execution_safety as safety
 from appsec_review.inference.execution import (
@@ -1365,6 +1366,8 @@ def _converse(request: Any, group: Sequence[_Pending], *, infer: Callable[..., A
             result = exc.result if isinstance(exc.result, ModelResult) else None
         except ExecutionLimit as exc:
             attempt["error"] = exc.code
+            if isinstance(exc, PromptLimitExceeded):
+                attempt["over_cap"] = {"dimension": exc.dimension, "tokens": exc.tokens, "cap": exc.cap}
             return None, attempts, "triage_failed:budget", execution.calls
         except CopilotRoutingError as exc:
             if safety.active() or exc.__cause__ is not None:

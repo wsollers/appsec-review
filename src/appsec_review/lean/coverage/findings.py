@@ -11,6 +11,7 @@ from appsec_review.jobs.artifacts import (
 )
 from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.claims import Claim, ClaimSet
+from appsec_review.lean.determination.helper_module import with_definitions
 from appsec_review.lean.determination.identity import DocumentRef
 from appsec_review.lean.determination.inventory import CallGraph
 from appsec_review.lean.determination.proposition import FrozenProposition
@@ -63,11 +64,12 @@ def _statement(item: Parsed[FrozenProposition], functions: _Functions, inputs: I
                    f"the statement was written for contract {record.contract.id} in a version that is not readable here")
     return {
         "record": plain(record.ref), "component": component, "contract": plain(record.contract),
-        "model": plain(record.model), "lean_statement": record.statement.source,
+        "model": plain(record.model), "lean_statement": with_definitions(record.statement),
         "lean_constant": f"{record.statement.module}.{record.statement.constant}",
         "statement_sha256": record.statement_sha256, "in_words": list(record.reading), "function_id": record.function_id,
         "other_versions": list(record.other_versions), "model_functions": list(record.model_functions),
         "property": plain(record.property), "claimed_error_kinds": plain(record.claimed_error_kinds),
+        "claimed_endings": plain(record.claimed_endings),
         "precondition_ids": list(record.precondition_ids), "assumption_ids": list(record.assumption_ids),
         "disputed_assumption_ids": list(record.disputed_assumption_ids), "source": item.source,
     }
