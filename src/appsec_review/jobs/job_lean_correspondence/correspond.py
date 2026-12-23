@@ -3,7 +3,8 @@
 A record is kept, unmodified, while nothing it depends on has changed. The other modeled functions
 are compared with the native code in small groups of one compiled unit. A group that fails is split
 and tried again, so a function that breaks the comparison does not take the others with it. When the
-time is used up, the functions not reached get a record that says so.
+time is used up, the functions not reached get a record that says so. A comparison that this run made for
+another contract is used again where it would give the same result.
 
 A comparison also shows whether the descriptions of functions outside the model fit what those functions
 did. When that is not known for a kept record, its function is compared again. The record stays, unless
@@ -13,6 +14,7 @@ from __future__ import annotations
 
 from collections import Counter, deque
 from collections.abc import Callable, Iterable, Mapping, Sequence
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 import time
 from typing import Any, Protocol
@@ -33,6 +35,7 @@ from appsec_review.lean.extract.inventory import printable
 from appsec_review.lean.extract.library import Key
 
 from .described import LATER, Described, descriptions, from_comparison, not_run, still_stands
+from .shared import ContractComparisons, Origin
 
 _GONE = {UpkeepAction.REMOVED: Disposition.RETIRED, UpkeepAction.UNTRACEABLE: Disposition.UNTRACEABLE}
 
@@ -52,6 +55,10 @@ class Comparisons(Protocol):
         """The compiled unit and linker name of a function, or ``ModelMismatch``."""
 
     def compare(self, unit: str, symbols: Sequence[str]) -> list[Comparison]: ...
+
+    @property
+    def notes(self) -> Sequence[str]:
+        """What made the results so far weaker without preventing them."""
 
 
 @dataclass(frozen=True)
@@ -79,8 +86,10 @@ class ComponentRound:
     records: dict[str, FunctionCorrespondence] = field(default_factory=dict)
     kept: tuple[str, ...] = ()
     items: tuple[RoundItem, ...] = ()
-    #: What each new record rests on, by digest.
-    transcripts: dict[str, str] = field(default_factory=dict)
+    #: Functions whose result comes from a comparison that this run made for another contract.
+    taken: dict[str, Origin] = field(default_factory=dict)
+    #: What made the evidence weaker without preventing a comparison.
+    notes: tuple[str, ...] = ()
     #: Functions whose comparison did not run to its end, by function ID, with the reason.
     failed: dict[str, str] = field(default_factory=dict)
     #: Functions the manifest and the comparison have different models of.
@@ -103,12 +112,15 @@ class ComponentRound:
 
 @dataclass
 class _Results:
-    """Where the outcome of a comparison goes. A kept record with a result gives way only to a disagreement."""
+    """Where the outcome of a comparison goes. A kept record with a result gives way only to a disagreement.
+
+    ``keep`` gets each transcript with its digest at once, because together they can be larger than the memory."""
 
     state: DecisionState
     harness: Harness
     out: ComponentRound
     rows: Mapping[str, Described]
+    keep: Callable[[str, str], None]
 
     def done(self, name: str, result: Comparison, extra_ms: int = 0) -> None:
         """``extra_ms`` is the time of failed attempts, which the comparison library does not know about."""
@@ -125,10 +137,10 @@ class _Results:
             record, spent = _timed(correspondence(self.state, name, result, self.harness), extra_ms), 0
         found = [from_comparison(self.state, self.harness, self.rows[item], record, result, cost)
                  for item, cost in self._missing(name, record, spent)]
+        if result.transcript:
+            self.keep(result.transcript_sha256, result.transcript)
         out.records[name] = record
         out.described |= {row.tests_id: row for row in found}
-        if result.transcript:
-            out.transcripts[result.transcript_sha256] = result.transcript
 
     def _gives_way(self, name: str, result: Comparison) -> bool:
         tested = self.out.records[name].tested
@@ -178,63 +190,6 @@ def _halves(group: _Group) -> list[_Group]:
     rows = list(group.functions.items())
     middle = (len(rows) + 1) // 2
     return [_Group(group.unit, dict(part)) for part in (rows[:middle], rows[middle:]) if part]
-
-
-class _Comparing:
-    def __init__(self, comparisons: Comparisons, budget: Budget, results: _Results) -> None:
-        self.comparisons, self.budget, self.results = comparisons, budget, results
-        self.spent: Counter[str] = Counter()
-        self.why: dict[str, str] = {}
-        self.without_image: dict[str, str] = {}
-        self.not_reached: list[str] = []
-
-    def run(self, group: _Group) -> list[_Group]:
-        """Compare one group. Returns what has to be tried again."""
-        clock = self.budget.clock
-        start, failure, image = clock(), "", ""
-        results: dict[str, Comparison] = {}
-        try:
-            results = {r.key[1]: r for r in self.comparisons.compare(group.unit, sorted(group.functions))}
-        except Exception as e:  # noqa: BLE001 - whatever went wrong, the other groups must still run
-            failure = f"{type(e).__name__}: {e}"
-            image = str(e) if isinstance(e, ImageNotUsable) else ""
-        share = round((clock() - start) * 1000 / len(group.functions))
-        again: dict[str, str] = {}
-        for symbol, name in group.functions.items():
-            self.without_image.pop(name, None)
-            if image:
-                self.without_image[name] = image
-            why = failure or "the comparison returned nothing for this function"
-            if symbol in results:
-                try:
-                    self.results.done(name, results[symbol], self.spent[name])
-                    continue
-                except Exception as e:  # noqa: BLE001
-                    why = f"{type(e).__name__}: {e}"
-            self.spent[name] += share
-            self.why[name], again[symbol] = why, name
-        if len(group.functions) == 1:
-            for name in again.values():
-                if self.results.open(name, f"the comparison did not finish: {self.why[name]}", self.spent[name]):
-                    self.results.out.failed[name] = self.why[name]
-            return []
-        if failure:
-            return _halves(group)
-        return [_Group(group.unit, {symbol: name}) for symbol, name in again.items()]
-
-    def all(self, groups: Iterable[_Group]) -> None:
-        queue = deque(groups)
-        while queue:
-            group = queue.popleft()
-            if not self.budget.used_up:
-                queue.extend(self.run(group))
-                continue
-            for name in group.functions.values():
-                why = self.budget.not_reached
-                if name in self.why:
-                    why += f"; an earlier attempt together with other functions failed: {self.why[name]}"
-                if self.results.open(name, why, self.spent[name]):
-                    self.not_reached.append(name)
 
 
 def _timed(record: FunctionCorrespondence, extra_ms: int) -> FunctionCorrespondence:
@@ -289,72 +244,189 @@ def _items(out: ComponentRound, planned: dict[str, UpkeepItem]) -> tuple[RoundIt
             assert item is not None
             how, reason = _GONE.get(item.action, Disposition.INVALIDATED), item.reason
             changes, previous, cost = item.changes, item.previous, Cost(cost_microusd=0)
+        if origin := out.taken.get(name):
+            reason += "; its calls were checked with a comparison" if name in out.kept else "; the comparison was"
+            reason += (f" made for contract {origin.contract_id} in this run, whose transcript is in "
+                       f"{origin.folder}/transcripts")
         rows.append(RoundItem(ItemKind.CORRESPONDENCE, name, how, reason, changes, None, None, previous,
                               record.ref if record else None, cost))
     return tuple(rows)
 
 
-def update_component(state: DecisionState, harness: Harness, start: Callable[[], Comparisons], budget: Budget,
-                     previous: CorrespondencePart | None = None) -> ComponentRound:
-    """A record for every modeled function of the manifest.
+class ComponentUpdate:
+    """Makes a record for every modeled function of the manifest, in one or more passes.
 
     ``start`` prepares the comparison. It is called only when some function needs one and time is left.
+    ``shared`` has what other contracts compared in this run.
     """
-    if state.native_environment_sha256 != harness.sha256:
-        raise ValueError("the decision state names a different native environment")
-    planned: dict[str, UpkeepItem] = {}
-    kept: dict[str, FunctionCorrespondence] = {}
-    saved: dict[str, DescriptionTests] = {}
-    if previous is not None:
-        if previous.contract.contract_id != state.contract.contract_id:
-            raise ValueError(f"the previous round is about {previous.contract.contract_id}")
-        records = (*previous.correspondences, *previous.kept_correspondences)
-        items, kept = plan_correspondences(records, previous.inventory, state)
-        planned = {item.subject: item for item in items}
-        saved = {row.tests_id: row for row in previous.description_tests}
-    out = ComponentRound(records=dict(kept), kept=tuple(sorted(kept)))
-    results = _Results(state, harness, out, descriptions(state))
-    unknown = _carry_over(results, saved)
-    modeled = [row for row in state.manifest.functions if row.modeled]
-    # The records of the first ones already count, although a description they rest on may be wrong.
-    todo = [*_order(state, (row for row in modeled if row.function_id in unknown)),
-            *_order(state, (row for row in modeled if row.function_id not in kept))]
-    if todo and budget.used_up:
-        # Preparing the comparison takes minutes, and nothing could be compared afterwards.
-        out.not_reached = out.unfinished = tuple(sorted(
-            row.function_id for row in todo if results.open(row.function_id, budget.not_reached)))
-    elif todo:
+
+    def __init__(self, state: DecisionState, harness: Harness, start: Callable[[], Comparisons],
+                 previous: CorrespondencePart | None, shared: ContractComparisons,
+                 keep: Callable[[str, str], None]) -> None:
+        if state.native_environment_sha256 != harness.sha256:
+            raise ValueError("the decision state names a different native environment")
+        self.state, self.start, self.shared = state, start, shared
+        self.planned: dict[str, UpkeepItem] = {}
+        kept: dict[str, FunctionCorrespondence] = {}
+        saved: dict[str, DescriptionTests] = {}
+        if previous is not None:
+            if previous.contract.contract_id != state.contract.contract_id:
+                raise ValueError(f"the previous round is about {previous.contract.contract_id}")
+            records = (*previous.correspondences, *previous.kept_correspondences)
+            items, kept = plan_correspondences(records, previous.inventory, state)
+            self.planned = {item.subject: item for item in items}
+            saved = {row.tests_id: row for row in previous.description_tests}
+        self.out = ComponentRound(records=dict(kept), kept=tuple(sorted(kept)))
+        self.results = _Results(state, harness, self.out, descriptions(state), keep)
+        unknown = _carry_over(self.results, saved)
+        #: Functions without a result so far.
+        self.left = {row.function_id: row for row in state.manifest.functions
+                     if row.modeled and (row.function_id not in kept or row.function_id in unknown)}
+        #: Why a function has no result although it was tried alone, or its model is another one.
+        self.failed: dict[str, str] = {}
+        self.mismatched: dict[str, str] = {}
+        self.blocked = ""
+        self.without_image: dict[str, str] = {}
+        #: The time and the reason of failed attempts.
+        self.spent: Counter[str] = Counter()
+        self.why: dict[str, str] = {}
+
+    @property
+    def waiting(self) -> list[ModelFunction]:
+        """The functions to compare, in order. The records of the first ones already count, although a description
+        they rest on may be wrong."""
+        rows = [row for name, row in self.left.items() if name not in self.failed and name not in self.mismatched]
+        return [*_order(self.state, (row for row in rows if row.function_id in self.out.kept)),
+                *_order(self.state, (row for row in rows if row.function_id not in self.out.kept))]
+
+    def take_over(self) -> None:
+        """Use what other contracts have compared by now, also for functions that failed here."""
+        for name, row in list(self.left.items()):
+            if name in self.mismatched:
+                continue
+            try:
+                if (made := self.shared.find(row)) is None:
+                    continue
+                self.results.done(name, made.result, self.spent[name])
+            except Exception:  # noqa: BLE001 - the function is then compared here, which reports what is wrong
+                continue
+            self.out.taken[name] = made.origin
+            self._settled(name)
+
+    def compare(self, budget: Budget) -> None:
+        """Take over what is known, then compare as many of the other functions as there is time for."""
+        self.take_over()
+        waiting = self.waiting
+        if not waiting or self.blocked or budget.used_up:
+            # Preparing the comparison takes minutes, and nothing could be compared afterwards.
+            return
         try:
-            comparisons = start()
+            comparisons = self.start()
         except Exception as e:  # noqa: BLE001 - kept records are still good
-            out.blocked = f"no comparison could start: {type(e).__name__}: {e}"
-            out.unfinished = tuple(sorted(row.function_id for row in todo if results.open(row.function_id, out.blocked)))
+            self.blocked = f"no comparison could start: {type(e).__name__}: {e}"
             if isinstance(e, ImageNotUsable):
-                out.without_image = {row.function_id: str(e) for row in todo}
-        else:
-            found = []
-            for row in todo:
+                self.without_image |= {row.function_id: str(e) for row in waiting}
+            return
+        found = []
+        for row in waiting:
+            try:
+                found.append((comparisons.key(row), row.function_id))
+            except ModelMismatch as e:
+                self.mismatched[row.function_id] = str(e)
+            except Exception as e:  # noqa: BLE001 - one function must not stop the others
+                self.failed[row.function_id] = f"{type(e).__name__}: {e}"
+        # What failed in a group of an earlier pass is tried alone.
+        queue = deque([*_groups((row for row in found if row[1] not in self.why), budget.group_size),
+                       *(_Group(unit, {symbol: name}) for (unit, symbol), name in found if name in self.why)])
+        while queue and not budget.used_up:
+            queue.extend(self._run(comparisons, queue.popleft(), budget.clock))
+
+    def _run(self, comparisons: Comparisons, group: _Group, clock: Callable[[], float]) -> list[_Group]:
+        """Compare one group. Returns what has to be tried again."""
+        start, failure, image, notes = clock(), "", "", len(comparisons.notes)
+        results: dict[str, Comparison] = {}
+        try:
+            results = {r.key[1]: r for r in comparisons.compare(group.unit, sorted(group.functions))}
+        except Exception as e:  # noqa: BLE001 - whatever went wrong, the other groups must still run
+            failure = f"{type(e).__name__}: {e}"
+            image = str(e) if isinstance(e, ImageNotUsable) else ""
+        share = round((clock() - start) * 1000 / len(group.functions))
+        weaker = tuple(comparisons.notes[notes:])
+        if weaker and len(group.functions) > 1:
+            # The part that is missing may be there for a function that is compared alone.
+            results, failure = {}, failure or weaker[-1]
+        elif weaker:
+            self.out.notes = tuple(dict.fromkeys((*self.out.notes, *weaker)))
+        again: dict[str, str] = {}
+        for symbol, name in group.functions.items():
+            self.without_image.pop(name, None)
+            if image:
+                self.without_image[name] = image
+            why = failure or "the comparison returned nothing for this function"
+            if symbol in results:
                 try:
-                    found.append((comparisons.key(row), row.function_id))
-                except Exception as e:  # noqa: BLE001 - one function must not stop the others
-                    why = str(e) if isinstance(e, ModelMismatch) else f"{type(e).__name__}: {e}"
-                    if results.open(row.function_id, why):
-                        (out.mismatched if isinstance(e, ModelMismatch) else out.failed)[row.function_id] = why
-            work = _Comparing(comparisons, budget, results)
-            work.all(_groups(found, budget.group_size))
-            out.not_reached, out.without_image = tuple(sorted(work.not_reached)), work.without_image
-            out.unfinished = tuple(sorted({*out.failed, *out.mismatched, *out.not_reached}))
-    out.items = _items(out, planned)
-    # Read every record back, so that one that breaks the format stops here and not in a later job.
-    for name, record in out.records.items():
-        if FunctionCorrespondence.from_mapping(record.to_dict()) != record:
-            raise ValueError(f"the record of {name} does not survive being written")
-    for name, tests in out.described.items():
-        if DescriptionTests.from_mapping(tests.to_dict()) != tests:
-            raise ValueError(f"the record of {name} does not survive being written")
-    for item in out.items:
-        RoundItem.from_mapping(plain(item), "item")
-    return out
+                    self.results.done(name, results[symbol], self.spent[name])
+                except Exception as e:  # noqa: BLE001
+                    why = f"{type(e).__name__}: {e}"
+                else:
+                    if not weaker:
+                        with suppress(Exception):  # Then the others compare it again.
+                            self.shared.add(self.left[name], results[symbol])
+                    self._settled(name)
+                    continue
+            self.spent[name] += share
+            self.why[name], again[symbol] = why, name
+        if len(group.functions) == 1:
+            self.failed |= {name: self.why[name] for name in again.values()}
+            return []
+        if failure:
+            return _halves(group)
+        return [_Group(group.unit, {symbol: name}) for symbol, name in again.items()]
+
+    def _settled(self, name: str) -> None:
+        for rows in (self.left, self.failed, self.without_image):
+            rows.pop(name, None)
+
+    def finish(self, budget: Budget) -> ComponentRound:
+        """The records, with one that says why for each function without a result."""
+        out = self.out
+        opened, not_reached = [], []
+        for name in self.left:
+            into: dict[str, str] | None = None
+            why = budget.not_reached
+            if name in self.mismatched:
+                into = out.mismatched
+                reason = why = self.mismatched[name]
+            elif name in self.failed:
+                into, why = out.failed, self.failed[name]
+                reason = f"the comparison did not finish: {why}" if name in self.why else why
+            elif self.blocked:
+                reason = self.blocked
+            else:
+                reason = why
+                if name in self.why:
+                    reason += f"; an earlier attempt together with other functions failed: {self.why[name]}"
+            if not self.results.open(name, reason, self.spent[name]):
+                continue
+            opened.append(name)
+            if into is not None:
+                into[name] = why
+            elif not self.blocked:
+                not_reached.append(name)
+        out.unfinished, out.not_reached = tuple(sorted(opened)), tuple(sorted(not_reached))
+        out.without_image = self.without_image
+        out.blocked = self.blocked if self.left.keys() - self.failed.keys() - self.mismatched.keys() else ""
+        out.items = _items(out, self.planned)
+        # Read every record back, so that one that breaks the format stops here and not in a later job.
+        for name, record in out.records.items():
+            if FunctionCorrespondence.from_mapping(record.to_dict()) != record:
+                raise ValueError(f"the record of {name} does not survive being written")
+        for name, tests in out.described.items():
+            if DescriptionTests.from_mapping(tests.to_dict()) != tests:
+                raise ValueError(f"the record of {name} does not survive being written")
+        for item in out.items:
+            RoundItem.from_mapping(plain(item), "item")
+        return out
 
 
 def _carry_over(results: _Results, saved: Mapping[str, DescriptionTests]) -> set[str]:
@@ -384,8 +456,9 @@ def round_gaps(contract_id: str, out: ComponentRound, unit_id: str) -> list[dict
     unchecked = [name for name in out.unchecked if name not in image]
     not_reached = [name for name in out.not_reached if name not in image]
     if out.blocked:
-        gaps.append(gap(GapCode.PRODUCER_BLOCKED, f"{len(out.unfinished) + len(out.unchecked)} functions were not "
-                        f"compared: {out.blocked}", contract_id, bool(image)))
+        blocked = {*out.unfinished, *out.unchecked} - out.failed.keys() - out.mismatched.keys()
+        gaps.append(gap(GapCode.PRODUCER_BLOCKED, f"{len(blocked)} functions were not compared: {out.blocked}",
+                        contract_id, bool(image)))
     elif image:
         gaps.append(gap(GapCode.PRODUCER_BLOCKED, f"{len(image)} functions were not compared, because an image could "
                         f"not be used: {'; '.join(sorted(set(image.values())))}", contract_id, True))

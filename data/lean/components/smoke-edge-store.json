@@ -31,7 +31,7 @@
         {
           "precondition_id": "cache-at-exit",
           "statement": "The map has no entry.",
-          "lean_expr": "ptr(this_ + 56) = null ∧ u64(this_ + 64) = 0 ∧ ((ptr(this_ + 40) = this_ + 88 ∧ u64(this_ + 48) = 1) ∨ (from_new(ptr(this_ + 40)) ∧ writable(ptr(this_ + 40), 104) ∧ u64(this_ + 48) = 13))",
+          "lean_expr": "ptr(this_ + 56) = null ∧ u64(this_ + 64) = 0 ∧ ((ptr(this_ + 40) = this_ + 88 ∧ u64(this_ + 48) = 1) ∨ (from_new(ptr(this_ + 40)) ∧ writable(ptr(this_ + 40), 104) ∧ separate(this_, 112, ptr(this_ + 40), 104) ∧ different_objects(this_, ptr(this_ + 40)) ∧ u64(this_ + 48) = 13))",
           "assumption_ids": [
             "cache-at-exit"
           ]
@@ -39,7 +39,7 @@
         {
           "precondition_id": "cache-policy",
           "statement": "policy_ points to a live CachePolicy with a text of at most 47 bytes.",
-          "lean_expr": "readable(ptr(this_ + 96), 64) ∧ aligned(ptr(this_ + 96), 8) ∧ terminated(ptr(this_ + 96)) ∧ strlen(ptr(this_ + 96)) ≤ 47 ∧ u64(ptr(this_ + 96) + 48) = strlen(ptr(this_ + 96)) ∧ separate(this_, 112, ptr(this_ + 96), 64)",
+          "lean_expr": "readable(ptr(this_ + 96), 64) ∧ aligned(ptr(this_ + 96), 8) ∧ terminated(ptr(this_ + 96)) ∧ strlen(ptr(this_ + 96)) ≤ 47 ∧ u64(ptr(this_ + 96) + 48) = strlen(ptr(this_ + 96)) ∧ separate(this_, 112, ptr(this_ + 96), 64) ∧ different_objects(this_, ptr(this_ + 96)) ∧ readable(ptr(this_ + 40), 8) ∧ different_objects(ptr(this_ + 40), ptr(this_ + 96)) ∧ (ptr(this_ + 56) = null ∨ (readable(ptr(this_ + 56), 72) ∧ different_objects(ptr(this_ + 56), ptr(this_ + 96)) ∧ (ptr(ptr(this_ + 56) + 40) = null ∨ (readable(ptr(ptr(this_ + 56) + 40), 1) ∧ different_objects(ptr(ptr(this_ + 56) + 40), ptr(this_ + 96))))))",
           "assumption_ids": [
             "cache-policy"
           ]
@@ -85,7 +85,7 @@
         {
           "precondition_id": "cache-policy",
           "statement": "policy_ points to a live CachePolicy with a text of at most 47 bytes.",
-          "lean_expr": "readable(ptr(this_ + 96), 64) ∧ aligned(ptr(this_ + 96), 8) ∧ terminated(ptr(this_ + 96)) ∧ strlen(ptr(this_ + 96)) ≤ 47 ∧ u64(ptr(this_ + 96) + 48) = strlen(ptr(this_ + 96)) ∧ separate(this_, 112, ptr(this_ + 96), 64)",
+          "lean_expr": "readable(ptr(this_ + 96), 64) ∧ aligned(ptr(this_ + 96), 8) ∧ terminated(ptr(this_ + 96)) ∧ strlen(ptr(this_ + 96)) ≤ 47 ∧ u64(ptr(this_ + 96) + 48) = strlen(ptr(this_ + 96)) ∧ separate(this_, 112, ptr(this_ + 96), 64) ∧ different_objects(this_, ptr(this_ + 96)) ∧ readable(ptr(this_ + 40), 8) ∧ different_objects(ptr(this_ + 40), ptr(this_ + 96)) ∧ (ptr(this_ + 56) = null ∨ (readable(ptr(this_ + 56), 72) ∧ different_objects(ptr(this_ + 56), ptr(this_ + 96)) ∧ (ptr(ptr(this_ + 56) + 40) = null ∨ (readable(ptr(ptr(this_ + 56) + 40), 1) ∧ different_objects(ptr(ptr(this_ + 56) + 40), ptr(this_ + 96))))))",
           "assumption_ids": [
             "cache-policy"
           ]
@@ -128,7 +128,7 @@
         {
           "precondition_id": "cache-entry",
           "statement": "The map has one entry, \"tmp:hot\".",
-          "lean_expr": "u64(this_ + 64) = 1 ∧ from_new(ptr(this_ + 56)) ∧ writable(ptr(this_ + 56), 72) ∧ aligned(ptr(this_ + 56), 8) ∧ separate(this_, 112, ptr(this_ + 56), 72) ∧ ptr(ptr(this_ + 56)) = null ∧ ptr(ptr(this_ + 56) + 8) = ptr(this_ + 56) + 24 ∧ u64(ptr(this_ + 56) + 16) = 7 ∧ u64(ptr(this_ + 56) + 24) = 0x00746f683a706d74",
+          "lean_expr": "u64(this_ + 64) = 1 ∧ from_new(ptr(this_ + 56)) ∧ writable(ptr(this_ + 56), 72) ∧ aligned(ptr(this_ + 56), 8) ∧ separate(this_, 112, ptr(this_ + 56), 72) ∧ different_objects(this_, ptr(this_ + 56)) ∧ ptr(ptr(this_ + 56)) = null ∧ ptr(ptr(this_ + 56) + 8) = ptr(this_ + 56) + 24 ∧ u64(ptr(this_ + 56) + 16) = 7 ∧ u64(ptr(this_ + 56) + 24) = 0x00746f683a706d74",
           "assumption_ids": [
             "cache-entry"
           ]
@@ -152,7 +152,7 @@
         {
           "precondition_id": "cache-blocks",
           "statement": "The object, the entry, its value and the buckets lie apart from each other.",
-          "lean_expr": "u64(ptr(this_ + 56) + 64) = 0xc5ecc4807c3b78c2 ∧ separate(this_, 112, ptr(this_ + 40), 104) ∧ separate(ptr(this_ + 56), 72, ptr(this_ + 40), 104) ∧ (ptr(ptr(this_ + 56) + 40) = null ∨ (separate(this_, 112, ptr(ptr(this_ + 56) + 40), distance(ptr(ptr(this_ + 56) + 40), ptr(ptr(this_ + 56) + 48))) ∧ separate(ptr(this_ + 56), 72, ptr(ptr(this_ + 56) + 40), distance(ptr(ptr(this_ + 56) + 40), ptr(ptr(this_ + 56) + 48))) ∧ separate(ptr(ptr(this_ + 56) + 40), distance(ptr(ptr(this_ + 56) + 40), ptr(ptr(this_ + 56) + 48)), ptr(this_ + 40), 104)))",
+          "lean_expr": "u64(ptr(this_ + 56) + 64) = 0xc5ecc4807c3b78c2 ∧ separate(this_, 112, ptr(this_ + 40), 104) ∧ different_objects(this_, ptr(this_ + 40)) ∧ separate(ptr(this_ + 56), 72, ptr(this_ + 40), 104) ∧ (ptr(ptr(this_ + 56) + 40) = null ∨ (different_objects(this_, ptr(ptr(this_ + 56) + 40)) ∧ separate(this_, 112, ptr(ptr(this_ + 56) + 40), distance(ptr(ptr(this_ + 56) + 40), ptr(ptr(this_ + 56) + 48))) ∧ separate(ptr(this_ + 56), 72, ptr(ptr(this_ + 56) + 40), distance(ptr(ptr(this_ + 56) + 40), ptr(ptr(this_ + 56) + 48))) ∧ separate(ptr(ptr(this_ + 56) + 40), distance(ptr(ptr(this_ + 56) + 40), ptr(ptr(this_ + 56) + 48)), ptr(this_ + 40), 104)))",
           "assumption_ids": [
             "cache-blocks"
           ]
@@ -195,7 +195,7 @@
         {
           "precondition_id": "cache-entry",
           "statement": "The map has one entry, \"tmp:hot\".",
-          "lean_expr": "u64(this_ + 64) = 1 ∧ from_new(ptr(this_ + 56)) ∧ writable(ptr(this_ + 56), 72) ∧ aligned(ptr(this_ + 56), 8) ∧ separate(this_, 112, ptr(this_ + 56), 72) ∧ ptr(ptr(this_ + 56)) = null ∧ ptr(ptr(this_ + 56) + 8) = ptr(this_ + 56) + 24 ∧ u64(ptr(this_ + 56) + 16) = 7 ∧ u64(ptr(this_ + 56) + 24) = 0x00746f683a706d74",
+          "lean_expr": "u64(this_ + 64) = 1 ∧ from_new(ptr(this_ + 56)) ∧ writable(ptr(this_ + 56), 72) ∧ aligned(ptr(this_ + 56), 8) ∧ separate(this_, 112, ptr(this_ + 56), 72) ∧ different_objects(this_, ptr(this_ + 56)) ∧ ptr(ptr(this_ + 56)) = null ∧ ptr(ptr(this_ + 56) + 8) = ptr(this_ + 56) + 24 ∧ u64(ptr(this_ + 56) + 16) = 7 ∧ u64(ptr(this_ + 56) + 24) = 0x00746f683a706d74",
           "assumption_ids": [
             "cache-entry"
           ]
@@ -219,7 +219,7 @@
         {
           "precondition_id": "cache-blocks",
           "statement": "The object, the entry, its value and the buckets lie apart from each other.",
-          "lean_expr": "u64(ptr(this_ + 56) + 64) = 0xc5ecc4807c3b78c2 ∧ separate(this_, 112, ptr(this_ + 40), 104) ∧ separate(ptr(this_ + 56), 72, ptr(this_ + 40), 104) ∧ (ptr(ptr(this_ + 56) + 40) = null ∨ (separate(this_, 112, ptr(ptr(this_ + 56) + 40), distance(ptr(ptr(this_ + 56) + 40), ptr(ptr(this_ + 56) + 48))) ∧ separate(ptr(this_ + 56), 72, ptr(ptr(this_ + 56) + 40), distance(ptr(ptr(this_ + 56) + 40), ptr(ptr(this_ + 56) + 48))) ∧ separate(ptr(ptr(this_ + 56) + 40), distance(ptr(ptr(this_ + 56) + 40), ptr(ptr(this_ + 56) + 48)), ptr(this_ + 40), 104)))",
+          "lean_expr": "u64(ptr(this_ + 56) + 64) = 0xc5ecc4807c3b78c2 ∧ separate(this_, 112, ptr(this_ + 40), 104) ∧ different_objects(this_, ptr(this_ + 40)) ∧ separate(ptr(this_ + 56), 72, ptr(this_ + 40), 104) ∧ (ptr(ptr(this_ + 56) + 40) = null ∨ (different_objects(this_, ptr(ptr(this_ + 56) + 40)) ∧ separate(this_, 112, ptr(ptr(this_ + 56) + 40), distance(ptr(ptr(this_ + 56) + 40), ptr(ptr(this_ + 56) + 48))) ∧ separate(ptr(this_ + 56), 72, ptr(ptr(this_ + 56) + 40), distance(ptr(ptr(this_ + 56) + 40), ptr(ptr(this_ + 56) + 48))) ∧ separate(ptr(ptr(this_ + 56) + 40), distance(ptr(ptr(this_ + 56) + 40), ptr(ptr(this_ + 56) + 48)), ptr(this_ + 40), 104)))",
           "assumption_ids": [
             "cache-blocks"
           ]
@@ -305,7 +305,7 @@
         {
           "precondition_id": "cache-policy",
           "statement": "policy_ points to a live CachePolicy with a text of at most 47 bytes.",
-          "lean_expr": "readable(ptr(this_ + 96), 64) ∧ aligned(ptr(this_ + 96), 8) ∧ terminated(ptr(this_ + 96)) ∧ strlen(ptr(this_ + 96)) ≤ 47 ∧ u64(ptr(this_ + 96) + 48) = strlen(ptr(this_ + 96)) ∧ separate(this_, 112, ptr(this_ + 96), 64)",
+          "lean_expr": "readable(ptr(this_ + 96), 64) ∧ aligned(ptr(this_ + 96), 8) ∧ terminated(ptr(this_ + 96)) ∧ strlen(ptr(this_ + 96)) ≤ 47 ∧ u64(ptr(this_ + 96) + 48) = strlen(ptr(this_ + 96)) ∧ separate(this_, 112, ptr(this_ + 96), 64) ∧ different_objects(this_, ptr(this_ + 96)) ∧ readable(ptr(this_ + 40), 8) ∧ different_objects(ptr(this_ + 40), ptr(this_ + 96)) ∧ (ptr(this_ + 56) = null ∨ (readable(ptr(this_ + 56), 72) ∧ different_objects(ptr(this_ + 56), ptr(this_ + 96)) ∧ (ptr(ptr(this_ + 56) + 40) = null ∨ (readable(ptr(ptr(this_ + 56) + 40), 1) ∧ different_objects(ptr(ptr(this_ + 56) + 40), ptr(this_ + 96))))))",
           "assumption_ids": [
             "cache-policy"
           ]
@@ -376,7 +376,7 @@
         {
           "precondition_id": "endpoint-buffer",
           "statement": "uri_buf is the start of a live malloc block of 48 bytes apart from the record.",
-          "lean_expr": "from_malloc(ptr(rec + 128)) ∧ writable(ptr(rec + 128), 48) ∧ separate(rec, 136, ptr(rec + 128), 48)",
+          "lean_expr": "from_malloc(ptr(rec + 128)) ∧ writable(ptr(rec + 128), 48) ∧ separate(rec, 136, ptr(rec + 128), 48) ∧ different_objects(rec, ptr(rec + 128))",
           "assumption_ids": [
             "endpoint-buffer"
           ]
@@ -448,7 +448,7 @@
         {
           "precondition_id": "cache-entry",
           "statement": "The map has one entry, \"tmp:hot\".",
-          "lean_expr": "u64(ptr(this_) + 64) = 1 ∧ from_new(ptr(ptr(this_) + 56)) ∧ writable(ptr(ptr(this_) + 56), 72) ∧ aligned(ptr(ptr(this_) + 56), 8) ∧ separate(ptr(this_), 112, ptr(ptr(this_) + 56), 72) ∧ ptr(ptr(ptr(this_) + 56)) = null ∧ ptr(ptr(ptr(this_) + 56) + 8) = ptr(ptr(this_) + 56) + 24 ∧ u64(ptr(ptr(this_) + 56) + 16) = 7 ∧ u64(ptr(ptr(this_) + 56) + 24) = 0x00746f683a706d74",
+          "lean_expr": "u64(ptr(this_) + 64) = 1 ∧ from_new(ptr(ptr(this_) + 56)) ∧ writable(ptr(ptr(this_) + 56), 72) ∧ aligned(ptr(ptr(this_) + 56), 8) ∧ separate(ptr(this_), 112, ptr(ptr(this_) + 56), 72) ∧ different_objects(ptr(this_), ptr(ptr(this_) + 56)) ∧ ptr(ptr(ptr(this_) + 56)) = null ∧ ptr(ptr(ptr(this_) + 56) + 8) = ptr(ptr(this_) + 56) + 24 ∧ u64(ptr(ptr(this_) + 56) + 16) = 7 ∧ u64(ptr(ptr(this_) + 56) + 24) = 0x00746f683a706d74",
           "assumption_ids": [
             "cache-entry"
           ]
@@ -472,7 +472,7 @@
         {
           "precondition_id": "cache-blocks",
           "statement": "The object, the entry, its value and the buckets lie apart from each other.",
-          "lean_expr": "u64(ptr(ptr(this_) + 56) + 64) = 0xc5ecc4807c3b78c2 ∧ separate(ptr(this_), 112, ptr(ptr(this_) + 40), 104) ∧ separate(ptr(ptr(this_) + 56), 72, ptr(ptr(this_) + 40), 104) ∧ (ptr(ptr(ptr(this_) + 56) + 40) = null ∨ (separate(ptr(this_), 112, ptr(ptr(ptr(this_) + 56) + 40), distance(ptr(ptr(ptr(this_) + 56) + 40), ptr(ptr(ptr(this_) + 56) + 48))) ∧ separate(ptr(ptr(this_) + 56), 72, ptr(ptr(ptr(this_) + 56) + 40), distance(ptr(ptr(ptr(this_) + 56) + 40), ptr(ptr(ptr(this_) + 56) + 48))) ∧ separate(ptr(ptr(ptr(this_) + 56) + 40), distance(ptr(ptr(ptr(this_) + 56) + 40), ptr(ptr(ptr(this_) + 56) + 48)), ptr(ptr(this_) + 40), 104)))",
+          "lean_expr": "u64(ptr(ptr(this_) + 56) + 64) = 0xc5ecc4807c3b78c2 ∧ separate(ptr(this_), 112, ptr(ptr(this_) + 40), 104) ∧ different_objects(ptr(this_), ptr(ptr(this_) + 40)) ∧ separate(ptr(ptr(this_) + 56), 72, ptr(ptr(this_) + 40), 104) ∧ (ptr(ptr(ptr(this_) + 56) + 40) = null ∨ (different_objects(ptr(this_), ptr(ptr(ptr(this_) + 56) + 40)) ∧ separate(ptr(this_), 112, ptr(ptr(ptr(this_) + 56) + 40), distance(ptr(ptr(ptr(this_) + 56) + 40), ptr(ptr(ptr(this_) + 56) + 48))) ∧ separate(ptr(ptr(this_) + 56), 72, ptr(ptr(ptr(this_) + 56) + 40), distance(ptr(ptr(ptr(this_) + 56) + 40), ptr(ptr(ptr(this_) + 56) + 48))) ∧ separate(ptr(ptr(ptr(this_) + 56) + 40), distance(ptr(ptr(ptr(this_) + 56) + 40), ptr(ptr(ptr(this_) + 56) + 48)), ptr(ptr(this_) + 40), 104)))",
           "assumption_ids": [
             "cache-blocks"
           ]
@@ -515,7 +515,7 @@
         {
           "precondition_id": "cache-entry",
           "statement": "The map has one entry, \"tmp:hot\".",
-          "lean_expr": "u64(cache + 64) = 1 ∧ from_new(ptr(cache + 56)) ∧ writable(ptr(cache + 56), 72) ∧ aligned(ptr(cache + 56), 8) ∧ separate(cache, 112, ptr(cache + 56), 72) ∧ ptr(ptr(cache + 56)) = null ∧ ptr(ptr(cache + 56) + 8) = ptr(cache + 56) + 24 ∧ u64(ptr(cache + 56) + 16) = 7 ∧ u64(ptr(cache + 56) + 24) = 0x00746f683a706d74",
+          "lean_expr": "u64(cache + 64) = 1 ∧ from_new(ptr(cache + 56)) ∧ writable(ptr(cache + 56), 72) ∧ aligned(ptr(cache + 56), 8) ∧ separate(cache, 112, ptr(cache + 56), 72) ∧ different_objects(cache, ptr(cache + 56)) ∧ ptr(ptr(cache + 56)) = null ∧ ptr(ptr(cache + 56) + 8) = ptr(cache + 56) + 24 ∧ u64(ptr(cache + 56) + 16) = 7 ∧ u64(ptr(cache + 56) + 24) = 0x00746f683a706d74",
           "assumption_ids": [
             "cache-entry"
           ]
@@ -539,7 +539,7 @@
         {
           "precondition_id": "cache-blocks",
           "statement": "The object, the entry, its value and the buckets lie apart from each other.",
-          "lean_expr": "u64(ptr(cache + 56) + 64) = 0xc5ecc4807c3b78c2 ∧ separate(cache, 112, ptr(cache + 40), 104) ∧ separate(ptr(cache + 56), 72, ptr(cache + 40), 104) ∧ (ptr(ptr(cache + 56) + 40) = null ∨ (separate(cache, 112, ptr(ptr(cache + 56) + 40), distance(ptr(ptr(cache + 56) + 40), ptr(ptr(cache + 56) + 48))) ∧ separate(ptr(cache + 56), 72, ptr(ptr(cache + 56) + 40), distance(ptr(ptr(cache + 56) + 40), ptr(ptr(cache + 56) + 48))) ∧ separate(ptr(ptr(cache + 56) + 40), distance(ptr(ptr(cache + 56) + 40), ptr(ptr(cache + 56) + 48)), ptr(cache + 40), 104)))",
+          "lean_expr": "u64(ptr(cache + 56) + 64) = 0xc5ecc4807c3b78c2 ∧ separate(cache, 112, ptr(cache + 40), 104) ∧ different_objects(cache, ptr(cache + 40)) ∧ separate(ptr(cache + 56), 72, ptr(cache + 40), 104) ∧ (ptr(ptr(cache + 56) + 40) = null ∨ (different_objects(cache, ptr(ptr(cache + 56) + 40)) ∧ separate(cache, 112, ptr(ptr(cache + 56) + 40), distance(ptr(ptr(cache + 56) + 40), ptr(ptr(cache + 56) + 48))) ∧ separate(ptr(cache + 56), 72, ptr(ptr(cache + 56) + 40), distance(ptr(ptr(cache + 56) + 40), ptr(ptr(cache + 56) + 48))) ∧ separate(ptr(ptr(cache + 56) + 40), distance(ptr(ptr(cache + 56) + 40), ptr(ptr(cache + 56) + 48)), ptr(cache + 40), 104)))",
           "assumption_ids": [
             "cache-blocks"
           ]
@@ -628,7 +628,7 @@
         {
           "precondition_id": "endpoint-buffer",
           "statement": "uri_buf is the start of a live malloc block of 48 bytes apart from the record.",
-          "lean_expr": "from_malloc(ptr(rec + 128)) ∧ writable(ptr(rec + 128), 48) ∧ separate(rec, 136, ptr(rec + 128), 48)",
+          "lean_expr": "from_malloc(ptr(rec + 128)) ∧ writable(ptr(rec + 128), 48) ∧ separate(rec, 136, ptr(rec + 128), 48) ∧ different_objects(rec, ptr(rec + 128))",
           "assumption_ids": [
             "endpoint-buffer"
           ]
@@ -744,11 +744,11 @@
     {
       "assumption_id": "endpoint-buffer",
       "kind": "data_invariant",
-      "statement": "While a record is in use, uri_buf is the start of a live malloc block of at least 48 bytes that is separate from the record. init_endpoint_record makes this true if it returns true. update_endpoint_uri has to keep it. free_endpoint_record ends it by releasing the block and storing null.",
+      "statement": "While a record is in use, uri_buf is the start of a live malloc block of at least 48 bytes that is separate from the record and was allocated on its own. init_endpoint_record makes this true if it returns true. update_endpoint_uri has to keep it. free_endpoint_record ends it by releasing the block and storing null.",
       "guarantor": "component_owner",
       "guarantor_detail": "The three endpoint functions of src/store.cpp; no other code writes a field of EndpointRecord",
       "formal_role": "hypothesis",
-      "lean_expr": "from_malloc(ptr(rec + 128)) ∧ writable(ptr(rec + 128), 48) ∧ separate(rec, 136, ptr(rec + 128), 48)",
+      "lean_expr": "from_malloc(ptr(rec + 128)) ∧ writable(ptr(rec + 128), 48) ∧ separate(rec, 136, ptr(rec + 128), 48) ∧ different_objects(rec, ptr(rec + 128))",
       "origin": "model",
       "source_refs": [
         "src/store.cpp init_endpoint_record",
@@ -792,7 +792,7 @@
         "wordings": [
           {
             "function_id": "init_endpoint_record:8b18eb0e0a",
-            "lean_expr": "¬result ∨ (from_malloc(ptr(rec + 128)) ∧ writable(ptr(rec + 128), 48) ∧ separate(rec, 136, ptr(rec + 128), 48))"
+            "lean_expr": "¬result ∨ (from_malloc(ptr(rec + 128)) ∧ writable(ptr(rec + 128), 48) ∧ separate(rec, 136, ptr(rec + 128), 48) ∧ different_objects(rec, ptr(rec + 128)))"
           }
         ]
       }
@@ -1251,7 +1251,7 @@
       "guarantor": "component_owner",
       "guarantor_detail": "The functions of class BlobCache in src/store.cpp, whose members are private",
       "formal_role": "hypothesis",
-      "lean_expr": "u64(this_ + 64) = 1 ∧ from_new(ptr(this_ + 56)) ∧ writable(ptr(this_ + 56), 72) ∧ aligned(ptr(this_ + 56), 8) ∧ separate(this_, 112, ptr(this_ + 56), 72) ∧ ptr(ptr(this_ + 56)) = null ∧ ptr(ptr(this_ + 56) + 8) = ptr(this_ + 56) + 24 ∧ u64(ptr(this_ + 56) + 16) = 7 ∧ u64(ptr(this_ + 56) + 24) = 0x00746f683a706d74",
+      "lean_expr": "u64(this_ + 64) = 1 ∧ from_new(ptr(this_ + 56)) ∧ writable(ptr(this_ + 56), 72) ∧ aligned(ptr(this_ + 56), 8) ∧ separate(this_, 112, ptr(this_ + 56), 72) ∧ different_objects(this_, ptr(this_ + 56)) ∧ ptr(ptr(this_ + 56)) = null ∧ ptr(ptr(this_ + 56) + 8) = ptr(this_ + 56) + 24 ∧ u64(ptr(this_ + 56) + 16) = 7 ∧ u64(ptr(this_ + 56) + 24) = 0x00746f683a706d74",
       "origin": "model",
       "source_refs": [
         "src/store.cpp BlobCache::BlobCache",
@@ -1310,11 +1310,11 @@
         "wordings": [
           {
             "function_id": "lookup_with_background_trim:f54eb6c281",
-            "lean_expr": "u64(cache + 64) = 1 ∧ from_new(ptr(cache + 56)) ∧ writable(ptr(cache + 56), 72) ∧ aligned(ptr(cache + 56), 8) ∧ separate(cache, 112, ptr(cache + 56), 72) ∧ ptr(ptr(cache + 56)) = null ∧ ptr(ptr(cache + 56) + 8) = ptr(cache + 56) + 24 ∧ u64(ptr(cache + 56) + 16) = 7 ∧ u64(ptr(cache + 56) + 24) = 0x00746f683a706d74"
+            "lean_expr": "u64(cache + 64) = 1 ∧ from_new(ptr(cache + 56)) ∧ writable(ptr(cache + 56), 72) ∧ aligned(ptr(cache + 56), 8) ∧ separate(cache, 112, ptr(cache + 56), 72) ∧ different_objects(cache, ptr(cache + 56)) ∧ ptr(ptr(cache + 56)) = null ∧ ptr(ptr(cache + 56) + 8) = ptr(cache + 56) + 24 ∧ u64(ptr(cache + 56) + 16) = 7 ∧ u64(ptr(cache + 56) + 24) = 0x00746f683a706d74"
           },
           {
             "function_id": "lookup_with_background_trim.-unnamed-.operator:424545d888",
-            "lean_expr": "u64(ptr(this_) + 64) = 1 ∧ from_new(ptr(ptr(this_) + 56)) ∧ writable(ptr(ptr(this_) + 56), 72) ∧ aligned(ptr(ptr(this_) + 56), 8) ∧ separate(ptr(this_), 112, ptr(ptr(this_) + 56), 72) ∧ ptr(ptr(ptr(this_) + 56)) = null ∧ ptr(ptr(ptr(this_) + 56) + 8) = ptr(ptr(this_) + 56) + 24 ∧ u64(ptr(ptr(this_) + 56) + 16) = 7 ∧ u64(ptr(ptr(this_) + 56) + 24) = 0x00746f683a706d74"
+            "lean_expr": "u64(ptr(this_) + 64) = 1 ∧ from_new(ptr(ptr(this_) + 56)) ∧ writable(ptr(ptr(this_) + 56), 72) ∧ aligned(ptr(ptr(this_) + 56), 8) ∧ separate(ptr(this_), 112, ptr(ptr(this_) + 56), 72) ∧ different_objects(ptr(this_), ptr(ptr(this_) + 56)) ∧ ptr(ptr(ptr(this_) + 56)) = null ∧ ptr(ptr(ptr(this_) + 56) + 8) = ptr(ptr(this_) + 56) + 24 ∧ u64(ptr(ptr(this_) + 56) + 16) = 7 ∧ u64(ptr(ptr(this_) + 56) + 24) = 0x00746f683a706d74"
           }
         ]
       }
@@ -1472,11 +1472,11 @@
     {
       "assumption_id": "cache-blocks",
       "kind": "data_invariant",
-      "statement": "While the map has its entry, the object, the entry, the buckets and the value lie apart from each other. The entry also stores the hash of \"tmp:hot\", which leads to its bucket. put makes this true. find_slice, update_policy and copy_policy_prefix have to keep it, and evict_prefix ends it by removing the entry.",
+      "statement": "While the map has its entry, the object, the entry, the buckets and the value lie apart from each other, each allocated on its own. The entry also stores the hash of \"tmp:hot\", which leads to its bucket. put makes this true. find_slice, update_policy and copy_policy_prefix have to keep it, and evict_prefix ends it by removing the entry.",
       "guarantor": "component_owner",
       "guarantor_detail": "The functions of class BlobCache in src/store.cpp, whose members are private",
       "formal_role": "hypothesis",
-      "lean_expr": "u64(ptr(this_ + 56) + 64) = 0xc5ecc4807c3b78c2 ∧ separate(this_, 112, ptr(this_ + 40), 104) ∧ separate(ptr(this_ + 56), 72, ptr(this_ + 40), 104) ∧ (ptr(ptr(this_ + 56) + 40) = null ∨ (separate(this_, 112, ptr(ptr(this_ + 56) + 40), distance(ptr(ptr(this_ + 56) + 40), ptr(ptr(this_ + 56) + 48))) ∧ separate(ptr(this_ + 56), 72, ptr(ptr(this_ + 56) + 40), distance(ptr(ptr(this_ + 56) + 40), ptr(ptr(this_ + 56) + 48))) ∧ separate(ptr(ptr(this_ + 56) + 40), distance(ptr(ptr(this_ + 56) + 40), ptr(ptr(this_ + 56) + 48)), ptr(this_ + 40), 104)))",
+      "lean_expr": "u64(ptr(this_ + 56) + 64) = 0xc5ecc4807c3b78c2 ∧ separate(this_, 112, ptr(this_ + 40), 104) ∧ different_objects(this_, ptr(this_ + 40)) ∧ separate(ptr(this_ + 56), 72, ptr(this_ + 40), 104) ∧ (ptr(ptr(this_ + 56) + 40) = null ∨ (different_objects(this_, ptr(ptr(this_ + 56) + 40)) ∧ separate(this_, 112, ptr(ptr(this_ + 56) + 40), distance(ptr(ptr(this_ + 56) + 40), ptr(ptr(this_ + 56) + 48))) ∧ separate(ptr(this_ + 56), 72, ptr(ptr(this_ + 56) + 40), distance(ptr(ptr(this_ + 56) + 40), ptr(ptr(this_ + 56) + 48))) ∧ separate(ptr(ptr(this_ + 56) + 40), distance(ptr(ptr(this_ + 56) + 40), ptr(ptr(this_ + 56) + 48)), ptr(this_ + 40), 104)))",
       "origin": "model",
       "source_refs": [
         "src/store.cpp BlobCache::BlobCache",
@@ -1535,11 +1535,11 @@
         "wordings": [
           {
             "function_id": "lookup_with_background_trim:f54eb6c281",
-            "lean_expr": "u64(ptr(cache + 56) + 64) = 0xc5ecc4807c3b78c2 ∧ separate(cache, 112, ptr(cache + 40), 104) ∧ separate(ptr(cache + 56), 72, ptr(cache + 40), 104) ∧ (ptr(ptr(cache + 56) + 40) = null ∨ (separate(cache, 112, ptr(ptr(cache + 56) + 40), distance(ptr(ptr(cache + 56) + 40), ptr(ptr(cache + 56) + 48))) ∧ separate(ptr(cache + 56), 72, ptr(ptr(cache + 56) + 40), distance(ptr(ptr(cache + 56) + 40), ptr(ptr(cache + 56) + 48))) ∧ separate(ptr(ptr(cache + 56) + 40), distance(ptr(ptr(cache + 56) + 40), ptr(ptr(cache + 56) + 48)), ptr(cache + 40), 104)))"
+            "lean_expr": "u64(ptr(cache + 56) + 64) = 0xc5ecc4807c3b78c2 ∧ separate(cache, 112, ptr(cache + 40), 104) ∧ different_objects(cache, ptr(cache + 40)) ∧ separate(ptr(cache + 56), 72, ptr(cache + 40), 104) ∧ (ptr(ptr(cache + 56) + 40) = null ∨ (different_objects(cache, ptr(ptr(cache + 56) + 40)) ∧ separate(cache, 112, ptr(ptr(cache + 56) + 40), distance(ptr(ptr(cache + 56) + 40), ptr(ptr(cache + 56) + 48))) ∧ separate(ptr(cache + 56), 72, ptr(ptr(cache + 56) + 40), distance(ptr(ptr(cache + 56) + 40), ptr(ptr(cache + 56) + 48))) ∧ separate(ptr(ptr(cache + 56) + 40), distance(ptr(ptr(cache + 56) + 40), ptr(ptr(cache + 56) + 48)), ptr(cache + 40), 104)))"
           },
           {
             "function_id": "lookup_with_background_trim.-unnamed-.operator:424545d888",
-            "lean_expr": "u64(ptr(ptr(this_) + 56) + 64) = 0xc5ecc4807c3b78c2 ∧ separate(ptr(this_), 112, ptr(ptr(this_) + 40), 104) ∧ separate(ptr(ptr(this_) + 56), 72, ptr(ptr(this_) + 40), 104) ∧ (ptr(ptr(ptr(this_) + 56) + 40) = null ∨ (separate(ptr(this_), 112, ptr(ptr(ptr(this_) + 56) + 40), distance(ptr(ptr(ptr(this_) + 56) + 40), ptr(ptr(ptr(this_) + 56) + 48))) ∧ separate(ptr(ptr(this_) + 56), 72, ptr(ptr(ptr(this_) + 56) + 40), distance(ptr(ptr(ptr(this_) + 56) + 40), ptr(ptr(ptr(this_) + 56) + 48))) ∧ separate(ptr(ptr(ptr(this_) + 56) + 40), distance(ptr(ptr(ptr(this_) + 56) + 40), ptr(ptr(ptr(this_) + 56) + 48)), ptr(ptr(this_) + 40), 104)))"
+            "lean_expr": "u64(ptr(ptr(this_) + 56) + 64) = 0xc5ecc4807c3b78c2 ∧ separate(ptr(this_), 112, ptr(ptr(this_) + 40), 104) ∧ different_objects(ptr(this_), ptr(ptr(this_) + 40)) ∧ separate(ptr(ptr(this_) + 56), 72, ptr(ptr(this_) + 40), 104) ∧ (ptr(ptr(ptr(this_) + 56) + 40) = null ∨ (different_objects(ptr(this_), ptr(ptr(ptr(this_) + 56) + 40)) ∧ separate(ptr(this_), 112, ptr(ptr(ptr(this_) + 56) + 40), distance(ptr(ptr(ptr(this_) + 56) + 40), ptr(ptr(ptr(this_) + 56) + 48))) ∧ separate(ptr(ptr(this_) + 56), 72, ptr(ptr(ptr(this_) + 56) + 40), distance(ptr(ptr(ptr(this_) + 56) + 40), ptr(ptr(ptr(this_) + 56) + 48))) ∧ separate(ptr(ptr(ptr(this_) + 56) + 40), distance(ptr(ptr(ptr(this_) + 56) + 40), ptr(ptr(ptr(this_) + 56) + 48)), ptr(ptr(this_) + 40), 104)))"
           }
         ]
       }
@@ -1547,11 +1547,11 @@
     {
       "assumption_id": "cache-policy",
       "kind": "data_invariant",
-      "statement": "Between calls, policy_ points to a live CachePolicy apart from the cache. Its prefix is a zero-terminated text of at most 47 bytes, and prefix_len is the length of that text. The constructor makes this true, and update_policy has to keep it when it stores a new policy. The other functions leave policy_ alone, and the destructor ends it.",
+      "statement": "Between calls, policy_ points to a live CachePolicy in an allocation of its own, which holds neither the cache nor its buckets, its entry or the value in it. So releasing one of them leaves the others alone. Its prefix is a zero-terminated text of at most 47 bytes, and prefix_len is the length of that text. The constructor makes this true, and update_policy has to keep it when it stores a new policy. The other functions leave policy_ alone, and the destructor ends it.",
       "guarantor": "component_owner",
       "guarantor_detail": "The functions of class BlobCache in src/store.cpp, whose members are private",
       "formal_role": "hypothesis",
-      "lean_expr": "readable(ptr(this_ + 96), 64) ∧ aligned(ptr(this_ + 96), 8) ∧ terminated(ptr(this_ + 96)) ∧ strlen(ptr(this_ + 96)) ≤ 47 ∧ u64(ptr(this_ + 96) + 48) = strlen(ptr(this_ + 96)) ∧ separate(this_, 112, ptr(this_ + 96), 64)",
+      "lean_expr": "readable(ptr(this_ + 96), 64) ∧ aligned(ptr(this_ + 96), 8) ∧ terminated(ptr(this_ + 96)) ∧ strlen(ptr(this_ + 96)) ≤ 47 ∧ u64(ptr(this_ + 96) + 48) = strlen(ptr(this_ + 96)) ∧ separate(this_, 112, ptr(this_ + 96), 64) ∧ different_objects(this_, ptr(this_ + 96)) ∧ readable(ptr(this_ + 40), 8) ∧ different_objects(ptr(this_ + 40), ptr(this_ + 96)) ∧ (ptr(this_ + 56) = null ∨ (readable(ptr(this_ + 56), 72) ∧ different_objects(ptr(this_ + 56), ptr(this_ + 96)) ∧ (ptr(ptr(this_ + 56) + 40) = null ∨ (readable(ptr(ptr(this_ + 56) + 40), 1) ∧ different_objects(ptr(ptr(this_ + 56) + 40), ptr(this_ + 96))))))",
       "origin": "model",
       "source_refs": [
         "src/store.cpp BlobCache::BlobCache",
@@ -1605,11 +1605,11 @@
     {
       "assumption_id": "cache-at-exit",
       "kind": "data_invariant",
-      "statement": "When the program ends, the map has no entry. It has either its first bucket, which lies in the object, or a block of 13 buckets. The constructor makes this true, put ends it, and evict_prefix makes it true again by removing the one entry. update_policy and copy_policy_prefix have to keep it. find_slice runs only between put and evict_prefix, so nothing relies on it there, and the destructor ends it.",
+      "statement": "When the program ends, the map has no entry. It has either its first bucket, which lies in the object, or a block of 13 buckets that was allocated on its own. The constructor makes this true, put ends it, and evict_prefix makes it true again by removing the one entry. update_policy and copy_policy_prefix have to keep it. find_slice runs only between put and evict_prefix, so nothing relies on it there, and the destructor ends it.",
       "guarantor": "component_owner",
       "guarantor_detail": "The functions of class BlobCache in src/store.cpp, whose members are private",
       "formal_role": "hypothesis",
-      "lean_expr": "ptr(this_ + 56) = null ∧ u64(this_ + 64) = 0 ∧ ((ptr(this_ + 40) = this_ + 88 ∧ u64(this_ + 48) = 1) ∨ (from_new(ptr(this_ + 40)) ∧ writable(ptr(this_ + 40), 104) ∧ u64(this_ + 48) = 13))",
+      "lean_expr": "ptr(this_ + 56) = null ∧ u64(this_ + 64) = 0 ∧ ((ptr(this_ + 40) = this_ + 88 ∧ u64(this_ + 48) = 1) ∨ (from_new(ptr(this_ + 40)) ∧ writable(ptr(this_ + 40), 104) ∧ separate(this_, 112, ptr(this_ + 40), 104) ∧ different_objects(this_, ptr(this_ + 40)) ∧ u64(this_ + 48) = 13))",
       "origin": "model",
       "source_refs": [
         "src/store.cpp BlobCache::BlobCache",

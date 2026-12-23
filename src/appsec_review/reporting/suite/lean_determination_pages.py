@@ -247,6 +247,8 @@ def _summary(decisions: LeanDecisions, places: Places) -> Iterator[Block]:
         (Link("Left out because they are not a finding to decide", "#left-out") if left_out
          else "Left out because they are not a finding to decide", fmt_int(left_out)),
         (Strong("Findings"), fmt_int(len(decisions.findings))),
+        ("Of these, from a scan that may have been made of another version of the source",
+         fmt_int(sum(row.source_unconfirmed for row in decisions.findings))),
         (Link("Confirmed", "#confirmed"), fmt_int(counts[Outcome.CONFIRMED])),
         (Link("Refuted", "#refuted"), fmt_int(refuted.refuted)),
         ("Of these, resting on no assumption that was only judged", fmt_int(refuted.refuted - refuted.judged)),
@@ -305,6 +307,12 @@ def _reasons(decisions: LeanDecisions, places: Places) -> Iterator[Block]:
 
 # --- One finding ----------------------------------------------------------------------------------
 
+def _source_lines(row: FindingDecision) -> Iterator[Line]:
+    if row.source_unconfirmed:
+        yield (Strong("Source version not confirmed: "), "the scan does not say which version of the source it was made "
+               "of, and nothing in it showed that it was this one. In another version, its line may have been other code.")
+
+
 def _entry(row: FindingDecision) -> Iterator[Block]:
     yield Heading(3, row.claim.title, row.anchor)
     yield Para(_facts_of(row.claim))
@@ -314,6 +322,7 @@ def _entry(row: FindingDecision) -> Iterator[Block]:
     elif says:
         yield Para((Strong("Finding: "), says))
     yield Para((Strong("Decision: "), row.result.explanation))
+    yield from map(Para, _source_lines(row))
 
 
 def _reading(row: FindingDecision, title: str) -> Iterator[Block]:
@@ -672,7 +681,7 @@ def _undecided(decisions: LeanDecisions, places: Places) -> Iterator[Block]:
 
 
 def _open_entry(row: FindingDecision, places: Places) -> Iterator[Block]:
-    extra = [*_native_lines(row)]
+    extra = [*_native_lines(row), *_source_lines(row)]
     if row.withdrawn:
         extra.append((Strong("Withdrawn: "), f"an earlier run had decided {outcome_word(row.withdrawn.outcome).lower()}. "
                       f"{row.result.basis_reason or ''}"))

@@ -28,6 +28,7 @@ from appsec_review.lean.determination.statement_check import StatementCheck
 from appsec_review.lean.determination.vocabulary import (
     AssumptionKind,
     AssumptionSupport,
+    ClaimGap,
     DependencyKind,
     Guarantor,
     ModelErrorKind,
@@ -139,6 +140,11 @@ class FindingDecision:
     @property
     def limits(self) -> tuple[str, ...]:
         return limits_of(self.result)
+
+    @property
+    def source_unconfirmed(self) -> bool:
+        """Whether nothing showed that the finding was reported for this version of the source."""
+        return ClaimGap.SOURCE_VERSION_NOT_CONFIRMED in self.claim.gaps
 
     @property
     def programs(self) -> frozenset[str]:

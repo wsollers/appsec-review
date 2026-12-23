@@ -16,15 +16,19 @@ from appsec_review.lean.compare.record import Harness
 from appsec_review.lean.compare.run import Comparer, Comparison
 from appsec_review.lean.determination.dependencies import DecisionState
 from appsec_review.lean.determination.model import ModelFunction
+from appsec_review.lean.extract import callbacks
 from appsec_review.lean.extract.inventory import Program
 from appsec_review.lean.extract.library import Key, LeanBuild, LeanBuildError
-from appsec_review.lean.extract.manifest import component_library, model_digest, support_tool, translator_tool
-from appsec_review.lean.images import NATIVE_TOOL_ID, lean_toolchain, native_catalog
+from appsec_review.lean.extract.manifest import (
+    component_library, model_digest, scoped_functions, support_tool, translator_tool,
+)
+from appsec_review.lean.images import NATIVE_TOOL_ID, LeanVersions, native_catalog
 from appsec_review.lean.runner import LeanContainerRunner
 from appsec_review.lean.saved_capture import SavedCapture
 
 from .correspond import ImageNotUsable, ModelMismatch
 from .described import descriptions, readable
+from .shared import Names
 
 KeepReceipt = Callable[[Path], None]
 
@@ -102,13 +106,25 @@ class LibraryComparisons:
         with self.images.watched():
             return self.comparer.compare(unit, symbols, harness.cases, harness.seed, harness.controls)
 
+    @property
+    def notes(self) -> Sequence[str]:
+        return self.comparer.notes
+
+
+def names_for_callbacks(state: DecisionState, program: Program) -> Names:
+    """What the contract names for each function, as ``Comparer`` reads it from its library."""
+    scoped, _ = scoped_functions(state.contract, state.graph)
+    given = callbacks.given(state.contract, program, scoped)
+    return lambda row: given(program.canonical(program.by_key[row.key])) if row.key in program.by_key else None
+
 
 def start_comparisons(state: DecisionState, harness: Harness, saved: SavedCapture, program: Program, compiled: Path,
                       work: Path, shared: ModelGenerationSettings, repository_root: Path, run_root: Path,
-                      resolved: Mapping[str, Any], keep: KeepReceipt) -> LibraryComparisons:
+                      resolved: Mapping[str, Any], keep: KeepReceipt, versions: LeanVersions) -> LibraryComparisons:
     """Check that the models can be made and run as they were, and return the comparison.
 
     ``compiled`` is the build folder of the generation job and ``work`` a scratch folder of this one.
+    ``versions`` belongs to the whole job, so that Lean is asked for its version once and not for every component.
     """
     manifest = state.manifest
     if (manifest.translator, manifest.support_library) != (translator_tool(), support_tool()):
@@ -122,7 +138,7 @@ def start_comparisons(state: DecisionState, harness: Harness, saved: SavedCaptur
         executor_factory=lambda catalog, root: _RecordingExecutor(catalog, root, keep, images))
     with images.watched():
         executor.resolve_image(executor.catalog.tool(NATIVE_TOOL_ID))
-        lean = lean_toolchain(runner, work / "version")
+        lean = versions.of(runner, work / "version")
         if lean != manifest.lean_toolchain:
             raise ImageNotUsable(f"the models were made for {manifest.lean_toolchain.version} in image "
                                  f"{manifest.lean_toolchain.sha256[:12]}, not for {lean.version} in image {lean.sha256[:12]}")
