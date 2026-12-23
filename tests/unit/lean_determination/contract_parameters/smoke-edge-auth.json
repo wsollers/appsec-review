@@ -1,0 +1,19 @@
+{
+  "sources": [
+    "src/auth.cpp"
+  ],
+  "parameters": {
+    "verify_admin_digest": "supplied_hex:Ptr action:Ptr",
+    "verify_channel_mac": "channel_id:Ptr supplied_hex:Ptr",
+    "mint_session_ticket": "ticket_out:Ptr out_cap:64",
+    "check_session_ticket": "ticket:Ptr",
+    "(anonymous namespace)::read_key_material": "path:Ptr buf:Ptr len_out:Ptr",
+    "(anonymous namespace)::compute_keyed_hex": "key:Ptr key_len:64 msg:Ptr out_hex:Ptr",
+    "(anonymous namespace)::decode_hex_32": "hex:Ptr out:Ptr"
+  },
+  "outside": {
+    "fopen": "ptr (ptr, ptr)",
+    "fread": "i64 (ptr, i64, i64, ptr)",
+    "fclose": "i32 (ptr)"
+  }
+}
