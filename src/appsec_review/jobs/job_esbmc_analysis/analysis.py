@@ -31,7 +31,7 @@ from appsec_review.jobs.job_esbmc_analysis.harness import (
 )
 from appsec_review.jobs.job_esbmc_analysis.protocol import (
     ASSUMPTIONS, FALSE_SAFE_CONDITIONS, FRONTEND, branch_coverage, check_argv, coverage_argv, first_errors,
-    judgment, listing_argv, stop_reason, stubbed_functions,
+    judgment, listing_argv, stop_reason, stubbed_functions, with_system_headers,
 )
 from appsec_review.signing.core import SignatureVerificationError
 from appsec_review.storage import atomic_bytes
@@ -61,9 +61,10 @@ _BASIS_TEXT = {
 class EngineStopped(ExecutionIncomplete):
     """ESBMC ended without a usable answer; ``code`` is the gap to record."""
 
-    def __init__(self, code: str, detail: str):
+    def __init__(self, code: str, detail: str, *, missing_header: bool = False):
         super().__init__(detail)
         self.code = code
+        self.missing_header = missing_header
 
 
 def _gap_code(exc: BaseException) -> str:
@@ -218,9 +219,35 @@ class EsbmcAnalysis(Analysis):
             stop = stop_reason(text, exit_code)
             if stop is not None or exit_code != 0:
                 raise EngineStopped(stop or "tool_error", "ESBMC could not read this translation unit: "
-                                    + ("; ".join(first_errors(text)) or f"exit {exit_code}"))
+                                    + ("; ".join(first_errors(text)) or f"exit {exit_code}"),
+                                    missing_header="' file not found" in text)
             tables.append(text)
         return parse_listing(tables[0], tables[1], language=language)
+
+    def _system_headers(self, scope: IndexScope) -> tuple[str, ...]:
+        """Container paths of the headers the C++ build job kept from the build image."""
+        sysroot = self._verify_scope_support_dirs(scope)["sysroot"]
+        include = sysroot / "usr/include" if sysroot is not None else None
+        if include is None or not include.is_dir():
+            return ()
+        platform = sorted(path.name for path in include.glob("*-linux-*") if path.is_dir())
+        return tuple(str(PurePosixPath("/target/sysroot/usr/include", name)) for name in (*platform, ""))
+
+    def _read_unit(self, scope: IndexScope, root: Path, preflight: CompilePreflight, source: str,
+                   language: str) -> tuple[CompilePreflight, Listing]:
+        """List the unit; if a header is missing, try once more with the build image's headers.
+
+        Those headers include a C library that ESBMC models itself, so they stay off the path of
+        every unit that can be read without them.
+        """
+        try:
+            return preflight, self._listing(scope, root, preflight, source, language)
+        except EngineStopped as exc:
+            headers = self._system_headers(scope) if exc.missing_header else ()
+            if not headers:
+                raise
+        preflight = with_system_headers(preflight, headers)
+        return preflight, self._listing(scope, root, preflight, source, language)
 
     def _within_function_budget(self, target: _Target) -> None:
         if self.clock() - target.started >= self.settings.function_timeout_seconds:
@@ -438,7 +465,7 @@ class EsbmcAnalysis(Analysis):
             preflight = preflight or preflight_compile_row(row, project_root=scope.root, frontend=FRONTEND)
             source = preflight.argv[-1]
             language = "c" if source.lower().endswith(".c") else "c++"
-            listing = self._listing(scope, target, preflight, source, language)
+            preflight, listing = self._read_unit(scope, target, preflight, source, language)
             entries, unresolved = function_entries(listing.compact(), seeds,
                                                    max_instructions=self.settings.max_instructions)
         except (CompileRejected, *_FAILURES) as exc:

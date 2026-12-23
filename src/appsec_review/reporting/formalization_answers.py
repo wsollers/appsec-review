@@ -15,11 +15,11 @@ from typing import Any
 
 from appsec_review.lean.determination.acceptance import check_determination, check_uses
 from appsec_review.lean.determination.bundle import RoundBundle, SavedPart, load_bundle
-from appsec_review.lean.determination.claims import ClaimSet
+from appsec_review.lean.determination.claims import Claim, ClaimSet
 from appsec_review.lean.determination.component import ExternalAssumption
 from appsec_review.lean.determination.dependencies import DecisionState
 from appsec_review.lean.determination.facts import index_facts
-from appsec_review.lean.determination.identity import Cost, Tool
+from appsec_review.lean.determination.identity import Cost, SnapshotRef, Tool
 from appsec_review.lean.determination.inventory import CallGraph, FunctionFingerprint
 from appsec_review.lean.determination.model import assumption_index
 from appsec_review.lean.determination.proposition import FrozenProposition
@@ -62,6 +62,7 @@ from appsec_review.runtime.artifacts import sanitize_instance_slug
 ANSWERS_SCHEMA = "appsec-review/formalization-answers/1"
 RUN_FOLDER, ROUNDS_FOLDER = "lean_run_record", "lean_round_bundle"
 INTAKE_JOB, CLAIM_FILE = "job_lean_claim_intake", Path("lean_claim_set", "lean-claim-set.json")
+INTAKE_FILE = Path("lean_claim_intake", "lean-claim-intake.json")
 NO_SAVED_ROUND = "no_saved_round"
 CHECKER = ("provider", "model", "prompt_sha256")  # The last is the hash of its instructions and settings.
 
@@ -72,6 +73,8 @@ READINGS = ("model_reading", "existing_review")
 SAYS_REAL, SAYS_NOT_REAL = "says_real", "says_not_real"
 CONFIRMED, REFUTED = Outcome.CONFIRMED.value, Outcome.REFUTED.value
 UNDECIDED, REMOVED = Outcome.UNDECIDED.value, Outcome.CODE_REMOVED.value
+# A tool that never got a harness, because a content filter stopped the session writing it or those before it.
+NOT_TESTED, NOT_TESTED_REASONS = "not_tested", ("blocked", "not_started")
 _STARTS = ("entry", "program", "internal")
 
 
@@ -120,7 +123,9 @@ class Answer:
     only uses that the function never returns, and a check of the compiled code says the same.
     ``third_party`` names the libraries it takes the behavior of a function from. ``object_facts`` says that it
     rests on a fact about an object, which leaves aside writes from memory errors elsewhere. ``modelled`` says that the
-    finding got a Lean statement, or that a tool could compile the code its harness needs.
+    finding got a Lean statement, or that a tool could compile the code its harness needs. The outcome
+    ``not_tested`` is for a tool whose harness nobody could write, because the writing session was blocked or never
+    started. It says nothing about the tool, unlike ``undecided``.
     """
 
     finding_id: str
@@ -152,7 +157,9 @@ class Answer:
             raise ValueError(f"answer has unknown field {unknown[0]}")
         allowed = ((SAYS_REAL, SAYS_NOT_REAL, UNDECIDED) if method in READINGS
                    else (CONFIRMED, REFUTED, UNDECIDED, REMOVED) if method == PIPELINE
-                   else (CONFIRMED, REFUTED, UNDECIDED))
+                   else (CONFIRMED, REFUTED, UNDECIDED, NOT_TESTED))
+        if raw["outcome"] == NOT_TESTED:
+            one_of(raw.get("reason"), NOT_TESTED_REASONS, "reason of a finding that was not tested")
         asked = {name: CheckAnswer(raw[name]) if raw.get(name) is not None else None
                  for name in ("statement", "assumptions", "input_limits", "setup")}
         started = raw.get("started_at")
@@ -575,6 +582,8 @@ def _without_round(list_id: str, list_sha256: str, output: Path) -> tuple[dict[s
     read = {row.source_id: row.sha256 for row in claims.sources}
     if read.get(list_id) != list_sha256:
         raise ValueError(f"{run.name} did not read the published version of {list_id}")
+    _check_source(run.name, list_id, SnapshotRef.from_mapping(json.loads((folder / INTAKE_FILE).read_bytes())["snapshot"]),
+                  claims.claims)
     attempts = attempts_without_round(run)
     last = {(row.job_id, row.instance): row for row in attempts}
     unfinished = {job_id for (job_id, _), row in last.items() if not row.ended}
@@ -591,6 +600,13 @@ def _without_round(list_id: str, list_sha256: str, output: Path) -> tuple[dict[s
     }, tuple(row.claim_id for row in claims.claims if row.source_id == list_id)
 
 
+def _check_source(run_id: str, list_id: str, reviewed: SnapshotRef, claims: Iterable[Claim]) -> None:
+    """Refuse a run that reviewed other source than the list is about. It leaves every claim undecided for that reason."""
+    if not any(row.snapshot is not None and row.snapshot.same_source(reviewed)
+               for row in claims if row.source_id == list_id):
+        raise ValueError(f"{run_id} is no result: no finding on {list_id} is about the source that it reviewed")
+
+
 def _check_contracts(output: Path, registered: Mapping[str, Any]) -> None:
     check_contracts(output.resolve().parents[4], registered["target"], registered["contracts_dir"])
 
@@ -600,8 +616,8 @@ def read_runs(list_id: str, known: Mapping[str, Any], rows: Iterable[Mapping[str
     """The pipeline's answers from its runs, each given as the output of ``job_lean_round_record`` and a digest.
 
     The digest is that of the run record, which names the digest of every bundle. A run is refused if a bundle
-    is missing or differs, if a claim is in no part of it, if it did not read the list, or if it did not use the
-    contracts that were registered for it. A run given twice has
+    is missing or differs, if a claim is in no part of it, if it did not read the list, if it reviewed other source
+    than the list is about, or if it did not use the contracts that were registered for it. A run given twice has
     a second attempt, which is only accepted after a broad failure. A run that saved no round is given as the
     output of ``job_lean_claim_intake`` instead, and leaves all its claims undecided.
     """
@@ -623,6 +639,7 @@ def read_runs(list_id: str, known: Mapping[str, Any], rows: Iterable[Mapping[str
             raise ValueError(f"{run_id} did not read {list_id}")
         if run_id not in named:
             raise ValueError(f"{run_id} is not a run that was named for {list_id}")
+        _check_source(run_id, list_id, saved.record.snapshot, (row for part in saved.parts for row in part.claims.claims))
         if saved.attempt:
             _check_contracts(folder / row["path"], named[run_id])
         runs.setdefault(run_id, []).append(saved)

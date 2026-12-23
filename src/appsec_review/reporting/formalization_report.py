@@ -15,6 +15,7 @@ from appsec_review.reporting.formalization_attempts import ALL_CLAIMS, NO_CLAIM,
 from appsec_review.reporting.formalization_score import score_manifest
 
 _QUESTIONS = {"value": "Does formalization have value? (DDNet fix-history list)",
+              "smoke_support": "Smoke C++: the same calculation, as supporting evidence only",
               "added_over_github": "Does it add value over GitHub's scan? (default alerts in UDP code)",
               "harder_over_reading": "Harder Smoke C++ cases: does it add value over a model reading the source?",
               "harder_over_non_lean": "Harder Smoke C++ cases: does it add value over the best non-Lean check?"}
@@ -178,9 +179,9 @@ def _list(row: Mapping[str, Any]) -> list[str]:
         if not view["methods"]:
             continue
         lines += ["", f"### {view['view'].capitalize()}, {view['labels']} labels"]
-        lines += _table(("Method", "Right", "Of", "Real confirmed", "False positives removed", "Real wrongly refuted",
+        lines += _table(("Method", "Right", "Of", "Not tested", "Real confirmed", "False positives removed", "Real wrongly refuted",
                          "Undecided", "Could read", "Refutations not checked", "Evidence failures"), (
-            (_NAMES[method], part["right"], part["findings"], f"{part['real_confirmed']} of {part['real']}",
+            (_NAMES[method], part["right"], part["findings"], part["not_tested"], f"{part['real_confirmed']} of {part['real']}",
              f"{part['false_positives_removed']} of {part['not_real']}", _share(part["real_wrongly_refuted"]),
              part["undecided"], "-" if method in READINGS else part["could_read"],
              part["refutations_not_checked"], part["evidence_failures"])
@@ -192,7 +193,9 @@ def _list(row: Mapping[str, Any]) -> list[str]:
     if row["groups"]:
         lines += ["", "### Right answers by group, in scope, certain labels"]
         lines += _table(("Group", "Cases", *(_NAMES[method] for method in next(iter(row["groups"].values()))["right"])), (
-            (name.replace("_", " "), part["findings"], *part["right"].values()) for name, part in row["groups"].items()))
+            (name.replace("_", " "), part["findings"], *(
+                right if part["tested"][method] == part["findings"] else f"{right} of {part['tested'][method]} tested"
+                for method, right in part["right"].items())) for name, part in row["groups"].items()))
     measured = {method: cost for method, cost in row["cost"].items() if cost["measured"]}
     unmeasured = ", ".join(_NAMES[method] for method in row["cost"] if method not in measured)
     if not row["cost"]:
