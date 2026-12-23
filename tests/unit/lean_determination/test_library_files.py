@@ -20,7 +20,7 @@ CONTRACTS = {path.stem: ComponentContract.from_mapping(json.loads(path.read_text
              for path in sorted((ROOT / "data/lean/components").glob("*.json"))}
 # Of each type, in the analysed build. A component's contract names them too.
 SIZES = {"studio-json-3.7.3": (TypeSize("json", 136, 8), TypeSize("ref", 144, 8), TypeSize("place", 9, 8))}
-USES = {name: LibraryUse(name, library.identity_sha256, SIZES[name], library.terms)
+USES = {name: LibraryUse(name, library.identity_sha256, SIZES[name], library.terms.pinned)
         for name, library in LIBRARIES.items() if library.terms.types or library.terms.questions}
 ENTRIES = [pytest.param(library, entry, id=f"{name}-{entry.entry_id}")
            for name, library in LIBRARIES.items() for entry in library.functions]

@@ -20,8 +20,9 @@ a caller that creates the object with the fact already true. That is a ``caller_
 own, which the independent check judges, so a decision that needs it does not rest on proofs alone.
 
 This leaves three things to the independent check of the assumption: whether anything other than
-these functions can change what the fact speaks of, whether the object is never used after an
-ending function, and whether each wording for one function says the same as the fact.
+these functions can change what the fact speaks of, whether no function that needs the fact starts
+after an ending function and before the fact is true again, and whether each wording for one function
+says the same as the fact.
 ``facts_needed`` finds by itself every member of the named classes that is in none of the lists.
 """
 from __future__ import annotations
@@ -59,7 +60,7 @@ NOT_ATTEMPTED = "no attempt to prove it is recorded"
 
 # Facts of the expression language that say what memory contains, and not only that it is there.
 _CONTENT = frozenset({"u8", "u16", "u32", "u64", "i8", "i16", "i32", "i64", "ptr", "initialized", "plain",
-                      "terminated", "strlen", "same"})
+                      "terminated", "strlen", "same", "string", "text", "has_text", "c_text", "has_c_text"})
 
 
 @dataclass(frozen=True, slots=True)
@@ -239,6 +240,8 @@ def fact_statement(fact: ExternalAssumption, function_id: str, contract: Compone
         f"returns normally{' or throws an exception' if question.may_throw else ''}, without undefined behaviour "
         "before that, and then this is true of "
         f"the memory it leaves: {say(claimed, False)}. In the exact notation: {show(claimed, False)}",
+        "A run in which it uses an object that has been released or whose scope has ended does not count against this. "
+        "Whatever relies on the fact takes for granted that no memory error happened earlier.",
         *((f"{function.qualified_name} does not receive the object. {question.named} stands for every address there may "
            "be, and the statement is about each one for which everything below is true before the call.",)
           if question.named is not None else ()),

@@ -239,6 +239,11 @@ class ModelFunction:
     ``unchecked_limits`` covers the function and everything it calls. It is empty when no such place
     was found, and null when nobody looked. ``registers`` has one entry for each parameter or result of
     the Lean type ``Held n``.
+
+    ``uses_stored_pointers`` also covers everything it calls. It is false only when every access goes
+    through a parameter, a variable, or memory that the code creates itself. It is true when the code uses
+    memory, or may do so, through a pointer that it reads from memory, makes from a number, or gets from
+    outside the model. Releasing memory does not count. It is null when nobody looked.
     """
 
     function_id: str
@@ -264,6 +269,7 @@ class ModelFunction:
     depends_on: tuple[Dependency, ...]
     unchecked_limits: tuple[UncheckedLimit, ...] | None = optional_field(None)
     registers: tuple[RegisterLayout, ...] = optional_field(())
+    uses_stored_pointers: bool | None = optional_field(None)
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> ModelFunction:
@@ -281,6 +287,7 @@ class ModelFunction:
             read.optional("not_modeled_detail", read.text), read_dependencies(read, "depends_on", 1),
             read.optional("unchecked_limits", lambda name: read.items(name, UncheckedLimit.from_mapping, limit=10_000)),
             read.optional("registers", lambda name: read.items(name, RegisterLayout.from_mapping, minimum=1)) or (),
+            read.optional("uses_stored_pointers", read.boolean),
         )
         read.done()
         types = {**{item.name: item.lean_type for item in result.parameters}, None: result.result_type}
@@ -293,6 +300,8 @@ class ModelFunction:
                 raise read.fail("unchecked_limits", "requires a model")
             if len(set(result.unchecked_limits)) != len(result.unchecked_limits):
                 raise read.fail("unchecked_limits", "must not contain duplicates")
+        if result.uses_stored_pointers is not None and not result.modeled:
+            raise read.fail("uses_stored_pointers", "requires a model")
         model = (result.model_symbol, result.model_sha256, result.result_type)
         reason = (result.not_modeled_reason, result.not_modeled_detail)
         if result.modeled and (None in model or any(item is not None for item in reason)):
