@@ -34,17 +34,27 @@ from .judge import Case, Run, Verdict, judge, native_kind, parse, same_outcome
 
 #: A constant or function in the text of a model. Names of other shapes are not compared by address.
 NAMED = re.compile(r'\.(glob|code) "([\w.$@%/+-]+)"')
-RUNTIME = Path(__file__).resolve().parent / "native_runtime.cpp"
+RUNTIME = ("native_runtime.cpp", "native_case.h")
+CALLS = "native_calls.cpp"
+#: Functions that each build calls through the runtime, which corrects what the sanitizer does with them.
+WRAPPED = {
+    "address": ["malloc", "calloc", "memcmp", "bcmp", "__asan_memcpy", "__asan_memmove", "__asan_memset"],
+    "memory": ["_Znwm", "_Znam", "memcmp", "bcmp", "__msan_memcpy", "__msan_memmove", "__msan_memset"],
+}
+#: The standard library asks for some functions to be compiled into their callers only. Without that
+#: request they get code of their own, from the same source, and can be called.
+OWN_CODE = "-D__always_inline__=__unused__"
 #: Flags of the two native builds. The first two of each are also used to link.
 SANITIZE = {
     "address": [
         *("-fsanitize=address,undefined", "-fsanitize-coverage=trace-pc-guard,pc-table"),
-        *("-fno-sanitize-recover=all", "-fsanitize-address-use-after-scope", "-fno-omit-frame-pointer", "-g", "-w"),
+        *("-fno-sanitize-recover=all", "-fsanitize-address-use-after-scope", "-fno-omit-frame-pointer"),
+        *("-g", "-w", OWN_CODE),
     ],
     # The macro compiles the standard string templates into the unit, where their stores are tracked.
     "memory": [
         *("-fsanitize=memory", "-fsanitize-coverage=trace-pc-guard,trace-loads"),
-        *("-D_GLIBCXX_EXTERN_TEMPLATE=0", "-fno-omit-frame-pointer", "-g", "-w"),
+        *("-D_GLIBCXX_EXTERN_TEMPLATE=0", "-fno-omit-frame-pointer", "-g", "-w", OWN_CODE),
     ],
 }
 LIBRARIES = ("-lz", "-lcrypto", "-lpthread", "-ldl")
@@ -257,8 +267,9 @@ class Comparer:
             )
         assert captured.ir_path is not None
         shims = native_shims([(p.translated.function, project.units[unit].layout) for p in plans])
-        (folder / "shims.inc").write_text(shims + native_symbols(symbols))
-        shutil.copyfile(RUNTIME, folder / "native_runtime.cpp")
+        (folder / CALLS).write_text(shims + native_symbols(symbols))
+        for file in RUNTIME:
+            shutil.copyfile(Path(__file__).resolve().parent / file, folder / file)
         (folder / "cases.txt").write_text("\n".join(lines) + "\n")
         result = native_request(
             self.executor,
@@ -268,7 +279,8 @@ class Comparer:
                 "operation": "compare",
                 "units": rows,
                 "sanitize": SANITIZE,
-                "runtime": "native_runtime.cpp",
+                "runtime": [RUNTIME[0], CALLS],
+                "wrapped": WRAPPED,
                 "libraries": list(LIBRARIES),
                 "cases": "cases.txt",
                 "allocation_limit_mb": ALLOCATION_LIMIT_MB,
@@ -286,6 +298,8 @@ class Comparer:
         runs = {cid: replace(r, symbols=runs["symbols"].symbols) for cid, r in runs.items()}
         if e := result["memory_error"]:
             self.notes.append(f"{unit}: {e['error']}: {e['detail'][-600:]}")
+            nothing = Run("harness", e["error"])
+            runs = {cid: replace(r, memory=nothing) for cid, r in runs.items()}
         else:
             memory = read_runs(folder / "memory.out")
             all_answered("the native memory build", wanted, memory)
