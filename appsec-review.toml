@@ -2120,7 +2120,7 @@ workers = 1
 [jobs.job_lean_correspondence.settings]
 enabled = false
 total_seconds = 7200
-group_size = 6
+group_size = 18
 cases = 500
 seed = 1
 controls = 12
