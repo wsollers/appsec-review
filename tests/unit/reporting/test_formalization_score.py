@@ -542,6 +542,29 @@ def test_report_says_how_many_findings_were_blocked() -> None:
     assert found["verdicts"]["smoke_support"]["figures"]["compared"] == 36
 
 
+def test_report_shows_the_tools_results_by_the_model_that_wrote_the_harness() -> None:
+    rows = untested(group(2, 2, 0, tool_right=2, harness_by="first"), 0)
+    rows[1:3] = [replace(row, answers={name: replace(answer, harness_by="second") if name in ("cbmc", "esbmc") else answer
+                                       for name, answer in row.answers.items()}) for row in rows[1:3]]
+    given = Answers.from_mapping({"schema": "appsec-review/formalization-answers/1", "list_id": "S", "method": "cbmc",
+                                  "answers": [], "refused_cost": asdict(Cost(wall_ms=90_000, model_calls=3))})
+    found = score([FindingSet("S", "smoke", "smoke", 0, tuple(rows), {"cbmc": given})])
+    # The first finding was not tested, so no model gets it. The model of the tools that did not say counts apart.
+    assert found["lists"][0]["writers"] == {
+        "first": {"findings": 1, "right": {COMBINED: 1, "cbmc": 1, "esbmc": 0, "sanitizers": 0}},
+        "not recorded": {"findings": 3, "right": {COMBINED: 2, "cbmc": 2, "esbmc": 0, "sanitizers": 0}},
+        "second": {"findings": 2, "right": {COMBINED: 1, "cbmc": 1, "esbmc": 0, "sanitizers": 0}}}
+    text = render({**found, "corrections": []})
+    assert "first for 1 findings, where the check was right on 1" in text
+    assert "not included above: CBMC 1.5 minutes and 3 model calls." in text
+
+
+@pytest.mark.parametrize(("method", "outcome"), [("pipeline", "undecided"), ("esbmc", "not_tested")])
+def test_only_a_tool_that_tested_the_finding_has_a_harness_writer(method: str, outcome: str) -> None:
+    with pytest.raises(ValueError, match="harness_by"):
+        Answer.from_mapping({"finding_id": "F", "outcome": outcome, "reason": "blocked", "harness_by": "m"}, method)
+
+
 @pytest.mark.parametrize(("method", "reason"), [("pipeline", "blocked"), ("model_reading", "blocked"), ("esbmc", ""),
                                                 ("esbmc", "too hard")])
 def test_only_a_tool_whose_session_was_stopped_can_say_not_tested(method: str, reason: str) -> None:

@@ -85,10 +85,10 @@ def test_the_list_counts_what_the_sentence_names(tmp_path: Path) -> None:
     assert said.endswith(f"; and {found.count - named} more.") and found.count > len(found.missing) == 50
 
 
-def caller_question(root: Path, limit: int) -> CheckTask:
-    """The question about the callers of ``parse``, of which one is long."""
-    more = f"int outer(const uint8_t *p) {{ return parse(p, 1); }} // {'x' * 3000}\n"
-    scene, code = grown(target(("parse",)), SOURCE, more, {"outer": ("parse",)}, root, limit)
+def caller_question(root: Path, limit: int, calls: str = "parse") -> CheckTask:
+    """The question about the callers of ``parse``. ``outer`` is long and calls ``calls``."""
+    more = f"int outer(const uint8_t *p) {{ return {calls}(p, 1); }} // {'x' * 3000}\n"
+    scene, code = grown(target(("parse",)), SOURCE, more, {"outer": (calls,)}, root, limit)
     claim = finding()
     (task,) = (row for row in questions_about(code, {claim.claim_id: claim}, [freeze(scene, claim)]).tasks
                if row.subject is S.ASSUMPTION)
@@ -103,6 +103,17 @@ def test_the_model_reads_the_sentence_and_not_the_record(tmp_path: Path) -> None
     (request,) = model.requests
     assert "lists" in task.request.to_dict() and "lists" not in request.summary["check"]
     assert request.summary["check"]["omitted"] == list(task.request.omitted)
+
+
+@pytest.mark.parametrize(("more", "answer"), [
+    ({"passes_on": "no"}, "yes"), ({"passes_on": "yes"}, "cannot_tell"), ({}, "cannot_tell")])
+def test_the_model_also_answers_what_the_direct_callers_hand_on(tmp_path: Path, more: dict[str, str], answer: str) -> None:
+    task, model = caller_question(tmp_path, 1500, "serve"), Model(lambda _: says(**more))
+    check = ask(checker(), task, infer=model).check
+    (request,) = model.requests
+    assert "hand on something" in request.summary["check"]["caller_question"]
+    assert check is not None and check.answer == answer
+    assert (None if check.passes_on is None else check.passes_on.value) == more.get("passes_on")
 
 
 def test_a_question_is_asked_again_once_it_shows_what_was_missing(tmp_path: Path) -> None:

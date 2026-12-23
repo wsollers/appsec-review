@@ -179,8 +179,10 @@ def ask(checker: Checker, task: CheckTask, *, attempt: int = 1, infer: Infer = d
         subject_id=task.subject_id, request_sha256=task.request.identity_sha256, infer=infer, run_root=run_root)
     if asked.proposal is None:
         return Reply(task, asked.cost, problem=asked.problem, category=asked.category)
+    passes_on = asked.proposal.get("passes_on")
     check = task.answered(checker.agent, CheckAnswer(asked.proposal["answer"]), asked.reason,
-                          response_sha256=asked.response_sha256, cost=asked.cost, attempt=attempt)
+                          response_sha256=asked.response_sha256, cost=asked.cost, attempt=attempt,
+                          passes_on=None if passes_on is None else CheckAnswer(passes_on))
     return Reply(task, asked.cost, check, asked.response)
 
 

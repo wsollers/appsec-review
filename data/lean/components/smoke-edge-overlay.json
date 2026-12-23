@@ -384,8 +384,8 @@
         },
         {
           "precondition_id": "output-string",
-          "statement": "out points to a live std::string apart from the canvas and its cells.",
-          "lean_expr": "writable(out, 32) ∧ aligned(out, 8) ∧ u64(out + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(out), u64(out + 8) + 1) ∧ separate(out, 32, canvas, 24) ∧ separate(out, 32, ptr(canvas), u32(canvas + 12) * u32(canvas + 8)) ∧ ((ptr(out) = out + 16 ∧ u64(out + 8) ≤ 15) ∨ (from_new(ptr(out)) ∧ writable(ptr(out), u64(out + 16) + 1) ∧ ¬ writable(ptr(out), u64(out + 16) + 2) ∧ separate(ptr(out), u64(out + 16) + 1, out, 32) ∧ separate(ptr(out), u64(out + 16) + 1, canvas, 24) ∧ separate(ptr(out), u64(out + 16) + 1, ptr(canvas), u32(canvas + 12) * u32(canvas + 8))))",
+          "statement": "out points to a live std::string apart from the canvas and its cells. If its text has a block of its own, nothing else lies in that block.",
+          "lean_expr": "writable(out, 32) ∧ aligned(out, 8) ∧ u64(out + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(out), u64(out + 8) + 1) ∧ separate(out, 32, canvas, 24) ∧ separate(out, 32, ptr(canvas), u32(canvas + 12) * u32(canvas + 8)) ∧ ((ptr(out) = out + 16 ∧ u64(out + 8) ≤ 15) ∨ (from_new(ptr(out)) ∧ writable(ptr(out), u64(out + 16) + 1) ∧ ¬ writable(ptr(out), u64(out + 16) + 2) ∧ separate(ptr(out), u64(out + 16) + 1, out, 32) ∧ separate(ptr(out), u64(out + 16) + 1, canvas, 24) ∧ separate(ptr(out), u64(out + 16) + 1, ptr(canvas), u32(canvas + 12) * u32(canvas + 8)) ∧ different_objects(ptr(out), out) ∧ different_objects(ptr(out), canvas) ∧ different_objects(ptr(out), ptr(canvas))))",
           "assumption_ids": [
             "output-string"
           ]
@@ -1846,11 +1846,11 @@
     {
       "assumption_id": "output-string",
       "kind": "caller_obligation",
-      "statement": "out points to a live, aligned std::string that render_caption was given and has assigned a text to. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. Such a text is stored either inside its object, which has room for 15 bytes, or in a block of its own from operator new that has room for exactly the capacity and a terminator. Neither the object nor its text overlaps the canvas or its cells. The canvas is a local variable of render_caption, and the cells are a block of their own from malloc.",
+      "statement": "out points to a live, aligned std::string that render_caption was given and has assigned a text to. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. Such a text is stored either inside its object, which has room for 15 bytes, or in a block of its own from operator new that has room for exactly the capacity and a terminator. Neither the object nor its text overlaps the canvas or its cells. The canvas is a local variable of render_caption, and the cells are a block of their own from malloc. operator new never returns a block that contains something still in use, so neither the string, nor the canvas, nor the cells lie in the block of the text.",
       "guarantor": "caller",
       "guarantor_detail": "render_caption, the only caller, with the string of handle_studio_request",
       "formal_role": "hypothesis",
-      "lean_expr": "writable(out, 32) ∧ aligned(out, 8) ∧ u64(out + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(out), u64(out + 8) + 1) ∧ separate(out, 32, canvas, 24) ∧ separate(out, 32, ptr(canvas), u32(canvas + 12) * u32(canvas + 8)) ∧ ((ptr(out) = out + 16 ∧ u64(out + 8) ≤ 15) ∨ (from_new(ptr(out)) ∧ writable(ptr(out), u64(out + 16) + 1) ∧ ¬ writable(ptr(out), u64(out + 16) + 2) ∧ separate(ptr(out), u64(out + 16) + 1, out, 32) ∧ separate(ptr(out), u64(out + 16) + 1, canvas, 24) ∧ separate(ptr(out), u64(out + 16) + 1, ptr(canvas), u32(canvas + 12) * u32(canvas + 8))))",
+      "lean_expr": "writable(out, 32) ∧ aligned(out, 8) ∧ u64(out + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(out), u64(out + 8) + 1) ∧ separate(out, 32, canvas, 24) ∧ separate(out, 32, ptr(canvas), u32(canvas + 12) * u32(canvas + 8)) ∧ ((ptr(out) = out + 16 ∧ u64(out + 8) ≤ 15) ∨ (from_new(ptr(out)) ∧ writable(ptr(out), u64(out + 16) + 1) ∧ ¬ writable(ptr(out), u64(out + 16) + 2) ∧ separate(ptr(out), u64(out + 16) + 1, out, 32) ∧ separate(ptr(out), u64(out + 16) + 1, canvas, 24) ∧ separate(ptr(out), u64(out + 16) + 1, ptr(canvas), u32(canvas + 12) * u32(canvas + 8)) ∧ different_objects(ptr(out), out) ∧ different_objects(ptr(out), canvas) ∧ different_objects(ptr(out), ptr(canvas))))",
       "origin": "model",
       "source_refs": [
         "src/overlay.cpp render_caption: *out = ..., append_rows(canvas, out)"

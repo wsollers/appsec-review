@@ -51,7 +51,7 @@ from .vocabulary import AnswerKind, TypeForm
 C, N, P, M = Sort.CONDITION, Sort.NUMBER, Sort.POINTER, Sort.MEMORY
 _OBJECTS, _MAPS = "CxxObjects", "CxxMaps"
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-_TAKEN = frozenset({*FACTS, *KEYWORDS, IS_SET, "every", "total", "chained", "if", "format", "scan"})
+_TAKEN = frozenset({*FACTS, *KEYWORDS, IS_SET, "every", "total", "chained", "linked", "if", "format", "scan"})
 _OWN = ("at", "inside", "apart", "owned", "distinct", "disjoint", "text", "c_text", "has_text", "has_c_text", "string", "map",
         "entry", "size", "each")
 # The types of objects that every library has. The compiled code of the target lays them out in this way.
@@ -527,7 +527,7 @@ class LibraryWords:
 
     def uses(self, term: Term, given: tuple[Term, ...] = ()) -> Iterator[tuple[Thing, tuple[Term, ...]]]:
         """The memory a condition reads, and when it does. Reading ``A ∨ B`` stops at A if that holds."""
-        if term.op == "chained":
+        if term.op in ("chained", "linked"):
             raise ExpressionError(f"{show(term, False)} cannot be used about a call into a described library: how far the "
                                   "entries reach is not worked out there")
         if term.op in ("→", "∨"):

@@ -19,6 +19,20 @@
       "maxLength": 20000,
       "pattern": "\\S"
     },
+    "passes_on": {
+      "type": "string",
+      "enum": [
+        "yes",
+        "no",
+        "cannot_tell"
+      ],
+      "x_enum_descriptions": {
+        "yes": "A direct caller hands on something that its own caller gave it or code not shown sets, the condition depends on it, and no line shown makes sure of the condition first.",
+        "no": "Every direct caller makes the condition true by itself, whatever it is given.",
+        "cannot_tell": "The code shown does not settle where a value comes from that the condition depends on."
+      },
+      "description": "The answer to caller_question. Left out when the request has none."
+    },
     "answer": {
       "type": "string",
       "enum": [

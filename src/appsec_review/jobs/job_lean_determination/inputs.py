@@ -1,14 +1,15 @@
 """What the published records of this run and of earlier rounds say about each claim."""
 from __future__ import annotations
 
+from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
-from pathlib import Path, PurePosixPath
+from pathlib import Path
+import re
 from types import MappingProxyType
-from typing import Any
+from typing import Any, cast
 
 from appsec_review.jobs.artifacts import (
-    Artifact,
     LEAN_CLAIM_SET,
     LEAN_COMPONENT_CONTRACT,
     LEAN_CORRESPONDENCE_ROUND_ITEMS,
@@ -25,6 +26,7 @@ from appsec_review.jobs.artifacts import (
     LEAN_UNFROZEN_RESULT,
 )
 from appsec_review.jobs.job_lean_model_generation.rounds import outside_digests
+from appsec_review.jobs.job_lean_model_generation.settings import JOB_ID as MODEL_JOB_ID
 from appsec_review.jobs.job_lean_proposition_freeze.inputs import (
     Component,
     EarlierRound,
@@ -32,6 +34,7 @@ from appsec_review.jobs.job_lean_proposition_freeze.inputs import (
     load_contracts,
     load_inventories,
     load_rounds,
+    resolved_configuration,
 )
 from appsec_review.lean.determination.bundle import contradicting, disagreeing
 from appsec_review.lean.determination.claims import Claim, ClaimSet
@@ -51,6 +54,7 @@ from appsec_review.lean.determination.vocabulary import CheckSubject
 from appsec_review.lean.proof_library import proof_library_digest
 from appsec_review.runtime import JobContext
 
+from .reading import Lost, Reader, UNREADABLE, folder_of
 from .records import FactRoundItems
 
 #: What both the job for facts and the job for claims read.
@@ -85,9 +89,11 @@ class Ground:
 
 @dataclass(frozen=True, slots=True)
 class Inputs:
-    """``statements`` and ``settled`` divide the claims: each has a frozen statement or a finished result.
+    """``statements``, ``settled`` and ``unusable`` divide the claims.
 
-    ``builds`` has the current functions of every build profile, also of those no component uses.
+    Each claim has a frozen statement, a finished result, or the reason why neither can be used. ``builds`` has
+    the current functions of every build profile, also of those no component uses. ``lost`` is what could not be
+    read.
     """
 
     claims: ClaimSet
@@ -97,6 +103,8 @@ class Inputs:
     builds: Mapping[str, CallGraph] = field(default_factory=dict)
     statements: Mapping[str, FrozenProposition] = field(default_factory=dict)
     settled: Mapping[str, DeterminationResult] = field(default_factory=dict)
+    unusable: Mapping[str, str] = field(default_factory=dict)
+    lost: tuple[Lost, ...] = ()
 
     def earlier(self, claim: Claim, contract_id: str | None) -> EarlierRound | None:
         """The round whose decision about the claim this run continues, when several had the claim."""
@@ -105,17 +113,22 @@ class Inputs:
                    default=None)
 
 
-def _compared(context: JobContext) -> dict[str, tuple[dict[str, Any], dict[str, FunctionCorrespondence]]]:
+def _compared(reader: Reader) -> dict[str, tuple[Mapping[str, Any], dict[str, FunctionCorrespondence]]]:
     """What the comparison published for each component folder."""
     records: dict[str, dict[str, FunctionCorrespondence]] = {}
-    for row in context.inputs(LEAN_FUNCTION_CORRESPONDENCE):
-        record = FunctionCorrespondence.from_mapping(row.read_json())
-        records.setdefault(PurePosixPath(row.relative_path).parent.as_posix(), {})[record.function_id] = record
-    found = {}
-    for row in context.inputs(LEAN_CORRESPONDENCE_ROUND_ITEMS):
-        folder = PurePosixPath(row.relative_path).parent.as_posix()
-        found[folder] = row.read_json(), records.get(folder, {})
-    return found
+    for row, record in reader.records(
+            LEAN_FUNCTION_CORRESPONDENCE, FunctionCorrespondence.from_mapping,
+            "Their functions count as not compared, so no claim that rests on one of them can be refuted.")[0]:
+        records.setdefault(folder_of(row), {})[record.function_id] = record
+    items = reader.records(LEAN_CORRESPONDENCE_ROUND_ITEMS, _mapping,
+                           "The component counts as not compared, so no claim about it can be refuted or confirmed.")[0]
+    return {folder_of(row): (document, records.get(folder_of(row), {})) for row, document in items}
+
+
+def _mapping(document: Any) -> Mapping[str, Any]:
+    if not isinstance(document, Mapping):
+        raise ValueError("it is not an object")
+    return document
 
 
 def published_tests(context: JobContext) -> dict[str, tuple[DescriptionTests, ...]]:
@@ -127,28 +140,41 @@ def published_tests(context: JobContext) -> dict[str, tuple[DescriptionTests, ..
     for row in context.inputs(LEAN_DESCRIPTION_TESTS):
         try:
             tests = DescriptionTests.from_mapping(row.read_json())
-        except (OSError, ValueError, KeyError, TypeError):
+        except UNREADABLE:
             continue
-        folder = PurePosixPath(row.relative_path).parent.as_posix()
+        folder = folder_of(row)
         found[folder] = (*found.get(folder, ()), tests)
     return found
 
 
-def recorded_checks(context: JobContext, rounds: Iterable[EarlierRound]) -> list[StatementCheck]:
-    """Every independent answer of this run and of the earlier rounds, once each and oldest first."""
+def recorded_checks(reader: Reader, rounds: Iterable[EarlierRound]) -> list[StatementCheck]:
+    """Every independent answer of this run and of the earlier rounds, once each and oldest first.
+
+    The worst answer to a question stands. A record that can't be read may have been that answer, so no other one
+    counts for its question either. If it doesn't even say which question it answers, none counts at all.
+    """
     rows = [row for earlier in rounds for row in getattr(earlier.bundle, "statement_checks", ())]
     known = {row.ref for row in rows}
-    current = [StatementCheck.from_mapping(row.read_json()) for row in context.inputs(LEAN_STATEMENT_CHECK)]
-    return [*rows, *(row for row in current if row.ref not in known)]
+    current, broken = reader.records(
+        LEAN_STATEMENT_CHECK, StatementCheck.from_mapping,
+        "They may have said no, so other answers to the same questions don't count, and a claim that needs one stays "
+        "undecided.")
+    questions = {_question(row) for row in broken}
+    if None in questions:
+        reader.lost.append(Lost(LEAN_STATEMENT_CHECK.name, "One of these records doesn't even say what was asked, so no "
+                                "independent answer counts in this run, not even those of earlier rounds."))
+        return []
+    return [row for row in (*rows, *(row for _, row in current if row.ref not in known))
+            if row.subject_sha256 not in questions]
 
 
-def _by_claim(rows: Iterable[Any], what: str) -> dict[str, Any]:
-    found: dict[str, Any] = {}
-    for row in rows:
-        if row.claim.id in found:
-            raise ValueError(f"claim {row.claim.id} has two {what}")
-        found[row.claim.id] = row
-    return found
+def _question(row: Any) -> str | None:
+    """What a damaged answer was about, if that much can still be read."""
+    try:
+        digest = row.read_json()["subject_sha256"]
+    except UNREADABLE:
+        return None
+    return digest if isinstance(digest, str) and re.fullmatch("[0-9a-f]{64}", digest) else None
 
 
 def connected(grounds: Mapping[str, Ground]) -> Mapping[str, Ground]:
@@ -183,12 +209,16 @@ def load_inputs(context: JobContext, claims: ClaimSet, *, proof_checker: Callabl
     Of the independent answers, only those of ``statement_checkers`` count, and the worst that one of them
     ever gave to a question stands.
     """
-    folders = {ComponentContract.from_mapping(row.read_json()).contract_id:
-               PurePosixPath(row.relative_path).parent.as_posix() for row in context.inputs(LEAN_COMPONENT_CONTRACT)}
+    reader = Reader(context)
+    folders = {ComponentContract.from_mapping(row.read_json()).contract_id: folder_of(row)
+               for row in context.inputs(LEAN_COMPONENT_CONTRACT)}
     components, unmodeled = load_components(context, load_contracts(context))
     rounds = load_rounds(context, Path(context.repository_root), claims, components)
-    compared = _compared(context)
-    answers = recorded_checks(context, rounds)
+    if MODEL_JOB_ID not in resolved_configuration(context.run_root).get("jobs", {}):
+        reader.lost.append(Lost("previous_rounds", f"the configuration of this run has no settings of {MODEL_JOB_ID}, "
+                                "so nobody can tell which earlier rounds it continues, and none was used"))
+    compared = _compared(reader)
+    answers = recorded_checks(reader, rounds)
     checks, failures = (index(answers, statement_checkers) for index in (index_checks, index_failures))
     grounds, library = {}, proof_library_digest()
     tests, parts = published_tests(context), []
@@ -209,57 +239,73 @@ def load_inputs(context: JobContext, claims: ClaimSet, *, proof_checker: Callabl
                for name, row in grounds.items()}
     inputs = Inputs(
         claims, connected(grounds), unmodeled, _planned(rounds, grounds, statement_checkers),
-        MappingProxyType({row.build_profile: CallGraph(row) for row in load_inventories(context)}),
-        _by_claim((FrozenProposition.from_mapping(row.read_json())
-                   for row in context.inputs(LEAN_FROZEN_PROPOSITION)), "statements"),
-        _by_claim((DeterminationResult.from_mapping(row.read_json())
-                   for row in context.inputs(LEAN_UNFROZEN_RESULT)), "results without a statement"))
-    _require_complete(inputs)
-    return inputs
+        MappingProxyType({row.build_profile: CallGraph(row) for row in load_inventories(context)}))
+    return _divided(inputs, reader)
 
 
-def published_documents(context: JobContext, artifact: Artifact) -> tuple[Any, ...]:
-    """What a job published, without the placeholders that the runtime writes for a job that failed twice."""
-    found = (row.read_json() for row in context.inputs(artifact))
-    return tuple(row for row in found if row.get("degraded_after_retry_fault") is not True)
-
-
-def with_facts(context: JobContext, inputs: Inputs) -> tuple[Inputs, FactRoundItems | None]:
+def with_facts(reader: Reader, inputs: Inputs) -> tuple[Inputs, FactRoundItems | None]:
     """The inputs with the published records about facts, and what the job for facts says about its run."""
-    found = [FactRoundItems.from_mapping(row) for row in published_documents(context, LEAN_FACT_ROUND_ITEMS)]
+    effect = "Those facts count as not proved, so no claim that rests on one can be refuted."
+    found = reader.records(LEAN_FACT_ROUND_ITEMS, FactRoundItems.from_mapping, effect)[0]
     if not found:
         return inputs, None
-    items = found[0]
+    items = found[0][1]
     if items.claim_set != inputs.claims.ref or items.models != tuple(
             row.component.manifest.ref for row in inputs.grounds.values()):
-        raise ValueError("the published facts were proved for other claims or models")
-    proofs = {row.ref: row for row in map(FactProof.from_mapping, published_documents(context, LEAN_FACT_PROOF))}
-    records = {name: [proofs[row.proof] for row in items.facts if row.contract_id == name] for name in inputs.grounds}
+        reader.lost.append(Lost(LEAN_FACT_ROUND_ITEMS.name,
+                                f"the published facts were proved for other claims or models. {effect}"))
+        return inputs, None
+    proofs = {row.ref: row for _, row in reader.records(LEAN_FACT_PROOF, FactProof.from_mapping, effect)[0]}
+    records = {name: [proofs[row.proof] for row in items.facts if row.contract_id == name and row.proof in proofs]
+               for name in inputs.grounds}
     return replace(inputs, grounds=connected({name: replace(ground, state=replace(ground.state, facts=index_facts(
         records[name], ground.state.checker, ground.state.proof_library_sha256)))
         for name, ground in inputs.grounds.items()})), items
 
 
-def _require_complete(inputs: Inputs) -> None:
-    """Every claim has exactly one of the two, and a statement answers its claim with the model of this run.
+def _divided(inputs: Inputs, reader: Reader) -> Inputs:
+    """Give every claim its statement, its finished result, or the reason why it has neither."""
+    effect = "The claims of these records stay undecided."
+    found: dict[str, list[FrozenProposition | DeterminationResult]] = defaultdict(list)
+    for artifact, kind in ((LEAN_FROZEN_PROPOSITION, FrozenProposition), (LEAN_UNFROZEN_RESULT, DeterminationResult)):
+        for _, row in reader.records(artifact, kind.from_mapping, effect)[0]:
+            found[row.claim.id].append(row)
+    statements, settled, unusable = {}, {}, {}
+    for claim in inputs.claims.claims:
+        rows = found.pop(claim.claim_id, [])
+        if why := _misfit(rows, claim, inputs.grounds):
+            unusable[claim.claim_id] = why
+        elif isinstance(rows[0], FrozenProposition):
+            statements[claim.claim_id] = rows[0]
+        else:
+            settled[claim.claim_id] = rows[0]
+    if found:
+        reader.lost.append(Lost("claims", f"{LEAN_FROZEN_PROPOSITION.job} published records about {len(found)} claim(s) that "
+                                f"this run doesn't have, such as {min(found)}. They were not used"))
+    return replace(inputs, statements=statements, settled=cast(dict[str, DeterminationResult], settled), unusable=unusable,
+                   lost=(*inputs.lost, *reader.lost))
 
-    The freeze job keeps a statement of an earlier run when nothing it was written from changed. Such
-    a statement names the contract and model of that run.
+
+def _misfit(rows: list[FrozenProposition | DeterminationResult], claim: Claim, grounds: Mapping[str, Ground]) -> str | None:
+    """Why a claim can't be worked on with the records published for it.
+
+    The freeze job keeps a statement of an earlier run when nothing it was written from changed. Such a statement
+    names the contract and model of that run.
     """
-    claims = {row.claim_id: row for row in inputs.claims.claims}
-    both = set(inputs.statements) & set(inputs.settled)
-    neither = set(claims) - set(inputs.statements) - set(inputs.settled)
-    if both or neither:
-        raise ValueError(f"{len(both)} claims have a statement and a result, {len(neither)} have neither")
-    for row in (*inputs.statements.values(), *inputs.settled.values()):
-        if row.claim.id not in claims or claims[row.claim.id].ref != row.claim:
-            raise ValueError(f"a published record is about claim {row.claim.id}, which differs in the claim set")
-    for claim_id, row in inputs.statements.items():
-        ground = inputs.grounds.get(row.contract.id)
-        if ground is None:
-            raise ValueError(f"the statement of claim {claim_id} is about a contract without a model")
-        contract, manifest = ground.component.contract, ground.component.manifest
-        problems = (check_proposition(row, claims[claim_id], contract, manifest)
-                    if row.snapshot.same_source(manifest.snapshot) else check_coverage(row, contract, manifest))
-        if problems:
-            raise ValueError(f"the statement of claim {claim_id} does not fit this run: {problems[0]}")
+    source = LEAN_FROZEN_PROPOSITION.job
+    if not rows:
+        return f"{source} published no readable statement or result for this claim."
+    if len(rows) > 1:
+        return f"{source} published {len(rows)} records for this claim, so it is not clear which one counts."
+    row = rows[0]
+    if row.claim != claim.ref:
+        return f"What {source} published is about another version of this claim."
+    if not isinstance(row, FrozenProposition):
+        return None
+    ground = grounds.get(row.contract.id)
+    if ground is None:
+        return f"The statement of this claim is about {row.contract.id}, which has no model in this run."
+    contract, manifest = ground.component.contract, ground.component.manifest
+    problems = (check_proposition(row, claim, contract, manifest)
+                if row.snapshot.same_source(manifest.snapshot) else check_coverage(row, contract, manifest))
+    return f"The statement of this claim does not fit this run: {problems[0]}" if problems else None

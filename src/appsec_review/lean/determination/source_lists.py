@@ -4,6 +4,9 @@ The source for a question can be larger than its limit. Two lists of functions d
 ones that may change what a condition speaks of, and the ones that can call the function. If one that
 belongs there was not shown, nobody can know that the condition always holds, whatever a model says. For
 the other lists it depends on the condition, so there the answer stays and what was missing is named.
+
+A duty that names only the direct callers has one more list: who calls those. It matters only when a direct
+caller hands on what it was given. So the agent is asked about that as well, and a yes needs a no there.
 """
 from __future__ import annotations
 
@@ -11,7 +14,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 
 from ._fields import Fields, unique_by
-from .vocabulary import SourceListKind
+from .vocabulary import CheckAnswer, CheckSubject, SourceListKind
 
 #: How many missing names a record keeps. ``count`` has the full number.
 NAMED = 50
@@ -84,3 +87,19 @@ def left_out(lists: Iterable[SourceList] | None) -> tuple[SourceList, ...]:
 def rules_out_yes(lists: Iterable[SourceList] | None) -> bool:
     """Whether too much was missing for a yes. That is also so when nobody recorded what was missing."""
     return lists is None or any(row.decides for row in left_out(lists))
+
+
+def asks_about_callers(subject: CheckSubject, lists: Iterable[SourceList] | None) -> bool:
+    """Whether the agent also has to say if a direct caller hands on what it was given."""
+    return subject is CheckSubject.ASSUMPTION and any(
+        row.kind is SourceListKind.CALLS_CALLER for row in left_out(lists))
+
+
+def yes_counts(subject: CheckSubject, lists: Iterable[SourceList] | None, passes_on: CheckAnswer | None) -> bool:
+    """Whether a yes counts with what was shown. ``passes_on`` is the answer about the direct callers."""
+    return not rules_out_yes(lists) and (passes_on is CheckAnswer.NO or not asks_about_callers(subject, lists))
+
+
+def shortfall(subject: CheckSubject, lists: Iterable[SourceList] | None) -> int:
+    """0 if nothing was missing that a yes may need, 1 if only code above the direct callers was, otherwise 2."""
+    return 2 if rules_out_yes(lists) else int(asks_about_callers(subject, lists))

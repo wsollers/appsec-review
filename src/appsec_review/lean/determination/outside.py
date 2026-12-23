@@ -50,7 +50,11 @@ as a hypothesis whose ``lean_expr`` is a list of clauses separated by ``;``::
                        pointers could name the same object. With ``returns or ends`` it is released only
                        if the call returns. Nothing checks that the object came from the function that
                        belongs to this one, such as ``fopen`` to ``fclose``, so ``mapping.py`` leaves
-                       every finding about that undecided.
+                       every finding about that undecided. For a function such as ``freeaddrinfo``, P can be a list,
+                       ``releases linked(x, Q, E)``: the call then releases the object that starts at each entry.
+                       The first is at Q and the one after x at E, as it is when the call is made, until that is
+                       null. Each has to be the start of a live heap object, and none may come twice. With Q = null
+                       there are no entries, so say ``Q ≠ null`` in ``requires`` if the function does not allow that.
 ``creates``            the call may add new objects to memory. Without ``ensures created(result)``, the
                        result may still point into memory that was there before.
 ``ensures C``          what is true of the result and of memory once it has returned.
@@ -58,6 +62,9 @@ as a hypothesis whose ``lean_expr`` is a list of clauses separated by ``;``::
 Conditions use the language of ``expressions.py``. The arguments are ``arg1``, ``arg2`` and so on,
 and an ``i1`` is a truth value. ``variable(name)`` and ``errno`` can be named too. A part of ``ensures`` about a
 variable that the model of the question does not have is left out, so one description serves all of them.
+
+A description that speaks about a ``std::string``, for example with ``alters string(arg1)``, is read by
+``library_calls.py``, which has more clauses and refuses ``releases`` and ``format``.
 
 Whatever no clause mentions stays as it was, except ``errno`` and variables of the program. ``frame.py`` says
 which of those a call may change, and ``ensures unchanged(...)`` takes one out again.
@@ -95,6 +102,8 @@ from .expressions import (
     condition,
     decidable_by,
     encoded,
+    entry_starts,
+    following,
     format_of,
     from_heap,
     has_output,
@@ -104,12 +113,14 @@ from .expressions import (
     parameters_of,
     pins_output,
     place,
+    pointer_start,
     region,
     required,
     say,
     scan_of,
     scanned_places,
     show,
+    to_release,
     truth,
     two_places,
     variables_of,
@@ -170,6 +181,28 @@ BROKEN = {"writable": _BAD_POINTER | {_K.OUT_OF_BOUNDS_WRITE}, "readable": _BAD_
 # The facts that are false, or have no value, where memory was never set.
 READS_SET = frozenset({"initialized", "plain", "terminated", "lacks", "strlen", "same", "ptr", "format", "scan",
                         *(f"{sign}{bits}" for sign in "iu" for bits in (8, 16, 32, 64))})
+
+
+def only_data(signature: Signature, needed: Iterable[Term], objects: Callable[[str], bool] = lambda _: False) -> tuple[str, ...]:
+    """The pointers that are null or lead to data in every call that meets ``needed``. None is the address of a function.
+
+    ``objects`` tells the words for an object of a library.
+    """
+    def is_null(row: Term, name: str, op: str = "=") -> bool:
+        return row.op == op and {side.op for side in row.args} == {"null", "parameter"} and name in parameters_of(row)
+
+    def shows(row: Term, name: str) -> bool:
+        if row.op == "→":
+            return is_null(row.args[0], name, "≠") and shows(row.args[1], name)
+        if row.op in ("∧", "∨"):
+            return (any if row.op == "∧" else all)(shows(item, name) for item in row.args)
+        if row.op != "linked" and (row.op != "fact" or not (row.name in BROKEN or objects(row.name))):
+            return is_null(row, name)
+        start = pointer_start(row.args[0])
+        return start.op == "parameter" and start.name == name
+
+    needed = tuple(needed)
+    return tuple(name for name, kind in signature.parameters if kind == "Ptr" and any(shows(row, name) for row in needed))
 
 
 def ends_program(statement: str) -> bool:
@@ -272,6 +305,7 @@ class Outside:
     covered: Term | None
     changes: tuple[tuple[Term, Term, Term | None], ...]
     releases: Term | None
+    """Where the heap object starts that it releases. With ``release_list``, that is the first one."""
     creates: bool
     ensures: Term | None
     scan: Term | None = None
@@ -281,6 +315,8 @@ class Outside:
     """Variables that the text names and the model does not have."""
     doubt: str | None = None
     """Why the compiled code can return although the text says that it never does."""
+    release_list: Term | None = None
+    """The ``linked`` whose entries it releases."""
 
     @classmethod
     def read(cls, assumption_id: str, signature: Signature, callers: tuple[str, ...], text: str,
@@ -329,17 +365,21 @@ class Outside:
             raise ExpressionError("ensures: it says what is true once the call has returned, and with 'throws' it never does")
         if first == "throws" and code.returns is not None and "requires" not in found:
             raise ExpressionError(f"throws: the compiled code of {signature.symbol} can return. {code.returns}")
-        releases = clause("releases", place, found["releases"], before) if "releases" in found else None
+        said = required(clause("requires", condition, found["requires"], before)) if "requires" in found else []
+        freed = clause("releases", to_release, found["releases"], before) if "releases" in found else None
+        release_list = freed if freed is not None and freed.op == "linked" else None
+        releases: Term | None = freed if release_list is None else release_list.args[0]
         start = clause("format", place, found["format"], before) if "format" in found else None
         scan = signature.scanned(*clause("scan", two_places, found["scan"], before)) if "scan" in found else None
         if scan is not None and (first != "returns" or calls_back or changes or found.keys() - {"scan", "requires", "ensures"}):
             raise ExpressionError(f"scan: it says that {signature.symbol} returns and all that it changes, so besides it the "
                                   "text can only have 'returns', 'requires C' and 'ensures C'")
-        needed = [*(required(clause("requires", condition, found["requires"], before)) if "requires" in found else ()),
+        needed = [*said,
                   *(() if start is None else (format_of(start, signature.printed(start), changes),)),
                   *(() if scan is None else (scan,)),
                   *(writable(start, size) if when is None else implies(when, writable(start, size))
-                    for start, size, when in changes), *(() if releases is None else (from_heap(releases),))]
+                    for start, size, when in changes), *(() if releases is None else (from_heap(releases),) if release_list is None else
+                    () if any(_origins(said, releases, release_list)) else (release_list,))]
         covered = both(*dict.fromkeys(needed)) if needed else None
         _check_arguments(signature, needed)
         if strange := {name for row in (*needed, *(term for row in changes for term in row if term is not None))
@@ -372,10 +412,12 @@ class Outside:
             raise ExpressionError("ensures: created(...) needs the clause 'creates'; without it the call creates nothing")
         if ensures is not None and True not in truth(ensures, () if covered is None else (covered,)):
             raise ExpressionError(f"ensures: nothing can meet {show(ensures, False)}")
-        frame = Frame.of(signature.parameters, variables, code, calls_back=calls_back)
+        # sscanf calls nothing it is given, whatever its places are.
+        data = only_data(signature, needed) if scan is None else tuple(name for name, _ in signature.parameters)
+        frame = Frame.of(signature.parameters, variables, code, calls_back=calls_back, data=data)
         return cls(assumption_id, signature, callers, first != "throws", first in ("returns or throws", "throws"),
                    first == "returns or ends", covered, tuple(changes), releases, "creates" in found, ensures, scan, frame,
-                   tuple(sorted(unknown)), code.returns if first == "throws" else None)
+                   tuple(sorted(unknown)), code.returns if first == "throws" else None, release_list)
 
     def with_errno(self) -> Outside:
         """The same for a statement that needs to know what may happen to ``errno``."""
@@ -387,7 +429,7 @@ class Outside:
 
     @property
     def terms(self) -> tuple[Term, ...]:
-        rows = (self.covered, *(term for row in self.changes for term in row), self.releases, self.ensures)
+        rows = (self.covered, *(term for row in self.changes for term in row), self.releases, self.release_list, self.ensures)
         return tuple(row for row in rows if row is not None)
 
     @property
@@ -402,11 +444,6 @@ class Outside:
         return tuple((start, size, when) for start, size, when in self.changes if not any(
             is_set(row, start, size) or when is not None and row.op == "→" and row.args[0] == when
             and any(is_set(item, start, size) for item in required(row.args[1])) for row in needed))
-
-    @property
-    def helpers(self) -> tuple[str, ...]:
-        return (*dict.fromkeys("taken'" if when is None else "takenIf'" for _, _, when in self.changes), *(("released'",) if self.releases is not None else ()),
-                *(("takenFirst'", "places'", "assigned'") if self.scan is not None else ()), *self.frame.helpers, *(("grown'",) if self.creates else ()))
 
     @property
     def unclear(self) -> tuple[str, ...]:
@@ -442,12 +479,14 @@ class Outside:
             may = "" if when is None else f" (decide ({lean_condition(when)}))"
             memory = f"({what} {memory} {AFTER}{may} {lean(start)} {lean(size)})"
         if returned and self.releases is not None:
-            memory = f"(released' {memory} {lean(self.releases)})"
+            memory = f"(released' {memory} {lean(self.releases)})" if self.release_list is None else (
+                f"(releasedList' ({following(self.release_list)}) {BEFORE}.dyn.size {lean(self.releases)} {memory})")
         memory = self.frame.around(memory)
         return f"(grown' {memory} {AFTER})" if self.creates else memory
 
-    def definitions(self, number: int, long: bool = False) -> tuple[str, ...]:
-        """The Lean definitions, of which ``Outside<number>`` is the assumption."""
+    def definitions(self, number: int, long: bool = False,
+                    write: Callable[[Term], str] = lean_condition) -> tuple[str, ...]:
+        """The Lean definitions, of which ``Outside<number>`` is the assumption. ``write`` puts a condition in Lean."""
         binders = f" ({BEFORE} : {MEM})" + "".join(f" ({name} : {lean_type(kind)})" for name, kind in
                                                  self.signature.parameters)
         on = f" {BEFORE}" + "".join(f" {name}" for name, _ in self.signature.parameters)
@@ -464,7 +503,7 @@ class Outside:
                     if self.ensures is not None else "")
         true = [*(() if self.scan is None else (
             f"(assigned' {AFTER} {_SCANNED} {scanned_places(self.scan)} = true)",)),
-                *(() if self.ensures is None else (lean_condition(self.ensures),))]
+                *(() if self.ensures is None else (write(self.ensures),))]
         returned = (
             f"/-- What is true once such a call has returned. -/\ndef Returned{number}{binders}{left} : Prop :=\n  "
             + (" ∧ ".join(true) or "True"),
@@ -473,7 +512,7 @@ class Outside:
         return (
             f"/-- The calls to `{self.symbol}` that the assumption about it covers. -/\n"
             f"def Covered{number}{binders} : Prop :=\n  "
-            + (lean_condition(self.covered) if self.covered is not None else "True"),
+            + (write(self.covered) if self.covered is not None else "True"),
             decidable(f"Covered{number}", binders, on, long, self.terms),
             *(returned if self.returns else ()),
             f"/-- How such a call may end, and what it leaves in memory. -/\n"
@@ -514,11 +553,7 @@ class Outside:
         yield (f"A covered call to {name} {way}, without undefined "
                f"behaviour. It {f'may change {ranges}, to anything, and nothing else' if ranges else 'changes no memory'}. "
                f"It {'may create' if self.creates else 'creates no'} new objects and "
-               + ("releases none." if self.releases is None else
-                  f"{'releases, if it returns,' if self.ends else 'always releases'} the heap object that starts at "
-                  f"{say(self.releases)}, and no other. Any later use "
-                  "or release of that object makes the statement false, and so does this call if the pointer is null, "
-                  "was already released or is not the start of a heap object."))
+               + self._released())
         if (spared := self.frame.spared(name, bool(self.changes) or self.scan is not None)) is not None:
             yield spared
         if self.unknown:
@@ -548,6 +583,20 @@ class Outside:
                f"{', or that no return could answer as assumed' if self.ensures is not None else ''}, may do anything "
                "at all, so the statement is false if one can be reached.")
 
+    def _released(self) -> str:
+        if self.releases is None:
+            return "releases none."
+        when, start = "releases, if it returns," if self.ends else "always releases", say(self.releases)
+        if self.release_list is None:
+            return (f"{when} the heap object that starts at {start}, and no other. Any later use or release of that object "
+                    "makes the statement false, and so does this call if the pointer is null, was already released or is not "
+                    "the start of a heap object.")
+        name, step = self.release_list.name, say(self.release_list.args[1])
+        return (f"{when} the heap object that starts at each entry of a list, and no other. The entries are at {name}, which is "
+                f"first [{start}] and then each time [{step}] until that is null. If [{start}] is null, there are none. Any "
+                "later use or release of one of those objects makes the statement false, and so does this call if an entry was "
+                "already released, is not the start of a heap object or comes twice.")
+
     def warnings(self, unset: bool = False) -> Iterator[str]:
         """What a reader has to check. ``unset``: whether the claim is about data that was never set."""
         name, named = self.symbol, parameters_of(self.covered) if self.covered is not None else frozenset()
@@ -562,9 +611,10 @@ class Outside:
         if unset and (open_ranges := self.unstated):
             yield only_written(name, open_ranges)
         if self.releases is not None and not any(
-                row.op == "fact" and row.name in _ORIGINS and row.args == (self.releases,)
-                for row in required(self.covered or from_heap(self.releases))):
-            yield (f"Nothing is required about where the object that {name} releases comes from. A call that passes "
+                row.name in _ORIGINS for row in _origins(
+                    required(self.covered) if self.covered is not None else (), self.releases, self.release_list)):
+            what = "object that {} releases comes" if self.release_list is None else "objects that {} releases come"
+            yield (f"Nothing is required about where the {what.format(name)} from. A call that passes "
                    f"memory from malloc, new or another function, which {name} must not release, is assumed to be "
                    "harmless.")
         pinned = [row for row in required(self.ensures) if not _is_errno(row)] if self.ensures is not None else []
@@ -665,6 +715,16 @@ def _check_copies(signature: Signature, places: dict[str, list[Term | None]], en
         if name in signature.copies:
             raise ExpressionError(f"{word}: {name} is the address of a copy that only this call has, and the copy ends with "
                                   "the call. Only 'requires' can name it, and 'ensures' inside old(...)")
+
+
+def _origins(said: Iterable[Term], start: Term, entries: Term | None) -> Iterator[Term]:
+    """What these conditions say about ``start`` alone, or about what starts at each of ``entries``."""
+    for row in said:
+        if entries is not None:
+            if row.op == "linked" and row.args[:2] == entries.args[:2]:
+                yield from entry_starts(row)
+        elif row.op == "fact" and row.args == (start,):
+            yield row
 
 
 def _check_arguments(signature: Signature, needed: list[Term]) -> None:

@@ -704,8 +704,11 @@ def judge_load(native: Run, model: Run, case: Case) -> Verdict:
         if there is None:
             return Verdict("inconclusive", ELSEWHERE)
         if there == here:
-            if stopped_elsewhere(native, here, case) and len(native.calls) <= len(model.calls):
-                return Verdict("inconclusive", ANOTHER_ERROR)
+            if len(native.calls) <= len(model.calls):
+                if native.status == "refused":
+                    return Verdict("inconclusive", f"native calls {native.detail}, maybe before it reads the indeterminate value")
+                if stopped_elsewhere(native, here, case):
+                    return Verdict("inconclusive", ANOTHER_ERROR)
             return Verdict("error", model.kind)
         if why := case.unwatched(model.site):
             return Verdict("inconclusive", why)
