@@ -52,7 +52,7 @@ the inventory and the correspondence records, and does not check the rest of the
 | Setting | Meaning |
 | --- | --- |
 | `enabled` | Off by default. |
-| `total_seconds` | Time for all comparisons of the run, split over the components. Nothing new starts after it. A comparison that has started finishes, so the job can take longer by one group. |
+| `total_seconds` | Time for all comparisons of the run, split over the components. The smallest component goes first, and time it does not use passes on to the larger ones. Nothing new starts after it. A comparison that has started finishes, so the job can take longer by one group. |
 | `group_size` | How many functions of one source file are compared together. A smaller group loses less time when a function fails. |
 | `cases` | Inputs for each function. |
 | `seed` | Start value of the input generator. |
@@ -60,6 +60,13 @@ the inventory and the correspondence records, and does not check the rest of the
 
 Changing `cases`, `seed` or `controls` makes every earlier record out of date. The Lean image and its
 limits come from the settings of `job_lean_model_generation`.
+
+### Time and size to expect
+
+On Smoke C++, with the default settings and 2 CPUs, comparing took about 10 to 20 seconds for each
+function and wrote about 80 KiB of transcripts and receipts. The 103 modeled functions of `smoke-core`,
+`smoke-udp` and `smoke-app` took about 30 minutes, well within the default `total_seconds`. A round in
+which nothing changed took 10 seconds for the first two, started no container and wrote no transcript.
 
 ## When something fails
 
@@ -72,8 +79,11 @@ limits come from the settings of `job_lean_model_generation`.
 | `PRODUCER_REPORTED_GAP` | The library cannot compare some functions, or a part of the evidence is missing, such as the memory sanitizer build. | Each record says why. |
 | `INPUT_UNAVAILABLE` | The inputs or the earlier round of one component could not be read. | Fix the named input. The other components are not affected. |
 
-A disagreement is a result and not a gap. The job fails only when contracts exist and none of them
-could be handled.
+A disagreement is a result and not a gap. It can be a fault of the model or of the comparison, so the
+reason gives one example, and the transcript lists every input that disagreed. A `tested` record can
+also rest on few inputs when the rest could not be judged: compare `compared` with `inconclusive`.
+
+The job fails only when contracts exist and none of them could be handled.
 
 The native code is built in the image the models were made from. That image is named by the saved
 capture and checked by its ID. When image signing is `required`, that image needs a signature too.
@@ -101,7 +111,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `compare` | `compare.function_correspondence` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_correspondence/job.py#L208) |
+| `compare` | `compare.function_correspondence` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_correspondence/job.py#L211) |
 
 ### Accepted input declarations
 

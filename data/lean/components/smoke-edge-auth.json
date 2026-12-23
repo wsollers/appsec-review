@@ -1,0 +1,605 @@
+{
+  "schema": "appsec-review/lean-component-contract/1",
+  "contract_id": "smoke-edge-auth",
+  "title": "Smoke C++ edge daemon: admin digest, session tickets and channel MAC",
+  "snapshot": {
+    "target": "appsec-review-smoke-cpp",
+    "snapshot_id": "60a3030cabfd3b89ae8b25c61c6829abbc509fb2",
+    "content_algorithm": null,
+    "content_sha256": null,
+    "git_sha": "60a3030cabfd3b89ae8b25c61c6829abbc509fb2"
+  },
+  "build_profile": "debug-o0",
+  "functions": [
+    {
+      "function_id": "anonymous-namespace-.compute_keyed_hex:39c92f1480",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::compute_keyed_hex",
+      "linkage_name": "_ZN12_GLOBAL__N_117compute_keyed_hexEPKhmPKcPc",
+      "unit": "src/auth.cpp",
+      "source_path": "src/auth.cpp",
+      "start_line": 34,
+      "end_line": 45,
+      "preconditions": [
+        {
+          "precondition_id": "key-array",
+          "statement": "key points to an array of 64 bytes.",
+          "lean_expr": "readable(key, 64)",
+          "assumption_ids": [
+            "key-array"
+          ]
+        },
+        {
+          "precondition_id": "key-bytes",
+          "statement": "key starts with key_len written bytes, from 16 to 64.",
+          "lean_expr": "16 ≤ key_len.toNat ∧ key_len.toNat ≤ 64 ∧ plain(key, key_len.toNat)",
+          "assumption_ids": [
+            "key-bytes"
+          ]
+        },
+        {
+          "precondition_id": "keyed-message",
+          "statement": "msg is the constant text \"reload\" or \"primary\".",
+          "lean_expr": "terminated(msg) ∧ ((u32(msg) = 0x6f6c6572 ∧ u16(msg + 4) = 0x6461 ∧ u8(msg + 6) = 0) ∨ u64(msg) = 0x007972616d697270)",
+          "assumption_ids": [
+            "keyed-message"
+          ]
+        },
+        {
+          "precondition_id": "keyed-output",
+          "statement": "out_hex has 65 writable bytes apart from key and msg.",
+          "lean_expr": "writable(out_hex, 65) ∧ separate(out_hex, 65, key, 64) ∧ separate(out_hex, 65, msg, strlen(msg) + 1)",
+          "assumption_ids": [
+            "keyed-output"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.decode_hex_32:57a7ed4313",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::decode_hex_32",
+      "linkage_name": "_ZN12_GLOBAL__N_113decode_hex_32EPKcPh",
+      "unit": "src/auth.cpp",
+      "source_path": "src/auth.cpp",
+      "start_line": 47,
+      "end_line": 63,
+      "preconditions": [
+        {
+          "precondition_id": "mac-text",
+          "statement": "hex is a zero-terminated string of exactly 64 bytes.",
+          "lean_expr": "terminated(hex) ∧ strlen(hex) = 64",
+          "assumption_ids": [
+            "mac-text"
+          ]
+        },
+        {
+          "precondition_id": "mac-output",
+          "statement": "out has 32 writable bytes apart from hex.",
+          "lean_expr": "writable(out, 32) ∧ separate(out, 32, hex, 65)",
+          "assumption_ids": [
+            "mac-output"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.read_key_material:ec7c58d407",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::read_key_material",
+      "linkage_name": "_ZN12_GLOBAL__N_117read_key_materialEPKcPhPm",
+      "unit": "src/auth.cpp",
+      "source_path": "src/auth.cpp",
+      "start_line": 20,
+      "end_line": 32,
+      "preconditions": [
+        {
+          "precondition_id": "key-path",
+          "statement": "path is one of the two constant key paths.",
+          "lean_expr": "terminated(path) ∧ (strlen(path) = 28 ∨ strlen(path) = 30)",
+          "assumption_ids": [
+            "key-path"
+          ]
+        },
+        {
+          "precondition_id": "key-output",
+          "statement": "buf has 64 writable bytes, len_out is an aligned size_t that is 0, and path, buf and len_out are separate.",
+          "lean_expr": "writable(buf, 64) ∧ writable(len_out, 8) ∧ aligned(len_out, 8) ∧ u64(len_out) = 0 ∧ separate(buf, 64, len_out, 8) ∧ separate(path, strlen(path) + 1, buf, 64) ∧ separate(path, strlen(path) + 1, len_out, 8)",
+          "assumption_ids": [
+            "key-output"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "check_session_ticket:98288d8ade",
+      "role": "entry",
+      "qualified_name": "check_session_ticket",
+      "linkage_name": "_Z20check_session_ticketPKc",
+      "source_path": "src/auth.cpp",
+      "start_line": 103,
+      "end_line": 113,
+      "preconditions": [
+        {
+          "precondition_id": "ticket-text",
+          "statement": "ticket is a zero-terminated string of at most 1016 bytes, other than NEW.",
+          "lean_expr": "terminated(ticket) ∧ strlen(ticket) ≤ 1016 ∧ (strlen(ticket) = 3 → u32(ticket) ≠ 0x0057454e)",
+          "assumption_ids": [
+            "ticket-text"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "mint_session_ticket:d8b854e38d",
+      "role": "entry",
+      "qualified_name": "mint_session_ticket",
+      "linkage_name": "_Z19mint_session_ticketPcm",
+      "source_path": "src/auth.cpp",
+      "start_line": 85,
+      "end_line": 101,
+      "preconditions": [
+        {
+          "precondition_id": "ticket-output",
+          "statement": "ticket_out has 24 writable bytes, and out_cap is 24.",
+          "lean_expr": "writable(ticket_out, 24) ∧ out_cap.toNat = 24",
+          "assumption_ids": [
+            "ticket-output"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "verify_admin_digest:b538a07c5b",
+      "role": "entry",
+      "qualified_name": "verify_admin_digest",
+      "linkage_name": "_Z19verify_admin_digestPKcS0_",
+      "source_path": "src/auth.cpp",
+      "start_line": 67,
+      "end_line": 83,
+      "preconditions": [
+        {
+          "precondition_id": "admin-text",
+          "statement": "supplied_hex is a zero-terminated string of at most 1017 bytes.",
+          "lean_expr": "terminated(supplied_hex) ∧ strlen(supplied_hex) ≤ 1017",
+          "assumption_ids": [
+            "admin-text"
+          ]
+        },
+        {
+          "precondition_id": "admin-action",
+          "statement": "action is the constant text \"reload\".",
+          "lean_expr": "terminated(action) ∧ (u32(action) = 0x6f6c6572 ∧ u16(action + 4) = 0x6461 ∧ u8(action + 6) = 0)",
+          "assumption_ids": [
+            "admin-action"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "verify_channel_mac:cf71802f9e",
+      "role": "entry",
+      "qualified_name": "verify_channel_mac",
+      "linkage_name": "_Z18verify_channel_macPKcS0_",
+      "source_path": "src/auth.cpp",
+      "start_line": 115,
+      "end_line": 142,
+      "preconditions": [
+        {
+          "precondition_id": "channel-name",
+          "statement": "channel_id is the constant text \"primary\".",
+          "lean_expr": "terminated(channel_id) ∧ u64(channel_id) = 0x007972616d697270",
+          "assumption_ids": [
+            "channel-name"
+          ]
+        },
+        {
+          "precondition_id": "channel-text",
+          "statement": "supplied_hex is a zero-terminated string of at most 1013 bytes.",
+          "lean_expr": "terminated(supplied_hex) ∧ strlen(supplied_hex) ≤ 1013",
+          "assumption_ids": [
+            "channel-text"
+          ]
+        }
+      ]
+    }
+  ],
+  "interfaces": [
+    {
+      "interface_id": "request-socket",
+      "description": "The bytes of one request, which serve_once receives from the socket whose number is the second command line argument. The client chooses them.",
+      "calls": []
+    }
+  ],
+  "assumptions": [
+    {
+      "assumption_id": "admin-text",
+      "kind": "caller_obligation",
+      "statement": "supplied_hex is a zero-terminated string of at most 1017 bytes. handle_request passes the argument of the ADMIN command. serve_once receives at most 1023 bytes into a static array of 1024 and writes a zero after them, and the command word and the space before the argument take 6. The client chooses the text.",
+      "guarantor": "caller",
+      "guarantor_detail": "serve_once, which receives and terminates the line, and handle_request, which passes part of it",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(supplied_hex) ∧ strlen(supplied_hex) ≤ 1017",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: ADMIN branch",
+        "src/request.cpp serve_once: recv into line, then line[n] = 0"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z19verify_admin_digestPKcS0_",
+          "sha256": "9deee5d9a768b9fa80e247090e5bb447b583745306fc1c13850ce68588e6728a"
+        }
+      ]
+    },
+    {
+      "assumption_id": "admin-action",
+      "kind": "caller_obligation",
+      "statement": "action is the constant text \"reload\". handle_request is the only caller and passes that literal.",
+      "guarantor": "caller",
+      "guarantor_detail": "handle_request, which passes a string literal",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(action) ∧ (u32(action) = 0x6f6c6572 ∧ u16(action + 4) = 0x6461 ∧ u8(action + 6) = 0)",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: ADMIN branch"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_Z19verify_admin_digestPKcS0_",
+          "sha256": "b0e7fe6bec4cb86e3b6030af4990406ae83e2aedf45e9b287847b540bdc06f96"
+        }
+      ]
+    },
+    {
+      "assumption_id": "channel-name",
+      "kind": "caller_obligation",
+      "statement": "channel_id is the constant text \"primary\". handle_request is the only caller and passes that literal.",
+      "guarantor": "caller",
+      "guarantor_detail": "handle_request, which passes a string literal",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(channel_id) ∧ u64(channel_id) = 0x007972616d697270",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: CHAN_AUTH branch"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_Z18verify_channel_macPKcS0_",
+          "sha256": "062c695b0c0e44c9a913a3561e84955fa01e8cb88ba050ae370477975c2adbc9"
+        }
+      ]
+    },
+    {
+      "assumption_id": "channel-text",
+      "kind": "caller_obligation",
+      "statement": "supplied_hex is a zero-terminated string of at most 1013 bytes. handle_request passes the argument of the CHAN_AUTH command. serve_once receives at most 1023 bytes into a static array of 1024 and writes a zero after them, and the command word and the space before the argument take 10. The client chooses the text.",
+      "guarantor": "caller",
+      "guarantor_detail": "serve_once, which receives and terminates the line, and handle_request, which passes part of it",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(supplied_hex) ∧ strlen(supplied_hex) ≤ 1013",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: CHAN_AUTH branch",
+        "src/request.cpp serve_once: recv into line, then line[n] = 0"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z18verify_channel_macPKcS0_",
+          "sha256": "fc0901f0684d7528ad90f9501ac0627d48fcc4a6dfdd426835aef374c31aacef"
+        }
+      ]
+    },
+    {
+      "assumption_id": "ticket-output",
+      "kind": "caller_obligation",
+      "statement": "ticket_out points to 24 writable bytes and out_cap is 24. handle_request passes its local array tok with sizeof(tok).",
+      "guarantor": "caller",
+      "guarantor_detail": "handle_request, which passes tok and sizeof(tok)",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(ticket_out, 24) ∧ out_cap.toNat = 24",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: TICKET branch"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_Z19mint_session_ticketPcm",
+          "sha256": "f871233c3ec998cf8b16c781d330de1c4657777c37cb0af09086134ddfcb09ff"
+        }
+      ]
+    },
+    {
+      "assumption_id": "ticket-text",
+      "kind": "caller_obligation",
+      "statement": "ticket is a zero-terminated string of at most 1016 bytes. handle_request passes the argument of the TICKET command. It is never NEW, because handle_request creates a ticket for that text instead. serve_once receives at most 1023 bytes into a static array of 1024 and writes a zero after them, and the command word and the space before the argument take 7. The client chooses the text.",
+      "guarantor": "caller",
+      "guarantor_detail": "serve_once, which receives and terminates the line, and handle_request, which passes part of it",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(ticket) ∧ strlen(ticket) ≤ 1016 ∧ (strlen(ticket) = 3 → u32(ticket) ≠ 0x0057454e)",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: TICKET branch",
+        "src/request.cpp serve_once: recv into line, then line[n] = 0"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z20check_session_ticketPKc",
+          "sha256": "3026ecdf8bae9ad73141e5e0aa8326ce17b52f9d69a527efb9c85dcd13f006b2"
+        }
+      ]
+    },
+    {
+      "assumption_id": "key-path",
+      "kind": "caller_obligation",
+      "statement": "path is one of the two constants of this file, /run/secrets/smoke_admin_key with 28 characters or /run/secrets/smoke_channel_key with 30.",
+      "guarantor": "caller",
+      "guarantor_detail": "verify_admin_digest and verify_channel_mac, which pass kAdminKeyPath and kChannelKeyPath",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(path) ∧ (strlen(path) = 28 ∨ strlen(path) = 30)",
+      "origin": "model",
+      "source_refs": [
+        "src/auth.cpp kAdminKeyPath, kChannelKeyPath",
+        "src/auth.cpp verify_admin_digest",
+        "src/auth.cpp verify_channel_mac"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_117read_key_materialEPKcPhPm@src/auth.cpp",
+          "sha256": "0c942b07bd7b110967ac1ca6c35724510992428ed74bfb0bb4d1e506fcb379de"
+        }
+      ]
+    },
+    {
+      "assumption_id": "key-output",
+      "kind": "caller_obligation",
+      "statement": "buf points to 64 writable bytes and len_out to an aligned size_t that is 0. They are two local variables of the caller and overlap neither each other nor path.",
+      "guarantor": "caller",
+      "guarantor_detail": "verify_admin_digest and verify_channel_mac, which pass the local variables key and key_len",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(buf, 64) ∧ writable(len_out, 8) ∧ aligned(len_out, 8) ∧ u64(len_out) = 0 ∧ separate(buf, 64, len_out, 8) ∧ separate(path, strlen(path) + 1, buf, 64) ∧ separate(path, strlen(path) + 1, len_out, 8)",
+      "origin": "model",
+      "source_refs": [
+        "src/auth.cpp verify_admin_digest: key and key_len",
+        "src/auth.cpp verify_channel_mac: key and key_len"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_117read_key_materialEPKcPhPm@src/auth.cpp",
+          "sha256": "0c942b07bd7b110967ac1ca6c35724510992428ed74bfb0bb4d1e506fcb379de"
+        }
+      ]
+    },
+    {
+      "assumption_id": "key-array",
+      "kind": "caller_obligation",
+      "statement": "key points to an array of 64 bytes, and read_key_material has filled it and reported success. The callers pass their local array key and stop before this call if read_key_material failed.",
+      "guarantor": "caller",
+      "guarantor_detail": "verify_admin_digest and verify_channel_mac, which go on only if read_key_material succeeded",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(key, 64)",
+      "origin": "model",
+      "source_refs": [
+        "src/auth.cpp verify_admin_digest",
+        "src/auth.cpp verify_channel_mac"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_117compute_keyed_hexEPKhmPKcPc@src/auth.cpp",
+          "sha256": "c0f765b508cca03a4077b018b745fb7644717e99de6ccb54bab2a44926d00ce4"
+        }
+      ]
+    },
+    {
+      "assumption_id": "key-bytes",
+      "kind": "data_invariant",
+      "statement": "Once read_key_material has reported success, the length it stored is from 16 to 64, and that many bytes at the start of the array have been written with ordinary data. read_key_material makes this true, and no function changes the array or the length afterwards. It ends when the caller returns. The key file decides the bytes.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "read_key_material, which reads the key and stores its length; the callers pass both on unchanged",
+      "formal_role": "hypothesis",
+      "lean_expr": "16 ≤ key_len.toNat ∧ key_len.toNat ≤ 64 ∧ plain(key, key_len.toNat)",
+      "origin": "model",
+      "source_refs": [
+        "src/auth.cpp read_key_material",
+        "src/auth.cpp verify_admin_digest: key and key_len",
+        "src/auth.cpp verify_channel_mac: key and key_len"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_117read_key_materialEPKcPhPm@src/auth.cpp",
+          "sha256": "ba422fca8708dde1e74ea5a226df2e27567e0d7f8ac304e620cc668a09d74cfe"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "keyed-message",
+      "kind": "caller_obligation",
+      "statement": "msg is the constant text \"reload\" or \"primary\". verify_admin_digest passes its action and verify_channel_mac its channel_id, and handle_request passes these literals to them.",
+      "guarantor": "caller",
+      "guarantor_detail": "handle_request, which passes the literals, and the two verify functions, which pass them on",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(msg) ∧ ((u32(msg) = 0x6f6c6572 ∧ u16(msg + 4) = 0x6461 ∧ u8(msg + 6) = 0) ∨ u64(msg) = 0x007972616d697270)",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp handle_request: ADMIN and CHAN_AUTH branches",
+        "src/auth.cpp verify_admin_digest",
+        "src/auth.cpp verify_channel_mac"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_117compute_keyed_hexEPKhmPKcPc@src/auth.cpp",
+          "sha256": "a8b014e2d76ed42136a27433582a8400567aa8a53f5caf8a6c544fa0a73be588"
+        }
+      ]
+    },
+    {
+      "assumption_id": "keyed-output",
+      "kind": "caller_obligation",
+      "statement": "out_hex points to 65 writable bytes that overlap neither the key nor msg. The callers pass their local array expected_hex.",
+      "guarantor": "caller",
+      "guarantor_detail": "verify_admin_digest and verify_channel_mac, which pass the local array expected_hex",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(out_hex, 65) ∧ separate(out_hex, 65, key, 64) ∧ separate(out_hex, 65, msg, strlen(msg) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "src/auth.cpp verify_admin_digest: expected_hex",
+        "src/auth.cpp verify_channel_mac: expected_hex"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_117compute_keyed_hexEPKhmPKcPc@src/auth.cpp",
+          "sha256": "c0f765b508cca03a4077b018b745fb7644717e99de6ccb54bab2a44926d00ce4"
+        }
+      ]
+    },
+    {
+      "assumption_id": "mac-text",
+      "kind": "data_invariant",
+      "statement": "hex is a zero-terminated string of exactly 64 bytes. For the client's text, verify_channel_mac makes this true by checking the length before the first call. For the second call, compute_keyed_hex makes it true by writing 64 digits and a zero. No function changes either text afterwards. The client chooses the bytes of the first one.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "verify_channel_mac, which checks the length, and compute_keyed_hex, which writes 64 digits and a zero",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(hex) ∧ strlen(hex) = 64",
+      "origin": "model",
+      "source_refs": [
+        "src/auth.cpp verify_channel_mac",
+        "src/auth.cpp compute_keyed_hex"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_117compute_keyed_hexEPKhmPKcPc@src/auth.cpp",
+          "sha256": "b11edd7707a8a3607bcef23b3f75eb0514cabf6ade8f2394cf3593ef9838ad91"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "mac-output",
+      "kind": "caller_obligation",
+      "statement": "out points to 32 writable bytes that do not overlap hex. verify_channel_mac passes its local arrays supplied_raw and expected_raw.",
+      "guarantor": "caller",
+      "guarantor_detail": "verify_channel_mac, which passes the local arrays supplied_raw and expected_raw",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(out, 32) ∧ separate(out, 32, hex, 65)",
+      "origin": "model",
+      "source_refs": [
+        "src/auth.cpp verify_channel_mac: supplied_raw, expected_raw and expected_hex"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_113decode_hex_32EPKcPh@src/auth.cpp",
+          "sha256": "b6a74c14698072a4cd1cffcdd4e2fd4b6582acc000c3431e712d4de167477eb6"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:fopen",
+      "kind": "library_behavior",
+      "statement": "fopen reads the path and the mode, which have to be zero-terminated strings, and returns null or a new open FILE. It changes no memory the program can already reach, except errno. A FILE of the GNU C library is the start of a block from malloc and takes 216 bytes, and while the stream is open the upper half of its first 4 bytes holds the number 0xFBAD. Two calls with the same arguments and the same memory behind them can have different results.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "The GNU C library of the image the program is built in, and the file system behind it",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires terminated(arg1) ∧ terminated(arg2); creates; ensures result = null ∨ (from_malloc(result) ∧ writable(result, 216) ∧ 0xFBAD0000 ≤ u32(result) ∧ u32(result) ≤ 0xFBADFFFF)",
+      "origin": "model",
+      "source_refs": [
+        "src/auth.cpp read_key_material"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "fopen",
+          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:fread",
+      "kind": "library_behavior",
+      "statement": "fread reads at most arg3 items of arg2 bytes from an open FILE into the buffer, which has to have room for all of them and must not overlap the FILE. It returns how many whole items it read, and those bytes are set. It changes only the buffer, the FILE and errno, and the FILE stays open. A FILE of the GNU C library is the start of a block from malloc and takes 216 bytes, and while the stream is open the upper half of its first 4 bytes holds the number 0xFBAD. Two calls with the same arguments and the same memory behind them can have different results.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "The GNU C library of the image the program is built in, and the file or process the stream reads from",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires 0xFBAD0000 ≤ u32(arg4) ∧ u32(arg4) ≤ 0xFBADFFFF ∧ separate(arg1, arg2.toNat * arg3.toNat, arg4, 216); changes arg1, arg2.toNat * arg3.toNat; changes arg4, 216; ensures result.toNat ≤ arg3.toNat ∧ plain(arg1, arg2.toNat * result.toNat) ∧ 0xFBAD0000 ≤ u32(arg4) ∧ u32(arg4) ≤ 0xFBADFFFF",
+      "origin": "model",
+      "source_refs": [
+        "src/auth.cpp read_key_material"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "fread",
+          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:fclose",
+      "kind": "library_behavior",
+      "statement": "fclose ends a stream that is still open and returns 0 or EOF, which is -1. It releases the FILE. The formal text says this as a change of all its 216 bytes to unknown ones, so the assumption covers no later call that needs an open FILE there. A FILE of the GNU C library is the start of a block from malloc and takes 216 bytes, and while the stream is open the upper half of its first 4 bytes holds the number 0xFBAD. Two calls with the same arguments and the same memory behind them can have different results.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "The GNU C library of the image the program is built in, and the file behind the stream",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires 0xFBAD0000 ≤ u32(arg1) ∧ u32(arg1) ≤ 0xFBADFFFF; changes arg1, 216; ensures result.toInt = 0 ∨ result.toInt = -1",
+      "origin": "model",
+      "source_refs": [
+        "src/auth.cpp read_key_material"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "fclose",
+          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
+        }
+      ]
+    }
+  ],
+  "exclusions": [
+    {
+      "subject": "the key files (/run/secrets/smoke_admin_key and /run/secrets/smoke_channel_key)",
+      "reason": "The checks rely on these files to hold keys that only the operator knows. No file of the project creates them. The first 64 bytes are used, and a shorter file works from 16 bytes on. Nothing here says that a key is secret, random or long. A result holds for whatever bytes the files contain."
+    },
+    {
+      "subject": "the strength of the codes (compute_keyed_hex in src/auth.cpp)",
+      "reason": "The code is computed from the key and the message with zlib's CRC-32, and both belong to the model. How hard it is to compute a matching code without the key is a question about the algorithm, and no expression can state it."
+    },
+    {
+      "subject": "the table of issued tickets (g_issued_tickets, g_ticket_cursor and g_ticket_state)",
+      "reason": "mint_session_ticket and check_session_ticket keep their state in global variables. No condition can name a global variable, so nothing here says what they hold before a call."
+    },
+    {
+      "subject": "the clocks (time and clock in mint_session_ticket)",
+      "reason": "The first ticket of a process is computed from the time of day and the processor time used so far. The host's operator can set the clock, and two identical requests can see different times. No expression can state how hard a ticket is to guess."
+    },
+    {
+      "subject": "other requests and other processes",
+      "reason": "One process of smoke_server serves one request line and then ends. Its state does not carry over to another request except through files. Nothing here covers how many processes run at once or what they share."
+    },
+    {
+      "subject": "the build that was analysed",
+      "reason": "The models come from an unoptimised debug build with Clang 18 for x86-64 Linux, configured by the root CMakeLists.txt with the bundled zlib, bzip2, lz4 and cJSON. The target has no file that deploys smoke_server, so nothing says how it is built where it runs. A result holds for the analysed build. It does not carry over by itself to another compiler, optimisation level or library version."
+    }
+  ]
+}
