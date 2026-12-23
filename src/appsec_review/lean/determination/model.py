@@ -29,6 +29,7 @@ from .vocabulary import (
     BoundarySource,
     CorrespondenceLevel,
     FunctionModelStatus,
+    LimitAccess,
     ModelErrorKind,
     ModelGeneration,
     ModelLimitKind,
@@ -128,12 +129,61 @@ class ModelVariable:
 
 
 @dataclass(frozen=True, slots=True)
+class CallPlace:
+    """Where a call is written. Both are null when the build has no line for it."""
+
+    source_path: str | None
+    line: int | None
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> CallPlace:
+        read = Fields(raw, where)
+        result = cls(read.optional("source_path", read.path), read.optional("line", lambda name: read.integer(name, 1)))
+        if (result.source_path is None) != (result.line is None):
+            raise read.fail("source_path", "and line are given together")
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class UncheckedLimit:
+    """A place that may use memory behind the member or element a pointer was made for.
+
+    The model reports an error there only when the access leaves the whole object, so one that ends in
+    the next member counts as fine. ``called_from`` is null when the function itself does it.
+    Otherwise it is the call in the function that leads to the place.
+    """
+
+    source_path: str | None
+    line: int | None
+    column: int | None
+    access: LimitAccess
+    called_from: CallPlace | None
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> UncheckedLimit:
+        read = Fields(raw, where)
+        result = cls(read.optional("source_path", read.path), read.optional("line", lambda name: read.integer(name, 1)),
+                     read.optional("column", lambda name: read.integer(name, 1)), read.enum("access", LimitAccess),
+                     read.optional("called_from", lambda name: CallPlace.from_mapping(read.take(name), f"{where}.{name}")))
+        if (result.source_path is None) != (result.line is None):
+            raise read.fail("source_path", "and line are given together")
+        if result.line is None and result.column is not None:
+            raise read.fail("column", "requires a line")
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
 class ModelFunction:
     """One compiled function and either its Lean definition or the reason there is none.
 
     ``model_sha256`` covers the generated text of the function, everything it calls and the
     support library, so equal digests mean the same executable semantics. The place fields mean what
     they do in ``FunctionFingerprint``. ``variables`` includes those of everything it calls.
+
+    ``unchecked_limits`` covers the function and everything it calls. It is empty when no such place
+    was found, and null when nobody looked.
     """
 
     function_id: str
@@ -157,6 +207,7 @@ class ModelFunction:
     not_modeled_reason: NotModeledReason | None
     not_modeled_detail: str | None
     depends_on: tuple[Dependency, ...]
+    unchecked_limits: tuple[UncheckedLimit, ...] | None = optional_field(None)
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> ModelFunction:
@@ -172,9 +223,15 @@ class ModelFunction:
             read.scalars("assumption_ids", "identifier"), read.enums("possible_errors", ModelErrorKind),
             read.optional("not_modeled_reason", lambda name: read.enum(name, NotModeledReason)),
             read.optional("not_modeled_detail", read.text), read_dependencies(read, "depends_on", 1),
+            read.optional("unchecked_limits", lambda name: read.items(name, UncheckedLimit.from_mapping, limit=10_000)),
         )
         read.done()
         unique_by(result.variables, lambda row: row.name, f"{where}.variables")
+        if result.unchecked_limits is not None:
+            if not result.modeled:
+                raise read.fail("unchecked_limits", "requires a model")
+            if len(set(result.unchecked_limits)) != len(result.unchecked_limits):
+                raise read.fail("unchecked_limits", "must not contain duplicates")
         model = (result.model_symbol, result.model_sha256, result.result_type)
         reason = (result.not_modeled_reason, result.not_modeled_detail)
         if result.modeled and (None in model or any(item is not None for item in reason)):

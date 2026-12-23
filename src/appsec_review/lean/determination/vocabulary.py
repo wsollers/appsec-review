@@ -188,6 +188,19 @@ class FunctionModelStatus(StrEnum):
     NOT_MODELED = "not_modeled"
 
 
+class LimitAccess(StrEnum):
+    """What a function does at a place where the model may not notice that a part of an object ends.
+
+    ``address`` goes from a pointer to a member of what it points to, and reads and writes nothing.
+    """
+
+    READ = "read"
+    WRITE = "write"
+    LIBRARY_CALL = "library_call"
+    OUTSIDE_CALL = "outside_call"
+    ADDRESS = "address"
+
+
 class NotModeledReason(StrEnum):
     UNSUPPORTED_INSTRUCTION = "unsupported_instruction"
     UNSUPPORTED_TYPE = "unsupported_type"

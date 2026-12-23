@@ -42,6 +42,7 @@ FREE = Cost(cost_microusd=0)
 PREPARED = Cost(wall_ms=1000, cost_microusd=0)
 WRITING = Cost(wall_ms=40, model_calls=1, cost_microusd=0)
 SECRET = "The search gave up after twelve tries."
+READER = "job_reader"
 
 
 @dataclass(frozen=True)
@@ -224,7 +225,7 @@ def record(root: Path, up: Upstream, previous: Outcome | None = None, *, enabled
                 MODEL: {"enabled": True, "target": "demo", **(previous.settings if previous else {}), **(continues or {})},
                 COMPARE: {"enabled": False}, JOB_ID: {"enabled": enabled}}
     lines = ["[runtime]", 'runs_dir = "runs"', 'data_dir = "data"']
-    for job_id in (*JOBS, JOB_ID):
+    for job_id in (*JOBS, JOB_ID, READER):
         lines += [f"[jobs.{job_id}]", f'name = "{job_id.removeprefix("job_")}"']
         if values := settings.get(job_id):
             lines += [f"[jobs.{job_id}.settings]", *(f"{name} = {toml(value)}" for name, value in values.items())]
@@ -262,7 +263,7 @@ def record(root: Path, up: Upstream, previous: Outcome | None = None, *, enabled
         assert published_run(context) == (run, bundles)
         return {"terminal_status": "SUCCEEDED"}
 
-    runner.run(Job(INTAKE, "reader", report, target_access=TargetAccess.NONE,
+    runner.run(Job(READER, "reader", report, target_access=TargetAccess.NONE,
                    consumes=(A.LEAN_RUN_RECORD, A.LEAN_ROUND_BUNDLE)), run_id=run_id)
     gaps = {row.scope_id: row.reason for row in iter_instance_gaps(folder.parent)}
     return Outcome(outcome["status"], gaps, run, bundles, folder)
