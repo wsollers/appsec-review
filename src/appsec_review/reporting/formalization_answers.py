@@ -334,11 +334,14 @@ def _rests_on(run: _Run, part: SavedPart, result: DeterminationResult,
     assumption a library fact. A function of a library, linked or bundled, is third-party code instead. If the
     models leave out a body that is not known, the function counts as described, so doubt cannot help the pipeline.
     A described function only stops the program if its compiled code confirms that it never returns and the
-    assumption states nothing else for the proof.
+    assumption states nothing else for the proof. The result lists the conditions that leave out the reported
+    input; of these, only a judged one about callers makes them rule out the input.
     """
     if result.outcome is not Outcome.REFUTED or not isinstance(part, RoundBundle):
         return {}
     callers, threads, described, effects, libraries = False, False, set[str](), set[str](), set[str]()
+    left_out_input = {row.assumption_id for row in result.ruled_out_inputs or ()}
+    never_arrives = False
 
     def sort(row: FunctionFingerprint, item: ExternalAssumption, only_stops: bool) -> None:
         library = next((copy.library for copy in bundled if copy.has(row)), None)
@@ -380,11 +383,13 @@ def _rests_on(run: _Run, part: SavedPart, result: DeterminationResult,
                 threads = True
             elif item.differs_by_program:
                 callers = True
+                never_arrives |= bundle is part and item.assumption_id in left_out_input
             else:
                 for key in subjects & functions.keys():
                     if functions[key].in_target:
                         sort(functions[key], item, (item.assumption_id, key) in stops)
-    return {"judged_callers": callers, "judged_threads": threads, "described": tuple(sorted(described)),
+    return {"judged_callers": callers, "judged_threads": threads, "callers_rule_out_input": never_arrives,
+            "described": tuple(sorted(described)),
             "stops_only": tuple(sorted(described - effects)), "third_party": tuple(sorted(libraries))}
 
 
@@ -411,7 +416,8 @@ def _answer(run: _Run, part: SavedPart, result: DeterminationResult, proposition
             result.checks != check_uses(proposition, state, result.run_use))
     said = {subject: {row.subject_id: row.answer for row in result.checks if row.subject is subject}
             for subject in CheckSubject}
-    relied = (CheckSubject.ASSUMPTION, *((CheckSubject.ASSUMPTION_KIND,) if result.outcome is Outcome.REFUTED else ()))
+    relied = (CheckSubject.ASSUMPTION, *((CheckSubject.ASSUMPTION_KIND, CheckSubject.REPORTED_INPUT)
+                                         if result.outcome is Outcome.REFUTED else ()))
     tries = [row.attempt for row in part.statement_checks for use in result.checks
              if use.subject is CheckSubject.LEAN_STATEMENT and use.record == row.ref]
     native = result.counterexample.native if result.counterexample else None

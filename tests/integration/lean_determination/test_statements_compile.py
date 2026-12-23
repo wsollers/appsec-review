@@ -1,7 +1,7 @@
 """Rendered statements in the Lean container: every template compiles, and its verdict on an input is right.
 
 The models are small hand-written ones in the form the model generator writes. ``LeanBuild`` takes
-the lock that keeps the machine to one Lean container.
+the lock that limits the Lean containers of the machine.
 """
 from __future__ import annotations
 

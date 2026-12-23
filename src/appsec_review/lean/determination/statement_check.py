@@ -27,9 +27,10 @@ from .identity import Agent, Cost, Dependency, DocumentRef, SourceLocation, read
 from .inventory import CallGraph
 from .model import ModelManifest, assumption_index
 from .proposition import FrozenProposition
-from .render import describe, describe_outside
+from .render import ALLOCATIONS_SUCCEED, describe, describe_outside
 from .result import NativeReproduction, ScriptedAnswer
 from .vocabulary import (
+    SHOWN_BY_SOURCE,
     AssumptionKind,
     AuthorKind,
     CheckAnswer,
@@ -628,6 +629,53 @@ def has_known_caller(function_id: str, contract: ComponentContract, manifest: Mo
     starts |= {found.key for item in contract.interfaces for name in item.calls
                if (found := manifest.function(name))}
     return not starts.isdisjoint(graph.affected_by((row.key,)))
+
+
+def may_rule_out(assumption: ExternalAssumption) -> bool:
+    """Whether the source can show that an input which this condition leaves out never arrives.
+
+    It never can for memory running out, whatever kind the contract gives that condition.
+    """
+    return assumption.kind in SHOWN_BY_SOURCE and (assumption.lean_expr or "").strip() != ALLOCATIONS_SUCCEED
+
+
+def reported_inputs(proposition: FrozenProposition, contract: ComponentContract) -> tuple[str, ...]:
+    """The disputed conditions of the contract for which it is asked whether the reported input ever arrives.
+
+    Any other disputed assumption keeps the finding undecided.
+    """
+    return tuple(item for item in proposition.disputed_assumption_ids
+                 if (row := contract.assumption(item)) is not None and may_rule_out(row))
+
+
+def reported_input_sha256(proposition: FrozenProposition, assumption: ExternalAssumption, contract: ComponentContract,
+                          manifest: ModelManifest, graph: CallGraph,
+                          others: Mapping[str, Modeled] = {}) -> str | None:
+    """What an answer about a reported input is for: the finding, the condition, and all that can pass the input.
+
+    None when nobody can answer it: not every caller is known, nothing is known to call a function of
+    the statement, or a change to what the condition is about would not be noticed.
+    """
+    if not assumption.pinned:
+        return None
+    functions = []
+    for name in proposition.stated_functions:
+        scoped, row = contract.function(name), manifest.function(name)
+        if scoped is None or row is None or not has_known_caller(name, contract, manifest, graph):
+            return None
+        callers = graph.digest(DependencyKind.TRANSITIVE_CALLERS, row.key)
+        if callers is None:
+            return None
+        functions.append({
+            "function": name, "code": graph.digest(DependencyKind.FUNCTION_CLOSURE, row.key), "callers": callers,
+            "conditions": [[item.statement, item.lean_expr] for item in scoped.preconditions
+                           if assumption.assumption_id in item.assumption_ids]})
+    return canonical_json_sha256({
+        "subject": CheckSubject.REPORTED_INPUT.value, "claim": proposition.claim.sha256,
+        "failure": proposition.mapping.derived_failure,
+        "assumption": assumption_sha256(assumption, contract, others),
+        "interfaces": [plain(item) for item in contract.interfaces], "functions": functions,
+    })
 
 
 def input_limits_task(function_id: str, contract: ComponentContract, manifest: ModelManifest, graph: CallGraph,

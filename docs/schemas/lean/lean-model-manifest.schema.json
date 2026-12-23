@@ -105,7 +105,7 @@
       "items": {
         "$ref": "#/$defs/linked_library"
       },
-      "description": "A function that is in none of them is one whose library is unknown."
+      "description": "Library files of the build image that have the outside functions. A function that is in none of them is one whose library is unknown."
     },
     "uncaught_exceptions": {
       "type": "array",
@@ -439,7 +439,8 @@
               "required": [
                 "library_id",
                 "entry_id",
-                "sha256"
+                "sha256",
+                "compiled"
               ],
               "properties": {
                 "library_id": {
@@ -453,6 +454,13 @@
                 "sha256": {
                   "type": "string",
                   "pattern": "^[0-9a-f]{64}$"
+                },
+                "compiled": {
+                  "type": "string",
+                  "minLength": 1,
+                  "maxLength": 500,
+                  "pattern": "^[^()\\s][^()]* \\([^()]*\\)$",
+                  "description": "The type a generated assumption gives after \"compiled as\", with ... for variable arguments."
                 }
               }
             },
@@ -718,6 +726,86 @@
             "null"
           ],
           "minimum": 1
+        }
+      }
+    },
+    "unchecked_limit": {
+      "type": "object",
+      "description": "source_path and line are both null when the build has no line for the place. address goes from a pointer to a member of what it points to, and reads and writes nothing.",
+      "additionalProperties": false,
+      "required": [
+        "source_path",
+        "line",
+        "column",
+        "access",
+        "called_from"
+      ],
+      "properties": {
+        "source_path": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
+        },
+        "line": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "maximum": 9223372036854775807
+        },
+        "column": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "maximum": 9223372036854775807
+        },
+        "access": {
+          "type": "string",
+          "enum": [
+            "read",
+            "write",
+            "library_call",
+            "outside_call",
+            "address"
+          ]
+        },
+        "called_from": {
+          "type": [
+            "object",
+            "null"
+          ],
+          "description": "The call in the function that leads to the place. Null when the function itself does it.",
+          "additionalProperties": false,
+          "properties": {
+            "source_path": {
+              "type": [
+                "string",
+                "null"
+              ],
+              "minLength": 1,
+              "maxLength": 512,
+              "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
+            },
+            "line": {
+              "type": [
+                "integer",
+                "null"
+              ],
+              "minimum": 1,
+              "maximum": 9223372036854775807
+            }
+          },
+          "required": [
+            "source_path",
+            "line"
+          ]
         }
       }
     },
@@ -991,6 +1079,17 @@
           "maxItems": 4096,
           "items": {
             "$ref": "#/$defs/dependency"
+          }
+        },
+        "unchecked_limits": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "description": "Places in the function and everything it calls where the model reports an error only when an access leaves the whole object, so one that ends in the next member counts as fine. Empty when no such place was found. Absent or null when nobody looked, and for a function that is not modeled.",
+          "maxItems": 10000,
+          "items": {
+            "$ref": "#/$defs/unchecked_limit"
           }
         }
       }

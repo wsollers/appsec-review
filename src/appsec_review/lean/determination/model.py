@@ -29,6 +29,7 @@ from .vocabulary import (
     BoundarySource,
     CorrespondenceLevel,
     FunctionModelStatus,
+    LimitAccess,
     ModelErrorKind,
     ModelGeneration,
     ModelLimitKind,
@@ -105,12 +106,61 @@ class ModelParameter:
 
 
 @dataclass(frozen=True, slots=True)
+class CallPlace:
+    """Where a call is written. Both are null when the build has no line for it."""
+
+    source_path: str | None
+    line: int | None
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> CallPlace:
+        read = Fields(raw, where)
+        result = cls(read.optional("source_path", read.path), read.optional("line", lambda name: read.integer(name, 1)))
+        if (result.source_path is None) != (result.line is None):
+            raise read.fail("source_path", "and line are given together")
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class UncheckedLimit:
+    """A place that may use memory behind the member or element a pointer was made for.
+
+    The model reports an error there only when the access leaves the whole object, so one that ends in
+    the next member counts as fine. ``called_from`` is null when the function itself does it.
+    Otherwise it is the call in the function that leads to the place.
+    """
+
+    source_path: str | None
+    line: int | None
+    column: int | None
+    access: LimitAccess
+    called_from: CallPlace | None
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> UncheckedLimit:
+        read = Fields(raw, where)
+        result = cls(read.optional("source_path", read.path), read.optional("line", lambda name: read.integer(name, 1)),
+                     read.optional("column", lambda name: read.integer(name, 1)), read.enum("access", LimitAccess),
+                     read.optional("called_from", lambda name: CallPlace.from_mapping(read.take(name), f"{where}.{name}")))
+        if (result.source_path is None) != (result.line is None):
+            raise read.fail("source_path", "and line are given together")
+        if result.line is None and result.column is not None:
+            raise read.fail("column", "requires a line")
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
 class ModelFunction:
     """One compiled function and either its Lean definition or the reason there is none.
 
     ``model_sha256`` covers the generated text of the function, everything it calls and the
     support library, so equal digests mean the same executable semantics. The place fields mean what
     they do in ``FunctionFingerprint``.
+
+    ``unchecked_limits`` covers the function and everything it calls. It is empty when no such place
+    was found, and null when nobody looked.
     """
 
     function_id: str
@@ -133,6 +183,7 @@ class ModelFunction:
     not_modeled_reason: NotModeledReason | None
     not_modeled_detail: str | None
     depends_on: tuple[Dependency, ...]
+    unchecked_limits: tuple[UncheckedLimit, ...] | None = optional_field(None)
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> ModelFunction:
@@ -147,8 +198,14 @@ class ModelFunction:
             read.scalars("assumption_ids", "identifier"), read.enums("possible_errors", ModelErrorKind),
             read.optional("not_modeled_reason", lambda name: read.enum(name, NotModeledReason)),
             read.optional("not_modeled_detail", read.text), read_dependencies(read, "depends_on", 1),
+            read.optional("unchecked_limits", lambda name: read.items(name, UncheckedLimit.from_mapping, limit=10_000)),
         )
         read.done()
+        if result.unchecked_limits is not None:
+            if not result.modeled:
+                raise read.fail("unchecked_limits", "requires a model")
+            if len(set(result.unchecked_limits)) != len(result.unchecked_limits):
+                raise read.fail("unchecked_limits", "must not contain duplicates")
         model = (result.model_symbol, result.model_sha256, result.result_type)
         reason = (result.not_modeled_reason, result.not_modeled_detail)
         if result.modeled and (None in model or any(item is not None for item in reason)):
@@ -339,10 +396,11 @@ class Package:
 
 @dataclass(frozen=True, slots=True)
 class LinkedLibrary:
-    """The one library file in the build image that exports these outside functions.
+    """The library file in the build image that has these outside functions.
 
-    The code is compiled but not linked, so this is what a build in that image would link. A function that
-    several files export is in no row. ``package`` owns the file, or is null when no package does.
+    The code is compiled but not linked, so this is what a build in that image would link. The libraries that the
+    compiler links into every program come first. A function that none of them exports is in the one other file
+    that has it, or in no row if there are several. ``package`` owns the file, or is null when none is found.
     """
 
     file: str
@@ -433,7 +491,7 @@ class ProgramExceptions:
 class ModelManifest(Document):
     """What one translator run produced for one contract, snapshot and build.
 
-    ``linked_libraries`` were read from the build. The library of a function that is in none is unknown.
+    ``linked_libraries`` come from the build image. The library of a function that is in none is unknown.
     ``uncaught_exceptions`` has a row for each program of the contract.
     """
 

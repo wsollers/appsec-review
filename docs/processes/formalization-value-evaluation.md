@@ -1092,9 +1092,9 @@ The bundles say which assumptions were judged and not proved, what each is about
 the models leave out. The scorer takes the labels for callers, other threads, described functions and third-party
 code from there. Answers from CBMC and ESBMC state them as `judged_callers`, `judged_threads`, `described` and
 `third_party`, which names libraries. `stops_only` names the described functions of which only a checked "never
-returns" is used. `callers_rule_out_input` marks a refutation where judged callers rule out the reported input. The
-pipeline's bundles have no field for it yet, because the pipeline still rejects such statements. The scorer has to
-read that field before it scores the first run that allows them.
+returns" is used. `callers_rule_out_input` marks a refutation where judged callers rule out the reported input. For
+the pipeline, the scorer takes it from the result's `ruled_out_inputs`. A proved fact or a documented library
+behaviour in that list doesn't set it. A refutation without the list can't be read.
 
 A refutation can rest on a fact that functions of another contract keep as well. The labels, the checks and the
 share of the cost then cover what it uses in both contracts. If the other contract's records are not in the same

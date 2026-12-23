@@ -151,6 +151,25 @@ def test_a_fact_is_shown_with_the_functions_it_lists_and_others_that_could_break
     assert "int unrelated(" not in shown
 
 
+def test_a_function_that_may_be_handed_the_object_is_shown(tmp_path: Path) -> None:
+    scene, claim = buffer_target(), finding()
+    scene = replace(scene, functions=tuple(
+        replace(row, callees=(*row.callees, "unrelated")) if row.linkage_name == "fill" else row for row in scene.functions))
+    found = questions_about(code_of(scene, tmp_path), {claim.claim_id: claim}, [freeze(scene, claim)])
+    (fact,) = (row.request for row in found.tasks if row.subject_id == "buffer-count")
+    assert "int unrelated(" in "\n".join(row.text for row in fact.excerpts)
+
+
+def test_calls_further_down_are_shown_a_step_at_a_time_and_counted_when_they_do_not_fit(tmp_path: Path) -> None:
+    about = replace(target().assumption, assumption_id="external:serve", kind=AssumptionKind.LIBRARY_BEHAVIOR,
+                    guarantor=Guarantor.LIBRARY,
+                    describes=(Dependency(DependencyKind.LIBRARY, "serve", "0" * 64),))
+    excerpts, omitted = for_assumption(code(tmp_path, limit=240), about)
+    shown = "\n".join(row.text for row in excerpts)
+    assert "int serve(" in shown and "int parse(" in shown and "int read_u16(" not in shown
+    assert "1 of the functions that are called only further down did not fit." in omitted
+
+
 def test_a_library_function_that_the_build_compiles_is_shown_with_what_it_calls(tmp_path: Path) -> None:
     about = replace(target().assumption, assumption_id="external:serve", kind=AssumptionKind.LIBRARY_BEHAVIOR,
                     guarantor=Guarantor.LIBRARY,
