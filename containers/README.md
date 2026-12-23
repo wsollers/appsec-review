@@ -34,8 +34,9 @@ consumer is enabled or provides complete coverage. For example, `tool-report-lat
 bounded analysis of eligible accepted scanner seeds; this does not change the Lean proof lane.
 
 [`tool-esbmc`](tools/esbmc/README.md) is a second bounded model checker with a Clang front end, for
-the C++11 to C++20 sources CBMC rejects. It is marked `manual = true`, so a host that has not built
-it is not blocked by `job_image_pin_verification`.
+the C++11 to C++20 sources CBMC rejects. [`job_esbmc_analysis`](../docs/operations/job_esbmc_analysis.md)
+uses it and is on by default. The image is marked `manual = true`, so `job_image_pin_verification` does
+not block a host that has not built it; the job records a gap there instead.
 
 [`tool-lean`](tools/lean/README.md) packages Lean 4 (`v4.37.1`, `lake`, `lean`, `leanchecker`,
 and the read-only `/opt/lean-cache/mathlib4` `.olean` cache) for offline formalization build

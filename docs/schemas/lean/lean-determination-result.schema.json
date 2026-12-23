@@ -18,7 +18,10 @@
     "depends_on",
     "basis",
     "basis_reason",
-    "cost"
+    "cost",
+    "facts",
+    "remaining_effects",
+    "other_versions"
   ],
   "properties": {
     "schema": {
@@ -74,6 +77,7 @@
         "function_not_in_scope",
         "function_not_modeled",
         "property_not_expressible",
+        "stop_not_accepted",
         "disputed_assumption",
         "assumptions_not_satisfiable",
         "correspondence_missing",
@@ -83,12 +87,15 @@
         "statement_not_bound",
         "statement_not_accepted",
         "assumption_not_supported",
+        "object_state_assumed",
+        "internal_fact_not_proved",
         "waiting_for_recheck",
         "axiom_not_allowed",
         "sensitivity_not_shown",
         "counterexample_not_reproduced",
         "counterexample_not_from_entry",
         "input_limits_not_accepted",
+        "outside_answer_not_supported",
         "counterexample_outside_claim",
         "conflicting_evidence",
         "tool_failure",
@@ -257,6 +264,43 @@
     },
     "cost": {
       "$ref": "#/$defs/cost"
+    },
+    "facts": {
+      "type": "array",
+      "maxItems": 10000,
+      "items": {
+        "$ref": "#/$defs/fact_use"
+      }
+    },
+    "build": {
+      "oneOf": [
+        {
+          "$ref": "#/$defs/build_use"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "remaining_effects": {
+      "type": "array",
+      "maxItems": 2,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "enum": [
+          "may_throw",
+          "may_abort"
+        ]
+      },
+      "description": "What a refutation leaves possible. may_abort: the whole program may stop, a possible denial of service."
+    },
+    "other_versions": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "$ref": "#/$defs/version_evidence"
+      }
     }
   },
   "$defs": {
@@ -405,6 +449,7 @@
             "correspondence",
             "statement",
             "statement_check",
+            "fact_proof",
             "checker",
             "settings"
           ]
@@ -521,11 +566,13 @@
     },
     "assumption_use": {
       "type": "object",
-      "description": "checks says whether the source was found to support it.",
+      "description": "proved: a fact with accepted proofs. judged: believed about code in the target because the independent check read it. assumed: about something outside the target.",
       "additionalProperties": false,
       "required": [
         "assumption_id",
-        "content_sha256"
+        "content_sha256",
+        "support",
+        "callers"
       ],
       "properties": {
         "assumption_id": {
@@ -535,6 +582,26 @@
         "content_sha256": {
           "type": "string",
           "pattern": "^[0-9a-f]{64}$"
+        },
+        "support": {
+          "type": "string",
+          "enum": [
+            "assumed",
+            "judged",
+            "proved"
+          ]
+        },
+        "callers": {
+          "type": "array",
+          "maxItems": 100000,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 5000,
+            "pattern": "\\S"
+          },
+          "uniqueItems": true,
+          "description": "The target's own functions that have to keep to it. Only when it is judged."
         }
       }
     },
@@ -585,6 +652,8 @@
           "enum": [
             "lean_statement",
             "assumption",
+            "assumption_kind",
+            "outside_answer",
             "harness",
             "harness_condition",
             "input_limits",
@@ -720,7 +789,8 @@
         "reproduced",
         "observation",
         "binary_sha256",
-        "log_sha256"
+        "log_sha256",
+        "scripted"
       ],
       "properties": {
         "level": {
@@ -744,7 +814,7 @@
             "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
           },
           "uniqueItems": true,
-          "description": "Contract assumptions about state, configuration or call order that the run set up itself."
+          "description": "Contract assumptions about state or configuration that the run set up itself."
         },
         "reproduced": {
           "type": "boolean"
@@ -762,6 +832,14 @@
         "log_sha256": {
           "type": "string",
           "pattern": "^[0-9a-f]{64}$"
+        },
+        "scripted": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "$ref": "#/$defs/scripted_answer"
+          },
+          "description": "What stand-ins for outside functions answered in this run. Empty when nothing was replaced."
         }
       }
     },
@@ -916,6 +994,21 @@
               "type": "null"
             }
           ]
+        },
+        "satisfies_limits": {
+          "type": [
+            "boolean",
+            "null"
+          ],
+          "description": "Whether the native run started with inputs that keep to the confirms_only preconditions of the function it started in. Null when there are none."
+        },
+        "version": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$",
+          "description": "The other compiled version that failed. Null for the statement's own function."
         }
       }
     },
@@ -1016,6 +1109,207 @@
         "round_id": {
           "type": "string",
           "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        }
+      }
+    },
+    "scripted_answer": {
+      "type": "object",
+      "description": "One answer of a stand-in for a function outside the target, with the values of that run.",
+      "additionalProperties": false,
+      "required": [
+        "symbol",
+        "arguments",
+        "result",
+        "writes"
+      ],
+      "properties": {
+        "symbol": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 5000,
+          "pattern": "\\S"
+        },
+        "arguments": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "pattern": "\\S"
+          }
+        },
+        "result": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000,
+          "pattern": "\\S"
+        },
+        "writes": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "pattern": "\\S"
+          }
+        }
+      }
+    },
+    "fact_use": {
+      "type": "object",
+      "description": "One thing that has to be proved for a fact about an object. problem is null exactly when proof proves it.",
+      "additionalProperties": false,
+      "required": [
+        "fact"
+      ],
+      "properties": {
+        "fact": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "function_id": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "proof": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/reference"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "problem": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 20000,
+          "pattern": "\\S"
+        }
+      }
+    },
+    "build_difference": {
+      "type": "object",
+      "description": "One way the deployed program differs from the analysed build. With no assumptions and no source_paths it applies to every decision.",
+      "additionalProperties": false,
+      "required": [
+        "difference_id",
+        "analysed",
+        "deployed",
+        "assumptions",
+        "source_paths"
+      ],
+      "properties": {
+        "difference_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "analysed": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000,
+          "pattern": "\\S"
+        },
+        "deployed": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000,
+          "pattern": "\\S"
+        },
+        "assumptions": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "uniqueItems": true
+        },
+        "source_paths": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 512,
+            "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
+          },
+          "uniqueItems": true
+        }
+      }
+    },
+    "build_use": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "build_profile",
+        "differences",
+        "rests_on"
+      ],
+      "properties": {
+        "build_profile": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "differences": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "$ref": "#/$defs/build_difference"
+          }
+        },
+        "rests_on": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "uniqueItems": true,
+          "description": "The differences that touch what this decision uses. A refutation with any does not carry over to the deployed program."
+        }
+      }
+    },
+    "version_evidence": {
+      "type": "object",
+      "description": "Evidence for another compiled version that the statement covers.",
+      "additionalProperties": false,
+      "required": [
+        "function_id"
+      ],
+      "properties": {
+        "function_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "satisfiability": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/satisfiability"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "sensitivity": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/sensitivity"
+            },
+            {
+              "type": "null"
+            }
+          ]
         }
       }
     }

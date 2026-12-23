@@ -122,6 +122,10 @@ class ImageUnavailableError(RuntimeError):
     """The requested immutable image is absent, not a failed scanner invocation."""
 
 
+class ImageMismatchError(ValueError):
+    """The local image is not the one the resolved configuration pins."""
+
+
 _DEFAULT_CGROUP_ROOT = Path("/sys/fs/cgroup")
 _DEFAULT_DOCKER_SOCKET = Path("/var/run/docker.sock")
 
@@ -461,7 +465,7 @@ class ContainerExecutor:
         if not re.fullmatch(r"sha256:[0-9a-f]{64}", image_id):
             raise ValueError(f"Docker returned a non-immutable image id for {tool.tool_id}")
         if tool.expected_image_id is not None and image_id != tool.expected_image_id:
-            raise ValueError(f"local image digest mismatch for {tool.tool_id}")
+            raise ImageMismatchError(f"local image digest mismatch for {tool.tool_id}")
         verifier = self._image_verifier if self._image_verifier is not None else default_image_verifier()
         try:
             verifier.verify(image_id, reference=tool.tag)

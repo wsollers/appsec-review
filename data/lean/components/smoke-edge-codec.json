@@ -489,7 +489,16 @@
           "subject": "program",
           "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [],
+        "established_by": [],
+        "kept_by": [
+          "evaluate_json_filter:6f6ec0841d"
+        ],
+        "ended_by": [],
+        "wordings": []
+      }
     },
     {
       "assumption_id": "tile-block",
@@ -630,7 +639,18 @@
           "subject": "program",
           "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::JsonDocGuard"
+        ],
+        "established_by": [],
+        "kept_by": [],
+        "ended_by": [
+          "anonymous-namespace-.JsonDocGuard.-JsonDocGuard:e6538c48a5"
+        ],
+        "wordings": []
+      }
     },
     {
       "assumption_id": "external:uncompress",
@@ -676,6 +696,15 @@
     {
       "subject": "other requests and other processes",
       "reason": "One process of smoke_server serves one request line and then ends. Its state does not carry over to another request except through files. Nothing here covers how many processes run at once or what they share."
+    }
+  ],
+  "differences": [
+    {
+      "difference_id": "build",
+      "analysed": "Clang without optimisation, from CMakeLists.txt, on x86-64 Linux.",
+      "deployed": "Not known: nothing in the repository says how the daemon is built where it runs.",
+      "assumptions": [],
+      "source_paths": []
     }
   ]
 }

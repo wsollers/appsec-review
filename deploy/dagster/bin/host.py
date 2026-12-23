@@ -78,6 +78,7 @@ UNVERIFIED_IMAGE = "sha256:" + "0" * 64
 WEB_PORT_VARIABLE = "APPSEC_DAGSTER_WEB_PORT"
 DEFAULT_WEB_PORT = 3000
 CBMC_VARIABLE = "APPSEC_REVIEW_CBMC"
+ESBMC_VARIABLE = "APPSEC_REVIEW_ESBMC"
 EFFECTIVE_MEMORY_MAX_VARIABLE = "APPSEC_REVIEW_EFFECTIVE_MEMORY_MAX_BYTES"
 DEFAULT_SLICE_MEMORY_MAX_PATHS: tuple[Path, ...] = (
     Path("/sys/fs/cgroup/appsecreview.slice/appsecreview-services.slice/memory.max"),
@@ -199,7 +200,7 @@ def resolve_effective_memory_max_bytes(
     return effective_bytes, warning
 
 
-def parse_cbmc_setting(raw: str | None) -> bool | None:
+def parse_switch_setting(variable: str, raw: str | None) -> bool | None:
     if raw is None:
         return None
     normalized = raw.strip().lower()
@@ -209,7 +210,7 @@ def parse_cbmc_setting(raw: str | None) -> bool | None:
         return True
     if normalized in {"false", "0"}:
         return False
-    raise ValueError(f"{CBMC_VARIABLE} must be 'true' or 'false': {raw!r}")
+    raise ValueError(f"{variable} must be 'true' or 'false': {raw!r}")
 
 
 def reject_native_environment() -> None:

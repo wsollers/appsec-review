@@ -16,6 +16,9 @@ CBMC `goto-cc` supports C and C++98 only and checks unconstrained function-entry
 uses no model, and never executes a target binary. See the
 [design and artifact contract](../architecture/cbmc-bounded-analysis.md).
 
+For C++11 and later, use [`job_esbmc_analysis`](job_esbmc_analysis.md). It takes the same inputs, is
+on by default and has its own switch. The two jobs don't affect each other.
+
 ## Provisioning and configuration
 
 Provision [`tool-cbmc`](../../containers/tools/cbmc/README.md) on the review host, update its
@@ -234,9 +237,9 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cbmc_analysis/job.py#L1143) |
-| `analyze` | `analyze.bounded_checks` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cbmc_analysis/job.py#L1122) |
-| `load` | `load.accepted_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cbmc_analysis/job.py#L1107) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cbmc_analysis/job.py#L1198) |
+| `analyze` | `analyze.bounded_checks` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cbmc_analysis/job.py#L1177) |
+| `load` | `load.accepted_inputs` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_cbmc_analysis/job.py#L1162) |
 
 ### Accepted input declarations
 

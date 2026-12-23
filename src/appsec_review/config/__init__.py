@@ -4,7 +4,8 @@ from .build_workspaces import BuildWorkspacePolicy, parse_build_workspaces
 from .build_selection import BuildSelectionPolicy, parse_build_selection
 from .compiler_target import CompilerTarget, COMPILER_TARGET_TAG
 from .cbmc import CbmcSettings
-from .run_selection import CBMC_TAG, NO_BUILD_TAG
+from .esbmc import EsbmcSettings
+from .run_selection import CBMC_TAG, ESBMC_TAG, NO_BUILD_TAG
 from .binary_decompilation import BinaryDecompilationSettings, BinaryRequest, parse_binary_decompilation
 
 from .target_acquisition import SystemRequest, TargetAcquisitionSettings, TargetRequest, parse_target_acquisition
@@ -35,7 +36,7 @@ from .loader import (
     BuildEnvironmentSettings, PlanningFeedbackSettings, ProposalBoundsSettings,
     parse_bounded_settings, parse_proposal_bounds,
     AppConfig, BuildCaptureConfig, CppCompiledAnalysisSettings, DagsterConfig, DotnetBuildSettings, GoBuildSettings, JobConfig, JvmBuildSettings, LanguageBuildSettings, NodeBuildSettings, PhpBuildSettings, ProcessingMode, PythonBuildSettings, RuntimeConfig, RustBuildSettings,
-    CBMC_ENVIRONMENT, OVERLAY_ENVIRONMENT, PENDING_JOBS, PROFILE_ENVIRONMENT, PROFILES,
+    CBMC_ENVIRONMENT, ESBMC_ENVIRONMENT, OVERLAY_ENVIRONMENT, PENDING_JOBS, PROFILE_ENVIRONMENT, PROFILES,
     DocumentIssueSettings, ScheduleConfig, StepConfig, TargetDocumentSettings, TaskConfig, ToolCapabilityConfig, WasmBuildSettings, WasmProducerSettings, load_config,
     overlay_capacity_keys, profile_override_keys, resolve_profile_name,
 )
@@ -46,14 +47,14 @@ __all__ = [
     "TurnLimitSettings", "parse_turn_limits",
     "BuildSelectionPolicy", "parse_build_selection",
     "BuildWorkspacePolicy", "parse_build_workspaces",
-    "CbmcSettings", "CompilerTarget", "COMPILER_TARGET_TAG", "CBMC_TAG", "NO_BUILD_TAG",
+    "CbmcSettings", "EsbmcSettings", "CompilerTarget", "COMPILER_TARGET_TAG", "CBMC_TAG", "ESBMC_TAG", "NO_BUILD_TAG",
     "BinaryDecompilationSettings", "BinaryRequest", "parse_binary_decompilation",
     "SystemRequest", "TargetAcquisitionSettings", "TargetRequest", "parse_target_acquisition",
     "AppConfig", "BuildCaptureConfig", "CodeQLAnalysisSettings", "CodeQLCustomQuerySettings", "CodeQLExecutionMode", "CodeQLExportQuerySettings", "CodeQLExportSettings", "CodeQLLanguageSettings", "CodeQLPackQuerySettings", "CppCompiledAnalysisSettings", "DagsterConfig", "DotnetBuildSettings", "GoBuildSettings", "JobConfig", "JvmBuildSettings", "LanguageBuildSettings", "NodeBuildSettings", "RuntimeConfig",
     "PhpBuildSettings", "ProcessingMode", "PythonBuildSettings", "RustBuildSettings", "ScheduleConfig", "StepConfig", "TargetDocumentSettings", "DocumentIssueSettings", "TaskConfig", "ToolCapabilityConfig",
     "WasmBuildSettings", "WasmProducerSettings", "load_config", "parse_codeql_settings",
     "BudgetSettings", "CAPACITY_KEYS", "InferenceSecurityReviewSettings", "LaneSettings", "ModelProfileSettings",
-    "CBMC_ENVIRONMENT", "OVERLAY_ENVIRONMENT", "PENDING_JOBS", "PROFILE_ENVIRONMENT", "PROFILES", "profile_override_keys",
+    "CBMC_ENVIRONMENT", "ESBMC_ENVIRONMENT", "OVERLAY_ENVIRONMENT", "PENDING_JOBS", "PROFILE_ENVIRONMENT", "PROFILES", "profile_override_keys",
     "resolve_profile_name", "PackageAssemblySettings", "PocEligibilityRule", "PocSettings", "RetrySettings",
     "RoleSettings", "JudgeSettings", "PocCandidateSettings",
     "RoundSettings", "RoutingSettings", "ScoringProviderSettings", "ScoringSettings", "TeamSettings",
