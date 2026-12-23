@@ -20,7 +20,7 @@ def showResult (f : α → List Val) : Outcome α → Outcome (List Val)
   | .ok a m => .ok (f a) m
   | .threw p m => .threw p m
   | .ub k s => .ub k s
-  | .aborted w => .aborted w
+  | .aborted w m => .aborted w m
   | .stuck w s => .stuck w s
   | .outOfFuel => .outOfFuel
 

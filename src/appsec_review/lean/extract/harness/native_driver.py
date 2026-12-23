@@ -172,8 +172,10 @@ def execute(request: dict, name: str) -> dict | None:
     for line in Path(f"{name}.raw").read_text().splitlines():
         cid, status, *rest = line.split(" ", 2)
         if status == "died":
-            code, _, blob = rest[0].partition(" ")
-            rep = report(bytes.fromhex(blob).decode("utf-8", "replace"), int(code), name)
+            code, blob, *state = rest[0].split(" ", 2)
+            rep = report(bytes.fromhex(blob.strip("-")).decode("utf-8", "replace"), int(code), name)
+            if state:
+                rep["state"] = state[0].strip()
             wanted.update(rep["frames"])
             lines.append((cid, rep))
         else:

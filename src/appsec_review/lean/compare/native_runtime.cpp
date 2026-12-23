@@ -134,6 +134,8 @@ extern "C" RAW void __sanitizer_cov_load16(__uint128_t *p) { loaded(p, 16); }
 struct Shared {
   size_t used;
   bool overflow;
+  bool finished;  // the text is the answer, not what a target that ended the program left behind
+  bool stopped;   // the text is the memory of a target that ended the program
   char text[1 << 23];
 };
 static Shared *g_out;
@@ -193,9 +195,14 @@ static char *word() {
 static uint64_t number(int base = 10) { return strtoull(word(), nullptr, base); }
 static int64_t integer() { return strtoll(word(), nullptr, 10); }
 
+[[noreturn]] static void finish(int code = 0) {
+  g_out->finished = true;
+  _exit(code);
+}
+
 static void bad(const char *why) {
   put("harness %s", why);
-  _exit(3);
+  finish(3);
 }
 
 static void *allocate(char kind, size_t align, size_t n) {
@@ -266,6 +273,16 @@ RAW static void dump_state() {
   }
 }
 
+/// Write down the memory of a target that ended the program itself, for example in a failed assertion.
+RAW static void stopped() {
+  if (!g_active) return;
+  g_active = g_spacing = false;
+  g_out->used = 0;
+  g_out->overflow = false;
+  dump_state();
+  g_out->stopped = !g_out->overflow;
+}
+
 static void run_case() {
   int fn = int(number());
   if (fn < 0 || fn >= int(sizeof lx_functions / sizeof *lx_functions)) bad("unknown function");
@@ -331,12 +348,22 @@ static void run_case() {
   }
 
   const LxFunction &f = lx_functions[fn];
+#if !LX_MEMORY
+  // The sanitizer handles SIGABRT and SIGILL. Any other report already says what went wrong.
+  __sanitizer_set_death_callback([] {
+    if (!strcmp(__asan_get_report_description(), "signal")) stopped();
+  });
+#endif
+  atexit([] {
+    if (!LX_MEMORY) stopped();
+    _exit(79);
+  });
   g_active = true;
   try {
     f.call(args, result);
     g_active = false;
     put("ok");
-    if (LX_MEMORY) _exit(0);
+    if (LX_MEMORY) finish();
     if (!*f.result) put(" u");
     for (int k = 0; f.result[k]; k++) {
       int64_t off = 0;
@@ -355,10 +382,10 @@ static void run_case() {
       if (*c == ' ') *c = '_';
     put("threw %s", name ? name : "unknown");
     if (!LX_MEMORY) dump_state();
-    _exit(0);
+    finish();
   }
   dump_state();
-  _exit(0);
+  finish();
 }
 
 int main(int argc, char **argv) {
@@ -382,7 +409,7 @@ int main(int argc, char **argv) {
     g_cur = line;
     char *id = word();
     g_out->used = 0;
-    g_out->overflow = false;
+    g_out->overflow = g_out->finished = g_out->stopped = false;
     if (ftruncate(err, 0) || lseek(err, 0, SEEK_SET)) return 2;
     fflush(out);
     pid_t pid = fork();
@@ -399,8 +426,8 @@ int main(int argc, char **argv) {
     }
     int status = 0;
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
-    if (g_out->overflow) fprintf(out, "%s harness output limit\n", id);
-    else if (WIFEXITED(status) && (WEXITSTATUS(status) == 0 || WEXITSTATUS(status) == 3)) {
+    if (g_out->finished && g_out->overflow) fprintf(out, "%s harness output limit\n", id);
+    else if (g_out->finished) {
       fprintf(out, "%s ", id);
       fwrite(g_out->text, 1, g_out->used, out);
       fputc('\n', out);
@@ -409,6 +436,11 @@ int main(int argc, char **argv) {
       ssize_t n = pread(err, report, sizeof report, 0);
       fprintf(out, "%s died %d ", id, code);
       for (ssize_t i = 0; i < n; i++) fprintf(out, "%02x", uint8_t(report[i]));
+      if (n <= 0) fputc('-', out);
+      if (g_out->stopped) {
+        fputc(' ', out);
+        fwrite(g_out->text, 1, g_out->used, out);
+      }
       fputc('\n', out);
     }
     // Cases that took the same blocks share one path line.

@@ -490,6 +490,7 @@ def function_record(d: Description) -> dict[str, Any]:
 
 MACRO = re.compile(r"\{(\w+):([^{}]*)\}")
 MEMBER = re.compile(r"\{(\w+)((?:\.\w+)*)\}")
+OFFSETS = re.compile(r"\b([A-Za-z]\w*) \+ (\d+) \+ (\d+)\b(?! \*)")
 
 
 class Members:
@@ -623,17 +624,21 @@ class Writers:
 
     def reads_only(self, unit: str, symbol: str, position: int, call: Any) -> bool:
         """Whether the called function declares this parameter as a pointer or reference to const."""
-        module = self.d.program.project.units[unit].module
-        header = (module.defines.get(symbol) or [module.declares.get(symbol, "")])[0]
-        found = re.search(r"!dbg !(\d+)", header)
-        kind = module.di((module.di(int(found.group(1))) or {}).get("type")) if found else None
-        types = module.di_list((kind or {}).get("types"))
-        position += 0 if any("sret" in row for row in call.info["attrs"][:1]) else 1
-        node = (module.di(types[position]) if position < len(types) else None) or {}
-        while node.get("tag") in ("DW_TAG_typedef", "DW_TAG_const_type") and node.get("baseType"):
-            node = module.di(node["baseType"]) or {}
-        return (node.get("tag") in ("DW_TAG_pointer_type", "DW_TAG_reference_type")
-                and (module.di(node.get("baseType")) or {}).get("tag") == "DW_TAG_const_type")
+        hidden = any("sret" in row for row in call.info["attrs"][:1])
+        return points_to_const(self.d.program.project.units[unit].module, symbol, position - hidden)
+
+
+def points_to_const(module: Any, symbol: str, position: int) -> bool:
+    """Whether the source declares this parameter, counted from 0 with ``this``, as pointing or referring to const."""
+    header = (module.defines.get(symbol) or [module.declares.get(symbol, "")])[0]
+    found = re.search(r"!dbg !(\d+)", header)
+    kind = module.di((module.di(int(found.group(1))) or {}).get("type")) if found else None
+    types = module.di_list((kind or {}).get("types"))
+    node = (module.di(types[position + 1]) if position + 1 < len(types) else None) or {}
+    while node.get("tag") in ("DW_TAG_typedef", "DW_TAG_const_type") and node.get("baseType"):
+        node = module.di(node["baseType"]) or {}
+    return (node.get("tag") in ("DW_TAG_pointer_type", "DW_TAG_reference_type")
+            and (module.di(node.get("baseType")) or {}).get("tag") == "DW_TAG_const_type")
 
 
 def expand(text: str, macros: Mapping[str, str], members: Members) -> str:
@@ -649,7 +654,10 @@ def expand(text: str, macros: Mapping[str, str], members: Members) -> str:
     before = ""
     while before != text:
         before, text = text, MACRO.sub(one, MEMBER.sub(members.value, text))
-    return " ".join(text.split())
+    text = " ".join(text.split())
+    # Offsets of a member and of a part of it are one offset.
+    text = OFFSETS.sub(lambda m: f"{m.group(1)} + {int(m.group(2)) + int(m.group(3))}", text)
+    return re.sub(r"\b(\w+) \+ 0(?=\))", r"\1", text)
 
 
 def applies(patterns: str | list[str], function: Function) -> bool:
@@ -716,7 +724,11 @@ class ContractWriter:
 
         There is one assumption for each class and for each kind of reference argument.
         """
-        const = str(function.row.linkage_name).startswith("_ZNK")
+        unit, symbol = self.d.program.by_key[function.row.key]
+        module = self.d.program.project.units[unit].module
+        # A structure passed by value can take two compiled parameters.
+        declared = list(dict.fromkeys((parameter.name or "").partition(".coerce")[0]
+                                      for parameter in function.code.params if "sret" not in parameter.attrs))
         for name, _, parameter in function.parameters:
             size, align = parameter.attrs.get("dereferenceable"), parameter.attrs.get("align", 1)
             if size is None or "sret" in parameter.attrs:
@@ -734,14 +746,15 @@ class ContractWriter:
             self.known.setdefault(key, {
                 "id": key, "kind": "caller_obligation", "guarantor": "caller", "statement": about, "pins": ["direct_callers"],
                 "why": "C++ requires it of every call. The callers use members of longer-lived objects or their own local variables."})
-            access = "readable" if (const and name == "this_") or "readonly" in parameter.attrs else "writable"
+            const = points_to_const(module, symbol, declared.index((parameter.name or "").partition(".coerce")[0]))
+            access = "readable" if const else "writable"
             yield self.condition(function, "object" if name == "this_" else f"reference-{name.strip('_')}", text,
                                  f"{access}({name}, {size})" + f" ∧ aligned({name}, {align})" * (align > 1), key)
 
     def preconditions(self, function: Function) -> list[dict[str, Any]]:
         rows = list(self.objects(function))
         for item in self.component.get("require", ()):
-            if applies(item["of"], function):
+            if applies(item["of"], function) and item.get("with", "") in ("", *(p[0] for p in function.parameters)):
                 rows.append(self.condition(function, item["id"], item["text"], item["lean"], item["assumption"]))
         return rows
 
