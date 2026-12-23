@@ -125,7 +125,8 @@ runs both sides and judges the results. No AI model is used.
 5. Translate the saved compiler output again and check that the models are the ones the manifest names.
 6. Compare the other functions in groups of one source file, those of the contract first. For each group:
    1. Generate the inputs, and choose deliberately wrong models.
-   2. Build the native code twice, once for each group of sanitizers, and run every input in both builds.
+   2. Build the native code twice, once for each group of sanitizers, and run every input in both builds. The
+      program contains the files whose code the functions reach, and what the static initializers of those files need.
    3. Run the model and the wrong models on the same inputs in the Lean container.
    4. Compare returned values, exceptions, memory, and the kind and place of every reported error.
 7. When a group fails, compare its functions one at a time, so that one failure does not lose the others.

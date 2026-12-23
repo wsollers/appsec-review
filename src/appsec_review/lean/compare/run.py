@@ -40,6 +40,8 @@ from .pointees import Pointees
 
 #: A constant or function in the text of a model. Names of other shapes are not compared by address.
 NAMED = re.compile(r'\.(glob|code) "([\w.$@%/+-]+)"')
+#: What a unit runs when a program that contains it starts.
+INITIALIZERS = "llvm.global_ctors"
 RUNTIME = ("native_runtime.cpp", "native_case.h", "native_tree.h")
 CALLS = "native_calls.cpp"
 #: Functions of which C++ only fixes the sign of the result, or only whether it is zero.
@@ -453,7 +455,10 @@ class Comparer:
         return out
 
     def linked_units(self, unit: str, plans: Sequence[_Plan]) -> list[str]:
-        """Other units whose code the functions reach, including code a contract stands in for."""
+        """Other units whose code the functions reach, including code a contract stands in for.
+
+        Every linked unit runs its static initializers when the program starts, so what those reach is linked too."""
+        project = self.library.project
         out = {home for home, _ in self.named(plans).values() if home}
         replaced: list[Key] = []
         for p in plans:
@@ -463,7 +468,12 @@ class Comparer:
                 replaced += [(k[0], symbol) for symbol in (*t.contracts, *t.endings)]
             table = p.library.table(p.result.key)
             replaced += table.contracts if table else ()
-        return sorted((out | self.library.project.reached(replaced)) - {unit})
+        out |= {unit} | project.reached(replaced)
+        linked: set[str] = set()
+        while new := out - linked:
+            linked |= new
+            out |= project.reached((u, INITIALIZERS) for u in new if project.units[u].module.defines_global(INITIALIZERS))
+        return sorted(linked - {unit})
 
     def model(self, plans: Sequence[_Plan], folder: Path) -> tuple[dict[str, Run], dict[str, str]]:
         """Run the models. The second result holds modules that Lean rejected."""
