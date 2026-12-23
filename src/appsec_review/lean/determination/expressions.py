@@ -549,8 +549,8 @@ _ALL_FACTS = MappingProxyType({**FACTS, "format": _FORMAT})
 EVERY = ("C holds for each whole number i from 0 to n - 1. If C reads something that is not there for one of them, the "
          "whole condition is false.")
 TOTAL = ("The sum of the number E over each whole number i from 0 to n - 1, or with 'if C' over those for which C holds. It "
-         "is exact and never wraps. C can compare numbers and test truth values. If C reads something that is not there "
-         "for one of them, or E for one that counts, the whole condition is false.")
+         "is exact and never wraps. C can compare numbers, test truth values and compare pointers. If C reads something that "
+         "is not there for one of them, or E for one that counts, the whole condition is false.")
 CHAINED = ("Entries follow each other without a gap. i is where an entry starts, counted from the start of the first, so i is 0 "
            "and then each time i + E, where the entry before it ends. The last one ends at exactly n. Every E is at least k, "
            "a written number, and no entry ends after n. C, if there is one, holds for every entry. With n = 0 there are no "
@@ -916,10 +916,11 @@ class Parser:
     def counted(self, when: Term, index: Term, count: int) -> Term:
         """The condition for a number to count. It decides about values, so it hides no question about memory."""
         for row in when.walk():
-            if row.op == "fact" and row.sort is C or row.op in _COMPARE and row.args[0].sort is P and not any(
-                    side.op == "null" for side in row.args):
+            if row.op == "fact" and row.sort is C or row.op in _COMPARE and row.args[0].sort is P and not (
+                    any(side.op == "null" for side in row.args) or all(_is_read(side) for side in row.args)):
                 raise ExpressionError(f"{show(row, self.before)} is about memory. After 'if', total(...) can only compare "
-                                      "numbers, test truth values and compare a pointer with null")
+                                      "numbers, test truth values and compare a pointer with null or two pointers that "
+                                      "ptr(...) reads")
         for said, row in (("always", when), ("never", negated(when))):
             if truth(Term("every", C, (row,), name=index.name, value=count)) == {True}:
                 raise ExpressionError(f"{show(when, self.before)} is {said} true, so it is no condition")
@@ -1257,6 +1258,10 @@ def _start(term: Term) -> Term:
 
 def _fact(term: Term) -> Fact:
     return term.meaning or _ALL_FACTS[term.name]
+
+
+def _is_read(term: Term) -> bool:
+    return term.op == "fact" and term.name == "ptr"
 
 
 def _is_memory(term: Term) -> bool:

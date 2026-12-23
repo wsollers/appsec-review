@@ -79,6 +79,7 @@ def test_spelling_does_not_change_the_statement() -> None:
     ("total(i, 4, u8(out + i) if i * i = 3) = 1", "never true, so it is no condition"),
     ("total(i, 4, u8(out + i) if readable(out + i, 1)) = 1", "is about memory"),
     ("total(i, 4, 1 if out + i = p) = 1", "is about memory"),
+    ("total(i, 4, 1 if out + i = ptr(p)) = 1", "is about memory"),
     ("total(i, 4, u8(out + i)) ≤ 1020", "always true"),
     ("total(i, 4, i32(out + 4 * i) if result.toNat > i) > 8589934588", "never true"),
     ("total(i, 4, u8(out + i) if result.toNat > i) ≥ 0", "always true"),
@@ -103,8 +104,8 @@ def test_spelling_does_not_change_the_statement() -> None:
         "every-of-none", "every-of-an-unknown-number", "every-too-often", "every-without-its-index",
         "every-named-like-a-parameter", "index-outside-its-every", "every-always-true", "every-false-for-one-index",
         "too-many-ways", "sum-of-an-unknown-number", "sum-too-often", "sum-without-its-index", "sum-of-constants",
-        "sum-of-conditions", "sum-if-always", "sum-if-never", "sum-if-memory-is-there", "sum-if-pointers-are-equal",
-        "sum-below-its-maximum", "sum-over-its-maximum", "sum-of-nothing-is-zero",
+        "sum-of-conditions", "sum-if-always", "sum-if-never", "sum-if-memory-is-there", "sum-if-addresses-are-equal",
+        "sum-if-a-pointer-has-an-address", "sum-below-its-maximum", "sum-over-its-maximum", "sum-of-nothing-is-zero",
         "entries-in-nothing", "entries-in-less-than-nothing", "entry-of-an-unknown-smallest-size", "entry-of-no-size",
         "entry-named-like-a-parameter", "end-that-depends-on-the-entry", "entry-outside-its-condition", "same-entry-each-time",
         "entries-without-memory", "entry-never-large-enough", "entry-condition-always-true", "entry-condition-never-true",
@@ -254,6 +255,14 @@ def test_sum_is_exact_and_needs_only_the_numbers_that_count() -> None:
             "from 0 to 2 for which [the unsigned 32-bit number stored at (p + (8 × i) bytes) is at least n (unsigned)]) is at most "
             "4294967296") in text
     assert "total(i, n, E if C): The sum of the number E" in text and "every(i, n, C):" not in text
+
+
+def test_sum_can_count_the_pointers_that_equal_another_one() -> None:
+    allowed = definition(Scene.of("u64(p) = total(i, 256, 1 if i < u64(p + 40) ∧ ptr(entry(p, 40, i) + 32) = ptr(p + 88))"
+                                  ).statement(NO_UB).source, "Allowed")
+    entry = "(moved' (CxxMaps.entry mem' 40 p (i'' : Int)) (32 : Int))"
+    assert f"→ (((CxxMaps.hasEntry mem' 40 p (i'' : Int) = true) ∧ ((pointer' mem' {entry}).isSome = true)" in allowed
+    assert f"(((pointer' mem' {entry}).getD .null) = ((pointer' mem' (moved' p (88 : Int))).getD .null))) then (1 : Int)" in allowed
 
 
 def test_entries_that_follow_each_other_need_what_is_read_for_each_of_them() -> None:
