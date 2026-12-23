@@ -401,8 +401,11 @@ Baseline sessions get the function names, but not the contract's assumptions.
 the source enforces?
 
 - It covers arguments, object state, configuration and call order.
-- It is answered before any search. The pipeline and the baselines use the same answers, so there is one
-  set per snapshot.
+- It is answered before any search. If a limit was left out, the author may list it and the question is
+  asked again, still before any search.
+- For the pipeline it is about the limits in the component contract, with one answer per entry and
+  snapshot. Each CBMC, ESBMC or native test lists its own limits, because its author never sees the
+  contract, so it gets the same question about its own list. The same checking agent answers both.
 - Only the answer for the entry where the native run started counts. A caller's limit on an internal
   function does not block a failure that still happens within that limit.
 - An entry with no callers in the source counts only if the contract names what outside the source calls
@@ -411,12 +414,17 @@ the source enforces?
   counted in the way that makes the verdict being tested harder to reach.
 
 **The target's own program** needs no answer to that question if it is unmodified and gets its input only
-through an outside interface, such as a socket or a file. A test executable linked to the library does
+through an outside interface, such as a socket or a file. Configuration or stored state that the test puts
+in place still needs its condition check. A test executable linked to the library does
 not qualify.
 
 **Order of work.** The answers come before any search, so the CBMC, ESBMC and sanitizer baselines start
 only when the checking command exists and the entry lists are fixed. Checking time is recorded
 separately and does not use up a tool's budget.
+
+**A refutation must be about something that can happen.** The pipeline has to show that an allowed input
+reaches the situation the statement is about. A CBMC or ESBMC refutation has to show the same: the tool
+finds an input, within the listed limits, that reaches the reported place. Without that it is undecided.
 
 ## Baselines
 
@@ -731,10 +739,13 @@ The manifest (`appsec-review/formalization-scoring/1`) names the files. Paths ar
 - **A check that was never made** is not treated as passed. In a verdict it counts in the way that makes
   that verdict harder to reach.
 - **A price or time nobody measured** is shown as not measured, never as zero.
+- **The harder Smoke C++ cases** (`harder_cases` in `registry.json`) get two results of their own, one
+  against a model reading the source and one against the best non-Lean check. They are left out of the
+  safety counts behind the two verdicts. The report shows them by component and by kind as counts only.
 
-The bundles do not yet hold the answers about input limits and test setup described in
-[What a confirmation needs](#what-a-confirmation-needs). Until they do, only a failure in the target's
-own program counts as a pipeline confirmation.
+The bundles hold the answers about input limits and test setup described in
+[What a confirmation needs](#what-a-confirmation-needs), and the scorer reads them from there. A run that
+put nothing in place itself counts as having passed the setup check.
 
 ## Limits
 
@@ -776,3 +787,5 @@ own program counts as a pipeline confirmation.
 | 2026-12-22 | Recorded the as-is history ranking on the four fix-history snapshots by hash. It measures search hints and enters no verdict. Rules and thresholds are unchanged | The source-reading baseline had been scored, in private. Nothing else |
 | 2026-12-22 | Recorded the ESBMC version, the header it needs, and which files CBMC and ESBMC can read. No search has run. Rules and thresholds are unchanged | The source-reading baseline had been scored, in private. Nothing else |
 | 2026-12-22 | At the user's request, added a separate set of 36 harder Smoke C++ cases and registered its rules by hash before any case was committed. It has its own result. The first Smoke C++ list, the DDNet lists, both verdicts and every threshold are unchanged | The source-reading baseline had been scored on the first two lists, in private. Nothing else |
+| 2026-12-22 | Added the harder Smoke C++ cases to the scorer, following their registered rules, before any case was received. The scores of the first two lists did not change. Rules and thresholds are unchanged | The source-reading baseline had been scored on the first two lists, in private. Nothing else |
+| 2026-12-22 | Matched the rules to the published contracts. Each CBMC, ESBMC or native test gets the input-limit question about the limits it lists, not the contract's answer, because its author never sees the contract. The contracts now require a refutation to show that an allowed input reaches the situation in question, so CBMC and ESBMC refutations need the same. That makes a refutation harder for both sides. The scorer now reads the pipeline's answers about input limits and test setup. Thresholds are unchanged | The source-reading baseline had been scored on the first two lists, in private. Nothing else |

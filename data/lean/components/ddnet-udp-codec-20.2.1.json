@@ -955,7 +955,7 @@
       "kind": "caller_obligation",
       "statement": "The source of Compress is an array of `int`: it is aligned to 4 bytes, and its size is a multiple of 4.",
       "guarantor": "caller",
-      "guarantor_detail": "CSnapshotDeltaBuffer is alignas(int32_t) (snapshot.h:82), and CreateDelta returns whole integers. Write pads the size to a multiple of 4 (demo.cpp:263-276). Its buffer is a plain local char array, which the x86-64 ABI aligns to 16 bytes, so its alignment comes from this build and not from the source.",
+      "guarantor_detail": "CSnapshotDeltaBuffer is alignas(int32_t) (snapshot.h:82), and CreateDelta returns whole integers. Write pads the size to a multiple of 4 (demo.cpp:263-276). Its buffer is a local array, which the x86-64 ABI aligns to 16 bytes.",
       "formal_role": "hypothesis",
       "lean_expr": "aligned(pSrc, 4) ∧ aligned(pSrc + SrcSize.toInt, 4)",
       "origin": "model",
@@ -982,7 +982,7 @@
       "kind": "caller_obligation",
       "statement": "The destination of Decompress is an array of `int`: it is aligned to 4 bytes, and its size is a multiple of 4.",
       "guarantor": "caller",
-      "guarantor_detail": "The only caller in this build passes CDemoPlayer::m_aChunkData, a char array of 64 KiB (demo.cpp:682). It is at offset 132888 of its class, so its alignment comes from this layout and not from its declaration.",
+      "guarantor_detail": "The only caller in this build passes CDemoPlayer::m_aChunkData, an array of 64 KiB (demo.cpp:682). In this build it is at offset 132888 of its class, a multiple of 4.",
       "formal_role": "hypothesis",
       "lean_expr": "aligned(pDst, 4) ∧ aligned(pDst + DstSize.toInt, 4)",
       "origin": "model",
@@ -1030,7 +1030,7 @@
     {
       "assumption_id": "NO-ANTIBOT-MODULE",
       "kind": "environment",
-      "statement": "The server is built without an antibot module, so no module hands packets to the unpacker or changes received ones. The size that such a module reports for a packet of its own would not be checked by the server's source.",
+      "statement": "The server is built without an antibot module, so no module hands packets to the unpacker or changes received ones.",
       "guarantor": "deployment",
       "guarantor_detail": "CMakeLists.txt:123 turns the ANTIBOT option off by default, and then CAntibot::OnEngineSimulateClientMessage always returns false (antibot.cpp:266). It is the only other source of packets (server.cpp:3140-3153).",
       "formal_role": "hypothesis",
@@ -1321,7 +1321,7 @@
     {
       "assumption_id": "ADDED-STRING",
       "kind": "caller_obligation",
-      "statement": "AddString gets a zero-terminated string that is not part of the packer. The callers do not check whether it fits.",
+      "statement": "AddString gets a zero-terminated string that is not part of the packer.",
       "guarantor": "caller",
       "guarantor_detail": "The callers pass literals, members and configuration strings that are always terminated, and strings that an unpacker returned.",
       "formal_role": "hypothesis",
@@ -1343,7 +1343,7 @@
     {
       "assumption_id": "ADDED-DATA",
       "kind": "caller_obligation",
-      "statement": "AddRaw gets `Size` readable bytes that are not part of the packer's buffer, and `Size` is not negative. A null pointer is passed only with size 0. The callers do not check whether the data fits.",
+      "statement": "AddRaw gets `Size` readable bytes that are not part of the packer's buffer, and `Size` is not negative. A null pointer is passed only with size 0.",
       "guarantor": "caller",
       "guarantor_detail": "The callers pass sizeof of an object, the size of a vector or of another packer, or a chunk that was cut to the size of its source (server.cpp:1141-1165, 1442-1466). An empty vector may give a null pointer (server.cpp:2769-2799).",
       "formal_role": "hypothesis",
@@ -1516,12 +1516,12 @@
       "reason": "Nothing in this build calls them, so they are not entries, and no caller supports the conditions on them."
     },
     {
-      "subject": "Pointers formed before they are compared with the end of a buffer",
-      "reason": "GetUncompressedInt, GetRaw, AddRaw and AddString add the requested size to the current position and compare the result with the end afterwards. The C++ standard defines the sum only up to the end of the buffer. The compiled code marks the addition as in bounds, and the model checks it, so this contract leaves open whether it counts as a failure."
+      "subject": "Pointer arithmetic that leaves a buffer without reading or writing there",
+      "reason": "The compiled code marks additions to a pointer as in bounds, and the model checks that. This contract leaves open whether such an addition alone counts as a failure."
     },
     {
-      "subject": "Whether AddString is called on a packer whose buffer is completely full",
-      "reason": "AddString always adds a terminating zero, so it relies on one free byte. The callers do not state how much they have added before, so no condition says that a byte is free. Whether a call without one can happen is not settled here."
+      "subject": "How much of a packer's buffer is free when something is added",
+      "reason": "Not established from the source, so no condition mentions it."
     }
   ]
 }

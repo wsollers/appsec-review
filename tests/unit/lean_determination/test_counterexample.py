@@ -15,7 +15,7 @@ import pytest
 from appsec_review.lean.compare.judge import Case, Run
 from appsec_review.lean.compare.run import Comparer
 from appsec_review.lean.determination import counterexample as C
-from appsec_review.lean.determination.component import ContractFunction
+from appsec_review.lean.determination.component import ContractFunction, Precondition
 from appsec_review.lean.determination.counterexample import (
     Assumptions,
     Budget,
@@ -31,6 +31,7 @@ from appsec_review.lean.determination.identity import SourceLocation
 from appsec_review.lean.determination.model import ModelFunction
 from appsec_review.lean.determination.proposition import LeanStatement
 from appsec_review.lean.determination.vocabulary import (
+    AssumptionKind,
     FunctionRole,
     ModelErrorKind,
     ReproductionLevel,
@@ -413,6 +414,31 @@ def level(question: Question) -> tuple[ReproductionLevel, tuple[str, ...]]:
 def test_a_direct_call_is_at_entry_level_only_for_an_entry_function(tmp_path: Path) -> None:
     assert level(question(tmp_path / "a", role=FunctionRole.ENTRY)) == (ReproductionLevel.COMPONENT_ENTRY, ())
     assert level(question(tmp_path / "b")) == (ReproductionLevel.FUNCTION_HARNESS, ("no entry function was given",))
+
+
+def test_a_call_to_another_compiled_version_is_not_at_entry_level(tmp_path: Path) -> None:
+    asked = question(tmp_path, role=FunctionRole.ENTRY)
+
+    def picking(unit: str) -> Question:
+        first, *rest = asked.contract.functions
+        return replace(asked, contract=replace(asked.contract, functions=(replace(first, unit=unit), *rest)))
+
+    assert picking(UNIT).level(asked.start) is ReproductionLevel.COMPONENT_ENTRY
+    assert picking("src/other.c").level(asked.start) is ReproductionLevel.FUNCTION_HARNESS
+
+
+def test_the_state_the_run_puts_in_place_is_recorded(tmp_path: Path) -> None:
+    asked = question(tmp_path, role=FunctionRole.ENTRY)
+    base = Target().assumption
+    kinds = {"state": AssumptionKind.DATA_INVARIANT, "config": AssumptionKind.ENVIRONMENT,
+             "length": AssumptionKind.CALLER_OBLIGATION, "elsewhere": AssumptionKind.ENVIRONMENT}
+    first, *rest = asked.contract.functions
+    needs = (Precondition("inputs", "The inputs are valid.", None, ("config", "length", "state")),)
+    contract = replace(asked.contract, functions=(replace(first, preconditions=needs), *rest),
+                       assumptions=tuple(replace(base, assumption_id=name, kind=kind) for name, kind in kinds.items()))
+    result = search(replace(asked, contract=contract), FEW)
+    assert result.counterexample is not None and result.counterexample.native is not None
+    assert result.counterexample.native.setup == ("config", "state")
 
 
 def test_a_failure_of_an_internal_function_is_replayed_from_an_entry(tmp_path: Path) -> None:

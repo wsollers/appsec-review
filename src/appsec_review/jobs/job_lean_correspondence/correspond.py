@@ -172,8 +172,8 @@ def _timed(record: FunctionCorrespondence, extra_ms: int) -> FunctionCorresponde
 
 
 def unfinished(state: DecisionState, name: str, harness: Harness, why: str, spent_ms: int = 0) -> FunctionCorrespondence:
-    """A record of a comparison that did not run to its end. It says nothing about the function."""
-    return _timed(correspondence(state, name, None, harness, why), spent_ms)
+    """A record of a comparison that did not run to its end. It says nothing about the function, and the next round tries again."""
+    return _timed(correspondence(state, name, None, harness, why, unfinished=True), spent_ms)
 
 
 def _order(state: DecisionState, rows: Iterable[ModelFunction]) -> list[ModelFunction]:
@@ -268,6 +268,6 @@ def round_gaps(contract_id: str, out: ComponentRound, unit_id: str) -> list[dict
     refused = sum(r.level is CorrespondenceLevel.NONE and r.tested is None and name not in out.unfinished
                   for name, r in out.records.items())
     if refused:
-        gaps.append(gap(GapCode.PRODUCER_REPORTED_GAP, f"{refused} modeled functions could not be compared; "
+        gaps.append(gap(GapCode.PRODUCER_REPORTED_GAP, f"modeled functions that could not be compared: {refused}; "
                         "each record says why", contract_id, False))
     return gaps
