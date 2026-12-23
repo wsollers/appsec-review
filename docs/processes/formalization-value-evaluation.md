@@ -4,7 +4,7 @@ kind: "process"
 subsystem: "testing and operations"
 status: "current"
 jobs: ["job_cbmc_analysis", "job_esbmc_analysis", "job_inference_security_review"]
-last reconciled: "5c9ed7fb2b00d37d161e309252a99b0868c28035"
+last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 # Evaluation plan: does formalization have value?
 
@@ -513,6 +513,12 @@ The lists for the four DDNet snapshots are fixed, and `registry.json` records th
 snapshot applied the same written rule. It saw only that snapshot's source, and the lists were not compared
 with each other. They cover the server, the game client and the tools. The lists themselves stay private
 until the runs are finished, because comparing them would show what changed between snapshots.
+
+The [list for the registered Smoke C++ findings](../../data/lean/evaluation/smoke-cpp-r0-entries.json) is fixed
+too. A script copied it from the 19 contracts for `60a3030`: 140 entry functions, and 201 others that count as
+internal. It goes by function ID, so a later change to a contract's text does not change it. It is public because
+it only repeats what the contracts say. The list for the harder cases follows once every file they touch has a
+contract.
 
 **The input-limit question** is asked once per entry function: do the stated inputs leave out a limit that
 the source enforces?
@@ -1065,7 +1071,7 @@ The manifest (`appsec-review/formalization-scoring/1`) names the files. Paths ar
 
 | Field | Content |
 |---|---|
-| `sets` | One entry per list: `list_id`, its `labels` file, an optional `second_labels` file, the `list` file if it is not published yet, `answers` files, and pipeline `runs`: the output folder of the attempt of `job_lean_round_record` as `path`, and the `sha256` of its run record. A run that had a second attempt is listed twice, the first attempt first |
+| `sets` | One entry per list: `list_id`, its `labels` file, an optional `second_labels` file, the `list` file if it is not published yet, `answers` files, and pipeline `runs`: the output folder of the attempt of `job_lean_round_record` as `path`, and the `sha256` of its run record. A run that had a second attempt is listed twice, the first attempt first. A run that saved no round is given by the output folder of `job_lean_claim_intake` as `claims` instead |
 | `planted` | Results of the tests of the checking agent, if they have run: `statements`, `caller_facts` and `descriptions`, each item with its `kind` and `answer`, and a wrong description with its `error`. `ruled_out_inputs` has the answers `condition` and `left_out` instead of `answer`, and a wrong item also says how a caller passes the input (`passed_by`) and whether the check showed that caller (`caller_shown`) |
 | `causes` | The cause given to each wrong refutation |
 | `corrections` | Labels corrected after results existed. They produce a second result beside the original |
@@ -1075,6 +1081,8 @@ The manifest (`appsec-review/formalization-scoring/1`) names the files. Paths ar
   in `registry.json`, lacks a bundle, loses a claim or read a different version of the published list. It also refuses
   a saved round if an earlier attempt at it had ended. The cost covers the whole run. The output must still lie in
   its run folder. Otherwise the scorer cannot tell which attempts there were, and a note beside the verdict says so.
+- **A run without a saved round** leaves every claim it read undecided. It has none if no contract got a model or if
+  it never got that far. The scorer refuses to treat a run this way if it finds a saved round in the run's folder.
 - **Baseline answers** use one file per method and list (`appsec-review/formalization-answers/1`), with
   the outcome, the check answers, where the native failure started, and the cost.
 - **A check that was never made** is not treated as passed. In a verdict it counts in the way that makes
@@ -1094,7 +1102,10 @@ code from there. Answers from CBMC and ESBMC state them as `judged_callers`, `ju
 `third_party`, which names libraries. `stops_only` names the described functions of which only a checked "never
 returns" is used. `callers_rule_out_input` marks a refutation where judged callers rule out the reported input. For
 the pipeline, the scorer takes it from the result's `ruled_out_inputs`. A proved fact or a documented library
-behaviour in that list doesn't set it. A refutation without the list can't be read.
+behaviour in that list doesn't set it. A refutation without the list can't be read. The list has only conditions
+that the statement's author marked. If the author leaves one out and the statement check misses that too, the
+refutation is missing from this group. If two contracts refute the same finding, the refutation without such a
+condition is used.
 
 A refutation can rest on a fact that functions of another contract keep as well. The labels, the checks and the
 share of the cost then cover what it uses in both contracts. If the other contract's records are not in the same
@@ -1184,3 +1195,4 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
 | 2026-12-23 | Fixed which run counts: one that is named before it starts. The scorer now reads whole saved runs instead of single bundles, so claims that no contract covers and work that belongs to no single claim are included. It also reads the check of the compiled code for functions that never return, so (b) can now differ from (c). Labels, checks and cost follow a fact into every contract that keeps it. Outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
 | 2026-12-23 | Made exact which attempt of a job counts, because the pipeline can only repeat whole jobs: the first one that ended. Findings that a tool failure left undecided stay undecided and no longer make a run unfinished. The one exception is a failure that stopped at least 10% of the covered findings. The report lists every attempt and its cost. Said that a run's commit is stated and not checked, and added overruns inside a structure to the limits. Outcomes and verdict thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
 | 2026-12-23 | Added the rule for refutations where judged callers rule out the input that the finding describes, because the pipeline will allow those after a separate question. They count in full, are listed as a group with how often the source-reading model was right too, and each verdict gets a fourth result, (d), without them. CBMC and ESBMC follow the same rule. Added a planted test for them with 20 wrong and 20 correct items and the same mark as for wrong descriptions. Made at the coordinator's request, before any item was written or asked. Until now such findings were always undecided, so (a) can now decide more of them. Verdict thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
+| 2026-12-23 | Fixed the entry functions for the registered Smoke C++ findings, taken from the contracts by a script. Said how a run without a saved round is scored: all its claims are undecided, as the rule for a run that never finishes already said. The scorer now takes from the pipeline's result which refutations rest on callers that rule out the reported input. Outcomes and verdict thresholds are unchanged | As above. No pipeline or tool result on any finding existed |

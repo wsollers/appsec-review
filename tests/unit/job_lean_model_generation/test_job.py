@@ -17,10 +17,15 @@ from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.describing import LIBRARIES_DIR
 from appsec_review.lean.determination.identity import OutsideSource
-from appsec_review.lean.determination.libraries import LibraryDescriptions, LibraryFunction, LibraryTerms
+from appsec_review.lean.determination.libraries import (
+    LibraryDescriptions,
+    LibraryFunction,
+    LibrarySymbol,
+    LibraryTerms,
+)
 from appsec_review.lean.determination.model import ModelManifest
 from appsec_review.lean.determination.vocabulary import AuthorKind
-from appsec_review.lean.extract import library
+from appsec_review.lean.extract import library, returning
 from appsec_review.lean.saved_capture import load_capture
 from appsec_review.runtime.resume import ResumePlanner
 from tests.unit.job_lean_model_generation import fakes
@@ -185,7 +190,8 @@ def test_a_contract_gets_the_descriptions_that_its_models_use_from_a_library_fil
     shared = LibraryDescriptions(
         "libc-2.39", "https://www.gnu.org/software/libc/manual", AuthorKind.MODEL, (),
         LibraryTerms("C library", "2.39", (), (), None), tuple(
-            LibraryFunction(name, (name,), "returns", "True", f"chapter 12, {name}") for name in ("puts", "fopen")))
+            LibraryFunction(name, (LibrarySymbol(name, compiled),), "It returns.", "returns", f"chapter 12, {name}")
+            for name, compiled in (("puts", "i32 (i32)"), ("fopen", "ptr (ptr, ptr)"))))
     folder = bench.folder / LIBRARIES_DIR
     folder.mkdir(parents=True)
     (folder / "libc-2.39.json").write_text(json.dumps(shared.to_dict()), encoding="utf-8")
@@ -206,6 +212,11 @@ def test_a_contract_gets_the_descriptions_that_its_models_use_from_a_library_fil
     (folder / "libc-2.39.json").write_text(json.dumps(replace(shared, documentation="the manual").to_dict()), encoding="utf-8")
     assert identity() != before
     assert "but its file is now" in bench.run({NAME: contract}).messages
+
+    other = replace(shared, functions=(replace(shared.functions[0], symbols=(LibrarySymbol("puts", "i32 (ptr)"),)),))
+    (folder / "libc-2.39.json").write_text(json.dumps(other.to_dict()), encoding="utf-8")
+    contract["libraries"][0]["sha256"] = other.identity_sha256
+    assert "but the build calls it as i32 (i32)" in bench.run({NAME: contract}).messages
 
 
 def test_a_function_that_cannot_be_translated_is_listed_and_the_job_completes(bench: Bench) -> None:
@@ -297,6 +308,18 @@ def test_an_exception_that_the_contract_says_ends_the_program_is_checked(
     next_id, = (row.function_id for row in manifest_of(got).functions)
     assert got.messages == expected
     assert got.component(NAME)["exceptions_end_program"] == {"server": [] if handles else [next_id, "external:low"]}
+
+
+def test_a_manifest_that_later_jobs_could_not_read_is_not_published(
+        bench: Bench, monkeypatch: pytest.MonkeyPatch) -> None:
+    files = {"a.c": "never stop ir unreachable\nnext call stop\n"}
+    contract = fakes.describing(bench.contract(files, ("next",)), "stop")
+    assert bench.run({NAME: contract}, files).component(NAME)["status"] == "generated"
+
+    monkeypatch.setattr(returning, "place_of", lambda *_: ("lib/../lib.h", 1))
+    got = bench.run({NAME: contract}, files)
+    assert got.component(NAME)["status"] == "failed" and not got.has("lean_model_manifest")
+    assert "must be a relative path inside the snapshot" in got.messages
 
 
 def test_a_contract_that_describes_its_own_function_is_refused(bench: Bench) -> None:

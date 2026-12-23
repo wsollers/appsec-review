@@ -66,11 +66,27 @@ flowchart LR
 
 The model gets the finding's own text, the contract, the function models and the source lines. It
 does not get the scanner's severity, whether an alert was dismissed, or any earlier decision about
-the finding. The later job that checks the statement must use a different model.
+the finding. In every profile, the later job that checks the statement uses a different model.
 
 It answers in a fixed format and never writes Lean. If no source line could be read, it is shown the
 generated Lean instead. It is not called for a claim that keeps its earlier statement or that ends
 before step 4.
+
+**Contract conditions that leave the reported input out.** For the function it chooses, the model must
+say of each condition on callers, on object facts and on library behavior whether it leaves out the
+input that the finding reports. If one is missing, it is asked again. A condition marked this way
+counts as disputed. `job_lean_statement_check` is then to ask whether the source of all callers rules
+that input out, and only a yes lets the finding be refuted. The model may also dispute any other
+assumption, which leaves the finding undecided. The guidance prefers a statement about a caller that
+receives the reported input from outside, because there the limit is proved and not assumed.
+
+**Telemetry.** Every model call is written to the run's telemetry when it starts
+(`MODEL_CALL_STARTED`) and when it ends (`MODEL_CALL_COMPLETED`, with its tokens and time). An
+interrupted run therefore still shows which calls it made.
+
+**Answer length.** `max_output_tokens` is not enforced for the Copilot provider, so an answer can be
+longer. `MODEL_CALL_COMPLETED` then has `output_limit_exceeded: true`. It is null if the provider did
+not report the tokens.
 
 ## How well the model chooses
 
@@ -121,8 +137,8 @@ What the numbers do not show by themselves:
 | Statement check, tokens out | 1,201 | 744 | 2,440 |
 
 The author was called 36 times, repeats included. Three calls ran into the limit of 360 seconds and
-were repeated; their tokens are unknown and not counted. The provider does not enforce
-`max_output_tokens`, so some answers were longer than the 32,768 tokens it sets.
+were repeated; their tokens are unknown and not counted. The limit has been 900 seconds since then.
+Some answers were longer than the 32,768 tokens that `max_output_tokens` sets.
 
 **Repeated mistake.** In all four runs that had to compare a whole name, the first answer compared
 it byte by byte and was refused for its length. The guidance now names the limit and shows how to
@@ -213,7 +229,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `publish` | `publish.statements` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_proposition_freeze/job.py#L181) |
+| `publish` | `publish.statements` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_proposition_freeze/job.py#L182) |
 
 ### Accepted input declarations
 
@@ -252,7 +268,7 @@ These are job-level declarations; exact per-task selection is not declared ([T-1
       "provider": "claude-cli",
       "reasoning": "high",
       "thinking_min_output_tokens": 2048,
-      "timeout_seconds": 240
+      "timeout_seconds": 900
     }
   },
   "retry": {

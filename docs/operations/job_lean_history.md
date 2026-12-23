@@ -4,7 +4,7 @@ kind: "operations"
 subsystem: "scanners and evidence collection"
 status: "current"
 jobs: ["job_lean_history"]
-last reconciled: "cb1943897f01338698eadee7d49d0817f07a9f1e"
+last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 # Tracking external assumptions and Lean declaration history
 

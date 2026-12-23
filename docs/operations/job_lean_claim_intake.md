@@ -16,13 +16,36 @@ later jobs can prove or disprove them. It is off by default and decides nothing 
 - Every input record becomes a claim, or is listed as excluded with a reason.
 - Claims from earlier rounds are followed to the code as it is now. None is dropped.
 
+## Process
+
+### `collect`
+
+One unit, `collect.claims`, does all of the work:
+
+1. Read the intake record and the source history of the run, and work out
+   [which commit the source is](#which-source-a-claim-is-about). Check that the target's files are still the ones
+   the run recorded.
+2. Read the function inventory of every build. Each has to be about this source, and no two may be of the same
+   build.
+3. Read the vulnerability lists, the SARIF files and, if `run_findings` is on, the findings of this run. A
+   record that can't be used is listed as excluded, with the reason.
+4. Load the previous run and its rounds, and [follow every earlier claim](#earlier-claims) to the code as it is
+   now.
+5. Join new and earlier claims into one set. Its hash is the hash that later jobs name.
+6. Search the target's source for functions that are no longer compiled.
+7. Write the claim set and the document that accounts for each claim. The output check compares the two and
+   refuses a claim that only one of them has.
+
+## Dataflow
+
 ```mermaid
 flowchart LR
   lists["Vulnerability lists"] --> job["job_lean_claim_intake"]
+  record["Run intake and source history"] --> job
   sarif["SARIF files"] --> job
   run["This run's findings"] --> job
   inventory["Function inventory"] --> job
-  round["Previous rounds"] --> job
+  round["Previous run and rounds"] --> job
   source["Target source"] --> job
   job --> claims["lean-claim-set.json: the claims"]
   job --> account["lean-claim-intake.json: where each came from"]
@@ -125,6 +148,33 @@ The inventory lists only compiled code, so code excluded by `#if` looks deleted 
 - `0` means the search found no definition.
 - A higher number means the source may still have the code.
 - `null` with a `removed` status means the search couldn't rule it out.
+
+## Acceptance
+
+Apply the [four walk checks](../processes/walk-charter.md#5-accepting-a-job-the-four-checks):
+
+- **A. Inputs:** `lean-claim-intake.json` names the commit and how it was established, the hash of every list, SARIF
+  file and inventory, and the previous run and rounds. Compare them with the settings and with what this run
+  published.
+- **B. Independent comparison:** take a few records of each source and look for them in the claim set by hand. Path,
+  line, function and text have to be those of the record. For an earlier claim whose code moved, open the new
+  location in the source and check that it is the same code.
+- **C. Gaps:** match each gap to a source or claim. For each source, `new`, `continued` and `excluded` together
+  have to explain its `records`. A source with far fewer claims than expected is a finding about the job, even
+  without a gap.
+- **D. Baseline:** compare the counts of each source, and of new, continued and carried claims, with the previous
+  run. No earlier claim may be missing.
+
+## Resume and invalidation
+
+The runtime reuses or reruns the whole job, and nothing is read from an earlier attempt. The job runs again
+when the target, its settings or a job it reads from has changed. New `previous_rounds` or a new
+`previous_run` count as well, because `job_lean_model_generation` then runs again first.
+
+A supplied file is known by the SHA-256 in the settings. After changing the file, change the setting too. Until
+then a finished job is still reused, and a job that runs refuses the file.
+
+None of its gaps is retryable, so a resume does not repeat a job that finished with gaps.
 
 ## Published files
 
