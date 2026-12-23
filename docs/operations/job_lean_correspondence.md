@@ -33,6 +33,18 @@ that evidence is.
 `unfinished` is true when the comparison did not run to its end: it failed, the time ran out, or it
 could not start. Such a record says nothing about the function, and the next round compares it again.
 
+### What is compared
+
+- **How the function ends:** a return with its value, an error, a stop of the program, or an exception
+  with its type and, where the type has one, its text.
+- **Memory** that the caller can still reach through the arguments, the result and global data.
+- **What the function leaves behind:** heap storage that it allocated and that nothing reaches any more,
+  and how many exceptions are still being handled. A handler that never ends, or a model that forgets to
+  free something, is visible only here.
+
+The last part is left out when the model calls outside functions, when the function makes more than 4,096
+allocations, or when an exception has a destructor that the model has no rule for.
+
 ### Which build is compared
 
 The native side is an unoptimized test build and never the shipped program. Both sides come from the same

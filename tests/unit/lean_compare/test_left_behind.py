@@ -1,0 +1,46 @@
+"""Storage and exceptions that a finished call leaves behind."""
+
+from __future__ import annotations
+
+import pytest
+
+from appsec_review.lean.compare.judge import Case, judge, parse, same_outcome
+
+CASE = Case(1, frozenset(), frozenset(), lambda site: None)
+OK = "ok u R 0 b 2 1 0102 ]"
+THREW = "threw std::bad_alloc R 0 b 2 1 0102 ]"
+
+
+def verdict(native: str, model: str) -> tuple[str, str]:
+    run = parse(f"1.0 {native}")[1]
+    run.memory = parse("1.0 " + native.split(" R ")[0])[1]
+    v = judge(run, parse(f"1.0.0 {model}")[1], None, CASE)
+    return v.result, v.why
+
+
+@pytest.mark.parametrize("end", [OK, THREW], ids=["returned", "threw"])
+def test_an_unreachable_block_must_be_left_by_both(end: str) -> None:
+    assert verdict(end + " L 0 24 -1", end + " L 0 24 5")[0] == "value"
+    assert verdict(end + " L 0", end + " L 0 24 5") == (
+        "mismatch",
+        "unreachable blocks from operator new: sizes [24] in the model, [] in native",
+    )
+    assert verdict(end + " L 0 24 -1", end + " L 0 25 5")[0] == "mismatch"
+
+
+def test_a_block_that_the_result_reaches_is_compared_by_its_contents() -> None:
+    kept = "ok u R 0 b 8 1 0000000000000000 0 {0} 0 ] R {0} n 4 1 0102030{1} ] L 0 4 {0}"
+    assert verdict(kept.format(1, 4), kept.format(7, 4))[0] == "value"
+    result, why = verdict(kept.format(1, 5), kept.format(7, 4))
+    assert result == "mismatch" and "byte 3" in why
+
+
+def test_an_exception_must_be_handled_to_its_end_by_both() -> None:
+    assert verdict(OK + " L 1", OK + " L 0") == ("mismatch", "an exception is still being handled in native only")
+    assert verdict(OK + " L 0", OK + " L 1") == ("mismatch", "an exception is still being handled in the model only")
+    assert not same_outcome(parse(f"1 {OK} L 0")[1], parse(f"1 {OK} L 1")[1])
+
+
+@pytest.mark.parametrize(("native", "model"), [(OK, OK + " L 1 24 5"), (OK + " L 0 24 -1", OK)], ids=["native", "model"])
+def test_a_side_that_cannot_tell_what_is_left_says_nothing(native: str, model: str) -> None:
+    assert verdict(native, model)[0] == "value"

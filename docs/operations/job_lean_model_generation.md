@@ -49,6 +49,20 @@ The model has no stack, so it never says that nested calls fit in the stack of t
 Every model that can reach such a function rests on the assumption `model:nested-calls:<function>`,
 which says exactly that. A finding about running out of stack cannot be refuted with a model.
 
+A thrown exception is one of the ways a model can end, next to a return, an error and a stop of the
+program. `catch (...)` and `throw;` are translated with the rules of the C++ runtime: a handler that ends
+destroys the exception, and `throw;` passes the same exception on. An exception that leaves the function
+is an outcome with the type that was thrown.
+
+A function that uses exceptions still has no model in these cases, each with its own reason:
+
+- it catches exceptions of one type only, as in `catch (const std::exception& e)`;
+- it has a list of the types it may throw;
+- it contains `throw;` but no handler, so its effect depends on what its caller is handling.
+
+A handler that destroys an exception with a destructor of the project's own ends the model as `stuck`,
+which decides nothing.
+
 ## Compiled functions without a model
 
 Some library functions cannot be translated, and then neither can the functions that call them. The

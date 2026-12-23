@@ -134,6 +134,38 @@ def refuses : Ext := fun _ _ => M.ub .libPrecondition default
 #guard match Ext.none.unit "f" [] at' {} with | .stuck _ s => s == at' | _ => false
 """
 
+#: Throwing, handling and rethrowing, as the C++ runtime does it. The exception is block 1, its text block 2.
+EXCEPTIONS = """
+def raisingOf (what : Ptr) (dtor : String) : M Unit := do
+  let p ← cxaAllocate 16 at'
+  Exn.runtimeError p what none at'
+  Exn.raise p "std::runtime_error" (.loc (.code dtor) 0) at'
+def raising : M Unit := raisingOf (P 0) "_ZNSt13runtime_errorD1Ev"
+def handle (body : M Unit) (f : Ptr → M Unit) : M Unit :=
+  M.invoke body (fun _ => pure ()) fun p => do f (← Exn.beginCatch p at')
+def again (body : M Unit) : M Unit :=
+  handle body fun _ => M.invoke (Exn.rethrow at') (fun _ => pure ()) fun p => do Exn.endCatch at'; M.throwPtr p
+def swallow (body : M Unit) : M Unit := handle body fun _ => Exn.endCatch at'
+def after (r : Outcome Unit) : List Bool × Nat := match r with
+  | .ok _ m | .threw _ m => (m.dyn.toList.map (·.live), m.caught.length)
+  | _ => ([], 99)
+def hi : Mem := mem [text [104, 105, 0]]
+
+#guard says "std::runtime_error" (raising hi) && after (raising hi) == ([true, true, true], 0)
+-- The last handler destroys the exception and its text. A rethrown one lives on, and no handler is active.
+#guard says "ok" (swallow raising hi) && after (swallow raising hi) == ([true, false, false], 0)
+#guard says "std::runtime_error" (again raising hi) && after (again raising hi) == ([true, true, true], 0)
+#guard after (swallow (again (again raising)) hi) == ([true, false, false], 0)
+-- A handler inside a handler ends first.
+#guard after (handle raising (fun _ => do swallow raising; Exn.endCatch at') hi) == ([true, false, false, false, false], 0)
+#guard after (handle raising (fun _ => swallow raising) hi) == ([true, true, true, false, false], 1)
+#guard says "aborted" (Exn.rethrow (α := Unit) at' hi) && says "stuck" (Exn.endCatch at' hi)
+#guard says "stuck" (Exn.beginCatch (P 0) at' hi)
+-- A destructor without a rule is not skipped. A text is read to its end.
+#guard says "stuck" (swallow (raisingOf (P 0) "_ZN1AD1Ev") hi)
+#guard says "std::logic_error" (raisingOf .null "" hi) && says "oobRead" (raisingOf (P 0) "" (mem [text [65]]))
+"""
+
 
 @pytest.mark.time_budget(900, reason="compiles the Lean support library")
 def test_rules_report_every_check_and_leave_the_rest_open(tmp_path: Path) -> None:
@@ -146,5 +178,5 @@ def test_rules_report_every_check_and_leave_the_rest_open(tmp_path: Path) -> Non
         pytest.skip("this checkout has no deploy/dagster/host-pins.toml, which pins the images")
     checks = [f"-- {name}\n#guard {test}\n" for table in (STRICT, RELAXED) for name, test in table.items()]
     build = LeanBuild(LeanContainerRunner(repository_root=ROOT, run_root=tmp_path), tmp_path / "lean")
-    build.add({"Rules": SETUP + "".join(checks) + OPEN})
+    build.add({"Rules": SETUP + "".join(checks) + OPEN + EXCEPTIONS})
     assert build.compile(["Rules"]) == {}
