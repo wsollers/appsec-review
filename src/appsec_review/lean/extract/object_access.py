@@ -126,10 +126,10 @@ def _follow(program: Program, inventory: SnapshotInventory, main_path: str | Non
                  if row.linkage_name == "main" and row.in_target and row.source_path == main_path]
         if not mains:
             return stop(f"the build has no main in {main_path}")
-    objects = Objects(program, {row.key for fact in facts for row in fact.rows}, target, mains=mains)
-    if doubt := _doubt(program, objects.units):
-        return stop(doubt)
     try:
+        objects = Objects(program, {row.key for fact in facts for row in fact.rows}, target, mains=mains)
+        if doubt := _doubt(program, objects.units):
+            return stop(doubt)
         objects.solve()
     except TooLarge as error:
         return stop(f"{where} is too large to follow every pointer in it: {error}")

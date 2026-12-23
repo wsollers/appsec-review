@@ -217,6 +217,32 @@ declare ptr @_Znwm(i64)
 """
 
 
+def test_a_function_stays_one_place_when_a_distance_is_added_to_it(tmp_path: Path) -> None:
+    text = TARGET + """
+@data = global [4 x ptr] zeroinitializer
+@slot = global ptr null
+define void @called() {
+  ret void
+}
+define i32 @main(i32 %n, ptr %args) {
+  %which = icmp eq i32 %n, 1
+  %either = select i1 %which, ptr @called, ptr @data
+  store ptr %either, ptr @slot
+  %first = load ptr, ptr @slot
+  %later = getelementptr i8, ptr %first, i64 8
+  store ptr @called, ptr %later
+  call void %later()
+  %got = load ptr, ptr %later
+  call void %got()
+  ret i32 0
+}
+"""
+    found = objects(tmp_path, text, ())
+    assert {at for thing, at in found.places if thing.kind == "function"} == {solver.ZERO}
+    assert list(found.targets.values()) == [{"called"}, {"called"}]
+    assert [at for at in found.variable("data").cells] == [solver.Shift(8)]
+
+
 def test_the_virtual_functions_of_a_library_class_are_known(tmp_path: Path) -> None:
     solved = objects(tmp_path, TARGET + THREAD, [])
     assert not solved.lost and not solved.blind()
