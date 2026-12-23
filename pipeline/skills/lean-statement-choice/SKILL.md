@@ -51,8 +51,8 @@ Use only a name listed in `templates`. Set every expression that the template do
 
 ## Error kinds and the failure
 
-- Leave `error_kinds` empty when `error_kinds` in the task says `fixed_by_the_rule`, and for every template except `no_undefined_behavior`. Otherwise name each kind of error that the finding describes.
-- When `claimed_failure_needed` is true, the finding names no failure of its own. State the specific failure that the reported code and rule describe in one sentence of `claimed_failure`. Otherwise it has to be `null`.
+- Leave `error_kinds` empty when `error_kinds` in the task says `fixed_by_the_rule`, for every template except `no_undefined_behavior`, and for a finding that only says a call never ends. Otherwise name each kind of error that the finding describes.
+- When `claimed_failure_needed` is true, the finding names no failure of its own. State the specific failure that the reported code and rule describe in one sentence of `claimed_failure`, and name the same kind of failure there as in `error_kinds`: "reads past the end of the frame" for `out_of_bounds_read`, not only "crashes". Otherwise it has to be `null`.
 
 ## Exceptions and stops
 
