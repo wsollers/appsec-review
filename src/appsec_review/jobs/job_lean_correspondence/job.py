@@ -85,10 +85,13 @@ class _Round:
         self.settings = CorrespondenceSettings.from_mapping(context.config.settings)
         self.resolved = configuration_snapshot(context.run_root, context.resolved_config_sha256).document
         self.shared = ModelGenerationSettings.from_mapping(self.resolved["jobs"][MODEL_JOB_ID]["settings"])
+        self.manifests = [ModelManifest.from_mapping(row.read_json()) for row in context.inputs(LEAN_MODEL_MANIFEST)]
+        modeled = {row.contract: sum(function.modeled for function in row.functions) for row in self.manifests}
+        # The smallest component goes first, so the time it leaves unused reaches the largest one.
         self.contracts = sorted(
             ((PurePosixPath(row.relative_path).parent.as_posix(), ComponentContract.from_mapping(row.read_json()))
-             for row in context.inputs(LEAN_COMPONENT_CONTRACT)), key=lambda row: row[1].contract_id)
-        self.manifests = [ModelManifest.from_mapping(row.read_json()) for row in context.inputs(LEAN_MODEL_MANIFEST)]
+             for row in context.inputs(LEAN_COMPONENT_CONTRACT)),
+            key=lambda row: (modeled.get(row[1].ref, 0), row[1].contract_id))
         self.inventories = context.inputs(LEAN_SNAPSHOT_INVENTORY)
         self.files = {row.relative_path: row.path for row in context.inputs(LEAN_MODEL_GENERATION_TOOL_IO)}
         self.receipts = 0

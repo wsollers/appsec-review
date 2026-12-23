@@ -1,0 +1,12 @@
+{
+  "sources": [
+    "gameserver/src/udp_server.cpp"
+  ],
+  "parameters": {
+    "(anonymous namespace)::json_string": "agg_result:Ptr obj:Ptr key:Ptr fallback:Ptr",
+    "(anonymous namespace)::json_double": "obj:Ptr key:Ptr",
+    "(anonymous namespace)::json_int64": "obj:Ptr key:Ptr fallback:64",
+    "(anonymous namespace)::json_vec3": "agg_result:Ptr obj:Ptr key:Ptr fallback:Ptr"
+  },
+  "outside": {}
+}

@@ -5,14 +5,19 @@ The manifest lists each of them as an assumption ``external:<symbol>`` that says
 the function does. A contract describes the function by restating that assumption, with the same ID,
 as a hypothesis whose ``lean_expr`` is a list of clauses separated by ``;``::
 
-    returns; requires C; changes P, N; creates; ensures C
+    returns; requires C; changes P, N; releases P; creates; ensures C
 
 ``returns``            comes first. A covered call comes back, without undefined behaviour. Write
                        ``returns or throws`` if an exception may leave it instead.
 ``requires C``         the calls the assumption covers, as a condition on arguments and memory.
 ``changes P, N``       the call may overwrite the N bytes at P with anything. May be repeated. Every
                        such range also has to be writable for the call to be covered.
-``creates``            the call may add new objects to memory.
+``releases P``         the call releases the heap object that starts at P, as ``free`` would. For the
+                       call to be covered, P has to be the start of a live heap object. Any later use
+                       or release of that object is an error in the model. At most once, because two
+                       pointers could name the same object.
+``creates``            the call may add new objects to memory. Without ``ensures created(result)``, the
+                       result may still point into memory that was there before.
 ``ensures C``          what is true of the result and of memory once it has returned.
 
 Conditions use the language of ``expressions.py``. The arguments are ``arg1``, ``arg2`` and so on,
@@ -47,11 +52,13 @@ from .expressions import (
     Term,
     both,
     condition,
+    from_heap,
     has_output,
     lean,
     lean_condition,
     parameters_of,
     pins_output,
+    place,
     region,
     required,
     say,
@@ -79,9 +86,11 @@ _GOES_ON = re.compile(r".*longjmp.*|pthread_exit|thrd_exit|png_(?:chunk_)?error"
 _T = TypeVar("_T")
 _K = ModelErrorKind
 _BAD_POINTER = frozenset({_K.NULL_DEREFERENCE, _K.DANGLING_POINTER})
+_ORIGINS = ("from_malloc", "from_new", "from_new_array")
 _BROKEN = {"writable": _BAD_POINTER | {_K.OUT_OF_BOUNDS_WRITE}, "readable": _BAD_POINTER | {_K.OUT_OF_BOUNDS_READ},
-           **dict.fromkeys(("initialized", "plain", "terminated"),
-                           _BAD_POINTER | {_K.OUT_OF_BOUNDS_READ, _K.UNINITIALIZED_READ})}
+           **dict.fromkeys(("initialized", "plain", "terminated", "lacks"),
+                           _BAD_POINTER | {_K.OUT_OF_BOUNDS_READ, _K.UNINITIALIZED_READ}),
+           **dict.fromkeys(_ORIGINS, _BAD_POINTER), "from_heap": _BAD_POINTER}
 
 
 def ends_program(statement: str) -> bool:
@@ -132,6 +141,7 @@ class Outside:
     throws: bool
     covered: Term | None
     changes: tuple[tuple[Term, Term], ...]
+    releases: Term | None
     creates: bool
     ensures: Term | None
 
@@ -147,27 +157,33 @@ class Outside:
         found: dict[str, str] = {}
         for row in rows:
             word, _, rest = row.partition(" ")
-            if word not in ("requires", "changes", "creates", "ensures") or bool(rest) == (word == "creates"):
+            if word not in ("requires", "changes", "releases", "creates", "ensures") or (
+                    bool(rest) == (word == "creates")):
                 raise ExpressionError(f"{row!r} is not a clause; the clauses are 'requires C', 'changes P, N', "
-                                      "'creates' and 'ensures C'")
+                                      "'releases P', 'creates' and 'ensures C'")
             if word == "changes":
                 changes.append(_clause(word, region, rest, before))
             elif word in found:
-                raise ExpressionError(f"{word} is given twice; join the conditions with ∧")
+                raise ExpressionError(f"{word} is given twice; " + (
+                    "two pointers could name the same object, which the call would then release twice"
+                    if word == "releases" else "join the conditions with ∧"))
             else:
                 found[word] = rest
+        releases = _clause("releases", place, found["releases"], before) if "releases" in found else None
         needed = [*(required(_clause("requires", condition, found["requires"], before)) if "requires" in found else ()),
-                  *(writable(*row) for row in changes)]
+                  *(writable(*row) for row in changes), *(() if releases is None else (from_heap(releases),))]
         covered = both(*dict.fromkeys(needed)) if needed else None
         ensures = _clause("ensures", condition, found["ensures"], after) if "ensures" in found else None
         if covered is not None and truth(covered) == {False}:
             raise ExpressionError(f"no call can meet {show(covered)}")
         if ensures is not None and not has_output(ensures):
             raise ExpressionError(f"ensures: {show(ensures, False)} mentions neither the result nor memory after the call")
+        if ensures is not None and "creates" not in found and any(row.name == "created" for row in ensures.walk()):
+            raise ExpressionError("ensures: created(...) needs the clause 'creates'; without it the call creates nothing")
         if ensures is not None and True not in truth(ensures, () if covered is None else (covered,)):
             raise ExpressionError(f"ensures: nothing can meet {show(ensures, False)}")
-        return cls(assumption_id, signature, callers, first != "returns", covered, tuple(changes), "creates" in found,
-                   ensures)
+        return cls(assumption_id, signature, callers, first != "returns", covered, tuple(changes), releases,
+                   "creates" in found, ensures)
 
     @property
     def symbol(self) -> str:
@@ -175,19 +191,21 @@ class Outside:
 
     @property
     def terms(self) -> tuple[Term, ...]:
-        rows = (self.covered, *(term for row in self.changes for term in row), self.ensures)
+        rows = (self.covered, *(term for row in self.changes for term in row), self.releases, self.ensures)
         return tuple(row for row in rows if row is not None)
 
     @property
     def helpers(self) -> tuple[str, ...]:
-        return (*(("taken'",) if self.changes else ()), *(("grown'",) if self.creates else ()))
+        return (*(("taken'",) if self.changes else ()), *(("released'",) if self.releases is not None else ()),
+                *(("grown'",) if self.creates else ()))
 
     @property
     def detects(self) -> frozenset[ModelErrorKind]:
         """The failures that show as a call this assumption does not cover."""
         if self.covered is None:
             return frozenset()
-        return frozenset({_K.CALLEE_PRECONDITION}).union(
+        always = {_K.CALLEE_PRECONDITION} | ({_K.INVALID_FREE} if self.releases is not None else set())
+        return frozenset(always).union(
             *(_BROKEN.get(row.name, ()) for row in self.covered.walk() if row.op == "fact"))
 
     def definitions(self, number: int) -> tuple[str, ...]:
@@ -201,6 +219,8 @@ class Outside:
         memory = BEFORE
         for start, size in self.changes:
             memory = f"(taken' {memory} {AFTER} {lean(start)} {lean(size)})"
+        if self.releases is not None:
+            memory = f"(released' {memory} {lean(self.releases)})"
         if self.creates:
             memory = f"(grown' {memory} {AFTER})"
         kept = f"{AFTER} = {{ {memory} with calls := {AFTER}.calls }}"
@@ -244,7 +264,11 @@ class Outside:
         ranges = " and ".join(f"the {say(size)} bytes at {say(start)}" for start, size in self.changes)
         yield (f"A covered call to {name} returns{' or throws an exception' if self.throws else ''}, without undefined "
                f"behaviour. It {f'may change {ranges}, to anything, and nothing else' if ranges else 'changes no memory'}. "
-               f"It {'may create' if self.creates else 'creates no'} new objects and releases none.")
+               f"It {'may create' if self.creates else 'creates no'} new objects and "
+               + ("releases none." if self.releases is None else
+                  f"always releases the heap object that starts at {say(self.releases)}, and no other. Any later use "
+                  "or release of that object makes the statement false, and so does this call if the pointer is null, "
+                  "was already released or is not the start of a heap object."))
         if self.ensures is None:
             yield f"Nothing is assumed about what {name} returns{' or writes' if ranges else ''}."
         else:
@@ -261,6 +285,12 @@ class Outside:
         if loose:
             yield (f"Nothing is required of {' and '.join(loose)} of {name}. A call that passes a null, released or "
                    "wrong pointer, or too little memory, there is assumed to be harmless.")
+        if self.releases is not None and not any(
+                row.op == "fact" and row.name in _ORIGINS and row.args == (self.releases,)
+                for row in required(self.covered or from_heap(self.releases))):
+            yield (f"Nothing is required about where the object that {name} releases comes from. A call that passes "
+                   f"memory from malloc, new or another function, which {name} must not release, is assumed to be "
+                   "harmless.")
         if self.ensures is not None and (row := pins_output(self.ensures)) is not None:
             yield (f"The assumption about {name} ties its answer to exact values: {show(row, False)}. Where that "
                    "leaves one value, the same call with the same memory always gets the same answer. Check that it "
