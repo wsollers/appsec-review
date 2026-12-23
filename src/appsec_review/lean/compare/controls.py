@@ -29,6 +29,7 @@ CONTROLS = (
     Control("a signed comparison allows equality", "pure", "slt", PURE["sle"]),
     Control("a comparison excludes equality", "pure", "ule", PURE["ult"]),
     Control("a signed comparison excludes equality", "pure", "sle", PURE["slt"]),
+    Control("a call nested 2 deep returns at once", "ops", "nested", "2"),
     Control("equality is negated", "pure", "eq", PURE["ne"]),
     Control("inequality is negated", "pure", "ne", PURE["eq"]),
     Control("a loaded value is off by one", "ops", "loadInt", W + "loadIntPlusOne"),

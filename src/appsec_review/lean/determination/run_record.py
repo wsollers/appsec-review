@@ -37,6 +37,7 @@ from .model import FunctionCorrespondence
 from .proposition import FrozenProposition
 from .result import DeterminationResult
 from .rounds import ClaimMove, RoundItem, add_cost, check_followed, read_moves, total_cost
+from .shared import shared_problems
 from .statement_check import StatementCheck
 from .vocabulary import ItemKind, MoveReason, Outcome, UndecidedReason
 
@@ -492,7 +493,7 @@ def check_run(run: SavedRun, bundles: Iterable[RoundBundle]) -> tuple[str, ...]:
     parts: tuple[SavedPart, ...] = (*rounds, run.uncovered)
     results = [row for part in parts for row in part.results]
     problems = [*_round_problems(run, rounds), *_uncovered_problems(run), *_claim_problems(run, parts),
-                *_move_problems(run, parts), *_removal_problems(run, results)]
+                *_move_problems(run, parts), *_removal_problems(run, results), *shared_problems(rounds)]
     if run.record.complete != is_complete(run.record.without_round, run.record.jobs, results):
         problems.append("the record does not say correctly whether the run is complete")
     return tuple(problems)

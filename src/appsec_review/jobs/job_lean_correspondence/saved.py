@@ -38,7 +38,7 @@ class SavedModels:
         inventory = manifest.inventory
         if inventory.sha256 not in self._programs:
             self._programs[inventory.sha256] = Program(self.capture(inventory).capture)
-        return with_boundary(self._programs[inventory.sha256], [row.symbol for row in manifest.boundary_functions])
+        return with_boundary(self._programs[inventory.sha256], [row.key for row in manifest.boundary_functions])
 
     def compiled(self, folder: str, missing: Path) -> Path:
         """Where the generation job left the compiled models, or ``missing``, which need not exist."""

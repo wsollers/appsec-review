@@ -1,0 +1,10 @@
+{
+  "sources": [
+    "src/studio.cpp"
+  ],
+  "parameters": {
+    "(anonymous namespace)::trim_line_end": "text:Ptr",
+    "handle_studio_request": "verb:Ptr arg:Ptr sock:32"
+  },
+  "outside": {}
+}
