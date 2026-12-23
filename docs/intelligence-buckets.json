@@ -157,6 +157,8 @@
     "language_build_receipts": "build_and_deployment",
     "lead_triage": "review_products",
     "lean_build_cache": "build_and_deployment",
+    "lean_claim_intake": "scanner_observations",
+    "lean_claim_set": "scanner_observations",
     "lean_component_contract": "scanner_observations",
     "lean_finding_results": "review_products",
     "lean_finding_verification_summary": "review_products",

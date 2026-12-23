@@ -3,7 +3,7 @@ title: "Lean formalization and forked finding verification"
 kind: "architecture"
 subsystem: "scanners and evidence collection"
 status: "current"
-jobs: ["job_lean_finding_verification", "job_lean_formalization", "job_lean_history"]
+jobs: ["job_lean_claim_intake", "job_lean_finding_verification", "job_lean_formalization", "job_lean_history"]
 last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 # Lean formalization and forked finding verification
@@ -45,6 +45,21 @@ The operator diagram above is generated deterministically via
 troubleshooting commands, see the
 [Lean operations runbook](../operations/lean-formalization-verification.md). Historical pre-buildout
 explorations remain archived under [`docs/formal-verification/`](../formal-verification/sast-to-lean-and-proof-directed-fuzzing.md).
+
+## Optional claim intake (`job_lean_claim_intake`)
+
+[Claim intake](../operations/job_lean_claim_intake.md) is off by default. It turns supplied lists,
+SARIF files, the run's own findings and the claims of earlier rounds into one claim set. It runs no
+prover and gives no verdict. The rules live in `src/appsec_review/lean/determination/`:
+
+- `intake.py` reads each format, and `run_claims.py` in the finding verification job reads the run's
+  findings.
+- `upkeep.py` follows earlier claims to the current function inventory, with the same rules the
+  planner uses later.
+- `continuity.py` matches new reports to followed claims. When it can't show that two are the same,
+  it keeps both and says so.
+- `source_search.py` looks for definitions of code that is no longer compiled, because the inventory
+  can't tell excluded code from deleted code.
 
 ## Optional metadata branch (`job_lean_history`)
 
@@ -109,6 +124,10 @@ flowchart LR
   contract["Owner contract and prior digests"] --> history
   history --> metadata["Declaration metadata only"]
   isr["job_inference_security_review"] --> fork["job_lean_finding_verification"]
+  isr -. "Findings" .-> intake["job_lean_claim_intake (opt-in)"]
+  lists["Vulnerability lists and SARIF files"] --> intake
+  models["job_lean_model_generation (opt-in)"] -. "Function inventory" .-> intake
+  intake --> claims["Claims to decide, no verdicts"]
   form --> fork
   isr --> rem["job_remediation_planning -> job_remediation_validation"]
   isr --> poc["job_poc_generation"]
