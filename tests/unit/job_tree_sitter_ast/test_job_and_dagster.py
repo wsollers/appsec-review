@@ -34,8 +34,9 @@ ROOT = Path(__file__).resolve().parents[3]
 
 
 class _FakeTreeSitterExecutor:
-    def __init__(self, fail_languages: frozenset[str] = frozenset()) -> None:
+    def __init__(self, fail_languages: frozenset[str] = frozenset(), max_files: int | None = None) -> None:
         self.fail_languages = fail_languages
+        self.max_files = max_files
         self.image_id = load_catalog(ROOT).tool("tool-tree-sitter").expected_image_id
         self.lock = json.loads((ROOT / "containers" / "tools" / "tree-sitter" / "assets.lock.json").read_text())
         self.calls = 0
@@ -47,6 +48,12 @@ class _FakeTreeSitterExecutor:
         self.calls += 1
         payload = json.loads((request.scratch_root / "request.json").read_text(encoding="utf-8"))
         now = "2026-10-10T00:00:00+00:00"
+        if self.max_files is not None and len(payload["files"]) > self.max_files:
+            return ExecutionResult(
+                "appsec-review/container-execution/1", "tool-tree-sitter", "tool-tree-sitter:test",
+                self.image_id, self.image_id, "fake", (), {}, now, now, 137, False, True, False, False,
+                "", "", "",
+            )
         if payload["language"] in self.fail_languages:
             return ExecutionResult(
                 "appsec-review/container-execution/1", "tool-tree-sitter", "tool-tree-sitter:test",
@@ -497,24 +504,26 @@ def test_dagster_job_ops_drive_dynamic_scope_fanout_and_finalize_metrics(
 ) -> None:
     runner = _configured_runner(tmp_path)
     target = runner.config.runtime.repository_root / runner.config.target_acquisition.targets_dir / "fixture-target"
-    js_path = target / "src" / "app.js"
     (target / "src").mkdir(parents=True)
-    js_path.write_text("function check(x) {\n  return x + 1;\n}\n", encoding="utf-8")
+    js_paths = [target / "src" / name for name in ("app.js", "other.js")]
+    for js_path in js_paths:
+        js_path.write_text("function check(x) {\n  return x + 1;\n}\n", encoding="utf-8")
     monkeypatch.setenv("APPSEC_REVIEW_TARGET", str(target))
 
     run_id, _run_root, _snapshot, upstream = _seed_upstream_run(
         runner,
         target,
         files=[{
-            "path": "src/app.js",
+            "path": f"src/{js_path.name}",
             "sha256": file_sha256(js_path),
             "size_bytes": js_path.stat().st_size,
             "language": "JavaScript",
-        }],
+        } for js_path in js_paths],
         seed_language_build=True,
     )
 
-    fake_exec = _FakeTreeSitterExecutor()
+    # Both files in one parser container run out of memory, so the planned scope is split in two.
+    fake_exec = _FakeTreeSitterExecutor(max_files=1)
     monkeypatch.setattr("appsec_review.jobs.job_tree_sitter_ast.job.ContainerExecutor", lambda *_a, **_kw: fake_exec)
     monkeypatch.setattr("appsec_review.jobs.job_tree_sitter_ast.scope_execution.ContainerExecutor", lambda *_a, **_kw: fake_exec)
     from appsec_review.runtime.resume import ResumePlanner as _RealResumePlanner
@@ -562,15 +571,16 @@ def test_dagster_job_ops_drive_dynamic_scope_fanout_and_finalize_metrics(
 
     parse_ctx = _ctx("standalone__tree_sitter_ast__parse__scope")
     scope_res = parse_ctx.op.compute_fn.decorated_fn(parse_ctx, dyn_scopes[0].value, claim)
-    assert scope_res["terminal_status"] == "SUCCEEDED"
-    assert scope_res["counts"]["cfg_functions_built"] == 1
-    assert scope_res["counts"]["cfg_partial_functions"] == 0
-    assert fake_exec.calls == 1
+    assert [part["terminal_status"] for part in scope_res["results"]] == ["SUCCEEDED", "SUCCEEDED"]
+    for part in scope_res["results"]:
+        assert part["counts"]["cfg_functions_built"] == 1
+        assert part["counts"]["cfg_partial_functions"] == 0
+    assert fake_exec.calls == 3
 
     # Collect hits the pre-populated dynamic/*.json fast-path without re-running the container!
     collect_ctx = _ctx("standalone__tree_sitter_ast__parse__dynamic_scopes")
     collect_ctx.op.compute_fn.decorated_fn(collect_ctx, [scope_res], claim)
-    assert fake_exec.calls == 1
+    assert fake_exec.calls == 3
 
     pub_ctx = _ctx("standalone__tree_sitter_ast__acceptance__publish_handoff")
     pub_ctx.op.compute_fn.decorated_fn(pub_ctx, claim)
@@ -583,3 +593,9 @@ def test_dagster_job_ops_drive_dynamic_scope_fanout_and_finalize_metrics(
 
     run_root = runner.runs.resolve(run_id)
     assert (run_root / "data" / "telemetry" / "summary.json").is_file()
+    (accepted,) = (run_root / "jobs/job_tree_sitter_ast/default/current/out").rglob("accepted-tree-sitter-ast.json")
+    document = json.loads(accepted.read_text(encoding="utf-8"))
+    assert document["counts"]["files_parsed"] == 2
+    assert {item["scope_id"] for item in document["dispositions"]} == {
+        part["scope_id"] for part in scope_res["results"]
+    }

@@ -36,6 +36,7 @@ from .vocabulary import (
     Outcome,
     RemainingEffect,
     ReproductionLevel,
+    RunEnding,
     StandingAssumption,
     UndecidedReason,
     VariantKind,
@@ -179,30 +180,46 @@ class NativeReproduction:
         return result
 
 
+def _check_ending(failed: Counterexample | SensitivityCheck, where: str) -> None:
+    if failed.ending is not None and failed.model_error is not None:
+        raise ValueError(f"{where} names a fault and another ending, but a run stops at the first of them")
+
+
 @dataclass(frozen=True, slots=True)
 class RunUse:
-    """What a decision owes to where its native run started, besides the statement itself."""
+    """What a decision owes to where its native run started, besides the statement itself.
+
+    ``thrown_from`` is that function if an exception left it, because it depends on the rest of the program
+    whether that ends it.
+    """
 
     entry: str | None = None
     setup: tuple[str, ...] = ()
     program: bool = False
     scripted: tuple[ScriptedAnswer, ...] = ()
+    thrown_from: str | None = None
 
     @classmethod
-    def of(cls, native: NativeReproduction | None) -> RunUse:
-        if native is None or native.level is ReproductionLevel.FUNCTION_HARNESS:
+    def of(cls, example: Counterexample | None) -> RunUse:
+        native = None if example is None else example.native
+        if example is None or native is None or native.level is ReproductionLevel.FUNCTION_HARNESS:
             return cls()
         program = native.level is ReproductionLevel.PROGRAM
         return cls(None if program else native.started_at, tuple(sorted(native.setup)), program,
-                   tuple(sorted(native.scripted, key=lambda row: row.answer_id)))
+                   tuple(sorted(native.scripted, key=lambda row: row.answer_id)),
+                   native.started_at if example.ending is RunEnding.THROWS else None)
 
 
 @dataclass(frozen=True, slots=True)
 class Counterexample:
-    """Inputs on which the frozen statement is false. ``model_error`` is null when only the property fails.
+    """Inputs on which the frozen statement is false.
+
+    ``model_error`` is the fault of the model, and ``ending`` how the call ended if it did not return
+    although nothing was wrong before that. When both are null, only the property fails.
 
     ``site`` is the innermost place in target code. A fault inside a system header is recorded at
-    the target line that called into it, because that is the line a finding can name.
+    the target line that called into it, because that is the line a finding can name. For an exception
+    it is the whole function that the exception leaves, because nothing records where it was thrown.
 
     ``satisfies_limits`` says whether the native run started with inputs that also keep to the
     ``confirms_only`` preconditions of the function it started in. It is null when there are none
@@ -219,6 +236,7 @@ class Counterexample:
     native: NativeReproduction | None
     satisfies_limits: bool | None = None
     version: str | None = None
+    ending: RunEnding | None = optional_field(None)
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> Counterexample:
@@ -232,8 +250,10 @@ class Counterexample:
             read.optional("native", lambda name: NativeReproduction.from_mapping(
                 read.take(name), f"{where}.{name}")),
             read.optional("satisfies_limits", read.boolean), read.optional("version", read.identifier),
+            read.optional("ending", lambda name: read.enum(name, RunEnding)),
         )
         read.done()
+        _check_ending(result, where)
         return result
 
 
@@ -266,10 +286,10 @@ class SatisfiabilityCheck:
 class SensitivityCheck:
     """The same statement failing on code where the claimed issue is real.
 
-    ``still_running`` is the evidence for a claim about a call that never ends: the original code ended
-    within the step limit, and the variant did not, neither in the model nor in the native run within
-    its time limit. That does not prove that the variant never ends, only that the search could tell
-    the two apart.
+    ``ending`` says how the call ended if it did not return and nothing was wrong before that. With
+    ``never_ends`` the original code ended within the step limit, and the variant did not, neither in the
+    model nor in the native run within its time limit. That does not prove that the variant never ends,
+    only that the search could tell the two apart.
     """
 
     statement_sha256: str
@@ -281,7 +301,7 @@ class SensitivityCheck:
     model_error: ModelErrorKind | None
     native: NativeReproduction
     log_sha256: str
-    still_running: bool = optional_field(False)
+    ending: RunEnding | None = optional_field(None)
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> SensitivityCheck:
@@ -293,11 +313,12 @@ class SensitivityCheck:
             read.text("description"), read.sha256("variant_model_sha256"), read.boolean("statement_fails"),
             read.optional("model_error", lambda name: read.enum(name, ModelErrorKind)),
             NativeReproduction.from_mapping(read.take("native"), f"{where}.native"), read.sha256("log_sha256"),
-            bool(read.optional("still_running", read.boolean)),
+            read.optional("ending", lambda name: read.enum(name, RunEnding)),
         )
         read.done()
-        if result.still_running and (result.model_error is not None or not result.statement_fails):
-            raise ValueError(f"{where} was still running, so the statement has to fail without a model_error")
+        _check_ending(result, where)
+        if result.ending is not None and not result.statement_fails:
+            raise ValueError(f"{where} did not return, so the statement has to fail")
         return result
 
 
@@ -735,7 +756,7 @@ class DeterminationResult(Document):
     @property
     def run_use(self) -> RunUse:
         """Empty unless the decision rests on a native run, so a refutation never depends on input limits."""
-        used = RunUse.of(self.counterexample.native if self.counterexample else None)
+        used = RunUse.of(self.counterexample)
         if used == RunUse() and self.undecided_reason is UndecidedReason.INPUT_LIMITS_NOT_ACCEPTED:
             return RunUse(entry=self.undecided_subject)
         return used
