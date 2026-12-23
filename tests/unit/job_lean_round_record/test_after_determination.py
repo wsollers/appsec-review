@@ -7,12 +7,14 @@ from __future__ import annotations
 from collections.abc import Mapping
 from pathlib import Path
 import shutil
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from appsec_review.jobs.artifacts import LEAN_ROUND_BUNDLE, LEAN_RUN_RECORD
 from appsec_review.jobs import job_lean_determination, job_lean_fact_proof
+from appsec_review.jobs.job_lean_determination import proving
 from appsec_review.jobs.job_lean_round_record.records import round_folder
 from appsec_review.lean.determination.bundle import RoundBundle
 from appsec_review.lean.determination.identity import DocumentRef
@@ -36,9 +38,15 @@ from tests.unit.lean_determination.runs import no_contract
 REFUTED = ("refuted", None)
 
 
-def one_run(root: Path, given: D5.Given, previous: Outcome | None = None, **settings: Any) -> tuple[D5.Ran, Outcome]:
-    """Both jobs of one run. The determination job reads the folders that the round job of ``previous`` wrote."""
+def one_run(root: Path, given: D5.Given, previous: Outcome | None = None, *, facts: bool = True,
+            facts_failed: bool = False, **settings: Any) -> tuple[D5.Ran, Outcome]:
+    """Both jobs of one run. They read the folders that the round job of ``previous`` wrote.
+
+    Without ``facts`` the job for facts leaves nothing behind. With ``facts_failed`` it failed twice.
+    """
     done: list[D5.Ran] = []
+    jobs = (*((job_lean_fact_proof,) if facts else ()), job_lean_determination)
+    with_gaps = {job_lean_fact_proof.JOB_ID} if facts_failed else set()
 
     def copy_run(to: Path, run: SavedRun, _: object) -> DocumentRef:
         shutil.copytree(previous.folder / LEAN_RUN_RECORD.name, to)
@@ -54,16 +62,19 @@ def one_run(root: Path, given: D5.Given, previous: Outcome | None = None, **sett
         with pytest.MonkeyPatch.context() as patch:
             patch.setattr(D5, "save_run", copy_run)
             patch.setattr(D5, "save_bundle", copy_round)
-            ran = D5.run(root / "decided", given, name=run_id, **before, **settings)
+            ran = D5.run(root / "decided", given, name=run_id, facts=facts and not facts_failed,
+                         facts_failed=facts_failed, **before, **settings)
         done.append(ran)
+        units = {job_lean_determination.JOB_ID: ran.unit,
+                 **({job_lean_fact_proof.JOB_ID: ran.facts_unit} if facts and not facts_failed else {})}
+        with_gaps.update(job_id for job_id, unit in units.items() if unit["gaps"])
         return {artifact: {path.relative_to(folder).as_posix(): path.read_bytes()
                            for path in sorted(folder.rglob("*")) if path.is_file()}
-                for artifact in (*job_lean_fact_proof.PRODUCES, *job_lean_determination.PRODUCES)
-                for folder in [ran.folder(artifact)]}
+                for job in jobs for artifact in job.PRODUCES for folder in [ran.folder(artifact)]}
 
     saved = record(root, Upstream(given.target, given.claims, given.places, propositions=given.statements,
-                                  unfrozen=given.settled, checker=checker().agent, real=files,
-                                  gaps=frozenset({job_lean_fact_proof.JOB_ID} if settings.get("facts_failed") else ())),
+                                  unfrozen=given.settled, checker=checker().agent, real=files, gaps=with_gaps,
+                                  unfinished=frozenset() if facts else frozenset({job_lean_fact_proof.JOB_ID})),
                    previous)
     assert isinstance(saved, Outcome)
     ran, = done
@@ -126,6 +137,38 @@ def test_a_tool_failure_is_saved_and_tried_again(tmp_path: Path) -> None:
     ran, saved = one_run(tmp_path, two(D5.edited(ran.given.target, "unrelated"), ran.given), saved)
     assert ran.decided == {"V-1": REFUTED, "V-2": REFUTED} and saved.run.record.complete
     assert ran.results["V-1"].previous.round_id == ran.results["V-2"].previous.round_id
+
+
+def test_a_claim_that_ran_out_of_time_is_saved_and_decided_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    now = [0.0]
+
+    def slowly(_: object) -> Any:
+        now[0] += 40
+        return D5.lemmas(D5.lemma("part"), more=True)
+
+    limit = {"settings": {"proof_seconds": 60}}
+    with monkeypatch.context() as patch:
+        patch.setattr(proving, "time", SimpleNamespace(monotonic=lambda: now[0]))
+        ran, saved = one_run(tmp_path, D5.Given.of(place := D5.target(), D5.finding(place)),
+                             writer=D5.Writer(slowly), **limit)
+    assert ran.decided == {"V-1": ("undecided", "resource_limit")} and "claims" in saved.gaps
+    statement, = ran.given.statements
+    given = D5.Given.of(place := D5.edited(place, "unrelated"), D5.finding(place), freezes=lambda *_: statement)
+    ran, saved = one_run(tmp_path, given, saved, **limit)
+    assert ran.decided == {"V-1": REFUTED} and saved.run.record.complete
+    assert "stopped by a limit" in ran.results["V-1"].basis_reason
+
+
+@pytest.mark.parametrize("failed", ["one proof check", "the whole job"])
+def test_facts_that_were_not_proved_are_saved_and_tried_again(tmp_path: Path, failed: str) -> None:
+    broken = {"facts": False} if failed == "the whole job" else D5.broken("proof check", "buffer_drop", "Buffer::drop")
+    ran, saved = one_run(tmp_path, shared_given(shared_place()), source=BUFFER_SOURCE, **broken)
+    assert ran.decided == {"V-1": ("undecided", "internal_fact_not_proved")}
+    assert job_lean_fact_proof.JOB_ID in saved.gaps and not saved.run.record.complete
+    ran, saved = one_run(tmp_path, shared_given(ran.given.target), saved, source=BUFFER_SOURCE)
+    assert ran.decided == {"V-1": REFUTED} and saved.run.record.complete
+    kept = [row.item.disposition for row in ran.facts].count(Disposition.REUSED)
+    assert (len(ran.facts), kept) == (4, 0 if failed == "the whole job" else 3)
 
 
 def test_removed_code_is_judged_in_the_round_that_had_it(tmp_path: Path) -> None:
