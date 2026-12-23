@@ -21,6 +21,7 @@ from appsec_review.lean.determination.inventory import FunctionFingerprint, Inco
 from appsec_review.lean.determination.vocabulary import RepresentationKind
 
 from .capture import CAPTURE_FLAGS, Capture
+from .interface import Layouts, Part, UnitInterface
 from .llir import IRSyntaxError, Module, unquote
 from .translate import Project
 
@@ -78,6 +79,10 @@ class Definition:
     indirect: bool
     #: Whether it uses a file-local variable, which is a different variable in every unit.
     own_state: bool = False
+    #: Its parameters, result and variables as this unit describes them, None if it does not, with the names
+    #: of the types and variables that ``Layouts`` has to look up.
+    interface: str | None = None
+    interface_uses: frozenset[str] = frozenset()
 
 
 class _Names:
@@ -97,6 +102,7 @@ class UnitDigests:
         self.m = module
         self.elsewhere = elsewhere
         self._globals: dict[str, tuple[str, frozenset[str], bool]] = {}
+        self.interface = UnitInterface(module, Places(module).scope)
 
     # types: numbered in order of first use, so that neither names nor unrelated types matter
 
@@ -168,6 +174,7 @@ class UnitDigests:
         types, local = _Names(), _Names()
         calls: set[str] = set()
         addresses: set[str] = set()
+        variables: set[str] = set()
         indirect = own_state = False
 
         def symbol(text: str, called: bool) -> str:
@@ -177,6 +184,7 @@ class UnitDigests:
                 (calls if called else addresses).add(name)
                 return "@self"
             if other in m.globals_text:
+                variables.add(other)
                 content, functions, own = self.constant(other)
                 addresses.update(functions)
                 own_state |= own
@@ -223,9 +231,17 @@ class UnitDigests:
                     if kind not in IGNORED_METADATA:
                         kept += f" !{kind} {self._meta_text(int(ref))}"
             rows.append(TOKEN.sub(token, line.strip()) + kept)
+        interface, uses = self.interface.function(name, variables) or (None, frozenset())
         return Definition(
-            digest(*rows), digest(self._type_text(types)), frozenset(calls), frozenset(addresses), indirect, own_state
-        )
+            digest(*rows), digest(self._type_text(types)), frozenset(calls), frozenset(addresses), indirect, own_state,
+            interface, uses,
+        )  # fmt: skip
+
+    @cached_property
+    def known(self) -> dict[str, Part]:
+        """What this unit says about types and variables that other units use too, once its functions are read."""
+        self.interface.describe_variables()
+        return self.interface.known
 
     @cached_property
     def global_addresses(self) -> frozenset[str]:
@@ -489,6 +505,15 @@ class Program:
     def callees(self, key: Key) -> tuple[str, ...]:
         return tuple(sorted({self.keys[t] for t in self.bodies[key].targets}))
 
+    @cached_property
+    def layouts(self) -> Layouts:
+        return Layouts(unit.known for unit in self.digests.values())
+
+    def interface(self, key: Key) -> str | None:
+        """Digest of the data that a function is written for, None if nothing describes the function."""
+        d = self.bodies[key].definition
+        return None if d.interface is None else self.layouts.complete((d.interface, d.interface_uses))
+
     def is_ambiguous(self, unit: str, symbol: str) -> bool:
         """Whether a call could reach bodies that are not copies of each other."""
         return len({self.keys[k] for k in self.resolve(unit, symbol)}) > 1
@@ -524,7 +549,8 @@ def tool(name: str, version: str, files: Iterable[Path]) -> Tool:
 
 def extractor_tool() -> Tool:
     here = Path(__file__).resolve().parent
-    return tool("lean-extract-inventory", "1", [here / "inventory.py", here / "llir.py", here / "capture.py"])
+    names = ("inventory.py", "interface.py", "llir.py", "capture.py")
+    return tool("lean-extract-inventory", "1", [here / name for name in names])
 
 
 def fingerprints(program: Program, origins: Origins) -> Iterator[FunctionFingerprint]:
@@ -557,6 +583,7 @@ def fingerprints(program: Program, origins: Origins) -> Iterator[FunctionFingerp
             external_callees=body.external,
             address_taken=name in program.address_taken,
             has_indirect_calls=body.definition.indirect,
+            interface_sha256=program.interface(key),
         )
 
 

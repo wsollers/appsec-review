@@ -210,6 +210,9 @@ max_queries = 0
 max_turns = 2
 timeout_seconds = 900
 
+[jobs.job_lean_fact_proof.settings]
+total_seconds = 43200
+
 [jobs.job_lean_determination.settings]
 total_seconds = 43200
 

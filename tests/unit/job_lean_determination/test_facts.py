@@ -92,14 +92,14 @@ def test_a_tool_failure_affects_one_fact(tmp_path: Path, tool: str) -> None:
     failed = {row.function_id: row for row in done.fact_proofs if row.proof is None}
     assert set(failed) == {"buffer_drop"} and len(done.fact_proofs) > 1
     assert failed["buffer_drop"].unfinished and f"the {tool} is gone" in failed["buffer_drop"].detail
-    assert done.decided == {"V-1": UNPROVED} and done.unit["terminal_status"] == "COMPLETED_WITH_GAPS"
+    assert done.decided == {"V-1": UNPROVED} and done.facts_unit["terminal_status"] == "COMPLETED_WITH_GAPS"
 
 
 def test_facts_for_claims_that_cannot_be_refuted_are_not_attempted(tmp_path: Path) -> None:
     done = decide(tmp_path, given(assumption=CheckAnswer.NO))
     assert not done.writer.requests and not done.used("allowed_input")
     assert done.fact_proofs and all(row.unfinished for row in done.fact_proofs)
-    steps = [step for row in done.items.facts for step in row.steps]
+    steps = [step for row in done.facts for step in row.steps]
     assert {(row.kind, row.result) for row in steps} == {(StepKind.PROOF, StepResult.NOT_RUN)}
 
 
@@ -108,7 +108,7 @@ def test_only_the_fact_of_a_changed_function_is_proved_again(tmp_path: Path) -> 
     done = decide(tmp_path, given(edited(before.given.target, "buffer_drop")), name="run-2",
                   previous=[before.as_round()])
     assert done.decided == {"V-1": REFUTED}
-    fresh = {row.item.subject for row in done.items.facts if row.item.disposition is not Disposition.REUSED}
+    fresh = {row.item.subject for row in done.facts if row.item.disposition is not Disposition.REUSED}
     assert len(fresh) == 1 and "buffer_drop" in next(iter(fresh))
     assert functions(done) == functions(before)
 

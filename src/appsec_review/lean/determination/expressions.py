@@ -842,9 +842,9 @@ class Parser:
             raise ExpressionError(f"chained({name}, ...) reads no memory, so it says nothing about entries")
         if size.high is not None and size.high < low.value:
             raise ExpressionError(f"{show(size, self.before)} is never as much as {low.value}, so there can be no entry")
-        for said in ("always", "never") if when is not None else ():
-            if truth(when) == {said == "always"}:
-                raise ExpressionError(f"{show(when, self.before)} is {said} true, so it says nothing about the entries")
+        if when is not None and len(known := truth(when)) == 1:
+            raise ExpressionError(f"{show(when, self.before)} is {'always' if True in known else 'never'} true, so it says "
+                                  "nothing about the entries")
         return self.make("chained", C, (end, *parts), name=name, value=low.value)
 
     def counted(self, when: Term, index: Term, count: int) -> Term:

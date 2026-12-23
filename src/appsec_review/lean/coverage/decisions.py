@@ -1,6 +1,6 @@
 """How each finding was decided, what the decision rests on, and what changed since the last round.
 
-The one place that knows the files of the determination job and of the job that saves the run. No model of
+The one place that knows the files of the jobs that prove facts and decide claims, and of the job that saves the run. No model of
 a later round may see any of it.
 """
 from __future__ import annotations
@@ -9,10 +9,12 @@ from collections.abc import Callable, Iterable
 from typing import Any
 
 from appsec_review.jobs.artifacts import (
-    LEAN_DETERMINATION_RESULT, LEAN_DETERMINATION_ROUND_ITEMS, LEAN_FACT_PROOF, LEAN_FACT_STATEMENT,
-    LEAN_MAINTENANCE_ROUND, LEAN_RUN_RECORD, LEAN_UNFROZEN_RESULT,
+    LEAN_DETERMINATION_RESULT, LEAN_DETERMINATION_ROUND_ITEMS, LEAN_FACT_PROOF, LEAN_FACT_ROUND_ITEMS,
+    LEAN_FACT_STATEMENT, LEAN_MAINTENANCE_ROUND, LEAN_RUN_RECORD, LEAN_UNFROZEN_RESULT,
 )
-from appsec_review.jobs.job_lean_determination.records import ClaimRow, DeterminationRoundItems, FactRow, Step
+from appsec_review.jobs.job_lean_determination.records import (
+    ClaimRow, DeterminationRoundItems, FactRoundItems, FactRow, Step,
+)
 from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.facts import FactProof, FactStatement
 from appsec_review.lean.determination.helper_module import with_definitions
@@ -113,12 +115,14 @@ def _claim(row: ClaimRow, source: Any) -> Row:
 
 
 class Round:
-    """What the determination job did in this run, for each claim and for each fact about the target's objects."""
+    """What was done in this run for each claim and for each fact about the target's objects."""
 
     def __init__(self, inputs: Inputs) -> None:
-        self._records = inputs.parsed(LEAN_DETERMINATION_ROUND_ITEMS, DeterminationRoundItems.from_mapping,
-                                      "nothing says what changed since the last round")
-        self.claims = {row.claim.id: _claim(row, item.source) for item in self._records for row in item.value.claims}
+        decided = inputs.parsed(LEAN_DETERMINATION_ROUND_ITEMS, DeterminationRoundItems.from_mapping,
+                                "nothing says what changed since the last round")
+        self.claims = {row.claim.id: _claim(row, item.source) for item in decided for row in item.value.claims}
+        self._records = inputs.parsed(LEAN_FACT_ROUND_ITEMS, FactRoundItems.from_mapping,
+                                      "it is unknown which facts about objects were proved")
         self._statements: dict[DocumentRef, Parsed[FactStatement]] = {}
         self._proofs: dict[DocumentRef, Parsed[FactProof]] = {}
         if any(item.value.facts for item in self._records):

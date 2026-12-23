@@ -101,6 +101,7 @@ classes:
   [Lean model comparison](operations/job_lean_correspondence.md),
   [Lean statement freezing](operations/job_lean_proposition_freeze.md),
   [Lean statement checking](operations/job_lean_statement_check.md),
+  [Lean proofs of facts about objects](operations/job_lean_fact_proof.md),
   [Lean determination](operations/job_lean_determination.md),
   [saving Lean rounds](operations/job_lean_round_record.md) and the
   [Lean coverage index](operations/job_lean_coverage_indexing.md).
@@ -201,7 +202,8 @@ flowchart TB
     intake --> claimset["lean-claim-set.json (claims, no verdicts)"]
     claimset --> statements["job_lean_proposition_freeze (opt-in; statements, no proof search)"]
     statements --> stmtcheck["job_lean_statement_check (opt-in; does each statement match its finding?)"]
-    stmtcheck --> determine["job_lean_determination (opt-in; refuted, confirmed or undecided, with reasons)"]
+    stmtcheck --> factproof["job_lean_fact_proof (opt-in; what the code keeps true about its objects)"]
+    factproof --> determine["job_lean_determination (opt-in; refuted, confirmed or undecided, with reasons)"]
     determine --> roundrec["job_lean_round_record (opt-in; saves the round for a later run)"]
     determine --> leanindex["job_lean_coverage_indexing (opt-in; what Lean covers, for you and the report jobs only)"]
     isr --> poc["job_poc_generation (9-lang AST/policy-checked unit test + compile_check=true replay + slim reproducer)"]
@@ -383,6 +385,9 @@ verification and deterministic adjudication contract:
 - **Checking what each statement says:** The [statement check](operations/job_lean_statement_check.md) is
   opt-in. A separate model answers whether each statement matches its finding, and whether the source
   supports each assumption. `appsec-review lean check-statement` asks the same questions outside a run.
+- **Proving what the code keeps true:** [Facts about objects](operations/job_lean_fact_proof.md) is opt-in.
+  Some findings can only be decided if the code never breaks a rule about an object. This job proves those
+  rules once. It can take many hours, and its proofs stay when the next job is repeated.
 - **Deciding each finding:** [Lean determination](operations/job_lean_determination.md) is opt-in. It
   searches for a failing input and then for a proof, and gives each claim one result with its reason,
   time and model use. Use it for measurement only while some models still disagree with their code.
