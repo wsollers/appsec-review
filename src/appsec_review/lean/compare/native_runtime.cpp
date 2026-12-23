@@ -242,7 +242,17 @@ RAW static int region_of(uintptr_t v, int64_t *off) {
 #if LX_MEMORY
   const char *what = nullptr;
 #else
-  const char *what = __asan_locate_address(reinterpret_cast<void *>(v), name, sizeof name, &base, &size);
+  // ASan also names a constant that starts up to 64 bytes after the address. Step back from such a
+  // one until the constant that holds `v` is named.
+  const char *what = nullptr;
+  uintptr_t ask = v;
+  for (int i = 0; i < 8; i++) {
+    base = nullptr;
+    what = __asan_locate_address(reinterpret_cast<void *>(ask), name, sizeof name, &base, &size);
+    if (!what || strcmp(what, "global") || reinterpret_cast<uintptr_t>(base) <= v) break;
+    ask = reinterpret_cast<uintptr_t>(base) - 64;
+  }
+  if (reinterpret_cast<uintptr_t>(base) > v) return -1;
 #endif
   if (!what || !base) return -1;
   char kind = !strcmp(what, "heap") ? 'h' : !strcmp(what, "global") ? 'g' : 0;

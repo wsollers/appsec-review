@@ -72,6 +72,8 @@ class Region:
     size: int
     live: bool
     data: str
+    #: Storage of a constant, as the model prints it.
+    constant: bool = False
     links: dict[int, tuple[str, int]] = field(default_factory=dict)
 
 
@@ -123,9 +125,9 @@ def _regions(words: list[str]) -> dict[str, Region]:
     found = {}
     at = 0
     while at < len(words):
-        _, name, _, size, live, data = words[at : at + 6]
+        _, name, kind, size, live, data = words[at : at + 6]
         at += 6
-        region = found[name] = Region(int(size), live == "1", "" if data == "-" else data)
+        region = found[name] = Region(int(size), live == "1", "" if data == "-" else data, kind == "c")
         while words[at] != "]":
             region.links[int(words[at])] = (words[at + 1], int(words[at + 2]))
             at += 3
@@ -185,7 +187,8 @@ def same_memory(native: Run, model: Run, buffers: int, private: Set[int]) -> str
     """The first difference between the two results, or None. ``private`` buffers are skipped.
 
     A constant or function whose native address is known must be that very one. File-local ones of
-    other units and unnamed constants have no known address, and are matched like other blocks."""
+    other units and unnamed constants have no known address, and are matched like other blocks, by
+    their contents."""
     pair: dict[str, str] = {str(i): str(i) for i in range(buffers)}
     back = dict(pair)
     queue = list(pair)
@@ -197,7 +200,7 @@ def same_memory(native: Run, model: Run, buffers: int, private: Set[int]) -> str
             if start:
                 if held != start + off:
                     return f"{where}: {name[2:]} + {off} in the model, another address in native"
-                if name not in model.regions:
+                if name not in model.regions or model.regions[name].constant:
                     return None
             elif start == 0 or name[0] == "f":
                 raise NotLinked(name[2:])
@@ -234,7 +237,7 @@ def same_memory(native: Run, model: Run, buffers: int, private: Set[int]) -> str
             continue
         m, n = model.regions.get(name), native.regions.get(pair[name])
         if m is None:
-            continue  # Constant storage; the pointer itself was compared.
+            continue  # A constant that the model does not describe; the pointer itself was compared.
         if n is None:
             return f"block {name} is missing in native"
         if m.live != n.live:
@@ -254,6 +257,8 @@ def same_memory(native: Run, model: Run, buffers: int, private: Set[int]) -> str
                 skip = k + 8
             if k < skip or b == "pp":
                 continue
+            if b == "??" and m.constant:
+                continue  # Padding, which the compiler fills as it likes.
             if b == "??":
                 b = FILL  # The native side fills indeterminate storage, so a missed write shows.
             if b != n.data[2 * k : 2 * k + 2]:

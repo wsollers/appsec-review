@@ -64,6 +64,20 @@ def test_a_stored_address(name: str, held: int, result: str) -> None:
     assert judge(stored(held), model(name), None, CASE).result == result
 
 
+TEXTS = {"no": "6e6f00", "on": "6f6e00", "padded": "6e6f??", "longer": "6e6f0000"}
+
+
+@pytest.mark.parametrize(("text", "result"), [
+    ("no", "value"), ("padded", "value"), ("on", "mismatch"), ("longer", "mismatch"),
+])
+def test_unnamed_constants_are_told_apart_by_their_contents(text: str, result: str) -> None:
+    constant = f"R g:const_1 c {len(TEXTS[text]) // 2} 1 {TEXTS[text]} ]"
+    run = native("1.0 ok p 0 0 @7000 R 0 g 3 1 6e6f00 ]")
+    assert judge(run, parse(f"1.0.0 ok p g:const_1 0 {constant}")[1], None, Case(0, *([frozenset()] * 2), lambda s: None)).result == result
+    inside = native(f"1.0 ok - R 0 b 8 1 {(0x7000).to_bytes(8, 'little').hex()} 0 1 0 ] R 1 g 3 1 6e6f00 ]")
+    assert judge(inside, parse(f"1.0.0 ok - R 0 b 8 1 {'pp' * 8} 0 g:const_1 0 ] {constant}")[1], None, CASE).result == result
+
+
 PROGRAM = """
 @mine = internal constant i32 4, align 4
 @theirs = external constant i32, align 4

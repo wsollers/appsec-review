@@ -87,8 +87,8 @@ def showVal : Val → String
   | .int _ v => "i " ++ String.ofList (Nat.toDigits 16 v.toNat)
   | .ptr p => showPtr p
 
-def showBlock (i : Nat) (b : Block) : String := Id.run do
-  let mut out := s!" R {i} b {b.data.size} {if b.live then 1 else 0} "
+def showBlock (name kind : String) (b : Block) : String := Id.run do
+  let mut out := s!" R {name} {kind} {b.data.size} {if b.live then 1 else 0} "
   if !b.live || b.data.size == 0 then return out ++ "- ]"
   for x in b.data do
     out := match x with
@@ -106,7 +106,40 @@ def showMem (m : Mem) : String := Id.run do
     let b := m.dyn[i]!
     match b.kind with
     | .stack | .exn _ => pure ()
-    | _ => out := out ++ showBlock i b
+    | _ => out := out ++ showBlock (toString i) "b" b
+  return out
+
+def constantOf : Ptr → Option String
+  | .loc (.glob g) _ => some g
+  | _ => none
+
+def constantsIn (b : Block) : List String :=
+  if b.live then b.data.toList.filterMap fun
+    | .frag p 0 => constantOf p
+    | _ => none
+  else []
+
+/-- The constants that the results or the printed blocks point to, directly or through each other. -/
+def showConstants (m : Mem) (vs : List Val) : String := Id.run do
+  let mut next := vs.filterMap fun
+    | .ptr p => constantOf p
+    | _ => none
+  for b in m.dyn do
+    match b.kind with
+    | .stack | .exn _ => pure ()
+    | _ => next := next ++ constantsIn b
+  let mut out := ""
+  let mut seen : List String := []
+  for _ in m.glob do
+    let mut found : List String := []
+    for g in next do
+      if seen.contains g then continue
+      seen := g :: seen
+      if let some b := m.glob.lookup g then
+        out := out ++ showBlock s!"g:{g}" "c" b
+        found := found ++ constantsIn b
+    if found.isEmpty then break
+    next := found
   return out
 
 def exnType (m : Mem) : Ptr → String
@@ -116,11 +149,11 @@ def exnType (m : Mem) : Ptr → String
   | .null => "unknown"
 
 def showOutcome : Outcome (List Val) → String
-  | .ok [] m => s!"ok u{showMem m}"
-  | .ok vs m => s!"ok {" ".intercalate (vs.map showVal)}{showMem m}"
-  | .threw p m => s!"threw {exnType m p}{showMem m}"
+  | .ok [] m => s!"ok u{showMem m}{showConstants m []}"
+  | .ok vs m => s!"ok {" ".intercalate (vs.map showVal)}{showMem m}{showConstants m vs}"
+  | .threw p m => s!"threw {exnType m p}{showMem m}{showConstants m []}"
   | .ub k s => s!"ub {((repr k).pretty.splitOn ".").getLast!} {s.fn} {s.id}"
-  | .aborted w m => s!"aborted {w}{showMem m}"
+  | .aborted w m => s!"aborted {w}{showMem m}{showConstants m []}"
   | .stuck w s => s!"stuck {if s.fn == "" then "-" else s.fn} {s.id} {w}"
   | .outOfFuel => "fuel"
 
