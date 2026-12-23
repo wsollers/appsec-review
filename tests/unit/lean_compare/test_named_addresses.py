@@ -99,6 +99,13 @@ define dso_local void @g() {
   ret void
 }
 """
+THROWS = """
+declare void @_ZNSt13runtime_errorC1EPKc(ptr, ptr)
+define dso_local void @f(ptr %e, ptr %what) {
+  call void @_ZNSt13runtime_errorC1EPKc(ptr %e, ptr %what)
+  ret void
+}
+"""
 
 
 def plans_of(library: Library) -> list[SimpleNamespace]:
@@ -119,6 +126,13 @@ def test_symbols_are_looked_up_where_they_are_defined() -> None:
     assert comparer.linked_units("0.cpp", plans) == ["1.cpp"]  # type: ignore[arg-type]
     assert comparer.symbols("0.cpp", ["1.cpp"], plans) == {  # type: ignore[arg-type]
         "g:mine@0.cpp": "mine", "g:theirs": "theirs", "f:g": "g", "f:h@0.cpp": "h",
+    }
+
+
+def test_constants_that_only_a_library_rule_names_are_looked_up_too() -> None:
+    comparer = Comparer(Library(project(THROWS)), None, None, None, None)  # type: ignore[arg-type]
+    assert comparer.named(plans_of(comparer.library)) == {  # type: ignore[arg-type]
+        f"g:{name}": ("", name) for name in ("_ZTVSt13runtime_error", "_ZNSs4_Rep20_S_empty_rep_storageE")
     }
 
 

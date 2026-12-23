@@ -97,9 +97,11 @@ LENGTHS = {
 }
 #: Bytes that a rule for std::string uses at the pointer to its object.
 OBJECTS = {"setData": 8, "createAt": 8}
+#: Bytes that a rule for an exception class uses at the pointer to its object.
+EXCEPTIONS = {"Exn.runtimeError": 16, "Exn.dropRuntimeError": 16}
 #: Intrinsics that access nothing through their arguments.
-HARMLESS = {"lifetime", "dbg", "objectsize", "assume", "is", "ubsantrap", "trap", "expect"}
-UNREAD = {"Libc.free", "Libc.opDelete", "Libc.opDeleteSized", "Libc.realloc", "Libc.cxaFree"}
+HARMLESS = {"lifetime", "dbg", "objectsize", "assume", "is", "ubsantrap", "trap", "expect", "eh"}
+UNREAD = {"Exn.beginCatch", "Libc.free", "Libc.opDelete", "Libc.opDeleteSized", "Libc.realloc", "Libc.cxaFree"}
 FRESH = {"Libc.malloc": 0, "Libc.opNew": 0, "Libc.cxaAllocate": 0, "Libc.calloc": None, "Libc.realloc": None, "StdString.createAt": None}
 #: Rules that return a pointer into the text of a string, and how far from its start.
 TEXT = {"data": 0, "begin_": 0, "localData": 0, "index": 15, "end_": 15, "back": 15}
@@ -591,12 +593,20 @@ class _Reader:
             code = rule.args[i] if i < len(rule.args) else "f" if rule.args.endswith("f") else "-"
             if v.ty[0] != "ptr" or code == "-" or op in UNREAD:
                 continue
-            if code == "p" and kind == "StdString" and short != "copyChars" and not (short == "setData" and i == 1):
+            if i == 0 and op in EXCEPTIONS:
+                self.add("touch", self.operand(v), size=EXCEPTIONS[op], kind="library_call", dbg=ins.dbg)
+            elif code == "p" and kind == "StdString" and short != "copyChars" and not (short == "setData" and i == 1):
                 self.add("touch", self.operand(v), size=OBJECTS.get(short, STRING), kind="library_call", dbg=ins.dbg)
             elif short == "setData":
                 self.add("put", self.operand(v), kind="text")
             else:
                 self.library_access(v, a[lengths[i]] if i in lengths else None, ins.dbg, code in "df")
+        if op == "Exn.endCatch":
+            this = self.library.translated(self.key)
+            assert isinstance(this, Translated)
+            for body in this.releases.values():
+                given = (Argument(at=whole(inf)),)
+                self.add("call", whole(inf), dbg=ins.dbg, target=self.library.canonical(body), arguments=given)
         if result is None:
             return
         first = self.operand(a[0]) if a and a[0].ty[0] == "ptr" else UNKNOWN
@@ -613,7 +623,7 @@ class _Reader:
         elif op == "Libc.strchr":
             left = self.t.member_limit(self.plain(a[0]))
             self.add("move", first, dst=result, path=(("move", 0, inf if left is None else left - 1),))
-        elif kind == "StdString" or op == "Libc.strcpy":
+        elif kind == "StdString" or op in ("Libc.strcpy", "Exn.beginCatch"):
             self.add("join", first, dst=result)
         else:
             self.add("give", UNKNOWN, dst=result)

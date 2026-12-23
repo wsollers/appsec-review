@@ -83,6 +83,8 @@ OPS: dict[str, str] = {
 
 REL = {"ult": "(fun i j => decide (i < j))", "ule": "(fun i j => decide (i ≤ j))"}
 REL |= {"ugt": "(fun i j => decide (j < i))", "uge": "(fun i j => decide (j ≤ i))"}
+#: Definitions for the exceptions that can arrive. No C++ name has a prime.
+CLASSES, RELEASE = "classes'", "release'"
 NO_SITE = {"alloca", "openAnswer"}
 
 
@@ -221,6 +223,8 @@ class FunctionPrinter:
         self.ext: dict[str, bool] = {}
         self.peers: dict[str, list[Binder]] = {}
         self.loops: dict[str, list[str]] = {}
+        #: Destructors that a handler can run, by address.
+        self.releases = {symbol: name_of(key) for symbol, key in sorted(f.releases.items())}
 
     # -- limits of array members that the caller knows
 
@@ -290,6 +294,9 @@ class FunctionPrinter:
                     fuel |= m.needs_fuel
                     ext |= m.needs_ext
                 ext |= s.op.startswith("ext.")
+                if s.op == "Exn.endCatch":
+                    fuel |= any(m.needs_fuel for m in self.releases.values())
+                    ext |= any(m.needs_ext for m in self.releases.values())
             if x.term[0] == "back" and x.term[1] not in loops:
                 loops.append(x.term[1])
             if x.term[0] == "jump":
@@ -422,6 +429,10 @@ class FunctionPrinter:
             rel, x, y = s.args
             return f"{self.pr.ops['ptrRel']} {REL[rel.data]} {self.expr(x)} {self.expr(y)} {self.site(s)}"
         op = self.pr.ops.get(s.op, s.op)
+        if s.op == "Exn.endCatch" and self.releases:
+            extra = ["ext"] * any(m.needs_ext for m in self.releases.values())
+            extra += ["fuel"] * any(m.needs_fuel for m in self.releases.values())
+            return f"{op} {self.site(s)} {'(' + ' '.join([RELEASE, *extra]) + ')' if extra else RELEASE}"
         tail = [] if s.op in NO_SITE else [self.site(s)]
         return " ".join([op, *(self.expr(a) for a in s.args), *tail])
 
@@ -549,7 +560,24 @@ class FunctionPrinter:
             body += [f"def {entry}{takes} : M {ret} :=", f"  {within} {' '.join(given)}", ""]
         lines = [f"namespace {self.module}", "open CxxModel", ""]
         lines += [f"@[reducible] def site (i : Nat) : Site := ⟨{lean_string(self.tag)}, i⟩", ""]
-        return Definitions([*lines, *body], fuel, ext, peers, limits)
+        return Definitions([*lines, *self.exceptions(), *body], fuel, ext, peers, limits)
+
+    def exceptions(self) -> list[str]:
+        """What the function's handlers have to know about the program's own classes that can arrive."""
+        lines: list[str] = []
+        if self.f.handling:
+            known = [f"({lean_string(x.name)}, [{', '.join(map(lean_string, x.bases))}])"
+                     for _, x in sorted(self.f.thrown.items()) if x.bases is not None]
+            lines += [f"def {CLASSES} : Exn.Classes := [{', '.join(known)}]", ""]
+        if self.releases:
+            ext = any(m.needs_ext for m in self.releases.values())
+            fuel = any(m.needs_fuel for m in self.releases.values())
+            lines.append(f"def {RELEASE}{' (ext : Ext)' * ext}{' (fuel : Nat)' * fuel} : Exn.Release")
+            for symbol, m in self.releases.items():
+                call = " ".join([f"{m.name}.run", *["ext"] * m.needs_ext, *["fuel"] * m.needs_fuel])
+                lines.append(f"  | {lean_string(symbol)} => some fun p => {call} p")
+            lines += ["  | _ => none", ""]
+        return lines
 
     def module_text(self) -> LeanModule:
         own = self.definitions("run", "runWithin")

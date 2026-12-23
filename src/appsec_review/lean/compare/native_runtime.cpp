@@ -36,6 +36,17 @@
 
 #include "native_case.h"
 
+// The library's own class, without <stdexcept>, which brings in the templates of `std::string`.
+namespace std {
+class runtime_error : public exception {
+  const char *text;
+
+ public:
+  virtual ~runtime_error() noexcept;
+  virtual const char *what() const noexcept;
+};
+}  // namespace std
+
 #define RAW __attribute__((no_sanitize("address", "undefined", "memory")))
 
 static void forbid(void *p, size_t n) {
@@ -52,6 +63,26 @@ static void forbid(void *p, size_t n) {
 static const int MAX_EMPTY = 256;
 static void *g_empty[MAX_EMPTY];
 static int g_nempty;  // may exceed MAX_EMPTY, and the case then has no answer
+
+// What the target requested from `operator new`, to find what it left behind.
+struct Made {
+  void *base;
+  size_t size;
+};
+static const int MAX_MADE = 4096;
+static Made g_made[MAX_MADE];
+static int g_nmade;  // may exceed MAX_MADE, and what is left behind is then not known
+static bool g_active, g_spacing;
+
+static void made(void *p, size_t n) {
+  if (!g_active || !g_spacing) return;
+  for (int i = 0; i < g_nmade && i < MAX_MADE; i++)
+    if (g_made[i].base == p) {
+      g_made[i].size = n;
+      return;
+    }
+  if (g_nmade++ < MAX_MADE) g_made[g_nmade - 1] = {p, n};
+}
 
 static void *asked(void *p, size_t n) {
   if (p && !n) {
@@ -70,14 +101,17 @@ extern "C" void *__wrap_calloc(size_t n, size_t each) { return asked(__real_call
 void *operator new(size_t n) {
   void *p = ::operator new(n, std::nothrow);
   if (!p) throw std::bad_alloc();
+  made(p, n);
   return asked(p, n);
 }
 void *operator new[](size_t n) {
   void *p = ::operator new[](n, std::nothrow);
   if (!p) throw std::bad_alloc();
+  made(p, n);
   return asked(p, n);
 }
 #else
+static bool g_active, g_spacing;
 // MemorySanitizer does not allow the operators to be replaced, so the build passes --wrap for them.
 extern "C" void *__wrap__Znwm(size_t n) {
   void *p = ::operator new(n, std::nothrow);
@@ -173,8 +207,6 @@ extern "C" __attribute__((weak)) void _ZNSaIcE10deallocateEPcm(void *, char *p, 
 // A redzone catches small overruns only. Every block is followed by poisoned neighbours of the same
 // size, so an access that jumps far past a block does not land in another live one.
 
-static bool g_spacing;
-
 static void space_after(size_t size) {
   if (LX_MEMORY) return;
   if (!g_spacing || size > (1 << 16)) return;
@@ -191,7 +223,6 @@ extern "C" void __sanitizer_free_hook(const volatile void *) {}
 static uint8_t *g_hits;
 static size_t g_guards;
 static const uintptr_t *g_pcs, *g_pcs_end;
-static bool g_active;
 static const size_t MAX_GUARDS = 1 << 20;
 
 extern "C" void __sanitizer_cov_trace_pc_guard_init(uint32_t *start, uint32_t *stop) {
@@ -434,6 +465,36 @@ RAW static void dump_state() {
   }
 }
 
+/// Write down what a finished call left behind: whether the C++ runtime still counts an exception as
+/// being handled, and the size and region of each live block from `operator new`.
+RAW static void dump_left() {
+#if !LX_MEMORY
+  if (g_nmade > MAX_MADE) return;
+  put(" L %d", *reinterpret_cast<void **>(abi::__cxa_get_globals()) ? 1 : 0);
+  for (int i = 0; i < g_nmade; i++) {
+    if (!__sanitizer_get_ownership(g_made[i].base)) continue;
+    int r = g_nregion - 1;
+    while (r >= 0 && g_region[r].base != g_made[i].base) r--;
+    put(" %zu %d", g_made[i].size, r);
+  }
+#endif
+}
+
+/// Write down the exception that the target threw: the symbol of its type information, as the model names
+/// a class, and its message if it is derived from `std::runtime_error`.
+RAW static void dump_thrown(const std::runtime_error *e) {
+  const std::type_info *t = abi::__cxa_current_exception_type();
+  put("threw %s%s", t ? "_ZTI" : "unknown", t ? t->name() : "");
+#if !LX_MEMORY
+  if (!e) return;
+  const char *what = e->std::runtime_error::what();
+  size_t n = 0;
+  while (what[n]) n++;
+  put(" w %s", n ? "" : "-");
+  put_hex(reinterpret_cast<const uint8_t *>(what), n);
+#endif
+}
+
 /// Write down the memory of a target that ended the program itself, for example in a failed assertion.
 RAW static void stopped() {
   if (!g_active) return;
@@ -578,23 +639,17 @@ static void run_case() {
         put(" @%llx", static_cast<unsigned long long>(result[k].i));
       }
     }
+  } catch (const std::runtime_error &e) {
+    g_active = false;
+    dump_thrown(&e);
   } catch (...) {
     g_active = false;
-    const std::type_info *t = abi::__cxa_current_exception_type();
-    int status = 0;
-    char *name = t ? abi::__cxa_demangle(t->name(), nullptr, nullptr, &status) : nullptr;
-#if LX_MEMORY
-    // The library that wrote the name is not part of this build, so its stores were not seen.
-    if (name) __msan_unpoison_string(name);
-#endif
-    for (char *c = name; c && *c; c++)
-      if (*c == ' ') *c = '_';
-    put("threw %s", name ? name : "unknown");
-    if (LX_MEMORY) finish();
-    dump_state();
-    finish();
+    dump_thrown(nullptr);
   }
+  if (LX_MEMORY) finish();
+  // The exception is destroyed by now, so its own storage is not left behind.
   dump_state();
+  dump_left();
   finish();
 }
 

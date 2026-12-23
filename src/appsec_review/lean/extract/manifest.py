@@ -124,7 +124,8 @@ def translator_tool() -> Tool:
     """Everything that decides the Lean text of a model. Code that only describes models is left out."""
     here = Path(__file__).resolve().parent
     names = (
-        *("atomics", "capture", "contracts", "floats", "formats", "held", "indirect", "leanprint", "library"),
+        *("atomics", "capture", "contracts", "exceptions", "floats", "formats", "held", "indirect", "leanprint"),
+        "library",
         *("llir", "mir", "recursion", "ssa", "statics", "translate"),
     )
     return tool("lean-extract", "1", [here / f"{name}.py" for name in names])
