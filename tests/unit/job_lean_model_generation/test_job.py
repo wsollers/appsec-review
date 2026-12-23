@@ -25,7 +25,7 @@ from appsec_review.lean.determination.libraries import (
     LibraryType,
 )
 from appsec_review.lean.determination.model import ModelManifest
-from appsec_review.lean.determination.vocabulary import AuthorKind, TypeForm
+from appsec_review.lean.determination.vocabulary import AuthorKind, NotModeledReason, TypeForm
 from appsec_review.lean.extract import library, returning
 from appsec_review.lean.saved_capture import load_capture
 from appsec_review.runtime.resume import ResumePlanner
@@ -436,6 +436,31 @@ def test_a_contract_for_another_target_is_reported_but_is_no_gap(bench: Bench) -
     got = bench.run({NAME: contract})
     assert got.result["terminal_status"] == "NOT_APPLICABLE"
     assert got.result["contracts_for_other_targets"] == [{"contract_id": NAME, "target": "example/other"}]
+    assert got.result["gaps"] == [] and got.result["no_contract"] == (
+        "no usable contract is for target example/packets or packets. The contracts in data/lean/components are for "
+        "example/other. If one of these is the same target, set `target` to it")
+
+
+def test_a_target_named_like_that_of_a_contract_needs_the_setting_and_gets_no_models_without_it(bench: Bench) -> None:
+    contract = bench.contract()
+    contract["snapshot"]["target"] = "ddnet"
+
+    def run(target: str, settings: str = "") -> Outcome:
+        return run_job(bench.folder, bench.monkeypatch, identity_of(target, fakes.COMMIT, None), {NAME: contract},
+                       fakes.scopes(FILES), lambda *_: FakeNative(), fakes.lean(), settings)
+
+    got = run("ddnet-20.2.1")
+    [gap] = got.result["gaps"]
+    assert got.result["terminal_status"] == "COMPLETED_WITH_GAPS" and gap["retryable"] is False
+    assert gap["reason"] == ("no usable contract is for target ddnet-20.2.1, but there are contracts for ddnet. If this is "
+                             'the same target, set `target = "ddnet"` for this job')
+    assert got.result["run_target_names"] == ["ddnet-20.2.1"] and got.result["contract_target_names"] == ["ddnet"]
+    assert got.result["components"] == [] and not got.has("lean_model_manifest")
+
+    assert run("other-ddnet").result["terminal_status"] == "NOT_APPLICABLE"
+    corrected = run("ddnet-20.2.1", 'target = "ddnet"')
+    assert corrected.result["terminal_status"] == "COMPLETED" and corrected.component(NAME)["status"] == "generated"
+    assert corrected.result["no_contract"] is None
 
 
 def test_a_previous_round_with_the_wrong_digest_is_refused_and_no_comparison_is_claimed(bench: Bench) -> None:
@@ -458,6 +483,65 @@ def test_a_failing_component_leaves_the_others(bench: Bench) -> None:
     assert {name: got.component(name)["configured_contract"] for name in contracts} == {
         name: plain(ComponentContract.from_mapping(row).ref) for name, row in contracts.items()}
     assert set(functions_of(got, "second")) == {"other", "last"}
+
+
+@pytest.mark.parametrize("profile", [fakes.PROFILE, "debug-server"], ids=["one-profile", "two-profiles"])
+def test_a_function_that_two_contracts_cover_is_a_gap_and_both_components_are_published(
+        bench: Bench, profile: str) -> None:
+    second = {**bench.contract(CALLS, ("low", "other"), "second"), "build_profile": profile}
+    got = bench.run({NAME: bench.contract(CALLS, ("low", "next")), "second": second}, CALLS)
+
+    low = functions_of(got)["low"].function_id
+    [gap] = got.result["gaps"]
+    assert gap["retryable"] is False and gap["reason"] == (
+        "contracts packets and second both cover 1 function. A new claim uses the first contract by ID that has a model "
+        f"of its function: contract packets for {low}")
+    assert got.result["shared_functions"] == [{"contracts": [NAME, "second"], "functions": [
+        {"functions": {NAME: [low], "second": [low]}, "used": NAME}]}]
+    assert functions_of(got)["low"].modeled and functions_of(got, "second")["low"].modeled
+
+
+def test_functions_of_two_files_with_the_same_name_are_not_shared(bench: Bench) -> None:
+    files = {"a.c": "local low and 1\nnext call low\n", "b.c": "\nlocal low and 2\nlast call low\n"}
+    contracts = {name: bench.contract({path: files[path]}, ("low", caller), name)
+                 for name, path, caller in ((NAME, "a.c", "next"), ("second", "b.c", "last"))}
+    got = bench.run(contracts, files)
+
+    assert [row["linkage_name"] for contract in contracts.values() for row in contract["functions"]].count("low") == 2
+    assert all(functions_of(got, name)["low"].modeled for name in contracts)
+    assert got.result["gaps"] == [] and got.result["shared_functions"] == []
+
+
+def test_functions_that_are_gone_do_not_cost_the_contract_its_other_models(bench: Bench) -> None:
+    first = {"a.c": "local low and 1\nlocal high and 3\nnext call low\n",
+             "b.c": "local low and 2\nlocal high and 4\nlast call high\n"}
+    # One file lost its "low", and its "high" has another name now.
+    now = {**first, "b.c": "\nlocal top and 4\nlast call top\n"}
+    contract = bench.contract(first, ("low", "high", "next", "last"))
+
+    got = bench.run({NAME: contract}, now, commit="b" * 40)
+
+    rows = {row.key: row for row in manifest_of(got).functions}
+    assert {key for key, row in rows.items() if row.modeled} == {"low@a.c", "high@a.c", "next", "last", "top@b.c"}
+    for key in ("low@b.c", "high@b.c"):
+        assert rows[key].not_modeled_reason is NotModeledReason.SOURCE_UNAVAILABLE
+        assert "no compiled definition" in str(rows[key].not_modeled_detail)
+        assert rows[key].function_id in got.messages
+
+
+def test_a_shared_function_uses_the_first_contract_that_has_a_model_of_it(bench: Bench) -> None:
+    files = {"a.c": "low asm\nnext call low\nwait asm\n"}
+    got = bench.run({"first": bench.contract(files, ("next", "wait"), "first"),
+                     "second": fakes.describing(bench.contract(files, ("next", "wait"), "second"), "low"),
+                     "third": fakes.describing(bench.contract(files, ("next",), "third"), "low")}, files)
+
+    assert not functions_of(got, "first")["next"].modeled and functions_of(got, "second")["next"].modeled
+    next_, wait = (functions_of(got, "second")[name].function_id for name in ("next", "wait"))
+    said = {tuple(gap["reason"].split()[1:4:2]): gap["reason"].split(": ", 1)[1]
+            for gap in got.result["gaps"] if "both cover" in gap["reason"]}
+    assert said == {("first", "second"): f"contract second for {next_}; no contract for {wait}",
+                    ("first", "third"): f"contract second for {next_}",
+                    ("second", "third"): f"contract second for {next_}"}
 
 
 def test_missing_cpp_output_is_a_gap_and_not_an_empty_result(bench: Bench) -> None:

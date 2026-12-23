@@ -417,6 +417,14 @@ measure how often that happens.
    [callers rule out the reported input](#when-callers-rule-out-the-reported-input). That takes two answers
    from the agent, so these items are a group of their own as well.
 
+**The planted tests hold only for the version of the agent that was asked**: its model, settings and instructions. If
+another version checked any of the pipeline's decisions, the tests count as not run, and the report says so.
+
+**The author and the checking agent use models of the same vendor.** As set on 2026-12-23, `claude-opus-5.6` writes the
+statements and `claude-sonnet-5.5` checks them. They may share mistakes, and a planted test shows such a mistake only
+if one of its items happens to contain it. The report names the models that the saved runs used, and their vendor,
+beside the results of the planted tests.
+
 **How the test with wrong descriptions works.**
 
 - **Size:** 20 wrong and 20 correct descriptions of functions that the DDNet or Smoke C++ project wrote, none of
@@ -1086,6 +1094,12 @@ for each finding.
 - **The commit is stated, not checked.** A run records what its sources were, but not as a commit.
 - **The commit must contain `e411602b97f819da5090dfd22afd826814b34ba0`.** Before that fix, a refutation could rest on
   an exception ending the program although some caller might catch it. The evaluator checks this when naming the run.
+- **The run must have used the contracts meant for it.** The registry names the `target` and the `contracts_dir` that
+  must be in the run's settings for `job_lean_model_generation`. The scorer refuses a run with other settings, and a
+  run that found no usable contract for its target. Such a run would leave every finding undecided only because of how
+  it was started. It is no result: the registry records why in `no_result`, the report lists it, and a newly named run
+  takes its place. This depends only on settings and contracts, never on what a run decided. A run that found
+  contracts but got no model from them counts.
 - **Any other run is reported beside it**, marked as made after results were known. It never replaces it.
 - **Trial runs of the jobs don't use a registered list.** If one did, the report says so.
 
@@ -1130,15 +1144,16 @@ The manifest (`appsec-review/formalization-scoring/1`) names the files. Paths ar
 | Field | Content |
 |---|---|
 | `sets` | One entry per list: `list_id`, its `labels` file, an optional `second_labels` file, the `list` file if it is not published yet, `answers` files, and pipeline `runs`: the output folder of the attempt of `job_lean_round_record` as `path`, and the `sha256` of its run record. A run that had a second attempt is listed twice, the first attempt first. A run that saved no round is given by the output folder of `job_lean_claim_intake` as `claims` instead |
-| `planted` | Results of the tests of the checking agent, if they have run: `statements`, `caller_facts` and `descriptions`, each item with its `kind` and `answer`, and a wrong description with its `error`. `ruled_out_inputs` has the answers `condition` and `left_out` instead of `answer`, and a wrong item also says how a caller passes the input (`passed_by`) and whether the check showed that caller (`caller_shown`) |
+| `planted` | Results of the tests of the checking agent, if they have run: the `checker` that was asked (`provider`, `model` and `prompt_sha256`), `statements`, `caller_facts` and `descriptions`, each item with its `kind` and `answer`, and a wrong description with its `error`. `ruled_out_inputs` has the answers `condition` and `left_out` instead of `answer`, and a wrong item also says how a caller passes the input (`passed_by`) and whether the check showed that caller (`caller_shown`) |
 | `causes` | The cause given to each wrong refutation |
 | `corrections` | Labels corrected after results existed. They produce a second result beside the original |
 
 - **Pipeline answers** come straight from the saved runs. A run has one bundle for each contract, and a list of the
   claims that no contract covers. The scorer checks every hash and record again. It refuses a run that is not named
-  in `registry.json`, lacks a bundle, loses a claim or read a different version of the published list. It also refuses
-  a saved round if an earlier attempt at it had ended. The cost covers the whole run. The output must still lie in
-  its run folder. Otherwise the scorer cannot tell which attempts there were, and a note beside the verdict says so.
+  in `registry.json`, did not use its registered contracts, lacks a bundle, loses a claim or read a different version
+  of the published list. It also refuses a saved round if an earlier attempt at it had ended. The cost covers the whole
+  run. The output must still lie in its run folder. Otherwise the scorer cannot tell which attempts there were or which
+  contracts the run was told to use, and a note beside the verdict says so.
 - **A run without a saved round** leaves every claim it read undecided. It has none if no contract got a model or if
   it never got that far. In the first case the job that saves rounds still ends, so the run counts as finished, and
   the report gives the job's reasons. The scorer refuses to treat a run this way if it finds a saved round in the
@@ -1185,7 +1200,8 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
 - Findings with public fixes may be easier or harder to model than the ones a user would submit.
 - Smoke C++ labels rest partly on the evaluator's own reading of the source.
 - The checking agent can be wrong, and may be wrong in the same way as the agent that wrote the
-  statement. An acceptance that happens to match the label does not show that the check was done well.
+  statement, all the more because both use models of the same vendor. An acceptance that happens to match the label
+  does not show that the check was done well.
 - **The design session had read the registered Smoke C++ list**, with finding texts and places but no labels,
   before it converted all contracts to the new format on 2026-12-22 and 2026-12-23. The contract authors have not
   read the list and are checking the converted facts. The Smoke C++ result is therefore less blind than the
@@ -1265,3 +1281,5 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
 | 2026-12-23 | Added the rule for facts about an object: a write that reaches it only through a memory error in another object or a dead pointer does not count against the fact. The report lists the refutations that rest on such facts, and those in a program with another memory finding. Fixed what counts as a memory finding and as a program. CBMC and ESBMC follow the same rule. Made at the coordinator's request. Outcomes, labels and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
 | 2026-12-23 | A registered run must use a pipeline commit that contains `e411602b9`, which stops a refutation from relying on an exception that may be caught. Recorded that the session that builds global variables had, by its account, no contact with the evaluation folder. Outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
 | 2026-12-23 | Said that exploits from the review's own exploit job are no evidence for a label and never count in the best non-Lean check, because its author is given the values that Lean found. The existing review's answer comes from the job before any Lean result is read. Made at the coordinator's request. No label or recorded answer rested on such an exploit, so nothing changes in them. Outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
+| 2026-12-23 | A run counts only if it used the contracts registered for it. The registry names the target and the contracts folder, and the scorer refuses a run with other settings or without a usable contract. The planted tests count as not run if another version of the checking agent checked any decision; until now the plan said this only for the test with wrong descriptions. The report names the models that wrote and checked the statements, and says that both come from one vendor. The scorer takes from the pipeline's result which refutations rely on a fact about an object. Outcomes and verdict thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
+| 2026-12-23 | Recorded that the coordinating session learned how many findings on each registered list have neither a rule nor a weakness type that the pipeline maps, and that it then let the pipeline decide more kinds of findings. The registry has the details. Rules, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
