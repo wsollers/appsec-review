@@ -18,7 +18,7 @@ from appsec_review.jobs.cpp_index_scopes import IndexScope, project_prefix
 from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.identity import SnapshotRef, symbol_key
-from appsec_review.lean.determination.inventory import CallGraph, FunctionFingerprint
+from appsec_review.lean.determination.inventory import CallGraph, CodeLines, FunctionFingerprint
 from appsec_review.lean.determination.model import LinkedLibrary, ModelManifest
 from appsec_review.lean.determination.other_builds import OtherBuild
 from appsec_review.lean.determination.vocabulary import BuildComparisonResult
@@ -251,7 +251,7 @@ class OtherProjects:
         for key in sorted(keys & rows.keys()):
             if key not in reached:
                 reached |= self.ours.graph.closure(key)
-        return frozenset(path for key in reached if rows[key].in_target and (path := rows[key].source_path))
+        return frozenset(code.source_path for key in reached for code in rows[key].written_at)
 
     @cached_property
     def tools(self) -> NativeTools:
@@ -332,7 +332,8 @@ class OtherProjects:
         rows = {row for code in self.codes if code.note is None for row in _Rows(self, code, manifest).all()}
         return tuple(sorted(rows, key=lambda row: (
             row.project, row.build_unit_id, row.source_path, row.start_line or 0, row.end_line or 0,
-            row.qualified_name or "", row.function_ids, row.result, row.reason or "")))
+            row.qualified_name or "", row.function_ids, row.result, row.reason or "",
+            [(code.source_path, code.start_line, code.end_line) for code in row.code_elsewhere])))
 
 
 def as_built(project: Project, captured: Capture, tools: NativeTools, work: Path) -> BuildComparison:
@@ -369,11 +370,14 @@ class _Rows:
 
     @cached_property
     def paths(self) -> Mapping[str, tuple[str, ...]]:
-        """The files of the target in the manifest, each with its functions."""
-        found: dict[str, list[str]] = defaultdict(list)
+        """The files of the target with code of the manifest's functions, each with these functions."""
+        found: dict[str, set[str]] = defaultdict(set)
         for row in self.manifest.functions:
             if row.outside is None and row.source_path is not None:
-                found[row.source_path].append(row.function_id)
+                found[row.source_path].add(row.function_id)
+            here = self.projects.ours.graph.rows.get(row.key)
+            for code in here.code_elsewhere if here else ():
+                found[code.source_path].add(row.function_id)
         return {path: tuple(sorted(names)) for path, names in found.items()}
 
     def whole_files(self) -> Iterable[OtherBuild]:
@@ -391,7 +395,7 @@ class _Rows:
                 reasons[path].append(f"it compiles files that only its build writes, such as {code.build.generated[0]}")
         for path, texts in reasons.items():
             more = f"; and {len(texts) - SHOWN} more" * (len(texts) > SHOWN)
-            yield self._row(path, None, self.paths[path], BuildComparisonResult.NOT_COMPARED, "; ".join(texts[:SHOWN]) + more)
+            yield self._row(path, self.paths[path], BuildComparisonResult.NOT_COMPARED, "; ".join(texts[:SHOWN]) + more)
 
     def functions(self, pairs: Pairs) -> Iterable[OtherBuild]:
         ours, theirs = pairs.ours, pairs.theirs
@@ -399,33 +403,38 @@ class _Rows:
         outside = {row.linkage_name: row.key for row in self.manifest.functions if row.outside is not None}
         candidates: dict[str, tuple[str, ...]] = {}
         for key, row in theirs.graph.rows.items():
-            if row.in_target and row.source_path in self.paths and row.start_line is not None and row.end_line is not None:
-                here = ours.at.get((row.source_path, row.start_line), ())
-                candidates[key] = tuple(mine for mine in here if ours.graph.rows[mine].linkage_name == row.linkage_name)
-            elif not row.in_target and row.linkage_name in outside and row.source_path and row.start_line and row.end_line:
-                candidates[key] = tuple(mine for mine in ours.by_name[row.linkage_name] if mine in ids)
+            here = any(code.source_path in self.paths for code in row.written_at)
+            if not row.in_target:
+                if here or row.linkage_name in outside:
+                    candidates[key] = tuple(mine for mine in ours.by_name.get(row.linkage_name, ())
+                                            if mine in ids or not ours.graph.rows[mine].in_target)
+            elif row.start_line is None:
+                if here or row.key in ids:
+                    candidates[key] = (row.key,) if row.key in ours.graph.rows else ()
+            elif here:
+                candidates[key] = tuple(mine for mine in ours.at.get((str(row.source_path), row.start_line), ())
+                                        if ours.graph.rows[mine].linkage_name == row.linkage_name)
         found = pairs.problems([(mine, key) for key, keys in sorted(candidates.items()) for mine in keys],
                                self._described(ours), self._behind_pointers(ours))
         for key, keys in candidates.items():
             row = theirs.graph.rows[key]
             if not keys:
                 here = ours.at.get((str(row.source_path), int(row.start_line or 0)), ())
-                yield self._row(row.source_path, row, sorted(ids[mine] for mine in here if mine in ids),
-                                BuildComparisonResult.DIFFERENT, "only this project compiles this version of the function"
-                                if here else "only this project compiles it")
+                yield self._function(row, sorted(ids[mine] for mine in here if mine in ids), BuildComparisonResult.DIFFERENT,
+                                     "only this project compiles this version of the function" if here else
+                                     "only this project compiles it")
                 continue
             same = [mine for mine in keys if (mine, key) not in found and pairs.parameters((mine, key)) is None]
             modeled = sorted(mine for mine in same or keys if mine in ids)
             # Without one of them in the manifest, a claim about this place fails for our own build already.
-            if modeled and same and row.in_target:
-                yield self._row(row.source_path, row, sorted(ids[mine] for mine in modeled), BuildComparisonResult.SAME, None)
+            if modeled and same and row.written_at:
+                yield self._function(row, sorted(ids[mine] for mine in modeled), BuildComparisonResult.SAME, None)
             elif modeled and not same:
                 pair = modeled[0], key
                 first, problem = found.get(pair) or (pair, pairs.parameters(pair) or PARAMETERS)
                 who = "it" if first[0] == pair[0] else f"it uses {shown(ours.graph.rows[first[0]])}, which"
-                yield self._row(row.source_path, row, sorted(ids[mine] for mine in modeled),
-                                BuildComparisonResult.NOT_COMPARED if problem.unknown else BuildComparisonResult.DIFFERENT,
-                                f"{who} {problem.text}")
+                yield self._function(row, sorted(ids[mine] for mine in modeled), BuildComparisonResult.NOT_COMPARED
+                                     if problem.unknown else BuildComparisonResult.DIFFERENT, f"{who} {problem.text}")
 
     def _described(self, ours: Side) -> frozenset[str]:
         """The linker names whose code the models replace with a description."""
@@ -439,11 +448,21 @@ class _Rows:
                  for row in self.manifest.functions if row.key in ours.graph.rows}
         return {key: names for key, names in found.items() if names}
 
-    def _row(self, path: str | None, row: FunctionFingerprint | None, names: Sequence[str], result: BuildComparisonResult,
-             reason: str | None) -> OtherBuild:
-        other = self.code.other
-        return OtherBuild(other.root, other.build_unit_id, str(path), row and row.start_line, row and row.end_line,
-                          row and row.qualified_name, tuple(names), result, reason and reason[:REASON], self.code.build.main_paths)
+    def _function(self, row: FunctionFingerprint, names: Sequence[str], result: BuildComparisonResult,
+                  reason: str | None) -> OtherBuild:
+        """The row of a function. One without own lines stands at the first of the others that are compiled into it."""
+        own = [CodeLines(row.source_path, row.start_line, row.end_line)] if row.source_path and row.start_line and row.end_line else []
+        places = (*own, *row.code_elsewhere)
+        if not places:
+            return self._row(row.unit or self.code.compiled[0], names, BuildComparisonResult.NOT_COMPARED,
+                             f"{shown(row)} has no known line there: {reason}")
+        return self._row(places[0].source_path, names, result, reason, places, row.qualified_name)
+
+    def _row(self, path: str, names: Sequence[str], result: BuildComparisonResult, reason: str | None,
+             places: Sequence[CodeLines] = (), name: str | None = None) -> OtherBuild:
+        other, first = self.code.other, places[0] if places else None
+        return OtherBuild(other.root, other.build_unit_id, path, first and first.start_line, first and first.end_line, name,
+                          tuple(names), result, reason and reason[:REASON], self.code.build.main_paths, tuple(places[1:]))
 
 
 def one_line(error: object) -> str:

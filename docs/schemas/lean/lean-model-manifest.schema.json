@@ -1873,7 +1873,7 @@
     },
     "other_build": {
       "type": "object",
-      "description": "What another project of the target compiles at one place, compared with the functions of this manifest there. A row without lines and name is about the whole file: the other project compiles it, or may do so, and nothing could be compared.",
+      "description": "What another project of the target compiles at one place, compared with the functions of this manifest there. A row without lines and name is about the whole file: the other project compiles it, or may do so, and nothing could be compared. code_elsewhere lists lines of the target that are compiled into the function and stand outside its own, as in the inventory.",
       "additionalProperties": false,
       "required": [
         "project",
@@ -1967,6 +1967,38 @@
             "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
           },
           "description": "The files in which the other project has a main function."
+        },
+        "code_elsewhere": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "maxItems": 100000,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "source_path",
+              "start_line",
+              "end_line"
+            ],
+            "properties": {
+              "source_path": {
+                "type": "string",
+                "minLength": 1,
+                "maxLength": 512,
+                "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
+              },
+              "start_line": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "end_line": {
+                "type": "integer",
+                "minimum": 1
+              }
+            }
+          }
         }
       },
       "allOf": [
@@ -2014,6 +2046,9 @@
               },
               "result": {
                 "const": "not_compared"
+              },
+              "code_elsewhere": {
+                "maxItems": 0
               }
             }
           },

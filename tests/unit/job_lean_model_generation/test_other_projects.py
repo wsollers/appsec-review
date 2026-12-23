@@ -19,6 +19,7 @@ from appsec_review.jobs.job_lean_model_generation.other_projects import (
     targets_of_tests,
 )
 from appsec_review.lean.determination.identity import OutsideSource
+from appsec_review.lean.determination.inventory import CodeLines
 from appsec_review.lean.determination.model import LinkedLibrary
 from appsec_review.lean.determination.other_builds import OtherBuild
 from appsec_review.lean.extract import library
@@ -126,6 +127,25 @@ def test_a_version_or_a_function_that_only_the_other_project_compiles(jobs: Benc
     by_name = {row.qualified_name: row for row in manifest_of(got).other_builds or ()}
     assert by_name["high"].function_ids[0].startswith("low:") and by_name["extra"].function_ids == ()
     assert (by_name["extra"].start_line, by_name["extra"].end_line) == (2, 2)
+
+
+def test_a_line_of_a_header_counts_for_every_function_it_is_compiled_into(jobs: Bench) -> None:
+    ours = {"srv/a.c": "low from srv/x.h 2\n", "lib/b.c": "other and 7\n"}
+    files = {**ours, "srv/c.c": "extra from srv/x.h 3\nplain and 5\n", "srv/x.h": "\n\n\n"}
+    native = FakeNative(files=LIBC, configured={"srv": cmake("srv", {"server": {
+        "srv/a.c": (), "srv/c.c": ["-include", "srv/x.h"]}})})
+    def load(run_root: Path) -> Any:
+        scope = fakes.project_in(run_root / "data/case", files)
+        commands = tuple(row for row in scope.compile_commands if row["target_path"] in ours)
+        return None, [replace(scope, compile_commands=commands)], {}
+
+    got = run(jobs, contract=jobs.contract(ours, ("low", "other")), native=native, scopes=load)
+
+    assert shown(got) == {"low": ("same", None), "extra": ("different", "only this project compiles it")}
+    rows = {row.qualified_name: row for row in manifest_of(got).other_builds or ()}
+    assert (rows["extra"].source_path, rows["extra"].start_line) == ("srv/c.c", 1)
+    assert {name: row.code_elsewhere for name, row in rows.items()} == {
+        "low": (CodeLines("srv/x.h", 2, 2),), "extra": (CodeLines("srv/x.h", 3, 3),)}
 
 
 def test_a_file_that_does_not_compile_there_counts_as_a_whole(jobs: Bench) -> None:

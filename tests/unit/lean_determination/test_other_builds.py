@@ -11,6 +11,7 @@ from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.acceptance import check_determination, refutation_obstacles
 from appsec_review.lean.determination.component import Program
 from appsec_review.lean.determination.identity import SourceLocation
+from appsec_review.lean.determination.inventory import CodeLines
 from appsec_review.lean.determination.model import ModelManifest, check_manifest
 from appsec_review.lean.determination.other_builds import OtherBuild
 from tests.unit.lean_determination.examples import (
@@ -58,12 +59,16 @@ NOT_LOOKED = "nothing shows whether another project of the target compiles this 
     ((elsewhere("parse", 311, function_ids=()),), "game", OTHER.format("parse", 311)),
     ((elsewhere("parse", 311, function_ids=()), elsewhere(result=B.SAME)), None, None),
     ((elsewhere("parse", source_path="src/other.cpp", function_ids=()),), None, None),
+    ((elsewhere("Packet", source_path="src/other.cpp", code_elsewhere=(CodeLines(PATH, 14, 14),)),), "game",
+     OTHER.format("Packet", 11).replace("packet.cpp", "other.cpp")),
+    ((elsewhere("Packet", source_path="src/other.cpp", code_elsewhere=(CodeLines(PATH, 99, 99),)),), None, None),
     ((WHOLE,), "game", UNKNOWN),
     ((replace(WHOLE, source_path="src/other.h"),), None, None),
     ((replace(WHOLE, source_path="src/other.h", function_ids=("read_u16",)),), "game",
      UNKNOWN.replace("packet.cpp", "other.h")),
 ], ids=["no-other-project", "nothing-looked", "same", "different", "different-callee", "different-caller",
         "only-the-other-has-code-there", "found-by-name", "name-found-on-the-lines", "another-file",
+        "compiled-into-another-file", "another-line-compiled-into-another-file",
         "file-not-compared", "other-file-not-compared", "header-of-a-callee-not-compared"])
 def test_a_refutation_needs_every_project_to_have_the_code_that_was_proved(
         builds: tuple[OtherBuild, ...] | None, subject: str | None, problem: str | None) -> None:
@@ -164,9 +169,11 @@ def test_a_result_names_the_project_that_was_analysed() -> None:
     ({"end_line": 10}, "needs end_line"),
     ({"start_line": None, "end_line": None, "qualified_name": None}, "is not_compared for a whole file"),
     ({"reason": None}, "is null exactly if the code is the same"),
+    ({"qualified_name": None, "start_line": None, "end_line": None, "result": "not_compared",
+      "code_elsewhere": [{"source_path": PATH, "start_line": 1, "end_line": 1}]}, "is empty for a whole file"),
     ({"result": "same"}, "is null exactly if the code is the same"),
     ({"result": "same", "reason": None, "function_ids": []}, "names the functions that have the same code"),
-], ids=["no-name", "ends-before-it-starts", "whole-file-compared", "no-reason", "reason-for-same", "same-as-nothing"])
+], ids=["no-name", "ends-before-it-starts", "whole-file-compared", "whole-file-elsewhere", "no-reason", "reason-for-same", "same-as-nothing"])
 def test_a_row_says_what_was_compared_with_what(change: dict[str, Any], problem: str) -> None:
     raw = Target(builds=(elsewhere(), WHOLE)).manifest.to_dict()
     assert validate_lean_document(SCHEMA, raw, ROOT) == []
