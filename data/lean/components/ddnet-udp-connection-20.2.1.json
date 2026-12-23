@@ -9465,29 +9465,6 @@
       "keepers": null
     },
     {
-      "assumption_id": "external:fwrite",
-      "kind": "library_behavior",
-      "statement": "`fwrite` writes `count` items of `size` bytes to an open stream and returns how many whole items it wrote. The items must have values and must not overlap the `FILE` object. The call changes only that object, and the stream stays open. It can also allocate a buffer that belongs to the stream. A failed write can end the program with a signal instead (SIGPIPE, SIGXFSZ). A `FILE` of the GNU C library has 216 bytes. The upper half of its first four bytes is 0xFBAD while the stream is open. Two calls with the same arguments and the same memory behind them can have different results.",
-      "guarantor": "operating_system",
-      "guarantor_detail": "C standard library (C17 7.21.8.2), and the GNU C library of the build for the `FILE` object. io_write calls it (src/base/io.cpp:212-215). CNetBase writes the sizes and bytes of packets with it while the network log is on.",
-      "formal_role": "hypothesis",
-      "lean_expr": "returns or ends; requires 0xFBAD0000 ≤ u32(arg4) ∧ u32(arg4) ≤ 0xFBADFFFF ∧ initialized(arg1, arg2.toNat * arg3.toNat) ∧ separate(arg1, arg2.toNat * arg3.toNat, arg4, 216); changes arg4, 216; creates; ensures result.toNat ≤ arg3.toNat ∧ 0xFBAD0000 ≤ u32(arg4) ∧ u32(arg4) ≤ 0xFBADFFFF",
-      "origin": "model",
-      "source_refs": [
-        "src/base/io.cpp:212-215",
-        "src/engine/shared/network.cpp:202-209",
-        "src/engine/shared/network.cpp:402-409"
-      ],
-      "describes": [
-        {
-          "kind": "library",
-          "subject": "fwrite",
-          "sha256": "f769d2ff6d102a44d965fd01bed6dbcaf990ff194c2ff1dc022b241eb65b347c"
-        }
-      ],
-      "keepers": null
-    },
-    {
       "assumption_id": "external:strncat",
       "kind": "library_behavior",
       "statement": "`strncat` appends at most `n` bytes of the source and a zero byte to the destination string, returns the destination, and changes nothing else. It stops at the first zero byte of the source and reads at most `n` bytes of it. The destination has to be a zero-terminated string with `n` + 1 writable bytes from its end. The source has to be a zero-terminated string or have `n` bytes with values, and must not overlap the destination. Calls with the same arguments and the same memory behind them always have the same result.",
@@ -9507,7 +9484,198 @@
       "keepers": null
     },
     {
-      "assumption_id": "external:dbg_assert_imp/bb7fb59cae",
+      "assumption_id": "external:_Z7dbg_msgPKcS0_z/49a2baa95a",
+      "kind": "library_behavior",
+      "statement": "`dbg_msg` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of the game client keep their own lines. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. This covers the game client, the tools, and a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
+      "guarantor": "library",
+      "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing.",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires terminated(arg1); format arg2",
+      "origin": "model",
+      "source_refs": [
+        "src/base/dbg.cpp:57-63",
+        "src/base/log.cpp:76-140",
+        "src/engine/server/server_logger.cpp:14-42",
+        "src/engine/server/server.cpp:660-670",
+        "src/engine/server/server.cpp:1496-1515",
+        "src/game/client/components/console.cpp:54-72",
+        "src/game/client/components/console.cpp:767-778",
+        "src/engine/shared/assertion_logger.cpp:35-44"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z7dbg_msgPKcS0_z",
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN13CServerLogger3LogEPK11CLogMessage",
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN14CConsoleLogger3LogEPK11CLogMessage",
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN16CAssertionLogger3LogEPK11CLogMessage",
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+        },
+        {
+          "kind": "library",
+          "subject": "_Z7dbg_msgPKcS0_z",
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+        }
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "external:_Z7dbg_msgPKcS0_z/6c89e07554",
+      "kind": "library_behavior",
+      "statement": "`dbg_msg` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of the game client keep their own lines. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. This covers the game client, the tools, and a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
+      "guarantor": "library",
+      "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing.",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires terminated(arg1); format arg2",
+      "origin": "model",
+      "source_refs": [
+        "src/base/dbg.cpp:57-63",
+        "src/base/log.cpp:76-140",
+        "src/engine/server/server_logger.cpp:14-42",
+        "src/engine/server/server.cpp:660-670",
+        "src/engine/server/server.cpp:1496-1515",
+        "src/game/client/components/console.cpp:54-72",
+        "src/game/client/components/console.cpp:767-778",
+        "src/engine/shared/assertion_logger.cpp:35-44"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z7dbg_msgPKcS0_z",
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN13CServerLogger3LogEPK11CLogMessage",
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN14CConsoleLogger3LogEPK11CLogMessage",
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN16CAssertionLogger3LogEPK11CLogMessage",
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+        },
+        {
+          "kind": "library",
+          "subject": "_Z7dbg_msgPKcS0_z",
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+        }
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "external:_Z7dbg_msgPKcS0_z/d40dee984f",
+      "kind": "library_behavior",
+      "statement": "`dbg_msg` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of the game client keep their own lines. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. This covers the game client, the tools, and a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
+      "guarantor": "library",
+      "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing.",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires terminated(arg1); format arg2",
+      "origin": "model",
+      "source_refs": [
+        "src/base/dbg.cpp:57-63",
+        "src/base/log.cpp:76-140",
+        "src/engine/server/server_logger.cpp:14-42",
+        "src/engine/server/server.cpp:660-670",
+        "src/engine/server/server.cpp:1496-1515",
+        "src/game/client/components/console.cpp:54-72",
+        "src/game/client/components/console.cpp:767-778",
+        "src/engine/shared/assertion_logger.cpp:35-44"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z7dbg_msgPKcS0_z",
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN13CServerLogger3LogEPK11CLogMessage",
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN14CConsoleLogger3LogEPK11CLogMessage",
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN16CAssertionLogger3LogEPK11CLogMessage",
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+        },
+        {
+          "kind": "library",
+          "subject": "_Z7dbg_msgPKcS0_z",
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+        }
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "external:_Z7log_log5LEVELPKcS1_z/f9676f78e2",
+      "kind": "library_behavior",
+      "statement": "`log_log` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of the game client keep their own lines. The system name has to be a zero-terminated string. The arguments after the format string have to fit it in number and type, and every text it prints has to be zero-terminated. This covers the game client, the tools, and a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
+      "guarantor": "library",
+      "guarantor_detail": "log.cpp:76-140 builds the line in a local buffer and hands it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72, 767-778, assertion_logger.cpp:35-44). A nested log call does nothing.",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires terminated(arg2); format arg3",
+      "origin": "model",
+      "source_refs": [
+        "src/base/log.cpp:76-140",
+        "src/engine/server/server_logger.cpp:14-42",
+        "src/engine/server/server.cpp:660-670",
+        "src/engine/server/server.cpp:1496-1515",
+        "src/game/client/components/console.cpp:54-72",
+        "src/game/client/components/console.cpp:767-778",
+        "src/engine/shared/assertion_logger.cpp:35-44"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z7log_log5LEVELPKcS1_z",
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN13CServerLogger3LogEPK11CLogMessage",
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN14CConsoleLogger3LogEPK11CLogMessage",
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN16CAssertionLogger3LogEPK11CLogMessage",
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+        },
+        {
+          "kind": "library",
+          "subject": "_Z7log_log5LEVELPKcS1_z",
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+        }
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "external:dbg_assert_imp/6304f673fb",
       "kind": "library_behavior",
       "statement": "It logs the failed condition and stops the process. In between, it calls the registered handler if there is one and no assertion has failed before. It never returns.",
       "guarantor": "library",
@@ -9534,7 +9702,7 @@
       "keepers": null
     },
     {
-      "assumption_id": "external:dbg_assert_imp/f1bce37803",
+      "assumption_id": "external:dbg_assert_imp/bb7fb59cae",
       "kind": "library_behavior",
       "statement": "It logs the failed condition and stops the process. In between, it calls the registered handler if there is one and no assertion has failed before. It never returns.",
       "guarantor": "library",
@@ -11432,6 +11600,13 @@
         "CStaticRingBuffer-CNetChunkResend-32768-0-.Init:7e654dc507",
         "CStaticRingBuffer-CAssertionLogger.SDebugMessageItem-65536-1-.Init:24e22d5000"
       ]
+    }
+  ],
+  "libraries": [
+    {
+      "library_id": "glibc-2.39",
+      "sha256": "f1113f469a43ce43adeaf5ada115c967eacc46c07a29dbcde8d8aa7c6ad4f0e8",
+      "sizes": []
     }
   ]
 }

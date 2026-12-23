@@ -511,7 +511,8 @@ confirmed only if all of these hold:
 - The checking agent accepted the statement or harness as matching the finding. Yes on every assumption
   is not needed, because a failure seen in the native code stays real. A refutation still needs it.
 - The failure happened in native code. A sanitizer report, a crash, or a wrong result that the test
-  defined in advance all count.
+  defined in advance all count. It must be a kind of failure that the finding reports, so a wrong result alone
+  never confirms a finding that reports only a memory error.
 - The native run started at an entry function, or was the target's own program.
 - The entry where it started has passed the input-limit question below.
 - The test's own setup passed its separate condition check.
@@ -1170,9 +1171,18 @@ for each finding.
   | `4386ab2a3f635aa9951587b246f9e0ed9ef90f84` | A run on changed files could still name the commit as its source |
   | `384f27476aa62d543f54cf74daeceeb6e2a5d4db` | Contracts could lose conditions about library functions that are compiled into the target |
   | `3e7054630bd8519c8487fc946ad7babdaf3f2b2c` | A contract for files that the source doesn't have was reported as a gap. The contracts for both Smoke C++ commits are in one folder. A C++ project inside another could be used instead of the outer one |
+  | `8506d3fe918cb15f535c51a5d3db9f1529c76607` | A run could save a hash of its source where the commit belongs, so no contract answered for a function that several of them list |
+  | `b263a9e40aa47d0d52bd58a636078ca2c7bb7f4a` | A statement could be fixed for a finding without a usable rule, although nobody had said what kind of failure it reports |
+  | `fa792e492555428aa9729f520152a3ed7b1b2b67` | If a model's answer was cut off, only its end could be used |
+  | `832f97e927671a0e703b27576f439b24ed819c14`, `f150c89013de944fe64c551aa83af8afb135864a` | No report was written if a run could not save a round. A result kept after a limit had ended the work on it gave the wrong reason |
 
-  Two more fixes are still to come. Their commits are added here before the first run on that target. Until then the
-  script refuses every run on it.
+  More fixes are still to come. Their commits are added here before the first run that needs them. Until then the
+  script refuses every such run.
+  - **Every run:** the model generator's fix for characters of a `std::string` that were never set, the fix for the
+    limit on the length of an output, the record of the kind of failure given to a finding without a rule, and the
+    fix so that a wrong result confirms only a finding that reports one. Without the last one, a finding that reports
+    only a memory error could be confirmed by a run that returned a wrong result without any memory error. The same
+    check decides whether a broken variant fails as claimed, so refutations depend on it too.
   - **DDNet:** the job that builds the target can't handle DDNet's build files yet.
   - **Smoke C++:** the root project compiles the files of `app` and `gameserver` too, so the build plan leaves out
     their own projects. The Dockerfiles build exactly those two, with other macros and headers. With the fix, a
@@ -1202,17 +1212,28 @@ again, without seeing what the stopped attempt had decided.
   failed, crashed or was killed.
 - **A job starts again only if its attempt did not end.** What an attempt decided, or has decided so far, is never a
   reason to repeat or stop it. A gap that might close on a second try is no reason either.
+- **Saving the round may be repeated if nothing was saved.** `job_lean_round_record` decides nothing, and it can end
+  without a saved round. It may then be started again after a repair, which `repaired_commits` names. The jobs
+  before it must not run again if they had ended. If one does, the new round does not count and every finding stays
+  undecided, as after the first attempt. The only exception is the one below for findings that missed their attempt: if
+  no contract got a model because a tool or the host failed, all of them did.
 - **A repair that an unfinished job needs is allowed.** The run keeps its ID, and `repaired_commits` in the registry
   names the new commit. If the repair makes a job run again that had ended, the later attempt counts, because the jobs
   after it read that one. A note beside the verdict says so. Once there is a saved round, no repair changes it.
-- **A finding that a failed tool left undecided stays undecided**, with one exception:
-    - *When:* tool failures stopped at least 10% of the findings that a contract covers, counted over all runs on that
+- **A finding that missed its attempt stays undecided**, with one exception. It missed its attempt if a tool failed on
+  it, or if the time of a job was over before anyone tried the finding or a fact it needs:
+    - *When:* at least 10% of the findings that a contract covers missed their attempt, counted over all runs on that
       list. One example is a container that never started.
-    - *What:* the failed jobs and those after them run once more in the same run, and not a third time.
-    - *Which answer counts:* the second one for the findings the failure had stopped, and the first one for all others.
+    - *What:* the failed jobs, or those whose time was over, and those after them run once more in the same run, and
+      not a third time.
+    - *Which answer counts:* the second one for the findings that had missed their attempt, and the first one for all
+      others.
     - *What is reported:* both attempts, their cost, and every finding they decided differently. A wrong refutation
       that only the second attempt made on a finding decided before is named beside the verdict.
-- **A run finished if every job ended.** Findings that a tool stopped, contracts without a saved round and other gaps
+- **A finding that used up a time or memory limit had its attempt.** It stays undecided and does not count towards the
+  10%. The same holds for CBMC, ESBMC and the sanitizers: a search that used up its budget has ended. The report gives
+  the numbers of all three kinds: tool failures, never tried, limit used up.
+- **A run finished if every job ended.** Findings that missed their attempt, contracts without a saved round and other gaps
   are listed. They don't make a run unfinished, because the attempt counts as it is.
 - **If a run never finishes**, the decisions it did not reach count as undecided, and a note beside the verdict says so.
 - **The report lists every attempt of the Lean jobs**: how it ended, how long it took, its model calls and tokens, and
@@ -1220,7 +1241,7 @@ again, without seeing what the stopped attempt had decided.
   none, the report says "none recorded". An attempt that counts for nothing is not part of the cost per decision.
   `job_lean_fact_proof`, which proves facts about objects, counts as deciding and not as building models. These proofs
   were part of `job_lean_determination` before.
-- **The same holds for CBMC, ESBMC and the sanitizers.** A search that used up its budget has ended.
+- **All this also holds for CBMC, ESBMC and the sanitizers.**
 
 ### The command
 
@@ -1253,13 +1274,13 @@ The manifest (`appsec-review/formalization-scoring/1`) names the files. Paths ar
 - **Pipeline answers** come straight from the saved runs. A run has one bundle for each contract, and a list of the
   claims that no contract covers. The scorer checks every hash and record again. It refuses a run that is not named
   in `registry.json`, did not use its registered contracts, lacks a bundle, loses a claim or read a different version
-  of the published list. It also refuses a saved round if an earlier attempt at it had ended. The cost covers the whole
-  run. The output must still lie in its run folder. Otherwise the scorer cannot tell which attempts there were or which
+  of the published list. It also refuses a saved round if there is an earlier one, or if jobs before it ran again without
+  being allowed to. The cost covers the whole run. The output must still lie in its run folder. Otherwise the scorer cannot tell which attempts there were or which
   contracts the run was told to use, and a note beside the verdict says so.
 - **A run without a saved round** leaves every claim it read undecided. It has none if no contract got a model or if
   it never got that far. In the first case the job that saves rounds still ends, so the run counts as finished, and
-  the report gives the job's reasons. The scorer refuses to treat a run this way if it finds a saved round in the
-  run's folder.
+  the report gives the job's reasons. The scorer refuses to treat a run this way if it finds a saved round that
+  counts in the run's folder.
 - **Baseline answers** use one file per method and list (`appsec-review/formalization-answers/1`), with
   the outcome, the check answers, where the native failure started, and the cost. The outcome `not_tested` needs the
   reason `blocked` or `not_started`. Only CBMC, ESBMC and sanitizers can have it.
@@ -1392,3 +1413,6 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
 | 2026-12-23 | Published the entry list for the harder Smoke C++ cases and its hash. It repeats what the public contracts say and names no case. Rules, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
 | 2026-12-23 | At the coordinator's request: contracts may still change, so a script compares them with the entry list when a run is named, and the scorer refuses a run that read other contracts. Added `3e7054630` to the required commits. Said that the new job for proving facts counts as deciding. The DDNet sessions may give ESBMC the build image's headers, as the parallel job does. Rules for findings, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed, and no DDNet baseline session had started |
 | 2026-12-23 | At the coordinator's request: a run on Smoke C++ also needs a fix that is still to come, so that the separate builds of `app` and `gameserver` are taken into account. Until then the script refuses these runs. Labels, lists, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
+| 2026-12-23 | The pipeline now tells apart findings that it never tried because a job's time was over, and findings that used up a limit. The first kind is treated like a tool failure: it stays undecided, and counts towards the 10% that allow the failed jobs to run once more. The second kind had its attempt and does not count, as for CBMC and ESBMC. The report gives both numbers. Outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
+| 2026-12-23 | At the coordinator's request: five more commits are required, and three more fixes that are still to come. Saving a round decides nothing, so it may be repeated if nothing was saved, as long as no job before it runs again. Before, the first attempt that ended counted even if it had saved nothing. Outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
+| 2026-12-23 | At the coordinator's request: every run needs one more fix that is still to come, so that a wrong result confirms only a finding that reports one. The plan now says the same for the native tests of every baseline. Labels, lists, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |

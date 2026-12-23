@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
+from itertools import pairwise
 import json
 from pathlib import Path
 from typing import Any
@@ -17,11 +18,12 @@ from appsec_review.interchange import ProducerStatus
 ROUND_JOB, MODEL_JOB = "job_lean_round_record", "job_lean_model_generation"
 ENDED = frozenset({ProducerStatus.COMPLETED, ProducerStatus.COMPLETE, ProducerStatus.SUCCEEDED,
                    ProducerStatus.NOT_APPLICABLE, ProducerStatus.COMPLETED_WITH_GAPS})
-ALL_CLAIMS, STOPPED_CLAIMS, NO_CLAIM = "all", "stopped_by_a_tool", "none"
+ALL_CLAIMS, STOPPED_CLAIMS, NO_CLAIM = "all", "missed_attempt", "none"
 _LEAN = "job_lean_"
 _EVENTS = Path("data", "logs", "pipeline.jsonl")
 _SETTINGS = Path("data", "configuration", "resolved.json")
 _SUMMARY = Path("out", "lean_model_generation_tool_io", "summary.json")
+_ROUND = Path("out", "lean_run_record", "run.json")
 
 
 @dataclass(frozen=True, slots=True)
@@ -59,25 +61,30 @@ def attempt_folder(output: Path) -> Path | None:
 def read_attempts(rounds: Sequence[Path], jobs: Iterable[str] = ()) -> tuple[Attempt, ...]:
     """Every attempt of the jobs behind the saved rounds of one run, given in order as their attempt folders.
 
-    ``jobs`` are listed as well if no saved round could use them. A saved round is refused if an earlier
-    attempt at it had ended.
+    ``jobs`` are listed as well if no saved round could use them. A saved round is refused if an earlier one
+    exists, or if jobs before it ran again without a reason that the plan allows.
     """
     root = rounds[0].parents[2]
-    ended = [folder for folder in _attempts(rounds[0].parent) if _status(folder).get("terminal_status") in ENDED]
-    if ended[:len(rounds)] != list(rounds):
+    tried = _attempts(rounds[0].parent)
+    saved = [folder for folder in tried if saved_round(folder)]
+    if saved[:len(rounds)] != list(rounds):
         raise ValueError(f"{root.parent.name}: {', '.join(row.name for row in rounds)} of {ROUND_JOB} cannot count, "
-                         f"because the attempts that ended are {', '.join(row.name for row in ended) or 'none'}")
+                         f"because the attempts that saved a round are {', '.join(row.name for row in saved) or 'none'}")
+    if problem := _forbidden_repeat(tried[:tried.index(rounds[-1]) + 1], rounds[0]):
+        raise ValueError(f"{root.parent.name}: {problem}")
     used = [_behind(folder) for folder in rounds]
     names = {folder.parents[1].name for part in used for folder in part} | {row for row in jobs if row.startswith(_LEAN)}
     return _listed(root, names, used)
 
 
 def attempts_without_round(run: Path) -> tuple[Attempt, ...]:
-    """Every attempt of the Lean jobs of a run that saved no round. None of them left a decision that counts."""
+    """Every attempt of the Lean jobs of a run that saved no round that counts. None of them left a decision."""
     root = run / "jobs"
-    if any(_status(folder).get("terminal_status") in ENDED and (folder / "out/lean_run_record/run.json").is_file()
-           for folder in (root / ROUND_JOB).glob("*/attempt_*")):
-        raise ValueError(f"{run.name} has a saved round, so its answers come from there")
+    for instance in (root / ROUND_JOB).glob("*"):
+        tried = _attempts(instance)
+        first = next((folder for folder in tried if saved_round(folder)), None)
+        if first and not _forbidden_repeat(tried[:tried.index(first) + 1], first):
+            raise ValueError(f"{run.name} has a saved round, so its answers come from there")
     return _listed(root, {folder.name for folder in root.glob(f"{_LEAN}*")}, ())
 
 
@@ -95,12 +102,52 @@ def check_contracts(run: Path, target: str, contracts_dir: str, contracts_sha256
                          f"{used['contracts_dir']!r}, and registered with {target!r} and {contracts_dir!r}")
     for instance in sorted((run / "jobs" / MODEL_JOB).glob("*")):
         tried = _attempts(instance)
-        last = ([folder for folder in tried if _status(folder).get("terminal_status") in ENDED] or tried)[-1:]
+        last = ([folder for folder in tried if _ended(folder)] or tried)[-1:]
         if any(json.loads((folder / "claim.json").read_bytes())["input_identity"] != contracts_sha256 for folder in last):
             raise ValueError(f"{run.name} is no result: its contracts are not the ones compared with the entry list")
         if any((folder / _SUMMARY).is_file() and not json.loads((folder / _SUMMARY).read_bytes())["components"]
                for folder in last):
             raise ValueError(f"{run.name} is no result: it found no contract that it could use for its target")
+
+
+def _forbidden_repeat(tries: Sequence[Path], first: Path) -> str | None:
+    """Why the saved round ``first``, or a later one, cannot count: jobs before it ran again without being allowed to.
+
+    ``tries`` are the attempts of the round job, up to the last one that is asked about. Saving decides nothing, so
+    an attempt that ended without a saved round may be repeated by itself.
+    """
+    ended = [folder for folder in tries if _ended(folder)]
+    used = [_behind(folder) for folder in ended]
+    repeats = [number for number, (before, after) in enumerate(pairwise(used)) if _redone(before, after)]
+    if len(repeats) > 1:
+        return f"jobs before {ROUND_JOB} ran again more than once"
+    if any(number < ended.index(first) and not any(map(_asks_for_a_retry, used[number])) for number in repeats):
+        return (f"{ROUND_JOB} had ended without a saved round, but not because a tool had failed. "
+                "So the jobs before it must not run again")
+    return None
+
+
+def _redone(before: Iterable[Path], after: Iterable[Path]) -> bool:
+    """Whether a job that had ended has another attempt now. The job that saves the round is left aside."""
+    now = {folder.parent: folder for folder in after}
+    return any(_ended(folder) and now.get(folder.parent, folder) != folder
+               for folder in before if folder.parents[1].name != ROUND_JOB)
+
+
+def _asks_for_a_retry(attempt: Path) -> bool:
+    """Whether no contract got a model because a tool or the host failed. Only then does the model job say so."""
+    path = attempt / "gaps.jsonl"
+    return attempt.parents[1].name == MODEL_JOB and path.is_file() and any(
+        json.loads(line).get("retryable") for line in path.read_text(encoding="utf-8").splitlines())
+
+
+def _ended(attempt: Path) -> bool:
+    return _status(attempt).get("terminal_status") in ENDED
+
+
+def saved_round(attempt: Path) -> bool:
+    """Whether the attempt ended with a saved round. It can also end without one if there was nothing to save."""
+    return _ended(attempt) and (attempt / _ROUND).is_file()
 
 
 def _listed(root: Path, names: Iterable[str], used: Sequence[set[Path]]) -> tuple[Attempt, ...]:
@@ -170,9 +217,14 @@ def _model_calls(events: Path) -> dict[tuple[str, str], Counter[str]]:
 
 
 def ran_again(attempts: Iterable[Attempt]) -> tuple[str, ...]:
-    """The jobs of which a later attempt is used although an earlier one had ended."""
+    """The jobs of which a later attempt is used although an earlier one had ended.
+
+    Saving a round is not one of them. It decides nothing, and only an attempt that saved nothing may be repeated.
+    """
     passed, found = set[tuple[str, str]](), set[str]()
     for row in attempts:
+        if row.job_id == ROUND_JOB:
+            continue
         key = row.job_id, row.instance
         if row.counts_for == NO_CLAIM:
             passed |= {key} if row.ended else set()

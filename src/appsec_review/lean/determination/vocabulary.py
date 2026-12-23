@@ -132,9 +132,13 @@ class TypeForm(StrEnum):
 
 
 class AnswerKind(StrEnum):
+    """What a question about a library's object is answered with. A number has no upper limit."""
+
     TRUTH = "truth"
     NUMBER = "number"
     POINTER = "pointer"
+    BITS = "bits64"
+    DOUBLE = "double"
 
 
 class BoundarySource(StrEnum):
@@ -179,6 +183,14 @@ class RepresentationKind(StrEnum):
     LLVM_IR = "llvm_ir"
     CLANG_AST = "clang_ast"
     GOTO_PROGRAM = "goto_program"
+
+
+class RunEnding(StrEnum):
+    """How a call can end without undefined behaviour and without returning."""
+
+    NEVER_ENDS = "never_ends"
+    ABORTS = "aborts"
+    THROWS = "throws"
 
 
 class ModelErrorKind(StrEnum):
@@ -376,6 +388,7 @@ class UndecidedReason(StrEnum):
     SENSITIVITY_NOT_SHOWN = "sensitivity_not_shown"
     COUNTEREXAMPLE_NOT_REPRODUCED = "counterexample_not_reproduced"
     COUNTEREXAMPLE_NOT_FROM_ENTRY = "counterexample_not_from_entry"
+    EXCEPTION_MAY_BE_CAUGHT = "exception_may_be_caught"
     INPUT_LIMITS_NOT_ACCEPTED = "input_limits_not_accepted"
     COUNTEREXAMPLE_OUTSIDE_CLAIM = "counterexample_outside_claim"
     CONFLICTING_EVIDENCE = "conflicting_evidence"

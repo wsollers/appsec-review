@@ -61,6 +61,7 @@ from .expressions import (
     AFTER,
     BEFORE,
     BLOCK,
+    DOUBLE,
     ERRNO,
     KEYWORDS,
     MEM,
@@ -101,8 +102,8 @@ from .identity import SourceLocation
 from .inventory import FunctionFingerprint
 from .libraries import outside_id, without_type
 from .library_calls import LibraryCall
-from .library_module import LibraryModule, described_libraries, lean_modules, scope_with
-from .library_words import shared_glossary
+from .library_module import OBJECTS, LibraryModule, described_libraries, lean_modules, scope_with
+from .library_words import needs_objects, shared_glossary
 from .member_bounds import TEXT_TYPE, only_past_the_end, promises_bytes, unseen, why_out_of_bounds
 from .model import ModelFunction, ModelManifest, ModelParameter, ModelVariable, assumption_index
 from .outside import EXAMPLE, EXT, PREFIX, TERMINATE, Outside, Signature, ends_program, stop_name
@@ -115,6 +116,7 @@ from .vocabulary import (
     FunctionRole,
     ModelErrorKind,
     PropertyTemplate,
+    RunEnding,
     UndecidedReason,
 )
 
@@ -453,7 +455,7 @@ def read_question(chosen: Property, function: ModelFunction, contract: Component
         known = (*parameters, (named, "Ptr"))
     try:
         libraries = described_libraries(contract.libraries)
-        own, before, after = (scope_with(libraries, *row, variables=variables)
+        own, before, after = (scope_with(libraries, *row, variables=variables, functions=manifest.function_names)
                               for row in ((parameters,), (known,), (known, result)))
     except ExpressionError as error:
         raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE, str(error)) from error
@@ -538,6 +540,8 @@ def _signature(function: ModelFunction,
         if any(len(value_types(kind)) != 1 for _, kind in parameters):
             raise ExpressionError("a parameter has no single value")
         value_types(function.result_type or "")
+        if DOUBLE in (*(kind for _, kind in parameters), *value_types(function.result_type or "")):
+            raise ExpressionError(f"values of type CxxModel.{DOUBLE} are not supported")
     except ExpressionError as error:
         raise broken(f"cannot be used: {error}") from error
     result = str(function.result_type).replace("CxxModel.", "").strip()
@@ -589,7 +593,7 @@ def _outside_function(assumption: ExternalAssumption, generated: ExternalAssumpt
     for row in libraries:
         if assumption.library is not None and row.words.library_id == assumption.library.library_id:
             return LibraryCall.read(assumption.assumption_id, signature, callers, text, row.words, variables, code)
-    return Outside.read(assumption.assumption_id, signature, callers, text, variables, code)
+    return Outside.read(assumption.assumption_id, signature, callers, text, variables, code, manifest.function_names)
 
 
 def _behind(generated: ExternalAssumption, variables: Iterable[ModelVariable], manifest: ModelManifest) -> Code:
@@ -728,7 +732,7 @@ def render_statement(question: Question, *others: Question) -> LeanStatement:
     name = f"Determination.of_{last}_{hashlib.sha256(text.encode()).hexdigest()[:16]}"
     try:
         return LeanStatement(name, f"{name}.statement", _imports(questions), _source(questions, name),
-                             lean_modules(_libraries(questions)))
+                             lean_modules(_libraries(questions), shared=_only_shared(questions)))
     except ValueError as error:
         raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
                           f"the statement cannot be written down; use a shorter property ({error})") from error
@@ -740,7 +744,13 @@ def _libraries(questions: Iterable[Question]) -> tuple[LibraryModule, ...]:
 
 def _imports(questions: tuple[Question, ...]) -> tuple[str, ...]:
     libraries = [row.name for question in questions for row in question.libraries]
-    return tuple(dict.fromkeys(("CxxModel", *(row.module for row in questions), *libraries)))
+    shared = (OBJECTS,) if _only_shared(questions) else ()
+    return tuple(dict.fromkeys(("CxxModel", *(row.module for row in questions), *shared, *libraries)))
+
+
+def _only_shared(questions: tuple[Question, ...]) -> bool:
+    """Whether a condition uses a word such as ``string(p)``, which every library has, and none of a single library."""
+    return not _libraries(questions) and needs_objects(term for question in questions for term in _terms(question))
 
 
 def _terms(question: Question) -> tuple[Term, ...]:
@@ -918,6 +928,11 @@ _FAULTS = {
     ModelErrorKind.INVALID_POINTER_ARITHMETIC: "a pointer moved outside its object",
     ModelErrorKind.UNREACHABLE_EXECUTED: "reaching code declared unreachable",
     ModelErrorKind.CALLEE_PRECONDITION: "a call that breaks the conditions of the called function",
+}
+_ENDINGS = {
+    RunEnding.NEVER_ENDS: "a call that never ends",
+    RunEnding.ABORTS: "the program being stopped by an abort or a failed assertion",
+    RunEnding.THROWS: "an exception that leaves the function and that nothing in the program handles",
 }
 
 
@@ -1139,11 +1154,12 @@ def _claimed(question: Question, proposition: FrozenProposition, claim: Claim,
         if defined(claimed) is not None:
             yield ("If a number or pointer this reads from memory is missing, uninitialized or partial, the claim "
                    "is false.")
-    faults = " or ".join(_FAULTS[row] for row in proposition.claimed_error_kinds)
+    shown = [_FAULTS[row] for row in proposition.claimed_error_kinds]
+    shown += [_ENDINGS[row] for row in proposition.claimed_endings]
     missing = "the property above being false" if claimed is not None else ""
     endless = never_ends(claim, proposition.mapping.derived_failure)
     otherwise = "a call that never ends" if endless else "undefined behaviour"
-    yield f"The finding is taken to report: {' or '.join(filter(None, (missing, faults))) or otherwise}."
+    yield f"The finding is taken to report: {' or '.join(filter(None, (missing, *shown))) or otherwise}."
     if endless:
         yield ("The finding says, or could say, that a call never ends. Such a call makes the statement false as well, but no "
                "test can show one. So for that the statement can dismiss the finding, but not confirm it.")

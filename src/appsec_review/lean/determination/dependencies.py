@@ -357,7 +357,7 @@ def questions(proposition: FrozenProposition, state: DecisionState,
 
 
 def _run_dependencies(used: RunUse, proposition: FrozenProposition, state: DecisionState) -> list[Dependency]:
-    """What a native run adds: who can reach the function it started at, and with what."""
+    """What a native run adds: who can reach the function it started at, with what, and who catches its exception."""
     manifest, graph = state.manifest, state.graph
 
     def callers(item: str) -> Dependency:
@@ -377,6 +377,10 @@ def _run_dependencies(used: RunUse, proposition: FrozenProposition, state: Decis
                  _code(used.entry, manifest, graph), callers(used.entry),
                  Dependency(K.STATEMENT_CHECK, f"input_limits:{used.entry}",
                             NO_KNOWN_CALLER if not known else found.identity_sha256 if found else None)]
+    if used.thrown_from is not None:
+        rows.append(Dependency(K.UNCAUGHT_EXCEPTIONS, used.thrown_from, canonical_json_sha256([
+            [program.program_id, program.main_path, None if answer is None else answer.ends_at_once]
+            for program, answer in exception_answers(used.thrown_from, state)])))
     return rows
 
 

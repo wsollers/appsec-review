@@ -28,6 +28,7 @@ from typing import Any, Protocol
 from appsec_review.indexing.build_facts import classify_command
 from appsec_review.jobs.compiler_options import may_carry_macros_or_includes, split_code_loading_options
 
+from ..precompiled_headers import frontend_headers, split_forced_headers
 from .ast_reduce import SCHEMA as AST_SCHEMA
 from .buildctx import CONTAINER_ROOT, AcceptedBuilds, BuildUnit
 from .poc_execution_gate import guard_command_against_poc_execution
@@ -99,6 +100,7 @@ def derive(argv: Sequence[str], source: str, mode: str, names: Names, settings: 
 
     Returns the argv and the project flags that were dropped (they are recorded in compile.json).
     """
+    argv, forced = split_forced_headers(argv)
     container_source = f"{CONTAINER_ROOT}/{source}"
     out: list[str] = [argv[0]]
     captured, code_loading = split_code_loading_options(argv[1:])
@@ -130,7 +132,7 @@ def derive(argv: Sequence[str], source: str, mode: str, names: Names, settings: 
         out.append(item)
         index += 1
     poc = names.container(names.source)
-    out += _quote_flags(names)
+    out += [*_quote_flags(names), *frontend_headers(forced)]
     if names.synthesized_header:
         out += ["-include", names.container(names.synthesized_header)]
     if mode == "syntax":
@@ -147,6 +149,7 @@ def derive(argv: Sequence[str], source: str, mode: str, names: Names, settings: 
 
 def derive_ast(argv: Sequence[str], language: str, names: Names, settings: PocGenerationSettings) -> list[str]:
     """The AST command: the in-image reducer around clang, keeping only the flags that shape parsing."""
+    argv, forced = split_forced_headers(argv)
     recorded = PurePosixPath(argv[0]).name
     compiler = argv[0] if recorded.startswith("clang") else settings.build.ast_compilers[language]
     kept: list[str] = []
@@ -167,7 +170,7 @@ def derive_ast(argv: Sequence[str], language: str, names: Names, settings: PocGe
         if AST_ATTACHED.match(item):
             kept.append(item)
         index += 1
-    quote_inc = tuple(_quote_flags(names))
+    quote_inc = (*_quote_flags(names), *frontend_headers(forced))
     extra_inc = ("-include", names.container(names.synthesized_header)) if names.synthesized_header else ()
     return ["python3", names.container(names.reducer), "--source", names.container(names.source),
             "--project-root", CONTAINER_ROOT, "--", compiler, *kept, *quote_inc, *extra_inc, "-fsyntax-only",

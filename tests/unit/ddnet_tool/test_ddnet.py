@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib.util
 import json
+import os
 from pathlib import Path
 import subprocess
 import tomllib
@@ -87,17 +88,56 @@ def test_the_repository_configuration_still_accepts_every_override(ddnet, monkey
         assert f"tag = {json.dumps(ddnet.image_tag(name))}" in ddnet.config_text(name, document)
 
 
+@pytest.fixture
+def written(ddnet, tmp_path, monkeypatch):
+    """The path and text of the repository's own configuration for 20.2.1, ready to be loaded."""
+    monkeypatch.setattr(ddnet, "ROOT", ROOT)
+    path, pins, text = tmp_path / "ddnet.toml", tmp_path / "pins.toml", ddnet.config_text("20.2.1", ddnet.snapshots())
+    path.write_text(text)
+    pins.write_text(Path(os.environ["APPSEC_REVIEW_HOST_PINS"]).read_text().replace(
+        "[images]\n", f'[images]\n"{ddnet.image_tag("20.2.1")}" = "sha256:{"0" * 64}"\n', 1))
+    monkeypatch.setattr(ddnet, "config_path", lambda _: path)
+    monkeypatch.setattr(ddnet, "pins_path", lambda _: pins)
+    for variable in ("APPSEC_REVIEW_HOST_PINS", "PYTHONPATH", "PYTHONDONTWRITEBYTECODE"):
+        monkeypatch.setenv(variable, "")  # so that what load() sets is undone
+    monkeypatch.setattr(ddnet.sys, "path", [*ddnet.sys.path])
+    monkeypatch.setattr(ddnet.sys, "dont_write_bytecode", True)
+    return path, text
+
+
+def test_a_lean_run_adds_only_lean_models_and_esbmc_to_the_facts_jobs(ddnet, written):
+    facts, lean = ddnet.load("20.2.1"), ddnet.load("20.2.1", lean=True)
+    order = ddnet.job_order(lean, (ddnet.LEAN_JOB, ddnet.PUBLICATION_JOB))
+    assert sorted(order) == sorted([*facts.collection_graph, ddnet.LEAN_JOB, ddnet.ESBMC_JOB])
+    assert order.index("job_cpp_compiled_analysis") < order.index(ddnet.LEAN_JOB) < order.index("job_codeql_analysis")
+    assert order.index("job_codeql_analysis") < order.index(ddnet.ESBMC_JOB) < order.index(ddnet.PUBLICATION_JOB)
+    assert lean.job(ddnet.LEAN_JOB).settings["target"] == "ddnet"
+
+
+def test_a_lean_run_refuses_a_configuration_that_still_needs_a_model(ddnet, written):
+    path, text = written
+    header = "[jobs.job_inference_security_review.settings.models.triage]\n"
+    assert header + "enabled = false\n" in text
+    path.write_text(text.replace(header + "enabled = false\n", header))
+    with pytest.raises(SystemExit, match="would still use a model"):
+        ddnet.load("20.2.1", lean=True)
+
+
 @pytest.mark.parametrize(("argv", "expected"), [
     (["/x/.venv/bin/python", "/x/.venv/bin/appsec-review", "--config", "c", "start", "--target", "t"], True),
     (["python", "-B", "-X", "utf8", "-m", "appsec_review.cli", "resume", "r"], True),
     (["python", "-B", "tools/ddnet/ddnet.py", "facts", "20.2.1"], True),
     (["python", "tools/ddnet/ddnet.py", "github-scan", "20.2.1"], True),
     (["python", "tools/ddnet/ddnet.py", "history", "20.2.1"], True),
+    (["python", "tools/ddnet/ddnet.py", "job", "20.2.1", "job_project_build"], True),
+    (["python", "tools/ddnet/ddnet.py", "lean", "20.2.1"], True),
     (["python", "tools/ddnet/ddnet.py", "facts", "20.2.1", "--check"], False),
     (["python", "tools/ddnet/ddnet.py", "github-scan", "20.2.1", "--build-only"], False),
     (["appsec-review", "logs", "r"], False),
     (["bash", "start"], False),
-], ids=["start", "module-resume", "facts", "scan", "history", "check", "build-only", "logs", "unrelated"])
+    (["bash", "queue.sh", "python", "tools/ddnet/ddnet.py", "history", "20.2.1"], False),
+], ids=["start", "module-resume", "facts", "scan", "history", "job", "lean", "check", "build-only", "logs", "unrelated",
+        "queued"])
 def test_only_commands_that_start_work_count_as_an_active_run(ddnet, argv, expected):
     assert ddnet.starts_work(argv) is expected
 
@@ -138,8 +178,8 @@ def ready(ddnet, tmp_path, monkeypatch):
     document = ddnet.snapshots()
     monkeypatch.setattr(ddnet, "config_text", lambda *_: "current")
     ddnet.config_path(name).write_text("current")
-    monkeypatch.setattr(ddnet, "load", lambda _: SimpleNamespace(
-        resolved_json=b"{}", runtime=SimpleNamespace(runs_dir=tmp_path / "runs"), collection_graph={"job": ()}))
+    monkeypatch.setattr(ddnet, "load", lambda _, **__: SimpleNamespace(
+        resolved_json=b"{}", collection_only=True, runtime=SimpleNamespace(runs_dir=tmp_path / "runs"), collection_graph={"job": ()}))
     monkeypatch.setattr(ddnet, "verify_checkout", lambda path, entry: {"commit": entry["commit"]})
     monkeypatch.setattr(ddnet, "unavailable_images", lambda _: [])
     monkeypatch.setattr(ddnet, "active_reviews", lambda: [])
@@ -160,15 +200,15 @@ def test_history_runs_only_the_jobs_it_needs_in_order_in_one_run(ready, monkeypa
     from appsec_review.runtime import launch, runner
 
     config, launched = load_config(ROOT / "appsec-review.toml", profile="dev", collection_only=True), []
-    monkeypatch.setattr(ready.tool, "load", lambda _: config)
+    monkeypatch.setattr(ready.tool, "load", lambda _, **__: config)
     monkeypatch.setattr(runner, "JobRunner", lambda used: used)
     monkeypatch.setattr(launch, "launch_inputs", lambda job, *, target: target)
     monkeypatch.setattr(launch, "launch", lambda used, job, target, *, run_id: (
         launched.append((job.job_id, used is config, target, run_id))
         or {"run_id": "r1", "status": {"status": "SUCCEEDED"}}))
 
-    assert ready.tool.facts(ready.name, ready.document, True, history_only=True) == 0 and launched == []
-    assert ready.tool.facts(ready.name, ready.document, False, history_only=True) == 0
+    assert ready.tool.facts(ready.name, ready.document, True, ready.tool.HISTORY_JOB) == 0 and launched == []
+    assert ready.tool.facts(ready.name, ready.document, False, ready.tool.HISTORY_JOB) == 0
     assert ready.started == []
     target = ready.tool.checkout_path(ready.name)
     assert launched == [(job_id, True, target, None if index == 0 else "r1") for index, job_id in enumerate((

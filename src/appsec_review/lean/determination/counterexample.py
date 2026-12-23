@@ -23,7 +23,7 @@ import random
 import re
 import shutil
 from collections import Counter
-from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from hashlib import sha256
@@ -33,7 +33,7 @@ from typing import Any
 
 from appsec_review.lean.compare.inputs import Buffer, parameters
 from appsec_review.lean.compare.inputs import Case as Input
-from appsec_review.lean.compare.judge import Case, Run, judge, parse
+from appsec_review.lean.compare.judge import Case, Run, Verdict, ended_itself, judge, parse
 from appsec_review.lean.compare.run import ALLOCATION_LIMIT_MB, Comparer, Comparison, step_limit
 from appsec_review.lean.compare.variables import places, variables
 from appsec_review.lean.extract.capture import Capture, CaptureError, CompileUnit, capture
@@ -64,6 +64,7 @@ from .vocabulary import (
     ModelErrorKind,
     PropertyTemplate,
     ReproductionLevel,
+    RunEnding,
 )
 
 SUPPORT = Path(__file__).resolve().parent / "Counterexample.lean"
@@ -192,7 +193,8 @@ class Failure:
     """How the statement failed on one input.
 
     ``kind`` and ``place`` come from the native report when the native run failed where the model
-    did, and otherwise from the model. ``kind`` is null when only the property failed.
+    did, and otherwise from the model. ``kind`` is null when only the property failed. ``ending`` says
+    how the call ended if it neither returned nor had undefined behaviour.
     """
 
     kind: ModelErrorKind | None
@@ -200,6 +202,7 @@ class Failure:
     reproduced: bool
     observation: str
     memory_build: bool = False
+    ending: RunEnding | None = None
 
 
 def in_target(file: str, line: int) -> Place | None:
@@ -208,10 +211,25 @@ def in_target(file: str, line: int) -> Place | None:
 
 def target_place(report: Mapping) -> Place | None:
     """The innermost target line of a report. Frames in system headers belong to their caller."""
-    if report.get("file"):
-        return in_target(report["file"], int(report["line"]))
-    places = (in_target(file, line) for _, file, line in report.get("frames", ()))
-    return next((p for p in places if p), None)
+    lines = [(report["file"], int(report["line"]))] if report.get("file") else []
+    lines += [(file, line) for _, file, line in report.get("frames", ())]
+    return next((place for file, line in lines if (place := in_target(file, line))), None)
+
+
+def stop_place(report: Mapping, noreturn: Callable[[str], bool]) -> Place | None:
+    """The target line that made the program stop itself.
+
+    A failed check often calls a function of the target that prints a message and never returns. The
+    line that called it is the one that decided to stop.
+    """
+    rows = [(name, place) for name, file, line in report.get("frames", ()) if (place := in_target(file, line))]
+    place = next((place for name, place in rows if not noreturn(name)), rows[0][1] if rows else None)
+    return place if place is not None and place[1] else None
+
+
+def aborted(native: Run) -> bool:
+    """Whether the native program stopped itself in a way that is no regular exit."""
+    return native.status == "report" and native.report.get("tool") != "exit" and ended_itself(native.report)
 
 
 #: Addresses that differ from run to run. Small ones say something, such as an offset from null.
@@ -248,27 +266,50 @@ def used_null(native: Run, place: Place | None) -> bool:
     return place is not None and place in (null_crash(native), null_crash(native.memory))
 
 
+def _ended(run: Run, native: Run, verdict: Verdict, refused: bool, noreturn: Callable[[str], bool]) -> Failure:
+    """An input on which the model has no undefined behaviour and the statement is false."""
+    ending = {"threw": RunEnding.THROWS, "aborted": RunEnding.ABORTS}.get(run.status)
+    if refused:
+        return Failure(None, None, False, f"Memory ran out under the {ALLOCATION_LIMIT_MB} MB limit of the test, "
+                       "which says nothing about a real run.", ending=ending)
+    if verdict.result not in ("value", "error"):
+        return Failure(None, None, False, f"Not reproduced: {verdict.why or verdict.result}; {said(native)}.", ending=ending)
+    if ending is not RunEnding.ABORTS:
+        how = "threw the same exception" if ending else "gave the same result"
+        return Failure(None, None, True, f"The native run {how}, which breaks the property.", ending=ending)
+    if not aborted(native):
+        return Failure(None, None, False, "The program ended itself with a regular exit. The property rules that out, "
+                       "but it is neither an abort nor a wrong result.")
+    place = stop_place(native.report, noreturn)
+    if place is None:
+        return Failure(None, None, False, f"The native run also stopped, but it does not say where: {said(native)}.", ending=ending)
+    return Failure(None, place, True, f"The native run also stopped, which breaks the property: {said(native)}.", ending=ending)
+
+
 def examine(run: Run, relaxed: Run | None, native: Run, case: Case, claimed: Collection[ModelErrorKind],
-            use=lambda site: ACCESS) -> Failure:
+            use=lambda site: ACCESS, *, endings: Collection[RunEnding] = (), refused: bool = False,
+            noreturn: Callable[[str], bool] = lambda name: False) -> Failure:
     """Combine what the model and the native build did on an input that breaks the statement.
 
     The kind is the native one. The model checks bounds before overlap and AddressSanitizer the
     other way round, so for a call that breaks both rules the model's kind could name a failure
     that the native run never showed. ``use`` says how an element address at a site is used.
+    ``endings`` are the claimed ones, ``refused`` says that memory ran out in the model, and
+    ``noreturn`` tells which functions never return.
     """
     verdict = judge(native, run, relaxed, case)
     if run.status != "ub":
-        if run.status == "threw" and "bad_alloc" in run.detail:
-            return Failure(None, None, False, f"Memory ran out under the {ALLOCATION_LIMIT_MB} MB limit of the test, "
-                           "which says nothing about a real run.")
-        if verdict.result in ("value", "error"):
-            how = {"threw": "threw the same exception", "aborted": "also stopped"}.get(run.status, "gave the same result")
-            return Failure(None, None, True, f"The native run {how}, which breaks the property.")
-        return Failure(None, None, False, f"Not reproduced: {verdict.why or verdict.result}; {said(native)}.")
+        return _ended(run, native, verdict, refused, noreturn)
     # With "<kind> after <kind>", the model went on past a rule that no sanitizer checks.
     last = relaxed if relaxed is not None and " after " in verdict.why else run
     assert run.site is not None and last.site is not None
     here = case.locate(last.site)
+    if RunEnding.ABORTS in endings and last.kind == "trap" and aborted(native) and not refused:
+        # Checks often stop with a trap instruction, which the model takes for undefined behaviour.
+        place = stop_place(native.report, noreturn)
+        if place is not None and here and target_place(native.report) == in_target(*here):
+            return Failure(None, place, True, f"The native run also stopped, which breaks the property: {said(native)}.",
+                           ending=RunEnding.ABORTS)
     if K.NULL_DEREFERENCE in claimed and last.kind == "nonnullArg":
         place = target_place(native.report) if verdict.result == "error" else here and in_target(*here)
         if used_null(native, place):
@@ -304,6 +345,7 @@ class Answer:
     ``within`` says whether the input keeps the limits that the contract sets only for a confirmation.
     It is empty for a function without any. ``unset`` says that the statement is false only because it
     reads bytes that the input leaves unset: it holds, or does not apply, once they have a value.
+    ``refused`` says that a heap request in the run failed because of the limit that the test sets.
     """
 
     allowed: bool
@@ -313,6 +355,7 @@ class Answer:
     relaxed: Run | None = None
     within: bool | None = None
     unset: bool = False
+    refused: bool = False
 
     @property
     def false(self) -> bool:
@@ -399,7 +442,7 @@ def read_answers(lines: Iterable[str]) -> dict[str, Answer]:
                 unset.add(cid[:-1])
         else:
             out[cid] = Answer(allowed[0] == "1", holds == "1", tuple(c == "1" for c in occurs[:-1]), run,
-                              within=allowed[1] == "1" if len(allowed) > 1 else None)
+                              within=allowed[1] == "1" if len(allowed) > 1 else None, refused=occurs[-1] == "!")
     return {cid: replace(a, relaxed=again.get(cid), unset=cid in unset) for cid, a in out.items()}
 
 
@@ -582,12 +625,16 @@ class Question:
     @property
     def endless(self) -> bool:
         """Whether the claim is that a call never ends. Its statement also says that every allowed call does."""
-        frozen = self.proposition
-        return frozen.property.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR and not frozen.claimed_error_kinds
+        return not self.claimed and self.endings == {RunEnding.NEVER_ENDS}
 
     @property
     def claimed(self) -> frozenset[ModelErrorKind]:
         return frozenset(self.proposition.claimed_error_kinds)
+
+    @property
+    def endings(self) -> frozenset[RunEnding]:
+        """How the claim says a call ends, if not by a return or undefined behaviour."""
+        return frozenset(self.proposition.claimed_endings)
 
     @property
     def folder(self) -> Path:
@@ -934,9 +981,18 @@ class _Runs(_Asked):
         if answer.run.status == "fuel":
             went_on = f"The model was still running after {self.rounds} rounds of a loop"
             if native.status == "report" and native.report.get("code") == TIME_USED:
-                return Failure(None, None, True, f"{went_on}, and the native run used up its 5 seconds of processor time.")
-            return Failure(None, None, False, f"Not reproduced: {went_on[0].lower()}{went_on[1:]}; {said(native)}.")
-        return examine(answer.run, answer.relaxed, native, self.context(cid), self.question.claimed, self.use)
+                return Failure(None, None, True, f"{went_on}, and the native run used up its 5 seconds of processor time.",
+                               ending=RunEnding.NEVER_ENDS)
+            return Failure(None, None, False, f"Not reproduced: {went_on[0].lower()}{went_on[1:]}; {said(native)}.",
+                           ending=RunEnding.NEVER_ENDS)
+        return examine(answer.run, answer.relaxed, native, self.context(cid), self.question.claimed, self.use,
+                       endings=self.question.endings, refused=answer.refused, noreturn=self.noreturn)
+
+    def noreturn(self, name: str) -> bool:
+        """Whether every file that knows a function says that it never returns."""
+        known = [m for m in (unit.module for unit in self.comparer.library.project.units.values())
+                 if (found := m.resolve(name)) in m.defines or found in m.declares]
+        return bool(known) and all("noreturn" in m.function_attributes(name) for m in known)
 
     def differences(self) -> tuple[list[str], list[str]]:
         """The inputs on which the native run differs from the only run of the model, and from each of several.
@@ -965,9 +1021,14 @@ class _Runs(_Asked):
             return answer.run.status == "fuel" and not answer.unset
         if not answer.broken:
             return False
-        if answer.run.status != "ub":
-            template = self.question.proposition.property.template
-            return self.start == self.question.start and template is not PropertyTemplate.NO_UNDEFINED_BEHAVIOR
+        endings, status = self.question.endings, answer.run.status
+        if RunEnding.ABORTS in endings and (status == "aborted" or answer.run.kind == "trap"):
+            return not answer.refused
+        if status != "ub":
+            # Nothing says where an exception or a wrong result came from, so only this function's own count.
+            plain = self.question.proposition.property.template is not PropertyTemplate.NO_UNDEFINED_BEHAVIOR
+            counts = {"ok": plain, "threw": RunEnding.THROWS in endings}.get(status, False)
+            return counts and not answer.refused and self.start == self.question.start
         runs = [r for r in (answer.run, answer.relaxed) if r is not None and r.status == "ub"]
         lines = {(p.path, n) for p in self.question.claim.locations if p.start_line
                  for n in range(p.start_line, (p.end_line or p.start_line) + 1)}
@@ -980,7 +1041,15 @@ class _Runs(_Asked):
                 return True
         return False
 
-    def site(self, place: Place | None) -> SourceLocation | None:
+    def site(self, failure: Failure) -> SourceLocation | None:
+        """Where it failed. Of an exception only the function that let it out is known."""
+        if failure.ending is RunEnding.THROWS:
+            row = next(f for f in self.question.functions if f.function_id == self.start.function_id)
+            return SourceLocation(row.source_path, row.start_line, row.end_line,
+                                  function=row.qualified_name) if row.source_path else None
+        return self.location(failure.place)
+
+    def location(self, place: Place | None) -> SourceLocation | None:
         if place is None:
             return None
         path, line = place
@@ -1171,8 +1240,8 @@ def _best(runs: _Runs, failures: Mapping[str, Failure], log_sha256: str) -> tupl
     rows = []
     for cid, failure in failures.items():
         example = Counterexample(question.proposition.ref.sha256, runs.values(cid), True, failure.kind,
-                                 runs.site(failure.place), log_sha256, runs.reproduction(failure),
-                                 version=question.version, satisfies_limits=runs.answers[cid].within)
+                                 runs.site(failure), log_sha256, runs.reproduction(failure), version=question.version,
+                                 satisfies_limits=runs.answers[cid].within, ending=failure.ending)
         matches = counterexample_matches(question.claim, question.proposition, example)
         rows.append(((not (failure.reproduced and matches), not failure.reproduced, not matches,
                       runs.answers[cid].within is False, runs.size(cid), cid), example))
@@ -1190,6 +1259,8 @@ def _from_entry(question: Question, budget: Budget, example: Counterexample,
     the unchanged example with the reasons. A run that breaks the limits of its entry is used only when
     no other was found, and the reasons then say so.
     """
+    if example.ending is RunEnding.THROWS:
+        return example, ("a native run does not say where an exception was thrown, so none was followed from an entry",), ()
     library, notes = question.comparer.library, []
     beyond: tuple[Counterexample, tuple[Path, ...]] | None = None
     for n, entry in enumerate(question.entries):
@@ -1217,7 +1288,8 @@ def _from_entry(question: Question, budget: Budget, example: Counterexample,
         broke_limits = False
         for cid in runs.native:
             failure, within = runs.failure(cid), runs.answers[cid].within
-            if failure.reproduced and (failure.kind, runs.site(failure.place)) == (example.model_error, example.site):
+            if failure.reproduced and (failure.kind, failure.ending, runs.site(failure)) == (
+                    example.model_error, example.ending, example.site):
                 native = runs.reproduction(failure)
                 inputs = ", ".join(f"{v.name} = {v.value}" for v in runs.values(cid) if v.name != "case")
                 said = f"{native.observation} Called from {entry.function_id} with {inputs}; case {cid} in the log."
@@ -1243,7 +1315,7 @@ def _outside(runs: _Runs, log_sha256: str) -> Counterexample | None:
             continue
         kinds, here = MODEL_KINDS[a.run.kind], runs.locate(a.run.site)
         kind = one_kind(kinds & runs.use(a.run.site) if kinds == ACCESS else kinds, question.claimed)
-        site = runs.site(here and in_target(*here))
+        site = runs.location(here and in_target(*here))
         example = Counterexample(question.proposition.ref.sha256, runs.values(cid), False, kind, site, log_sha256, None,
                                  version=question.version)
         if kind is not None and counterexample_matches(question.claim, question.proposition, example):
@@ -1374,7 +1446,7 @@ def attempt(question: Question, edit: Edit, comparer: Comparer, original: Iterab
         return Attempt(edit, "not reproduced as claimed", example.native.observation, version), None
     return Attempt(edit, "fails as claimed", example.native.observation, version), SensitivityCheck(
         question.proposition.statement_sha256, edit.kind, None, f"{edit.path}:{edit.line}: {edit.what}"[:2000],
-        digest, True, example.model_error, example.native, log_sha256)
+        digest, True, example.model_error, example.native, log_sha256, ending=example.ending)
 
 
 def edits(question: Question, budget: Budget) -> Iterator[Edit]:
@@ -1383,7 +1455,7 @@ def edits(question: Question, budget: Budget) -> Iterator[Edit]:
     paths = {f.source_path for f in question.functions if f.source_path is not None and f.outside is None}
     files = {path: (root / path).read_text("utf-8", "surrogateescape") for path in sorted(paths)}
     yield from islice(candidate_edits(files, question.functions, question.claim.locations,
-                                      question.proposition.claimed_error_kinds, question.endless), budget.edits)
+                                      question.proposition.claimed_error_kinds, question.endings), budget.edits)
 
 
 def sensitivity(question: Question, budget: Budget = Budget()) -> SensitivityResult:  # noqa: B008

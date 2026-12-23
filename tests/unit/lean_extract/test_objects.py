@@ -148,6 +148,82 @@ def test_describing_objects_together_loses_no_change(
         assert set(exact.unclear) <= set(got.unclear)
 
 
+PAIR = """define {ptr, i64} @look_up(ptr %source) {
+entry:
+  %whole = insertvalue {ptr, i64} undef, ptr %source, 0
+  %pair = insertvalue {ptr, i64} %whole, i64 4, 1
+  ret {ptr, i64} %pair
+}
+define i32 @main() {
+entry:
+  %one = alloca i32, align 4
+  %two = alloca i32, align 4
+  %pair = call {ptr, i64} @look_up(ptr %one)
+  store i32 1, ptr %WRITTEN, align 4
+  ret i32 0
+}
+"""
+
+
+@pytest.mark.parametrize("text", ["initialized(result.1, 4)", "initialized(source, 4)"])
+@pytest.mark.parametrize(("written", "how"), [("one", {"create", "write"}), ("two", {"create"})])
+def test_a_function_that_returns_two_values_can_keep_a_fact(tmp_path: Path, text: str, written: str, how: set) -> None:
+    changes = Changes(objects(tmp_path, TARGET + PAIR.replace("WRITTEN", written), ["look_up"]))
+    found = changes.about([Listed("look_up", text)])
+    assert {name: set(ways) for name, ways in found.changes.items()} == {"main": how}
+
+
+NULL = """@slot = global ptr null, align 8
+define void @set(ptr %object, ptr %to) {
+entry:
+  store ptr %to, ptr %object, align 8
+  ret void
+}
+define i32 @main() {
+entry:
+  %object = alloca [2 x ptr], align 8
+  call void @set(ptr %object, ptr null)
+  %to = load ptr, ptr %object, align 8
+  %field = getelementptr inbounds i8, ptr %to, i64 4
+  store i32 1, ptr %field, align 4
+  call void %to()
+  ret i32 0
+}
+"""
+
+
+def test_an_address_that_can_only_be_null_is_known_and_one_that_nothing_sets_is_not(tmp_path: Path) -> None:
+    assert not objects(tmp_path, TARGET + NULL, []).blind()
+    unset = NULL.replace("  call void @set(ptr %object, ptr null)\n", "")
+    assert len(objects(tmp_path, TARGET + unset, []).blind()["main"]) == 2
+
+
+THREAD = """@_ZTVNSt6thread6_StateE = external constant { [5 x ptr] }, align 8
+declare void @_ZdlPv(ptr)
+define i32 @main() {
+entry:
+  %state = call ptr @_Znwm(i64 16)
+  %own = alloca i32, align 4
+  %kept = getelementptr inbounds i8, ptr %state, i64 8
+  store ptr %own, ptr %kept, align 8
+  store ptr getelementptr inbounds ({ [5 x ptr] }, ptr @_ZTVNSt6thread6_StateE, i32 0, i32 0, i32 2), ptr %state, align 8
+  %table = load ptr, ptr %state, align 8
+  %entry1 = getelementptr inbounds ptr, ptr %table, i64 1
+  %deleting = load ptr, ptr %entry1, align 8
+  call void %deleting(ptr %state)
+  ret i32 0
+}
+declare ptr @_Znwm(i64)
+"""
+
+
+def test_the_virtual_functions_of_a_library_class_are_known(tmp_path: Path) -> None:
+    solved = objects(tmp_path, TARGET + THREAD, [])
+    assert not solved.lost and not solved.blind()
+    assert "_ZNSt6thread6_StateD0Ev" in set().union(*solved.targets.values())
+    assert not any(thing.escaped for thing in solved.things.values())
+
+
 PARAMETERS = """define void @f(ptr %this, i32 %s.coerce, i64 %s.coerce1, i32 %0, ptr %fuel, i1 %a.b, double %x) {
 entry:
   ret void

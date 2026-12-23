@@ -30,7 +30,6 @@
   },
   "outside": {
     "_ZNK8nlohmann4json3getIlEET_v": "i64 (ptr)",
-    "_ZNSt13runtime_errorC2EPKc": "void (ptr, ptr)",
     "_ZNSt12out_of_rangeC1EPKc": "void (ptr, ptr)",
     "_ZNSt12out_of_rangeC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE": "void (ptr, ptr)"
   }

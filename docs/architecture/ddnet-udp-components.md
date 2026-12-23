@@ -65,14 +65,14 @@ other component uses them.
 | | Component | Files | Functions | With a model | Contract |
 |---|---|---|---|---|---|
 | 1 | `codec`: variable-length integers, packer and unpacker | `compression`, `packer` | 23 | 23 | [published](../../data/lean/components/ddnet-udp-codec-20.2.1.json) |
-| 2 | `packet`: packet and chunk headers, Huffman coding, tokens of connectionless packets, 0.7 control messages | `network.cpp`, `huffman`, `protocolglue`, part of `network.h` | 49 | 46 | [published](../../data/lean/components/ddnet-udp-packet-20.2.1.json) |
-| 3 | `message-id`: numbers and UUIDs of messages | `uuid_manager`, `protocol_ex` | 25 | 18 | [published](../../data/lean/components/ddnet-udp-message-id-20.2.1.json) |
-| 4 | `snapshot`: game state snapshots and the differences between them | `snapshot` | 58 | 49 | [published](../../data/lean/components/ddnet-udp-snapshot-20.2.1.json) |
-| 5 | `connection`: one peer's connection, resending, ring buffer | `network_conn`, `ringbuffer` | 79 | 54 | [published](../../data/lean/components/ddnet-udp-connection-20.2.1.json) |
-| 6 | `server`: the server socket and its connections | `network_server` | 41 | 29 | not yet (T2c) |
-| 7 | `client`: the client socket and STUN | `network_client`, `network_stun` | 37 | 31 | not yet (T1e) |
-| 8 | `console`: the TCP remote console | `network_console`, `network_console_conn` | 24 | 20 | [published](../../data/lean/components/ddnet-udp-console-20.2.1.json) |
-| 9 | `client-buffers`: the copies of the ring buffer template that the client's console, chat and graphs use | part of `ringbuffer.h` | 43 | 26 | not yet |
+| 2 | `packet`: packet and chunk headers, Huffman coding, tokens of connectionless packets, 0.7 control messages | `network.cpp`, `huffman`, `protocolglue`, part of `network.h` | 49 | 49 | [published](../../data/lean/components/ddnet-udp-packet-20.2.1.json) |
+| 3 | `message-id`: numbers and UUIDs of messages | `uuid_manager`, `protocol_ex` | 25 | 25 | [published](../../data/lean/components/ddnet-udp-message-id-20.2.1.json) |
+| 4 | `snapshot`: game state snapshots and the differences between them | `snapshot` | 58 | 58 | [published](../../data/lean/components/ddnet-udp-snapshot-20.2.1.json) |
+| 5 | `connection`: one peer's connection, resending, ring buffer | `network_conn`, `ringbuffer` | 79 | 79 | [published](../../data/lean/components/ddnet-udp-connection-20.2.1.json) |
+| 6 | `server`: the server socket and its connections | `network_server` | 41 | 41 | not yet (T2c) |
+| 7 | `client`: the client socket and STUN | `network_client`, `network_stun` | 37 | 37 | not yet (T1e) |
+| 8 | `console`: the TCP remote console | `network_console`, `network_console_conn` | 24 | 24 | [published](../../data/lean/components/ddnet-udp-console-20.2.1.json) |
+| 9 | `client-buffers`: the copies of the ring buffer template that the client's console, chat and graphs use | part of `ringbuffer.h` | 43 | 43 | not yet |
 
 The counts are those of `udp-functions-20.2.1.json`, which lists every function. The
 [work plan](../plans/lean-vulnerability-determination.md) lists the work items named in the last column.
@@ -225,19 +225,12 @@ counterexample has to respect it, but a proof cannot use it.
 
 ## What cannot be modeled yet
 
-91 of the 312 functions outside `console` and `client-buffers` have no usable model. No network datagram
-reaches those two. A function can need several of these.
+Every function in the table has a model. Two things can still leave a finding undecided:
 
-| Missing in the generator | Functions that need it | Where |
-|---|---|---|
-| Calls through a function pointer | 46 | Ring buffer callback, the server's callbacks, comparison functions for sorting |
-| Global variables that change | 48 | Huffman coder and log files of `CNetBase`: everything that sends or unpacks a packet. Configuration, UUID manager |
-| Loading a pair of 64-bit values | 13 | UUIDs and MD5 sums returned by value |
-| Recursion | 10 | Building the Huffman tree, extended item types of snapshots |
-| A compiler intrinsic that counts zero bits | 8 | `std::to_chars` in `str_format` |
-| Integers converted to pointers | 3 | Setting up the Huffman coder |
-| Global variables of the C++ library | 3 | Sorting in the Huffman coder |
-| Structures passed by value to outside functions | 2 | Creating sockets |
+- **Calls through a stored function pointer:** The ring buffer and the server call functions whose addresses were
+  stored earlier. No contract field can name these functions yet, so the model stops at such a call.
+- **Contents of global variables:** A condition can name a variable, but the contracts do not say yet what the
+  configuration holds or whether the files of the network log are open.
 
 ## Regenerating
 

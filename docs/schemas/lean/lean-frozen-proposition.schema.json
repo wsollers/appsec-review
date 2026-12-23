@@ -123,7 +123,7 @@
       "items": {
         "type": "string",
         "minLength": 1,
-        "maxLength": 10000,
+        "maxLength": 40000,
         "pattern": "\\S"
       },
       "description": "The statement in words, worked out by code from its parts."
@@ -148,6 +148,21 @@
       },
       "uniqueItems": true,
       "description": "Compiled versions of the same source function, besides function_id, that the statement also covers."
+    },
+    "claimed_endings": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 3,
+      "items": {
+        "type": "string",
+        "enum": [
+          "never_ends",
+          "aborts",
+          "throws"
+        ]
+      },
+      "uniqueItems": true,
+      "description": "How a call ends in the reported failure, if not by returning or at a fault. Code derives it from the rule or the failure classes. Left out when empty."
     }
   },
   "$defs": {

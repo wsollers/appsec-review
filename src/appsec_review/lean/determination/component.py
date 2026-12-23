@@ -113,7 +113,7 @@ class FactWording:
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> FactWording:
         read = Fields(raw, where)
-        result = cls(read.identifier("function_id"), read.text("lean_expr"),
+        result = cls(read.identifier("function_id"), read.expression("lean_expr"),
                      read.optional("object", read.lean_name), read.optional("apart_by", read.identifier))
         read.done()
         if (result.object is None) != (result.apart_by is None):
@@ -225,7 +225,7 @@ class ExternalAssumption:
             read.identifier("assumption_id"), read.enum("kind", AssumptionKind),
             read.text("statement"), read.enum("guarantor", Guarantor),
             read.text("guarantor_detail", 500), read.enum("formal_role", FormalRole),
-            read.optional("lean_expr", read.text), read.enum("origin", AuthorKind),
+            read.optional("lean_expr", read.expression), read.enum("origin", AuthorKind),
             read.scalars("source_refs", "text", limit=64), read_dependencies(read, "describes"),
             read.optional("keepers", lambda name: FactKeepers.from_mapping(read.take(name), f"{where}.{name}")),
             read.optional("library", lambda name: LibrarySource.from_mapping(read.take(name), f"{where}.{name}")),
@@ -329,7 +329,7 @@ class Precondition:
     def from_mapping(cls, raw: object, where: str) -> Precondition:
         read = Fields(raw, where)
         result = cls(read.identifier("precondition_id"), read.text("statement"),
-                     read.optional("lean_expr", read.text),
+                     read.optional("lean_expr", read.expression),
                      read.scalars("assumption_ids", "identifier", limit=64, minimum=1),
                      read.optional("confirms_only", read.boolean) or False)
         read.done()
@@ -688,10 +688,13 @@ class ComponentContract(Document):
 
     @property
     def always_used(self) -> frozenset[str]:
-        """The assumptions that every decision rests on, because nothing says which functions need them."""
-        named = {item for row in self.assumptions for item in row.limits}
+        """The assumptions that every decision rests on, because nothing says which functions need them.
+
+        Only the limits of a library file are left out, which exist for the descriptions that name them. An assumption
+        of the contract itself stays even when a description names it too, because other decisions may need it.
+        """
         return frozenset(row.assumption_id for row in self.assumptions
-                         if row.formal_role is FormalRole.AMBIENT and row.assumption_id not in named)
+                         if row.formal_role is FormalRole.AMBIENT and not row.assumption_id.startswith(LIMIT_PREFIX))
 
     def library(self, library_id: str) -> LibraryUse | None:
         return next((row for row in self.libraries if row.library_id == library_id), None)

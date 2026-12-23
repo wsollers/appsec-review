@@ -16,9 +16,10 @@ from appsec_review.lean.determination.bundle import save_bundle
 from appsec_review.lean.determination.claims import Claim, SourceLocation
 from appsec_review.lean.determination.component import ExternalAssumption, FactKeepers
 from appsec_review.lean.determination.dependencies import Grounds
+from appsec_review.lean.determination.facts import NOT_ATTEMPTED
 from appsec_review.lean.determination.identity import Cost, Dependency, OutsideSource
 from appsec_review.lean.determination.model import BoundaryBody, BoundaryFunction, ReturnReason
-from appsec_review.lean.determination.result import ScriptedAnswer
+from appsec_review.lean.determination.result import FactUse, ScriptedAnswer
 from appsec_review.lean.determination.rounds import RoundItem
 from appsec_review.lean.determination.run_record import GapCount, JobState, save_run
 from appsec_review.lean.determination.statement_check import index_checks, outside_answer_task
@@ -1034,7 +1035,7 @@ def test_run_that_ended_without_a_model_is_finished_and_says_why(tmp_path: Path)
     scored = scored_on(found)
     assert not any("did not finish" in note for note in scored["verdicts"]["value"]["notes"])
     text = render({**scored, "corrections": []})
-    assert "finished. It saved no round, so all its claims are undecided." in text
+    assert "finished. It saved no round that counts, so all its claims are undecided." in text
     assert "Reasons given: packets got no model; codec got no model." in text
 
 
@@ -1096,7 +1097,7 @@ def test_planted_tests_name_the_models_and_count_only_for_the_agent_that_was_ask
         model: str, prompt: str, says: str) -> None:
     checker = {"provider": "cli", "model": model, "prompt_sha256": sha(prompt)}
     state = {"run_id": "run-1", "attempt": None, "follows": None, "finished": True, "unfinished_jobs": [],
-             "contracts_without_round": [], "claims_stopped_by_a_tool": 0, "gaps": {}, "commits": ["c0ffee123456"],
+             "contracts_without_round": [], "claims_cut_off": {}, "gaps": {}, "commits": ["c0ffee123456"],
              "attempts": [], "ran_again": [], "written_by": ["claude-opus-5.6"], "checked_by": [checker]}
     rows = group(20, 20, 12)
     found = score([FindingSet("L", "ddnet", "fix_history", 0, tuple(rows), {
@@ -1189,7 +1190,41 @@ def test_job_that_ran_again_after_it_had_ended_is_reported(tmp_path: Path) -> No
     assert "had already ended ran again" in scored_on(found)["verdicts"]["value"]["notes"][-1]
 
 
-def test_second_attempt_counts_only_for_what_a_tool_had_stopped(tmp_path: Path) -> None:
+def test_a_round_may_be_saved_later_if_no_job_before_it_ran_again(tmp_path: Path) -> None:
+    target = Target()
+    row = claim(target)
+    made = make_run(target, (row,), (), (no_contract(row),))
+
+    def saved_after(name: str, *first: str, checks: tuple[int, int], retry: bool = False) -> dict[str, Any]:
+        """The run whose first attempt to save a round ended without one."""
+        run = tmp_path / name / made.saved.record.run_id
+        gaps = attempt(run, "job_lean_model_generation", 1, "COMPLETED_WITH_GAPS") / "gaps.jsonl"
+        gaps.write_text(json.dumps({"retryable": retry}) + "\n", encoding="utf-8")
+        for number, status in enumerate(first, 1):
+            attempt(run, CHECK, number, status, job_lean_model_generation=1)
+        attempt(run, ROUND, 1, "COMPLETED_WITH_GAPS", **{CHECK: checks[0]})
+        entry = saved_in(attempt(run, ROUND, 2, "SUCCEEDED", **{CHECK: checks[1]}), made)
+        [state] = read_runs("list-1", named(made), [entry], tmp_path).runs
+        return state
+
+    state = saved_after("only saved again", "SUCCEEDED", checks=(1, 1))
+    assert state["ran_again"] == []
+    assert [(part["attempt_id"], part["counts_for"]) for part in state["attempts"] if part["job_id"] == ROUND] == [
+        ("attempt_0001", "none"), ("attempt_0002", "all")]
+    assert saved_after("had not ended", "FAILED", "SUCCEEDED", checks=(1, 2))["ran_again"] == []
+    assert saved_after("a tool had failed", "SUCCEEDED", "SUCCEEDED", checks=(1, 2), retry=True)["ran_again"] == [CHECK]
+    with pytest.raises(ValueError, match="must not run again"):
+        saved_after("decided again", "SUCCEEDED", "SUCCEEDED", checks=(1, 2))
+
+    run = tmp_path / "decided again" / made.saved.record.run_id
+    intake = attempt(run, "job_lean_claim_intake", 1, "SUCCEEDED")
+    took_in(intake, target, row)
+    found = read_runs("list-1", named(made), [{"claims": str(intake / "out")}], tmp_path)
+    assert (found.rows["V-1"].reason, found.runs[0]["finished"]) == ("no_saved_round", True)
+    assert "a round saved later does not count" in render({**scored_on(found), "corrections": []})
+
+
+def test_second_attempt_counts_only_for_what_missed_the_first(tmp_path: Path) -> None:
     target = Target()
     kept, loose = claim(target), claim(target, claim_id="V-3")
     lost = claim(target, claim_id="V-2", statement="parse reads the byte after the last field.")
@@ -1217,7 +1252,7 @@ def test_second_attempt_counts_only_for_what_a_tool_had_stopped(tmp_path: Path) 
     assert {key: row.outcome for key, row in both.rows.items()} == {
         "V-1": "refuted", "V-2": "refuted", "V-3": "undecided"}
     assert both.second["V-1"].outcome == "confirmed" and both.stopped == {"V-2"}
-    assert [part["counts_for"] for part in both.runs[0]["attempts"]] == ["all", "stopped_by_a_tool"] * 2
+    assert [part["counts_for"] for part in both.runs[0]["attempts"]] == ["all", "missed_attempt"] * 2
     assert both.build is not None and once.build is not None and both.total is not None and once.total is not None
     assert both.build == once.build  # The model was made once.
     fresh = sum(item.cost.wall_ms for item in second.bundle(target.component).record.items
@@ -1226,8 +1261,8 @@ def test_second_attempt_counts_only_for_what_a_tool_had_stopped(tmp_path: Path) 
 
     scored = scored_on(both)
     assert [(row["finding_id"], row["first"], row["second"], row["counts"]) for row in scored["lists"][0]["second_attempt"]] == [
-        ("V-1", "refuted", "confirmed", "first"), ("V-2", "stopped by a tool", "refuted", "second")]
-    assert "counts for the 1 claim that the failure had stopped" in scored["verdicts"]["value"]["notes"][-1]
+        ("V-1", "refuted", "confirmed", "first"), ("V-2", "missed its attempt", "refuted", "second")]
+    assert "counts for the 1 claim that had missed the first one" in scored["verdicts"]["value"]["notes"][-1]
     assert "| V-1 | not real | refuted | confirmed | first |" in render({**scored, "corrections": []})
 
     with pytest.raises(ValueError, match="cannot count"):
@@ -1236,21 +1271,33 @@ def test_second_attempt_counts_only_for_what_a_tool_had_stopped(tmp_path: Path) 
         read_runs("list-1", named(first), [*entries, entries[1]], tmp_path)
 
 
-@pytest.mark.parametrize(("stopped", "enough"), ((1, False), (2, True)))
-def test_second_attempt_needs_a_tenth_of_the_covered_claims(tmp_path: Path, stopped: int, enough: bool) -> None:
-    """Of 21 claims, one has no contract. Two of the 20 others are a tenth."""
+@pytest.mark.parametrize(("second", "problem", "enough", "says"), [
+    (V.UndecidedReason.INCOMPLETE_CLAIM, None, False, None),
+    (V.UndecidedReason.TOOL_FAILURE, None, True, "Claims that a failed tool stopped: 2."),
+    (V.UndecidedReason.NOT_REACHED, None, True, "Claims that were never tried, or that need a fact that was never tried: 1."),
+    (V.UndecidedReason.RESOURCE_LIMIT, None, False, None),
+    (V.UndecidedReason.INTERNAL_FACT_NOT_PROVED, NOT_ATTEMPTED, True, "a fact that was never tried: 1."),
+    (V.UndecidedReason.INTERNAL_FACT_NOT_PROVED, "Lean refused the proof", False, None),
+], ids=["one", "two-failures", "never-reached", "limit-used-up", "fact-never-tried", "fact-tried"])
+def test_second_attempt_needs_a_tenth_of_the_covered_claims_without_an_attempt(
+        tmp_path: Path, second: V.UndecidedReason, problem: str | None, enough: bool, says: str | None) -> None:
+    """Of 21 claims, one has no contract. A tool failed on one of the 20 others, and two are a tenth."""
     target = Target()
     rows = tuple(claim(target, claim_id=f"V-{number}") for number in range(21))
-    reasons = (V.UndecidedReason.NO_COMPONENT_CONTRACT, *[V.UndecidedReason.TOOL_FAILURE] * stopped,
-               *[V.UndecidedReason.INCOMPLETE_CLAIM] * (20 - stopped))
-    made = make_run(target, rows, (), tuple(
-        without_answer(row, reason, "See the reason.") for row, reason in zip(rows, reasons, strict=True)))
+    reasons = (V.UndecidedReason.NO_COMPONENT_CONTRACT, V.UndecidedReason.TOOL_FAILURE, second,
+               *[V.UndecidedReason.INCOMPLETE_CLAIM] * 18)
+    results = [without_answer(row, reason, "See the reason.") for row, reason in zip(rows, reasons, strict=True)]
+    if problem:
+        results[2] = replace(results[2], facts=(FactUse("F-1", None, None, problem),))
+    made = make_run(target, rows, (), tuple(results))
     run = tmp_path / made.saved.record.run_id
     entries = [saved_in(attempt(run, ROUND, number, "SUCCEEDED"), made) for number in (1, 2)]
     if enough:
-        assert read_runs("list-1", named(made), entries, tmp_path).stopped == {"V-1", "V-2"}
+        found = read_runs("list-1", named(made), entries, tmp_path)
+        assert found.stopped == {"V-1", "V-2"}
+        assert says and says in render({**scored_on(found), "corrections": []})
     else:
-        with pytest.raises(ValueError, match="a tool stopped 1 of 20 covered claims"):
+        with pytest.raises(ValueError, match="1 of 20 covered claims of list-1 missed their attempt"):
             read_runs("list-1", named(made), entries, tmp_path)
 
 
