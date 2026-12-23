@@ -19,6 +19,7 @@ _QUESTIONS = {"value": "Does formalization have value? (DDNet fix-history list)"
               "harder_over_non_lean": "Harder Smoke C++ cases: does it add value over the best non-Lean check?"}
 _NAMES = {"pipeline": "Lean pipeline", "best_non_lean": "Best non-Lean check", "cbmc": "CBMC", "esbmc": "ESBMC",
           "sanitizers": "Sanitizers", "model_reading": "Model reading source", "existing_review": "Existing review"}
+_JUDGED = {"callers": "callers", "threads": "other threads", "both": "callers and other threads", "neither": "neither"}
 
 
 def _table(head: Sequence[str], rows: Iterable[Sequence[object]]) -> list[str]:
@@ -126,16 +127,16 @@ def render(result: Mapping[str, Any]) -> str:
         lines[-1:] = ["- Harder Smoke C++ cases, real ones wrongly refuted: "
                       f"{_share(harder['certain']['share_of_real_wrongly_refuted'])}", ""]
     if result["wrong_refutations"]:
-        lines += _table(("List", "Finding", "Label", "Statement check", "Rests on judged callers", "Cause"), (
+        lines += _table(("List", "Finding", "Label", "Statement check", "Judged, not proved", "Cause"), (
             (row["list_id"], row["finding_id"], "certain" if row["certain"] else "judgment call",
              "accepted it" if row["accepted_by_check"] else "did not accept it",
-             "yes" if row["judged_callers"] else "no", row["cause"].replace("_", " "))
+             _JUDGED[row["judged"]], row["cause"].replace("_", " "))
             for row in result["wrong_refutations"]))
     if result["refutations"]:
-        lines += ["### Refutations that were wrong, by what they rest on", "", "Certain labels only."]
-        lines += _table(("Method", "Lists", "Facts about callers that were judged", "No such fact"), (
+        lines += ["### Refutations that were wrong, by what was judged and not proved", "", "Certain labels only."]
+        lines += _table(("Method", "Lists", *(text.capitalize() for text in _JUDGED.values())), (
             (_NAMES[row["method"]], row["lists"], *(_share(part) if part["of"] else "none"
-             for part in (row["certain"]["judged_callers"], row["certain"]["others"])))
+             for part in (row["certain"][kind] for kind in _JUDGED)))
             for row in result["refutations"]))
     for row in result["lists"]:
         lines += _list(row)
