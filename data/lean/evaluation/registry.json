@@ -97,5 +97,61 @@
       "who": "Every session that merged the shared branch",
       "saw": "could read the list without labels from 01:08:27 until it was deleted at 01:13:07, and can still find it in the history."
     }
+  ],
+  "third_party": [
+    {
+      "target": "appsec-review-smoke-cpp",
+      "folder": "third_party/zlib/",
+      "library": "zlib",
+      "compared_with": "release 1.2.11",
+      "changed": []
+    },
+    {
+      "target": "appsec-review-smoke-cpp",
+      "folder": "third_party/bzip2/",
+      "library": "bzip2",
+      "compared_with": "release 1.0.6",
+      "changed": []
+    },
+    {
+      "target": "appsec-review-smoke-cpp",
+      "folder": "third_party/lz4/",
+      "library": "lz4",
+      "compared_with": "release 1.9.1",
+      "changed": []
+    },
+    {
+      "target": "appsec-review-smoke-cpp",
+      "folder": "third_party/cjson/",
+      "library": "cJSON",
+      "compared_with": "release 1.7.17",
+      "changed": []
+    },
+    {
+      "target": "ddnet",
+      "folder": "src/engine/external/zlib/",
+      "library": "zlib",
+      "compared_with": "releases 1.2.11, 1.2.13 and 1.3.1",
+      "changed": []
+    },
+    {
+      "target": "ddnet",
+      "folder": "src/engine/external/json-parser/",
+      "library": "json-parser",
+      "compared_with": "release 1.1.0 and commit a265aecd99f04ec41addbd96026ccf8876389133",
+      "changed": [
+        "_json_value::operator int",
+        "new_value"
+      ]
+    },
+    {
+      "target": "ddnet",
+      "folder": "src/engine/external/md5/",
+      "library": "md5",
+      "compared_with": "the release of 2002-04-13 by L. Peter Deutsch",
+      "changed": [
+        "md5_finish_"
+      ]
+    }
   ]
 }

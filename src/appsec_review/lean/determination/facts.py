@@ -14,17 +14,22 @@ When all of these are proved, the fact holds between any two calls: some establi
 it true, and no function that ran since broke it. Functions may use other facts on entry, because
 all facts are established and kept together, one call after the other.
 
+The functions may belong to several contracts. Then each contract states the same fact for its own
+functions, and it is proved when it is proved in all of them. The first step may also lie outside:
+a caller that creates the object with the fact already true. That is a ``caller_obligation`` of its
+own, which the independent check judges, so a decision that needs it does not rest on proofs alone.
+
 This leaves three things to the independent check of the assumption: whether anything other than
 these functions can change what the fact speaks of, whether the object is never used after an
 ending function, and whether each wording for one function says the same as the fact.
-``fact_needs`` finds by itself every member of the named classes that is in none of the lists.
+``facts_needed`` finds by itself every member of the named classes that is in none of the lists.
 """
 from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 import hashlib
-from typing import Any, ClassVar
+from typing import Any, ClassVar, NamedTuple, Protocol
 
 from appsec_review.storage.atomic import canonical_json_sha256
 
@@ -159,6 +164,33 @@ class FactNeed:
     problem: str | None
 
 
+class Modeled(Protocol):
+    """A contract with its model and the build that both are about."""
+
+    @property
+    def contract(self) -> ComponentContract: ...
+
+    @property
+    def manifest(self) -> ModelManifest: ...
+
+    @property
+    def graph(self) -> CallGraph: ...
+
+
+class _Alone(NamedTuple):
+    contract: ComponentContract
+    manifest: ModelManifest
+    graph: CallGraph
+
+
+@dataclass(frozen=True, slots=True)
+class ContractNeeds:
+    """The facts of one contract that something relies on, and everything to prove for them there."""
+
+    facts: tuple[str, ...]
+    needs: tuple[FactNeed, ...]
+
+
 def _statement_id(fact: str, function_id: str) -> str:
     name = f"fact:{fact}:{function_id}"
     return name if len(name) <= 200 else f"fact:{hashlib.sha256(name.encode()).hexdigest()}"
@@ -175,6 +207,10 @@ def fact_statement(fact: ExternalAssumption, function_id: str, contract: Compone
     entry = part is FactPart.KEPT and not any(fact.assumption_id in row.assumption_ids for row in scoped.required)
     extra = (Precondition(fact.assumption_id, fact.statement, fact.keepers.wording(function_id) or fact.lean_expr,
                           (fact.assumption_id,)),) if entry else ()
+    wording = fact.keepers.worded(function_id)
+    apart = contract.assumption(wording.apart_by) if wording is not None and wording.apart_by is not None else None
+    if apart is not None:
+        extra += (Precondition(apart.assumption_id, apart.statement, apart.lean_expr, (apart.assumption_id,)),)
     question = fact_question(fact, function, contract, manifest, extra)
     used = tuple(sorted({*used_assumptions(function_id, contract, manifest),
                          *(item for row in extra for item in row.assumption_ids)}))
@@ -200,44 +236,117 @@ def fact_statement(fact: ExternalAssumption, function_id: str, contract: Compone
                          tuple(sorted(rows, key=lambda row: row.key)))
 
 
+def facts_needed(relied: Mapping[str, Iterable[str]], components: Mapping[str, Modeled],
+                 known: dict[tuple[str, str], tuple[FactNeed, ...]] | None = None) -> dict[str, ContractNeeds]:
+    """Everything to prove, in every contract, for the facts among the assumptions relied on in each.
+
+    ``components`` holds every contract of the round by its ID. That includes the facts that the proofs
+    use, and what other contracts have to prove for a fact they keep as well. ``known`` keeps what was
+    worked out before for one contract and fact, because every statement is rendered for it.
+    """
+    known = {} if known is None else known
+    found: dict[str, dict[str, tuple[FactNeed, ...]]] = {name: {} for name in relied}
+    pending = [(name, item) for name, ids in relied.items() for item in ids]
+    while pending:
+        contract_id, name = pair = pending.pop()
+        component = components[contract_id]
+        fact = component.contract.assumption(name)
+        if fact is None or fact.keepers is None or name in found.setdefault(contract_id, {}):
+            continue
+        if pair not in known:
+            known[pair] = tuple(_needs_of(fact, component, components))
+        found[contract_id][name] = known[pair]
+        pending.extend((contract_id, item) for row in known[pair] if row.statement is not None
+                       for item in row.statement.assumption_ids)
+        pending.extend((other, name) for other in fact.keepers.contracts if other in components)
+    return {name: ContractNeeds(tuple(sorted(rows)), tuple(sorted(
+        (row for part in rows.values() for row in part),
+        key=lambda row: (row.fact, row.function_id or "", row.problem or "")))) for name, rows in sorted(found.items())}
+
+
 def fact_needs(assumption_ids: Iterable[str], contract: ComponentContract, manifest: ModelManifest,
                graph: CallGraph) -> tuple[FactNeed, ...]:
-    """Everything to prove for the facts among these assumptions, and for the facts those proofs use."""
-    needs: list[FactNeed] = []
-    done: set[str] = set()
-    pending = sorted(set(assumption_ids))
-    while pending:
-        name = pending.pop()
-        fact = contract.assumption(name)
-        if name in done or fact is None or fact.keepers is None:
-            continue
-        done.add(name)
-        found = _needs_of(fact, contract, manifest, graph)
-        needs.extend(found)
-        pending.extend(item for row in found if row.statement is not None for item in row.statement.assumption_ids)
-    return tuple(sorted(needs, key=lambda row: (row.fact, row.function_id or "", row.problem or "")))
+    """``facts_needed`` for one contract seen alone. A fact that others keep as well then stays unproved."""
+    name = contract.contract_id
+    return facts_needed({name: assumption_ids}, {name: _Alone(contract, manifest, graph)})[name].needs
 
 
-def _needs_of(fact: ExternalAssumption, contract: ComponentContract, manifest: ModelManifest,
-              graph: CallGraph) -> list[FactNeed]:
+def _shared(fact: ExternalAssumption, component: Modeled,
+            components: Mapping[str, Modeled]) -> tuple[list[tuple[Modeled, ExternalAssumption]], list[str]]:
+    """The contracts that state this fact with what each says, and why they do not state one fact together."""
+    keepers, own = fact.keepers, component.contract.contract_id
+    assert keepers is not None
+    everyone, parts, problems = {own, *keepers.contracts}, [(component, fact)], []
+    for name in keepers.contracts:
+        other = components.get(name)
+        said = other.contract.assumption(fact.assumption_id) if other is not None else None
+        if other is None:
+            problems.append(f"the functions of contract {name} keep it as well, and that contract has no model here")
+        elif said is None or said.keepers is None:
+            problems.append(f"the functions of contract {name} keep it as well, and that contract does not state it")
+        elif (said.statement, said.lean_expr, set(said.keepers.classes)) != (
+                fact.statement, fact.lean_expr, set(keepers.classes)):
+            problems.append(f"contract {name} states it with other words, another expression or other classes")
+        elif {name, *said.keepers.contracts} != everyone:
+            problems.append(f"contract {name} does not name the same contracts for it")
+        elif other.manifest.inventory != component.manifest.inventory:
+            problems.append(f"the model of contract {name} was made from another build")
+        else:
+            parts.append((other, said))
+    return parts, problems
+
+
+def _needs_of(fact: ExternalAssumption, component: Modeled, components: Mapping[str, Modeled]) -> list[FactNeed]:
+    contract, manifest, graph = component.contract, component.manifest, component.graph
     name, keepers = fact.assumption_id, fact.keepers
     assert keepers is not None
-    listed = {row.key for item in keepers.listed if (row := manifest.function(item)) is not None}
-    rows = [FactNeed(name, None, None, f"{row.qualified_name} ({key}) is a member of {split_name(row.qualified_name)[0]}, "
+    parts, problems = _shared(fact, component, components)
+    keeping = [(part, said.keepers) for part, said in parts if said.keepers is not None]
+    listed = {row.key for part, said in keeping for item in said.listed
+              if (row := part.manifest.function(item)) is not None}
+    rows = [FactNeed(name, None, None, text) for text in problems]
+    rows += [FactNeed(name, None, None, f"{row.qualified_name} ({key}) is a member of {split_name(row.qualified_name)[0]}, "
                      "and the contract does not say what it does to the fact")
             for key, row in sorted(graph.rows.items())
             if key not in listed and split_name(row.qualified_name)[0] in keepers.classes]
     if graph.inventory.incomplete_units:
         rows.append(FactNeed(name, None, None, "part of the target did not compile, so other functions that can change "
                              "the object are unknown"))
-    if not keepers.established_by:
+    if not any(said.established_by or said.starts_by for _, said in keeping):
         rows.append(FactNeed(name, None, None, "the contract names no function that makes it true"))
+    if _needs_itself(fact, component, components):
+        rows.append(FactNeed(name, None, None, "the functions that make it true need it already, through a fact that "
+                             "another contract states"))
     for item in (*keepers.established_by, *keepers.kept_by):
         try:
             rows.append(FactNeed(name, item, fact_statement(fact, item, contract, manifest, graph), None))
         except NotRendered as error:
             rows.append(FactNeed(name, item, None, error.explanation))
     return rows
+
+
+def _needs_itself(fact: ExternalAssumption, component: Modeled, components: Mapping[str, Modeled]) -> bool:
+    """One contract alone is refused when it is loaded. This finds a circle that runs through several."""
+    assert fact.keepers is not None
+    group = {component.contract.contract_id, *fact.keepers.contracts}
+    pending, seen = [(name, fact.assumption_id) for name in group], set()
+    while pending:
+        contract_id, name = pair = pending.pop()
+        found = components.get(contract_id)
+        row = found.contract.assumption(name) if found is not None else None
+        if found is None or row is None or row.keepers is None or pair in seen:
+            continue
+        seen.add(pair)
+        for function_id in row.keepers.established_by:
+            scoped = found.contract.function(function_id)
+            for item in sorted({item for row in scoped.required for item in row.assumption_ids}) if scoped else ():
+                needed = found.contract.assumption(item)
+                if needed is None or needed.keepers is None:
+                    continue
+                if item == fact.assumption_id and contract_id in group:
+                    return True
+                pending.extend((other, item) for other in (contract_id, *needed.keepers.contracts))
+    return False
 
 
 def index_facts(rows: Iterable[FactProof], checker: Tool) -> dict[str, FactProof]:
@@ -250,10 +359,21 @@ def index_facts(rows: Iterable[FactProof], checker: Tool) -> dict[str, FactProof
     return standing
 
 
-def relied_assumptions(assumption_ids: Iterable[str], needs: Iterable[FactNeed]) -> tuple[str, ...]:
-    """These assumptions and every one that the proofs of the facts among them rely on."""
-    return tuple(sorted({*assumption_ids, *(item for row in needs if row.statement is not None
-                                            for item in row.statement.assumption_ids)}))
+def relied_assumptions(assumption_ids: Iterable[str], needs: Iterable[FactNeed],
+                       contract: ComponentContract) -> tuple[str, ...]:
+    """These assumptions and every one that the facts among them rest on, in a proof or for their start."""
+    names = {*assumption_ids, *(item for row in needs if row.statement is not None
+                                for item in row.statement.assumption_ids)}
+    starts = {row.keepers.starts_by for row in contract.assumptions
+              if row.assumption_id in names and row.keepers is not None and row.keepers.starts_by is not None}
+    return tuple(sorted(names | starts))
+
+
+def relied_on(relied: Mapping[str, Iterable[str]], components: Mapping[str, Modeled]) -> dict[str, tuple[str, ...]]:
+    """What decisions rest on in every contract when these assumptions are relied on in each."""
+    asked = {name: tuple(ids) for name, ids in relied.items()}
+    return {name: relied_assumptions((*asked.get(name, ()), *row.facts), row.needs, components[name].contract)
+            for name, row in facts_needed(asked, components).items()}
 
 
 def relied_functions(functions: Iterable[str], needs: Iterable[FactNeed]) -> tuple[str, ...]:
@@ -263,13 +383,15 @@ def relied_functions(functions: Iterable[str], needs: Iterable[FactNeed]) -> tup
 
 
 def entry_problems(stated: Iterable[str], template: PropertyTemplate, assumption_ids: Iterable[str],
-                   contract: ComponentContract, manifest: ModelManifest, graph: CallGraph) -> tuple[tuple[str, str], ...]:
+                   contract: ComponentContract, manifest: ModelManifest, graph: CallGraph,
+                   others: Mapping[str, Modeled] = {}) -> tuple[tuple[str, str], ...]:
     """Facts that these functions rely on but that may not hold where another listed function calls them.
 
     A fact holds between calls, not in the middle of one. If a listed function calls the function of
     the statement while the object is half changed, the statement does not cover that call. For
     undefined behaviour this does no harm: the fact's own proof runs the calling function with
-    everything it calls. It does not for an ending function, which has no such proof.
+    everything that is modeled with it. That is not so for an ending function, which has no such proof,
+    or when the calling function is in another contract that does not model the called one.
     """
     found = []
     targets = [(item, row.key) for item in stated if (row := manifest.function(item)) is not None]
@@ -277,14 +399,20 @@ def entry_problems(stated: Iterable[str], template: PropertyTemplate, assumption
         fact = contract.assumption(name)
         if fact is None or fact.keepers is None:
             continue
-        proved = () if template is not PropertyTemplate.NO_UNDEFINED_BEHAVIOR else (
-            *fact.keepers.established_by, *fact.keepers.kept_by)
-        for item in fact.keepers.listed:
-            caller = manifest.function(item)
-            if caller is None or item in proved:
-                continue
-            found.extend((name, f"{caller.qualified_name} calls {target} itself, and {name} is not shown to hold at that "
-                          "point") for target, key in targets if target != item and key in graph.closure(caller.key))
+        parts = [(manifest, fact.keepers)]
+        parts += [(others[other].manifest, said.keepers) for other in fact.keepers.contracts if other in others
+                  and (said := others[other].contract.assumption(name)) is not None and said.keepers is not None]
+        for where, keepers in parts:
+            proved = () if template is not PropertyTemplate.NO_UNDEFINED_BEHAVIOR else (
+                *keepers.established_by, *keepers.kept_by)
+            for item in keepers.listed:
+                caller = where.function(item)
+                if caller is None:
+                    continue
+                run = {row.key for row in where.closure(item)} if item in proved else set()
+                found.extend((name, f"{caller.qualified_name} calls {target} itself, and {name} is not shown to hold at "
+                              "that point") for target, key in targets
+                             if key != caller.key and key not in run and key in graph.closure(caller.key))
     return tuple(found)
 
 

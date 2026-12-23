@@ -117,7 +117,8 @@ class Generator:
         self.case = Case()
         self.rng = random.Random(0)
         self.friendly = True
-        #: From this many buffers on, a case follows no more pointers. A linked structure fits that way.
+        #: From this many buffers on, a case follows no more pointers inside its objects. A linked structure
+        #: fits that way. The function's own arguments still get storage.
         self.enough = MAX_BUFFERS
 
     def is_integer(self, ref: int | None) -> bool:
@@ -243,7 +244,7 @@ class Generator:
             return None
         if t is not None and t["tag_"] == "DISubroutineType":
             raise NoGenerator("function pointer")
-        if not is_reference and name != "this" and self.full():
+        if not is_reference and name != "this" and depth and self.full():
             return None
         seen = scope.pointers.get(base)
         if seen and not is_reference and rng.random() < 0.6:

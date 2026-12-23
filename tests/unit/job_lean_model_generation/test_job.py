@@ -193,20 +193,40 @@ def test_the_contract_and_the_setting_name_the_functions_left_to_an_assumption(b
     got = bench.run({NAME: contract}, CALLS, settings)
 
     assert set(functions_of(got)) == {"next", "last"} and got.messages == ""
-    assert got.component(NAME)["boundary_functions"] == [
-        {"symbol": "low", "source": "contract"}, {"symbol": "other", "source": "setting"}]
+    rows = got.component(NAME)["boundary_functions"]
+    assert [(row["symbol"], row["source"], row["assumption_ids"], row["contradicted"]) for row in rows] == [
+        ("low", "contract", ["external:low"], False), ("other", "setting", ["external:other"], False)]
+    assert [(body["key"], body["source_path"], body["outside"]) for row in rows for body in row["bodies"]] == [
+        ("low", "a.c", None), ("other", "b.c", None)]
     assert {row.symbol for row in manifest_of(got).boundary_functions} == {"low", "other"}
     assert set(functions_of(bench.run({NAME: contract}, CALLS))) == {"next", "last", "other"}
 
 
-def test_a_model_that_only_needs_an_assumption_is_reported_with_its_id(bench: Bench) -> None:
+def test_the_code_that_alone_stops_a_model_is_reported_with_its_file(bench: Bench) -> None:
     files = {"a.c": "low asm\nnext call low\nwait asm\n"}
     got = bench.run({NAME: bench.contract(files, ("next", "wait"))}, files)
 
     rows = {row["function_id"].split(":")[0]: row for row in got.component(NAME)["not_modeled"]}
-    assert rows["next"]["missing_assumptions"] == [{"assumption_id": "external:low", "symbol": "low"}]
-    assert "With the assumption external:low (a.c), it would have a model." in rows["next"]["detail"]
-    assert rows["wait"]["missing_assumptions"] == [] and "external:low" in got.messages
+    assert rows["next"]["blocked_by"] == [
+        {"symbol": "low", "name": "low", "bodies": [{"key": "low", "source_path": "a.c", "outside": None}]}]
+    assert "low (a.c) is compiled from the target" in rows["next"]["detail"]
+    assert rows["wait"]["blocked_by"] == [] and "outside its contract: low (a.c)" in got.messages
+
+
+@pytest.mark.parametrize("code, expected", [
+    ("unreachable", f"Component {NAME}: Contradiction: external:stop says that stop never returns, "
+                    "but its compiled code can return. It gets to a point that the compiler only assumes is never reached. (a.c:1)"),
+    ("br label %again ; again: ; br label %again", f"Component {NAME}: Nothing confirms that stop ends the program, as "
+                                                   "external:stop says. It has a loop with no way out. (a.c:1)"),
+    ("call void @abort() ; unreachable", ""),
+], ids=["contradicted", "unconfirmed", "confirmed"])
+def test_code_that_contradicts_the_contract_is_a_gap_of_its_own(bench: Bench, code: str, expected: str) -> None:
+    files = {"a.c": f"never stop ir {code}\nnext ir %r = call i32 @stop(i32 %x) ; unreachable\n"}
+    got = bench.run({NAME: fakes.describing(bench.contract(files, ("next",)), "stop")}, files)
+
+    row, = got.component(NAME)["boundary_functions"]
+    assert got.messages == expected and row["contradicted"] is expected.startswith(f"Component {NAME}: Contra")
+    assert functions_of(got)["next"].modeled, "the manifest says what cannot be relied on"
 
 
 def test_a_contract_that_describes_its_own_function_is_refused(bench: Bench) -> None:

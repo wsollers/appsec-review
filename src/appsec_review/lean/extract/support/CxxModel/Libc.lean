@@ -5,12 +5,100 @@ import CxxModel.Core
 Executable contracts for C library and runtime functions. These definitions are assumptions about
 code outside the model; each use is recorded by name in the manifest of the model that uses it.
 
-`dlim`/`slim` carry the size of the array member a pointer argument was formed from, when the
-translator can see it, so that writing past a member into its neighbour is reported.
+`dlim`/`slim`/`lim` carry the size of the array member a pointer argument was formed from, when the
+translator can see it, so that leaving a member for its neighbour is reported.
+
+Each rule reports every operation that the C or C++ standard leaves undefined for the call, also where
+the installed library would stop before it. Where the standard leaves a result open, `choose` picks it.
 -/
 
 namespace CxxModel.Libc
 open CxxModel
+
+/-! ## Results that are only known in part -/
+
+/-- For every `k` a negative, a positive or a nonzero `int`. -/
+def negativeOf (k : Nat) : BitVec 32 := ~~~(BitVec.ofNat 32 (k % 2147483648))
+def positiveOf (k : Nat) : BitVec 32 := BitVec.ofNat 32 (k % 2147483647 + 1)
+def nonzeroOf (k : Nat) : BitVec 32 := BitVec.ofNat 32 (k % 4294967295 + 1)
+
+theorem negativeOf_slt (k : Nat) : (negativeOf k).slt 0#32 = true := by
+  simp only [negativeOf, BitVec.slt, BitVec.toInt_eq_toNat_cond, BitVec.toNat_not, BitVec.toNat_ofNat]
+  simp only [decide_eq_true_eq]
+  omega
+
+theorem slt_positiveOf (k : Nat) : (0#32).slt (positiveOf k) = true := by
+  simp only [positiveOf, BitVec.slt, BitVec.toInt_eq_toNat_cond, BitVec.toNat_ofNat]
+  simp only [decide_eq_true_eq]
+  omega
+
+theorem nonzeroOf_ne (k : Nat) : nonzeroOf k ≠ 0#32 := by
+  intro h
+  have := congrArg BitVec.toNat h
+  simp only [nonzeroOf, BitVec.toNat_ofNat] at this
+  omega
+
+/-- No negative, positive or nonzero value is left out. -/
+theorem exists_negativeOf (r : BitVec 32) (h : r.slt 0#32 = true) : ∃ k, negativeOf k = r := by
+  refine ⟨(~~~r).toNat, ?_⟩
+  have := r.isLt
+  simp only [BitVec.slt, BitVec.toInt_eq_toNat_cond, BitVec.toNat_ofNat, decide_eq_true_eq] at h
+  apply BitVec.eq_of_toNat_eq
+  simp only [negativeOf, BitVec.toNat_not, BitVec.toNat_ofNat]
+  omega
+
+theorem exists_positiveOf (r : BitVec 32) (h : (0#32).slt r = true) : ∃ k, positiveOf k = r := by
+  refine ⟨r.toNat - 1, ?_⟩
+  have := r.isLt
+  simp only [BitVec.slt, BitVec.toInt_eq_toNat_cond, BitVec.toNat_ofNat, decide_eq_true_eq] at h
+  apply BitVec.eq_of_toNat_eq
+  simp only [positiveOf, BitVec.toNat_ofNat]
+  omega
+
+theorem exists_nonzeroOf (r : BitVec 32) (h : r ≠ 0#32) : ∃ k, nonzeroOf k = r := by
+  refine ⟨r.toNat - 1, ?_⟩
+  have := r.isLt
+  have : r.toNat ≠ 0 := fun e => h (BitVec.eq_of_toNat_eq (by simpa using e))
+  apply BitVec.eq_of_toNat_eq
+  simp only [nonzeroOf, BitVec.toNat_ofNat]
+  omega
+
+/-- The result of a comparison. The standard fixes only its sign. -/
+def signed : Ordering → M (BitVec 32)
+  | .lt => do pure (negativeOf (← choose))
+  | .eq => pure 0#32
+  | .gt => do pure (positiveOf (← choose))
+
+theorem signed_apply (o : Ordering) (m : Mem) : ∃ r m', signed o m = .ok r m' ∧
+    (o = .lt → r.slt 0#32 = true) ∧ (o = .eq → r = 0#32) ∧ (o = .gt → (0#32).slt r = true) := by
+  cases o with
+  | lt => exact ⟨_, _, rfl, fun _ => negativeOf_slt _, nofun, nofun⟩
+  | eq => exact ⟨_, _, rfl, nofun, fun _ => rfl, nofun⟩
+  | gt => exact ⟨_, _, rfl, nofun, nofun, fun _ => slt_positiveOf _⟩
+
+/-! ## Requirements of a call -/
+
+/-- `body`, for a call that also requires `pre`. If `pre` fails and `body` does not notice, because the
+library does something else first or reads less, the call has broken a precondition. -/
+def requiring (pre : M Unit) (body : M α) (s : Site) : M α := fun m =>
+  if !m.strict then body m
+  else match pre m with
+    | .ok _ _ => body m
+    | .stuck w t => .stuck w t
+    | broken => match body m, broken with
+      | .ub k t, _ => .ub k t
+      | _, .ub .subobjectOob t => .ub .subobjectOob t
+      | _, _ => .ub .libPrecondition s
+
+theorem requiring_of_ok {pre : M Unit} {m m' : Mem} (h : pre m = .ok () m') (body : M α) (s : Site) :
+    requiring pre body s m = body m := by
+  unfold requiring; split <;> simp [h]
+
+/-- A pointer that the standard does not allow to be null, where the library goes on with `other`. -/
+def unlessNull (p : Ptr) (other body : M α) (s : Site) : M α := fun m =>
+  if p.isNull then (if m.strict then .ub .libPrecondition s else other m) else body m
+
+/-! ## Memory and text -/
 
 /-- Pointer arguments declared nonnull are checked before anything is read. -/
 def nonnull (p : Ptr) (s : Site) : M Unit := if p.isNull then M.ub .nonnullArg s else pure ()
@@ -59,27 +147,38 @@ def memset (d : Ptr) (c : BitVec 8) (n : BitVec 64) (dlim : Option Nat) (s : Sit
   region d n.toNat dlim true s
   if n == 0#64 then pure () else writeBytes d 1 (List.replicate n.toNat (.val c)) s
 
+/-- The `n` characters at `p` are a range that may be read. An empty range needs nothing. -/
+def readable (p : Ptr) (n : Nat) (lim : Option Nat) (s : Site) : M Unit :=
+  if n == 0 then pure () else region p n lim false s
+
 /-- The first difference decides, but `memcmp` may read every byte it is given, so all of them count. -/
-def cmpBytes : List Byte → List Byte → Except Mem.Fault (BitVec 32)
-  | [], _ | _, [] => .ok 0#32
+def cmpBytes : List Byte → List Byte → Except Mem.Fault Ordering
+  | [], _ | _, [] => .ok .eq
   | .val a :: as, .val b :: bs =>
     match cmpBytes as bs with
-    | .ok r => .ok (if a == b then r else if a.ult b then -1#32 else 1#32)
+    | .ok r => .ok (if a == b then r else if a.ult b then .lt else .gt)
     | .error e => .error e
   | .undef :: _, _ | _, .undef :: _ => .error (.ub .uninitRead)
   | _, _ => .error (.stuck "comparison of pointer representations")
 
-/-- Assumes the result is -1, 0 or 1; C specifies only its sign. -/
-def memcmp (a b : Ptr) (n : BitVec 64) (s : Site) : M (BitVec 32) := do
+/-- How the `n` bytes at `a` compare with those at `b`. -/
+def compareBlocks (a b : Ptr) (n : BitVec 64) (alim blim : Option Nat) (s : Site) : M Ordering := do
   nonnull a s
   nonnull b s
-  region a n.toNat none false s
-  region b n.toNat none false s
-  if n == 0#64 then pure 0#32
+  region a n.toNat alim false s
+  region b n.toNat blim false s
+  if n == 0#64 then pure .eq
   else
     let x ← readBytes a n.toNat 1 s
     let y ← readBytes b n.toNat 1 s
     liftFault (cmpBytes x y) s
+
+def memcmp (a b : Ptr) (n : BitVec 64) (alim blim : Option Nat) (s : Site) : M (BitVec 32) := do
+  signed (← compareBlocks a b n alim blim s)
+
+/-- `bcmp` tells only whether the bytes are equal. -/
+def bcmp (a b : Ptr) (n : BitVec 64) (alim blim : Option Nat) (s : Site) : M (BitVec 32) := do
+  if (← compareBlocks a b n alim blim s) == .eq then pure 0#32 else pure (nonzeroOf (← choose))
 
 /-- Bytes before the first NUL in `bs`; running out of storage first is an out-of-bounds read. -/
 def untilNul : List Byte → Except Mem.Fault (List (BitVec 8))
@@ -110,8 +209,8 @@ def cstring (p : Ptr) (slim : Option Nat) (s : Site) : M (List (BitVec 8)) := do
     region p (r.length + 1) slim false s
     pure r
 
-def strlen (p : Ptr) (s : Site) : M (BitVec 64) := do
-  let r ← cstring p none s
+def strlen (p : Ptr) (lim : Option Nat) (s : Site) : M (BitVec 64) := do
+  let r ← cstring p lim s
   pure (BitVec.ofNat 64 r.length)
 
 def strcpy (d src : Ptr) (dlim slim : Option Nat) (s : Site) : M Ptr := do
@@ -125,31 +224,32 @@ def strcpy (d src : Ptr) (dlim slim : Option Nat) (s : Site) : M Ptr := do
     writeBytes d 1 bs s
     pure d
 
-def strcmpList : List (BitVec 8) → List (BitVec 8) → BitVec 32
-  | [], [] => 0#32
-  | [], _ => -1#32
-  | _, [] => 1#32
-  | a :: as, b :: bs => if a == b then strcmpList as bs else if a.ult b then -1#32 else 1#32
+def strcmpList : List (BitVec 8) → List (BitVec 8) → Ordering
+  | [], [] => .eq
+  | [], _ => .lt
+  | _, [] => .gt
+  | a :: as, b :: bs => if a == b then strcmpList as bs else if a.ult b then .lt else .gt
 
-/-- Assumes both strings are terminated in bounds and the result is -1, 0 or 1. -/
-def strcmp (a b : Ptr) (s : Site) : M (BitVec 32) := do
+/-- Both strings must be terminated in bounds, wherever they differ. -/
+def strcmp (a b : Ptr) (alim blim : Option Nat) (s : Site) : M (BitVec 32) := do
   nonnull a s
   nonnull b s
-  let x ← cstring a none s
-  let y ← cstring b none s
-  pure (strcmpList x y)
+  let x ← cstring a alim s
+  let y ← cstring b blim s
+  signed (strcmpList x y)
 
-def strchr (p : Ptr) (c : BitVec 32) (s : Site) : M Ptr := do
-  let r ← cstring p none s
+def strchr (p : Ptr) (c : BitVec 32) (lim : Option Nat) (s : Site) : M Ptr := do
+  let r ← cstring p lim s
   let ch : BitVec 8 := c.setWidth 8
   if ch == 0#8 then ptrAdd p r.length s
   else match r.findIdx? (· == ch) with
     | some i => ptrAdd p i s
     | none => pure .null
 
-def isdigit (c : BitVec 32) (s : Site) : M (BitVec 32) := fun m =>
-  if m.strict && !(c == -1#32 || c.ult 256#32) then .ub .libPrecondition s
-  else .ok (b2i 32 (decide (48 ≤ c.toNat ∧ c.toNat ≤ 57))) m
+def isdigit (c : BitVec 32) (s : Site) : M (BitVec 32) := do
+  if (← M.getMem).strict && !(c == -1#32 || c.ult 256#32) then M.ub .libPrecondition s
+  else if 48 ≤ c.toNat ∧ c.toNat ≤ 57 then pure (nonzeroOf (← choose))
+  else pure 0#32
 
 /-! ## Allocation -/
 
@@ -220,10 +320,10 @@ def throwStd (ty : String) (_ : Site) : M α := fun m =>
   let (p, m') := m.push { kind := .exn ty, data := #[] }
   .threw p m'
 
-/-- `std::__throw_length_error(what)` and its relatives. Building the exception's text from a null
-pointer throws `std::logic_error` instead. -/
-def throwMsg (ty : String) (what : Ptr) (s : Site) : M α :=
-  throwStd (if what.isNull then "std::logic_error" else ty) s
+/-- `std::__throw_length_error(what)` and its relatives copy the text at `what` into the exception.
+For a null pointer libstdc++ throws `std::logic_error` instead. -/
+def throwMsg (ty : String) (what : Ptr) (lim : Option Nat) (s : Site) : M α :=
+  unlessNull what (throwStd "std::logic_error" s) (do let _ ← cstring what lim s; throwStd ty s) s
 
 def opNew (k : Kind) (n : BitVec 64) (s : Site) : M Ptr := do
   match ← alloc k n.toNat with
@@ -254,8 +354,8 @@ def cxaFree (p : Ptr) (s : Site) : M Unit := fun m =>
 
 inductive Fmt where
   | lit (bs : List (BitVec 8))
-  | str (p : Ptr)
-  | strPrec (prec : BitVec 32) (p : Ptr)
+  | str (p : Ptr) (lim : Option Nat)
+  | strPrec (prec : BitVec 32) (p : Ptr) (lim : Option Nat)
   | dec (v : Int) (width : Nat) (zero : Bool)
   | hex (v : Nat) (width : Nat) (zero upper : Bool)
   | chr (v : BitVec 32)
@@ -286,20 +386,29 @@ def upTo : Nat → List Byte → Except Mem.Fault (List (BitVec 8))
   | _ + 1, .undef :: _ => .error (.ub .uninitRead)
   | _ + 1, .frag _ _ :: _ => .error (.stuck "pointer representation read as text")
 
-/-- Rendered bytes and the source ranges they were read from. -/
+/-- `(null)`, which glibc prints for a null string. -/
+def nullText : List (BitVec 8) := [40#8, 110#8, 117#8, 108#8, 108#8, 41#8]
+
+/-- Rendered bytes and the source ranges they were read from. With a precision, glibc prints `(null)`
+only if all of it fits. -/
 def Fmt.render (s : Site) : Fmt → M (List (BitVec 8) × List (Ptr × Nat))
   | .lit bs => pure (bs, [])
-  | .str p => do let r ← cstring p none s; pure (r, [(p, r.length + 1)])
-  | .strPrec n p =>
-    if n.slt 0#32 then do let r ← cstring p none s; pure (r, [(p, r.length + 1)])
-    else if p.isNull then (if n == 0#32 then pure ([], []) else M.ub .nonnullArg s)
-    else do
-      let bs ← tail p s
+  | .str p lim => unlessNull p (pure (nullText, [])) (text p lim) s
+  | .strPrec n p lim =>
+    if n.slt 0#32 then unlessNull p (pure (nullText, [])) (text p lim) s
+    else unlessNull p (pure (if n.toNat < 6 then [] else nullText, [])) (do
+      let bs ← if n == 0#32 then pure [] else tail p s
       let r ← liftFault (upTo n.toNat bs) s
-      pure (r, [(p, r.length)])
+      let k := min (r.length + 1) n.toNat
+      readable p k lim s
+      pure (r, [(p, k)])) s
   | .dec v w z => pure (pad w z (v < 0) (digits 10 false 40 v.natAbs []), [])
   | .hex v w z u => pure (pad w z false (digits 16 u 40 v []), [])
   | .chr v => pure ([v.setWidth 8], [])
+where
+  text (p : Ptr) (lim : Option Nat) : M (List (BitVec 8) × List (Ptr × Nat)) := do
+    let r ← cstring p lim s
+    pure (r, [(p, r.length + 1)])
 
 def renderAll (s : Site) : List Fmt → M (List (BitVec 8) × List (Ptr × Nat))
   | [] => pure ([], [])

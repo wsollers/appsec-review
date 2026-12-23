@@ -40,6 +40,7 @@ def attempt_artifacts(run_root: Path, attempt_root: Path) -> list[dict[str, Any]
         for p in sorted(attempt_root.rglob('*'))
         if p.is_file() and p.name != 'claim.json'
     ]
+from tests.codeql_database_support import archive_workspace
 from tests.handoff_fixture import write_fixture_handoff
 from .test_handlers import REPO_ROOT, _make_unit
 
@@ -242,6 +243,7 @@ def _engine(unit, monkeypatch):
                 database = scratch_root / "database"
                 database.mkdir(parents=True)
                 (database / "codeql-database.yml").write_text("primaryLanguage: python\n", encoding="utf-8")
+                archive_workspace(scratch_root)
             elif action == "query":
                 atomic_json(scratch_root / "sarif/results.sarif", {
                     "version": "2.1.0", "runs": [{"results": [{
@@ -475,6 +477,7 @@ def test_zero_observation_scope_and_non_fatal_export_gaps_preserve_succeeded_exe
                 database = scratch_root / "database"
                 database.mkdir(parents=True)
                 (database / "codeql-database.yml").write_text("primaryLanguage: python\n", encoding="utf-8")
+                archive_workspace(scratch_root)
             elif action == "query":
                 atomic_json(scratch_root / "sarif/results.sarif", {
                     "version": "2.1.0", "runs": [{"tool": {"driver": {"name": "CodeQL"}}, "results": []}]})
@@ -690,6 +693,7 @@ def test_cross_language_and_non_export_outside_seeds_do_not_poison_clean_scopes_
                 database = scratch_root / "database"
                 database.mkdir(parents=True)
                 (database / "codeql-database.yml").write_text(f"primaryLanguage: {lang}\n", encoding="utf-8")
+                archive_workspace(scratch_root)
             elif action == "query":
                 atomic_json(scratch_root / "sarif/results.sarif", {
                     "version": "2.1.0", "runs": [{"tool": {"driver": {"name": "CodeQL"}}, "results": []}]})

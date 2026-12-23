@@ -51,14 +51,12 @@ def dropText (t : Ptr) (s : Site) : M Unit := do
     storeInt 4 owners (n - 1) 4 s
     if n.toInt ≤ 0 then opDelete .new (← ptrAdd t (-24) s) s
 
-/-- `std::runtime_error(const char*)`. As in `throwMsg`, no text at all throws `std::logic_error`. -/
-def runtimeError (this what : Ptr) (s : Site) : M Unit := do
-  if what.isNull then throwStd "std::logic_error" s
-  else
-    let n ← strlen what s
-    let t ← newText (← readBytes what n.toNat 1 s) s
-    storePtr this (.loc (.glob "_ZTVSt13runtime_error") 16) 8 s
-    storePtr (← ptrAdd this 8 s) t 8 s
+/-- `std::runtime_error(const char*)`. As in `throwMsg`, a null text throws `std::logic_error`. -/
+def runtimeError (this what : Ptr) (lim : Option Nat) (s : Site) : M Unit := do
+  storePtr this (.loc (.glob "_ZTVSt13runtime_error") 16) 8 s
+  unlessNull what (throwStd "std::logic_error" s) (do
+    let t ← newText ((← cstring what lim s).map .val) s
+    storePtr (← ptrAdd this 8 s) t 8 s) s
 
 /-- The destructor of `std::runtime_error`. -/
 def dropRuntimeError (this : Ptr) (s : Site) : M Unit := do

@@ -1,4 +1,4 @@
-"""Which compiled functions a contract leaves to an assumption, and which it could.
+"""Which compiled functions a contract leaves to an assumption, and which ones outside it stop a model.
 
 The contract decides. Its assumption ``external:<symbol>`` keeps a function that the build compiles
 outside the model, together with whatever only that function calls. ``build_manifest`` lists these
@@ -15,7 +15,8 @@ from appsec_review.lean.determination.inventory import CallGraph
 
 from .inventory import Key, Program
 from .library import Library
-from .manifest import MissingAssumption, described_functions, exports, scoped_functions
+from .manifest import BlockingFunction, compiled_bodies, described_functions, exports, scoped_functions
+from .outcomes import short_name
 from .translate import SEVERAL_DEFINITIONS, Project, Refused, Translated
 
 
@@ -35,14 +36,14 @@ def bounded_program(contract: ComponentContract, program: Program, extra: Iterab
     return with_boundary(program, described_functions(contract, program) | set(extra))
 
 
-def missing_assumptions(
+def blocking_functions(
     contract: ComponentContract, program: Program, graph: CallGraph
-) -> dict[str, tuple[MissingAssumption, ...]]:
-    """The contract functions that have no model only because of code outside the contract.
+) -> dict[str, tuple[BlockingFunction, ...]]:
+    """The contract functions that have no model only because of compiled code outside the contract.
 
-    Each comes with the assumptions that would give it one. They describe the first function outside
-    the contract, for example ``uncompress`` and not what ``uncompress`` calls. Every answer was
-    tried: with these assumptions the function translates.
+    Each comes with the first functions outside the contract that stop it, for example ``uncompress``
+    and not what ``uncompress`` calls. Every answer was tried: without the code of these functions
+    it translates.
     """
     scoped, _ = scoped_functions(contract, graph)
     own = {program.by_key[key] for key in scoped.values()}
@@ -60,7 +61,7 @@ def missing_assumptions(
         trial = with_boundary(program, program.project.boundary | tried)
         library = Library(trial.project, trial.canonical)
     return {
-        name: _outside(program, library, key, graph)
+        name: _outside(program, library, key, graph, bodies)
         for name, key in stopped.items()
         if isinstance(library.translated(key), Translated)
     }
@@ -93,7 +94,9 @@ def _ways_out(
     return names
 
 
-def _outside(program: Program, library: Library, key: Key, graph: CallGraph) -> tuple[MissingAssumption, ...]:
+def _outside(
+    program: Program, library: Library, key: Key, graph: CallGraph, bodies: Mapping[str, Sequence[Key]]
+) -> tuple[BlockingFunction, ...]:
     """What the models of ``key`` leave to an assumption in ``library`` and not in ``program``."""
     found: dict[str, Key] = {}
     for k in library.closure(key):
@@ -103,5 +106,10 @@ def _outside(program: Program, library: Library, key: Key, graph: CallGraph) -> 
             if (body := program.project.find(t.unit, symbol)) is not None:
                 found.setdefault(symbol, body)
     return tuple(
-        MissingAssumption(symbol, graph.rows[program.keys[body]].source_path) for symbol, body in sorted(found.items())
+        BlockingFunction(
+            symbol,
+            short_name(graph.rows[program.keys[body]].qualified_name),
+            compiled_bodies(program, graph, bodies[symbol]),
+        )
+        for symbol, body in sorted(found.items())
     )

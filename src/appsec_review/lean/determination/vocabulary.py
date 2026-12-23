@@ -106,6 +106,17 @@ class BoundarySource(StrEnum):
     SETTING = "setting"
 
 
+class ReturnKind(StrEnum):
+    """Why the compiled code of a function is not known to end the program. Only the first two say that it can return."""
+
+    RETURNS = "returns"
+    RUNS_OFF_END = "runs_off_end"
+    ENDLESS_LOOP = "endless_loop"
+    THROWS = "throws"
+    JUMPS = "jumps"
+    UNKNOWN = "unknown"
+
+
 class ModelGeneration(StrEnum):
     MECHANICAL = "mechanical"
     AUTHORED = "authored"
@@ -239,6 +250,7 @@ class UndecidedReason(StrEnum):
     FUNCTION_NOT_MODELED = "function_not_modeled"
     PROPERTY_NOT_EXPRESSIBLE = "property_not_expressible"
     STOP_NOT_ACCEPTED = "stop_not_accepted"
+    UNSET_DATA_NOT_COVERED = "unset_data_not_covered"
     DISPUTED_ASSUMPTION = "disputed_assumption"
     ASSUMPTIONS_NOT_SATISFIABLE = "assumptions_not_satisfiable"
     CORRESPONDENCE_MISSING = "correspondence_missing"
@@ -286,6 +298,7 @@ class DependencyKind(StrEnum):
     STATEMENT_CHECK = "statement_check"
     FACT_PROOF = "fact_proof"
     CALLER_COVERAGE = "caller_coverage"
+    SHARED_FACTS = "shared_facts"
     CHECKER = "checker"
     SETTINGS = "settings"
 
@@ -352,6 +365,15 @@ class ClaimEndReason(StrEnum):
 
     WITHDRAWN_BY_SOURCE = "withdrawn_by_source"
     MERGED = "merged"
+
+
+class MoveReason(StrEnum):
+    """Why a claim is with another component contract than in the previous run, or with none."""
+
+    CONTRACT_ADDED = "contract_added"
+    CONTRACT_REMOVED = "contract_removed"
+    NO_MODEL = "no_model"
+    COVERAGE_CHANGED = "coverage_changed"
 
 
 class ClaimSourceKind(StrEnum):

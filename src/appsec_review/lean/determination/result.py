@@ -445,6 +445,43 @@ class EarlierDecision:
         return cls(result.ref, result.outcome, result.snapshot, round_id)
 
 
+@dataclass(frozen=True, slots=True)
+class SharedPart:
+    """What a decision rests on in another contract, because functions there keep the same facts.
+
+    ``facts`` is what had to be proved for those functions, and the rest is what the proofs rely on.
+    ``rests_on`` names the differences to the deployed program that touch any of it.
+    """
+
+    contract: DocumentRef
+    model: DocumentRef
+    facts: tuple[FactUse, ...]
+    assumptions: tuple[AssumptionUse, ...]
+    correspondence: tuple[CorrespondenceUse, ...]
+    checks: tuple[CheckUse, ...]
+    rests_on: tuple[str, ...]
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> SharedPart:
+        read = Fields(raw, where)
+        result = cls(
+            read_ref(read, "contract"), read_ref(read, "model"),
+            read.items("facts", FactUse.from_mapping, limit=10_000),
+            read.items("assumptions", AssumptionUse.from_mapping),
+            read.items("correspondence", CorrespondenceUse.from_mapping, limit=100_000),
+            read.items("checks", CheckUse.from_mapping), read.scalars("rests_on", "identifier"))
+        read.done()
+        _check_uses(result, where)
+        return result
+
+
+def _check_uses(row: SharedPart | DeterminationResult, where: str) -> None:
+    unique_by(row.facts, lambda item: f"{item.fact}:{item.function_id}:{item.problem}", f"{where}.facts")
+    unique_by(row.assumptions, lambda item: item.assumption_id, f"{where}.assumptions")
+    unique_by(row.correspondence, lambda item: item.function_id, f"{where}.correspondence")
+    unique_by(row.checks, lambda item: f"{item.subject.value}:{item.subject_id}", f"{where}.checks")
+
+
 def decision_basis(outcome: Outcome, previous: EarlierDecision | None, *, reused: bool,
                    ran_again: bool) -> DecisionBasis:
     """The only basis a decision may report, given the previous one and what was done this time."""
@@ -470,7 +507,8 @@ class DeterminationResult(Document):
     ``facts`` lists what had to be proved about the component's own objects. ``remaining_effects``
     are what a refutation still allows to happen in place of the claimed failure. With
     ``may_abort`` the program may stop, a possible denial of service: that is never shown as safe.
-    ``other_versions`` has the evidence for further compiled versions of the function.
+    ``other_versions`` has the evidence for further compiled versions of the function. ``shared`` has
+    one entry for each other contract whose functions keep a fact that this decision relies on.
     """
 
     SCHEMA: ClassVar[str] = DETERMINATION_RESULT_SCHEMA
@@ -504,6 +542,7 @@ class DeterminationResult(Document):
     build: BuildUse | None = None
     remaining_effects: tuple[RemainingEffect, ...] = ()
     other_versions: tuple[VersionEvidence, ...] = ()
+    shared: tuple[SharedPart, ...] = ()
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> DeterminationResult:
@@ -531,13 +570,15 @@ class DeterminationResult(Document):
             read_cost(read), read.items("facts", FactUse.from_mapping, limit=10_000), part("build", BuildUse),
             read.enums("remaining_effects", RemainingEffect),
             read.items("other_versions", VersionEvidence.from_mapping, limit=64),
+            read.optional("shared", lambda name: read.items(name, SharedPart.from_mapping, limit=64)) or (),
         )
         read.done()
-        unique_by(result.facts, lambda row: f"{row.fact}:{row.function_id}:{row.problem}", "result.facts")
+        _check_uses(result, "result")
         unique_by(result.other_versions, lambda row: row.function_id, "result.other_versions")
-        unique_by(result.assumptions, lambda row: row.assumption_id, "result.assumptions")
-        unique_by(result.correspondence, lambda row: row.function_id, "result.correspondence")
-        unique_by(result.checks, lambda row: f"{row.subject.value}:{row.subject_id}", "result.checks")
+        unique_by(result.shared, lambda row: row.contract.id, "result.shared")
+        if result.shared and (result.contract is None or result.contract.id in {
+                row.contract.id for row in result.shared}):
+            raise ValueError("result.shared lists other contracts than the one the decision is about")
         result._check_basis()
         if (result.outcome is Outcome.UNDECIDED) != (result.undecided_reason is not None):
             raise ValueError("result requires undecided_reason exactly when it is undecided")
@@ -596,19 +637,20 @@ class DeterminationResult(Document):
 
     @property
     def judged(self) -> tuple[AssumptionUse, ...]:
-        """What this decision believes about code in the target without a proof."""
-        return tuple(row for row in self.assumptions if row.support is AssumptionSupport.JUDGED)
+        """What this decision believes about code in the target without a proof, in any contract."""
+        return tuple(row for part in (self, *self.shared) for row in part.assumptions
+                     if row.support is AssumptionSupport.JUDGED)
 
     @property
     def carries_over(self) -> bool:
         """Whether no stated difference between the builds touches what this decision rests on."""
-        return self.build is not None and not self.build.rests_on
+        return self.build is not None and not self.build.rests_on and not any(row.rests_on for row in self.shared)
 
     @property
     def level(self) -> CorrespondenceLevel:
         """The weakest correspondence among the functions the decision covers."""
-        return min((row.level for row in self.correspondence), key=lambda level: level.rank,
-                   default=CorrespondenceLevel.NONE)
+        return min((row.level for part in (self, *self.shared) for row in part.correspondence),
+                   key=lambda level: level.rank, default=CorrespondenceLevel.NONE)
 
     @property
     def ref(self) -> DocumentRef:

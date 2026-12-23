@@ -33,6 +33,7 @@ RESERVED = {
     *"scoped nonrec noncomputable meta public omit include export prelude initialize elab infixl infixr".split(),
     *"macro_rules elab_rules decreasing_by nat_lit dbg_trace coinductive hiding renaming constant".split(),
     *"ptrDiff ptrRel ptrEq alloca lifetimeStart lifetimeEnd withFrame copyParam some none".split(),
+    *"checkBool throwPtr openAnswer decide".split(),
 }
 
 
@@ -130,6 +131,15 @@ class Project:
             if other != unit and name in m.defines and not is_internal(m.defines[name][0]):
                 return other, name
         return None
+
+    def written(self, unit: str, symbol: str) -> bool:
+        """Whether the program defines ``symbol`` itself, not only as a copy from a library header."""
+        found = self.body(unit, symbol)
+        if found is None:
+            return False
+        words = self.units[found[0]].module.defines[found[1]][0].split("@", 1)[0].split()
+        instance = symbol.startswith("_ZN") or symbol == "__clang_call_terminate"
+        return "available_externally" not in words and not (instance and {"linkonce_odr", "weak_odr"} & {*words})
 
     def reached(self, symbols: Iterable[tuple[str, str]]) -> set[str]:
         """The units needed to run the compiled bodies of ``symbols``, given as (calling unit, name) pairs."""
@@ -903,7 +913,7 @@ class _Translator:
         if "returns_twice" in self.words(name, ins):
             raise Refuse("call that can return twice", detail=name)
         c = contracts.lookup(name)
-        if c is not None:
+        if c is not None and not (name not in contracts.OWN_COPY and self.p.written(self.u.name, name)):
             return self.contract(name, c, ins)
         if name.startswith("__cxa_guard"):
             raise Refuse("function-local static with dynamic initialization")
@@ -1000,6 +1010,8 @@ class _Translator:
         self.uses_contract(name)
         out: list[E] = [raw(x) for x in c.pre]
         limits: list[E] = []
+        if c.op == "Libc.throwMsg" and self.is_text(ins.args[0]):
+            return S("Libc.throwStd", None, c.ret, tuple(out), ins.dbg)
         if len(ins.args) < len(c.args.replace("f", "-")):
             raise Refuse("declaration that disagrees with its contract", detail=name)
         for i, (code, v) in enumerate(zip(c.args, ins.args, strict=False)):
@@ -1015,6 +1027,13 @@ class _Translator:
             raise Refuse("declaration that disagrees with its contract", detail=name)
         return self.result(ins, S(c.op, None, c.ret, (*out, *limits), ins.dbg))
 
+    def is_text(self, v: Value) -> bool:
+        """Whether ``v`` points at a constant that holds terminated text."""
+        kept = dict(self.out.globals)
+        data = self.constant_data(self.val(v)) if v.kind != "local" else ()
+        self.out.globals = kept  # Reading the text here needs no constant in the model.
+        return 0 in data and all(isinstance(b, int) and b < 256 for b in data[: data.index(0)])
+
     def format(self, v: Value, rest: list[Value]) -> E:
         e = self.val(v)
         data = self.constant_data(e)
@@ -1025,6 +1044,7 @@ class _Translator:
         shown = text.decode("latin-1")
         parts: list[E] = []
         args = iter(rest)
+        taken: list[Value] = []
 
         def lit(b: bytes) -> None:
             if b"%" in b and b != b"%":
@@ -1039,7 +1059,12 @@ class _Translator:
             y = self.val(x)
             if y.ty != kind:
                 raise Refuse("format argument of the wrong type", detail=shown)
+            taken.append(x)
             return y
+
+        def text_argument() -> tuple[E, E]:
+            e = take("p")
+            return e, onat(self.member_limit(taken[-1]))
 
         pos = 0
         for m in DIRECTIVE.finditer(text):
@@ -1053,11 +1078,11 @@ class _Translator:
             elif conv == "s" and not flags and not wide and not size:
                 if prec == "*":
                     n = take("i32")
-                    parts.append(E("fmt.strPrec", "", (n, take("p"))))
+                    parts.append(E("fmt.strPrec", "", (n, *text_argument())))
                 elif dotted:
-                    parts.append(E("fmt.strPrec", "", (const(int(prec or 0), "i32"), take("p"))))
+                    parts.append(E("fmt.strPrec", "", (const(int(prec or 0), "i32"), *text_argument())))
                 else:
-                    parts.append(E("fmt.str", "", (take("p"),)))
+                    parts.append(E("fmt.str", "", text_argument()))
             elif conv in "diuxX" and flags in ("", "0") and wide != "*" and not dotted and size not in ("h", "hh"):
                 x = take(ty)
                 parts.append(E(f"fmt.{'d' if conv in 'di' else conv}", "", (x,), (int(wide or 0), flags == "0")))
@@ -1100,7 +1125,10 @@ class _Translator:
             self.define(ins, self.val(a[0]))
             return None
         if name.startswith("llvm.is.constant."):
-            # The program must be correct for either answer. This one is the answer of an unoptimized build.
-            self.define(ins, const(int(a[0].kind == "int"), "b"))
+            # An optimizer may know a value that this code does not show, so only a literal has a fixed answer.
+            if a[0].kind == "int":
+                self.define(ins, const(1, "b"))
+                return None
+            self.define(ins, self.bind(ins.name or "known", "openAnswer", "b", dbg=ins.dbg))
             return None
         raise Refuse("compiler intrinsic", detail=name)

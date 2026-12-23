@@ -45,7 +45,8 @@ from appsec_review.reporting.formalization_answers import (
     Answers,
     add_costs,
     one_of,
-    read_bundles,
+    BundledLibrary,
+    read_runs,
     require_schema,
     unique_by_finding,
 )
@@ -63,7 +64,11 @@ FIX_HISTORY, GITHUB, HARDER = "fix_history", "github_default", "harder_cases"
 READING = "model_reading"
 JUDGED = {"callers": (True, False), "threads": (False, True), "both": (True, True), "neither": (False, False)}
 RESTS_ON: dict[str, Callable[[Answer], bool]] = {
-    "judged_callers": lambda row: row.judged_callers, "described_functions": lambda row: bool(row.described)}
+    "judged_callers": lambda row: row.judged_callers,
+    "described_effects": lambda row: bool(set(row.described) - set(row.stops_only)),
+    "described_functions": lambda row: bool(row.described)}
+# What a planted wrong description of a function gets wrong.
+DESCRIPTION_ERRORS = ("return_range", "bytes_written", "needed_input", "never_returns", "cannot_throw")
 _RIVALS = {COMBINED: "the best non-Lean check", READING: "a model reading the source",
            "existing_review": "the existing AI review"}
 CAUSES = ("wrong_statement_accepted", "false_assumption_accepted", "model_differs_from_code",
@@ -78,6 +83,9 @@ MIN_LEAD = 5
 MAX_P = 0.05
 MIN_LEAD_REFUTED = 3
 MIN_PLANTED = 20
+MIN_DESCRIPTIONS = 12
+MAX_WRONG_DESCRIPTIONS = 0.25
+MIN_CORRECT_DESCRIPTIONS = 0.75
 NO_VALUE_SHARE = 0.15
 MIN_ALERTS = 20
 ADDS_SHARE = 0.25
@@ -373,30 +381,51 @@ def cost_summary(item: FindingSet, method: str) -> dict[str, Any]:
             "build": asdict(source.build) if source and source.build else None}
 
 
-def refutation_errors(cases: Iterable[Case], method: str) -> dict[str, Any]:
-    """How many refutations were of real issues, by what an agent judged for them about callers and threads."""
-    rows = [(case, answer) for case in cases if case.label.scored
-            and (answer := case.answers.get(method)) is not None and answer.outcome == REFUTED]
-    return {name: _rate(sum(case.label.label == REAL for case, _ in part), len(part)) for name, part in (
-        (kind, [row for row in rows if (row[1].judged_callers, row[1].judged_threads) == flags])
-        for kind, flags in JUDGED.items())}
-
-
-def described_errors(cases: Iterable[Case], method: str) -> dict[str, Any]:
-    """How many refutations were of real issues, by whether they rest on a described function of the target.
-
-    ``functions`` gives the same for each of those functions. One refutation can rest on several.
-    """
-    rows = [(case.label.label == REAL, answer.described) for case in cases if case.label.scored
+def _wrong_among(cases: Iterable[Case], method: str) -> Callable[[Callable[[Answer], bool]], dict[str, Any]]:
+    """Counts, for the refutations a test picks, how many were of real issues."""
+    rows = [(case.label.label == REAL, answer) for case in cases if case.label.scored
             and (answer := case.answers.get(method)) is not None and answer.outcome == REFUTED]
 
-    def wrong(chosen: Callable[[tuple[str, ...]], bool]) -> dict[str, Any]:
-        part = [real for real, described in rows if chosen(described)]
+    def wrong(chosen: Callable[[Answer], bool]) -> dict[str, Any]:
+        part = [real for real, answer in rows if chosen(answer)]
         return _rate(sum(part), len(part))
 
-    return {"described": wrong(bool), "none": wrong(lambda described: not described), "functions": {
-        name: wrong(lambda described, name=name: name in described)  # type: ignore[misc]
-        for name in sorted({name for _, described in rows for name in described})}}
+    return wrong
+
+
+def _named(cases: Iterable[Case], method: str, field: str) -> list[str]:
+    return sorted({name for case in cases if case.label.scored and (answer := case.answers.get(method)) is not None
+                   and answer.outcome == REFUTED for name in getattr(answer, field)})
+
+
+def refutation_errors(cases: Iterable[Case], method: str) -> dict[str, Any]:
+    """How many refutations were of real issues, by what an agent judged for them about callers and threads."""
+    wrong = _wrong_among(cases, method)
+    return {name: wrong(lambda row, flags=flags: (row.judged_callers, row.judged_threads) == flags)  # type: ignore[misc]
+            for name, flags in JUDGED.items()}
+
+
+def described_errors(cases: Sequence[Case], method: str) -> dict[str, Any]:
+    """How many refutations were of real issues, by whether they rest on a described function of the project.
+
+    ``effects`` and ``stops_only`` split them by whether they use more than that a function never returns.
+    ``functions`` gives the same for each of those functions. One refutation can rest on several.
+    """
+    effects, wrong = RESTS_ON["described_effects"], _wrong_among(cases, method)
+    return {"described": wrong(lambda row: bool(row.described)), "effects": wrong(effects),
+            "stops_only": wrong(lambda row: bool(row.described) and not effects(row)),
+            "none": wrong(lambda row: not row.described), "functions": {
+                name: wrong(lambda row, name=name: name in row.described)  # type: ignore[misc]
+                for name in _named(cases, method, "described")}}
+
+
+def library_errors(cases: Sequence[Case], method: str) -> dict[str, Any]:
+    """The same for descriptions of third-party functions, by library. They change no verdict."""
+    wrong = _wrong_among(cases, method)
+    return {"third_party": wrong(lambda row: bool(row.third_party)),
+            "none": wrong(lambda row: not row.third_party), "libraries": {
+                name: wrong(lambda row, name=name: name in row.third_party)  # type: ignore[misc]
+                for name in _named(cases, method, "third_party")}}
 
 
 def left_undecided(item: FindingSet, rests: Callable[[Answer], bool]) -> FindingSet:
@@ -615,6 +644,14 @@ def verdict_notes(name: str, verdict: Mapping[str, Any], readings: Iterable[Mapp
     return notes
 
 
+def unfinished_runs(sets: Iterable[FindingSet]) -> list[str]:
+    """What has to be said if the pipeline did not get through these lists."""
+    names = sorted({row["run_id"] for item in sets if PIPELINE in item.methods
+                    for row in item.methods[PIPELINE].runs if not row["finished"]})
+    return [f"The pipeline did not finish ({', '.join(names)}). Decisions it did not reach count as undecided."
+            ] if names else []
+
+
 def readable_note(cases: Iterable[Case]) -> list[str]:
     """The comparison with the best non-Lean check where a tool that can refute could read the code."""
     rows = [case for case in cases if case.label.scored and case.label.in_scope]
@@ -655,28 +692,51 @@ def decide_harder(cases: Sequence[Case], counts: Mapping[str, Any], planted_wron
     return result
 
 
-def _planted(rows: Iterable[Mapping[str, Any]]) -> dict[str, Any]:
+def _planted(rows: Iterable[Mapping[str, Any]], needed: int = MIN_PLANTED) -> dict[str, Any]:
     said: dict[str, list[CheckAnswer]] = {"wrong": [], "matching": []}
     for row in rows:
         said[one_of(row["kind"], ("wrong", "matching"), "planted kind")].append(CheckAnswer(row["answer"]))
     accepted = sum(row is CheckAnswer.YES for row in said["wrong"])
     return {
         "wrong": len(said["wrong"]), "matching": len(said["matching"]), "wrong_accepted": accepted,
-        "wrong_accepted_rate": _rate(accepted, len(said["wrong"])) if len(said["wrong"]) >= MIN_PLANTED else None,
+        "wrong_accepted_rate": _rate(accepted, len(said["wrong"])) if len(said["wrong"]) >= needed else None,
         "matching_rejected": sum(row is not CheckAnswer.YES for row in said["matching"])}
 
 
+def description_test(rows: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
+    """Whether the checking agent tells wrong descriptions of the target's functions from correct ones.
+
+    ``passed`` is None if there were too few of either kind. The limits were fixed before the first call.
+    """
+    found = _planted(rows, MIN_DESCRIPTIONS)
+    errors = {name: [row["answer"] == CheckAnswer.YES for row in rows if row["kind"] == "wrong" and one_of(
+        row["error"], DESCRIPTION_ERRORS, "planted error") == name] for name in DESCRIPTION_ERRORS}
+    correct_accepted = found["matching"] - found["matching_rejected"]
+    bound = upper_bound(found["wrong_accepted"], found["wrong"], 0.05)
+    measured = min(found["wrong"], found["matching"]) >= MIN_DESCRIPTIONS
+    return {**found, "correct_accepted": correct_accepted, "wrong_accepted_at_most": bound if measured else None,
+            "by_error": {name: {"tried": len(said), "accepted": sum(said)} for name, said in errors.items()},
+            "passed": bound < MAX_WRONG_DESCRIPTIONS and correct_accepted >= (
+                MIN_CORRECT_DESCRIPTIONS * found["matching"]) if measured else None}
+
+
 def planted_summary(raw: Mapping[str, Any] | None) -> dict[str, Any]:
-    """How often the checking agent accepted a wrong statement, or a false fact about callers."""
+    """How often the checking agent accepted a wrong statement, a false fact about callers, or a wrong description."""
     if raw is None:
-        return {**_planted(()), "caller_facts": _planted(())}
+        return {**_planted(()), "caller_facts": _planted(()), "descriptions": description_test(())}
     require_schema(raw, PLANTED_SCHEMA)
     known = raw.get("known_inputs", [])
     return {
         **_planted(raw["statements"]), "caller_facts": _planted(raw.get("caller_facts", ())),
+        "descriptions": description_test(raw.get("descriptions", ())),
         "known_inputs": len(known),
         "known_inputs_accepted_but_not_broken": sum(row["accepted"] and not row["breaks_statement"] for row in known),
     }
+
+
+POSITIVE = ("Has value", "Adds value")
+UNTESTED_DESCRIPTIONS = ("This depends on descriptions of the target's own functions, and no test showed that the "
+                         "checking agent judges those well.")
 
 
 # -- everything ------------------------------------------------------------------------------------------
@@ -696,6 +756,7 @@ def _score_list(item: FindingSet) -> dict[str, Any]:
         "first_tries_only": {name: tally(scoped, name, first_try=True) for name in methods if name not in READINGS},
         "readings": against_readings(scoped), "groups": group_counts(scoped, methods), "cost": {name: cost_summary(item, name) for name in given},
         "changes": round_summary(item) if item.round else None,
+        "runs": list(item.methods[PIPELINE].runs) if PIPELINE in item.methods else [],
         "evidence_failures": [
             {"finding_id": case.label.finding_id, "method": name, "problems": list(found)}
             for case in item.cases for name in given if (found := evidence_failures(case, name))]}
@@ -735,6 +796,9 @@ def _verdicts(sets: Sequence[FindingSet], planted_wrong: int) -> dict[str, dict[
             result["value"]["notes"].insert(
                 0, f"On the separate list of harder Smoke C++ cases, the pipeline wrongly refuted {missed} real "
                    f"case{'s' if missed > 1 else ''}. This verdict does not count that list.")
+    for name, row in result.items():
+        row["notes"] = [*row["notes"], *unfinished_runs(
+            item for item in sets if item.source == {"value": FIX_HISTORY, "added_over_github": GITHUB}.get(name, HARDER))]
     return result
 
 
@@ -749,7 +813,9 @@ def _refutations(sets: Sequence[FindingSet]) -> list[dict[str, Any]]:
                 certain = [case for case in cases if case.label.certain]
                 result.append({"lists": name, "method": method, "all": wider,
                                "certain": refutation_errors(certain, method), "described": {
-                                   "all": described_errors(cases, method), "certain": described_errors(certain, method)}})
+                                   "all": described_errors(cases, method), "certain": described_errors(certain, method)},
+                               "third_party": {
+                                   "all": library_errors(cases, method), "certain": library_errors(certain, method)}})
     return result
 
 
@@ -772,17 +838,23 @@ def score(sets: Sequence[FindingSet], *, planted: Mapping[str, Any] | None = Non
          "accepted_by_check": _refutation_state(case.answers[PIPELINE]) == "accepted",
          "judged": next(kind for kind, flags in JUDGED.items() if flags == (
              case.answers[PIPELINE].judged_callers, case.answers[PIPELINE].judged_threads)),
-         "described": list(case.answers[PIPELINE].described),
+         "described": list(case.answers[PIPELINE].described), "stops_only": list(case.answers[PIPELINE].stops_only),
+         "third_party": list(case.answers[PIPELINE].third_party),
          "cause": causes.get((item.list_id, case.label.finding_id), "not assigned yet")}
         for item in sets for case in item.cases if wrongly_dismissed(case, PIPELINE)]
     result["refutations"] = _refutations(sets)
     result["verdicts"] = _verdicts(sets, tested["wrong"])
     refuted = [row for item in sets for case in item.cases for row in case.answers.values() if row.outcome == REFUTED]
     for kind, rests in RESTS_ON.items():
-        without = _verdicts([left_undecided(item, rests) for item in sets], tested["wrong"]) if any(
-            map(rests, refuted)) else {}
+        # The results for described functions are always shown together, also when they are all the same.
+        without = _verdicts([left_undecided(item, rests) for item in sets], tested["wrong"]) if (
+            kind != "judged_callers" or any(map(rests, refuted))) else {}
         for name, row in result["verdicts"].items():
             row[f"without_{kind}"] = without.get(name)
+    for row in result["verdicts"].values():
+        without_descriptions = {row[f"without_{kind}"]["verdict"] for kind in RESTS_ON if kind != "judged_callers"}
+        if row["verdict"] in POSITIVE and without_descriptions - set(POSITIVE) and not tested["descriptions"]["passed"]:
+            row["caveat"] = " ".join(filter(None, (row["caveat"], UNTESTED_DESCRIPTIONS)))
     return result
 
 
@@ -833,12 +905,12 @@ def _read_labels(entry: Mapping[str, Any], known: Mapping[str, Any], folder: Pat
 
 
 def _read_answers(entry: Mapping[str, Any], known: Mapping[str, Any], labels: Mapping[str, Label],
-                  folder: Path) -> dict[str, Answers]:
-    """Answer files, and the pipeline's from its round bundles."""
+                  folder: Path, bundled: Sequence[BundledLibrary]) -> dict[str, Answers]:
+    """Answer files, and the pipeline's from its saved runs."""
     methods: dict[str, Answers] = {}
     given = [Answers.from_mapping(_load(folder / name)[0]) for name in entry.get("answers", [])]
-    if entry.get("bundles"):
-        given.append(read_bundles(entry["list_id"], known["list_sha256"], entry["bundles"], folder))
+    if entry.get("runs"):
+        given.append(read_runs(entry["list_id"], known, entry["runs"], folder, bundled))
     for answers in given:
         if answers.list_id != entry["list_id"] or answers.method in methods or set(answers.rows) - set(labels):
             raise ValueError(f"the {answers.method} answers do not fit {entry['list_id']}")
@@ -852,7 +924,8 @@ def _read_answers(entry: Mapping[str, Any], known: Mapping[str, Any], labels: Ma
 def load_sets(manifest: Mapping[str, Any], folder: Path, root: Path,
               corrections: Iterable[Mapping[str, Any]] = ()) -> tuple[list[FindingSet], dict[str, int]]:
     """Read every list with its labels and answers. A file whose hash was not published is refused."""
-    registry = {row["list_id"]: row for row in _load(root / REGISTRY_PATH)[0]["rounds"]}
+    published = _load(root / REGISTRY_PATH)[0]
+    registry = {row["list_id"]: row for row in published["rounds"]}
     result: list[FindingSet] = []
     disagreements: dict[str, int] = {}
     for entry in sorted(manifest["sets"], key=lambda row: registry[row["list_id"]]["round"]):
@@ -865,7 +938,9 @@ def load_sets(manifest: Mapping[str, Any], folder: Path, root: Path,
             if row["list_id"] == list_id:
                 labels[row["finding_id"]] = replace(labels[row["finding_id"]], label=row["label"],
                                                     certain=row["certainty"] == "certain")
-        methods = _read_answers(entry, known, labels, folder)
+        methods = _read_answers(entry, known, labels, folder, [
+            BundledLibrary.from_mapping(row) for row in published.get("third_party", ())
+            if row["target"] == known["target"]])
         earlier = [item for item in result if (item.target, item.source) == (known["target"], known["source"])]
         if known["round"] and (not earlier or earlier[-1].round != known["round"] - 1):
             raise ValueError(f"{list_id} needs the round before it")

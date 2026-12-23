@@ -23,7 +23,9 @@ from appsec_review.jobs.artifacts import (
 from appsec_review.jobs.job_lean_correspondence import job as correspondence_job
 from appsec_review.jobs.job_lean_correspondence.job import JOB_ID, UNIT_ID, ROUND_ITEMS_NAME, record_name
 from appsec_review.jobs.job_lean_model_generation import JOB_ID as MODEL_JOB_ID
-from appsec_review.lean.determination.model import FunctionCorrespondence
+from appsec_review.lean.determination._fields import plain
+from appsec_review.lean.determination.model import BoundaryBody, BoundaryFunction, FunctionCorrespondence
+from appsec_review.lean.determination.vocabulary import BoundarySource
 from appsec_review.lean.saved_capture import save_capture
 from appsec_review.runtime import JobContext, UnitContext
 from appsec_review.runtime.artifacts import (
@@ -179,7 +181,8 @@ def test_each_component_is_compared_with_the_boundary_its_models_were_made_with(
     monkeypatch.setattr(correspondence_job, "start_comparisons", start)
     outputs = {**published(target, "a", "another"), **published(target, "p")}
     outputs[LEAN_MODEL_MANIFEST, "p/model-manifest.json"]["boundary_functions"] = [
-        {"symbol": "_Z4dumpv", "source": "contract"}]
+        plain(BoundaryFunction.of("_Z4dumpv", BoundarySource.CONTRACT, (), (
+            BoundaryBody("_Z4dumpv", "src/packet.cpp", None, True, (), ()),)))]
 
     execute(context(tmp_path / "run", outputs, target.graph.inventory,
                     {"boundary_functions": [{"contract_id": "another", "functions": ["_Z4lateri"]}]}))

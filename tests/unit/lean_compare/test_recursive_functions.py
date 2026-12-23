@@ -68,6 +68,22 @@ def test_a_linked_structure_always_fits_in_a_case() -> None:
     assert all(len(case.buffers) <= MAX_BUFFERS for case in made)
 
 
+def test_an_argument_gets_storage_after_an_object_full_of_pointers() -> None:
+    text = LINKED.replace("@walk(ptr noundef %x)", "@walk(ptr noundef %x, ptr noundef %y)")
+    text = text.replace("!6 = !{null, !7}", "!6 = !{null, !7, !15}").replace("elements: !9,", "elements: !13,")
+    text = text.replace("NAME", "Table").replace("SIZE", str(64 * 200)) + """
+!13 = !{!14}
+!14 = !DIDerivedType(tag: DW_TAG_member, name: "slots", scope: !8, file: !1, baseType: !16, size: 12800)
+!15 = !DIDerivedType(tag: DW_TAG_pointer_type, baseType: !12, size: 64)
+!16 = !DICompositeType(tag: DW_TAG_array_type, baseType: !15, size: 12800, elements: !17)
+!17 = !{!18}
+!18 = !DISubrange(count: 200)
+"""
+    unit = project(text).units["0.cpp"]
+    made = Generator(unit.module, unit.layout, unit.module.function("walk"), [], "h", 1).generate(30)
+    assert sum(case.args[1][0] == "p" for case in made) > 20
+
+
 def test_only_a_recursive_model_gets_the_low_limit_and_the_wrong_model_for_nested_calls() -> None:
     library = Library(project(COUNT + call("outer", "count")))
     count, outer = ("0.cpp", "count"), ("0.cpp", "outer")

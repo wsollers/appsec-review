@@ -2,8 +2,9 @@
 
 Each entry maps a linker symbol to a definition in the Lean support library. Using one is an
 assumption about code outside the model, so every model's manifest lists the entries it depends on.
-A contract takes precedence over a body in the IR; a symbol with neither becomes an uninterpreted
-external function.
+A contract takes precedence over the template instances of the C++ library in the IR and over the
+names in ``OWN_COPY``, but not over a function that the program defines itself. A symbol with neither
+a contract nor a body becomes an uninterpreted external function.
 """
 
 from __future__ import annotations
@@ -28,31 +29,42 @@ def _c(op: str, args: str, ret: str, about: str, *pre: str) -> Contract:
     return Contract(op, args, ret, about, pre)
 
 
+#: The installed versions that the rules follow where the standards leave a choice to the library.
+GLIBC = "glibc 2.39"
+LIBSTDCXX = "libstdc++ (headers 13.3, shared library 14.2)"
+ZLIB = "zlib 1.3"
+
+_COMPARED = "reads all n bytes of both blocks, which must be initialized"
+_FRESH = "returns new storage, aligned to 16 bytes,"
+_NEW = f"{_FRESH} with indeterminate content, or throws std::bad_alloc; the program neither replaces it nor sets a new-handler"
+_PRINTS = f"prints as {GLIBC} in the C locale, never fails and changes nothing behind the terminator; output must not overlap its sources"
+_TERMINATES = "ends the process; a handler set with std::set_terminate is not modeled"
+
 LIBC: dict[str, Contract] = {
-    "memcmp": _c("Libc.memcmp", "ppw", "i32", "reads n bytes of both operands; result is -1, 0 or 1"),
-    "bcmp": _c("Libc.memcmp", "ppw", "i32", "reads n bytes of both operands; result is -1, 0 or 1"),
-    "strlen": _c("Libc.strlen", "p", "i64", "requires a NUL inside the allocation"),
-    "strcmp": _c("Libc.strcmp", "pp", "i32", "requires both terminators in bounds; result is -1, 0 or 1"),
+    "memcmp": _c("Libc.memcmp", "ddw", "i32", f"{_COMPARED}; only the sign of the result is known"),
+    "bcmp": _c("Libc.bcmp", "ddw", "i32", f"{_COMPARED}; the result for different blocks is any value but zero"),
+    "strlen": _c("Libc.strlen", "d", "i64", "requires a NUL inside the allocation"),
+    "strcmp": _c("Libc.strcmp", "dd", "i32", "requires both terminators in bounds; only the sign of the result is known"),
     "strcpy": _c("Libc.strcpy", "dd", "p", "copies through the NUL; regions must not overlap"),
-    "strchr": _c("Libc.strchr", "pw", "p", "requires a NUL inside the allocation"),
-    "isdigit": _c("Libc.isdigit", "w", "i32", "argument must be EOF or an unsigned char; C locale"),
-    "malloc": _c("Libc.malloc", "w", "p", "returns fresh indeterminate storage or null"),
-    "calloc": _c("Libc.calloc", "ww", "p", "returns fresh zeroed storage or null"),
-    "realloc": _c("Libc.realloc", "pw", "p", "always moves; a zero size frees and returns null"),
+    "strchr": _c("Libc.strchr", "dw", "p", "requires a NUL inside the allocation"),
+    "isdigit": _c("Libc.isdigit", "w", "i32", "argument must be EOF or an unsigned char; the result for a digit is any value but zero"),
+    "malloc": _c("Libc.malloc", "w", "p", f"{_FRESH} with indeterminate content, or null"),
+    "calloc": _c("Libc.calloc", "ww", "p", f"{_FRESH} filled with zeros, or null"),
+    "realloc": _c("Libc.realloc", "pw", "p", f"always moves the block or returns null; as in {GLIBC}, a zero size frees and returns null"),
     "free": _c("Libc.free", "p", "u", "argument must be null or a live malloc block start"),
-    "sprintf": _c("Libc.sprintf", "df", "i32", "C locale; output must not overlap its sources"),
-    "snprintf": _c("Libc.snprintf", "dwf", "i32", "C locale; output must not overlap its sources"),
-    "crc32": _c("Zlib.crc32", "wpw", "i64", "zlib CRC-32: reads len bytes, writes nothing"),
-    "abort": _c("Libc.abort", "", "never", "ends the process"),
-    "_ZSt9terminatev": _c("Libc.terminate", "", "never", "ends the process"),
-    "__clang_call_terminate": _c("Libc.terminate", "-", "never", "ends the process"),
-    "_Znwm": _c("Libc.opNew", "w", "p", "returns fresh indeterminate storage or throws std::bad_alloc", ".new"),
-    "_Znam": _c("Libc.opNew", "w", "p", "returns fresh indeterminate storage or throws std::bad_alloc", ".newArray"),
+    "sprintf": _c("Libc.sprintf", "df", "i32", _PRINTS),
+    "snprintf": _c("Libc.snprintf", "dwf", "i32", _PRINTS),
+    "crc32": _c("Zlib.crc32", "wdw", "i64", f"the CRC-32 of {ZLIB}: reads len bytes, writes nothing and returns 0 for a null buffer"),
+    "abort": _c("Libc.abort", "", "never", "ends the process; a handler for SIGABRT is not modeled"),
+    "_ZSt9terminatev": _c("Libc.terminate", "", "never", _TERMINATES),
+    "__clang_call_terminate": _c("Libc.terminate", "-", "never", _TERMINATES),
+    "_Znwm": _c("Libc.opNew", "w", "p", _NEW, ".new"),
+    "_Znam": _c("Libc.opNew", "w", "p", _NEW, ".newArray"),
     "_ZdlPv": _c("Libc.opDelete", "p", "u", "argument must come from the matching operator new", ".new"),
     "_ZdaPv": _c("Libc.opDelete", "p", "u", "argument must come from the matching operator new", ".newArray"),
     "_ZdlPvm": _c("Libc.opDeleteSized", "pw", "u", "matching operator new and the same size", ".new"),
     "_ZdaPvm": _c("Libc.opDeleteSized", "pw", "u", "matching operator new and the same size", ".newArray"),
-    "__cxa_allocate_exception": _c("Libc.cxaAllocate", "w", "p", "never fails"),
+    "__cxa_allocate_exception": _c("Libc.cxaAllocate", "w", "p", "never fails; the program ends if no memory for exceptions is left, which is not shown"),
     "__cxa_free_exception": _c("Libc.cxaFree", "p", "u", "releases an exception that was not thrown"),
     "__cxa_begin_catch": _c("Exn.beginCatch", "p", "p", "starts handling the exception"),
     "__cxa_end_catch": _c("Exn.endCatch", "", "u", "ends a handler; the last one destroys the exception"),
@@ -60,9 +72,12 @@ LIBC: dict[str, Contract] = {
 }
 for _k in "12":
     LIBC[f"_ZNSt13runtime_errorC{_k}EPKc"] = _c(
-        "Exn.runtimeError", "pp", "u", "copies the message to the heap, or throws std::logic_error for a null one"
+        "Exn.runtimeError", "pd", "u", "copies the message, which must be terminated text, to the heap"
     )
     LIBC[f"_ZNSt13runtime_errorD{_k}Ev"] = _c("Exn.dropRuntimeError", "p", "u", "releases the message")
+#: Rules that stand for a function even if the program compiles its own copy of it. For any other
+#: name, a definition in the program is what a call reaches.
+OWN_COPY = frozenset({"crc32"})
 
 for _sym, _ty in {
     "_ZSt20__throw_length_errorPKc": "std::length_error",
@@ -70,8 +85,8 @@ for _sym, _ty in {
     "_ZSt19__throw_logic_errorPKc": "std::logic_error",
     "_ZSt24__throw_invalid_argumentPKc": "std::invalid_argument",
 }.items():
-    _about = f"throws {_ty}, or std::logic_error for a null message; the message is not read"
-    LIBC[_sym] = _c("Libc.throwMsg", "p", "never", _about, f'"{_ty}"')
+    _about = f"copies the message, which must be terminated text, and throws {_ty}"
+    LIBC[_sym] = _c("Libc.throwMsg", "d", "never", _about, f'"{_ty}"')
 for _sym, _ty in {
     "_ZSt17__throw_bad_allocv": "std::bad_alloc",
     "_ZSt28__throw_bad_array_new_lengthv": "std::bad_array_new_length",
@@ -81,11 +96,34 @@ for _sym, _ty in {
     LIBC[_sym] = _c("Libc.throwStd", "", "never", f"throws {_ty}", f'"{_ty}"')
 
 _S = "St7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE"
-_ABOUT = "libstdc++ std::string on its documented ABI layout"
+_LAYOUT = (
+    f"std::string of {LIBSTDCXX}: a pointer to the text, its length, and room for 15 characters inside the object "
+    "that otherwise holds the capacity of separate storage"
+)
+_GROWS = (
+    "text that fits stays where it is; other text moves to new storage with the requested capacity or twice the old "
+    "one, whichever is larger; more than 4611686018427387903 characters throw std::length_error"
+)
+_BUILDS = "text of up to 15 characters is kept inside the object, other text in new storage of exactly its length"
+_STRING_NOTES = {
+    **dict.fromkeys(("appendCstr", "appendStr", "appendChar", "appendN", "appendFill", "pushBack"), _GROWS),
+    **dict.fromkeys(("assign", "assignCstr", "assignN", "assignFill", "resize", "resizeFill", "createAt"), _GROWS),
+    **dict.fromkeys(("insertCstr", "insertN", "insertStr"), f"{_GROWS}; a bad position is reported before the length"),
+    **dict.fromkeys(("ctorCopy", "ctorCstr", "ctorCstrN", "ctorFill", "constructFill"), _BUILDS),
+    "substr": f"{_BUILDS}; a bad position throws std::out_of_range",
+    "reserve": f"{_GROWS}; a request below the capacity changes nothing",
+    "clear": "the storage is kept",
+    "ctorMove": "takes over separate storage and leaves the source empty",
+    "assignMove": "takes over separate storage and leaves the source empty",
+    **dict.fromkeys(("compareStr", "compareCstr"), "only the sign of the result is known"),
+    **dict.fromkeys(
+        ("comparePartStr", "comparePartCstr"), "a bad position throws std::out_of_range; only the sign of the result is known"
+    ),
+}
 
 
 def _string(name: str, op: str, args: str, ret: str, const: bool = False) -> None:
-    about = f"{_ABOUT}; result is -1, 0 or 1" if op.startswith("compare") else _ABOUT
+    about = "; ".join(filter(None, (_LAYOUT, _STRING_NOTES.get(op))))
     LIBC[f"_ZN{'K' if const else ''}{_S}{name}"] = _c(f"StdString.{op}", args, ret, about)
 
 
@@ -99,12 +137,12 @@ for _n, _op, _a, _r in (
     ("4dataEv", "data", "p", "p"),
     ("5c_strEv", "data", "p", "p"),
     ("4findEcm", "findChar", "pww", "i64"),
-    ("4findEPKcm", "findCstr", "ppw", "i64"),
-    ("5rfindEPKcm", "rfindCstr", "ppw", "i64"),
+    ("4findEPKcm", "findCstr", "pdw", "i64"),
+    ("5rfindEPKcm", "rfindCstr", "pdw", "i64"),
     ("7compareERKS4_", "compareStr", "pp", "i32"),
-    ("7compareEPKc", "compareCstr", "pp", "i32"),
+    ("7compareEPKc", "compareCstr", "pd", "i32"),
     ("7compareEmmRKS4_", "comparePartStr", "pwwp", "i32"),
-    ("7compareEmmPKc", "comparePartCstr", "pwwp", "i32"),
+    ("7compareEmmPKc", "comparePartCstr", "pwwd", "i32"),
     ("8capacityEv", "capacityOf", "p", "i64"),
     ("7_M_dataEv", "data", "p", "p"),
     ("13_M_local_dataEv", "localData", "p", "p"),
@@ -122,17 +160,17 @@ for _n, _op, _a, _r in (
     ("6resizeEmc", "resizeFill", "pww", "u"),
     ("9push_backEc", "pushBack", "pw", "u"),
     ("pLEc", "appendChar", "pw", "p"),
-    ("pLEPKc", "appendCstr", "pp", "p"),
+    ("pLEPKc", "appendCstr", "pd", "p"),
     ("pLERKS4_", "appendStr", "pp", "p"),
     ("6appendERKS4_", "appendStr", "pp", "p"),
-    ("6appendEPKc", "appendCstr", "pp", "p"),
-    ("6appendEPKcm", "appendN", "ppw", "p"),
+    ("6appendEPKc", "appendCstr", "pd", "p"),
+    ("6appendEPKcm", "appendN", "pdw", "p"),
     ("6appendEmc", "appendFill", "pww", "p"),
-    ("6assignEPKc", "assignCstr", "pp", "p"),
-    ("6assignEPKcm", "assignN", "ppw", "p"),
+    ("6assignEPKc", "assignCstr", "pd", "p"),
+    ("6assignEPKcm", "assignN", "pdw", "p"),
     ("6assignEmc", "assignFill", "pww", "p"),
-    ("6insertEmPKc", "insertCstr", "pwp", "p"),
-    ("6insertEmPKcm", "insertN", "pwpw", "p"),
+    ("6insertEmPKc", "insertCstr", "pwd", "p"),
+    ("6insertEmPKcm", "insertN", "pwdw", "p"),
     ("6insertEmRKS4_", "insertStr", "pwp", "p"),
     ("4backEv", "back", "p", "p"),
     ("10_M_disposeEv", "dtor", "p", "u"),
@@ -150,7 +188,7 @@ for _n, _op, _a, _r in (
     ("13_S_copy_charsEPcN9__gnu_cxx17__normal_iteratorIS5_S4_EES8_", "copyChars", "ppp", "u"),
     ("aSERKS4_", "assign", "pp", "p"),
     ("aSEOS4_", "assignMove", "pp", "p"),
-    ("aSEPKc", "assignCstr", "pp", "p"),
+    ("aSEPKc", "assignCstr", "pd", "p"),
 ):
     _string(_n, _op, _a, _r)
 for _k in "12":
@@ -159,12 +197,12 @@ for _k in "12":
     _string(f"D{_k}Ev", "dtor", "p", "u")
     _string(f"C{_k}ERKS4_", "ctorCopy", "pp", "u")
     _string(f"C{_k}EOS4_", "ctorMove", "pp", "u")
-    _string(f"C{_k}IS3_EEPKcRKS3_", "ctorCstr", "pp-", "u")
-    _string(f"C{_k}EPKcmRKS3_", "ctorCstrN", "ppw-", "u")
+    _string(f"C{_k}IS3_EEPKcRKS3_", "ctorCstr", "pd-", "u")
+    _string(f"C{_k}EPKcmRKS3_", "ctorCstrN", "pdw-", "u")
     _string(f"C{_k}EmcRKS3_", "ctorFill", "pww-", "u")
     _string(f"C{_k}IS3_EEmcRKS3_", "ctorFill", "pww-", "u")
 # substr returns through a hidden result pointer.
-LIBC[f"_ZNK{_S}6substrEmm"] = _c("StdString.substr", "ppww", "u", _ABOUT)
+_string("6substrEmm", "substr", "ppww", "u", True)
 
 UBSAN_TRAPS = {5: "floatCast", 10: "badBool", 11: "missingReturn", 20: "shiftBase"}
 
@@ -182,6 +220,13 @@ SPECIAL = {
 }
 #: Functions that access no memory when their length is zero.
 BLOCK = frozenset({"memcpy", "memmove", "memset", "memcmp", "bcmp"})
+
+
+#: What a function that ends the program still runs, which the model leaves out.
+AT_EXIT = {
+    "exit": " Functions registered with atexit and destructors of static objects run then, and are not modeled.",
+    "quick_exit": " Functions registered with at_quick_exit run then, and are not modeled.",
+}
 
 
 def statement(symbol: str) -> str:

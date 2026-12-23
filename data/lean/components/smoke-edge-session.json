@@ -441,6 +441,9 @@
             "function_id": "session_open:46cf0a4467",
             "lean_expr": "result = null ∨ ptr(result + 40) = null ∨ (from_malloc(ptr(result + 40)) ∧ writable(ptr(result + 40), 64) ∧ separate(result, 96, ptr(result + 40), 64))"
           }
+        ],
+        "contracts": [
+          "smoke-edge-request"
         ]
       }
     },
@@ -509,6 +512,9 @@
             "function_id": "session_open:46cf0a4467",
             "lean_expr": "result = null ∨ initialized(result + 32, 4)"
           }
+        ],
+        "contracts": [
+          "smoke-edge-request"
         ]
       }
     },
@@ -577,6 +583,9 @@
             "function_id": "session_open:46cf0a4467",
             "lean_expr": "result = null ∨ u8(result + 48) = 0"
           }
+        ],
+        "contracts": [
+          "smoke-edge-request"
         ]
       }
     },
@@ -665,6 +674,10 @@
             "function_id": "emit_session_audit:c4e3acdb5e",
             "lean_expr": "session = null ∨ (terminated(session) ∧ u64(session) = 0x00746c7561666564)"
           }
+        ],
+        "contracts": [
+          "smoke-edge-codec",
+          "smoke-edge-request"
         ]
       }
     },
