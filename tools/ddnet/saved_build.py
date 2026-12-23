@@ -169,6 +169,8 @@ class SavedUnit:
     addresses: frozenset[str] = frozenset()
     #: Whether each function is internal, where it starts, and every field of its `Definition`.
     bodies: dict[str, Sequence[Any]] = field(default_factory=dict)
+    #: What it says about types and variables that other units use too.
+    known: Mapping[str, tuple[str, frozenset[str]]] = field(default_factory=dict)
     #: What `touched` says about each function.
     touched: dict[str, tuple[frozenset[str], frozenset[str]]] = field(default_factory=dict)
 
@@ -184,7 +186,7 @@ class SavedProgram(Program):
     def _read(self) -> None:
         for path, unit in self.digests.items():
             saved = self.saved[path]
-            unit.__dict__["global_addresses"] = saved.addresses
+            unit.__dict__.update(global_addresses=saved.addresses, known=saved.known)
             self.places[path] = SavedPlaces(unit.m, saved.places)
             for name, (internal, start, *definition) in saved.bodies.items():
                 self.bodies[path, name] = _Body(
@@ -319,6 +321,7 @@ def measure(capture: Capture) -> Iterator[tuple[str, dict[str, Any]]]:
         bodies[path][name] = [body.internal, body.start, *(sorted(x) if isinstance(x, frozenset) else x for x in parts)]
     for path in list(rows):
         yield path, {**rows.pop(path), "bodies": bodies.pop(path), "addresses": sorted(program.digests[path].global_addresses),
+                     "known": {name: [own, sorted(uses)] for name, (own, uses) in program.digests[path].known.items()},
                      "build": next((program.bodies[path, name].build for name in saved[path].module.defines), "")}
 
 
@@ -331,6 +334,7 @@ def restore(unit: CapturedUnit, row: Mapping[str, Any]) -> SavedUnit:
         row["build"], names(row["addresses"]),
         {sys.intern(name): (internal, tuple(start) if start else None, *(names(x) if isinstance(x, list) else x for x in definition))
          for name, (internal, start, *definition) in row["bodies"].items()},
+        {sys.intern(name): (own, names(uses)) for name, (own, uses) in row["known"].items()},
         {sys.intern(name): (names(types), names(filled)) for name, (types, filled) in row["touched"].items()})
 
 

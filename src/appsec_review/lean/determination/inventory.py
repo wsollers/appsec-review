@@ -7,7 +7,7 @@ from typing import Any, ClassVar
 
 from appsec_review.storage.atomic import canonical_json_sha256
 
-from ._fields import Document, Fields, unique_by
+from ._fields import Document, Fields, optional_field, unique_by
 from .identity import (
     Dependency,
     DocumentRef,
@@ -38,6 +38,12 @@ class FunctionFingerprint:
     header. It stays listed because target code depends on it, but it is never target code. A
     function without any compiled body is named in ``external_callees`` instead.
     ``compiler_generated`` marks a function nobody wrote, such as an implicit destructor.
+
+    ``interface_sha256`` covers the data that conditions about the function can name: the types of its
+    parameters, its result and the variables that it uses, with the names and places of the members.
+    Pointers count as far as what they point to. A different one does not change the function itself,
+    so ``own_digest`` leaves it out. It is None if nothing describes the function, or in an older
+    inventory. Two functions without one are not known to have the same interface.
     """
 
     linkage_name: str
@@ -56,6 +62,7 @@ class FunctionFingerprint:
     external_callees: tuple[str, ...]
     address_taken: bool
     has_indirect_calls: bool
+    interface_sha256: str | None = optional_field(None)
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> FunctionFingerprint:
@@ -65,6 +72,7 @@ class FunctionFingerprint:
             *read_code_place(read), read.sha256("representation_sha256"), read.sha256("types_sha256"), read.sha256("build_sha256"),
             read.optional("source_text_sha256", read.sha256), read.keys("callees"),
             read.keys("external_callees"), read.boolean("address_taken"), read.boolean("has_indirect_calls"),
+            read.optional("interface_sha256", read.sha256),
         )
         read.done()
         return result
