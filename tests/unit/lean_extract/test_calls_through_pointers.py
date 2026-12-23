@@ -140,6 +140,20 @@ def test_a_function_that_never_returns_is_not_an_assumption() -> None:
     assert lib.externals(("0.cpp", "ends")) == {}
 
 
+def test_calling_an_empty_std_function_throws() -> None:
+    body = """
+declare void @_ZSt25__throw_bad_function_callv() #0
+attributes #0 = { noreturn }
+define void @f() {
+  call void @_ZSt25__throw_bad_function_callv()
+  unreachable
+}
+"""
+    lib = library(body)
+    text = lib.module(("0.cpp", "f")).text
+    assert 'Libc.throwStd "std::bad_function_call"' in text and "noreturn" not in text
+
+
 def test_a_caller_lists_what_its_callee_can_reach() -> None:
     lib = library(PROGRAM + """
 define dso_local i32 @start(i32 noundef %n) {
