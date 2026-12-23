@@ -29,11 +29,12 @@ ROOT = Path(__file__).resolve().parents[3]
 UNIT = "a.cpp"
 SOURCE = """typedef int (*Step)(int);
 extern "C" int low(int x) { return x & 1; }
-extern "C" int over(int x) { return 100 / x; }
+extern "C" int over(int x) { return 100 / (x & 1); }
 struct Reader { Step step; const int *base; };
 extern "C" int run(Step step, int x) { return step(x); }
 extern "C" int pull(const Reader *r, int x) { return *r->base ^ r->step(x); }
 """
+#: `over` divides by zero for half of all arguments, so that some of the drawn cases show it.
 #: The place of the callback in each function, as a condition writes it.
 PLACES = {"run": "step", "pull": "ptr(r)"}
 
