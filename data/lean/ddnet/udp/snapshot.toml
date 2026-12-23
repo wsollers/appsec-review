@@ -1,5 +1,6 @@
 title = "DDNet 20.2.1 UDP stack: game state snapshots and the differences between them"
 code = '/snapshot\.'
+every_program = true
 entry = [
   "CSnapshot::IsValid", "CSnapshotDelta::UnpackDelta", "CSnapshotDelta::CreateDelta", "CSnapshotStorage::Get",
   "CSnapshotStorage::PurgeUntil",
@@ -29,6 +30,17 @@ snapshot = """
 # $2 is the number of an item.
 offset = "i32($1 + {CSnapshot} + 4 * ($2))"
 item = "$1 + {CSnapshot} + 4 * {items:$1} + {offset:$1|$2}"
+# For all items. The largest number of items is 1024.
+offsets = """
+every(i, 1024, i < {items:$1} → 0 ≤ {offset:$1|i} ∧ {offset:$1|i} ≤ {data:$1} ∧ aligned({item:$1|i}, 4))"""
+places = """
+every(i, 1024, i < {items:$1} →
+  0 ≤ {offset:$1|i} ∧ {offset:$1|i} + {CSnapshotItem} ≤ {data:$1} ∧ aligned({item:$1|i}, 4)
+  ∧ (i + 1 < {items:$1} → {offset:$1|i} + {CSnapshotItem} ≤ {offset:$1|i + 1}))"""
+# What a CSnapshotDelta that starts at $1 stores: the fixed item sizes and the counters.
+numbers = """
+plain($1 + {CSnapshotDelta.m_aItemSizes}, 128) ∧ plain($1 + {CSnapshotDelta.m_aSnapshotDataRate}, 262144)
+∧ plain($1 + {CSnapshotDelta.m_aSnapshotDataUpdates}, 262144)"""
 # The two ends of the list in a CSnapshotStorage, and one of its holders.
 first = "ptr(this_ + {CSnapshotStorage.m_pFirst})"
 last = "ptr(this_ + {CSnapshotStorage.m_pLast})"
@@ -39,6 +51,12 @@ from_malloc($1) ∧ writable($1, {CSnapshotStorage::CHolder}) ∧ aligned($1, 8)
 built_items = "i32(this_ + {CSnapshotBuilder.m_NumItems})"
 built_data = "i32(this_ + {CSnapshotBuilder.m_DataSize})"
 built_offset = "i32(this_ + {CSnapshotBuilder.m_aOffsets} + 4 * ($1))"
+# The hash list that starts at $1: 256 buckets with up to 64 keys and item numbers each.
+used = "i32($1 + {CItemList} * i + {CItemList.m_Num})"
+hash_contents = """
+every(i, 256, 0 ≤ {used:$1} ∧ {used:$1} ≤ 64
+  ∧ plain($1 + {CItemList} * i + {CItemList.m_aKeys}, 4 * {used:$1})
+  ∧ plain($1 + {CItemList} * i + {CItemList.m_aIndex}, 4 * {used:$1}))"""
 
 # ------------------------------------------------------------------------------------------------ CSnapshot
 
@@ -53,13 +71,14 @@ changes them, and a copy of a whole snapshot has the same numbers. The fact ends
 why = """IsValid compares both numbers with their limits before it calls TotalSize (snapshot.cpp:139-144). Finish copies them from the
 builder, which keeps the same limits (snapshot.cpp:812-817, 887-930). GetItem, InvalidateItem and the builder's Init7 call DataStart only
 for snapshots that passed one of the two, or for copies of them."""
-refs = ["src/engine/shared/snapshot.h:28-71", "src/engine/shared/snapshot.cpp:20-34", "src/engine/shared/snapshot.cpp:136-173", "src/engine/shared/snapshot.cpp:804-819", "src/engine/shared/sixup_translate_snapshot.cpp:6-20", "src/engine/client/client.cpp:2208-2297", "src/engine/client/client.cpp:4129-4140", "src/tools/demo_extract_chat.cpp:32-41"]
+refs = ["src/engine/shared/snapshot.h:28-71", "src/engine/shared/snapshot.cpp:20-34", "src/engine/shared/snapshot.cpp:136-173", "src/engine/shared/snapshot.cpp:804-819", "src/engine/shared/sixup_translate_snapshot.cpp:6-20", "src/engine/client/client.cpp:2208-2297", "src/engine/client/client.cpp:4130-4140", "src/tools/demo_extract_chat.cpp:32-41"]
 state = ["CSnapshot.m_DataSize", "CSnapshot.m_NumItems"]
 established = ["CSnapshotBuilder::Finish", "CSnapshot::IsValid", "CSnapshot::EmptySnapshot"]
 wordings = [
   ["CSnapshotBuilder::Finish", "{counts:pBuffer}"], ["CSnapshot::IsValid", "¬result ∨ ({counts:this_})"],
   ["CSnapshot::EmptySnapshot", "{counts:result}"],
 ]
+starts_by = "COPIED-SNAPSHOT"
 pins = ["program"]
 
 [[assumption]]
@@ -79,6 +98,7 @@ wordings = [
   ["CSnapshotBuilder::Finish", "{offset_memory:pBuffer}"], ["CSnapshot::IsValid", "¬result ∨ ({offset_memory:this_})"],
   ["CSnapshot::EmptySnapshot", "{offset_memory:result}"],
 ]
+starts_by = "COPIED-SNAPSHOT"
 pins = ["program"]
 
 [[assumption]]
@@ -100,7 +120,7 @@ refs = [
   "src/engine/shared/snapshot.cpp:298-333", "src/engine/shared/snapshot.cpp:804-819", "src/engine/server/server.cpp:1026-1176",
   "src/engine/shared/demo.cpp:312-343", "src/engine/shared/demo.cpp:628-745", "src/engine/shared/demo.cpp:1330-1370",
   "src/engine/shared/compression.cpp:37-55", "src/engine/client/client.cpp:2193-2300", "src/engine/client/client.cpp:2756-2792",
-  "src/engine/client/client.cpp:4129-4140",
+  "src/engine/client/client.cpp:4130-4140",
   "src/game/client/sixup_translate_snapshot.cpp:12-72", "src/game/client/sixup_translate_snapshot.cpp:436-490",
   "src/tools/demo_extract_chat.cpp:32-133",
 ]
@@ -111,6 +131,21 @@ wordings = [
   ["CSnapshot::EmptySnapshot", "{snapshot:result}"],
 ]
 kept = ["GenerateHash", "CSnapshotDelta::CreateDelta"]
+starts_by = "COPIED-SNAPSHOT"
+pins = ["program"]
+
+[[assumption]]
+id = "COPIED-SNAPSHOT"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """A snapshot can also start in two other ways, and then it has the facts of a complete snapshot from the start. It can be a copy of
+all bytes of a snapshot that has them. The copy that CSnapshotStorage::Add makes is one, because its callers pass a complete snapshot and its
+size. Or it is a CSnapshotBuffer filled with zeros, which is a snapshot without items. Any other snapshot was made by
+CSnapshotBuilder::Finish, was accepted by CSnapshot::IsValid, or is the empty one, before a function that needs these facts gets it."""
+why = """RecordSnapshot (demo.cpp:326, 340), DoTick (demo.cpp:715, 732), CClient (client.cpp:2257, 2788-2789) and demo_extract_chat
+(demo_extract_chat.cpp:130) copy as many bytes as Finish returned or IsValid compared with the total size, or the whole buffer. CClient and
+demo_extract_chat fill their buffers with zeros first (client.cpp:4130, demo_extract_chat.cpp:35)."""
+refs = ["src/engine/shared/snapshot.h:73-80", "src/engine/shared/snapshot.cpp:136-173", "src/engine/shared/snapshot.cpp:677-715", "src/engine/shared/snapshot.cpp:804-819", "src/engine/server/server.cpp:1062-1094", "src/engine/shared/demo.cpp:312-343", "src/engine/shared/demo.cpp:690-745", "src/engine/client/client.cpp:2208-2297", "src/engine/client/client.cpp:2756-2792", "src/engine/client/client.cpp:4128-4140", "src/tools/demo_extract_chat.cpp:32-41", "src/tools/demo_extract_chat.cpp:122-133"]
 pins = ["program"]
 
 [[assumption]]
@@ -135,31 +170,43 @@ pins = ["direct_callers"]
 id = "SNAPSHOT-ITEM-PLACE"
 kind = "data_invariant"
 guarantor = "component_owner"
-statement = """A snapshot keeps this fact for each of its items: the item's offset is a multiple of 4 and not negative, and the data has at least
-the item's 4-byte header from there on. It holds for a snapshot that CSnapshotBuilder::Finish made or CSnapshot::IsValid accepted.
-The methods of CSnapshot do not change offsets, and a copy of a whole snapshot has the same ones. It ends when the memory is used for
-other data."""
+statement = """A snapshot keeps this fact for each of its items: the item's offset is a multiple of 4 and not negative, and at least its 4-byte
+header fits before the next item or the end of the data. CSnapshotBuilder::Finish establishes it for the snapshot it makes, and
+CSnapshot::IsValid for one that it accepts. It also holds for a snapshot without items. The methods of CSnapshot do not change offsets, and
+neither do CSnapshotDelta::CreateDelta for `pTo` and GenerateHash for `pSnapshot`. A copy of a whole snapshot has the same offsets. The
+fact ends when the memory is used for other data."""
 why = """IsValid checks each offset (snapshot.cpp:148-157) and that no item has a negative size (snapshot.cpp:160-170). NewItemRaw adds
 each item at the end of the data and then counts its header and data (snapshot.cpp:906-930)."""
 refs = ["src/engine/shared/snapshot.cpp:20-34", "src/engine/shared/snapshot.cpp:136-173", "src/engine/shared/snapshot.cpp:804-819", "src/engine/shared/snapshot.cpp:881-934"]
 state = ["CSnapshot.m_DataSize", "CSnapshot.m_NumItems"]
-established = ["CSnapshotBuilder::Finish", "CSnapshot::IsValid"]
+established = ["CSnapshotBuilder::Finish", "CSnapshot::IsValid", "CSnapshot::EmptySnapshot"]
+wordings = [
+  ["CSnapshotBuilder::Finish", "{places:pBuffer}"], ["CSnapshot::IsValid", "¬result ∨ ({places:this_})"],
+  ["CSnapshot::EmptySnapshot", "{places:result}"],
+]
+kept = ["GenerateHash", "CSnapshotDelta::CreateDelta"]
+starts_by = "COPIED-SNAPSHOT"
 pins = ["program"]
 
 [[assumption]]
 id = "SNAPSHOT-ITEM-OFFSETS"
 kind = "data_invariant"
 guarantor = "component_owner"
-statement = """A snapshot keeps this fact for each of its items: the item's offset and that of the next item, if there is one, are multiples
-of 4 from 0 to the size of the data. It holds for a snapshot that CSnapshotBuilder::Finish made, and CSnapshot::IsValid establishes it for
-other data before it asks for the size of an item. The methods of CSnapshot do not change offsets, and a copy of a whole snapshot has the
-same ones. It ends when the memory is used for other data."""
+statement = """A snapshot keeps this fact for each of its items: the item's offset is a multiple of 4 from 0 to the size of the data.
+CSnapshotBuilder::Finish establishes it for the snapshot it makes. CSnapshot::IsValid establishes it for other data before it asks for the
+size of an item. It also holds for a snapshot without items. The methods of CSnapshot do not change offsets, and a copy of a whole snapshot
+has the same ones. The fact ends when the memory is used for other data."""
 why = """IsValid checks each offset first and only then calls GetItemSize (snapshot.cpp:148-163). NewItemRaw uses the size of the data so
 far as the offset, and all sizes are multiples of 4 (snapshot.cpp:887, 906-930). The other callers of GetItemSize have complete
 snapshots."""
 refs = ["src/engine/shared/snapshot.cpp:20-34", "src/engine/shared/snapshot.cpp:136-173", "src/engine/shared/snapshot.cpp:804-819", "src/engine/shared/snapshot.cpp:881-934"]
 state = ["CSnapshot.m_DataSize", "CSnapshot.m_NumItems"]
-established = ["CSnapshotBuilder::Finish", "CSnapshot::IsValid"]
+established = ["CSnapshotBuilder::Finish", "CSnapshot::IsValid", "CSnapshot::EmptySnapshot"]
+wordings = [
+  ["CSnapshotBuilder::Finish", "{offsets:pBuffer}"], ["CSnapshot::IsValid", "¬result ∨ ({offsets:this_})"],
+  ["CSnapshot::EmptySnapshot", "{offsets:result}"],
+]
+starts_by = "COPIED-SNAPSHOT"
 pins = ["program"]
 
 [[assumption]]
@@ -175,6 +222,18 @@ refs = ["src/engine/shared/demo.cpp:628-745", "src/engine/shared/demo.h:90-150",
 pins = ["direct_callers", "function_closure:_ZN12CVariableInt10DecompressEPKviPvi", "function_closure:_ZN14CSnapshotDelta11UnpackDeltaEPK9CSnapshotP15CSnapshotBufferPKvi"]
 
 [[assumption]]
+id = "COPIED-ITEM"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """An item that CSnapshotBuilder::NewItemRaw did not write is in the data that CSnapshot::IsValid gets, or it was copied together with
+the rest of a snapshot. In both cases all bytes of the item are initialized before a method of CSnapshotItem is called on it."""
+why = """CVariableInt::Decompress writes every byte that it reports (compression.cpp:37-55), and UnpackDelta returns what
+CSnapshotBuilder::Finish made (snapshot.cpp:626). The copies are those in COPIED-SNAPSHOT and the one in the builder's Init7
+(engine/shared/sixup_translate_snapshot.cpp:16-19)."""
+refs = ["src/engine/shared/compression.cpp:37-55", "src/engine/shared/snapshot.cpp:513-627", "src/engine/shared/snapshot.cpp:804-819", "src/engine/shared/sixup_translate_snapshot.cpp:6-20", "src/engine/shared/demo.cpp:660-745", "src/engine/client/client.cpp:2193-2297"]
+pins = ["program"]
+
+[[assumption]]
 id = "ITEM-HEADER"
 kind = "data_invariant"
 guarantor = "component_owner"
@@ -188,6 +247,7 @@ state = ["CSnapshotItem.m_TypeAndId"]
 established = ["CSnapshotItem::Invalidate", "CSnapshotBuilder::NewItemRaw"]
 wordings = [["CSnapshotBuilder::NewItemRaw", """
 {built_items:} = 0 ∨ plain(this_ + {CSnapshotBuilder.m_aData} + {built_offset:{built_items:} - 1}, {CSnapshotItem})"""]]
+starts_by = "COPIED-ITEM"
 pins = ["program"]
 
 # ------------------------------------------------------------------------------------------- CSnapshotDelta
@@ -211,6 +271,23 @@ refs = ["src/engine/shared/snapshot.cpp:199-215", "src/engine/shared/snapshot.cp
 pins = ["direct_callers", "direct_callers:_ZN14CSnapshotDelta11CreateDeltaEPK9CSnapshotS2_P20CSnapshotDeltaBuffer"]
 
 [[assumption]]
+id = "HASH-LIST-CONTENTS"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """A hash list keeps this fact: each of its 256 buckets uses 0 to 64 places, and the keys and item numbers in the used places are
+initialized. GenerateHash establishes it. GetItemIndexHashed keeps it. It ends when CSnapshotDelta::CreateDelta returns, because the list is a
+local array of that function."""
+why = """GenerateHash first sets the number of used places in every bucket to 0. Then it writes the key and the item number into the next
+place of a bucket before it counts the place, and it only does so while fewer than 64 are used (snapshot.cpp:199-215)."""
+refs = ["src/engine/shared/snapshot.cpp:175-227", "src/engine/shared/snapshot.cpp:298-333"]
+state = ["CItemList.m_Num", "CItemList.m_aKeys", "CItemList.m_aIndex"]
+lean = "{hash_contents:this_}"
+established = ["GenerateHash"]
+kept = ["GetItemIndexHashed"]
+wordings = [["GenerateHash", "{hash_contents:pHashlist}"]]
+pins = ["program"]
+
+[[assumption]]
 id = "OLD-SNAPSHOT"
 kind = "data_invariant"
 guarantor = "component_owner"
@@ -229,6 +306,29 @@ wordings = [
   ["CSnapshot::EmptySnapshot", "{snapshot:result}"],
 ]
 kept = ["CSnapshotDelta::CreateDelta"]
+starts_by = "COPIED-SNAPSHOT"
+pins = ["program"]
+
+[[assumption]]
+id = "OLD-SNAPSHOT-ITEMS"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The snapshot that CSnapshotDelta::CreateDelta gets as `pFrom` keeps the fact in SNAPSHOT-ITEM-PLACE: each item's offset is a multiple
+of 4 and not negative, and at least its 4-byte header fits before the next item or the end of the data. CSnapshotBuilder::Finish or
+CSnapshot::IsValid established it, or the snapshot is a whole copy or the empty one. The methods of CSnapshot and CreateDelta keep it. It
+ends when the memory is released or used for other data."""
+why = """The snapshot is the one in OLD-SNAPSHOT. IsValid checks each offset and that no item has a negative size (snapshot.cpp:148-170), and
+NewItemRaw adds each item at the end of the data (snapshot.cpp:906-930)."""
+refs = ["src/engine/shared/snapshot.cpp:136-173", "src/engine/shared/snapshot.cpp:804-819", "src/engine/shared/snapshot.cpp:881-934", "src/engine/server/server.cpp:1097-1124", "src/engine/shared/demo.cpp:312-343", "src/engine/client/client.cpp:2278-2300"]
+state = ["CSnapshot.m_DataSize", "CSnapshot.m_NumItems"]
+lean = "{places:this_}"
+established = ["CSnapshotBuilder::Finish", "CSnapshot::IsValid", "CSnapshot::EmptySnapshot"]
+wordings = [
+  ["CSnapshotBuilder::Finish", "{places:pBuffer}"], ["CSnapshot::IsValid", "¬result ∨ ({places:this_})"],
+  ["CSnapshot::EmptySnapshot", "{places:result}"],
+]
+kept = ["CSnapshotDelta::CreateDelta"]
+starts_by = "COPIED-SNAPSHOT"
 pins = ["program"]
 
 [[assumption]]
@@ -268,6 +368,54 @@ state = ["CSnapshotDelta.m_aSnapshotDataRate"]
 established = ["CSnapshotDelta::CSnapshotDelta"]
 lean = "plain(this_ + {CSnapshotDelta.m_aSnapshotDataRate}, 262144)"
 pins = ["program"]
+
+[[assumption]]
+id = "DATA-UPDATES"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The class keeps this fact: all 32768 counters of the updates are initialized. Both constructors establish it. If it holds before
+a call of any other method, it holds after that call. UnpackDelta adds 1 to one counter. The fact ends when the object is destroyed."""
+why = """The array is private (snapshot.h:112). The first constructor sets all of it to 0 and the second copies it (snapshot.cpp:269-283). After
+that, only UnpackDelta changes it (snapshot.cpp:614)."""
+refs = ["src/engine/shared/snapshot.h:93-128", "src/engine/shared/snapshot.cpp:269-283", "src/engine/shared/snapshot.cpp:555-623"]
+state = ["CSnapshotDelta.m_aSnapshotDataUpdates"]
+established = ["CSnapshotDelta::CSnapshotDelta"]
+pins = ["program"]
+
+[[assumption]]
+id = "COPIED-DELTA"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The CSnapshotDelta that the copy constructor gets as `Old` keeps this fact: its 64 fixed item sizes and its 65536 counters are
+initialized. The default constructor establishes it. The copy constructor only reads `Old`, and if the fact holds before a call of any other
+method, it holds after that call. It ends when the object is destroyed."""
+why = """CDemoEdit::CDemoEdit is the only caller. It copies the two objects that belong to CClient (demoedit.cpp:8-10, client.cpp:4058), which
+the default constructor made (client.h:211-212)."""
+refs = ["src/engine/shared/snapshot.h:93-128", "src/engine/shared/snapshot.cpp:269-290", "src/engine/shared/snapshot.cpp:555-623", "src/engine/client/demoedit.cpp:8-21", "src/engine/client/client.h:209-213", "src/engine/client/client.cpp:4054-4059"]
+state = ["CSnapshotDelta.m_aItemSizes", "CSnapshotDelta.m_aSnapshotDataRate", "CSnapshotDelta.m_aSnapshotDataUpdates"]
+lean = "{numbers:this_}"
+established = ["CSnapshotDelta::CSnapshotDelta"]
+kept = ["CSnapshotDelta::CSnapshotDelta(Old)"]
+pins = ["program"]
+
+[[assumption]]
+id = "COPIED-DELTA-PLACE"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "The CSnapshotDelta that the copy constructor makes does not overlap the one that it copies."
+why = "The only caller, CDemoEdit::CDemoEdit, makes two members of its own from two objects that belong to CClient (demoedit.cpp:8-10)."
+refs = ["src/engine/client/demoedit.cpp:8-21", "src/engine/client/demoedit.h:1-40", "src/engine/client/client.cpp:4054-4059"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "COUNTER-NUMBER"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "CSnapshotDelta::GetDataRate and GetDataUpdates get an item type from 0 to 32767."
+why = """The only caller, CClient::RenderDebug, counts from 0 to the last type in the protocol and from 32767 down to 32704
+(client.cpp:1026, 1042)."""
+refs = ["src/engine/shared/snapshot.h:36-39", "src/engine/shared/snapshot.h:110-122", "src/engine/client/client.cpp:1018-1076"]
+pins = ["direct_callers"]
 
 [[assumption]]
 id = "FIXED-SIZE"
@@ -549,23 +697,18 @@ lean = "0 ≤ Index.toInt ∧ Index.toInt < {items:this_}"
 assumption = "SNAPSHOT-ITEM-NUMBER"
 
 [[require]]
-id = "place"
-of = 'CSnapshot::(GetItem|InvalidateItem)'
-text = "The item's offset is a multiple of 4 and not negative, and the item's header lies inside the data."
-lean = """
-0 ≤ {offset:this_|Index.toInt} ∧ {offset:this_|Index.toInt} + {CSnapshotItem} ≤ {data:this_}
-∧ aligned({item:this_|Index.toInt}, 4)"""
+id = "items"
+of = 'CSnapshot::(GetItem|GetItemIndex|InvalidateItem|Crc|DebugDump)'
+text = """Each item's offset is a multiple of 4 and not negative, and the item's header ends before the next item, or before the end of the data if
+it is the last."""
+lean = "{places:this_}"
 assumption = "SNAPSHOT-ITEM-PLACE"
 
 [[require]]
-id = "place"
+id = "items"
 of = 'CSnapshot::GetItemSize'
-text = "The offset of the item, and that of the next one if there is one, are multiples of 4 from 0 to the size of the data."
-lean = """
-0 ≤ {offset:this_|Index.toInt} ∧ {offset:this_|Index.toInt} ≤ {data:this_} ∧ aligned({item:this_|Index.toInt}, 4)
-∧ ({items:this_} ≤ Index.toInt + 1
-  ∨ (0 ≤ {offset:this_|Index.toInt + 1} ∧ {offset:this_|Index.toInt + 1} ≤ {data:this_}
-    ∧ aligned({item:this_|Index.toInt + 1}, 4)))"""
+text = "Each item's offset is a multiple of 4 from 0 to the size of the data."
+lean = "{offsets:this_}"
 assumption = "SNAPSHOT-ITEM-OFFSETS"
 
 [[require]]
@@ -607,11 +750,28 @@ assumption = "SNAPSHOT-LAYOUT"
 wording = true
 
 [[require]]
+id = "items"
+of = 'GenerateHash'
+text = """Each item's offset in `pSnapshot` is a multiple of 4 and not negative, and the item's header ends before the next item, or before the
+end of the data if it is the last."""
+lean = "{places:pSnapshot}"
+assumption = "SNAPSHOT-ITEM-PLACE"
+wording = true
+
+[[require]]
 id = "hash-list-place"
 of = 'GenerateHash'
 text = "The hash list and the snapshot do not overlap."
 lean = "separate(pHashlist, 256 * {CItemList}, pSnapshot, {total:pSnapshot})"
 assumption = "HASH-LIST-PLACE"
+
+[[require]]
+id = "hash-contents"
+of = 'GetItemIndexHashed'
+text = "Each of the 256 buckets uses 0 to 64 places, and the keys and item numbers in them are initialized."
+lean = "{hash_contents:pHashlist}"
+assumption = "HASH-LIST-CONTENTS"
+wording = true
 
 [[require]]
 id = "old-snapshot"
@@ -632,6 +792,24 @@ assumption = "SNAPSHOT-LAYOUT"
 wording = true
 
 [[require]]
+id = "old-items"
+of = 'CSnapshotDelta::CreateDelta'
+text = """Each item's offset in `pFrom` is a multiple of 4 and not negative, and the item's header ends before the next item, or before the end
+of the data if it is the last."""
+lean = "{places:pFrom}"
+assumption = "OLD-SNAPSHOT-ITEMS"
+wording = true
+
+[[require]]
+id = "new-items"
+of = 'CSnapshotDelta::CreateDelta'
+text = """Each item's offset in `pTo` is a multiple of 4 and not negative, and the item's header ends before the next item, or before the end of
+the data if it is the last."""
+lean = "{places:pTo}"
+assumption = "SNAPSHOT-ITEM-PLACE"
+wording = true
+
+[[require]]
 id = "buffer"
 of = 'CSnapshotDelta::CreateDelta'
 text = """`pDstData` points to 131072 live, writable bytes, is aligned to 4 and does not overlap the snapshots or `this`."""
@@ -648,6 +826,44 @@ of = 'CSnapshotDelta::CreateDelta'
 text = "The 64 fixed item sizes are initialized."
 lean = "plain(this_ + {CSnapshotDelta.m_aItemSizes}, 128)"
 assumption = "ITEM-SIZES"
+
+[[require]]
+id = "old-numbers"
+of = 'CSnapshotDelta::CSnapshotDelta'
+with = "Old"
+text = "The 64 fixed item sizes and all counters of `Old` are initialized."
+lean = "{numbers:Old}"
+assumption = "COPIED-DELTA"
+wording = true
+
+[[require]]
+id = "old-place"
+of = 'CSnapshotDelta::CSnapshotDelta'
+with = "Old"
+text = "`this` and `Old` do not overlap."
+lean = "separate(this_, {CSnapshotDelta}, Old, {CSnapshotDelta})"
+assumption = "COPIED-DELTA-PLACE"
+
+[[require]]
+id = "number"
+of = 'CSnapshotDelta::(GetDataRate|GetDataUpdates)'
+text = "`Index` is 0 to 32767."
+lean = "0 ≤ Index.toInt ∧ Index.toInt ≤ 32767"
+assumption = "COUNTER-NUMBER"
+
+[[require]]
+id = "counters"
+of = 'CSnapshotDelta::GetDataRate'
+text = "All counters of the data rate are initialized."
+lean = "plain(this_ + {CSnapshotDelta.m_aSnapshotDataRate}, 262144)"
+assumption = "DATA-RATES"
+
+[[require]]
+id = "counters"
+of = 'CSnapshotDelta::GetDataUpdates'
+text = "All counters of the updates are initialized."
+lean = "plain(this_ + {CSnapshotDelta.m_aSnapshotDataUpdates}, 262144)"
+assumption = "DATA-UPDATES"
 
 [[require]]
 id = "range"
@@ -811,16 +1027,15 @@ lean = "0 ≤ Index.toInt ∧ Index.toInt < {built_items:}"
 assumption = "BUILDER-ITEM-NUMBER"
 
 [[require]]
-id = "place"
-of = 'CSnapshotBuilder::(GetItem|GetItemSize|GetItemData)'
-text = """The item's offset is a multiple of 4 and not negative. The item's header ends before the next item, or before the end of the data if it is
-the last."""
+id = "items"
+of = 'CSnapshotBuilder::(GetItem|GetItemSize|GetItemData|FindItemIndexByKey|FinishIfNoDroppedItems|Finish)'
+text = """Each item's offset is a multiple of 4 and not negative, and the item's header ends before the next item, or before the end of the data if
+it is the last."""
 lean = """
-0 ≤ {built_offset:Index.toInt} ∧ {built_offset:Index.toInt} + {CSnapshotItem} ≤ {built_data:}
-∧ aligned(this_ + {CSnapshotBuilder.m_aData} + {built_offset:Index.toInt}, 4)
-∧ ({built_items:} ≤ Index.toInt + 1
-  ∨ ({built_offset:Index.toInt} + {CSnapshotItem} ≤ {built_offset:Index.toInt + 1} ∧ {built_offset:Index.toInt + 1} ≤ {built_data:}
-    ∧ aligned(this_ + {CSnapshotBuilder.m_aData} + {built_offset:Index.toInt + 1}, 4)))"""
+every(i, 1024, i < {built_items:} →
+  0 ≤ {built_offset:i} ∧ {built_offset:i} + {CSnapshotItem} ≤ {built_data:}
+  ∧ aligned(this_ + {CSnapshotBuilder.m_aData} + {built_offset:i}, 4)
+  ∧ (i + 1 < {built_items:} → {built_offset:i} + {CSnapshotItem} ≤ {built_offset:i + 1}))"""
 assumption = "BUILDER-ITEM-PLACE"
 
 [[require]]
@@ -846,17 +1061,6 @@ lean = "0 ≤ Index.toInt ∧ Index.toInt < 64"
 assumption = "EXTENDED-TYPE-NUMBER"
 
 # ------------------------------------------------------------------------------------------------ Exclusions
-
-[[exclusion]]
-subject = "What holds for every item of a snapshot or of a builder"
-reason = """No condition can speak about every element of an array. The facts about the place and size of an item are stated only for the item that a
-call names. So they are missing where a function goes through all items: GetItemIndex, Crc, GenerateHash, CreateDelta and
-FindItemIndexByKey."""
-
-[[exclusion]]
-subject = "What the buckets of a hash list hold"
-reason = """GenerateHash sets how many of the 64 places in each of the 256 buckets are used, and fills those with keys and item numbers. No condition can
-speak about every bucket, so GetItemIndexHashed can only rely on the memory of the list."""
 
 [[exclusion]]
 subject = "The holders between the first and the last one of a snapshot storage"
