@@ -1700,7 +1700,7 @@
     },
     {
       "subject": "programs that contain this header",
-      "reason": "CMakeLists.txt builds udp_protocol.hpp into two programs, the server studio-udp-server and the test program udp-protocol. The assumptions cover the callers in both. The server never calls unpack_datagram, base64url_encode or hex_encode. For these three, and for the versions of pack_datagram and verify_session_ticket that exist only in the test program, what the test program passes is not listed as a limit."
+      "reason": "CMakeLists.txt builds udp_protocol.hpp into the server studio-udp-server and into test programs. Of the test programs, only udp-protocol calls its functions. The assumptions cover the callers in the server and in udp-protocol. The server never calls unpack_datagram, base64url_encode or hex_encode. For these three, and for the versions of pack_datagram and verify_session_ticket that exist only in the test program, what the test program passes is not listed as a limit."
     },
     {
       "subject": "memory limits of the deployed server",
