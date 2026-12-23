@@ -390,7 +390,8 @@ class Freezer:
         chosen = answer.property if answer else None
         source = verdict.proposition.statement.source if verdict.proposition else None
         session.tries.append(StatementTry(
-            number, verdict.result, verdict.explanation,
+            number, verdict.result, verdict.reason if verdict.result is TryResult.REFUSED else None,
+            verdict.explanation,
             replace(reply.cost, wall_ms=reply.cost.wall_ms + spent, container_ms=spent), reply.usage_reported,
             reply.agent.provider, reply.agent.model, chosen.template if chosen else None,
             answer.function_id if answer else None, chosen.may_throw if chosen else None,

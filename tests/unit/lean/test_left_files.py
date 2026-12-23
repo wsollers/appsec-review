@@ -89,7 +89,8 @@ def test_a_failed_memory_build_needs_no_files_but_may_not_leave_a_link(tmp_path:
                                                                        monkeypatch: pytest.MonkeyPatch) -> None:
     native = _Native(tmp_path, monkeypatch, {"error": "native build failed", "detail": ""})
     native.odd = "memory", "missing"
-    assert native.run()["0.0"].memory is None
+    memory = native.run()["0.0"].memory
+    assert memory is not None and memory.status == "harness"
     assert list(R.binary_digests(tmp_path)) == ["address"]
     (tmp_path / "memory").symlink_to(tmp_path / "elsewhere")
     with pytest.raises(UnusableFile, match="memory"):

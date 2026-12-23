@@ -46,11 +46,14 @@ class StatementTry:
     """One model call and what became of its answer.
 
     ``usage_reported`` is false when the provider gave no token counts; the counts are then zero.
+    ``refusal`` is why the choice was not allowed. The claim's own reason does not show it when a later try
+    is frozen or ends for another reason.
     ``folder`` holds the request, the answer and the Lean source in ``lean_proposition_freeze_tool_io``.
     """
 
     number: int
     result: TryResult
+    refusal: UndecidedReason | None
     explanation: str
     cost: Cost
     usage_reported: bool
@@ -67,13 +70,17 @@ class StatementTry:
     def from_mapping(cls, raw: object, where: str) -> StatementTry:
         read = Fields(raw, where)
         result = cls(
-            read.integer("number", 1), read.enum("result", TryResult), read.text("explanation", 20_000),
-            read_cost(read), read.boolean("usage_reported"), read.text("provider"), read.text("model"),
+            read.integer("number", 1), read.enum("result", TryResult),
+            read.optional("refusal", lambda name: read.enum(name, UndecidedReason)),
+            read.text("explanation", 20_000), read_cost(read), read.boolean("usage_reported"),
+            read.text("provider"), read.text("model"),
             read.optional("template", lambda name: read.enum(name, PropertyTemplate)),
             read.optional("function_id", read.identifier), read.optional("may_throw", read.boolean),
             read.optional("may_abort", read.boolean),
             read.optional("statement_sha256", read.sha256), read.text("folder"))
         read.done()
+        if (result.refusal is not None) != (result.result is TryResult.REFUSED):
+            raise ValueError(f"{where} requires refusal exactly when the choice was refused")
         return result
 
 
