@@ -82,6 +82,8 @@ INPUT_SOURCES: tuple[tuple[str, tuple[str, ...], str, tuple[str, ...], tuple[str
      ("query_observations", "query_precomputed", "coverage")),
     ("cbmc_bounded_analysis", ("job_cbmc_analysis",), "current", ("review_package",),
      ("find", "search", "coverage")),
+    ("esbmc_bounded_analysis", ("job_esbmc_analysis",), "current", ("review_package",),
+     ("find", "search", "coverage")),
     ("clangd_symbols", ("job_cpp_symbol_index",), "current", ("symbol_links",), ("core", "query_precomputed")),
     ("debug_symbols", ("job_debug_symbol_indexing",), "current", (), ("query_debug_symbols", "coverage")),
     # Ghidra pseudo-C, call neighbourhoods, imports and strings of configured third-party binaries.

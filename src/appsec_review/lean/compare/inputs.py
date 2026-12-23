@@ -205,7 +205,9 @@ class Generator:
         _, d = strip(self.m, ref)
         if d is None:
             raise NoGenerator(f"{name or 'value'} has no type")
-        if d["tag_"] == "DIBasicType" or d.get("tag") == "DW_TAG_enumeration_type":
+        if d.get("tag") == "DW_TAG_unspecified_type":
+            put(("n", 0, 0))  # nullptr_t
+        elif d["tag_"] == "DIBasicType" or d.get("tag") == "DW_TAG_enumeration_type":
             width = int(d["size"])
             scope.integers.append((name, d, width, lambda v: put(("i", v % (1 << width), 0))))
         elif d.get("tag") in ("DW_TAG_pointer_type", "DW_TAG_reference_type", "DW_TAG_rvalue_reference_type"):

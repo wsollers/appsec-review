@@ -1,0 +1,9 @@
+{
+  "sources": [
+    "src/main.cpp"
+  ],
+  "parameters": {
+    "main": "argc:32 argv:Ptr"
+  },
+  "outside": {}
+}

@@ -1,1 +1,1079 @@
+title = "DDNet 20.2.1 UDP stack: packets, chunks, Huffman coding and the token cache"
 code = '/(network\.cpp|huffman\.|protocolglue\.)|/network\.h (CNetBase|CNetChunkHeader|CPacketChunkUnpacker|CNetPacketConstruct|CNetChunk|CNetTokenCache)\b'
+entry = [
+  "CNetBase::UnpackPacketFlags", "CNetBase::UnpackPacket", "CPacketChunkUnpacker::FeedPacket",
+  "CPacketChunkUnpacker::UnpackNextChunk", "CNetChunkHeader::Unpack", "CNetBase::Decompress",
+  "CNetChunk::AssertSizeSanity", "CNetChunkHeader::Pack", "CNetBase::SendPacketConnless",
+  "CNetBase::SendPacketConnlessWithToken7", "CNetBase::SendPacket", "CNetBase::SendControlMsg", "CNetBase::Compress",
+]
+
+[macros]
+# $1 is the pointer to a CNetTokenCache. Each of its two lists owns no memory, or has live memory with its
+# entries first and then nothing or room for at least one more.
+token_lists = """
+({token_list_empty:$1 + {CNetTokenCache.m_TokenCache}} ∨ {token_list_filled:$1 + {CNetTokenCache.m_TokenCache}|{CAddressInfo}})
+∧ ({token_list_empty:$1 + {CNetTokenCache.m_ConnlessPackets}} ∨ {token_list_filled:$1 + {CNetTokenCache.m_ConnlessPackets}|{CConnlessPacketInfo}})"""
+# $1 is the pointer to a CNetTokenCache. The memory of each list is a block of its own, or the list has none.
+token_blocks = """
+(ptr($1 + {CNetTokenCache.m_TokenCache}) = null ∨ from_new(ptr($1 + {CNetTokenCache.m_TokenCache})))
+∧ (ptr($1 + {CNetTokenCache.m_ConnlessPackets}) = null ∨ from_new(ptr($1 + {CNetTokenCache.m_ConnlessPackets})))
+∧ separate(ptr($1 + {CNetTokenCache.m_TokenCache}), 1, ptr($1 + {CNetTokenCache.m_ConnlessPackets}), 1)"""
+# $1 is the pointer to one of the lists, $2 the size of its entries.
+token_list_empty = "(ptr($1) = null ∧ ptr($1 + 8) = null ∧ ptr($1 + 16) = null)"
+token_list_filled = """
+(0 ≤ distance(ptr($1), ptr($1 + 8))
+∧ (distance(ptr($1 + 8), ptr($1 + 16)) = 0 ∨ $2 ≤ distance(ptr($1 + 8), ptr($1 + 16)))
+∧ aligned(ptr($1), 8) ∧ aligned(ptr($1 + 8), 8) ∧ writable(ptr($1), distance(ptr($1), ptr($1 + 16))))"""
+
+[[interface]]
+id = "datagrams"
+description = """UDP datagrams from any sender. The server receives them on its socket and takes them apart here. It also sends on to
+other players what it took from them."""
+
+[[interface]]
+id = "demo-files"
+description = "Demo files that the server reads back, for example to cut a part out of one."
+
+# ------------------------------------------------------------------------------ receiving
+
+[[assumption]]
+id = "DATAGRAM"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """UnpackPacketFlags and UnpackPacket get one datagram: `Size` initialized bytes, at least 1 and at most 1400. The values
+of the bytes are not limited in any way."""
+why = """The server passes what net_udp_recv returned and stops when that is not positive (network_server.cpp:649-652, 672, 708). A
+datagram has at most 1400 bytes (net.cpp:1163-1240)."""
+refs = ["src/engine/shared/network_server.cpp:645-712", "src/base/net.cpp:1163-1240"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "UNPACKED-PACKET"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "UnpackPacket gets a writable, aligned packet object to fill in. What it held before is not limited in any way."
+why = "The server passes its member m_RecvBuffer (network_server.cpp:708)."
+refs = ["src/engine/shared/network_server.cpp:705-712"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "UNPACK-RESULTS"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """`Sixup` is set before UnpackPacket is called. Both token arguments point to writable, aligned integers and are not null.
+`pDecompressed` points to a writable `bool` or is null."""
+why = """The server passes three local variables, of which Sixup is set at network_server.cpp:680, and the token pointer that it
+gets itself. PumpNetwork, its only caller, passes a local variable for that one (server.cpp:3042-3056)."""
+refs = ["src/engine/shared/network_server.cpp:676-712", "src/engine/server/server.cpp:3039-3060"]
+pins = ["direct_callers", "direct_callers:_ZN10CNetServer4RecvEP9CNetChunkPi"]
+
+[[assumption]]
+id = "UNPACK-APART"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "The datagram, the packet object and the four small results of UnpackPacket do not overlap."
+why = """The datagram is in the socket's receive buffer, the packet object is a member of the server, and the results are different
+local variables of Recv and PumpNetwork (network_server.cpp:645-712, server.cpp:3042-3056)."""
+refs = ["src/engine/shared/network_server.cpp:645-712", "src/engine/server/server.cpp:3039-3060", "src/base/net.cpp:1163-1240"]
+pins = ["direct_callers", "direct_callers:_ZN10CNetServer4RecvEP9CNetChunkPi"]
+
+[[assumption]]
+id = "FEED-ORDER"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "FeedPacket is called only when the unpacker holds no packet, so after UnpackNextChunk returned false or after Reset."
+why = """Recv starts each round with UnpackNextChunk and leaves when it returns true. Otherwise the unpacker is empty, or Recv
+calls Reset (network_server.cpp:621-640), and FeedPacket follows once in the same round (762)."""
+refs = ["src/engine/shared/network_server.cpp:619-768"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "FEED-PACKET"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """FeedPacket gets a packet that UnpackPacket filled in. It belongs to a connection, is not a control packet and has at
+least one chunk and one byte of data. It is not part of the unpacker. The values of the data are not limited in any way."""
+why = """Recv unpacks into m_RecvBuffer (network_server.cpp:708) and feeds it only if it is no control packet and both numbers are
+positive (758-762). In between, CNetConnection::Feed may take four bytes off the end (network_conn.cpp:365-377)."""
+refs = ["src/engine/shared/network_server.cpp:705-768", "src/engine/shared/network_conn.cpp:356-380", "src/engine/shared/network.cpp:282-413"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "FEED-CONNECTION"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "FeedPacket gets a live, aligned connection that is not part of the unpacker."
+why = """Recv passes the connection of a slot (network_server.cpp:762). The slots and the unpacker are different members of the same
+server."""
+refs = ["src/engine/shared/network_server.cpp:755-768"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "FEED-ADDRESS"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "The type, the IP address and the port of the address given to FeedPacket are set. The address is not part of the unpacker."
+why = "Recv passes a local variable that net_udp_recv filled in (network_server.cpp:645-649, 762)."
+refs = ["src/engine/shared/network_server.cpp:645-655", "src/engine/shared/network_server.cpp:755-768"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "FEED-CLIENT"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "The client ID given to FeedPacket is from 0 to 127."
+why = """Recv passes the slot that GetClientSlot found and leaves out -1 (network_server.cpp:758-762). GetClientSlot returns -1 or
+the index of a slot (583-595), and there are 128 slots."""
+refs = ["src/engine/shared/network_server.cpp:755-768", "src/engine/shared/network_server.cpp:583-595"]
+pins = ["direct_callers", "function_closure:_ZN10CNetServer13GetClientSlotERK7NETADDR"]
+
+[[assumption]]
+id = "UNPACKER-PACKET"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The class keeps this fact: the unpacker holds no packet, or it holds a complete one. Then the stored packet has chunks
+and no control flag, its data is initialized, the number of chunks taken is between 0 and the number in the packet, and the
+offset is between 0 and the size of the data. Address and client ID are set. It holds after construction, after Reset, and
+when FeedPacket returns, if its caller met the conditions on FeedPacket. If it holds before a call of UnpackNextChunk, it
+holds after that call."""
+why = """The constructor and Reset only clear the flag (network.h:407-423, network.cpp:129-132). FeedPacket copies everything and
+starts at 0 (43-55). UnpackNextChunk moves the offset only after it checked that the chunk ends inside the data (75-92), and
+takes at most as many chunks as there are (68). All members are private."""
+refs = ["src/engine/shared/network.h:400-424", "src/engine/shared/network.cpp:43-132"]
+established = ["CPacketChunkUnpacker::CPacketChunkUnpacker", "CPacketChunkUnpacker::Reset", "CPacketChunkUnpacker::FeedPacket"]
+state = [
+  "CPacketChunkUnpacker.m_Valid", "CPacketChunkUnpacker.m_pConnection", "CPacketChunkUnpacker.m_CurrentChunk",
+  "CPacketChunkUnpacker.m_CurrentOffset", "CPacketChunkUnpacker.m_ClientId", "CPacketChunkUnpacker.m_Data",
+  "CPacketChunkUnpacker.m_Addr",
+]
+pins = ["program"]
+
+[[assumption]]
+id = "CHUNK-CONNECTION"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """While the unpacker holds a packet, the connection given to FeedPacket stays alive and is not part of the unpacker. Its
+acknowledged sequence number, its version flag and the flags of the packet it is building are set."""
+why = """The unpacker and the connections are members of the same server, so they live equally long. Every connection is
+initialized when the server opens its socket (network_server.cpp:67-68), and Reset sets these members
+(network_conn.cpp:52-79)."""
+refs = ["src/engine/shared/network_server.cpp:45-71", "src/engine/shared/network_server.cpp:619-640", "src/engine/shared/network_conn.cpp:52-99"]
+pins = ["direct_callers", "function_closure:_ZN14CNetConnection5ResetEv"]
+
+[[assumption]]
+id = "CONNECTION-ACK"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """CNetConnection and the unpacker keep this fact about a connection: the sequence number it acknowledged last is from 0 to
+1023. It holds when CNetConnection::Reset returns. If it holds before a call of any other method of the two classes, it holds
+after that call."""
+why = """Reset sets it to 0 (network_conn.cpp:55). UnpackNextChunk stores the sequence number of a chunk header, which has 10 bits
+(network.cpp:103, 458-469). ResumeConnection stores the number of another connection (network_conn.cpp:584,
+network_server.cpp:825)."""
+refs = ["src/engine/shared/network_conn.cpp:52-79", "src/engine/shared/network_conn.cpp:580-600", "src/engine/shared/network.cpp:93-117", "src/engine/shared/network.cpp:458-469", "src/engine/shared/network_server.cpp:820-830"]
+state = ["CNetConnection.m_Ack"]
+classes = ["CNetConnection", "CPacketChunkUnpacker"]
+established = []  # CNetConnection::Reset does, and it is not a function of this component.
+pins = ["program"]
+
+[[assumption]]
+id = "CHUNK-RESULT"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "UnpackNextChunk gets a writable, aligned chunk object that is not part of the unpacker or of the connection."
+why = "Recv passes on the pointer it gets, which leads to a local variable of PumpNetwork (network_server.cpp:624, server.cpp:3041-3056)."
+refs = ["src/engine/shared/network_server.cpp:619-640", "src/engine/server/server.cpp:3039-3060"]
+pins = ["direct_callers", "direct_callers:_ZN10CNetServer4RecvEP9CNetChunkPi"]
+
+[[assumption]]
+id = "HEADER-BYTES"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """CNetChunkHeader::Unpack gets a pointer into the data of a live packet object, with at least three bytes of the object from
+there on. At least the first two of them are initialized, with any values. The header is not part of them. The split is 4 or
+6."""
+why = """Both callers check the size of the data that is left and pass a local header (network.cpp:75-84,
+network_server.cpp:470-478). The object's members are at network.h:180-188. UnpackNextChunk chooses 6 or 4, OnPreConnMsg uses
+the default 4 (network.h:163-164)."""
+refs = ["src/engine/shared/network.cpp:57-92", "src/engine/shared/network_server.cpp:470-486", "src/engine/shared/network.h:156-190"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "TOKEN-BYTES"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "ToSecurityToken gets four initialized bytes with any values."
+why = """Every caller that reads received data checked before that enough of it is there (network.cpp:282-413,
+network_server.cpp:544-549, 597-614, 699-700, network_conn.cpp:365-374, 461-463). GetToken passes a 32-byte hash
+(network_server.cpp:153-161)."""
+refs = ["src/engine/shared/network.cpp:282-413", "src/engine/shared/network_server.cpp:153-161", "src/engine/shared/network_server.cpp:513-552", "src/engine/shared/network_server.cpp:597-614", "src/engine/shared/network_server.cpp:695-702", "src/engine/shared/network_server.cpp:740-755", "src/engine/shared/network_conn.cpp:365-377", "src/engine/shared/network_conn.cpp:458-465"]
+pins = ["direct_callers", "direct_callers:_ZN10CNetServer14OnTokenCtrlMsgER7NETADDRiRK19CNetPacketConstructi"]
+
+# -------------------------------------------------------------------------------- sending
+
+[[assumption]]
+id = "SEND-SOCKET"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "Every function that sends gets a socket that was opened and not closed yet. CNetTokenCache::Init gets one too."
+why = """The server refuses to open without a socket and gives the same one to all its connections (network_server.cpp:45-71). It
+closes it only when it shuts down (91-99). CNetConnection stores what it is given (network_conn.cpp:96)."""
+refs = ["src/engine/shared/network_server.cpp:45-99", "src/engine/shared/network_conn.cpp:80-100", "src/engine/shared/network_client.cpp:13-46"]
+pins = ["direct_callers", "function_closure:_ZN10CNetServer4OpenE7NETADDRP7CNetBanii"]
+
+[[assumption]]
+id = "SEND-ADDRESS"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "The type, the IP address and the port of the address to send to are set."
+why = """The addresses are those that net_udp_recv filled in, copies of them (network_server.cpp:645-649, server.cpp:2742-2794), or
+the peer address of a connection, which SetPeerAddr and ClearPeerAddr set completely (network_conn.cpp:31-43)."""
+refs = ["src/engine/shared/network_server.cpp:645-655", "src/engine/server/server.cpp:2742-2794", "src/engine/shared/network_conn.cpp:31-43", "src/engine/shared/network_conn.cpp:204-220"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "CONNLESS-DATA"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "SendPacketConnless gets `DataSize` initialized bytes, from 0 to 1394. The values are not limited in any way."
+why = """CNetServer::Send checks the size of a connectionless chunk right before (network_server.cpp:770-778, network.cpp:31-41).
+The only such chunk is made by SendServerInfo from the data and the size of a local packer (server.cpp:2742-2794)."""
+refs = ["src/engine/shared/network_server.cpp:770-785", "src/engine/shared/network.cpp:31-41", "src/engine/server/server.cpp:2742-2794"]
+pins = ["direct_callers", "direct_callers:_ZN10CNetServer4SendEP9CNetChunk"]
+
+[[assumption]]
+id = "CONNLESS-EXTRA"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "If SendPacketConnless is asked for an extended packet, the four extra bytes are initialized."
+why = """The server never asks for one: SendServerInfo sets only the connectionless flag (server.cpp:2758-2793), and Send derives
+`Extended` from another one (network_server.cpp:777-778)."""
+refs = ["src/engine/shared/network_server.cpp:770-785", "src/engine/server/server.cpp:2742-2794"]
+pins = ["direct_callers", "direct_callers:_ZN10CNetServer4SendEP9CNetChunk"]
+
+[[assumption]]
+id = "TOKEN7-DATA"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "SendPacketConnlessWithToken7 gets `DataSize` initialized bytes, from 0 to 1391. The values are not limited in any way."
+why = """PumpNetwork passes a local packer (server.cpp:3100-3105). It holds a message ID, one integer and a cached part that
+CacheServerInfoSixup limits to 1266 bytes when it contains players (server.cpp:2719-2733). Without players it holds six
+integers and five strings of at most 272 bytes together (2673-2703)."""
+refs = ["src/engine/server/server.cpp:3095-3108", "src/engine/server/server.cpp:2631-2740", "src/engine/server/server.cpp:2796-2800"]
+pins = ["direct_callers", "function_closure:_ZN7CServer20CacheServerInfoSixupEPNS_6CCacheEbi"]
+
+[[assumption]]
+id = "SENT-PACKET"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """SendPacket gets a writable packet with at most 1393 initialized bytes of data and an acknowledged sequence number from 0
+to 1023. It is a control packet with data and no chunks, a packet with 1 to 255 chunks, or a packet with at most 255 chunks
+that asks for a resend. No other flag is set. The address and the socket are not part of the packet."""
+why = """SendControlMsg builds 1 to 513 bytes (network.cpp:415-427). SendMsgs builds small fixed messages and asserts 1 to 255 of
+them (network_server.cpp:316-339, 404-460). Flush sends only with a chunk or the resend flag (network_conn.cpp:121-141).
+QueueChunkEx flushes first if a chunk of up to 1023 bytes would not fit into 1393 bytes, or if the packet already has 255
+chunks (143-155, network.h:83)."""
+refs = ["src/engine/shared/network.cpp:415-427", "src/engine/shared/network_server.cpp:316-339", "src/engine/shared/network_server.cpp:404-460", "src/engine/shared/network_conn.cpp:115-195", "src/engine/shared/network.h:83"]
+pins = ["direct_callers", "direct_callers:_ZN10CNetServer8SendMsgsER7NETADDRPPK7CPackeri", "function_closure:_ZN14CNetConnection12QueueChunkExEiiPKvi"]
+
+[[assumption]]
+id = "CONTROL-DATA"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "SendControlMsg gets from 0 to 512 initialized bytes to append. The values are not limited in any way."
+why = """Its callers pass nothing, a token of 4 bytes, 4 or 512 bytes of a zeroed array of that size (network.cpp:434-440,
+network_server.cpp:807-810), a literal, or a text with its end from an array of at most 256 bytes. Texts come from
+network_server.cpp:101-133, 238-283, 665 and server.cpp:520-539, 2108-2137, 3769-3782."""
+refs = ["src/engine/shared/network.cpp:429-441", "src/engine/shared/network_server.cpp:101-133", "src/engine/shared/network_server.cpp:233-290", "src/engine/shared/network_server.cpp:655-668", "src/engine/shared/network_server.cpp:805-811", "src/engine/shared/network_conn.cpp:204-220", "src/engine/shared/network_conn.cpp:311-335", "src/engine/server/server.cpp:520-539", "src/engine/server/server.cpp:2100-2140", "src/engine/server/server.cpp:3765-3785"]
+pins = ["direct_callers", "direct_callers:_ZN14CNetConnection11SendControlEiPKvi", "direct_callers:_ZN14CNetConnection10DisconnectEPKc", "direct_callers:_ZN10CNetServer11SendControlER7NETADDRiPKvii", "direct_callers:_ZN10CNetServer4DropEiPKc", "direct_callers:_ZN7CServer4KickEiPKc"]
+
+[[assumption]]
+id = "CONTROL-NUMBERS"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "A control message has a number from 0 to 5, and it acknowledges a sequence number from 0 to 1023."
+why = """All callers pass one of the message constants (network.h:97-101, protocol7.h:59-64), and as acknowledged number 0 or the
+one of the connection (network_conn.cpp:210, 218, 271), which stays below 1024 (network.cpp:103)."""
+refs = ["src/engine/shared/network.h:95-103", "src/engine/shared/protocol7.h:57-66", "src/engine/shared/network_conn.cpp:204-220", "src/engine/shared/network_conn.cpp:267-272", "src/engine/shared/network_server.cpp:175-180"]
+pins = ["direct_callers", "direct_callers:_ZN14CNetConnection11SendControlEiPKvi", "direct_callers:_ZN14CNetConnection21SendControlWithToken7Eii", "direct_callers:_ZN10CNetServer11SendControlER7NETADDRiPKvii"]
+
+[[assumption]]
+id = "HEADER-ROOM"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "CNetChunkHeader::Pack gets a pointer to at least three writable bytes that are not part of the header. The split is 4 or 6."
+why = """QueueChunkEx makes sure that the chunk and three more bytes fit into the packet (network_conn.cpp:151-163). SendMsgs writes
+a few small messages into an empty one (network_server.cpp:320-335). Both use a local header."""
+refs = ["src/engine/shared/network_conn.cpp:143-175", "src/engine/shared/network_server.cpp:316-339", "src/engine/shared/network.h:156-170"]
+pins = ["direct_callers", "direct_callers:_ZN10CNetServer8SendMsgsER7NETADDRPPK7CPackeri"]
+
+[[assumption]]
+id = "HEADER-FIELDS"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "The three fields of a chunk header are set before Pack is called, and the size is from 0 to 1023."
+why = """Both callers set all three (network_conn.cpp:158-163, network_server.cpp:327-331). CNetServer::Send checks the size of a
+chunk before it queues it (network_server.cpp:772), a chunk sent again was checked then (network_conn.cpp:221-225), and the
+messages of SendMsgs are at most a few hundred bytes long (network_server.cpp:404-460)."""
+refs = ["src/engine/shared/network_conn.cpp:143-225", "src/engine/shared/network_server.cpp:316-339", "src/engine/shared/network_server.cpp:404-460", "src/engine/shared/network_server.cpp:770-803", "src/engine/shared/network.cpp:31-41"]
+pins = ["direct_callers", "transitive_callers:_ZN14CNetConnection12QueueChunkExEiiPKvi"]
+
+[[assumption]]
+id = "CHUNK-FIELDS"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "The flags and the size of a chunk are set before AssertSizeSanity is called, and the size is not negative."
+why = """CNetServer::Send passes on its chunk (network_server.cpp:772). SendMsg and SendServerInfo fill in both fields, the size
+from a local packer (server.cpp:930-1005, 2742-2794)."""
+refs = ["src/engine/shared/network_server.cpp:770-775", "src/engine/server/server.cpp:930-1005", "src/engine/server/server.cpp:2742-2794"]
+pins = ["direct_callers", "direct_callers:_ZN10CNetServer4SendEP9CNetChunk"]
+
+[[assumption]]
+id = "NO-ANTIBOT-PACKETS"
+kind = "environment"
+guarantor = "deployment"
+statement = "The server is built without an antibot module, so no module adds messages of its own to the packets that SendPacket gets."
+why = """CMakeLists.txt:123 turns the ANTIBOT option off by default. Then CAntibot is the empty version, which hands no functions to
+a module (antibot.cpp:202-266). The functions a module could call are those at antibot.cpp:29-58."""
+refs = ["CMakeLists.txt:123", "src/engine/server/antibot.cpp:20-62", "src/engine/server/antibot.cpp:202-266"]
+pins = ["function_closure:_ZN8CAntibot29OnEngineSimulateClientMessageEPiPviS0_S0_"]
+
+[[assumption]]
+id = "NO-ANTIBOT-REASONS"
+kind = "environment"
+guarantor = "deployment"
+statement = "The server is built without an antibot module, so no module gives the reason for a disconnect that SendControlMsg sends."
+why = """CMakeLists.txt:123 turns the ANTIBOT option off by default. Then CAntibot is the empty version, which hands no functions to
+a module (antibot.cpp:202-266). The functions a module could call are those at antibot.cpp:29-58."""
+refs = ["CMakeLists.txt:123", "src/engine/server/antibot.cpp:20-62", "src/engine/server/antibot.cpp:202-266"]
+pins = ["function_closure:_ZN8CAntibot29OnEngineSimulateClientMessageEPiPviS0_S0_"]
+
+[[assumption]]
+id = "NO-ANTIBOT-HEADERS"
+kind = "environment"
+guarantor = "deployment"
+statement = "The server is built without an antibot module, so no module chooses the size in a chunk header that Pack writes."
+why = """CMakeLists.txt:123 turns the ANTIBOT option off by default. Then CAntibot is the empty version, which hands no functions to
+a module (antibot.cpp:202-266). The functions a module could call are those at antibot.cpp:29-58."""
+refs = ["CMakeLists.txt:123", "src/engine/server/antibot.cpp:20-62", "src/engine/server/antibot.cpp:202-266"]
+pins = ["function_closure:_ZN8CAntibot29OnEngineSimulateClientMessageEPiPviS0_S0_"]
+
+[[assumption]]
+id = "NO-ANTIBOT-CHUNKS"
+kind = "environment"
+guarantor = "deployment"
+statement = "The server is built without an antibot module, so no module chooses the size of a chunk that AssertSizeSanity checks."
+why = """CMakeLists.txt:123 turns the ANTIBOT option off by default. Then CAntibot is the empty version, which hands no functions to
+a module (antibot.cpp:202-266). The functions a module could call are those at antibot.cpp:29-58."""
+refs = ["CMakeLists.txt:123", "src/engine/server/antibot.cpp:20-62", "src/engine/server/antibot.cpp:202-266"]
+pins = ["function_closure:_ZN8CAntibot29OnEngineSimulateClientMessageEPiPviS0_S0_"]
+
+[[assumption]]
+id = "TOKEN-ROOM"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "WriteSecurityToken gets a pointer to four writable bytes."
+why = """SendPacketConnlessWithToken7 passes positions in a local packet buffer, and SendPacket one behind at most 1393 bytes of data
+in an array of 1397 (network.cpp:179-223). SendTokenSixup passes a local array of 512 bytes (network_server.cpp:807-808)."""
+refs = ["src/engine/shared/network.cpp:179-223", "src/engine/shared/network_server.cpp:805-811"]
+pins = ["direct_callers", "direct_callers:_ZN8CNetBase10SendPacketEP18NETSOCKET_INTERNALP7NETADDRP19CNetPacketConstructib"]
+
+[[assumption]]
+id = "CHECKED-PACKET"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "IsValidConnectionOrientedPacket gets a packet whose flags, acknowledged number, number of chunks and size are set."
+why = "SendPacket passes on its packet (network.cpp:195). UnpackPacket set all four before (network.cpp:349-412)."
+refs = ["src/engine/shared/network.cpp:134-155", "src/engine/shared/network.cpp:193-197", "src/engine/shared/network.cpp:282-413"]
+pins = ["direct_callers", "direct_callers:_ZN8CNetBase10SendPacketEP18NETSOCKET_INTERNALP7NETADDRP19CNetPacketConstructib"]
+
+[[assumption]]
+id = "SEQUENCE-NUMBERS"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "IsSeqInBackroom gets two sequence numbers from 0 to 1023."
+why = """UnpackNextChunk passes the number of a chunk header, which has 10 bits, and that of the connection (network.cpp:108,
+458-469). AckChunks passes the number of a queued chunk, kept below 1024 (network_conn.cpp:197-201), and the 10-bit number of
+an unpacked packet (network_conn.cpp:101-112, network.cpp:351)."""
+refs = ["src/engine/shared/network.cpp:93-117", "src/engine/shared/network.cpp:345-355", "src/engine/shared/network.cpp:458-469", "src/engine/shared/network_conn.cpp:101-112", "src/engine/shared/network_conn.cpp:197-201"]
+pins = ["direct_callers", "direct_callers:_ZN14CNetConnection9AckChunksEi"]
+
+# -------------------------------------------------------------------------------- Huffman
+
+[[assumption]]
+id = "HUFFMAN-DATA"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """CNetBase::Compress and CNetBase::Decompress get two separate buffers with their true sizes, at most 64 KiB each. The
+source bytes are initialized, and there may be none. The destination has at least one byte. The values are not limited in any
+way."""
+why = """CDemoRecorder::Write passes two local arrays of 64 KiB and the size that CVariableInt::Compress returned after rejecting a
+negative one (demo.cpp:258-282). CDemoPlayer::DoTick passes two members and the size of a chunk that it read completely
+(demo.cpp:666-680)."""
+refs = ["src/engine/shared/demo.cpp:258-284", "src/engine/shared/demo.cpp:660-682", "src/engine/shared/demo.h:122-133"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "HUFFMAN-BUFFERS"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """CHuffman::Compress and CHuffman::Decompress get two separate buffers with their true sizes, at most 64 KiB each, that are
+not part of the coder. The source bytes are initialized, and there may be none. The destination has at least one byte."""
+why = """CNetBase::Compress and Decompress pass on what they get (network.cpp:534-542). SendPacket passes a packet's data and the
+rest of a local buffer (network.cpp:225-230). UnpackPacket passes the rest of the datagram and the packet's data array
+(network.cpp:357-392). The coder is a global object."""
+refs = ["src/engine/shared/network.cpp:193-232", "src/engine/shared/network.cpp:355-395", "src/engine/shared/network.cpp:490-492", "src/engine/shared/network.cpp:534-547"]
+pins = ["direct_callers", "direct_callers:_ZN8CNetBase8CompressEPKviPvi", "direct_callers:_ZN8CNetBase10DecompressEPKviPvi"]
+
+[[assumption]]
+id = "HUFFMAN-INIT"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "CHuffman::Init is called before Compress and Decompress, so the nodes, the lookup table and the start node are set."
+why = """The constructor of CEngine calls CNetBase::Init (engine.cpp:60-76), which calls CHuffman::Init (network.cpp:544-547). The
+server creates its engine before it opens a socket or a demo file."""
+refs = ["src/engine/shared/engine.cpp:56-88", "src/engine/shared/network.cpp:544-547", "src/engine/shared/huffman.cpp:95-127"]
+pins = ["direct_callers", "direct_callers:_ZN8CNetBase4InitEv"]
+
+[[assumption]]
+id = "HUFFMAN-START"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The class keeps this fact: the start node is one of the 513 nodes of the same coder. It holds when Init returns. If it
+holds before a call of Compress or Decompress, it holds after that call."""
+why = """ConstructTree sets it to the last node it created (huffman.cpp:52-93), and only Init calls ConstructTree (95-104). Compress
+and Decompress write only to their destination (130-222, 225-300). The members are private (huffman.h:12-39)."""
+refs = ["src/engine/shared/huffman.h:10-75", "src/engine/shared/huffman.cpp:52-300"]
+state = ["CHuffman.m_pStartNode"]
+established = ["CHuffman::Init", "CHuffman::ConstructTree"]
+pins = ["program"]
+
+[[assumption]]
+id = "HUFFMAN-NODE"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "SetBitsRecursive gets one of the 513 nodes of its own coder. All nodes are set, and the depth is not negative."
+why = """ConstructTree passes the start node with depth 0 after it filled in the tree (huffman.cpp:52-93). SetBitsRecursive passes
+the children of its node and a depth one greater (huffman.cpp:38-50)."""
+refs = ["src/engine/shared/huffman.cpp:38-93", "src/engine/shared/huffman.h:10-40"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "HUFFMAN-FREQUENCIES"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "ConstructTree gets an aligned table of 257 initialized integers that is not part of the coder. All nodes were set to zero before."
+why = "Init passes the constant table of the class right after it cleared the nodes (huffman.cpp:11-24, 95-104)."
+refs = ["src/engine/shared/huffman.cpp:11-24", "src/engine/shared/huffman.cpp:95-104"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "SORTED-NODES"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "CompareNodesByFrequencyDesc gets two live, aligned nodes whose frequencies are set."
+why = """ConstructTree sorts pointers to the first nodes of a local array, and it set the frequency of each of them before
+(huffman.cpp:52-80)."""
+refs = ["src/engine/shared/huffman.cpp:26-36", "src/engine/shared/huffman.cpp:52-93"]
+pins = ["program", "function_closure:_ZN8CHuffman13ConstructTreeEPKj"]
+
+# ----------------------------------------------------------------------------------- other
+
+[[assumption]]
+id = "LOG-FILES"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "Each of the two files given to OpenLog is null or was opened and not closed yet."
+why = "Con_DbgLognetwork opens both right before. The storage returns null if a file cannot be opened (engine.cpp:33-53)."
+refs = ["src/engine/shared/engine.cpp:33-53", "src/engine/shared/network.cpp:494-532"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "PICKUP-TYPES"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "PickupType_SixToSeven gets one of the nine pickup types, from 0 to 8."
+why = """SnapPickup passes on a type from CPickup::Snap (pickup.cpp:188) or from CCharacter::Snap (character.cpp:1297-1300), or
+replaces it with a constant (gamecontext.cpp:593-606). OnEntity creates every pickup with one of the constants
+(gamecontroller.cpp:275-309, 391-394)."""
+refs = ["src/game/server/gamecontext.cpp:593-637", "src/game/server/entities/pickup.cpp:14-30", "src/game/server/entities/pickup.cpp:168-189", "src/game/server/entities/character.cpp:1290-1302", "src/game/server/gamecontroller.cpp:270-400"]
+pins = ["direct_callers", "direct_callers:_ZNK12CGameContext10SnapPickupERK12CSnapContextiRK12vector2_baseIfEiiii"]
+
+[[assumption]]
+id = "TOKEN-CACHE-SOCKET"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "CNetTokenCache::Init was called, and the socket it stored is still open."
+why = "CNetClient::Open calls Init right after it opened the socket, and Close closes the socket (network_client.cpp:13-46)."
+refs = ["src/engine/shared/network_client.cpp:13-46", "src/engine/shared/network.cpp:549-552"]
+pins = ["direct_callers", "direct_callers:_ZN14CNetTokenCache4InitEP18NETSOCKET_INTERNAL"]
+
+[[assumption]]
+id = "TOKEN-CACHE-CHUNK"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """CNetTokenCache::SendPacketConnless gets a live, aligned chunk with an address and from 0 to 1391 initialized bytes. The
+chunk is not part of the cache."""
+why = """CNetClient::Send passes on its connectionless chunks for 0.7 addresses (network_client.cpp:159-170). The client's server
+browser makes them, with at most 13 bytes (serverbrowser.cpp:1031-1060, 1125-1151)."""
+refs = ["src/engine/shared/network_client.cpp:159-190", "src/engine/client/serverbrowser.cpp:1031-1060", "src/engine/client/serverbrowser.cpp:1125-1151"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "TOKEN-CACHE-ADDRESS"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "The type, the IP address and the port of the address given to the token cache are set."
+why = """SendPacketConnless passes the address of its chunk (network.cpp:556, 564). CNetClient::Recv passes an address that
+net_udp_recv filled in (network_client.cpp:77-141)."""
+refs = ["src/engine/shared/network.cpp:554-586", "src/engine/shared/network_client.cpp:77-141"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "TOKEN-CACHE-LISTS"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The class keeps this fact: each of the two lists owns no memory, or it has live, aligned memory with its entries first and
+then nothing or room for at least one more. It holds after construction. If it holds before a call of any method, it holds
+after that call."""
+why = """Both members are private vectors with the default allocator, and only methods of the class change them
+(network.h:577-610, network.cpp:549-659)."""
+refs = ["src/engine/shared/network.h:577-610", "src/engine/shared/network.cpp:549-659"]
+state = ["CNetTokenCache.m_TokenCache", "CNetTokenCache.m_ConnlessPackets"]
+established = ["CNetTokenCache::CNetTokenCache"]
+pins = ["program"]
+
+[[assumption]]
+id = "TOKEN-CACHE-MEMORY"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The class keeps this fact: the memory of each list is one block from `operator new` that nothing else owns, or the list
+has none. It holds after construction. If it holds before a call of any method, it holds after that call."""
+why = """std::vector with the default allocator gets its memory from `operator new`, and no other code touches the two private
+members (network.h:577-610)."""
+refs = ["src/engine/shared/network.h:577-610", "src/engine/shared/network.cpp:549-659"]
+state = ["CNetTokenCache.m_TokenCache", "CNetTokenCache.m_ConnlessPackets"]
+established = ["CNetTokenCache::CNetTokenCache"]
+pins = ["program"]
+
+[[assumption]]
+id = "TOKEN-CACHE-SAVING"
+kind = "data_invariant"
+guarantor = "component_owner"
+statement = """The class keeps the facts in TOKEN-CACHE-LISTS and TOKEN-CACHE-MEMORY about the list of saved packets also inside
+SendPacketConnless, before and after each call of the inner function that saves a packet."""
+why = """The inner function only appends to this list (network.cpp:574-582). Between its calls, SendPacketConnless leaves it alone
+(566-585)."""
+refs = ["src/engine/shared/network.h:577-610", "src/engine/shared/network.cpp:554-586"]
+state = ["CNetTokenCache.m_ConnlessPackets"]
+classes = ["CNetTokenCache::SendPacketConnless::(unnamed)"]
+established = []  # SendPacketConnless does, between two calls of the inner function.
+pins = ["program"]
+
+[[assumption]]
+id = "TOKEN-CACHE-NEW"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "A token cache is only assigned from a new one, whose lists own no memory."
+why = "CNetClient::Open assigns a new CNetClient to itself (network_client.cpp:22). Nothing else assigns a client or a cache."
+refs = ["src/engine/shared/network_client.cpp:13-31"]
+pins = ["direct_callers", "function_closure:_ZN10CNetClient4OpenE7NETADDR"]
+
+[[assumption]]
+id = "SAVED-PACKET"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = """The function that saves a packet for one address type runs only inside SendPacketConnless, while its local variables and
+the cache are alive. The packet's address type is set."""
+why = "SendPacketConnless makes this function and calls it twice before it returns (network.cpp:566-585)."
+refs = ["src/engine/shared/network.cpp:554-586"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "TOKEN-EXPIRY"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "The function that compares a token's time with the current time runs only inside Update, and both times are set."
+why = """Update sets the current time, makes this function and gives it to std::remove_if for the entries of the list
+(network.cpp:644-650). AddToken sets the time of every entry (593-622)."""
+refs = ["src/engine/shared/network.cpp:593-659"]
+pins = ["program", "function_closure:_ZN14CNetTokenCache6UpdateEv"]
+
+[[assumption]]
+id = "PACKET-EXPIRY"
+kind = "caller_obligation"
+guarantor = "caller"
+statement = "The function that compares a saved packet's time with the current time runs only inside Update, and both times are set."
+why = """Update sets the current time, makes this function and gives it to std::remove_if for the entries of the list
+(network.cpp:644-659). SendPacketConnless sets the time of every entry (566-585)."""
+refs = ["src/engine/shared/network.cpp:554-586", "src/engine/shared/network.cpp:644-659"]
+pins = ["program", "function_closure:_ZN14CNetTokenCache6UpdateEv"]
+
+# ------------------------------------------------------------------------------ conditions
+
+[[require]]
+id = "datagram"
+of = 'CNetBase::(UnpackPacketFlags|UnpackPacket)'
+text = "`pBuffer` points to `Size` initialized bytes with any values, at least 1 and at most 1400."
+lean = "1 ≤ Size.toInt ∧ Size.toInt ≤ 1400 ∧ plain(pBuffer, Size.toInt)"
+assumption = "DATAGRAM"
+
+[[require]]
+id = "packet"
+of = 'CNetBase::UnpackPacket'
+text = "`pPacket` points to a writable, aligned packet object with any content."
+lean = "writable(pPacket, {CNetPacketConstruct}) ∧ aligned(pPacket, 4)"
+assumption = "UNPACKED-PACKET"
+
+[[require]]
+id = "results"
+of = 'CNetBase::UnpackPacket'
+text = """`Sixup` is set to true or false. `pSecurityToken` and `pResponseToken` point to writable, aligned integers. `pDecompressed`
+is null or points to a writable `bool`."""
+lean = """
+initialized(Sixup, 1) ∧ u8(Sixup) ≤ 1 ∧ writable(pSecurityToken, 4) ∧ aligned(pSecurityToken, 4)
+∧ writable(pResponseToken, 4) ∧ aligned(pResponseToken, 4) ∧ (pDecompressed = null ∨ writable(pDecompressed, 1))"""
+assumption = "UNPACK-RESULTS"
+
+[[require]]
+id = "apart"
+of = 'CNetBase::UnpackPacket'
+text = "The datagram, the packet object, `Sixup`, the two tokens and `pDecompressed` do not overlap."
+lean = """
+separate(pPacket, {CNetPacketConstruct}, pBuffer, Size.toInt) ∧ separate(Sixup, 1, pBuffer, Size.toInt)
+∧ separate(pSecurityToken, 4, pBuffer, Size.toInt) ∧ separate(pResponseToken, 4, pBuffer, Size.toInt)
+∧ separate(pDecompressed, 1, pBuffer, Size.toInt)
+∧ separate(pPacket, {CNetPacketConstruct}, Sixup, 1) ∧ separate(pPacket, {CNetPacketConstruct}, pSecurityToken, 4)
+∧ separate(pPacket, {CNetPacketConstruct}, pResponseToken, 4) ∧ separate(pPacket, {CNetPacketConstruct}, pDecompressed, 1)
+∧ separate(Sixup, 1, pSecurityToken, 4) ∧ separate(Sixup, 1, pResponseToken, 4) ∧ separate(Sixup, 1, pDecompressed, 1)
+∧ separate(pSecurityToken, 4, pResponseToken, 4) ∧ separate(pSecurityToken, 4, pDecompressed, 1)
+∧ separate(pResponseToken, 4, pDecompressed, 1)"""
+assumption = "UNPACK-APART"
+
+[[require]]
+id = "empty"
+of = 'CPacketChunkUnpacker::FeedPacket'
+text = "The unpacker holds no packet."
+lean = "initialized(this_ + {CPacketChunkUnpacker.m_Valid}, 1) ∧ u8(this_ + {CPacketChunkUnpacker.m_Valid}) = 0"
+assumption = "FEED-ORDER"
+
+[[require]]
+id = "packet"
+of = 'CPacketChunkUnpacker::FeedPacket'
+text = """`Packet` belongs to a connection, is not a control packet and has at least one chunk. It has 1 to 1397 initialized bytes of
+data with any values and is not part of the unpacker."""
+lean = """
+{connected_packet:Packet} ∧ {packet_flags:Packet} ≠ 4 ∧ {packet_flags:Packet} ≠ 20
+∧ 0 < {packet_chunks:Packet} ∧ 0 < {packet_size:Packet}
+∧ separate(this_, {CPacketChunkUnpacker}, Packet, {CNetPacketConstruct})"""
+assumption = "FEED-PACKET"
+
+[[require]]
+id = "connection"
+of = 'CPacketChunkUnpacker::FeedPacket'
+text = "`pConnection` points to a live, writable, aligned connection that is not part of the unpacker."
+lean = """
+writable(pConnection, {CNetConnection}) ∧ aligned(pConnection, 8)
+∧ separate(this_, {CPacketChunkUnpacker}, pConnection, {CNetConnection})"""
+assumption = "FEED-CONNECTION"
+
+[[require]]
+id = "address"
+of = 'CPacketChunkUnpacker::FeedPacket'
+text = "The type, the IP address and the port of `Addr` are initialized. `Addr` is not part of the unpacker."
+lean = "plain(Addr, {NETADDR.port} + 2) ∧ separate(this_, {CPacketChunkUnpacker}, Addr, {NETADDR})"
+assumption = "FEED-ADDRESS"
+
+[[require]]
+id = "client"
+of = 'CPacketChunkUnpacker::FeedPacket'
+text = "`ClientId` is from 0 to 127."
+lean = "0 ≤ ClientId.toInt ∧ ClientId.toInt ≤ 127"
+assumption = "FEED-CLIENT"
+
+[[require]]
+id = "stored"
+of = 'CPacketChunkUnpacker::UnpackNextChunk'
+text = """The unpacker holds no packet, or it holds one that belongs to a connection, is not a control packet and has 1 to 255
+chunks and 1 to 1397 initialized bytes with any values. The number of chunks taken is between 0 and the number in the packet, the offset is between
+0 and the size of the data, the address is set, and the client ID is from 0 to 127."""
+lean = """
+initialized(this_ + {CPacketChunkUnpacker.m_Valid}, 1) ∧ u8(this_ + {CPacketChunkUnpacker.m_Valid}) ≤ 1
+∧ (u8(this_ + {CPacketChunkUnpacker.m_Valid}) = 1
+→ {packet_data:this_ + {CPacketChunkUnpacker.m_Data}}
+∧ 0 < {packet_size:this_ + {CPacketChunkUnpacker.m_Data}} ∧ {packet_size:this_ + {CPacketChunkUnpacker.m_Data}} ≤ 1397
+∧ 0 < {packet_chunks:this_ + {CPacketChunkUnpacker.m_Data}} ∧ {packet_chunks:this_ + {CPacketChunkUnpacker.m_Data}} ≤ 255
+∧ ({packet_flags:this_ + {CPacketChunkUnpacker.m_Data}} = 0 ∨ {packet_flags:this_ + {CPacketChunkUnpacker.m_Data}} = 16
+  ∨ {packet_flags:this_ + {CPacketChunkUnpacker.m_Data}} = 32 ∨ {packet_flags:this_ + {CPacketChunkUnpacker.m_Data}} = 48)
+∧ 0 ≤ i32(this_ + {CPacketChunkUnpacker.m_CurrentChunk})
+∧ i32(this_ + {CPacketChunkUnpacker.m_CurrentChunk}) ≤ {packet_chunks:this_ + {CPacketChunkUnpacker.m_Data}}
+∧ 0 ≤ i32(this_ + {CPacketChunkUnpacker.m_CurrentOffset})
+∧ i32(this_ + {CPacketChunkUnpacker.m_CurrentOffset}) ≤ {packet_size:this_ + {CPacketChunkUnpacker.m_Data}}
+∧ plain(this_ + {CPacketChunkUnpacker.m_Addr}, {NETADDR.port} + 2)
+∧ 0 ≤ i32(this_ + {CPacketChunkUnpacker.m_ClientId}) ∧ i32(this_ + {CPacketChunkUnpacker.m_ClientId}) ≤ 127)"""
+assumption = "UNPACKER-PACKET"
+
+[[require]]
+id = "connection"
+of = 'CPacketChunkUnpacker::UnpackNextChunk'
+text = """If the unpacker holds a packet, its connection is alive, writable, aligned and not part of the unpacker. The connection's
+acknowledged sequence number, version flag and packet flags are set."""
+lean = """
+u8(this_ + {CPacketChunkUnpacker.m_Valid}) = 1
+→ writable(ptr(this_ + {CPacketChunkUnpacker.m_pConnection}), {CNetConnection})
+∧ aligned(ptr(this_ + {CPacketChunkUnpacker.m_pConnection}), 8)
+∧ separate(this_, {CPacketChunkUnpacker}, ptr(this_ + {CPacketChunkUnpacker.m_pConnection}), {CNetConnection})
+∧ initialized(ptr(this_ + {CPacketChunkUnpacker.m_pConnection}) + {CNetConnection.m_Ack}, 2)
+∧ initialized(ptr(this_ + {CPacketChunkUnpacker.m_pConnection}) + {CNetConnection.m_Sixup}, 1)
+∧ u8(ptr(this_ + {CPacketChunkUnpacker.m_pConnection}) + {CNetConnection.m_Sixup}) ≤ 1
+∧ initialized(ptr(this_ + {CPacketChunkUnpacker.m_pConnection}) + {CNetConnection.m_Construct.m_Flags}, 4)"""
+assumption = "CHUNK-CONNECTION"
+
+[[require]]
+id = "acknowledged"
+of = 'CPacketChunkUnpacker::UnpackNextChunk'
+text = "If the unpacker holds a packet, the sequence number that its connection acknowledged last is from 0 to 1023."
+lean = """
+u8(this_ + {CPacketChunkUnpacker.m_Valid}) = 1
+→ u16(ptr(this_ + {CPacketChunkUnpacker.m_pConnection}) + {CNetConnection.m_Ack}) ≤ 1023"""
+assumption = "CONNECTION-ACK"
+
+[[require]]
+id = "result"
+of = 'CPacketChunkUnpacker::UnpackNextChunk'
+text = "`pChunk` points to a writable, aligned chunk object that is not part of the unpacker or of its connection."
+lean = """
+writable(pChunk, {CNetChunk}) ∧ aligned(pChunk, 8) ∧ separate(this_, {CPacketChunkUnpacker}, pChunk, {CNetChunk})
+∧ (u8(this_ + {CPacketChunkUnpacker.m_Valid}) = 1
+→ separate(ptr(this_ + {CPacketChunkUnpacker.m_pConnection}), {CNetConnection}, pChunk, {CNetChunk}))"""
+assumption = "CHUNK-RESULT"
+
+[[require]]
+id = "input"
+of = 'CNetChunkHeader::Unpack'
+text = """`pData` points to three readable bytes that are not part of the header. The first two are initialized and have any values.
+`Split` is 4 or 6."""
+lean = """
+readable(pData, 3) ∧ plain(pData, 2) ∧ separate(this_, {CNetChunkHeader}, pData, 3)
+∧ (Split.toInt = 4 ∨ Split.toInt = 6)"""
+assumption = "HEADER-BYTES"
+
+[[require]]
+id = "bytes"
+of = 'ToSecurityToken'
+text = "`pData` points to four initialized bytes with any values."
+lean = "plain(pData, 4)"
+assumption = "TOKEN-BYTES"
+
+[[require]]
+id = "socket"
+of = 'CNetBase::(SendPacketConnless|SendPacketConnlessWithToken7|SendPacket|SendControlMsg|SendControlMsgWithToken7)|CNetTokenCache::Init'
+text = "`Socket` points to a live socket object."
+lean = "writable(Socket, 1)"
+assumption = "SEND-SOCKET"
+
+[[require]]
+id = "address"
+of = 'CNetBase::(SendPacketConnless|SendPacketConnlessWithToken7|SendPacket|SendControlMsg|SendControlMsgWithToken7)'
+text = "`pAddr` points to an address whose type, IP address and port are initialized."
+lean = "plain(pAddr, {NETADDR.port} + 2)"
+assumption = "SEND-ADDRESS"
+
+[[require]]
+id = "data"
+of = 'CNetBase::SendPacketConnless'
+text = "`pData` points to `DataSize` initialized bytes with any values, from 0 to 1394."
+lean = "DataSize.toInt ≤ 1394 ∧ plain(pData, DataSize.toInt)"
+assumption = "CONNLESS-DATA"
+
+[[require]]
+id = "extra"
+of = 'CNetBase::SendPacketConnless'
+text = "If `Extended` is true, `aExtra` points to four initialized bytes with any values."
+lean = "Extended → plain(aExtra, 4)"
+assumption = "CONNLESS-EXTRA"
+
+[[require]]
+id = "data"
+of = 'CNetBase::SendPacketConnlessWithToken7'
+text = "`pData` points to `DataSize` initialized bytes with any values, from 0 to 1391."
+lean = "DataSize.toInt ≤ 1391 ∧ plain(pData, DataSize.toInt)"
+assumption = "TOKEN7-DATA"
+
+[[require]]
+id = "packet"
+of = 'CNetBase::SendPacket'
+text = """`pPacket` points to a writable, aligned packet with 0 to 1393 initialized bytes of data and an acknowledged sequence number
+from 0 to 1023. Its flags are 4 (control) with data and no chunks, 0 with 1 to 255 chunks, or 16 (resend) with at most 255
+chunks. The address and the socket are not part of it."""
+lean = """
+writable(pPacket, {CNetPacketConstruct}) ∧ aligned(pPacket, 4) ∧ {packet_data:pPacket} ∧ {packet_size:pPacket} ≤ 1393
+∧ 0 ≤ i32(pPacket + {CNetPacketConstruct.m_Ack}) ∧ i32(pPacket + {CNetPacketConstruct.m_Ack}) ≤ 1023
+∧ (({packet_flags:pPacket} = 4 ∧ {packet_chunks:pPacket} = 0 ∧ 0 < {packet_size:pPacket})
+∨ ({packet_flags:pPacket} = 0 ∧ 0 < {packet_chunks:pPacket} ∧ {packet_chunks:pPacket} ≤ 255)
+∨ ({packet_flags:pPacket} = 16 ∧ 0 ≤ {packet_chunks:pPacket} ∧ {packet_chunks:pPacket} ≤ 255))
+∧ separate(pPacket, {CNetPacketConstruct}, pAddr, {NETADDR}) ∧ separate(pPacket, {CNetPacketConstruct}, Socket, 1)"""
+assumption = ["SENT-PACKET", "NO-ANTIBOT-PACKETS"]
+
+[[require]]
+id = "data"
+of = 'CNetBase::SendControlMsg'
+text = "`ExtraSize` is from 0 to 512. If it is not 0, `pExtra` points to that many initialized bytes with any values."
+lean = "0 ≤ ExtraSize.toInt ∧ ExtraSize.toInt ≤ 512 ∧ (ExtraSize.toInt = 0 ∨ plain(pExtra, ExtraSize.toInt))"
+assumption = ["CONTROL-DATA", "NO-ANTIBOT-REASONS"]
+
+[[require]]
+id = "numbers"
+of = 'CNetBase::(SendControlMsg|SendControlMsgWithToken7)'
+text = "`Ack` is from 0 to 1023 and `ControlMsg` from 0 to 5."
+lean = "0 ≤ Ack.toInt ∧ Ack.toInt ≤ 1023 ∧ 0 ≤ ControlMsg.toInt ∧ ControlMsg.toInt ≤ 5"
+assumption = "CONTROL-NUMBERS"
+
+[[require]]
+id = "room"
+of = 'CNetChunkHeader::Pack'
+text = "`pData` points to three writable bytes that are not part of the header. `Split` is 4 or 6."
+lean = "writable(pData, 3) ∧ separate(this_, {CNetChunkHeader}, pData, 3) ∧ (Split.toInt = 4 ∨ Split.toInt = 6)"
+assumption = "HEADER-ROOM"
+
+[[require]]
+id = "fields"
+of = 'CNetChunkHeader::Pack'
+text = "All three fields of the header are initialized, and the size is from 0 to 1023."
+lean = """
+initialized(this_, {CNetChunkHeader}) ∧ 0 ≤ i32(this_ + {CNetChunkHeader.m_Size})
+∧ i32(this_ + {CNetChunkHeader.m_Size}) ≤ 1023"""
+assumption = ["HEADER-FIELDS", "NO-ANTIBOT-HEADERS"]
+
+[[require]]
+id = "fields"
+of = 'CNetChunk::AssertSizeSanity'
+text = "The flags and the size of the chunk are initialized, and the size is not negative."
+lean = """
+initialized(this_ + {CNetChunk.m_Flags}, 4) ∧ initialized(this_ + {CNetChunk.m_DataSize}, 4)
+∧ 0 ≤ i32(this_ + {CNetChunk.m_DataSize})"""
+assumption = ["CHUNK-FIELDS", "NO-ANTIBOT-CHUNKS"]
+
+[[require]]
+id = "room"
+of = 'WriteSecurityToken'
+text = "`pData` points to four writable bytes."
+lean = "writable(pData, 4)"
+assumption = "TOKEN-ROOM"
+
+[[require]]
+id = "packet"
+of = 'CNetBase::IsValidConnectionOrientedPacket'
+text = "`pPacket` points to an aligned packet whose first four fields are initialized."
+lean = "plain(pPacket, {CNetPacketConstruct.m_aChunkData}) ∧ aligned(pPacket, 4)"
+assumption = "CHECKED-PACKET"
+
+[[require]]
+id = "numbers"
+of = 'CNetBase::IsSeqInBackroom'
+text = "`Seq` and `Ack` are from 0 to 1023."
+lean = "0 ≤ Seq.toInt ∧ Seq.toInt ≤ 1023 ∧ 0 ≤ Ack.toInt ∧ Ack.toInt ≤ 1023"
+assumption = "SEQUENCE-NUMBERS"
+
+[[require]]
+id = "buffers"
+of = 'CNetBase::(Compress|Decompress)'
+text = """`pData` points to `DataSize` initialized bytes with any values, from 0 to 65536. `pOutput` points to `OutputSize` writable
+bytes, from 1 to 65536. The two do not overlap."""
+lean = """
+DataSize.toInt ≤ 65536 ∧ plain(pData, DataSize.toInt) ∧ 0 < OutputSize.toInt ∧ OutputSize.toInt ≤ 65536
+∧ writable(pOutput, OutputSize.toInt) ∧ separate(pData, DataSize.toInt, pOutput, OutputSize.toInt)"""
+assumption = "HUFFMAN-DATA"
+
+[[require]]
+id = "buffers"
+of = 'CHuffman::(Compress|Decompress)'
+text = """`pInput` points to `InputSize` initialized bytes with any values, from 0 to 65536. `pOutput` points to `OutputSize` writable
+bytes, from 1 to 65536. The two do not overlap, and neither is part of the coder."""
+lean = """
+InputSize.toInt ≤ 65536 ∧ plain(pInput, InputSize.toInt) ∧ 0 < OutputSize.toInt ∧ OutputSize.toInt ≤ 65536
+∧ writable(pOutput, OutputSize.toInt) ∧ separate(pInput, InputSize.toInt, pOutput, OutputSize.toInt)
+∧ separate(this_, {CHuffman}, pInput, InputSize.toInt) ∧ separate(this_, {CHuffman}, pOutput, OutputSize.toInt)"""
+assumption = "HUFFMAN-BUFFERS"
+
+[[require]]
+id = "tables"
+of = 'CHuffman::(Compress|Decompress)'
+text = "Init was called, so the nodes, the lookup table and the start node are initialized."
+lean = """
+initialized(this_ + {CHuffman.m_aNodes}, 513 * {CNode}) ∧ initialized(this_ + {CHuffman.m_apDecodeLut}, 1024 * 8)
+∧ initialized(this_ + {CHuffman.m_pStartNode}, 8)"""
+assumption = "HUFFMAN-INIT"
+
+[[require]]
+id = "start"
+of = 'CHuffman::(Compress|Decompress)'
+text = "The start node is aligned and one of the 513 nodes of this coder."
+lean = """
+0 ≤ distance(this_ + {CHuffman.m_aNodes}, ptr(this_ + {CHuffman.m_pStartNode}))
+∧ distance(this_ + {CHuffman.m_aNodes}, ptr(this_ + {CHuffman.m_pStartNode})) ≤ 512 * {CNode}
+∧ aligned(ptr(this_ + {CHuffman.m_pStartNode}), 4)"""
+assumption = "HUFFMAN-START"
+
+[[require]]
+id = "node"
+of = 'CHuffman::SetBitsRecursive'
+text = "`pNode` is aligned and one of the 513 nodes of this coder. All nodes are initialized, and `Depth` is not negative."
+lean = """
+0 ≤ distance(this_ + {CHuffman.m_aNodes}, pNode) ∧ distance(this_ + {CHuffman.m_aNodes}, pNode) ≤ 512 * {CNode}
+∧ aligned(pNode, 4) ∧ initialized(this_ + {CHuffman.m_aNodes}, 513 * {CNode}) ∧ 0 ≤ Depth.toInt"""
+assumption = "HUFFMAN-NODE"
+
+[[require]]
+id = "frequencies"
+of = 'CHuffman::ConstructTree'
+text = "`pFrequencies` points to 257 initialized, aligned integers that are not part of the coder. All nodes are initialized."
+lean = """
+plain(pFrequencies, 257 * 4) ∧ aligned(pFrequencies, 4) ∧ separate(this_, {CHuffman}, pFrequencies, 257 * 4)
+∧ initialized(this_ + {CHuffman.m_aNodes}, 513 * {CNode})"""
+assumption = "HUFFMAN-FREQUENCIES"
+
+[[require]]
+id = "nodes"
+of = 'CompareNodesByFrequencyDesc'
+text = "`pNode1` and `pNode2` point to live, aligned nodes whose frequencies are initialized."
+lean = """
+readable(pNode1, {CHuffmanConstructNode}) ∧ aligned(pNode1, 4) ∧ initialized(pNode1 + {CHuffmanConstructNode.m_Frequency}, 4)
+∧ readable(pNode2, {CHuffmanConstructNode}) ∧ aligned(pNode2, 4) ∧ initialized(pNode2 + {CHuffmanConstructNode.m_Frequency}, 4)"""
+assumption = "SORTED-NODES"
+
+[[require]]
+id = "files"
+of = 'CNetBase::OpenLog'
+text = "`DataLogSent` and `DataLogRecv` are each null or point to a live file object."
+lean = "(DataLogSent = null ∨ writable(DataLogSent, 1)) ∧ (DataLogRecv = null ∨ writable(DataLogRecv, 1))"
+assumption = "LOG-FILES"
+
+[[require]]
+id = "type"
+of = 'PickupType_SixToSeven'
+text = "`Type6` is from 0 to 8."
+lean = "0 ≤ Type6.toInt ∧ Type6.toInt ≤ 8"
+assumption = "PICKUP-TYPES"
+
+[[require]]
+id = "socket"
+of = 'CNetTokenCache::(SendPacketConnless|FetchToken|AddToken)'
+text = "The cache holds a pointer to a live socket object."
+lean = "writable(ptr(this_ + {CNetTokenCache.m_Socket}), 1)"
+assumption = "TOKEN-CACHE-SOCKET"
+
+[[require]]
+id = "chunk"
+of = 'CNetTokenCache::SendPacketConnless'
+text = """`pChunk` points to a live, aligned chunk that is not part of the cache. Its address is set, and it points to 0 to 1391
+initialized bytes with any values."""
+lean = """
+readable(pChunk, {CNetChunk}) ∧ aligned(pChunk, 8) ∧ separate(this_, {CNetTokenCache}, pChunk, {CNetChunk})
+∧ plain(pChunk + {CNetChunk.m_Address}, {NETADDR.port} + 2) ∧ initialized(pChunk + {CNetChunk.m_DataSize}, 4)
+∧ i32(pChunk + {CNetChunk.m_DataSize}) ≤ 1391
+∧ plain(ptr(pChunk + {CNetChunk.m_pData}), i32(pChunk + {CNetChunk.m_DataSize}))"""
+assumption = "TOKEN-CACHE-CHUNK"
+
+[[require]]
+id = "address"
+of = 'CNetTokenCache::(FetchToken|GetToken|AddToken)'
+text = "`pAddr` points to an address whose type, IP address and port are initialized."
+lean = "plain(pAddr, {NETADDR.port} + 2)"
+assumption = "TOKEN-CACHE-ADDRESS"
+
+[[require]]
+id = "lists"
+of = 'CNetTokenCache::(SendPacketConnless|GetToken|AddToken|Update|~CNetTokenCache|operator=)'
+text = """Each of the two lists is empty and owns no memory, or it has live, aligned memory with its entries first and then nothing
+or room for at least one more."""
+lean = "{token_lists:this_}"
+assumption = "TOKEN-CACHE-LISTS"
+
+[[require]]
+id = "memory"
+of = 'CNetTokenCache::(SendPacketConnless|AddToken|~CNetTokenCache|operator=)'
+text = "The memory of each list is a block of its own from `operator new`, or the list has none."
+lean = "{token_blocks:this_}"
+assumption = "TOKEN-CACHE-MEMORY"
+
+[[require]]
+id = "other"
+of = 'CNetTokenCache::operator='
+text = "The other cache is a different object. Its two lists are empty and own no memory."
+lean = """
+{token_list_empty:x0 + {CNetTokenCache.m_TokenCache}} ∧ {token_list_empty:x0 + {CNetTokenCache.m_ConnlessPackets}}
+∧ separate(this_, {CNetTokenCache}, x0, {CNetTokenCache})"""
+assumption = "TOKEN-CACHE-NEW"
+
+# The inner function holds three pointers: to the address type, to the packet, and to the cache.
+[[require]]
+id = "captured"
+of = 'CNetTokenCache::SendPacketConnless::.*operator\(\)'
+text = """The function holds pointers to an initialized address type, to a writable, aligned packet with an initialized address type,
+and to the writable, aligned cache. The packet is not part of the cache."""
+lean = """
+initialized(this_, 24) ∧ plain(ptr(this_), 4) ∧ aligned(ptr(this_), 4)
+∧ writable(ptr(this_ + 8), {CConnlessPacketInfo}) ∧ aligned(ptr(this_ + 8), 8) ∧ initialized(ptr(this_ + 8), 4)
+∧ writable(ptr(this_ + 16), {CNetTokenCache}) ∧ aligned(ptr(this_ + 16), 8)
+∧ separate(ptr(this_ + 8), {CConnlessPacketInfo}, ptr(this_ + 16), {CNetTokenCache})"""
+assumption = "SAVED-PACKET"
+
+[[require]]
+id = "lists"
+of = 'CNetTokenCache::SendPacketConnless::.*operator\(\)'
+text = """The cache's list of saved packets is empty and owns no memory, or it has live, aligned memory with its entries first and
+then nothing or room for at least one more. This memory is a block of its own from `operator new`."""
+lean = """
+{token_list_empty:ptr(this_ + 16) + {CNetTokenCache.m_ConnlessPackets}}
+∨ {token_list_filled:ptr(this_ + 16) + {CNetTokenCache.m_ConnlessPackets}|{CConnlessPacketInfo}}
+∧ from_new(ptr(ptr(this_ + 16) + {CNetTokenCache.m_ConnlessPackets}))"""
+assumption = "TOKEN-CACHE-SAVING"
+
+[[require]]
+id = "times"
+of = 'CNetTokenCache::Update::.*operator\(\)'
+with = "Info"
+text = "The function holds a pointer to the initialized, aligned current time. The time of `Info` is initialized."
+lean = """
+plain(ptr(this_), 8) ∧ aligned(ptr(this_), 8) ∧ initialized(Info + {CAddressInfo.m_Expiry}, 8)"""
+assumption = "TOKEN-EXPIRY"
+
+[[require]]
+id = "times"
+of = 'CNetTokenCache::Update::.*operator\(\)'
+with = "Packet"
+text = "The function holds a pointer to the initialized, aligned current time. The time of `Packet` is initialized."
+lean = """
+plain(ptr(this_), 8) ∧ aligned(ptr(this_), 8) ∧ initialized(Packet + {CConnlessPacketInfo.m_Expiry}, 8)"""
+assumption = "PACKET-EXPIRY"
+
+# ------------------------------------------------------------------------------ exclusions
+
+[[exclusion]]
+subject = "What the Huffman tree and the lookup table contain"
+reason = """This includes the depth of the tree and which node each entry leads to. No condition can speak about every node. Init
+builds both from a constant table when the server creates its engine, before it receives anything."""
+
+[[exclusion]]
+subject = "What the global objects of CNetBase hold when its functions run"
+reason = """A condition can only name what an argument leads to. The Huffman coder and the two log files are global objects, so the
+conditions on CHuffman's own functions do not carry over to CNetBase."""
+
+[[exclusion]]
+subject = "What single entries of the token cache's lists hold, and how many whole entries fit into them"
+reason = "No condition can speak about every entry of a list. The statements about these functions stop where that matters."
+
+[[exclusion]]
+subject = "Calls of the token cache"
+reason = """Only the client uses it. This build compiles CNetClient, but nothing in it calls that class, so no function of the token
+cache is an entry."""
+
+[[exclusion]]
+subject = "Calls of PlayerFlags_SixToSeven and PickupType_SevenToSix"
+reason = "Nothing in this build calls them, so they are not entries, and they have no conditions of their own."
+
+[[exclusion]]
+subject = "Pointer arithmetic that leaves a buffer without reading or writing there"
+reason = """The compiled code marks additions to a pointer as in bounds, and the model checks that. This contract leaves open whether
+such an addition alone counts as a failure."""

@@ -37,7 +37,8 @@ import ddnet  # noqa: E402
 
 from appsec_review.lean.determination import expressions, outside  # noqa: E402
 from appsec_review.lean.determination._fields import plain  # noqa: E402
-from appsec_review.lean.determination.component import ComponentContract, ExternalAssumption  # noqa: E402
+from appsec_review.lean.determination.component import (  # noqa: E402
+    ComponentContract, ExternalAssumption, constructed_class, split_name)
 from appsec_review.lean.determination.identity import Dependency, OutsideSource, SnapshotRef, Tool  # noqa: E402
 from appsec_review.lean.determination.inventory import CallGraph, FunctionFingerprint  # noqa: E402
 from appsec_review.lean.determination.vocabulary import DependencyKind, FunctionRole  # noqa: E402
@@ -263,6 +264,11 @@ class Function:
             assert [row[:2] for row in rows] == [(n, lean_type(kind)) for n, kind in self.result.program.params], self.key
         return rows
 
+    @property
+    def returns(self) -> str:
+        """The Lean type of the result, whether or not there is a model yet."""
+        return lean_type(self.result.program.ret if isinstance(self.result, Translated) else scalar(self.code.ret))
+
 
 class Description:
     """Everything measured about one snapshot."""
@@ -341,6 +347,10 @@ class Description:
     @cached_property
     def members(self) -> Members:
         return Members(self)
+
+    @cached_property
+    def writers(self) -> Writers:
+        return Writers(self)
 
     def program_key(self, symbol: str) -> str:
         if symbol not in self.graph.rows:
@@ -502,30 +512,51 @@ def function_record(d: Description) -> dict[str, Any]:
 # ---------------------------------------------------------------------------------------- contracts
 
 MACRO = re.compile(r"\{(\w+):([^{}]*)\}")
-MEMBER = re.compile(r"\{(\w+)((?:\.\w+)*)\}")
-OFFSETS = re.compile(r"\b([A-Za-z]\w*) \+ (\d+) \+ (\d+)\b(?! \*)")
+MEMBER = re.compile(r"\{(\w+(?:::\w+)*)((?:\.\w+)*)\}")
+OFFSETS = re.compile(r"(\b[A-Za-z]\w*|\)) \+ (\d+) \+ (\d+)\b(?! \*)")
 
 
 class Members:
     """Offsets and sizes of the target's classes, read from debug information.
 
     An expression writes ``{CUnpacker.m_pEnd}`` for the offset of a member and ``{CUnpacker}`` for the
-    size of the class, so it stays right when members move.
+    size of the class, so it stays right when members move. If several classes have the same name, the
+    class around it is named too: ``{CStun::CProtocol.m_Index}``.
     """
+
+    DEFINITION = re.compile(r'!DICompositeType\(.*?\bname: "([^"]*)",.*\bsize: \d+,.*\belements: !\d+')
 
     def __init__(self, d: Description) -> None:
         self.modules = [unit.module for unit in d.program.project.units.values()]
         self.found: dict[str, tuple[Any, int]] = {}
 
+    @cached_property
+    def definitions(self) -> dict[str, list[tuple[Any, int]]]:
+        """The modules and nodes that define a class completely, by the name of the class alone."""
+        rows: dict[str, list[tuple[Any, int]]] = {}
+        for module in self.modules:
+            for ref, text in module.meta.items():
+                if found := self.DEFINITION.search(text):
+                    rows.setdefault(found.group(1), []).append((module, ref))
+        return rows
+
     def of_class(self, name: str) -> tuple[Any, int]:
         """The module and node of a complete class definition."""
         if name not in self.found:
-            pattern = re.compile(rf'!DICompositeType\(.*\bname: "{name}",.*\bsize: \d+,.*\belements: !\d+')
-            rows = ((module, ref) for module in self.modules for ref, text in module.meta.items()
-                    if name in text and pattern.search(text))
-            self.found[name] = next(rows, (None, 0))
-            if self.found[name][0] is None:
+            *outer, last = name.split("::")
+            rows = {}
+            for module, ref in self.definitions.get(last, ()):
+                node = scope = module.di(ref) or {}
+                around = []
+                while scope := module.di(scope.get("scope")) or {}:
+                    around.append(scope.get("name"))
+                if around[:len(outer)] == outer[::-1]:
+                    rows.setdefault(node.get("identifier") or f"line {node.get('line')}", (module, ref))
+            if not rows:
                 raise SystemExit(f"no debug information for {name}")
+            if len(rows) > 1:
+                raise SystemExit(f"{len(rows)} classes are named {name}. Name the class around it as well: {sorted(rows)}")
+            self.found[name] = next(iter(rows.values()))
         return self.found[name]
 
     def value(self, match: re.Match[str]) -> str:
@@ -543,6 +574,15 @@ class Members:
         return str(offset if match.group(2) else debuginfo.sizeof(module, ref))
 
 
+def full_name(module: Any, ref: int | None) -> str:
+    """The name of a class with its outer classes and namespaces."""
+    names: list[str] = []
+    while (node := module.di(ref)) and node["tag_"] in ("DICompositeType", "DINamespace"):
+        names.insert(0, str(node.get("name", "(anonymous namespace)")))
+        ref = node.get("scope")
+    return "::".join(names)
+
+
 #: Memory functions that change what their first argument points to, and only that.
 FILLS = re.compile(r"llvm\.mem(cpy|set|move)|_Z8mem_(zero|copy|move)Pv")
 #: Calls that take an address without reading or writing what is there.
@@ -552,27 +592,38 @@ MARKERS = re.compile(r"llvm\.(lifetime|dbg|assume|invariant|launder|strip)")
 class Writers:
     """Finds every compiled function that can change a member of a class, modeled or not.
 
-    A function counts if it stores to the member, overwrites an object that contains it, or passes its
-    address to a parameter that is not a pointer to const. A private member has no other way to change in
-    valid C++.
+    A function counts if it stores to the member, overwrites it or an object that contains it, or passes
+    its address to a parameter that is not a pointer to const. A private member has no other way to change in
+    valid C++, except through memory that is not declared as the class.
     """
 
     def __init__(self, d: Description) -> None:
         self.d = d
-        self.known: dict[tuple[str, str], dict[str, bool]] = {}
+        self.found: dict[str, list[FunctionFingerprint]] = {}
+        self.known: dict[tuple[str, str], tuple[dict[str, bool], re.Pattern[str]]] = {}
+        self.parts: dict[tuple[str, str, int | None], bool] = {}
+        self.filled: dict[tuple[str, str], set[int | None]] = {}
 
     def of(self, members: Iterable[str]) -> list[FunctionFingerprint]:
-        rows = self.d.graph.rows
-        places = [(item.partition(".")[0], int(expand(f"{{{item}}}", {}, self.d.members))) for item in members]
-        found = [key for key, where in self.d.program.by_key.items()
-                 if key in rows and any(self.writes(rows[key], *where, *place) for place in places)]
-        return sorted((rows[key] for key in found), key=lambda row: (str(row.source_path), row.start_line or 0, row.key))
+        """The functions that can change any of these members. Each member must have at least one."""
+        rows = {row.key: row for member in members for row in self.of_member(member)}
+        return sorted(rows.values(), key=lambda row: (str(row.source_path), row.start_line or 0, row.key))
+
+    def of_member(self, member: str) -> list[FunctionFingerprint]:
+        if member not in self.found:
+            rows, name = self.d.graph.rows, full_name(*self.d.members.of_class(member.partition(".")[0]))
+            offset = int(expand(f"{{{member}}}", {}, self.d.members))
+            self.found[member] = [rows[key] for key, where in self.d.program.by_key.items()
+                                  if key in rows and self.writes(rows[key], *where, name, offset)]
+            if not self.found[member]:
+                raise SystemExit(f"no function writes {member}")
+        return self.found[member]
 
     def writes(self, row: FunctionFingerprint, unit: str, symbol: str, name: str, offset: int) -> bool:
         module = self.d.program.project.units[unit].module
-        holders = self.holders(unit, name)
+        holders, mention = self.holders(unit, name)
         method = plain_name(row.qualified_name).rpartition("::")[0] in {kind.partition(".")[2] for kind in holders}
-        if not method and not any(kind in line for line in module.defines.get(symbol, ()) for kind in holders):
+        if not method and not any(FILLS.search(line) or mention.search(line) for line in module.defines.get(symbol, ())):
             return False
         function = module.function(symbol)
         if function is None:
@@ -580,6 +631,8 @@ class Writers:
         code = [ins for block in function.blocks for ins in block.instrs]
         own = {p.name for p in function.params if "sret" not in p.attrs}
         this = next((p.name for p in function.params if method and p.name in own), None)
+        if any(self.contains(unit, ref, name) for ref in self.filled_types(unit, symbol)):
+            return True
         inside, objects = self.addresses(unit, code, holders, offset, {this} - {None})
         for ins in code:
             if ins.op == "store" and ins.args[1].kind == "local" and ins.args[1].data in inside:
@@ -591,25 +644,77 @@ class Writers:
                 if value.kind != "local" or MARKERS.match(callee):
                     continue
                 if FILLS.match(callee):
-                    if position == 0 and value.data in inside | objects:
+                    if position == 0 and (value.data in inside | objects or self.copied_over(unit, code, ins, holders, offset)):
                         return True
                 elif value.data in inside and not self.reads_only(unit, callee, position, ins):
                     return True
         return False
 
-    def holders(self, unit: str, name: str) -> dict[str, bool]:
-        """The class's IR types, each with True, and the types of objects that contain it, with False."""
-        if (unit, name) in self.known:
-            return self.known[unit, name]
-        types = self.d.program.project.units[unit].module.types_text
-        kinds = {kind: True for kind in types if re.fullmatch(rf"%?(class|struct)\.{name}(\.\d+)?", kind)}
-        new = list(kinds)
-        while new:
-            inner = re.compile("|".join(rf"%{re.escape(kind.lstrip('%'))}(?![\w.])" for kind in new))
-            new = [kind for kind, body in types.items() if kind not in kinds and inner.search(body)]
-            kinds |= dict.fromkeys(new, False)
-        self.known[unit, name] = kinds
-        return kinds
+    def copied_over(self, unit: str, code: list[Any], call: Any, holders: Mapping[str, bool], offset: int) -> bool:
+        """Whether a copy that starts at one member goes on over the wanted one.
+
+        Generated assignments do that: the compiler makes one copy of members that are next to each other.
+        """
+        start = next((ins for ins in code if ins.name == call.args[0].data and ins.op == "getelementptr"), None)
+        length = call.args[2] if len(call.args) > 2 else None
+        if (start is None or length is None or length.kind != "int" or len(start.args) < 3
+                or start.info["source"][0] != "named" or start.info["source"][1] not in holders):
+            return False
+        def holds(kind: Any) -> bool:
+            return (kind[1] in holders if kind[0] == "named" else holds(kind[2]) if kind[0] == "array"
+                    else kind[0] == "struct" and any(map(holds, kind[2])))
+
+        kind, layout = start.info["source"], Layout(self.d.program.project.units[unit].module)
+        places = layout.fields(kind)
+        first = places[start.args[2].data]
+        wanted = [offset] if holders[kind[1]] else [place for place, part in zip(places, layout.m.expand(kind)[2]) if holds(part)]
+        return any(first <= place < first + length.data for place in wanted)
+
+    def holders(self, unit: str, name: str) -> tuple[dict[str, bool], re.Pattern[str]]:
+        """The class's IR types, each with True, and the types of objects that contain it, with False.
+
+        The pattern finds any of them in IR text, where the name of a nested class is quoted.
+        """
+        def mention(kinds: Iterable[str]) -> re.Pattern[str]:
+            names = "|".join(re.escape(kind.lstrip("%")) for kind in kinds)
+            return re.compile(rf'%"?(?:{names})(?![\w.:])' if names else "(?!)")
+
+        if (unit, name) not in self.known:
+            types = self.d.program.project.units[unit].module.types_text
+            kinds = {kind: True for kind in types if re.fullmatch(rf"%?(class|struct)\.{re.escape(name)}(\.\d+)?", kind)}
+            new = list(kinds)
+            while new:
+                inner = mention(new)
+                new = [kind for kind, body in types.items() if kind not in kinds and inner.search(body)]
+                kinds |= dict.fromkeys(new, False)
+            self.known[unit, name] = kinds, mention(kinds)
+        return self.known[unit, name]
+
+    def filled_types(self, unit: str, symbol: str) -> set[int | None]:
+        """The source types of all memory that a function fills through a pointer."""
+        if (unit, symbol) not in self.filled:
+            module = self.d.program.project.units[unit].module
+            function = module.function(symbol)
+            code = [ins for block in function.blocks for ins in block.instrs]
+            source: dict[Any, Any] = {ins.name: ins for ins in code if ins.name}
+            for match in filter(None, map(debuginfo.DECLARE.search, function.lines)):
+                source[match.group(1).strip('"')] = (module.di(int(match.group(2))) or {}).get("type")
+            self.filled[unit, symbol] = {declared_type(module, source, ins.args[0]) for ins in code
+                                         if ins.op in ("call", "invoke") and FILLS.match(str(ins.info["callee"].data))}
+        return self.filled[unit, symbol]
+
+    def contains(self, unit: str, ref: int | None, name: str) -> bool:
+        """Whether a source type is the class or an array or object with one in it."""
+        module, key = self.d.program.project.units[unit].module, (unit, name, ref)
+        if key not in self.parts:
+            self.parts[key] = False
+            ref, node = debuginfo.strip(module, ref)
+            if node and node.get("tag") == "DW_TAG_array_type":
+                self.parts[key] = self.contains(unit, node.get("baseType"), name)
+            elif node and node["tag_"] == "DICompositeType":
+                self.parts[key] = full_name(module, ref) == name or any(
+                    self.contains(unit, row.get("baseType"), name) for row in members_of(module, node))
+        return self.parts[key]
 
     def addresses(self, unit: str, code: list[Any], holders: Mapping[str, bool], offset: int,
                   objects: set[Any]) -> tuple[set[Any], set[Any]]:
@@ -639,6 +744,46 @@ class Writers:
         """Whether the called function declares this parameter as a pointer or reference to const."""
         hidden = any("sret" in row for row in call.info["attrs"][:1])
         return points_to_const(self.d.program.project.units[unit].module, symbol, position - hidden)
+
+
+def members_of(module: Any, node: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The base classes and the members of a class that take up space in each object."""
+    return [row for row in map(module.di, module.di_list(node.get("elements")))
+            if row and row.get("tag") in ("DW_TAG_member", "DW_TAG_inheritance") and "Static" not in str(row.get("flags", ""))]
+
+
+def declared_type(module: Any, source: Mapping[Any, Any], value: Any, depth: int = 0) -> int | None:
+    """The type that the source declares for what a local value points to, if it does.
+
+    ``source`` has the instruction that makes each value, or the type of the variable. At ``-O0`` every
+    pointer comes from a variable, a member or a call, and each of them has a declared type.
+    """
+    ins = source.get(value.data) if value.kind == "local" and depth < 40 else None
+    if ins is None or isinstance(ins, int):
+        return ins
+    if ins.op == "load":
+        return debuginfo.pointee(module, declared_type(module, source, ins.args[0], depth + 1))
+    if ins.op in ("phi", "select"):
+        rows = (declared_type(module, source, row, depth + 1) for row in ins.args if isinstance(row, Value))
+        return next((row for row in rows if row is not None), None)
+    if ins.op in ("call", "invoke"):
+        head = (module.defines.get(str(ins.info["callee"].data)) or [""])[0]
+        found = re.search(r"!dbg !(\d+)", head)
+        types = module.di_list((module.di((module.di(int(found.group(1))) or {}).get("type")) or {}).get("types")) if found else []
+        return debuginfo.pointee(module, types[0]) if types else None
+    if ins.op != "getelementptr":
+        return None
+    ref, kind, layout = declared_type(module, source, ins.args[0], depth + 1), ins.info["source"], Layout(module)
+    for index in ins.args[2:]:
+        kind, (_, node) = module.expand(kind), debuginfo.strip(module, ref)
+        if kind[0] == "array":
+            ref, kind = (node["baseType"] if (node or {}).get("tag") == "DW_TAG_array_type" else ref), kind[2]
+        else:
+            start = 8 * layout.fields(kind)[index.data]
+            # An empty base class comes first and has the same offset as the first member.
+            ref = next((row["baseType"] for row in reversed(members_of(module, node or {})) if int(row.get("offset", 0)) == start), None)
+            kind = kind[2][index.data]
+    return ref
 
 
 def points_to_const(module: Any, symbol: str, position: int) -> bool:
@@ -678,6 +823,11 @@ def applies(patterns: str | list[str], function: Function) -> bool:
     return any(re.fullmatch(item, name) for item in ([patterns] if isinstance(patterns, str) else patterns))
 
 
+def class_name(function: Function) -> str:
+    """The class of a method, without template arguments."""
+    return plain_name(function.row.qualified_name).rpartition("::")[0].replace("::", ".")
+
+
 TEXTS = "{texts:}"
 
 
@@ -710,10 +860,23 @@ class ContractWriter:
         self.own = {row["id"] for row in own}
         self.users: dict[str, list[Function]] = {}
         self.formal: dict[str, set[str]] = {}
+        self.wordings: dict[str, dict[str, str]] = {}
+        self.sizes: dict[str, set[int]] = {}
+        for f in self.functions:
+            for name, _, parameter in f.parameters:
+                if name == "this_" and "dereferenceable" in parameter.attrs:
+                    self.sizes.setdefault(class_name(f), set()).add(parameter.attrs["dereferenceable"])
+        for row in own:  # a fact about `this` that no method needs in its own words
+            if "lean" in row:
+                term = expressions.condition(self.fill(row["lean"]), expressions.Scope((("this_", "Ptr"),)))
+                self.formal[row["id"]] = {expressions.show(term)}
 
     def condition(self, function: Function, key: str, text: str, lean: str,
-                  assumptions: str | list[str]) -> dict[str, Any]:
-        """One precondition, read against the function's parameters."""
+                  assumptions: str | list[str], wording: bool = False, confirms_only: bool = False) -> dict[str, Any]:
+        """One precondition, read against the function's parameters.
+
+        A `wording` says a fact in the words of this function. The fact itself has another expression.
+        """
         name, names = function.row.qualified_name, [assumptions] if isinstance(assumptions, str) else assumptions
         try:
             term = expressions.condition(self.fill(lean), expressions.Scope(tuple(row[:2] for row in function.parameters)))
@@ -722,36 +885,52 @@ class ContractWriter:
         for item in names:
             if item not in self.known:
                 raise SystemExit(f"{name} needs the unknown assumption {item}")
-            self.formal.setdefault(item, set()).add(expressions.show(term))
+            if wording and "state" in self.known[item]:
+                self.wordings.setdefault(item, {})[function.row.key] = expressions.show(term)
+            elif not self.known[item].get("ambient"):
+                self.formal.setdefault(item, set()).add(expressions.show(term))
             users = self.users.setdefault(item, [])
             if function not in users:
                 users.append(function)
         return {"precondition_id": key, "statement": " ".join(text.split()), "lean_expr": expressions.show(term),
-                "assumption_ids": names}
+                "assumption_ids": names, **({"confirms_only": True} if confirms_only else {})}
 
     def fill(self, text: str) -> str:
         return expand(text, self.component["macros"], self.d.members)
 
     def objects(self, function: Function) -> Iterator[dict[str, Any]]:
-        """Pointers that C++ itself requires to refer to a live object: ``this`` and references.
+        """Pointers that C++ itself requires to refer to a live object: ``this``, references and structures by value.
 
-        There is one assumption for each class and for each kind of reference argument.
+        There is one assumption for each class and for each kind of reference argument. A class template whose
+        instances differ in size gets one for each size. A structure passed by value gets one for each class and
+        argument, because the condition also names the object.
         """
         unit, symbol = self.d.program.by_key[function.row.key]
         module = self.d.program.project.units[unit].module
+        owner = class_name(function)
+        own = next((parameter.attrs.get("dereferenceable") for name, _, parameter in function.parameters if name == "this_"), None)
         # A structure passed by value can take two compiled parameters.
         declared = list(dict.fromkeys((parameter.name or "").partition(".coerce")[0]
                                       for parameter in function.code.params if "sret" not in parameter.attrs))
         for name, _, parameter in function.parameters:
             size, align = parameter.attrs.get("dereferenceable"), parameter.attrs.get("align", 1)
+            if "byval" in parameter.attrs:
+                yield self.passed_by_value(function, name, Layout(module).size(parameter.attrs["byval"]), align, owner, own)
+                continue
             if size is None or "sret" in parameter.attrs:
                 continue
             what = f"{size} live bytes" + f", aligned to {align}" * (align > 1)
             if name == "this_":
-                key = f"OBJECT-{plain_name(function.row.qualified_name).rpartition('::')[0].replace('::', '.')}"
                 text = f"`this` points to {what}."
-                about = (f"A {key[7:]} method is only called on a live object of that class. The object has {what}, and it "
-                         "stays alive until the method returns. It may be written unless the method is const.")
+                if owner.endswith(")"):  # a lambda, whose class has no name
+                    owner = owner.rpartition(".(")[0]
+                    key = f"OBJECT-{owner}.inner-{size}"
+                    about = (f"An inner function of {owner} is only called while the object with its captured variables is "
+                             f"alive. The object has {what}.")
+                else:
+                    key = f"OBJECT-{owner}" + f"-{size}" * (len(self.sizes[owner]) > 1)
+                    about = (f"A {owner} method is only called on a live object of that class. The object has {what}, and it "
+                             "stays alive until the method returns. It may be written unless the method is const.")
             else:
                 key, text = f"REFERENCE-{name.strip('_')}-{size}", f"`{name}` refers to {what}."
                 about = (f"The reference argument `{name}` always refers to a live object. The object has {what}, and it "
@@ -764,11 +943,29 @@ class ContractWriter:
             yield self.condition(function, "object" if name == "this_" else f"reference-{name.strip('_')}", text,
                                  f"{access}({name}, {size})" + f" ∧ aligned({name}, {align})" * (align > 1), key)
 
+    def passed_by_value(self, function: Function, name: str, size: int, align: int, owner: str,
+                        own: int | None) -> dict[str, Any]:
+        """The copy that a function gets of a structure. The compiled code receives a pointer to it."""
+        what = f"{size} live bytes" + f", aligned to {align}" * (align > 1)
+        apart = "" if own is None else f" It is no part of the {owner} object that the method works on."
+        key = f"VALUE-{owner}-{name.strip('_')}" if owner else f"VALUE-{name.strip('_')}-{size}"
+        self.known.setdefault(key, {
+            "id": key, "kind": "caller_obligation", "guarantor": "caller", "pins": ["direct_callers"],
+            "statement": f"""The argument `{name}` is passed by value, so the function gets a copy that nothing else uses. The copy
+            has {what}, may be written, and stays alive until the function returns.{apart} This says nothing about the
+            values in it.""",
+            "why": "C++ makes the copy for every call. By the x86-64 calling convention it lies in the caller's stack frame."})
+        return self.condition(
+            function, f"value-{name.strip('_')}", f"`{name}` is a copy of its own with {what}.{apart}",
+            f"writable({name}, {size})" + f" ∧ aligned({name}, {align})" * (align > 1)
+            + ("" if own is None else f" ∧ separate({name}, {size}, this_, {own})"), key)
+
     def preconditions(self, function: Function) -> list[dict[str, Any]]:
         rows = list(self.objects(function))
         for item in self.component.get("require", ()):
             if applies(item["of"], function) and item.get("with", "") in ("", *(p[0] for p in function.parameters)):
-                rows.append(self.condition(function, item["id"], item["text"], item["lean"], item["assumption"]))
+                rows.append(self.condition(function, item["id"], item["text"], item["lean"], item["assumption"],
+                                           item.get("wording", False), item.get("confirms_only", False)))
         return rows
 
     def describes(self, item: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -806,21 +1003,76 @@ class ContractWriter:
         used = {*self.users, *self.own}
         out = []
         for key, item in self.known.items():
-            formal = item.get("lean") or (self.formal_text(key, item) if key in used else None)
-            if formal or key in used:
+            formal = self.formal_text(key, item) if key in used else item.get("lean")
+            if formal or key in used or item.get("ends"):
                 out.append({
                     "assumption_id": key, "kind": item["kind"],
                     "statement": " ".join((*self.fill(item["statement"]).split(), *REPEATED[item.get("repeated")].split(),
                                            *self.writers(item).split())),
                     "guarantor": item["guarantor"], "guarantor_detail": self.fill(item["why"]),
                     "formal_role": "hypothesis" if formal else "ambient", "lean_expr": formal, "origin": "model",
-                    "source_refs": item.get("refs", []), "describes": self.describes(item)})
+                    "source_refs": item.get("refs", []), "describes": self.describes(item),
+                    "keepers": self.keepers(item)})
         return out
+
+    def keepers(self, item: Mapping[str, Any]) -> dict[str, list[Any]] | None:
+        """For a fact that a class keeps itself: which of its functions make it true, keep it and end it.
+
+        `established` names the functions that make it true, `ended` those that end it, and `kept` functions
+        outside the classes that keep it. Every other constructor or destructor ends it, and every other member
+        keeps it. The classes are those named in `state`. `classes` names them instead when others matter: a
+        subclass, a class whose functions reach the state from outside, or none. A name without template
+        arguments stands for every instance.
+
+        `wordings` says the fact in the words of other functions, as pairs of a name pattern and an expression.
+        They are no preconditions. One for a function that makes the fact true may name its `result`.
+        """
+        if "state" not in item:
+            return None
+        named = {name: part for part, key in (("established_by", "established"), ("kept_by", "kept"), ("ended_by", "ended"))
+                 for name in item.get(key, ())}
+        names = {str(f.row.qualified_name) for f in self.functions}
+        if unknown := set(named) - names - {plain_name(name) for name in names}:
+            raise SystemExit(f"{item['id']} names functions that {self.component['id']} does not have: {sorted(unknown)}")
+        given = item["classes"] if "classes" in item else {name.rpartition(".")[0] for name in item["state"]}
+        own = {split_name(name)[0] for name in names}
+        classes = sorted({part for name in given for part in ([row for row in own if plain_name(row) == name] or [name])})
+        rows: dict[str, list[Any]] = {"classes": classes, "established_by": [], "kept_by": [], "ended_by": [],
+                                      "wordings": []}
+        used = set()
+        for f in self.functions:
+            name = str(f.row.qualified_name)
+            part = named.get(name) or named.get(plain_name(name))
+            if part or split_name(name)[0] in classes:
+                key = contract_function(f.row, f.role).function_id
+                part = part or ("ended_by" if constructed_class(name) else "kept_by")
+                rows[part].append(key)
+                texts = {self.wordings.get(item["id"], {}).get(f.row.key)} - {None}
+                for pattern, text in item.get("wordings", ()):
+                    if part != "ended_by" and applies(pattern, f):
+                        used.add(pattern)
+                        texts.add(self.wording(f, item["id"], text, part == "established_by"))
+                if len(texts) > 1:
+                    raise SystemExit(f"{item['id']} has more than one wording for {name}: {sorted(texts)}")
+                rows["wordings"] += [{"function_id": key, "lean_expr": text} for text in texts]
+        if unused := {pattern for pattern, _ in item.get("wordings", ())} - used:
+            raise SystemExit(f"{item['id']} has wordings for functions that neither make nor keep it: {sorted(unused)}")
+        return rows
+
+    def wording(self, function: Function, key: str, text: str, established: bool) -> str:
+        """A fact in the words of one function, which may name its result if it makes the fact true."""
+        scope = expressions.Scope(tuple(row[:2] for row in function.parameters), function.returns if established else None)
+        try:
+            return expressions.show(expressions.condition(self.fill(text), scope), not established)
+        except expressions.ExpressionError as error:
+            raise SystemExit(f"{key} in the words of {function.row.qualified_name}: {error}") from error
 
     def outside(self) -> Iterator[dict[str, Any]]:
         """The assumptions about the outside functions that the component reaches.
 
         Each has the ID that the generator gives the function, so the statement about a caller finds it.
+        A function of DDNet that ends the process is stated too, without a formal text: the contract then
+        names every compiled function that gets no model. Library functions that do so are the generator's.
         """
         reached = self.d.outside_types(self.functions)
         rows = {row["symbol"]: row for row in self.d.config["outside"]}
@@ -828,7 +1080,7 @@ class ContractWriter:
             raise SystemExit(f"{self.component['id']} calls functions that no assumption describes: {sorted(unknown)}")
         for symbol in sorted(reached):
             item = rows[symbol]
-            if item.get("ends"):
+            if item.get("ends") and item.get("library"):
                 continue
             key, text, statement = external_id("external", symbol), item.get("lean"), item["statement"]
             if text is not None:
@@ -849,8 +1101,13 @@ class ContractWriter:
         """The one expression that the preconditions resting on an assumption use.
 
         An assumption without one weighs on every finding about the component, so only facts about outside
-        functions and the environment may lack it.
+        functions and the environment may lack it, and a duty marked `ambient`: the part of others in a fact
+        that a class keeps itself, such as not closing the socket that an object holds.
         """
+        if item.get("ambient"):
+            if key not in self.users:
+                raise SystemExit(f"{key} supports no precondition")
+            return None
         found = self.formal.get(key, set())
         writable = {text.replace("readable", "writable") for text in found}
         if len(found) > 1 and len(writable) == 1:
@@ -868,8 +1125,9 @@ class ContractWriter:
         if "state" not in item:
             return ""
         shown = ", ".join(f"{plain_name(row.qualified_name)} ({Path(str(row.source_path)).name}:{row.start_line})"
-                          for row in Writers(self.d).of(item["state"]))
-        return f"In this build, only these functions write {', '.join(item['state'])}: {shown}."
+                          for row in self.d.writers.of(item["state"]))
+        return (f"In this build, only these functions write {', '.join(item['state'])} through a pointer, reference or object of "
+                f"the class: {shown}.")
 
     def contract(self) -> ComponentContract:
         functions = []
@@ -882,7 +1140,9 @@ class ContractWriter:
             "build_profile": self.d.config["profile"], "functions": functions,
             "assumptions": self.assumptions(),
             "exclusions": [{"subject": row["subject"], "reason": " ".join(row["reason"].split())}
-                           for row in (*self.d.config["exclusion"], *self.component.get("exclusion", ()), *self.unstated())]}
+                           for row in (*self.d.config["exclusion"], *self.component.get("exclusion", ()), *self.unstated())],
+            "differences": [*self.d.config.get("difference", ()), *self.component.get("difference", ())],
+            "programs": []}
         interfaces = self.interfaces()
         if any(field.name == "interfaces" for field in dataclasses.fields(ComponentContract)):
             document["interfaces"] = interfaces
@@ -894,7 +1154,7 @@ class ContractWriter:
     def unstated(self) -> Iterator[dict[str, str]]:
         """The outside functions that the component reaches and that no formal text can describe."""
         for item in self.outside():
-            if item["lean"] is None:
+            if item["lean"] is None and not item.get("ends"):
                 yield {"subject": f"Everything that needs to know what `{item['symbol']}` does",
                        "reason": f"{item['statement']} {item['why']}"}
 

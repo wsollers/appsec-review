@@ -25,6 +25,7 @@ from .identity import (
     symbol_key,
 )
 from .vocabulary import (
+    BoundarySource,
     CorrespondenceLevel,
     FunctionModelStatus,
     ModelErrorKind,
@@ -166,8 +167,26 @@ class ModelFunction:
 
 
 @dataclass(frozen=True, slots=True)
+class BoundaryFunction:
+    """A function the build compiles and the models leave to an assumption."""
+
+    symbol: str
+    source: BoundarySource
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> BoundaryFunction:
+        read = Fields(raw, where)
+        result = cls(read.symbol("symbol"), read.enum("source", BoundarySource))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
 class ModelManifest(Document):
-    """What one translator run produced for one contract, snapshot and build."""
+    """What one translator run produced for one contract, snapshot and build.
+
+    ``boundary_functions`` is left out of the document when there are none.
+    """
 
     SCHEMA: ClassVar[str] = MODEL_MANIFEST_SCHEMA
 
@@ -185,6 +204,7 @@ class ModelManifest(Document):
     functions: tuple[ModelFunction, ...]
     generated_assumptions: tuple[ExternalAssumption, ...]
     cost: Cost
+    boundary_functions: tuple[BoundaryFunction, ...] = ()
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> ModelManifest:
@@ -199,12 +219,14 @@ class ModelManifest(Document):
             read.items("modules", LeanModule.from_mapping),
             read.items("functions", ModelFunction.from_mapping, limit=100_000, minimum=1),
             read.items("generated_assumptions", ExternalAssumption.from_mapping), read_cost(read),
+            read.optional("boundary_functions", lambda name: read.items(name, BoundaryFunction.from_mapping)) or (),
         )
         read.done()
         unique_by(result.modules, lambda row: row.module, "manifest.modules")
         unique_by(result.functions, lambda row: row.key, "manifest.functions")
         functions = unique_by(result.functions, lambda row: row.function_id, "manifest.functions")
         unique_by(result.generated_assumptions, lambda row: row.assumption_id, "manifest.generated_assumptions")
+        unique_by(result.boundary_functions, lambda row: row.symbol, "manifest.boundary_functions")
         for row in result.functions:
             for callee in row.callees:
                 if callee not in functions:
@@ -212,6 +234,12 @@ class ModelManifest(Document):
                 if row.modeled and not functions[callee].modeled:
                     raise ValueError(f"manifest function {row.function_id} is modeled but calls "
                                      f"{callee}, which is not")
+        return result
+
+    def to_dict(self) -> dict[str, Any]:
+        result = Document.to_dict(self)
+        if not self.boundary_functions:
+            del result["boundary_functions"]
         return result
 
     @property
@@ -264,6 +292,9 @@ def check_manifest(manifest: ModelManifest, contract: ComponentContract) -> tupl
         elif scoped.unit is None and versions > 1:
             problems.append(f"contract function {scoped.function_id} has {versions} compiled versions, "
                             "so its unit has to be named")
+    boundary = {row.symbol for row in manifest.boundary_functions}
+    problems.extend(f"contract function {row.function_id} is left to an assumption instead of a model"
+                    for row in contract.functions if row.linkage_name in boundary)
     unused = {row.assumption_id for row in manifest.generated_assumptions} - {
         item for row in manifest.functions for item in row.assumption_ids}
     problems.extend(f"no function names the generated assumption {item}" for item in sorted(unused))
@@ -339,8 +370,9 @@ class TestedEvidence:
     whose comparison broke. Any of those stops a function from being ``tested``.
 
     ``inconclusive`` inputs were run and not judged. They are never agreement, and ``coverage`` is
-    measured on agreed inputs only. They do not stop a function from being ``tested``, because a
-    refutation still has to prove that the model never reports a fault or stops at a limit.
+    measured on agreed inputs only. They do not stop a function from being ``tested`` as long as more
+    inputs were judged than not, because a refutation still has to prove that the model never reports
+    a fault or stops at a limit.
 
     Negative controls are deliberately wrong models that behaved differently on some input. The
     comparison must catch every one. ``unexercised_controls`` behaved the same on every input, so
@@ -390,7 +422,7 @@ class TestedEvidence:
 
     @property
     def passed(self) -> bool:
-        return (self.compared > 0 and self.disagreed == 0 and self.failed == 0 and self.coverage.covered > 0
+        return (self.compared > sum(row.cases for row in self.inconclusive) and self.disagreed == 0 and self.failed == 0 and self.coverage.covered > 0
                 and 0 < self.negative_controls == self.negative_controls_detected)
 
 

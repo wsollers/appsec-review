@@ -16,10 +16,8 @@ from appsec_review.lean.contracts import validate_lean_document
 from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination._fields import Document
 from appsec_review.lean.determination.acceptance import (
-    assumption_uses,
-    check_uses,
     code_removed,
-    correspondence_use,
+    derived,
     result_id,
 )
 from appsec_review.lean.determination.bundle import RoundBundle, complete_bundle
@@ -31,20 +29,24 @@ from appsec_review.lean.determination.claims import (
     PropertyHint,
 )
 from appsec_review.lean.determination.component import (
+    BuildDifference,
     ComponentContract,
     ContractFunction,
     ExternalAssumption,
+    FactKeepers,
     OutsideInterface,
     Precondition,
+    Program,
 )
 from appsec_review.lean.determination.dependencies import (
     DecisionState,
+    Grounds,
     compare_dependencies,
     correspondence_dependencies,
-    decision_dependencies,
     model_dependencies,
     proposition_dependencies,
 )
+from appsec_review.lean.determination.facts import FactProof, FactStatement, fact_needs, index_facts
 from appsec_review.lean.determination.identity import (
     Agent,
     Cost,
@@ -93,6 +95,7 @@ from appsec_review.lean.determination.result import (
 from appsec_review.lean.determination.reuse import follow_on
 from appsec_review.lean.determination.rounds import (
     MaintenanceRound,
+    RefutationCount,
     RoundItem,
     count_items,
     total_cost,
@@ -102,6 +105,8 @@ from appsec_review.lean.determination.statement_check import (
     HarnessReading,
     StatementCheck,
     assumption_task,
+    kind_task,
+    kinds_to_check,
     has_known_caller,
     index_checks,
     input_limits_task,
@@ -151,7 +156,16 @@ def agent(name: str, model: str = "model-a", prompt: str = "prompt") -> Agent:
 AUTHOR, CHECKER = agent("statement-author"), agent("statement-checker", "model-b")
 FUNCTIONS = (function("read_u16", 1, "read"), function("parse", 11, "parse", ("read_u16",)),
              function("serve", 21, "serve", ("parse",)))
+MAIN = function("main", 201, "main", source_text_sha256=None)
 CLAIM_PLACE = SourceLocation(PATH, 14, None, None, "parse", sha("line"))
+BUFFER = (function("buffer_new", 31, "new", qualified_name="net::Buffer::Buffer"),
+          function("buffer_add", 41, "add", qualified_name="net::Buffer::add"),
+          function("buffer_free", 51, "free", qualified_name="net::Buffer::~Buffer"))
+FACT = ExternalAssumption(
+    "buffer-count", V.AssumptionKind.DATA_INVARIANT, "A buffer never counts more than four packets.",
+    V.Guarantor.COMPONENT_OWNER, "net::Buffer", V.FormalRole.HYPOTHESIS, "u32(p) ≤ 4", V.AuthorKind.HUMAN, (), (),
+    FactKeepers(("net::Buffer",), ("buffer_new",), ("buffer_add", "parse"), ("buffer_free",)))
+HOLDS = Precondition("counted", "The buffer is one that its constructor made.", "u32(p) ≤ 4", ("buffer-count",))
 
 
 @dataclass(frozen=True)
@@ -170,6 +184,11 @@ class Target:
     support: Tool = field(default_factory=lambda: tool("support"))
     rewritten: tuple[str, ...] = ()
     generated: tuple[tuple[str, ExternalAssumption], ...] = ()
+    differences: tuple[BuildDifference, ...] = ()
+    programs: tuple[Program, ...] = (Program("server", PATH, True, None),)
+    facts: tuple[ExternalAssumption, ...] = ()
+    on_entry: tuple[Precondition, ...] = ()
+    proved: bool = True
 
     def changed(self, name: str, *changed: FunctionFingerprint, removed: tuple[str, ...] = (),
                 **settings: Any) -> Target:
@@ -184,9 +203,11 @@ class Target:
 
     @property
     def graph(self) -> CallGraph:
+        """Every program has a ``main``, so one that calls nothing is added unless the target has its own."""
+        own = any(row.linkage_name == "main" for row in self.functions)
         return CallGraph(closed(SnapshotInventory(
             f"inventory-{self.name}", self.snapshot, "release", V.RepresentationKind.LLVM_IR, "rules-1",
-            tool("extractor"), self.functions, self.incomplete)))
+            tool("extractor"), self.functions if own else (*self.functions, MAIN), self.incomplete)))
 
     @property
     def assumption(self) -> ExternalAssumption:
@@ -203,12 +224,14 @@ class Target:
         rows = {row.linkage_name: row for row in self.functions}
         return closed(ComponentContract(
             "packet", "Packet parsing", self.snapshot, "release",
-            tuple(ContractFunction(name, V.FunctionRole.INTERNAL if index else V.FunctionRole.ENTRY, name, name, None,
-                                   PATH, rows[name].start_line, rows[name].end_line, () if index else needs)
+            tuple(ContractFunction(name, V.FunctionRole.INTERNAL if index else V.FunctionRole.ENTRY,
+                                   rows[name].qualified_name, name, None, PATH, rows[name].start_line, rows[name].end_line,
+                                   () if index else (*needs, *self.on_entry))
                   for index, name in enumerate(self.scope) if name in rows),
             (OutsideInterface("network", "A packet from any host on the network.",
                               tuple(name for name in self.called if name in rows and name in self.scope)),),
-            (self.assumption,), ()))
+            (self.assumption, *(replace(row, describes=(self.graph.dependency(V.DependencyKind.PROGRAM, "program"),))
+                                for row in self.facts)), (), self.differences, self.programs))
 
     @property
     def manifest(self) -> ModelManifest:
@@ -257,17 +280,34 @@ class Target:
                            Coverage("branches", 9, 10, ("line 12",)), 3, 3, (), (), sha("transcript")),
             None, None, correspondence_dependencies(row.function_id, bare), Cost(container_ms=50)))
             for row in manifest.functions if row.modeled and row.function_id not in records}
-        return replace(bare, correspondences=records)
+        return replace(bare, correspondences=records, facts=index_facts(self.fact_proofs, self.checker))
+
+    @property
+    def fact_statements(self) -> tuple[FactStatement, ...]:
+        return tuple(closed(row.statement) for row in fact_needs(
+            (row.assumption_id for row in self.facts), self.contract, self.manifest, self.graph) if row.statement)
+
+    @property
+    def fact_proofs(self) -> tuple[FactProof, ...]:
+        """A proof of everything the contract's facts need, unless the target is not ``proved``."""
+        return tuple(closed(FactProof(
+            row.ref, row.fact, row.function_id,
+            SatisfiabilityCheck(row.ref.sha256, True, False, (NamedValue("n", "4"),), sha("satisfiable")),
+            ProofEvidence(row.ref.sha256, "Proof.fact", sha("fact source"), True, True, (), self.checker, sha("fact log")),
+            "Proved.", False, sha("settings"), Cost(wall_ms=30))) for row in self.fact_statements) if self.proved else ()
 
     def checks(self, row: Claim, proposition: FrozenProposition, statement: V.CheckAnswer = YES,
                assumption: V.CheckAnswer = YES, limits: V.CheckAnswer = YES, *,
-               checker: Agent = CHECKER) -> tuple[StatementCheck, ...]:
-        """The answers about a statement, about each assumption it uses, and about the entry's input limits."""
+               kind: V.CheckAnswer = YES, checker: Agent = CHECKER) -> tuple[StatementCheck, ...]:
+        """The answers about a statement, each assumption it relies on, their kinds, and the entry's input limits."""
         contract, manifest, graph = self.contract, self.manifest, self.graph
+        relied = Grounds.of(proposition, self.state).assumption_ids
         tasks = [(statement, statement_task(row, proposition, contract, manifest, (EXCERPT,)))]
         tasks.extend((assumption, assumption_task(item, (EXCERPT,)))
                      for item in (*contract.assumptions, *manifest.generated_assumptions)
-                     if item.pinned and item.assumption_id in proposition.assumption_ids)
+                     if item.pinned and item.assumption_id in relied)
+        tasks.extend((kind, kind_task(item, contract, (EXCERPT,)))
+                     for item in kinds_to_check(relied, contract) if item.pinned)
         tasks.extend((limits, input_limits_task(item.function_id, contract, manifest, graph, (EXCERPT,)))
                      for item in contract.functions if item.role is V.FunctionRole.ENTRY
                      and has_known_caller(item.function_id, contract, manifest, graph))
@@ -276,8 +316,20 @@ class Target:
                      for answer, task in tasks)
 
     def checked(self, row: Claim, proposition: FrozenProposition, statement: V.CheckAnswer = YES,
-                assumption: V.CheckAnswer = YES, limits: V.CheckAnswer = YES) -> DecisionState:
-        return replace(self.state, checks=index_checks(self.checks(row, proposition, statement, assumption, limits)))
+                assumption: V.CheckAnswer = YES, limits: V.CheckAnswer = YES, *,
+                kind: V.CheckAnswer = YES) -> DecisionState:
+        return replace(self.state, checks=index_checks(
+            self.checks(row, proposition, statement, assumption, limits, kind=kind)))
+
+
+def buffered(*functions: FunctionFingerprint, fact: ExternalAssumption = FACT, scope: tuple[str, ...] = (),
+             keepers: Mapping[str, Any] | None = None, **settings: Any) -> Target:
+    """A target in which ``parse`` reads a buffer object and relies on what the class says about it."""
+    rows = {row.linkage_name: row for row in (*FUNCTIONS, *BUFFER, *functions)}
+    assert fact.keepers is not None
+    fact = replace(fact, keepers=replace(fact.keepers, **(keepers or {})))
+    return Target(functions=tuple(rows.values()), facts=(fact,), **{"on_entry": (HOLDS,), **settings}, scope=(
+        "parse", "read_u16", *(row.linkage_name for row in BUFFER), *scope))
 
 
 def claim(target: Target, **changes: Any) -> Claim:
@@ -334,14 +386,14 @@ def _decided(target: Target, row: Claim, proposition: FrozenProposition, outcome
     parts: dict[str, Any] = {"satisfiability": None, "proof": None, "sensitivity": None, "counterexample": None,
                              **evidence}
     used = RunUse.of(parts["counterexample"].native if parts["counterexample"] else None)
+    made = derived(row, proposition, state, outcome, used)
     return DeterminationResult(
         result_id(row), row.ref, row.source_kind, row.snapshot, outcome, None, None, "See the evidence.",
-        state.contract.ref, state.manifest.ref, proposition.ref, assumption_uses(proposition, state),
-        tuple(correspondence_use(item, state) for item in sorted(proposition.model_functions)),
-        check_uses(proposition, state, used), parts["satisfiability"], parts["proof"], parts["sensitivity"],
-        parts["counterexample"], None,
-        decision_dependencies(row, proposition, state, used),
-        V.DecisionBasis.FRESH, "First decision.", None, None, Cost(wall_ms=90, container_ms=80, cost_microusd=0))
+        state.contract.ref, state.manifest.ref, proposition.ref, made["assumptions"], made["correspondence"],
+        made["checks"], parts["satisfiability"], parts["proof"], parts["sensitivity"],
+        parts["counterexample"], None, made["depends_on"],
+        V.DecisionBasis.FRESH, "First decision.", None, None, Cost(wall_ms=90, container_ms=80, cost_microusd=0),
+        made["facts"], made["build"], made["remaining_effects"])
 
 
 def refuted(target: Target, row: Claim, proposition: FrozenProposition, *, state: DecisionState | None = None,
@@ -402,13 +454,16 @@ def finished(target: Target, claims: tuple[Claim, ...], propositions: tuple[Froz
         f"round-{target.name}", "demo", before.snapshot if before else None, target.snapshot,
         state.contract.ref,
         before.ref if before else None, target.graph.inventory.ref, previous.claims.ref if previous else None,
-        listed.ref, 0, (), items, count_items(items), total_cost(items)))
+        listed.ref, 0, (), items, count_items(items), total_cost(items), RefutationCount.of(results)))
     checks = {item.check_id: item for row in propositions if row.claim.id in known
               for item in target.checks(known[row.claim.id], row)}
-    sources = {sha("proof source"): b"proof source"} if any(row.proof for row in results) else {}
+    proofs = target.fact_proofs
+    sources = {sha(name): name.encode() for name, used in (
+        ("proof source", any(row.proof for row in results)), ("fact source", proofs)) if used}
     return complete_bundle(RoundBundle(
         record, state.contract, target.graph.inventory, state.manifest, listed, tuple(state.correspondences.values()),
-        propositions, results, statement_checks=tuple(checks.values()), sources=sources), previous)
+        propositions, results, statement_checks=tuple(checks.values()),
+        fact_statements=target.fact_statements if proofs else (), fact_proofs=proofs, sources=sources), previous)
 
 
 def dependency(rows: tuple[Dependency, ...], kind: V.DependencyKind) -> Dependency:

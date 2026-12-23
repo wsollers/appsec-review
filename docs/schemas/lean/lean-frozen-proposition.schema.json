@@ -22,7 +22,8 @@
     "statement",
     "reading",
     "mapping",
-    "depends_on"
+    "depends_on",
+    "other_versions"
   ],
   "properties": {
     "schema": {
@@ -137,6 +138,16 @@
       "items": {
         "$ref": "#/$defs/dependency"
       }
+    },
+    "other_versions": {
+      "type": "array",
+      "maxItems": 1024,
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+      },
+      "uniqueItems": true,
+      "description": "Compiled versions of the same source function, besides function_id, that the statement also covers."
     }
   },
   "$defs": {
@@ -229,6 +240,8 @@
             "correspondence",
             "statement",
             "statement_check",
+            "fact_proof",
+            "caller_coverage",
             "checker",
             "settings"
           ]

@@ -115,6 +115,7 @@ _UPSTREAM_REVIEW_JOBS = (
     "job_cpp_symbol_index",
     "job_clang_static_analysis",
     "job_cbmc_analysis",
+    "job_esbmc_analysis",
     "job_cpg_analysis",
     "job_svf_alias_analysis",
     "job_evidence_collection",

@@ -9,8 +9,10 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
+from itertools import groupby
 
 from .mir import E, Joint, S, T, Ty, free_variables, walk
+from .statics import GlobalData
 from .translate import Translated, ident
 
 PURE: dict[str, str] = {
@@ -69,6 +71,8 @@ PURE: dict[str, str] = {
     "fofS": "(Fp.ofSigned {w} {0})",
     "fofU": "(Fp.ofUnsigned {w} {0})",
     "fbits": "(Fp.bits {0})",
+    "address": "(Ptr.loc (.glob {0}) {1})",
+    "function": "(Ptr.loc (.code {0}) 0)",
 }
 
 OPS: dict[str, str] = {
@@ -118,6 +122,27 @@ def argument_type(ty: Ty) -> str:
 
 def lean_string(text: str) -> str:
     return '"' + text.replace("\\", "\\\\").replace('"', '\\"') + '"'
+
+
+def block_text(g: GlobalData) -> str:
+    """The contents of a constant: a list of byte values, or parts if some of the bytes hold addresses."""
+    if all(isinstance(x, int) for x in g.data):
+        return f"Block.ofNats {g.align} [{', '.join(str(x) for x in g.data)}]"
+    parts: list[str] = []
+    for stored, run in groupby(g.data, key=lambda x: isinstance(x, tuple)):
+        if not stored:
+            parts.append(f".bytes [{', '.join(str(x) for x in run)}]")
+            continue
+        for x in run:
+            assert isinstance(x, tuple)
+            at, byte = x
+            if byte == 0:
+                parts.append(f".ptr (.loc (.{'code' if at.code else 'glob'} {lean_string(at.name)}) {lean_int(at.offset)})")
+    return f"Block.ofParts {g.align} [{', '.join(parts)}]"
+
+
+def lean_int(n: int) -> str:
+    return f"({n})" if n < 0 else str(n)
 
 
 #: Module names become file names, and template and lambda names can be longer than a file name may be.
@@ -236,14 +261,16 @@ class _FunctionPrinter:
             if e.ty == "b":
                 return "true" if e.data else "false"
             if e.ty == "Z":
-                return f"({e.data})" if e.data < 0 else str(e.data)
+                return lean_int(e.data)
             if e.ty[0] == "f":
                 return f"(.bits {e.data:#0{int(e.ty[1:]) // 4 + 2}x}#{e.ty[1:]} : Fp {e.ty[1:]})"
             return f"{e.data if e.data < 65536 else hex(e.data)}#{e.ty[1:]}"
         if op == "null":
             return "Ptr.null"
         if op == "glob":
-            return f"(Ptr.loc (.glob {lean_string(e.data[0])}) {e.data[1]})"
+            return self.pr.pure["address"].format(lean_string(e.data[0]), lean_int(e.data[1]))
+        if op == "code":
+            return self.pr.pure["function"].format(lean_string(e.data))
         if op == "nat":
             return str(e.data)
         if op == "onat":
@@ -305,6 +332,8 @@ class _FunctionPrinter:
     def action(self, s: S) -> str:
         """The monadic term of a statement."""
         if s.op == "call":
+            if s.ty == "u" and self.pr.ops.get("call", "call") != "call":
+                return "pure ()"  # Only in a deliberately wrong model.
             m = self.name_of(s.args[0].data)
             args = [self.expr(a) for a in s.args[1:]]
             extra = ["ext"] * m.needs_ext + ["fuel"] * m.needs_fuel
@@ -442,8 +471,7 @@ class _FunctionPrinter:
         lines.append("def globals : List (String × Block) := [")
         rows = []
         for g in sorted(self.f.globals.values(), key=lambda g: g.name):
-            data = ", ".join(str(b) for b in g.data)
-            rows.append(f"  ({lean_string(g.name)}, Block.ofNats {g.align} [{data}])")
+            rows.append(f"  ({lean_string(g.name)}, {block_text(g)})")
         lines += [",\n".join(rows) + "]" if rows else "]", "", f"end {self.module}", ""]
         return LeanModule(self.module, "\n".join(lines), self.sites, fuel, ext, frozenset(self.inside_library), frozenset(self.prints))
 

@@ -15,7 +15,7 @@ from appsec_review.jobs.job_lean_statement_check.settings import StatementCheckS
 from appsec_review.jobs.job_lean_statement_check.sources import Code, SourceFiles
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.identity import SourceLocation, lines_sha256
-from tests.unit.lean_determination.examples import PATH, ROOT, Target, claim, function
+from tests.unit.lean_determination.examples import PATH, ROOT, Target, buffered, claim, function
 
 SOURCE = """\
 #include <cstdint>
@@ -35,6 +35,18 @@ int unrelated() {
 """
 PLACES = {"read_u16": (3, 5, ()), "parse": (6, 8, ("read_u16",)), "serve": (9, 11, ("parse",)),
           "unrelated": (12, 14, ())}
+BUFFER_SOURCE = SOURCE + """\
+namespace net {
+Buffer::Buffer() : count(0) {}
+void Buffer::add() { if (count < 4) ++count; }
+Buffer::~Buffer() { count = 0; }
+void Buffer::drop() { --count; }
+}
+void fill(net::Buffer &buffer) { buffer.add(); }
+"""
+BUFFER_PLACES = {"buffer_new": (16, "net::Buffer::Buffer", ()), "buffer_add": (17, "net::Buffer::add", ()),
+                 "buffer_free": (18, "net::Buffer::~Buffer", ()), "buffer_drop": (19, "net::Buffer::drop", ()),
+                 "fill": (21, "fill", ("buffer_add",))}
 
 
 def target(called: tuple[str, ...] = ()) -> Target:
@@ -45,6 +57,15 @@ def target(called: tuple[str, ...] = ()) -> Target:
         for name, (first, last, callees) in PLACES.items()))
 
 
+def buffer_target(**settings: Any) -> Target:
+    """``parse`` relies on what the class ``net::Buffer`` keeps true. ``drop`` is a member nobody listed."""
+    content = BUFFER_SOURCE.encode()
+    return buffered(*target().functions, *(
+        function(name, line, name, callees, end_line=line, qualified_name=qualified,
+                 source_text_sha256=lines_sha256(content, line, line))
+        for name, (line, qualified, callees) in BUFFER_PLACES.items()), **{"called": (), **settings})
+
+
 def write_source(root: Path, text: str = SOURCE) -> Path:
     (root / PATH).parent.mkdir(parents=True, exist_ok=True)
     (root / PATH).write_text(text)
@@ -52,7 +73,10 @@ def write_source(root: Path, text: str = SOURCE) -> Path:
 
 
 def code(root: Path, *, text: str = SOURCE, limit: int = 60_000, called: tuple[str, ...] = ()) -> Code:
-    scene = target(called)
+    return code_of(target(called), root, text, limit)
+
+
+def code_of(scene: Target, root: Path, text: str = BUFFER_SOURCE, limit: int = 60_000) -> Code:
     return Code(scene.contract, scene.manifest, scene.graph, SourceFiles(write_source(root, text)), limit)
 
 

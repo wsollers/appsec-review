@@ -1947,6 +1947,51 @@ workers = 1
 workers = 1
 [jobs.job_cbmc_analysis.steps.acceptance.tasks.publish_handoff]
 
+# ESBMC reads modern C++ through Clang, which CBMC cannot. It starts from scanner findings, runs no
+# target code and creates no findings of its own. Turn it off with enabled = false (base or profile
+# TOML), APPSEC_REVIEW_ESBMC=false (or stack-restart --no-esbmc), or --no-esbmc on CLI / review-start.
+[jobs.job_esbmc_analysis]
+name = "esbmc_analysis"
+workers = 1
+
+[jobs.job_esbmc_analysis.settings]
+enabled = true
+# Names the catalog tool rather than an image tag: a host without the image records a gap and goes on.
+tool_id = "tool-esbmc"
+max_scopes = 512
+max_seeds_per_scope = 512
+max_translation_units = 512
+max_functions = 1024
+max_output_bytes = 16777216
+max_source_bytes = 134217728
+max_source_files = 200000
+max_instructions = 2000000
+max_properties = 5000
+max_property_summaries = 16
+max_trace_steps = 24
+max_trace_value_chars = 200
+max_dependencies = 64
+memory_mib = 4096
+command_timeout_seconds = 60
+function_timeout_seconds = 240
+total_timeout_seconds = 1200
+# One round per position: inputs of up to 4 elements with 6 loop iterations, then 16 with 20, then 80 with 84.
+input_limits = [4, 16, 80]
+unwind_limits = [6, 20, 84]
+max_proof_runs = 4096
+
+[jobs.job_esbmc_analysis.steps.load]
+workers = 1
+[jobs.job_esbmc_analysis.steps.load.tasks.accepted_inputs]
+
+[jobs.job_esbmc_analysis.steps.analyze]
+workers = 1
+[jobs.job_esbmc_analysis.steps.analyze.tasks.bounded_checks]
+
+[jobs.job_esbmc_analysis.steps.acceptance]
+workers = 1
+[jobs.job_esbmc_analysis.steps.acceptance.tasks.publish_handoff]
+
 # Baseline Lean 4 formalization verification and .olean cache producer. When no formalization/
 # Lake package exists in the target snapshot, publishes NOT_APPLICABLE with zero container calls.
 # Any runtime, image, or Lean fault degrades cleanly to COMPLETED_WITH_GAPS without halting the run.
@@ -2004,8 +2049,8 @@ workers = 1
 
 # Lean models of the components a contract in contracts_dir names for this target. Opt-in; see
 # docs/operations/job_lean_model_generation.md. previous_rounds names the saved round of an earlier
-# run for each contract: contract_id, path and the SHA-256 of its bundle.json. boundary_functions
-# lists, for a contract, compiled functions (linker names) to describe with an assumption, not a model.
+# run for each contract: contract_id, path and the SHA-256 of its bundle.json. boundary_functions is
+# for experiments: the contract's external:<symbol> assumptions already say what gets no model.
 [jobs.job_lean_model_generation]
 name = "lean_model_generation"
 description = "Generate Lean models from compiled C and C++ for contracted components and keep what did not change."

@@ -51,6 +51,27 @@ its reason.
 A model that rounds or prints such a number also rests on `model:float-environment`: nothing has
 changed the processor's rounding mode or made it drop very small numbers.
 
+## Compiled functions without a model
+
+Some library functions cannot be translated, and then neither can the functions that call them. The
+contract can describe such a function instead: if it has an assumption `external:<linker name>` and the
+build compiles that function, the function is left out of the model. So is everything that only it calls.
+Models of its callers rest on the assumption.
+
+For example, `inflate_frame_block` in `smoke-edge-codec` has a model because the contract has the
+assumption `external:uncompress`, which says what `uncompress` of zlib does.
+
+- `boundary_functions` in the manifest and in `summary.json` lists these functions. `source` is `contract`,
+  or `setting` for a function that only the setting of that name adds.
+- An assumption cannot replace a function of the contract itself. The component then fails, and the gap
+  names the function.
+- Sometimes a function has no model only because an assumption is missing. Its reason then ends with the
+  ID to add, such as `external:uncompress`. `missing_assumptions` in `summary.json` lists the same IDs.
+- A function that only its own file can call is never left out. A name that the build does not define has
+  no body to leave out. It stays an ordinary outside function.
+
+A long linker name is shortened in the ID. Copy the ID from the reason or from `generated_assumptions`.
+
 ## What is kept from an earlier round
 
 `previous_rounds` names the saved round of each contract. `model-round-items.json` then has one row
@@ -83,24 +104,21 @@ file could call or replace any of it.
 | `contracts_dir` | Folder of component contracts, inside the repository. |
 | `target` | Target name the contracts use, when it differs from the run's own target name. |
 | `previous_rounds` | One entry for each contract with an earlier round: `contract_id`, `path` and the SHA-256 of its `bundle.json`. |
-| `boundary_functions` | Compiled functions that an assumption describes instead of a model: `contract_id` and `functions`, a list of linker names. |
+| `boundary_functions` | For experiments: more compiled functions to leave out of the model, without changing the contract. One entry for each contract: `contract_id` and `functions`, a list of linker names. |
 | `tool_id`, `memory`, `memory_swap`, `lean_*` | Lean container and its limits, the same as `job_lean_formalization`. |
 
-Use `boundary_functions` for a library function that cannot be translated but that contract functions
-call. Its callers can then be modeled, and the assumption `external:<linker name>` records what they
-rely on. For example, `nlohmann::json::dump` in Smoke C++ calls itself, which the translator does not
-support, and `pack_datagram` calls it. A name that the build does not have, or that is a contract
-function, fails the component.
-
-`smoke-edge-codec` describes `uncompress` of zlib. Without this setting, `inflate_frame_block` has no
-model.
+Leave `boundary_functions` empty in normal runs, because the contract decides. The setting shows what a
+model would look like before anyone writes the assumption. A name that the build does not have, or that is
+a contract function, fails the component.
 
 ```toml
 boundary_functions = [
   { contract_id = "smoke-udp", functions = ["_ZNK8nlohmann4json4dumpB5cxx11Ev"] },
-  { contract_id = "smoke-edge-codec", functions = ["uncompress"] },
 ]
 ```
+
+When a contract file changes, a resumed run makes the models again. Only models that the change affects are
+then `regenerated`.
 
 ## Published files
 
@@ -122,7 +140,8 @@ folder name.
 `job_lean_correspondence` uses both, so that it tests the published model and not a new one.
 `summary.json` has one row for each component. Its `lines_not_updated` names contract functions that
 are gone, or that have no lines in the target any more. Its `several_versions` names those that the
-build contains more than once. The contract then has to say which `unit` it means.
+build contains more than once. The contract then has to say which `unit` it means. Its `not_modeled`
+lists the contract functions without a model, with the reason and any `missing_assumptions`.
 
 ## When something fails
 
@@ -131,7 +150,7 @@ full error.
 
 | Gap code | Cause | What to do |
 | --- | --- | --- |
-| `producer_reported_gap` | Functions have no model. | Read the reasons in the manifest. A boundary function can help their callers. |
+| `producer_reported_gap` | Functions have no model. | Read the reasons in the manifest. If a second gap names assumptions, add them to the contract. |
 | `producer_failed` | A file did not compile, or was compiled several times with different arguments. | Fix the build. Until then nothing that rests on code can be kept. |
 | `input_unavailable` | A contract file, the C++ build output or the previous round cannot be used. Without the previous round the models are still published, but no round items. | Fix the named file or setting. |
 | `output_missing` | A component has no model, for example because Lean rejected the support library or two components of one build profile are in different C++ projects. | Read `failures/`. |
@@ -149,7 +168,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L397) |
+| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L411) |
 
 ### Accepted input declarations
 
@@ -185,7 +204,7 @@ No job-level model declaration; absence of a task binding remains [T-147](../TOD
 | acceptance | None declared |
 | integration | None declared |
 | live | None declared |
-| unit | `tests/unit/job_lean_model_generation/test_contract.py`<br>`tests/unit/job_lean_model_generation/test_job.py`<br>`tests/unit/job_lean_model_generation/test_project.py` |
+| unit | `tests/unit/job_lean_model_generation/test_boundary.py`<br>`tests/unit/job_lean_model_generation/test_contract.py`<br>`tests/unit/job_lean_model_generation/test_job.py`<br>`tests/unit/job_lean_model_generation/test_project.py` |
 
 ### Dagster placement
 

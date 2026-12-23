@@ -26,12 +26,14 @@ from appsec_review.lean.extract.library import Key, LeanBuild, Library
 from appsec_review.lean.extract.translate import Refused, Translated
 from appsec_review.lean.left_files import UnusableFile, is_regular, left_file_sha256, read_left_file
 
-from .calls import Entry, lean_driver, native_shims
+from .calls import Entry, lean_driver, native_shims, native_symbols
 from .controls import choose, counting_printer
 from .inputs import Case as Input
 from .inputs import Generator, NoGenerator
 from .judge import ATOMIC, PRINTING, UNWATCHED, Case, Run, Verdict, judge, native_kind, parse, same_outcome
 
+#: A constant or function in the text of a model. Names of other shapes are not compared by address.
+NAMED = re.compile(r'\.(glob|code) "([\w.$@%/+-]+)"')
 RUNTIME = Path(__file__).resolve().parent / "native_runtime.cpp"
 #: Flags of the two native builds. The first two of each are also used to link.
 SANITIZE = {
@@ -229,8 +231,11 @@ class Comparer:
         project = self.library.project
         captured = self.capture.units[unit]
         extra = self.linked_units(unit, plans)
+        symbols = self.symbols(unit, extra, plans)
+        module = project.units[unit].module
         internal = sorted(
             {p.translated.symbol for p in plans if "internal" in p.translated.function.linkage}
+            | {s for name, s in symbols.items() if name[2:] != s}
         )
         rows = []
         for n, name in enumerate([unit, *extra]):
@@ -246,7 +251,7 @@ class Comparer:
             )
         assert captured.ir_path is not None
         shims = native_shims([(p.translated.function, project.units[unit].layout) for p in plans])
-        (folder / "shims.inc").write_text(shims)
+        (folder / "shims.inc").write_text(shims + native_symbols(symbols))
         shutil.copyfile(RUNTIME, folder / "native_runtime.cpp")
         (folder / "cases.txt").write_text("\n".join(lines) + "\n")
         result = native_request(
@@ -272,6 +277,7 @@ class Comparer:
         wanted = [f"{n}.{i}" for n, p in enumerate(plans) for i in range(len(p.cases))]
         runs = read_runs(folder / "address.out")
         all_answered("the native address build", wanted, runs)
+        runs = {cid: replace(r, symbols=runs["symbols"].symbols) for cid, r in runs.items()}
         if e := result["memory_error"]:
             self.notes.append(f"{unit}: {e['error']}: {e['detail'][-600:]}")
         else:
@@ -283,9 +289,30 @@ class Comparer:
                 raise UnusableFile(f"the native {name} binary is missing or not a regular file")
         return runs, Coverage(result["blocks"], result["paths"], result["taken"])
 
+    def named(self, plans: Sequence[_Plan]) -> dict[str, tuple[str, str]]:
+        """The constants and functions that the models name, with the unit and symbol of each."""
+        statics = self.library.project.statics
+        found = {m for p in plans for k in self.library.closure(p.result.key)
+                 for m in NAMED.findall(self.library.module(k).text)}
+        return {("f:" if kind == "code" else "g:") + name: statics.home(name) for kind, name in sorted(found)}
+
+    def symbols(self, unit: str, extra: Sequence[str], plans: Sequence[_Plan]) -> dict[str, str]:
+        """The linker symbols to look up, by the name in the model.
+
+        A file-local symbol has to be made global for that, so it needs a name no other unit uses."""
+        units = self.library.project.units
+        out = {}
+        for name, (home, symbol) in self.named(plans).items():
+            if name[2:] == symbol:
+                out[name] = symbol
+            elif home == unit and symbol:
+                if not any(units[u].module.defines_global(symbol) or symbol in units[u].module.defines for u in extra):
+                    out[name] = symbol
+        return out
+
     def linked_units(self, unit: str, plans: Sequence[_Plan]) -> list[str]:
         """Other units whose code the functions reach, including code a contract stands in for."""
-        out: set[str] = set()
+        out = {home for home, _ in self.named(plans).values() if home}
         replaced: list[Key] = []
         for p in plans:
             for k in self.library.closure(p.result.key):
@@ -436,7 +463,7 @@ class Comparer:
         r = p.result
         missing = Run("harness", "no result line")
         transcript = [{"function": list(r.key), "seed": r.seed, "native": r.binaries}]
-        contracts = self.library.contracts(r.key)
+        contracts = self.library.replaced(r.key)
         differs: set[int] = set()
         unseen: set[int] = set()
         detected: dict[int, str] = {}
@@ -475,6 +502,8 @@ class Comparer:
                 counted.append(f"{n}.{i}")
             for k in [k for k in range(1, len(p.variants) + 1) if k not in detected]:
                 other = not same_outcome(here, model.get(f"{n}.{i}.{k}", missing), locate)
+                if v.result == "failed":
+                    other = False  # The native side did not run, so nothing could tell them apart.
                 w = verdict(k).result if v.result in ("value", "error") else v.result
                 if w == "mismatch" and v.result != "mismatch":
                     detected[k] = verdict(k).why

@@ -27,7 +27,8 @@
           "lean_expr": "0 < SrcSize.toInt → plain(pSrc, SrcSize.toInt)",
           "assumption_ids": [
             "UNPACK-BYTES"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "result",
@@ -35,7 +36,8 @@
           "lean_expr": "0 < SrcSize.toInt → writable(pInOut, 4) ∧ aligned(pInOut, 4) ∧ separate(pSrc, SrcSize.toInt, pInOut, 4)",
           "assumption_ids": [
             "UNPACK-RESULT"
-          ]
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -55,7 +57,8 @@
           "lean_expr": "plain(pSrc, SrcSize.toInt) ∧ writable(pDst, DstSize.toInt) ∧ separate(pSrc, SrcSize.toInt, pDst, DstSize.toInt)",
           "assumption_ids": [
             "CONVERSION-BUFFERS"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "integers",
@@ -63,7 +66,8 @@
           "lean_expr": "aligned(pDst, 4) ∧ aligned(pDst + DstSize.toInt, 4)",
           "assumption_ids": [
             "DECOMPRESS-INTEGERS"
-          ]
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -83,7 +87,8 @@
           "lean_expr": "plain(pSrc, SrcSize.toInt) ∧ writable(pDst, DstSize.toInt) ∧ separate(pSrc, SrcSize.toInt, pDst, DstSize.toInt)",
           "assumption_ids": [
             "CONVERSION-BUFFERS"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "integers",
@@ -91,7 +96,8 @@
           "lean_expr": "aligned(pSrc, 4) ∧ aligned(pSrc + SrcSize.toInt, 4)",
           "assumption_ids": [
             "COMPRESS-INTEGERS"
-          ]
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -111,7 +117,8 @@
           "lean_expr": "0 < DstSize.toInt → writable(pDst, DstSize.toInt)",
           "assumption_ids": [
             "PACK-ROOM"
-          ]
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -131,7 +138,8 @@
           "lean_expr": "writable(this_, 33) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "OBJECT-CAbstractPacker"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "buffer",
@@ -139,7 +147,8 @@
           "lean_expr": "Size.toNat ≤ 2147483647 ∧ writable(pBuffer, Size.toNat) ∧ separate(this_, 32 + 1, pBuffer, Size.toNat)",
           "assumption_ids": [
             "PACKER-BUFFER"
-          ]
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -159,7 +168,8 @@
           "lean_expr": "writable(this_, 33) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "OBJECT-CAbstractPacker"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "buffer",
@@ -167,7 +177,8 @@
           "lean_expr": "u64(this_ + 8) ≤ 2147483647 ∧ writable(ptr(this_), u64(this_ + 8)) ∧ separate(this_, 32 + 1, ptr(this_), u64(this_ + 8))",
           "assumption_ids": [
             "PACKER-LIFETIME"
-          ]
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -187,7 +198,8 @@
           "lean_expr": "writable(this_, 33) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "OBJECT-CAbstractPacker"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "buffer",
@@ -195,7 +207,8 @@
           "lean_expr": "u64(this_ + 8) ≤ 2147483647 ∧ writable(ptr(this_), u64(this_ + 8)) ∧ separate(this_, 32 + 1, ptr(this_), u64(this_ + 8))",
           "assumption_ids": [
             "PACKER-LIFETIME"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "reset",
@@ -203,7 +216,8 @@
           "lean_expr": "initialized(this_ + 16, 32 + 1 - 16)",
           "assumption_ids": [
             "PACKER-RESET"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "position",
@@ -211,7 +225,8 @@
           "lean_expr": "u8(this_ + 32) ≤ 1 ∧ ptr(this_ + 24) = ptr(this_) + u64(this_ + 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ 0 ≤ distance(ptr(this_ + 16), ptr(this_ + 24))",
           "assumption_ids": [
             "PACKER-STATE"
-          ]
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -231,7 +246,8 @@
           "lean_expr": "writable(this_, 33) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "OBJECT-CAbstractPacker"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "buffer",
@@ -239,7 +255,8 @@
           "lean_expr": "u64(this_ + 8) ≤ 2147483647 ∧ writable(ptr(this_), u64(this_ + 8)) ∧ separate(this_, 32 + 1, ptr(this_), u64(this_ + 8))",
           "assumption_ids": [
             "PACKER-LIFETIME"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "reset",
@@ -247,7 +264,8 @@
           "lean_expr": "initialized(this_ + 16, 32 + 1 - 16)",
           "assumption_ids": [
             "PACKER-RESET"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "position",
@@ -255,7 +273,8 @@
           "lean_expr": "u8(this_ + 32) ≤ 1 ∧ ptr(this_ + 24) = ptr(this_) + u64(this_ + 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ 0 ≤ distance(ptr(this_ + 16), ptr(this_ + 24))",
           "assumption_ids": [
             "PACKER-STATE"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "string",
@@ -263,7 +282,8 @@
           "lean_expr": "terminated(pStr) ∧ separate(pStr, strlen(pStr) + 1, ptr(this_), u64(this_ + 8)) ∧ separate(pStr, strlen(pStr) + 1, this_, 32 + 1)",
           "assumption_ids": [
             "ADDED-STRING"
-          ]
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -283,7 +303,8 @@
           "lean_expr": "writable(this_, 33) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "OBJECT-CAbstractPacker"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "buffer",
@@ -291,7 +312,8 @@
           "lean_expr": "u64(this_ + 8) ≤ 2147483647 ∧ writable(ptr(this_), u64(this_ + 8)) ∧ separate(this_, 32 + 1, ptr(this_), u64(this_ + 8))",
           "assumption_ids": [
             "PACKER-LIFETIME"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "reset",
@@ -299,7 +321,8 @@
           "lean_expr": "initialized(this_ + 16, 32 + 1 - 16)",
           "assumption_ids": [
             "PACKER-RESET"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "position",
@@ -307,7 +330,8 @@
           "lean_expr": "u8(this_ + 32) ≤ 1 ∧ ptr(this_ + 24) = ptr(this_) + u64(this_ + 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ 0 ≤ distance(ptr(this_ + 16), ptr(this_ + 24))",
           "assumption_ids": [
             "PACKER-STATE"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "data",
@@ -315,7 +339,8 @@
           "lean_expr": "0 ≤ Size.toInt ∧ (0 < Size.toInt → readable(pData, Size.toInt) ∧ separate(pData, Size.toInt, ptr(this_), u64(this_ + 8)))",
           "assumption_ids": [
             "ADDED-DATA"
-          ]
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -335,7 +360,8 @@
           "lean_expr": "writable(this_, 25) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "OBJECT-CUnpacker"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "buffer",
@@ -344,7 +370,8 @@
           "assumption_ids": [
             "UNPACKER-INPUT",
             "NO-ANTIBOT-MODULE"
-          ]
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -364,7 +391,8 @@
           "lean_expr": "writable(this_, 25) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "OBJECT-CUnpacker"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "reset",
@@ -372,7 +400,8 @@
           "lean_expr": "initialized(this_, 24 + 1)",
           "assumption_ids": [
             "UNPACKER-RESET"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "position",
@@ -380,7 +409,8 @@
           "lean_expr": "u8(this_ + 24) ≤ 1 ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ 0 ≤ distance(ptr(this_ + 8), ptr(this_ + 16)) ∧ distance(ptr(this_), ptr(this_ + 16)) ≤ 2147483647",
           "assumption_ids": [
             "UNPACKER-STATE"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "bytes",
@@ -388,7 +418,8 @@
           "lean_expr": "plain(ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ writable(ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ separate(this_, 32, ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16)))",
           "assumption_ids": [
             "UNPACKER-LIFETIME"
-          ]
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -408,7 +439,8 @@
           "lean_expr": "writable(this_, 25) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "OBJECT-CUnpacker"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "reset",
@@ -416,7 +448,8 @@
           "lean_expr": "initialized(this_, 24 + 1)",
           "assumption_ids": [
             "UNPACKER-RESET"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "position",
@@ -424,7 +457,8 @@
           "lean_expr": "u8(this_ + 24) ≤ 1 ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ 0 ≤ distance(ptr(this_ + 8), ptr(this_ + 16)) ∧ distance(ptr(this_), ptr(this_ + 16)) ≤ 2147483647",
           "assumption_ids": [
             "UNPACKER-STATE"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "bytes",
@@ -432,7 +466,8 @@
           "lean_expr": "plain(ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ writable(ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ separate(this_, 32, ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16)))",
           "assumption_ids": [
             "UNPACKER-LIFETIME"
-          ]
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -452,7 +487,8 @@
           "lean_expr": "writable(this_, 25) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "OBJECT-CUnpacker"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "reset",
@@ -460,7 +496,8 @@
           "lean_expr": "initialized(this_, 24 + 1)",
           "assumption_ids": [
             "UNPACKER-RESET"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "position",
@@ -468,7 +505,8 @@
           "lean_expr": "u8(this_ + 24) ≤ 1 ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ 0 ≤ distance(ptr(this_ + 8), ptr(this_ + 16)) ∧ distance(ptr(this_), ptr(this_ + 16)) ≤ 2147483647",
           "assumption_ids": [
             "UNPACKER-STATE"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "bytes",
@@ -476,7 +514,8 @@
           "lean_expr": "plain(ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ writable(ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ separate(this_, 32, ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16)))",
           "assumption_ids": [
             "UNPACKER-LIFETIME"
-          ]
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -496,7 +535,8 @@
           "lean_expr": "writable(this_, 25) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "OBJECT-CUnpacker"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "reset",
@@ -504,7 +544,8 @@
           "lean_expr": "initialized(this_, 24 + 1)",
           "assumption_ids": [
             "UNPACKER-RESET"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "position",
@@ -512,7 +553,8 @@
           "lean_expr": "u8(this_ + 24) ≤ 1 ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ 0 ≤ distance(ptr(this_ + 8), ptr(this_ + 16)) ∧ distance(ptr(this_), ptr(this_ + 16)) ≤ 2147483647",
           "assumption_ids": [
             "UNPACKER-STATE"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "bytes",
@@ -520,7 +562,8 @@
           "lean_expr": "plain(ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ writable(ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ separate(this_, 32, ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16)))",
           "assumption_ids": [
             "UNPACKER-LIFETIME"
-          ]
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -540,7 +583,8 @@
           "lean_expr": "writable(this_, 25) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "OBJECT-CUnpacker"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "reset",
@@ -548,7 +592,8 @@
           "lean_expr": "initialized(this_, 24 + 1)",
           "assumption_ids": [
             "UNPACKER-RESET"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "position",
@@ -556,7 +601,8 @@
           "lean_expr": "u8(this_ + 24) ≤ 1 ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ 0 ≤ distance(ptr(this_ + 8), ptr(this_ + 16)) ∧ distance(ptr(this_), ptr(this_ + 16)) ≤ 2147483647",
           "assumption_ids": [
             "UNPACKER-STATE"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "bytes",
@@ -564,7 +610,8 @@
           "lean_expr": "plain(ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ writable(ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ separate(this_, 32, ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16)))",
           "assumption_ids": [
             "UNPACKER-LIFETIME"
-          ]
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -584,7 +631,8 @@
           "lean_expr": "writable(this_, 25) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "OBJECT-CUnpacker"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "reset",
@@ -592,7 +640,8 @@
           "lean_expr": "initialized(this_, 24 + 1)",
           "assumption_ids": [
             "UNPACKER-RESET"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "position",
@@ -600,7 +649,8 @@
           "lean_expr": "u8(this_ + 24) ≤ 1 ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ 0 ≤ distance(ptr(this_ + 8), ptr(this_ + 16)) ∧ distance(ptr(this_), ptr(this_ + 16)) ≤ 2147483647",
           "assumption_ids": [
             "UNPACKER-STATE"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "bytes",
@@ -608,7 +658,8 @@
           "lean_expr": "plain(ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ writable(ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ separate(this_, 32, ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16)))",
           "assumption_ids": [
             "UNPACKER-LIFETIME"
-          ]
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -628,7 +679,8 @@
           "lean_expr": "readable(this_, 33) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "OBJECT-CAbstractPacker"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "buffer",
@@ -636,7 +688,8 @@
           "lean_expr": "u64(this_ + 8) ≤ 2147483647 ∧ writable(ptr(this_), u64(this_ + 8)) ∧ separate(this_, 32 + 1, ptr(this_), u64(this_ + 8))",
           "assumption_ids": [
             "PACKER-LIFETIME"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "reset",
@@ -644,7 +697,8 @@
           "lean_expr": "initialized(this_ + 16, 32 + 1 - 16)",
           "assumption_ids": [
             "PACKER-RESET"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "position",
@@ -652,7 +706,8 @@
           "lean_expr": "u8(this_ + 32) ≤ 1 ∧ ptr(this_ + 24) = ptr(this_) + u64(this_ + 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ 0 ≤ distance(ptr(this_ + 16), ptr(this_ + 24))",
           "assumption_ids": [
             "PACKER-STATE"
-          ]
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -672,7 +727,8 @@
           "lean_expr": "readable(this_, 33) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "OBJECT-CAbstractPacker"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "buffer",
@@ -680,7 +736,8 @@
           "lean_expr": "u64(this_ + 8) ≤ 2147483647 ∧ writable(ptr(this_), u64(this_ + 8)) ∧ separate(this_, 32 + 1, ptr(this_), u64(this_ + 8))",
           "assumption_ids": [
             "PACKER-LIFETIME"
-          ]
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -700,7 +757,8 @@
           "lean_expr": "readable(this_, 33) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "OBJECT-CAbstractPacker"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "reset",
@@ -708,7 +766,8 @@
           "lean_expr": "initialized(this_ + 16, 32 + 1 - 16)",
           "assumption_ids": [
             "PACKER-RESET"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "position",
@@ -716,7 +775,8 @@
           "lean_expr": "u8(this_ + 32) ≤ 1 ∧ ptr(this_ + 24) = ptr(this_) + u64(this_ + 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ 0 ≤ distance(ptr(this_ + 16), ptr(this_ + 24))",
           "assumption_ids": [
             "PACKER-STATE"
-          ]
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -736,7 +796,8 @@
           "lean_expr": "writable(this_, 2081) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "OBJECT-CPacker"
-          ]
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -756,7 +817,8 @@
           "lean_expr": "readable(this_, 25) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "OBJECT-CUnpacker"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "reset",
@@ -764,7 +826,8 @@
           "lean_expr": "initialized(this_, 24 + 1)",
           "assumption_ids": [
             "UNPACKER-RESET"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "position",
@@ -772,7 +835,8 @@
           "lean_expr": "u8(this_ + 24) ≤ 1 ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ 0 ≤ distance(ptr(this_ + 8), ptr(this_ + 16)) ∧ distance(ptr(this_), ptr(this_ + 16)) ≤ 2147483647",
           "assumption_ids": [
             "UNPACKER-STATE"
-          ]
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -792,7 +856,8 @@
           "lean_expr": "readable(this_, 25) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "OBJECT-CUnpacker"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "reset",
@@ -800,7 +865,8 @@
           "lean_expr": "initialized(this_, 24 + 1)",
           "assumption_ids": [
             "UNPACKER-RESET"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "position",
@@ -808,7 +874,8 @@
           "lean_expr": "u8(this_ + 24) ≤ 1 ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ 0 ≤ distance(ptr(this_ + 8), ptr(this_ + 16)) ∧ distance(ptr(this_), ptr(this_ + 16)) ≤ 2147483647",
           "assumption_ids": [
             "UNPACKER-STATE"
-          ]
+          ],
+          "confirms_only": false
         }
       ]
     },
@@ -828,7 +895,8 @@
           "lean_expr": "readable(this_, 25) ∧ aligned(this_, 8)",
           "assumption_ids": [
             "OBJECT-CUnpacker"
-          ]
+          ],
+          "confirms_only": false
         },
         {
           "precondition_id": "reset",
@@ -836,7 +904,8 @@
           "lean_expr": "initialized(this_, 24 + 1)",
           "assumption_ids": [
             "UNPACKER-RESET"
-          ]
+          ],
+          "confirms_only": false
         }
       ]
     }
@@ -872,9 +941,10 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12CVariableInt4PackEPhii",
-          "sha256": "a0ec93d2d15b17eb8578cd41de89ce09b715be327b4101976034fbd49312768f"
+          "sha256": "baaacdddd0e0404cc2b7c90c6fa429d578007983dcd3774c148b71d8c22b4140"
         }
-      ]
+      ],
+      "keepers": null
     },
     {
       "assumption_id": "UNPACK-BYTES",
@@ -893,9 +963,10 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12CVariableInt6UnpackEPKhPii",
-          "sha256": "ed985e772f50fa049764a2aa1850994b7afd59d62da4336fd757f7c27d3397b3"
+          "sha256": "b260392f1630245a26d5171a781730243a667b005e7e156ae8dba5e7db570cfc"
         }
-      ]
+      ],
+      "keepers": null
     },
     {
       "assumption_id": "UNPACK-RESULT",
@@ -914,9 +985,10 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12CVariableInt6UnpackEPKhPii",
-          "sha256": "ed985e772f50fa049764a2aa1850994b7afd59d62da4336fd757f7c27d3397b3"
+          "sha256": "b260392f1630245a26d5171a781730243a667b005e7e156ae8dba5e7db570cfc"
         }
-      ]
+      ],
+      "keepers": null
     },
     {
       "assumption_id": "CONVERSION-BUFFERS",
@@ -936,19 +1008,20 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12CVariableInt10DecompressEPKviPvi",
-          "sha256": "16b76d1bf27f570498fbf2d193f4e3148d0366c6bab175edc87cb02eb8e65a68"
+          "sha256": "a06fa9c64006f9ffa82fbf59c562cb099254e285ba54ba301065447885b5d0c1"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12CVariableInt8CompressEPKviPvi",
-          "sha256": "010d0fb25ad6ca0f46954d5441505accbe0c8ad66a5ef846c8cbb301a533b562"
+          "sha256": "c9afc1f3d82a0107d36671497b2a7ff084350cef0508086ac6db97a45ecdf50d"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN13CDemoRecorder5WriteEiPKvi",
-          "sha256": "8f3ee7af349a8a337b3cc30baf96bca29e44706ff5700de05c722498e327d1fa"
+          "sha256": "134b07ed685024ade8d5529e8e607b1c5612a773193acdfbda3c5dd646eb6e7e"
         }
-      ]
+      ],
+      "keepers": null
     },
     {
       "assumption_id": "COMPRESS-INTEGERS",
@@ -968,14 +1041,15 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12CVariableInt8CompressEPKviPvi",
-          "sha256": "010d0fb25ad6ca0f46954d5441505accbe0c8ad66a5ef846c8cbb301a533b562"
+          "sha256": "c9afc1f3d82a0107d36671497b2a7ff084350cef0508086ac6db97a45ecdf50d"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN13CDemoRecorder5WriteEiPKvi",
-          "sha256": "8f3ee7af349a8a337b3cc30baf96bca29e44706ff5700de05c722498e327d1fa"
+          "sha256": "134b07ed685024ade8d5529e8e607b1c5612a773193acdfbda3c5dd646eb6e7e"
         }
-      ]
+      ],
+      "keepers": null
     },
     {
       "assumption_id": "DECOMPRESS-INTEGERS",
@@ -994,9 +1068,10 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12CVariableInt10DecompressEPKviPvi",
-          "sha256": "16b76d1bf27f570498fbf2d193f4e3148d0366c6bab175edc87cb02eb8e65a68"
+          "sha256": "a06fa9c64006f9ffa82fbf59c562cb099254e285ba54ba301065447885b5d0c1"
         }
-      ]
+      ],
+      "keepers": null
     },
     {
       "assumption_id": "UNPACKER-INPUT",
@@ -1018,14 +1093,15 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker5ResetEPKvi",
-          "sha256": "90ca684ac3978c5a680a17e0c7a8523c251730613a7e21e28ee1ab8289749e14"
+          "sha256": "e062870ac479de317d892b716a4a6383ebc1a06d17daf64bea9b54cd51a28854"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN10CNetServer4RecvEP9CNetChunkPi",
-          "sha256": "acc6daddb486c97f257c667844d5dc480ef1eb7d153ba05e7b7e84cc3ca74a8f"
+          "sha256": "51d783ac1d51f1df3611c2c870fb9b39eb330f20efea5caca4aa9fa9e06e47d2"
         }
-      ]
+      ],
+      "keepers": null
     },
     {
       "assumption_id": "NO-ANTIBOT-MODULE",
@@ -1045,9 +1121,10 @@
         {
           "kind": "function_closure",
           "subject": "_ZN8CAntibot29OnEngineSimulateClientMessageEPiPviS0_S0_",
-          "sha256": "c1729a9102ed3d6f9e92d341544fd8b1405ca7fbd04352d56fc3af1f8b546742"
+          "sha256": "a4a41d40d70efbd7eb77f9417a0272cc2309878d6f219072ea323355ea5dff9f"
         }
-      ]
+      ],
+      "keepers": null
     },
     {
       "assumption_id": "UNPACKER-RESET",
@@ -1069,49 +1146,50 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker15GetIntOrDefaultEi",
-          "sha256": "8bd5b9904bd7dc94b5fb6db7ddb9aeac3ed0a45f09eee83cc60153128030cdad"
+          "sha256": "743803de8867cb2e67cca0c5bbfdd3a4785eb4f8e531be06e07489e3d12a50a7"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker18GetUncompressedIntEv",
-          "sha256": "fbfcc6b8594d7940a8d598d63986fe109ed4ea203ac4d53c237d6073242b9870"
+          "sha256": "dac6c4932d49e817986efe6e716b8e8431fe0ef5f35fa50afa74247eadc964db"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker27GetUncompressedIntOrDefaultEi",
-          "sha256": "3f83ca6873f8a4db20a4985c051f1bba391a07ca637cbce4b545ed9d0c650ffb"
+          "sha256": "2885577a8c12050cb9b2ff92d2adf110f928988d75edae53714591172f9805bd"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker6GetIntEv",
-          "sha256": "7028149ccc5ad6fa60dd0130254a103e3aa574c4f4bc0c888b26be42230a0061"
+          "sha256": "c4f5f950d99b81f6485d8499437b8d8232cfb8ffe4aad8c3d9e6abf611f8e68f"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker6GetRawEi",
-          "sha256": "9004b67d0898c3435c9f0acb41aa26364febba923161282bf72819cae0231433"
+          "sha256": "2b16440d9de8347d645e5f5d22ee33210a92f5946575ee93d024d633ab3aebf2"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker9GetStringEi",
-          "sha256": "4a8adf53623a298d435d5e80b1f46bef0ebaf08454ef332e14664007c6b4d851"
+          "sha256": "4736460297fcdafaa567679e53f6106337ad875484cefa85f8191fe30d15a0b8"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CUnpacker12CompleteDataEv",
-          "sha256": "a3b29f71f4c8268573e939daac8a64b94f60123ce0644faf50413186a38ac09a"
+          "sha256": "e3e659e25edc014d78aa32a7b281198ff525c96c94e4db1e57a1c41ece024b44"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CUnpacker12CompleteSizeEv",
-          "sha256": "6d7c92cda96daa6041aa2bac0cd6b57dfba98101fd80a6d14d2f8dd2da632003"
+          "sha256": "3460f9ecbeaac7594774f7d6d021a7ba06005701ea5221fb440b143880586cd4"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CUnpacker5ErrorEv",
-          "sha256": "95da556474826d65009208af61dae695241489f538c6a5215114336022369605"
+          "sha256": "af4aabf38176477f8764d50e3cc1948e569c173fe2cad291b2dcf36274ed95d7"
         }
-      ]
+      ],
+      "keepers": null
     },
     {
       "assumption_id": "UNPACKER-LIFETIME",
@@ -1132,39 +1210,40 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker15GetIntOrDefaultEi",
-          "sha256": "8bd5b9904bd7dc94b5fb6db7ddb9aeac3ed0a45f09eee83cc60153128030cdad"
+          "sha256": "743803de8867cb2e67cca0c5bbfdd3a4785eb4f8e531be06e07489e3d12a50a7"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker18GetUncompressedIntEv",
-          "sha256": "fbfcc6b8594d7940a8d598d63986fe109ed4ea203ac4d53c237d6073242b9870"
+          "sha256": "dac6c4932d49e817986efe6e716b8e8431fe0ef5f35fa50afa74247eadc964db"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker27GetUncompressedIntOrDefaultEi",
-          "sha256": "3f83ca6873f8a4db20a4985c051f1bba391a07ca637cbce4b545ed9d0c650ffb"
+          "sha256": "2885577a8c12050cb9b2ff92d2adf110f928988d75edae53714591172f9805bd"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker6GetIntEv",
-          "sha256": "7028149ccc5ad6fa60dd0130254a103e3aa574c4f4bc0c888b26be42230a0061"
+          "sha256": "c4f5f950d99b81f6485d8499437b8d8232cfb8ffe4aad8c3d9e6abf611f8e68f"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker6GetRawEi",
-          "sha256": "9004b67d0898c3435c9f0acb41aa26364febba923161282bf72819cae0231433"
+          "sha256": "2b16440d9de8347d645e5f5d22ee33210a92f5946575ee93d024d633ab3aebf2"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker9GetStringEi",
-          "sha256": "4a8adf53623a298d435d5e80b1f46bef0ebaf08454ef332e14664007c6b4d851"
+          "sha256": "4736460297fcdafaa567679e53f6106337ad875484cefa85f8191fe30d15a0b8"
         }
-      ]
+      ],
+      "keepers": null
     },
     {
       "assumption_id": "UNPACKER-STATE",
       "kind": "data_invariant",
-      "statement": "The class keeps this fact: start ≤ current ≤ end, all three point into the same buffer or just past its end, start and end are at most 2 GiB apart, and the error flag is 0 or 1. It holds when Reset returns. If it holds before a call of any other method, it holds after that call. Start and end are those that Reset stored for the live buffer it was given. In this build, only these functions write CUnpacker.m_pStart, CUnpacker.m_pCurrent, CUnpacker.m_pEnd, CUnpacker.m_Error: CUnpacker::Reset (packer.cpp:96), CUnpacker::GetInt (packer.cpp:104), CUnpacker::GetUncompressedInt (packer.cpp:139), CUnpacker::GetString (packer.cpp:169), CUnpacker::GetRaw (packer.cpp:206).",
+      "statement": "The class keeps this fact: start ≤ current ≤ end, all three point into the same buffer or just past its end, start and end are at most 2 GiB apart, and the error flag is 0 or 1. It holds when Reset returns. If it holds before a call of any other method, it holds after that call. Start and end are those that Reset stored for the live buffer it was given. In this build, only these functions write CUnpacker.m_pStart, CUnpacker.m_pCurrent, CUnpacker.m_pEnd, CUnpacker.m_Error through a pointer, reference or object of the class: CUnpacker::Reset (packer.cpp:96), CUnpacker::GetInt (packer.cpp:104), CUnpacker::GetUncompressedInt (packer.cpp:139), CUnpacker::GetString (packer.cpp:169), CUnpacker::GetRaw (packer.cpp:206).",
       "guarantor": "component_owner",
       "guarantor_detail": "Reset stores the buffer's start, start plus an `int`, and a cleared flag (packer.cpp:96-102). The getters only move the current position, forward and no further than the end, and only set the flag (packer.cpp:104-222). The four fields are private, and the class has no friend and no subclass (packer.h:53-79).",
       "formal_role": "hypothesis",
@@ -1178,9 +1257,30 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "a8f5e6ee8b55ba7e2d2cd762e1637d8d8b271489cf576a35cadfddb4aac9c004"
+          "sha256": "0952685f2eb7072e3b87824ffffd0a42761bc854e2c695ac98716f0b40402fa1"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "CUnpacker"
+        ],
+        "established_by": [
+          "CUnpacker.Reset:6214f845f5"
+        ],
+        "kept_by": [
+          "CUnpacker.GetInt:6ca4ed891a",
+          "CUnpacker.GetIntOrDefault:6d4890e5c1",
+          "CUnpacker.GetUncompressedInt:ce2ba7ad80",
+          "CUnpacker.GetUncompressedIntOrDefault:c7d99da1b5",
+          "CUnpacker.GetString:869ff499c3",
+          "CUnpacker.GetRaw:51ac302703",
+          "CUnpacker.Error:f95120f315",
+          "CUnpacker.CompleteSize:e3a29ca4cc",
+          "CUnpacker.CompleteData:6d03328961"
+        ],
+        "ended_by": [],
+        "wordings": []
+      }
     },
     {
       "assumption_id": "PACKER-BUFFER",
@@ -1199,9 +1299,10 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN15CAbstractPackerC2EPhm",
-          "sha256": "268aa237057a5b47719eba84a458240b7e3403178083e1f4d4139a2a808d2116"
+          "sha256": "a7705a822b14ab9f27a74190b02ac0c9b281998752fed0c3bfb151c657132d0e"
         }
-      ]
+      ],
+      "keepers": null
     },
     {
       "assumption_id": "PACKER-LIFETIME",
@@ -1220,39 +1321,40 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN15CAbstractPacker5ResetEv",
-          "sha256": "ca8fbe7ca674090fbcea9446829b32a3ff2780fa7931a126c7c597e95ddbbf74"
+          "sha256": "9d6daaafeaad150db37860a8c3b121dfec756365b7cb0777f325a6359589403b"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15CAbstractPacker6AddIntEi",
-          "sha256": "da9f8dc3ae889b758b9f0d4286a09689e1547452b6c250d4606e0c4f6a47de59"
+          "sha256": "3709601bd1b35e3f18d4fb83b0e8679e941400c9a266fad11ab381796bbd1cf0"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15CAbstractPacker6AddRawEPKvi",
-          "sha256": "0462a72cd13c15c5078d38dbfa76383cb1b826bf9b9c3375611f3c9e9023ed6c"
+          "sha256": "11a16a70ed56b7cdd9057448253fb89e64184f0895187c194599a05b5def2b07"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15CAbstractPacker9AddStringEPKcib",
-          "sha256": "b506d64b49dfa2f6e0f1981fe86ad0a412bffb88f20f300a808d7cb0e8a849e0"
+          "sha256": "158b5857470e269b73cf24f5377797537aa80ea321e6f92d59725d5a4472be25"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15CAbstractPackerC2EPhm",
-          "sha256": "268aa237057a5b47719eba84a458240b7e3403178083e1f4d4139a2a808d2116"
+          "sha256": "a7705a822b14ab9f27a74190b02ac0c9b281998752fed0c3bfb151c657132d0e"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK15CAbstractPacker4DataEv",
-          "sha256": "5ee8739c3ad159aa09234cc63c8fa764c50ae253fa6568b9e51f10becd2a15e3"
+          "sha256": "06dc7cb310da262adadb356a98657cb6912fec3222e3612ac5b08bc67977ffa2"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK15CAbstractPacker4SizeEv",
-          "sha256": "6405766215815ab757b975fe7bb5359e9ed5adaa0232907d910acf7c60874caa"
+          "sha256": "4027a6dff288135ad538bcfb9099b9a76e6cb23d5257113c51e1d785d89bcabf"
         }
-      ]
+      ],
+      "keepers": null
     },
     {
       "assumption_id": "PACKER-RESET",
@@ -1273,34 +1375,35 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN15CAbstractPacker6AddIntEi",
-          "sha256": "da9f8dc3ae889b758b9f0d4286a09689e1547452b6c250d4606e0c4f6a47de59"
+          "sha256": "3709601bd1b35e3f18d4fb83b0e8679e941400c9a266fad11ab381796bbd1cf0"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15CAbstractPacker6AddRawEPKvi",
-          "sha256": "0462a72cd13c15c5078d38dbfa76383cb1b826bf9b9c3375611f3c9e9023ed6c"
+          "sha256": "11a16a70ed56b7cdd9057448253fb89e64184f0895187c194599a05b5def2b07"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15CAbstractPacker9AddStringEPKcib",
-          "sha256": "b506d64b49dfa2f6e0f1981fe86ad0a412bffb88f20f300a808d7cb0e8a849e0"
+          "sha256": "158b5857470e269b73cf24f5377797537aa80ea321e6f92d59725d5a4472be25"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK15CAbstractPacker4SizeEv",
-          "sha256": "6405766215815ab757b975fe7bb5359e9ed5adaa0232907d910acf7c60874caa"
+          "sha256": "4027a6dff288135ad538bcfb9099b9a76e6cb23d5257113c51e1d785d89bcabf"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK15CAbstractPacker5ErrorEv",
-          "sha256": "64d517005eac73ce2fa6a37d23308fdf6729776d1ea7fa3e03aebefc61bc8695"
+          "sha256": "e213b28baac574f517be0f2f025e5b03f759385d0cfae0351f786b0e40f80b58"
         }
-      ]
+      ],
+      "keepers": null
     },
     {
       "assumption_id": "PACKER-STATE",
       "kind": "data_invariant",
-      "statement": "The class keeps this fact: buffer ≤ current ≤ end, the end is the buffer plus its size, and the error flag is 0 or 1. It holds when Reset returns, and AddInt keeps it. AddRaw keeps it if `Size` is not negative, and AddString if at least one byte of the buffer is free when it is called. The buffer and its size are those that the constructor stored. In this build, only these functions write CAbstractPacker.m_pBuffer, CAbstractPacker.m_BufferSize, CAbstractPacker.m_pCurrent, CAbstractPacker.m_pEnd, CAbstractPacker.m_Error: CAbstractPacker::CAbstractPacker (packer.cpp:10), CAbstractPacker::Reset (packer.cpp:16), CAbstractPacker::AddInt (packer.cpp:23), CAbstractPacker::AddString (packer.cpp:37), CAbstractPacker::AddRaw (packer.cpp:81).",
+      "statement": "The class keeps this fact: buffer ≤ current ≤ end, the end is the buffer plus its size, and the error flag is 0 or 1. It holds when Reset returns, and AddInt keeps it. AddRaw keeps it if `Size` is not negative, and AddString if at least one byte of the buffer is free when it is called. The buffer and its size are those that the constructor stored. In this build, only these functions write CAbstractPacker.m_pBuffer, CAbstractPacker.m_BufferSize, CAbstractPacker.m_pCurrent, CAbstractPacker.m_pEnd, CAbstractPacker.m_Error through a pointer, reference or object of the class: CAbstractPacker::CAbstractPacker (packer.cpp:10), CAbstractPacker::Reset (packer.cpp:16), CAbstractPacker::AddInt (packer.cpp:23), CAbstractPacker::AddString (packer.cpp:37), CAbstractPacker::AddRaw (packer.cpp:81).",
       "guarantor": "component_owner",
       "guarantor_detail": "The constructor stores the buffer and its size in const fields (packer.cpp:10-14), and Reset sets the other three (packer.cpp:16-21). The Add methods compare with the end before they move the position forward (packer.cpp:23-94). All fields are private, so the two subclasses cannot write them either (packer.h:11-32).",
       "formal_role": "hypothesis",
@@ -1314,9 +1417,31 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "a8f5e6ee8b55ba7e2d2cd762e1637d8d8b271489cf576a35cadfddb4aac9c004"
+          "sha256": "0952685f2eb7072e3b87824ffffd0a42761bc854e2c695ac98716f0b40402fa1"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "CAbstractPacker",
+          "CPacker"
+        ],
+        "established_by": [
+          "CAbstractPacker.Reset:e4cf5d6626"
+        ],
+        "kept_by": [
+          "CAbstractPacker.AddInt:c9e7f02842",
+          "CAbstractPacker.AddString:182a0b46d5",
+          "CAbstractPacker.AddRaw:05f1bdc5b2",
+          "CAbstractPacker.Size:d4479b4a42",
+          "CAbstractPacker.Data:55eefd7821",
+          "CAbstractPacker.Error:daa316ffc9"
+        ],
+        "ended_by": [
+          "CAbstractPacker.CAbstractPacker:ddbcded241",
+          "CPacker.CPacker:dec3f88f27"
+        ],
+        "wordings": []
+      }
     },
     {
       "assumption_id": "ADDED-STRING",
@@ -1336,9 +1461,10 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN15CAbstractPacker9AddStringEPKcib",
-          "sha256": "b506d64b49dfa2f6e0f1981fe86ad0a412bffb88f20f300a808d7cb0e8a849e0"
+          "sha256": "158b5857470e269b73cf24f5377797537aa80ea321e6f92d59725d5a4472be25"
         }
-      ]
+      ],
+      "keepers": null
     },
     {
       "assumption_id": "ADDED-DATA",
@@ -1359,9 +1485,10 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN15CAbstractPacker6AddRawEPKvi",
-          "sha256": "0462a72cd13c15c5078d38dbfa76383cb1b826bf9b9c3375611f3c9e9023ed6c"
+          "sha256": "11a16a70ed56b7cdd9057448253fb89e64184f0895187c194599a05b5def2b07"
         }
-      ]
+      ],
+      "keepers": null
     },
     {
       "assumption_id": "OBJECT-CAbstractPacker",
@@ -1377,44 +1504,45 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN15CAbstractPacker5ResetEv",
-          "sha256": "ca8fbe7ca674090fbcea9446829b32a3ff2780fa7931a126c7c597e95ddbbf74"
+          "sha256": "9d6daaafeaad150db37860a8c3b121dfec756365b7cb0777f325a6359589403b"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15CAbstractPacker6AddIntEi",
-          "sha256": "da9f8dc3ae889b758b9f0d4286a09689e1547452b6c250d4606e0c4f6a47de59"
+          "sha256": "3709601bd1b35e3f18d4fb83b0e8679e941400c9a266fad11ab381796bbd1cf0"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15CAbstractPacker6AddRawEPKvi",
-          "sha256": "0462a72cd13c15c5078d38dbfa76383cb1b826bf9b9c3375611f3c9e9023ed6c"
+          "sha256": "11a16a70ed56b7cdd9057448253fb89e64184f0895187c194599a05b5def2b07"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15CAbstractPacker9AddStringEPKcib",
-          "sha256": "b506d64b49dfa2f6e0f1981fe86ad0a412bffb88f20f300a808d7cb0e8a849e0"
+          "sha256": "158b5857470e269b73cf24f5377797537aa80ea321e6f92d59725d5a4472be25"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN15CAbstractPackerC2EPhm",
-          "sha256": "268aa237057a5b47719eba84a458240b7e3403178083e1f4d4139a2a808d2116"
+          "sha256": "a7705a822b14ab9f27a74190b02ac0c9b281998752fed0c3bfb151c657132d0e"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK15CAbstractPacker4DataEv",
-          "sha256": "5ee8739c3ad159aa09234cc63c8fa764c50ae253fa6568b9e51f10becd2a15e3"
+          "sha256": "06dc7cb310da262adadb356a98657cb6912fec3222e3612ac5b08bc67977ffa2"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK15CAbstractPacker4SizeEv",
-          "sha256": "6405766215815ab757b975fe7bb5359e9ed5adaa0232907d910acf7c60874caa"
+          "sha256": "4027a6dff288135ad538bcfb9099b9a76e6cb23d5257113c51e1d785d89bcabf"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK15CAbstractPacker5ErrorEv",
-          "sha256": "64d517005eac73ce2fa6a37d23308fdf6729776d1ea7fa3e03aebefc61bc8695"
+          "sha256": "e213b28baac574f517be0f2f025e5b03f759385d0cfae0351f786b0e40f80b58"
         }
-      ]
+      ],
+      "keepers": null
     },
     {
       "assumption_id": "OBJECT-CUnpacker",
@@ -1430,54 +1558,55 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker15GetIntOrDefaultEi",
-          "sha256": "8bd5b9904bd7dc94b5fb6db7ddb9aeac3ed0a45f09eee83cc60153128030cdad"
+          "sha256": "743803de8867cb2e67cca0c5bbfdd3a4785eb4f8e531be06e07489e3d12a50a7"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker18GetUncompressedIntEv",
-          "sha256": "fbfcc6b8594d7940a8d598d63986fe109ed4ea203ac4d53c237d6073242b9870"
+          "sha256": "dac6c4932d49e817986efe6e716b8e8431fe0ef5f35fa50afa74247eadc964db"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker27GetUncompressedIntOrDefaultEi",
-          "sha256": "3f83ca6873f8a4db20a4985c051f1bba391a07ca637cbce4b545ed9d0c650ffb"
+          "sha256": "2885577a8c12050cb9b2ff92d2adf110f928988d75edae53714591172f9805bd"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker5ResetEPKvi",
-          "sha256": "90ca684ac3978c5a680a17e0c7a8523c251730613a7e21e28ee1ab8289749e14"
+          "sha256": "e062870ac479de317d892b716a4a6383ebc1a06d17daf64bea9b54cd51a28854"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker6GetIntEv",
-          "sha256": "7028149ccc5ad6fa60dd0130254a103e3aa574c4f4bc0c888b26be42230a0061"
+          "sha256": "c4f5f950d99b81f6485d8499437b8d8232cfb8ffe4aad8c3d9e6abf611f8e68f"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker6GetRawEi",
-          "sha256": "9004b67d0898c3435c9f0acb41aa26364febba923161282bf72819cae0231433"
+          "sha256": "2b16440d9de8347d645e5f5d22ee33210a92f5946575ee93d024d633ab3aebf2"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN9CUnpacker9GetStringEi",
-          "sha256": "4a8adf53623a298d435d5e80b1f46bef0ebaf08454ef332e14664007c6b4d851"
+          "sha256": "4736460297fcdafaa567679e53f6106337ad875484cefa85f8191fe30d15a0b8"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CUnpacker12CompleteDataEv",
-          "sha256": "a3b29f71f4c8268573e939daac8a64b94f60123ce0644faf50413186a38ac09a"
+          "sha256": "e3e659e25edc014d78aa32a7b281198ff525c96c94e4db1e57a1c41ece024b44"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CUnpacker12CompleteSizeEv",
-          "sha256": "6d7c92cda96daa6041aa2bac0cd6b57dfba98101fd80a6d14d2f8dd2da632003"
+          "sha256": "3460f9ecbeaac7594774f7d6d021a7ba06005701ea5221fb440b143880586cd4"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CUnpacker5ErrorEv",
-          "sha256": "95da556474826d65009208af61dae695241489f538c6a5215114336022369605"
+          "sha256": "af4aabf38176477f8764d50e3cc1948e569c173fe2cad291b2dcf36274ed95d7"
         }
-      ]
+      ],
+      "keepers": null
     },
     {
       "assumption_id": "OBJECT-CPacker",
@@ -1493,15 +1622,47 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN7CPackerC2Ev",
-          "sha256": "637922124f01b2dbe01f5da0f006f7b7816889c852378330ad6a2007c1da6a10"
+          "sha256": "5dd628ead2e37b49c54b1c8e13baa3c92062958ee8ba045d535f02dafec4b27e"
         }
-      ]
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "external:dbg_assert_imp",
+      "kind": "library_behavior",
+      "statement": "It logs the failed condition, calls the registered handler if there is one, and stops the process.",
+      "guarantor": "library",
+      "guarantor_detail": "src/base/dbg.cpp:21-50 ends with `__builtin_trap`. `dbg_assert` is active in every build type (src/base/dbg.h:27), so a failed check is an intended stop and nothing after it runs.",
+      "formal_role": "ambient",
+      "lean_expr": null,
+      "origin": "model",
+      "source_refs": [
+        "src/base/dbg.cpp:21-50",
+        "src/base/dbg.h:27-34"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "dbg_assert_imp",
+          "sha256": "3889b1cb7384d948a3aa53c10bf39c4cccdd1f29c644e59e869a5a033d3a7546"
+        },
+        {
+          "kind": "library",
+          "subject": "dbg_assert_imp",
+          "sha256": "3889b1cb7384d948a3aa53c10bf39c4cccdd1f29c644e59e869a5a033d3a7546"
+        }
+      ],
+      "keepers": null
     }
   ],
   "exclusions": [
     {
-      "subject": "Calls that only the DDNet client makes",
-      "reason": "This contract describes the dedicated server. The client's files are not compiled here, so a condition on callers is checked against the server's callers and the demo code only."
+      "subject": "Callers in the game client and in the tools",
+      "reason": "Dedicated server only: what this contract says about callers covers the dedicated server and no other program. The game client and the tools of DDNet also use the UDP code, but they are not compiled here."
+    },
+    {
+      "subject": "Limits on arguments that no condition states",
+      "reason": "The conditions state only what was checked in the source. An argument, or a part of one, that no condition mentions may have any value."
     },
     {
       "subject": "Inline functions of the UDP headers that no file of the server calls",
@@ -1523,5 +1684,7 @@
       "subject": "How much of a packer's buffer is free when something is added",
       "reason": "Not established from the source, so no condition mentions it."
     }
-  ]
+  ],
+  "differences": [],
+  "programs": []
 }

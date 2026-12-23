@@ -24,7 +24,7 @@ class E:
 
     @property
     def atom(self) -> bool:
-        return self.op in ("var", "const", "null") or (self.op == "glob" and not self.data[1])
+        return self.op in ("var", "const", "null", "code") or (self.op == "glob" and not self.data[1])
 
 
 def var(name: str, ty: Ty) -> E:
@@ -97,7 +97,7 @@ def mk(op: str, ty: Ty, *args: E, data: Any = None) -> E:
         return const(signed(a.data, width(a.ty)), "Z")
     if op == "ite" and a is not None and a.op == "const":
         return args[1] if a.data else args[2]
-    if op == "isnull" and a is not None and a.op in ("null", "glob"):
+    if op == "isnull" and a is not None and a.op in ("null", "glob", "code"):
         return const(int(a.op == "null"), "b")
     if op == "proj" and a is not None and a.op == "tuple":
         return a.args[data]

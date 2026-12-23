@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 
 from appsec_review.lean.extract.leanprint import LeanModule
@@ -109,6 +109,17 @@ def native_shims(entries: Sequence[tuple[Function, Layout]]) -> str:
         texts.append(text)
         rows.append(row)
     return "\n".join([*texts, "static const LxFunction lx_functions[] = {", ",\n".join(rows), "};", ""])
+
+
+def native_symbols(names: Mapping[str, str]) -> str:
+    """C++ text of the table with the address of each symbol, by the name a model prints for it.
+
+    A symbol that the native build lacks has address 0."""
+    lines, rows = [], []
+    for n, (name, symbol) in enumerate(sorted(names.items())):
+        lines.append(f'extern "C" __attribute__((weak)) const char lx_s{n}[] __asm__("{symbol}");')
+        rows.append(f'{{"{name}", lx_s{n}}}')
+    return "\n".join([*lines, "static const LxSymbol lx_symbols[] = {", ",\n".join([*rows, "{nullptr, nullptr}"]), "};", ""])
 
 
 def lean_driver(entries: Sequence[Entry], imports: Sequence[str], fuel: int, limit: int) -> str:

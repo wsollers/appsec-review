@@ -38,6 +38,7 @@ last reconciled: "5c9ed7fb2b00d37d161e309252a99b0868c28035"
 | [CodeQL images](../../containers/tools/codeql/README.md) | images and deployment | current |
 | [cppcheck tool image](../../containers/tools/cppcheck/README.md) | images and deployment | current |
 | [cve-bin-tool tool image](../../containers/tools/cve-bin-tool/README.md) | images and deployment | current |
+| [Reusable ESBMC tooling image](../../containers/tools/esbmc/README.md) | images and deployment | current |
 | [exe-viewer tool image](../../containers/tools/exe-viewer/README.md) | images and deployment | current |
 | [tool-ghidra: pinned Ghidra headless decompilation closure](../../containers/tools/ghidra/README.md) | images and deployment | current |
 | [git tool image](../../containers/tools/git/README.md) | images and deployment | current |
@@ -112,6 +113,7 @@ last reconciled: "5c9ed7fb2b00d37d161e309252a99b0868c28035"
 | [detailed_finding_report](job_detailed_finding_report.md) | reporting and metrics | current |
 | [document_issue_analysis](job_document_issue_analysis.md) | review inference and guidance | current |
 | [dossier_publication](job_dossier_publication.md) | reporting and metrics | current |
+| [ESBMC bounded analysis](job_esbmc_analysis.md) | code intelligence | current |
 | [evidence_collection](job_evidence_collection.md) | scanners and evidence collection | current |
 | [final_publication_gate](job_final_publication_gate.md) | reporting and metrics | current |
 | [final_report_publication](job_final_report_publication.md) | reporting and metrics | current |

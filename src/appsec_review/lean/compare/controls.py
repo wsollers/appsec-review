@@ -79,6 +79,15 @@ CONTROLS = (
     Control("printed text gets another character", "ops", "Libc.sprintf", W + "printMore"),
     Control("converted text starts with a space", "ops", "StdString.toText", W + "toTextSpaced"),
     Control("a true flag becomes zero", "pure", "b2i", "(b2i {w} (!{0}))"),
+    Control("a stored pointer is dropped", "ops", "storePtr", W + "storePtrDropped"),
+    Control("a loaded pointer is one byte off", "ops", "loadPtr", W + "loadPtrPlusOne"),
+    Control("a string keeps its storage", "ops", "StdString.dtor", W + "kept"),
+    Control("storage is not freed", "ops", "Libc.free", W + "kept"),
+    Control("storage is not deleted", "ops", "Libc.opDelete", W + "deleteKept"),
+    Control("sized storage is not deleted", "ops", "Libc.opDeleteSized", W + "deleteSizedKept"),
+    Control("a call is left out", "ops", "call", "nothing"),
+    Control("a constant address is eight bytes off", "pure", "address", "(Ptr.loc (.glob {0}) ({1} + 8))"),
+    Control("a function address is one byte off", "pure", "function", "(Ptr.loc (.code {0}) 1)"),
 )
 
 

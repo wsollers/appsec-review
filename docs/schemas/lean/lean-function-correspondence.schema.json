@@ -205,6 +205,8 @@
             "correspondence",
             "statement",
             "statement_check",
+            "fact_proof",
+            "caller_coverage",
             "checker",
             "settings"
           ]

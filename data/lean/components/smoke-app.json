@@ -3877,7 +3877,27 @@
           "subject": "program",
           "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "camera::register_economy_routes::(unnamed)",
+          "camera::register_matchmaking_routes::(unnamed)"
+        ],
+        "established_by": [],
+        "kept_by": [
+          "camera.register_economy_routes.-unnamed-.operator:c4f3e4323d",
+          "camera.register_economy_routes.-unnamed-.operator:fbc9c74903",
+          "camera.register_economy_routes.-unnamed-.operator:ea5b656989",
+          "camera.register_economy_routes.-unnamed-.operator:40d126c9e1",
+          "camera.register_economy_routes.-unnamed-.operator:db1fedc7f6",
+          "camera.register_matchmaking_routes.-unnamed-.operator:76566674c1",
+          "camera.register_matchmaking_routes.-unnamed-.operator:5cd0948da3",
+          "camera.register_matchmaking_routes.-unnamed-.operator:f3f67ab5b8",
+          "camera.register_matchmaking_routes.-unnamed-.operator:80cd7ff9b7"
+        ],
+        "ended_by": [],
+        "wordings": []
+      }
     },
     {
       "assumption_id": "webhook-handler-object",
@@ -3998,6 +4018,41 @@
     {
       "subject": "objects that are set up on first use",
       "reason": "compute_checkout_order keeps its catalog in a static local, and mint_session_ticket, verify_store_receipt and the checkout handler keep regular expressions there. Each relies on C++ to set the object up once and completely. No expression can state what such an object holds before a call."
+    }
+  ],
+  "differences": [
+    {
+      "difference_id": "libraries",
+      "analysed": "Small replacements for cpp-httplib, OpenSSL and nlohmann-json from third_party/studio_compat.",
+      "deployed": "app/Dockerfile builds the server with the real Debian packages.",
+      "source_paths": [
+        "third_party/studio_compat"
+      ],
+      "assumptions": []
+    },
+    {
+      "difference_id": "compiler",
+      "analysed": "Clang without optimization.",
+      "deployed": "app/Dockerfile builds the server with GCC and the Release setting.",
+      "assumptions": [],
+      "source_paths": []
+    },
+    {
+      "difference_id": "worker-threads",
+      "analysed": "The server handles one request at a time.",
+      "deployed": "The server asks for two worker threads, so two handlers can run at once.",
+      "assumptions": [
+        "model:one-thread"
+      ],
+      "source_paths": []
+    }
+  ],
+  "programs": [
+    {
+      "program_id": "camera-api",
+      "main_path": "app/src/api.cpp",
+      "callers_checked": true,
+      "function_ids": null
     }
   ]
 }

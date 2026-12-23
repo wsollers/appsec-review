@@ -8,14 +8,20 @@ as a hypothesis whose ``lean_expr`` is a list of clauses separated by ``;``::
     returns; requires C; changes P, N; releases P; creates; ensures C
 
 ``returns``            comes first. A covered call comes back, without undefined behaviour. Write
-                       ``returns or throws`` if an exception may leave it instead.
+                       ``returns or throws`` if an exception may leave it instead, and ``returns or
+                       ends`` if the program may end there instead, as with ``execv``: it comes back
+                       only if it failed. Without ``may_abort``, a statement about code that can reach
+                       such a call is false.
 ``requires C``         the calls the assumption covers, as a condition on arguments and memory.
 ``changes P, N``       the call may overwrite the N bytes at P with anything. May be repeated. Every
                        such range also has to be writable for the call to be covered.
 ``releases P``         the call releases the heap object that starts at P, as ``free`` would. For the
                        call to be covered, P has to be the start of a live heap object. Any later use
                        or release of that object is an error in the model. At most once, because two
-                       pointers could name the same object.
+                       pointers could name the same object. Not with ``returns or ends``, because the
+                       program may end before the release. Nothing checks that the object came from the
+                       function that belongs to this one, such as ``fopen`` to ``fclose``, so ``mapping.py``
+                       leaves every finding about that undecided.
 ``creates``            the call may add new objects to memory. Without ``ensures created(result)``, the
                        result may still point into memory that was there before.
 ``ensures C``          what is true of the result and of memory once it has returned.
@@ -31,7 +37,7 @@ assumption from hiding a fault:
 * Where no return could meet ``ensures``, nothing is assumed about that call either. So the assumptions
   of a statement can always be met together, and a contradictory one makes nothing true.
 
-A function that ends the program, such as ``__assert_fail``, needs no such assumption. The model stops
+A function that always ends the program, such as ``__assert_fail``, needs no such assumption. The model stops
 there with a name for the place, and ``stop_name`` says which one.
 """
 from __future__ import annotations
@@ -52,6 +58,7 @@ from .expressions import (
     Term,
     both,
     condition,
+    decidable_by,
     from_heap,
     has_output,
     lean,
@@ -77,6 +84,7 @@ EXT, _VALUE, _OUTCOME = "CxxModel.Ext", "CxxModel.Val", "CxxModel.Outcome"
 _ENCODED = {"Ptr": ".ptr {0}", "Bool": ".int 1 (CxxModel.b2i 1 {0})"}
 _TYPES = {"ptr": "Ptr", "i1": "Bool", "void": "Unit", **{f"i{bits}": f"BitVec {bits}" for bits in (8, 16, 32, 64)}}
 _COMPILED = re.compile(r"([A-Za-z0-9_$.@?]+), compiled as ([^()]+) \((.*)\), is not modeled\.")
+_FIRST = ("returns", "returns or throws", "returns or ends")
 _ENDS = re.compile(r"([A-Za-z0-9_$.@?]+), compiled as .*, ends the program\.")
 # The library functions with a rule in the model that stops, and the name it gives.
 _STOPS = {"library:abort": "abort", "library:_ZSt9terminatev": TERMINATE, "library:__clang_call_terminate": TERMINATE}
@@ -139,6 +147,7 @@ class Outside:
     signature: Signature
     callers: tuple[str, ...]
     throws: bool
+    ends: bool
     covered: Term | None
     changes: tuple[tuple[Term, Term], ...]
     releases: Term | None
@@ -149,8 +158,8 @@ class Outside:
     def read(cls, assumption_id: str, signature: Signature, callers: tuple[str, ...], text: str) -> Outside:
         """Raises ``ExpressionError`` if the text has no exact meaning."""
         first, *rows = [" ".join(row.split()) for row in text.split(";")]
-        if first not in ("returns", "returns or throws"):
-            raise ExpressionError(f"it has to start with 'returns' or 'returns or throws', as in '{EXAMPLE}'")
+        if first not in _FIRST:
+            raise ExpressionError(f"it has to start with {' or '.join(map(repr, _FIRST))}, as in '{EXAMPLE}'")
         before = Scope(signature.parameters)
         after = Scope(signature.parameters, signature.result)
         changes: list[tuple[Term, Term]] = []
@@ -169,6 +178,10 @@ class Outside:
                     if word == "releases" else "join the conditions with ∧"))
             else:
                 found[word] = rest
+        ends = first == "returns or ends"
+        if ends and "releases" in found:
+            raise ExpressionError("releases: the program may end before the call releases anything, so this cannot be "
+                                  "said of a function that 'returns or ends'")
         releases = _clause("releases", place, found["releases"], before) if "releases" in found else None
         needed = [*(required(_clause("requires", condition, found["requires"], before)) if "requires" in found else ()),
                   *(writable(*row) for row in changes), *(() if releases is None else (from_heap(releases),))]
@@ -182,7 +195,7 @@ class Outside:
             raise ExpressionError("ensures: created(...) needs the clause 'creates'; without it the call creates nothing")
         if ensures is not None and True not in truth(ensures, () if covered is None else (covered,)):
             raise ExpressionError(f"ensures: nothing can meet {show(ensures, False)}")
-        return cls(assumption_id, signature, callers, first != "returns", covered, tuple(changes), releases,
+        return cls(assumption_id, signature, callers, first == "returns or throws", ends, covered, tuple(changes), releases,
                    "creates" in found, ensures)
 
     @property
@@ -208,7 +221,7 @@ class Outside:
         return frozenset(always).union(
             *(_BROKEN.get(row.name, ()) for row in self.covered.walk() if row.op == "fact"))
 
-    def definitions(self, number: int) -> tuple[str, ...]:
+    def definitions(self, number: int, long: bool = False) -> tuple[str, ...]:
         """The Lean definitions, of which ``Outside<number>`` is the assumption."""
         binders = f" ({BEFORE} : {MEM})" + "".join(f" ({name} : {_lean(kind)})" for name, kind in
                                                  self.signature.parameters)
@@ -234,14 +247,16 @@ class Outside:
             f"/-- The calls to `{self.symbol}` that the assumption about it covers. -/\n"
             f"def Covered{number}{binders} : Prop :=\n  "
             + (lean_condition(self.covered) if self.covered is not None else "True"),
-            _decidable(f"Covered{number}", binders, on),
+            _decidable(f"Covered{number}", binders, on, long),
             f"/-- What is true once such a call has returned. -/\ndef Returned{number}{binders}{left} : Prop :=\n  "
             + (lean_condition(self.ensures) if self.ensures is not None else "True"),
-            _decidable(f"Returned{number}", binders + left, f"{on}{f' {RESULT}' if returns else ''} {AFTER}"),
+            _decidable(f"Returned{number}", binders + left, f"{on}{f' {RESULT}' if returns else ''} {AFTER}", long),
             f"/-- How such a call may end, and what it leaves in memory. -/\n"
             f"def Answer{number}{binders} (answer' : {_OUTCOME} {_VALUE}) : Prop :=\n  match answer' with\n"
             f"  | .ok {value if returns else '_'} {AFTER} => {ends}\n"
-            + (f"  | .threw _ {AFTER} => {kept}\n" if self.throws else "") + "  | _ => False",
+            + (f"  | .threw _ {AFTER} => {kept}\n" if self.throws else "")
+            + (f"  | .aborted place' {AFTER} => place' = \"{self.symbol}\" ∧ {kept}\n" if self.ends else "")
+            + "  | _ => False",
             f"/-- The assumption about `{self.symbol}`. A call that is not covered may do anything"
             f"{', and so may one that no return could answer as assumed' if possible else ''}. -/\n"
             f"def Outside{number} (ext' : {EXT}) : Prop :=\n  ∀{binders}, Covered{number}{on} →\n"
@@ -262,13 +277,18 @@ class Outside:
                f"The assumption covers a call to {name} only if this is true when it is made: {say(self.covered)}. "
                f"In the exact notation: {show(self.covered)}")
         ranges = " and ".join(f"the {say(size)} bytes at {say(start)}" for start, size in self.changes)
-        yield (f"A covered call to {name} returns{' or throws an exception' if self.throws else ''}, without undefined "
+        way = " or throws an exception" if self.throws else " or ends the program there" if self.ends else ""
+        yield (f"A covered call to {name} returns{way}, without undefined "
                f"behaviour. It {f'may change {ranges}, to anything, and nothing else' if ranges else 'changes no memory'}. "
                f"It {'may create' if self.creates else 'creates no'} new objects and "
                + ("releases none." if self.releases is None else
                   f"always releases the heap object that starts at {say(self.releases)}, and no other. Any later use "
                   "or release of that object makes the statement false, and so does this call if the pointer is null, "
                   "was already released or is not the start of a heap object."))
+        if self.ends:
+            yield (f"If {name} ends the program, or another program takes its place, no code after the call runs. A "
+                   "statement accepts that only if it says that the program may stop. Otherwise such an end makes it "
+                   "false.")
         if self.ensures is None:
             yield f"Nothing is assumed about what {name} returns{' or writes' if ranges else ''}."
         else:
@@ -312,5 +332,5 @@ def _encoded(kind: str, name: str) -> str:
     return _ENCODED.get(kind, f".int {kind.removeprefix('BitVec ')} {{0}}").format(name)
 
 
-def _decidable(what: str, binders: str, on: str) -> str:
-    return f"instance{binders} : Decidable ({what}{on}) := by\n  delta {what}; infer_instance"
+def _decidable(what: str, binders: str, on: str, long: bool) -> str:
+    return f"instance{binders} : Decidable ({what}{on}) := by\n  delta {what}; {decidable_by(long)}"

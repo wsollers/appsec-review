@@ -108,6 +108,12 @@ class Function:
     dbg: int | None
     blocks: list[BasicBlock]
     lines: list[str]
+    #: Attributes of the result, such as ``nonnull`` for a reference.
+    ret_attrs: dict[str, Any] = field(default_factory=dict)
+
+
+LINKAGE = {"private", "internal", "external", "extern_weak", "common", "available_externally"}
+LINKAGE |= {"weak", "weak_odr", "linkonce", "linkonce_odr"}
 
 
 @dataclass
@@ -117,7 +123,7 @@ class GlobalVar:
     constant: bool
     init: Value | None
     align: int
-    private: bool
+    linkage: str
     thread_local: bool
 
 
@@ -726,17 +732,17 @@ class Module:
             return None
         text = re.split(r", !dbg !\d+", text)[0]
         t = Tokens(text)
-        private = thread = external = False
+        thread = False
+        linkage = "external"
         while t.peek() not in ("global", "constant"):
             w = t.next()
-            private |= w in ("private", "internal")
-            external |= w in ("external", "extern_weak")
+            linkage = w if w in LINKAGE else linkage
             thread |= w == "thread_local"
             if t.peek() == "(":
                 t.skip_group()
         constant = t.next() == "constant"
         ty = t.type()
-        init = None if external else t.value(ty)
+        init = t.value(ty) if self.defines_global(name) else None
         align = 1
         while t.accept(","):
             if t.accept("align"):
@@ -745,7 +751,7 @@ class Module:
                 t.next()
                 if t.peek() == "(":
                     t.skip_group()
-        g = GlobalVar(name, ty, constant, init, align, private, thread)
+        g = GlobalVar(name, ty, constant, init, align, linkage, thread)
         self._globals[name] = g
         return g
 
@@ -769,7 +775,7 @@ class Module:
             w = t.next()
             if w not in ("dso_local", "hidden", "protected", "dllexport"):
                 linkage = w
-        t.attributes()
+        ret_attrs = t.attributes()
         ret = t.type()
         t.next()
         t.expect("(")
@@ -813,7 +819,7 @@ class Module:
                 line += " " + lines[i].strip()
                 i += 1
             cur.instrs.append(parse_instruction(line))
-        return Function(name, ret, params, vararg, linkage, dbg, blocks, lines)
+        return Function(name, ret, params, vararg, linkage, dbg, blocks, lines, ret_attrs)
 
     # -- debug metadata --------------------------------------------------------
 

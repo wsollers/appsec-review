@@ -13,17 +13,28 @@ from appsec_review.lean.determination.acceptance import (
     check_determination,
     check_removal,
     code_removed,
+    refutation_obstacles,
     undecided,
 )
 from appsec_review.lean.determination.claims import Claim
+from appsec_review.lean.determination.component import BuildDifference, Precondition, Program
 from appsec_review.lean.determination.dependencies import DecisionState
-from appsec_review.lean.determination.identity import SourceLocation
-from appsec_review.lean.determination.proposition import FrozenProposition
-from appsec_review.lean.determination.result import DeterminationResult, NativeReproduction
+from appsec_review.lean.determination.identity import Cost, SourceLocation
+from appsec_review.lean.determination.proposition import FrozenProposition, Property
+from appsec_review.lean.determination.result import (
+    DeterminationResult,
+    NativeReproduction,
+    ScriptedAnswer,
+)
+from appsec_review.lean.determination.statement_check import index_checks, outside_answer_task
 from appsec_review.lean.determination.tracing import follow_claim, removal_evidence
 from tests.unit.lean_determination.examples import (
+    AUTHOR,
+    CHECKER,
+    FACT,
     PATH,
     Target,
+    buffered,
     claim,
     closed,
     confirmed,
@@ -268,3 +279,158 @@ def test_a_function_without_agreement_with_the_native_code_refutes_nothing() -> 
         record, level=V.CorrespondenceLevel.NONE, reason="No native build.", native_build=None, tested=None)})
     assert check_determination(refuted(target, row, proposition, state=state), row, proposition, state) == (
         "function read_u16 has no correspondence evidence",)
+
+
+def test_a_refutation_says_what_was_proved_and_whose_duty_was_only_judged() -> None:
+    target, row, proposition, state = case(buffered())
+    result = closed(refuted(target, row, proposition))
+    assert check_determination(result, row, proposition, state) == ()
+    assert [(item.assumption_id, item.support, item.callers) for item in result.assumptions] == [
+        ("buffer-count", V.AssumptionSupport.PROVED, ()), ("caller-length", V.AssumptionSupport.JUDGED, ("serve",))]
+    assert {(item.fact, item.function_id) for item in result.facts} == {
+        ("buffer-count", name) for name in ("buffer_new", "buffer_add", "parse")}
+    assert {item.function_id for item in result.correspondence} == {"parse", "read_u16", "buffer_new", "buffer_add"}
+    hidden = tuple(replace(item, support=V.AssumptionSupport.PROVED, callers=()) for item in result.assumptions)
+    assert check_determination(replace(result, assumptions=hidden), row, proposition, state) == (
+        "result does not list exactly the assumptions it uses",)
+
+
+def test_an_unproved_fact_stops_a_refutation_and_not_a_confirmation() -> None:
+    target, row, proposition, state = case(buffered(proved=False))
+    open_facts = {(item.reason, item.subject) for item in refutation_obstacles(row, proposition, state)}
+    assert open_facts == {(R.INTERNAL_FACT_NOT_PROVED, "buffer-count")}
+    problems = check_determination(refuted(target, row, proposition), row, proposition, state)
+    assert problems == tuple(f"buffer-count is not proved for {name}: no attempt to prove it is recorded"
+                             for name in ("buffer_add", "buffer_new", "parse"))
+    assert check_determination(confirmed(target, row, proposition), row, proposition, state) == ()
+    blamed = replace(confirmed(target, row, proposition), counterexample=None)
+    blamed = reopened(replace(blamed, checks=refuted(target, row, proposition).checks,
+                              depends_on=refuted(target, row, proposition).depends_on),
+                      R.INTERNAL_FACT_NOT_PROVED, "buffer-count")
+    assert check_determination(blamed, row, proposition, state) == ()
+    assert check_determination(replace(blamed, undecided_subject="caller-length"), row, proposition, state) == (
+        "nothing shows that caller-length is internal_fact_not_proved",)
+
+
+def test_a_function_that_only_a_proof_of_a_fact_runs_needs_correspondence_too() -> None:
+    target, row, proposition, state = case(buffered())
+    state = replace(state, correspondences={key: item for key, item in state.correspondences.items()
+                                            if key != "buffer_add"})
+    assert check_determination(refuted(target, row, proposition, state=state), row, proposition, state) == (
+        "function buffer_add has no correspondence evidence",)
+
+
+@pytest.mark.parametrize("answer", [V.CheckAnswer.NO, V.CheckAnswer.CANNOT_TELL])
+def test_a_duty_that_may_be_the_objects_own_state_refutes_nothing(answer: V.CheckAnswer) -> None:
+    target, row, proposition, _ = case()
+    state = target.checked(row, proposition, kind=answer)
+    problem = f"the independent check of assumption_kind caller-length answered {answer.value}"
+    result = refuted(target, row, proposition, state=state)
+    assert check_determination(result, row, proposition, state) == (problem,)
+    assert check_determination(confirmed(target, row, proposition, state=state), row, proposition, state) == ()
+    blamed = reopened(result, R.OBJECT_STATE_ASSUMED, "caller-length", remaining_effects=())
+    assert check_determination(blamed, row, proposition, state) == ()
+
+
+ANSWER = ScriptedAnswer("atoi", ("text at p: 12",), "2147483647", ())
+
+
+def test_a_failure_that_needs_an_impossible_answer_from_outside_confirms_nothing() -> None:
+    target, row, proposition, state = case()
+    task = outside_answer_task(ANSWER, AUTHOR)
+    run = replace(native(), scripted=(ANSWER,))
+    said = {answer: replace(state, checks={**state.checks, **index_checks((closed(
+        task.answered(CHECKER, answer, "See the manual.", response_sha256=sha("answer"), cost=Cost(model_calls=1))),))})
+        for answer in V.CheckAnswer}
+    for answer, problems in ((V.CheckAnswer.YES, ()), (V.CheckAnswer.NO, (
+            f"the independent check of outside_answer {ANSWER.answer_id} answered no",))):
+        result = confirmed(target, row, proposition, state=said[answer], run=run)
+        assert check_determination(closed(result), row, proposition, said[answer]) == problems
+    unasked = confirmed(target, row, proposition, state=state, run=run)
+    assert check_determination(unasked, row, proposition, state) == (
+        f"the independent check of outside_answer {ANSWER.answer_id} was not made",)
+    whole = replace(unasked.counterexample, native=replace(native("network", V.ReproductionLevel.PROGRAM),
+                                                           scripted=(ANSWER,)))
+    with pytest.raises(ValueError, match="nothing in it can be a stand-in"):
+        DeterminationResult.from_mapping(replace(unasked, counterexample=whole).to_dict())
+
+
+def test_a_confirmation_keeps_to_the_limits_of_the_function_it_started_at() -> None:
+    only = Precondition("ready", "serve fills the buffer first.", "u32(p) ≤ 4", ("call-order",), True)
+    order = replace(FACT, assumption_id="call-order", kind=V.AssumptionKind.CALLER_OBLIGATION,
+                    guarantor=V.Guarantor.CALLER, keepers=None)
+    target, row, proposition, state = case(Target(facts=(order,), on_entry=(only,)))
+    problem = "the run was not shown to keep to the limits that the contract sets for parse"
+    result = confirmed(target, row, proposition)
+    assert check_determination(result, row, proposition, state) == (problem,)
+    assert check_determination(with_part("counterexample", satisfies_limits=False)(result), row, proposition, state) == (
+        problem,)
+    assert check_determination(with_part("counterexample", satisfies_limits=True)(result), row, proposition, state) == ()
+    assert check_determination(refuted(target, row, proposition), row, proposition, state) == ()
+
+
+def test_a_decision_names_the_differences_from_the_deployed_program_that_it_rests_on() -> None:
+    rows = (BuildDifference("callers", "One caller.", "A plugin also calls it.", ("caller-length",), ()),
+            BuildDifference("other-file", "A stub.", "The real library.", (), ("src/stub.cpp",)))
+    target, row, proposition, state = case(Target(differences=rows))
+    result = closed(refuted(target, row, proposition))
+    assert result.build is not None
+    assert (result.build.differences, result.build.rests_on, result.carries_over) == (rows, ("callers",), False)
+    assert check_determination(result, row, proposition, state) == ()
+    silent = replace(result, build=replace(result.build, rests_on=()))
+    assert check_determination(silent, row, proposition, state) == (
+        "result does not say which build and programs it is about and how the deployed program differs",)
+
+
+SERVER = Program("server", PATH, True, None)
+READER = SourceLocation(PATH, 4, None, None, "read_u16", sha("line"))
+
+
+@pytest.mark.parametrize("programs, subject, problem", [
+    ((), None, "the contract does not say which programs contain this code and whether their callers were checked"),
+    ((SERVER, Program("client", PATH, False, None)), "client",
+     "program client contains this code, but its callers were not checked"),
+    ((SERVER, Program("client", "src/client.cpp", True, ("parse",))), "client",
+     "program client contains this code, but the analysed build has no main function in src/client.cpp"),
+    ((SERVER, Program("reader", PATH, False, ("read_u16",))), None, None),
+], ids=["nothing-listed", "not-checked", "main-not-built", "other-code"])
+def test_a_refutation_that_relies_on_callers_needs_them_checked_in_every_program_with_the_code(
+        programs: tuple[Program, ...], subject: str | None, problem: str | None) -> None:
+    target, row, proposition, state = case(Target(programs=programs))
+    result = refuted(target, row, proposition)
+    assert check_determination(result, row, proposition, state) == ((problem,) if problem else ())
+    assert result.build and set(result.build.programs) == {item.program_id for item in programs} - {"reader"}
+    # A failure that was seen in the native code does not rest on what other callers do.
+    assert check_determination(confirmed(target, row, proposition), row, proposition, state) == ()
+    open_ = reopened(result, R.CALLERS_NOT_COVERED, subject, remaining_effects=())
+    assert check_determination(closed(open_), row, proposition, state) == (
+        () if problem else ("nothing shows that None is callers_not_covered",))
+
+
+def test_a_refutation_that_relies_on_no_caller_holds_in_every_program() -> None:
+    target = Target(programs=())
+    row = claim(target, locations=(READER,))
+    proposition = freeze(target, row, function_id="read_u16")
+    state = target.checked(row, proposition)
+    assert check_determination(refuted(target, row, proposition), row, proposition, state) == ()
+
+
+def test_a_refutation_that_accepts_an_exception_says_that_one_may_still_happen() -> None:
+    target = Target()
+    row = claim(target)
+    proposition = freeze(target, row, property=Property(V.PropertyTemplate.POSTCONDITION, ensures="result.toNat ≤ 9",
+                                                        may_throw=True))
+    state = target.checked(row, proposition)
+    result = refuted(target, row, proposition)
+    assert result.remaining_effects == (V.RemainingEffect.MAY_THROW,)
+    assert check_determination(result, row, proposition, state) == ()
+    assert "result does not say what may still happen" in check_determination(
+        replace(result, remaining_effects=()), row, proposition, state)
+
+
+def test_only_versions_of_one_source_function_share_a_statement() -> None:
+    target, row, proposition, state = case()
+    both = replace(proposition, other_versions=("read_u16",))
+    problems = check_determination(refuted(target, row, both, state=state), row, both, state)
+    assert "proposition covers functions that are not versions of one source function" in problems
+    assert "the evidence is not about the compiled versions that the statement covers" in problems

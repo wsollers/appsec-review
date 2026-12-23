@@ -123,6 +123,17 @@ def test_reading_memory_that_is_not_there_does_not_meet_a_claim() -> None:
     assert "isSome = true" in allowed
 
 
+def test_each_condition_of_a_long_statement_has_its_own_definition() -> None:
+    needs = [" ∧ ".join(f"i32(p + {4 * number}) ≤ {start}" for number in range(start, start + 20)) for start in (0, 20)]
+    short, long = (Scene.of(*rows).statement(NO_UB).source for rows in (needs[:1], needs))
+    assert "Allowed0" not in short and "instDecidableAnd" not in short
+    both = "Allowed0 mem' p n out cap ∧\n  Allowed1 mem' p n out cap\n"
+    assert both in long.split("def Allowed (")[1].split("instance")[0]
+    condition = short.split("def Allowed (")[1].split("constants' mem' = true ∧\n  ")[1].split("\n\n")[0]
+    assert condition == long.split("def Allowed0 (")[1].split(" : Prop :=\n  ")[1].split("\n\n")[0]
+    assert "≤ (20 : Int)" in long.split("def Allowed1 (")[1].split("instance")[0]
+
+
 def test_a_string_that_does_not_end_neither_has_nor_lacks_a_byte() -> None:
     allowed = definition(Scene.of("¬lacks(p, 0x25)").statement(NO_UB).source, "Allowed")
     assert "¬(lacks' mem' p (37 : Int) = true)" in allowed and "((length' mem' p).isSome = true)" in allowed
@@ -355,16 +366,19 @@ def test_memory_is_checked_at_a_stop_as_it_is_after_an_exception(asked: Property
         STOPPING.statement(replace(asked, may_throw=False, may_abort=True)).source, "Stopped")
 
 
-@pytest.mark.parametrize(("asked", "part"), [
-    (replace(REFUSES, effect="result.toNat = u8(out)"), "a stop returns no result"),
-    (replace(ensures(COPIED), may_abort=True), "whether that has to be true already when the program stops"),
-    (replace(ensures("u8(out) = 1"), may_abort=True), "whether that has to be true already when the program stops"),
+@pytest.mark.parametrize(("asked", "part", "reason"), [
+    (replace(REFUSES, effect="result.toNat = u8(out)"), "a stop returns no result", V.UndecidedReason.PROPERTY_NOT_EXPRESSIBLE),
+    (replace(ensures(COPIED), may_abort=True), "whether that has to be true already when the program stops",
+     V.UndecidedReason.STOP_NOT_ACCEPTED),
+    (replace(ensures("u8(out) = 1"), may_abort=True), "whether that has to be true already when the program stops",
+     V.UndecidedReason.STOP_NOT_ACCEPTED),
 ], ids=["compared-with-memory", "copied", "written"])
-def test_stop_is_refused_where_part_of_the_property_would_go_unchecked(asked: Property, part: str) -> None:
+def test_stop_is_refused_where_part_of_the_property_would_go_unchecked(
+        asked: Property, part: str, reason: V.UndecidedReason) -> None:
     STOPPING.statement(replace(asked, may_abort=False))
     with pytest.raises(NotRendered, match=f"may_abort: .*{part}") as refused:
         STOPPING.statement(asked)
-    assert refused.value.reason is V.UndecidedReason.PROPERTY_NOT_EXPRESSIBLE
+    assert refused.value.reason is reason
 
 
 def test_normal_return_has_to_occur_too_when_a_stop_is_accepted() -> None:
@@ -406,3 +420,14 @@ def test_reading_says_that_the_program_may_stop() -> None:
     both = reading(replace(THROWS, may_abort=True))
     assert "by returning normally, by throwing an exception or by stopping the program" in both
     assert "without an exception or a stop of the program" in both
+
+
+def test_model_may_have_its_definition_deeper_in_its_module() -> None:
+    """A closed version of a model has the usual parameters and a name of its own."""
+    usual, closed = (Scene.of(*NEEDS, **changes).statement(NO_UB).source for changes in (
+        {}, {"model_symbol": "Model.t.parse.Closed.run"}))
+    assert "Model.t.parse.run p n" in usual and "Closed" not in usual
+    assert closed.count("Model.t.parse.Closed.run p n") == usual.count("Model.t.parse.run p n")
+    assert "import Model.t.parse\n" in closed and "Model.t.parse.run" not in closed
+    with pytest.raises(NotRendered, match="names Model.t.parser.run, which is in none of its modules"):
+        Scene.of(*NEEDS, model_symbol="Model.t.parser.run").statement(NO_UB)

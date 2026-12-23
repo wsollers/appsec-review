@@ -19,13 +19,11 @@ INT_MAX = 2**31 - 1
 
 
 def _constant_text(tr: _Translator, e: E) -> bytes | None:
-    if e.op != "glob":
-        return None
-    data = tr.out.globals[e.data[0]].data[e.data[1] :]
+    data = tr.constant_data(e)
     if 0 not in data:
         return None
-    text = data[: data.index(0)]
-    return bytes(text) if all(b < 256 for b in text) else None
+    text = [b for b in data[: data.index(0)] if isinstance(b, int) and b < 256]
+    return bytes(text) if len(text) == data.index(0) else None
 
 
 def pieces(tr: _Translator, v: Value, rest: list[Value], attrs: list[dict[str, Any]], dbg: int | None) -> E:

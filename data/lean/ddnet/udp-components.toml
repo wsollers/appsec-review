@@ -100,6 +100,7 @@ vector_filled = """
 
 [[outside]]
 symbol = "dbg_assert_imp"
+guarantor = "library"
 statement = "It logs the failed condition, calls the registered handler if there is one, and stops the process."
 why = """src/base/dbg.cpp:21-50 ends with `__builtin_trap`. `dbg_assert` is active in every build type (src/base/dbg.h:27), so
 a failed check is an intended stop and nothing after it runs."""
@@ -247,9 +248,13 @@ refs = ["src/base/net.cpp:927-1036"]
 symbol = "_Z13net_udp_closeP18NETSOCKET_INTERNAL"
 system = ["close"]
 guarantor = "operating_system"
-statement = "`net_udp_close` closes the socket and releases its object."
-why = "src/base/net.cpp:1279-1282. No clause can say that a call releases an object, so nothing is assumed formally."
-refs = ["src/base/net.cpp:1279-1282"]
+statement = """`net_udp_close` closes the socket, releases its object and changes nothing else, or stops the process if the
+operating system reports an error. It has to get the start of a live object that `net_udp_create` allocated."""
+why = """src/base/net.cpp:1279-1282 calls priv_net_close_all_sockets (814-849), which closes each open socket, marks it closed in
+the object and then frees the object. net_udp_create allocates it with malloc (929)."""
+refs = ["src/base/net.cpp:805-849", "src/base/net.cpp:927-930", "src/base/net.cpp:1279-1282"]
+lean = """returns; requires writable(arg1, {NETSOCKET_INTERNAL}); changes arg1, {NETSOCKET_INTERNAL};
+releases arg1"""
 
 [[outside]]
 symbol = "_Z17net_udp_is_brokenP18NETSOCKET_INTERNAL"
@@ -438,9 +443,14 @@ lean = """returns; requires terminated(arg1) ∧ terminated(arg2)
 ensures result = arg1 ∧ terminated(arg1) ∧ strlen(arg1) ≤ old(strlen(arg1)) + arg3.toNat"""
 
 [[exclusion]]
-subject = "Calls that only the DDNet client makes"
-reason = """This contract describes the dedicated server. The client's files are not compiled here, so a condition on callers is
-checked against the server's callers and the demo code only."""
+subject = "Callers in the game client and in the tools"
+reason = """Dedicated server only: what this contract says about callers covers the dedicated server and no other program. The
+game client and the tools of DDNet also use the UDP code, but they are not compiled here."""
+
+[[exclusion]]
+subject = "Limits on arguments that no condition states"
+reason = """The conditions state only what was checked in the source. An argument, or a part of one, that no condition mentions
+may have any value."""
 
 [[exclusion]]
 subject = "Inline functions of the UDP headers that no file of the server calls"
