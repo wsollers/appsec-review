@@ -24,8 +24,6 @@ from .component import ComponentContract
 from .description_tests import (
     ComparedPart,
     DescriptionRecord,
-    checkable_descriptions,
-    description_sha256,
     index_tests,
     still_counting,
 )
@@ -197,7 +195,7 @@ class RoundBundle:
     ``kept_`` records belong to earlier rounds and are named by ``history``. ``sources`` holds proof
     source by digest; without it an earlier proof cannot be run again. ``description_tests`` has those
     that count for this round, also when they were run in an earlier one. ``kept_description_tests`` has
-    older ones, of any contract, whose contradiction still counts against a description used here.
+    older ones, of any contract, whose contradiction still counts, also if no function here uses the description.
     """
 
     record: MaintenanceRound
@@ -287,10 +285,8 @@ def _link_problems(bundle: RoundBundle) -> Iterable[str]:
     # The ID stands for one description and one function, and either answer could hide a contradiction in the other.
     if len({row.tests_id for row in bundle.description_tests}) != len(bundle.description_tests):
         yield "a description was tested twice for the same function"
-    used = set(map(description_sha256, checkable_descriptions(bundle.contract, bundle.manifest).values()))
-    if any(not row.contradictions or row.basis is None or row.basis.description_sha256 not in used
-           for row in bundle.kept_description_tests):
-        yield "an earlier description test was kept that says nothing against a description of the contract"
+    if any(not row.contradictions or row.basis is None for row in bundle.kept_description_tests):
+        yield "an earlier description test was kept that says nothing against a description"
     if {row.ref for row in bundle.description_tests} & {row.ref for row in bundle.kept_description_tests}:
         yield "a description test of this round was also kept as an earlier one"
     contract, model = bundle.contract.ref, bundle.manifest.ref
@@ -448,11 +444,12 @@ def _kept_checks(part: SavedPart, moved: set[str], named: set[DocumentRef]) -> l
 
 def _contradicted(current: RoundBundle, parts: Iterable[SavedPart],
                   compared: Iterable[DescriptionTests]) -> tuple[DescriptionTests, ...]:
-    """The earlier tests that still speak against a description of this contract."""
-    used = set(map(description_sha256, checkable_descriptions(current.contract, current.manifest).values()))
-    return tuple(row for row in still_counting(
-        (row for part in parts for row in contradicting(part)), (*current.description_tests, *compared))
-        if row.basis is not None and row.basis.description_sha256 in used)
+    """The earlier tests that still speak against a description, also if nothing uses it in this round.
+
+    A later round can use the same description again, in any contract, and only knows what this one kept.
+    """
+    return still_counting((row for part in parts for row in contradicting(part)),
+                          (*current.description_tests, *compared))
 
 
 def contradicting(part: SavedPart) -> tuple[DescriptionTests, ...]:

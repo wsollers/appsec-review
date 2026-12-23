@@ -204,3 +204,20 @@ def test_a_contradiction_stays_in_every_later_round(tmp_path: Any) -> None:
     repaired = one.changed("two", harness="repaired", recorded=())
     assert [row.basis.function_id for row in contradicting(stopped(repaired, rounds[0]))] == ["serve"]
     assert reasons(repaired) == [(CONTRADICTED, RECV.assumption_id)]
+
+
+@pytest.mark.parametrize("meanwhile", [
+    {"generated": ()},
+    {"facts": (replace(describing("serve")["facts"][0], lean_expr="result.toNat <= 1500"),)},
+], ids=["nothing calls it", "described differently"])
+def test_a_contradiction_outlasts_a_round_that_does_not_use_the_description(
+        tmp_path: Any, meanwhile: dict[str, Any]) -> None:
+    usual = describing("serve")
+    one = Target(name="one", scope=SCOPE, recorded=(examples.contradicting("serve"),), **usual)
+    two = one.changed("two", function("serve", 21, "other", ("parse",)), recorded=(), **meanwhile)
+    middle = stopped(two, stopped(one))
+    saved = save_bundle(tmp_path, middle)
+    assert load_bundle(tmp_path, saved.sha256) == middle
+    three = Target(name="three", scope=SCOPE, **describing("parse"))
+    (known,) = index_tests((three.part,), contradicting(middle)).values()
+    assert [row.found.function_id for row in known.contradictions] == ["serve"]
