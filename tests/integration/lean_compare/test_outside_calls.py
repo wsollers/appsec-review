@@ -1,0 +1,126 @@
+"""Functions that call code outside their model, compared with the answers the real code gave.
+
+The small C++ functions here call others that the model leaves outside although the unit defines them,
+as an assumption about a function of the target does.
+"""
+
+from __future__ import annotations
+
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from appsec_review.container_runtime.catalog import load_catalog
+from appsec_review.container_runtime.executor import ContainerExecutor
+from appsec_review.lean.compare.judge import Run
+from appsec_review.lean.compare.run import Comparer, Comparison
+from appsec_review.lean.contracts import LEAN_IMAGE_TAG_DEFAULT
+from appsec_review.lean.extract.capture import CompileUnit, capture
+from appsec_review.lean.extract.library import LeanBuild, Library
+from appsec_review.lean.extract.translate import Project
+from appsec_review.lean.runner import LeanContainerRunner
+
+ROOT = Path(__file__).resolve().parents[3]
+UNIT = "a.cpp"
+SOURCE = """#include <cstdlib>
+#include <stdexcept>
+struct Node {
+  int value;
+  Node *next;
+};
+extern "C" {
+void fill(char *p, unsigned char n) {
+  for (int i = 0; i < n % 4; i++) p[i] = char(n);
+}
+Node *make(int value) { return new Node{value, nullptr}; }
+void drop(Node *p) { delete p; }
+void join(Node *a, Node *b) { a->next = b; }
+void half(int *p) { p[0] = 7; }
+unsigned refuse(unsigned n) {
+  if (n & 1) throw std::runtime_error("odd");
+  return n;
+}
+
+int use_fill(char *p, unsigned char n) {
+  fill(p, n);
+  return p[0];
+}
+int use_node(short v) {
+  Node *a = make(v), *b = make(v + 1);
+  a->next = b;
+  int sum = a->value + a->next->value;
+  drop(b);
+  drop(a);
+  return sum;
+}
+int use_join(short v) {
+  Node a{v, nullptr}, b{v + 1, nullptr};
+  join(&a, &b);
+  return a.next->value;
+}
+int use_half(bool second) {
+  int a[2];
+  half(a);
+  return a[second];
+}
+unsigned use_refuse(unsigned n) { return refuse(n) + refuse(n * 2); }
+int use_atoi(const char *p) { return atoi(p); }
+bool use_getenv(unsigned char n) {
+  const char *text = getenv(n % 2 ? "PATH" : "LX_NOT_SET");
+  return text && *text;
+}
+int use_system(const char *p) { return system(p); }
+}
+"""
+BOUNDARY = ("fill", "make", "drop", "join", "half", "refuse")
+NAMES = ("use_fill", "use_node", "use_join", "use_half", "use_refuse", "use_atoi", "use_getenv")
+
+
+@pytest.fixture(scope="module")
+def comparer(tmp_path_factory: pytest.TempPathFactory) -> Comparer:
+    docker = shutil.which("docker")
+    if docker is None:
+        pytest.skip("docker is not on this machine")
+    for image in (LEAN_IMAGE_TAG_DEFAULT, "appsec-review/tool-native-cpp"):
+        if not subprocess.run([docker, "image", "ls", "-q", image], capture_output=True, check=False).stdout:
+            pytest.skip(f"the image {image} is not on this machine")
+    if not (ROOT / "deploy/dagster/host-pins.toml").is_file():
+        pytest.skip("this checkout has no deploy/dagster/host-pins.toml, which pins the images")
+    folder = tmp_path_factory.mktemp("outside")
+    source = folder / "target"
+    source.mkdir()
+    (source / UNIT).write_text(SOURCE)
+    executor = ContainerExecutor(load_catalog(ROOT), folder)
+    captured = capture(
+        executor,
+        source,
+        [CompileUnit(UNIT, str(source), ("clang-18", "-c", str(source / UNIT)))],
+        folder / "ir",
+    )
+    project = Project(BOUNDARY)
+    project.add_unit(UNIT, captured.units[UNIT].text())
+    build = LeanBuild(LeanContainerRunner(repository_root=ROOT, run_root=folder), folder / "lean")
+    return Comparer(Library(project), captured, executor, build, folder / "work")
+
+
+@pytest.fixture(scope="module")
+def native(comparer: Comparer) -> dict[str, list[Run]]:
+    """The native half on its own. It does not wait for Lean."""
+    plans = [comparer.plan((UNIT, name), 40, 1, 1, answers=True) for name in NAMES]
+    assert [p.reason for p in plans if isinstance(p, Comparison)] == []
+    kept = [p for p in plans if not isinstance(p, Comparison)]
+    folder = comparer.work / "alone"
+    folder.mkdir(parents=True)
+    lines = [c.line(f"{n}.{i}", n) for n, p in enumerate(kept) for i, c in enumerate(p.cases)]
+    runs, _ = comparer.native(UNIT, kept, folder, lines, signs=True)
+    assert comparer.notes == []
+    return {name: [runs[f"{n}.{i}"] for i in range(40)] for n, name in enumerate(NAMES)}
+
+
+@pytest.mark.parametrize("name", NAMES)
+def test_every_call_has_an_answer(native: dict[str, list[Run]], name: str) -> None:
+    for run in native[name]:
+        assert run.calls or run.status == "report"
+        assert run.status == "report" or all(c.answer for c in run.calls)

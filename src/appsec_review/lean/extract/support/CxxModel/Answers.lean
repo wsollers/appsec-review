@@ -77,18 +77,34 @@ def value : P Value := do
 
 def links : P (List (Nat × Value)) := do many (← nat) (do pure (← nat, ← value))
 
+/-- In a write: the byte is as it was before, but the call may have set it to that. -/
+def keptByte : Byte := .frag (.loc (.code "library") 0) 9
+
+def written : List Char → List Byte
+  | '=' :: '=' :: rest => keptByte :: written rest
+  | a :: b :: rest => decodeBytes [a, b] ++ written rest
+  | _ => []
+
+/-- `new` over `old`. A byte nobody had set may be set now, so then it proves nothing. -/
+def over (old new : Byte) : Byte :=
+  if new != keptByte then new else if old == .undef then libraryByte else old
+
 def data : P (List Byte) := do
   let t ← tok
-  pure (if t == "-" then [] else decodeBytes t.toList)
+  pure (if t == "-" then [] else written t.toList)
+
+def ending : P Ending := do
+  match ← tok with
+  | "r" => pure .returns
+  | "e" => pure .ends
+  | t =>
+    if t.startsWith "t" then pure (.throws (String.ofList (t.toList.drop 2)))
+    else throw s!"neither returns, throws nor ends: {t}"
 
 def answer : P Answer := do
   let symbol ← tok
   let shape ← tok
-  let ending ← match ← tok with
-    | "r" => pure Ending.returns
-    | "e" => pure Ending.ends
-    | t => if t.startsWith "t" then pure (Ending.throws (String.ofList (t.toList.drop 2)))
-      else throw s!"neither returns, throws nor ends: {t}"
+  let ending ← ending
   let (arguments, results) ← match shape.splitOn ">" with
     | [a, r] => pure (a, r)
     | _ => throw s!"not the shape of a call: {shape}"
@@ -100,7 +116,7 @@ def answer : P Answer := do
     let align ← nat
     let size ← nat
     let data ← data
-    if data.length ≠ size then throw "object content does not match its size"
+    if data.length ≠ size || data.contains keptByte then throw "object content does not match its size"
     pure {
       owned := kind == "l"
       block := {
@@ -197,7 +213,7 @@ def Answer.apply (a : Answer) (objects : Objects) (buffer : Nat → BlockId) (ar
     n := n + 1
   for (p, bs) in targets do
     match after.access p bs.length 1 true with
-    | .ok (b, off) => after := after.write b off bs
+    | .ok (b, off) => after := after.write b off (List.zipWith over (after.bytes b off bs.length) bs)
     | .error _ => .error (.stuck "an answer writes where the model has no memory")
   for p in gone do
     match p, p.isNull with

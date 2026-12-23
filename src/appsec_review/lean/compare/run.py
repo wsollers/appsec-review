@@ -31,10 +31,11 @@ from .controls import choose, counting_printer
 from .inputs import Case as Input
 from .inputs import Generator, NoGenerator
 from .judge import Case, Run, Verdict, judge, native_kind, parse, same_outcome
+from .outside_calls import NotRecorded, Outside, native_outside, outside_calls, wrappers
 
 #: A constant or function in the text of a model. Names of other shapes are not compared by address.
 NAMED = re.compile(r'\.(glob|code) "([\w.$@%/+-]+)"')
-RUNTIME = ("native_runtime.cpp", "native_case.h")
+RUNTIME = ("native_runtime.cpp", "native_outside.h", "native_case.h")
 CALLS = "native_calls.cpp"
 #: Functions of which C++ only fixes the sign of the result, or only whether it is zero.
 SIGNS = [
@@ -62,7 +63,8 @@ SANITIZE = {
     "address": [
         *("-fsanitize=address,undefined", "-fsanitize-coverage=trace-pc-guard,pc-table"),
         *("-fno-sanitize-recover=all", "-fsanitize-address-use-after-scope", "-fno-omit-frame-pointer"),
-        *("-g", "-w", OWN_CODE),
+        # Gives most local variables a known content until they are set, which calls can then show.
+        *("-ftrivial-auto-var-init=pattern", "-g", "-w", OWN_CODE),
     ],
     "memory": [
         *("-fsanitize=memory", "-fsanitize-coverage=trace-pc-guard,trace-loads"),
@@ -98,8 +100,22 @@ class ControlResult:
 
 def read_runs(file: Path) -> dict[str, Run]:
     """Result lines of one run. A last line without its line end was cut short and is no answer."""
-    lines = read_left_file(file).decode().split("\n")[:-1]
-    return dict(parse(x) for x in lines)
+    runs: dict[str, Run] = {}
+    calls: dict[str, list[Run]] = {}
+    for line in read_left_file(file).decode().split("\n")[:-1]:
+        name, run = parse(line)
+        case, call, number = name.partition("@")
+        if not call:
+            runs[name] = run
+        elif number.endswith("="):
+            calls[case][-1].answer = run
+        else:
+            calls.setdefault(case, []).append(run)
+    for case, found in calls.items():
+        for name in (case, case + "~"):
+            if name in runs:
+                runs[name].calls = found
+    return runs
 
 
 def binary_digests(folder: Path) -> dict[str, str]:
@@ -112,6 +128,16 @@ def all_answered(who: str, wanted: Sequence[str], got: Mapping[str, Run], detail
     missing = [w for w in wanted if w not in got]
     if missing:
         raise RuntimeError(f"{who} answered {len(wanted) - len(missing)} of {len(wanted)} cases. {detail[-1500:]}".strip())
+
+
+def recorded(run: Run) -> str:
+    """The answers of a native run up to the first that is missing, in the form for a case line."""
+    found = []
+    for call in run.calls:
+        if call.answer is None or call.answer.status != "answer":
+            break
+        found.append(call.answer.detail)
+    return " ".join([str(len(found)), *found]) if found else ""
 
 
 @dataclass
@@ -128,6 +154,8 @@ class Comparison:
     failed: Counter[str] = field(default_factory=Counter)
     mismatches: list[tuple[str, str]] = field(default_factory=list)
     mismatch_count: int = 0
+    #: How often each function outside the model answered in the cases that agree.
+    recorded: Counter[str] = field(default_factory=Counter)
     controls: list[ControlResult] = field(default_factory=list)
     covered: int = 0
     regions: int = 0
@@ -198,6 +226,8 @@ class _Plan:
     module: LeanModule
     cases: list[Input]
     variants: list[tuple[str, LeanModule]]
+    #: The functions that the model leaves outside. The native run records what they answer.
+    outside: tuple[Outside, ...] = ()
 
 
 class Comparer:
@@ -218,15 +248,23 @@ class Comparer:
         kinds = Counter(DEALLOCATORS[c] for c in self.library.contracts(key) if c in DEALLOCATORS)
         return kinds.most_common(1)[0][0] if kinds else "m"
 
-    def plan(self, key: Key, count: int, seed: int, controls: int) -> _Plan | Comparison:
+    def plan(self, key: Key, count: int, seed: int, controls: int, *, answers: bool = False) -> _Plan | Comparison:
+        """The inputs and wrong models for a function, or why it can't be compared.
+
+        ``answers`` says that the caller passes on what functions outside the model answered."""
         result = Comparison(key, seed=seed)
         t = self.library.translated(key)
         if isinstance(t, Refused):
             result.reason = f"not modeled: {t.reasons[0].construct}"
             return result
         externals = self.library.externals(key)
-        if externals:
+        if externals and not answers:
             result.reason = f"calls {', '.join(sorted(externals)[:3])}, which only an assumption describes"
+            return result
+        try:
+            outside = outside_calls(self.library, key)
+        except NotRecorded as e:
+            result.reason = str(e)
             return result
         project = self.library.project
         unit = project.units[t.unit]
@@ -249,7 +287,7 @@ class Comparer:
             m = self.library.variant(key, f"_control{n}", printer)
             text = m.text.replace("import CxxModel\n", "import CxxModel\nimport CxxModel.Wrong\n", 1)
             variants.append((name, replace(m, text=text)))
-        return _Plan(result, t, module, cases, variants)
+        return _Plan(result, t, module, cases, variants, outside)
 
     # -- the two runs
 
@@ -283,8 +321,12 @@ class Comparer:
             )
         assert captured.ir_path is not None
         shims = native_shims([(p.translated.function, project.units[unit].layout) for p in plans])
+        calls = [p.outside for p in plans]
+        scopes = [sorted({k[1] for k in self.library.closure(p.result.key)}) if p.outside else [] for p in plans]
+        wrapped = wrappers(calls)
         (folder / CALLS).write_text(
-            f"{shims}{native_symbols(symbols)}const bool lx_signs = {'true' if signs else 'false'};\n")
+            f"{shims}{native_outside(calls, scopes)}{native_symbols(symbols, wrapped)}"
+            f"const bool lx_signs = {'true' if signs else 'false'};\n")
         for file in RUNTIME:
             shutil.copyfile(Path(__file__).resolve().parent / file, folder / file)
         (folder / STRINGS).parent.mkdir(parents=True, exist_ok=True)
@@ -300,6 +342,8 @@ class Comparer:
                 "sanitize": SANITIZE,
                 "runtime": [RUNTIME[0], CALLS],
                 "wrapped": WRAPPED,
+                "outside": {"address": wrapped},
+                "scope": sorted({s for scope in scopes for s in scope}),
                 "libraries": list(LIBRARIES),
                 "cases": "cases.txt",
                 "allocation_limit_mb": ALLOCATION_LIMIT_MB,
@@ -358,7 +402,7 @@ class Comparer:
                 t = self.library.translated(k)
                 assert isinstance(t, Translated)
                 out.add(k[0])
-                replaced += [(k[0], symbol) for symbol in (*t.contracts, *t.endings)]
+                replaced += [(k[0], symbol) for symbol in (*t.contracts, *t.endings, *t.externals)]
         return sorted((out | self.library.project.reached(replaced)) - {unit})
 
     def model(self, plans: Sequence[_Plan], folder: Path) -> tuple[dict[str, Run], dict[str, str]]:
@@ -378,7 +422,7 @@ class Comparer:
                 entries.append(Entry(p.translated, m, fuel))
                 lines += [c.line(f"{n}.{i}.{k}", fn) for i, c in enumerate(p.cases)]
         self.build.add(modules)
-        rejected = self.build.compile([*sorted(modules), "CxxModel.Harness"])
+        rejected = self.build.compile([*sorted(modules), "CxxModel.Answers"])
         good = [e if e.module.name not in rejected else None for e in entries]
         kept = [e for e in good if e]
         index = {fn: sum(1 for g in good[:fn] if g) for fn, g in enumerate(good) if g}
@@ -437,7 +481,7 @@ class Comparer:
 
     def compare(self, unit: str, symbols: Sequence[str], count: int, seed: int, controls: int = 12) -> list[Comparison]:
         """Compare functions of one unit. Functions that cannot be compared come back with a reason."""
-        planned = [self.plan((unit, s), count, seed, controls) for s in symbols]
+        planned = [self.plan((unit, s), count, seed, controls, answers=True) for s in symbols]
         plans = [p for p in planned if isinstance(p, _Plan)]
         out = [p for p in planned if isinstance(p, Comparison)]
         if not plans:
@@ -446,9 +490,11 @@ class Comparer:
         shutil.rmtree(folder, ignore_errors=True)
         folder.mkdir(parents=True)
         start = time.monotonic()
-        model, rejected = self.model(plans, folder)
         lines = [c.line(f"{n}.{i}", n) for n, p in enumerate(plans) for i, c in enumerate(p.cases)]
         native, coverage = self.native(unit, plans, folder, lines, signs=True)
+        for n, p in enumerate(plans):
+            p.cases = [replace(c, answers=recorded(native[f"{n}.{i}"])) for i, c in enumerate(p.cases)]
+        model, rejected = self.model(plans, folder)
         seconds = (time.monotonic() - start) / len(plans)
         binaries = binary_digests(folder)
         locate = self.locate(plans)
@@ -476,6 +522,7 @@ class Comparer:
         missing = Run("harness", "no result line")
         transcript = [{"function": list(r.key), "seed": r.seed, "native": r.binaries}]
         contracts = self.library.replaced(r.key)
+        outside = frozenset(c.symbol for c in p.outside)
         differs: set[int] = set()
         unseen: set[int] = set()
         detected: dict[int, str] = {}
@@ -483,7 +530,7 @@ class Comparer:
         for i, case in enumerate(p.cases):
             there = native.get(f"{n}.{i}", missing)
             private = frozenset(b for b, x in enumerate(case.buffers) if x.private)
-            context = Case(len(case.buffers), private, contracts, locate)
+            context = Case(len(case.buffers), private, contracts, locate, outside)
 
             def verdict(k: int, there: Run = there, i: int = i, context: Case = context) -> Verdict:
                 mine = model.get(f"{n}.{i}.{k}", missing)
@@ -512,6 +559,7 @@ class Comparer:
             # Only agreement is evidence, so no other case adds to the coverage.
             if v.result in ("value", "error"):
                 counted.append(f"{n}.{i}")
+                r.recorded.update(c.detail.split()[0] for c in there.calls if c.answer)
             for k in [k for k in range(1, len(p.variants) + 1) if k not in detected]:
                 other = not same_outcome(here, model.get(f"{n}.{i}.{k}", missing))
                 if v.result == "failed":
@@ -554,6 +602,7 @@ def describe(r: Comparison) -> dict:
         "unexercised": r.unexercised,
         "unseen": [c.name for c in r.controls if c.unseen],
         "coverage": [r.covered, r.regions],
+        **({"recorded": dict(sorted(r.recorded.items()))} if r.recorded else {}),
         "lines_missed": r.lines_missed,
     }
 

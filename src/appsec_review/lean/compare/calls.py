@@ -105,12 +105,16 @@ def native_shims(entries: Sequence[tuple[Function, Layout]]) -> str:
     return "\n".join([*texts, *table, f"const int lx_function_count = {len(rows)};", ""])
 
 
-def native_symbols(names: Mapping[str, str]) -> str:
+def native_symbols(names: Mapping[str, str], wrapped: Mapping[str, int]) -> str:
     """C++ text of the table with the address of each symbol, by the name a model prints for it.
 
-    A symbol that the native build lacks has address 0."""
+    A symbol that the native build lacks has address 0. The target only sees the wrapper of a function that
+    has one."""
     lines, rows = [], []
     for n, (name, symbol) in enumerate(sorted(names.items())):
+        if symbol in wrapped:
+            rows.append(f'{{"{name}", reinterpret_cast<const void *>(&lx_out_{wrapped[symbol]})}}')
+            continue
         lines.append(f'extern "C" __attribute__((weak)) const char lx_s{n}[] __asm__("{symbol}");')
         rows.append(f'{{"{name}", lx_s{n}}}')
     return "\n".join([*lines, "const LxSymbol lx_symbols[] = {", ",\n".join([*rows, "{nullptr, nullptr}"]), "};", ""])

@@ -41,7 +41,7 @@ int main() {
 def generated() -> str:
     module = project(IR)
     translated = module.translate("0.cpp", MIN)
-    return native_shims([(translated.function, module.units["0.cpp"].layout)]) + native_symbols({})
+    return native_shims([(translated.function, module.units["0.cpp"].layout)]) + native_symbols({}, {})
 
 
 def test_a_call_runs_the_copy_of_the_target(tmp_path: Path) -> None:

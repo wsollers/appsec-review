@@ -46,6 +46,8 @@ class Buffer:
 class Case:
     buffers: list[Buffer] = field(default_factory=list)
     args: list[tuple[str, int, int]] = field(default_factory=list)
+    #: What functions outside the model answer, in the form of ``answers.py``. Only a model reads them.
+    answers: str = ""
 
     def line(self, cid: str, fn: int) -> str:
         out = [cid, str(fn), str(len(self.buffers))]
@@ -57,6 +59,8 @@ class Case:
         out.append(str(len(self.args)))
         for kind, x, y in self.args:
             out += ["n"] if kind == "n" else ["i", f"{x:x}"] if kind == "i" else ["p", str(x), str(y)]
+        if self.answers:
+            out.append(self.answers)
         return " ".join(out)
 
 

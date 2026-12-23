@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable, Mapping, Set
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 #: Reports of an access outside every live block. A far-off address can hit anything.
 WILD = (
@@ -69,10 +69,12 @@ UNFINISHED = "the run that looks for indeterminate values ended before the funct
 
 OTHER_PATH = "the run that looks for indeterminate values ended or answered differently"
 
+OUTSIDE_READ = "the check for indeterminate values reports a function outside the model"
+
 UNREADABLE = "the program ended in a way that left no memory to read"
 
 #: Source files of the comparison itself. No report blames them.
-HARNESS = ("native_runtime.cpp", "native_calls.cpp")
+HARNESS = ("native_runtime.cpp", "native_outside.h", "native_calls.cpp")
 
 #: Exit codes of a native run that was stopped from outside: the KILL, ALRM and XCPU signals.
 LIMITS = (1009, 1014, 1024)
@@ -89,6 +91,7 @@ class Region:
     #: Storage of a constant, as the model prints it.
     constant: bool = False
     links: dict[int, tuple[str, int]] = field(default_factory=dict)
+    stack: bool = False
 
 
 @dataclass
@@ -111,6 +114,10 @@ class Run:
     symbols: Mapping[str, int] = field(default_factory=dict)
     #: Natively, the address in each returned pointer that is not null, by its position in ``values``.
     held: dict[int, int] = field(default_factory=dict)
+    #: The calls of functions outside the model, in order. Each is a run that stopped at the call.
+    calls: list[Run] = field(default_factory=list)
+    #: Of such a call natively: a run with status ``answer`` or ``lost``. None if it never came back.
+    answer: Run | None = None
 
 
 @dataclass(frozen=True)
@@ -121,6 +128,8 @@ class Case:
     private: frozenset[int]
     contracts: Set[str]
     locate: Callable[[tuple[str, int]], tuple[str, int] | None]
+    #: Functions that the model leaves outside.
+    outside: Set[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -138,7 +147,7 @@ def _regions(words: list[str]) -> dict[str, Region]:
     while at < len(words):
         _, name, kind, size, live, data = words[at : at + 6]
         at += 6
-        region = found[name] = Region(int(size), live == "1", "" if data == "-" else data, kind == "c")
+        region = found[name] = Region(int(size), live == "1", "" if data == "-" else data, kind == "c", stack=kind == "s")
         while words[at] != "]":
             region.links[int(words[at])] = (words[at + 1], int(words[at + 2]))
             at += 3
@@ -164,13 +173,15 @@ def parse(line: str) -> tuple[str, Run]:
     if status == "addresses":
         rows = [x.rpartition("=") for x in text.split()]
         return cid, Run(status, symbols={name: int(at, 16) for name, _, at in rows})
-    if status not in ("ok", "threw"):
+    if status not in ("ok", "threw", "call"):
         return cid, Run(status, text)
     words = text.split()
     run = Run(status)
     at = 0
     if status == "threw":
         run.detail, at = words[0], 1
+    if status == "call":
+        run.detail, at = f"{words[0]} {words[1]}", 2
     while at < len(words) and words[at] != "R":
         k = words[at]
         if k == "i":
@@ -268,8 +279,10 @@ def same_memory(native: Run, model: Run, buffers: int, private: Set[int]) -> str
                 skip = k + 8
             if k < skip or b == "pp":
                 continue
-            if b == "??" and m.constant:
-                continue  # Padding, which the compiler fills as it likes.
+            if b == "**":
+                continue  # Belongs to a library. A model that uses it is stuck.
+            if b == "??" and (m.constant or n.stack):
+                continue  # Padding, which the compiler fills as it likes, or a temporary object.
             if b == "??":
                 b = FILL  # The native side fills indeterminate storage, so a missed write shows.
             if b != n.data[2 * k : 2 * k + 2]:
@@ -279,8 +292,13 @@ def same_memory(native: Run, model: Run, buffers: int, private: Set[int]) -> str
 
 def same_outcome(a: Run, b: Run) -> bool:
     """Whether two model runs ended the same way. Module names differ between model variants."""
-    sa, sb = a.site and a.site[1], b.site and b.site[1]
-    return (a.status, a.detail, a.values, a.regions, a.kind, sa) == (b.status, b.detail, b.values, b.regions, b.kind, sb)
+    ends = [(r.status, r.detail, r.values, r.regions, r.kind, r.site and r.site[1], *map(_asked, r.calls)) for r in (a, b)]
+    return ends[0] == ends[1]
+
+
+def _asked(call: Run) -> tuple:
+    """What a call to a function outside the model passed, and the memory it saw."""
+    return call.detail, call.values, call.regions
 
 
 _ADDRESS = re.compile(r"0x[0-9a-f]+")
@@ -356,6 +374,10 @@ def _judge(native: Run, model: Run, relaxed: Run | None, case: Case) -> Verdict:
             return Verdict("inconclusive", "the model ran out of steps, native ran out of stack")
         why = "the model ran out of steps" if model.status == "fuel" else "native reached its time or memory limit"
         return Verdict("failed", why)
+    if native.calls or model.calls:
+        found = judge_calls(native, model, case)
+        if found:
+            return found
     if model.status == "stuck":
         return Verdict("inconclusive", f"the model does not describe this step: {model.detail[:200]}")
     if model.status == "ub":
@@ -374,6 +396,32 @@ def _judge(native: Run, model: Run, relaxed: Run | None, case: Case) -> Verdict:
     if why:
         return Verdict("mismatch", why)
     return judge_quiet(native, case) or Verdict("value")
+
+
+def judge_calls(native: Run, model: Run, case: Case) -> Verdict | None:
+    """Compare the calls that leave the model: the function, its arguments, and memory at that point.
+
+    None if they agree and every answer is known, so that the rest of the two runs can be compared."""
+    for n, there in enumerate(native.calls):
+        name = there.detail.split()[0]
+        if n >= len(model.calls):
+            if model.status in ("ub", "stuck"):
+                return None
+            return Verdict("mismatch", f"native calls {name} (call {n}), the model does not")
+        mine = model.calls[n]
+        if mine.detail != there.detail:
+            return Verdict("mismatch", f"call {n} is {mine.detail} in the model, {there.detail} in native")
+        why = same_memory(replace(there, symbols=native.symbols), mine, case.buffers, case.private)
+        if why:
+            return Verdict("mismatch", f"at the call of {name} (call {n}), {why}")
+        if there.answer is None:
+            return Verdict("inconclusive", f"{name} did not come back from the call")
+        if there.answer.status == "lost":
+            return Verdict("inconclusive", f"no answer can hold what {name} did: {there.answer.detail}")
+    if len(model.calls) > len(native.calls) and model.status not in ("ub", "stuck"):
+        name = model.calls[len(native.calls)].detail.split()[0]
+        return Verdict("mismatch", f"the model calls {name} (call {len(native.calls)}), native does not")
+    return None
 
 
 def same_path(native: Run, memory: Run) -> bool:
@@ -399,6 +447,8 @@ def judge_quiet(native: Run, case: Case, stops: bool = False) -> Verdict | None:
         return None if same_path(native, memory) else Verdict("inconclusive", OTHER_PATH)
     if memory.report.get("tool") != "memory":
         return None if stops and ended_itself(memory.report) else Verdict("inconclusive", UNFINISHED)
+    if any(f[0] in case.outside for f in memory.report.get("frames", [])):
+        return Verdict("inconclusive", OUTSIDE_READ)
     there = report_location(memory.report, case.contracts)
     if there is None:
         return Verdict("inconclusive", ELSEWHERE)

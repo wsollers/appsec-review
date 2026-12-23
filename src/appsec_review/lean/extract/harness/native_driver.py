@@ -92,12 +92,29 @@ def installed(library: str) -> bool:
     return any(run(["clang++-18", f"-print-file-name={name}"], ".")[1].strip() != name for name in names)
 
 
+def bodies(object_file: str, symbols: dict[str, int]) -> list[tuple[str, str, str]]:
+    """Section, offset and name of each given function that an object file defines."""
+    table = subprocess.run(["objdump", "-t", object_file], capture_output=True, text=True, check=True).stdout
+    found = []
+    for line in table.splitlines():
+        head, tab, tail = line.partition("\t")
+        words, name = head.split(), tail.split()[-1:]
+        if tab and name and name[0] in symbols and words[-1] != "*UND*":
+            found.append((words[-1], words[0], name[0]))
+    return found
+
+
 def build(request: dict, name: str, sanitize: list[str]) -> dict | None:
     """Compile the target units and link them with the runtime. Returns an error record on failure.
+
+    ``outside`` gives the number of the wrapper that the target calls in place of a function. A body of
+    that function in the target keeps its code under its own name, where the wrapper finds it.
 
     A library the image lacks is left out. Code that needs it then calls address zero, and those cases
     count as failed."""
     objects = []
+    outside = request.get("outside", {}).get(name, {})
+    renamed = [x for symbol, k in outside.items() for x in ("--redefine-sym", f"{symbol}=lx_out_{k}")]
     for n, item in enumerate(request["units"]):
         out = str(Path(f"{name}-{item['output']}").resolve())
         code, text = run([*item["argv"], *sanitize, "-c", "-o", out], item["cwd"])
@@ -106,9 +123,14 @@ def build(request: dict, name: str, sanitize: list[str]) -> dict | None:
         # Units of different programs can be linked together, and each has its own main.
         edits = ["--redefine-sym", f"main=lx_target_main_{n}"]
         edits += [f"--globalize-symbol={s}" for s in item["globalize"]]
-        code, text = run(["objcopy", *edits, out], ".")
-        if code:
-            return {"error": "objcopy failed", "detail": text}
+        own = bodies(out, outside) if outside else []
+        edits += renamed + [f"--weaken-symbol=lx_out_{outside[symbol]}" for _, _, symbol in own]
+        added = [f"--add-symbol={symbol}={section}:0x{offset},function,{'global' if section == '.text' else 'weak'}"
+                 for section, offset, symbol in own]
+        for change in (edits, added):
+            code, text = run(["objcopy", *change, out], ".") if change else (0, "")
+            if code:
+                return {"error": "objcopy failed", "detail": text}
         objects.append(out)
     wrapped = [f"-Wl,--wrap={function}" for function in request.get("wrapped", {}).get(name, ())]
     # The target's objects come first, so its own copy of a function wins over any other.
@@ -123,6 +145,19 @@ def build(request: dict, name: str, sanitize: list[str]) -> dict | None:
         if code:
             return {"error": "native harness build failed", "detail": text}
     return None
+
+
+def code_of(binary: str, scope: list[str]) -> str:
+    """Address, size and name of the functions whose calls count, one a line."""
+    table = subprocess.run(["nm", "-S", "--defined-only", binary], capture_output=True, text=True, check=True).stdout
+    rows = []
+    for line in table.splitlines():
+        words = line.split()
+        if len(words) == 4 and words[2] in "tTwW":
+            symbol = "main" if words[3].startswith("lx_target_main_") else words[3]
+            if symbol in scope:
+                rows.append(f"{words[0]} {words[1]} {symbol}\n")
+    return "".join(rows)
 
 
 def report(text: str, code: int, binary: str) -> dict:
@@ -163,7 +198,8 @@ def execute(request: dict, name: str) -> dict | None:
     )
     env["MSAN_OPTIONS"] = common
     env["UBSAN_OPTIONS"] = "print_stacktrace=0:symbolize=0:halt_on_error=1:exitcode=78"
-    argv = [f"./{name}", request["cases"], f"{name}.raw", f"{name}.coverage", f"{name}.stderr"]
+    argv = [f"./{name}", request["cases"], f"{name}.raw", f"{name}.coverage", f"{name}.stderr", f"{name}.code"]
+    Path(f"{name}.code").write_text(code_of(name, request.get("scope", [])))
     for _ in range(STARTS):
         p = subprocess.run(argv, env=env, capture_output=True, timeout=request["timeout"], check=False)
         if not (p.returncode and NO_ROOM.search(p.stderr)):

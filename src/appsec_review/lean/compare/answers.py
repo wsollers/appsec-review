@@ -18,7 +18,8 @@ arguments::
 integer of 1, 8, 16, 32 or 64 bits. ``o`` counts the new objects of the whole case. ``d`` is the pointer
 stored at a place, plus an offset.
 In ``<hex>``, ``??`` is a byte nobody set, and ``**`` one that belongs to the library: it can be copied,
-but a case in which the program reads it proves nothing.
+but a case in which the program reads it proves nothing. ``==``, only in a write, is a byte with its old
+value. The call may have written that value, so a byte nobody had set then counts as ``**``.
 """
 
 from __future__ import annotations
@@ -31,6 +32,8 @@ T = TypeVar("T")
 
 #: A byte that belongs to the library. ``None`` is a byte nobody set.
 OPAQUE = -1
+#: In a write: the byte has its old value, whether the call wrote it or not.
+KEPT = -2
 #: malloc, ``new``, ``new[]``, and memory the library keeps: usable by the program, but not its to release.
 OBJECTS = ("m", "n", "a", "l")
 RETURNS, THROWS, ENDS = "r", "t", "e"
@@ -176,7 +179,8 @@ def _word(text: str) -> str:
 
 
 def _hex(data: Data) -> str:
-    return "".join("??" if x is None else "**" if x == OPAQUE else f"{x:02x}" for x in data) or "-"
+    marks = {None: "??", OPAQUE: "**", KEPT: "=="}
+    return "".join(marks[x] if x in marks else f"{x:02x}" for x in data) or "-"
 
 
 def _links(links: Sequence[tuple[int, Pointer]]) -> list[str]:
@@ -290,8 +294,9 @@ def _bytes(found: Iterator[str]) -> Data:
     if len(text) % 2:
         raise AnswerError("half a byte")
     pairs = (text[i : i + 2] for i in range(0, len(text), 2))
+    marks = {"??": None, "**": OPAQUE, "==": KEPT}
     try:
-        return tuple(None if p == "??" else OPAQUE if p == "**" else bytes.fromhex(p)[0] for p in pairs)
+        return tuple(marks[p] if p in marks else bytes.fromhex(p)[0] for p in pairs)
     except (ValueError, IndexError):
         raise AnswerError(f"not bytes: {text[:80]}") from None
 
@@ -312,6 +317,6 @@ def _write(found: Iterator[str]) -> Write:
 def _new(found: Iterator[str]) -> New:
     kind, align, size = _next(found), _count(found), _count(found)
     data = _bytes(found)
-    if kind not in OBJECTS or len(data) != size:
+    if kind not in OBJECTS or len(data) != size or KEPT in data:
         raise AnswerError(f"not a new object: {kind} of {size} bytes with {len(data)}")
     return New(kind, data, align, _linked(found, size))

@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from appsec_review.lean.compare.answers import OPAQUE, Answer, At, Int, New, Null, Read, Write, words
+from appsec_review.lean.compare.answers import KEPT, OPAQUE, Answer, At, Int, New, Null, Read, Write, words
 from appsec_review.lean.compare.inputs import Buffer, Case
 from appsec_review.lean.contracts import LEAN_IMAGE_TAG_DEFAULT
 from appsec_review.lean.extract.library import LeanBuild
@@ -72,6 +72,8 @@ CASES = {
     "filled": (FILL, (filled((1, 2, 3, 4)),), "ok"),
     "unset": (FILL, (filled((None, 2, 3, 4)),), "ub uninitRead"),
     "library": (FILL, (filled((OPAQUE, 2, 3, 4)),), "stuck"),
+    "kept": (FILL, (filled((KEPT, 2, 3, 4)),), "ok i 9 "),
+    "keptunset": (FILL, (filled((KEPT, 2, 3, 4)),), "stuck"),
     "toolong": (FILL, (filled((1, 2, 3, 4, 5)),), "stuck"),
     "needs": (FILL, (filled((1,), reads=(Read(At("a", 0), 4),)),), "ub uninitRead"),
     "other": (FILL, (filled((1,), symbol="empty"),), "aborted call:fill"),
@@ -80,7 +82,7 @@ CASES = {
     "ends": (FILL, (filled((1,), end="e"),), "aborted fill"),
     "throws": (FILL, (filled((1,), end="t:std::bad_alloc"),), "threw std::bad_alloc"),
     "made": (MAKE, (MADE, DROPPED), "ok"),
-    "kept": (MAKE, (MADE, Answer("drop", "p")), "ok"),
+    "undropped": (MAKE, (MADE, Answer("drop", "p")), "ok"),
     "inner": (MAKE, (MADE, Answer("drop", "p", released=(At("a", 0, 1),))), "stuck"),
     "found": (LOOK, looked(At("o", 0), New("l", (66, 0), 1)), "ok"),
     "absent": (LOOK, looked(Null()), "ub nullDeref"),
@@ -105,7 +107,8 @@ def lines(tmp_path_factory: pytest.TempPathFactory) -> dict[str, str]:
     assert build.compile(["Made"]) == {}
     rows = []
     for name, (fn, answers, _) in CASES.items():
-        case = Case([Buffer("malloc", 16, UNSET)], [("p", 0, 0)]) if fn == FILL else Case([], [])
+        before = (9, *UNSET[1:]) if name == "kept" else UNSET
+        case = Case([Buffer("malloc", 16, before)], [("p", 0, 0)]) if fn == FILL else Case([], [])
         rows.append(" ".join([case.line(name, fn), *words(answers)]))
     (build.folder / "cases.txt").write_text("\n".join(rows) + "\n")
     done = build.run(["/bin/bash", "-c", "/opt/lean/bin/lean $LEAN_FLAGS --run Made.lean cases.txt out.txt"])
