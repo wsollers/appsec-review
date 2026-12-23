@@ -814,7 +814,7 @@ class ContractWriter:
         out = []
         for key, item in self.known.items():
             formal = item.get("lean") or (self.formal_text(key, item) if key in used else None)
-            if formal or key in used:
+            if formal or key in used or item.get("ends"):
                 out.append({
                     "assumption_id": key, "kind": item["kind"],
                     "statement": " ".join((*self.fill(item["statement"]).split(), *REPEATED[item.get("repeated")].split(),
@@ -828,6 +828,8 @@ class ContractWriter:
         """The assumptions about the outside functions that the component reaches.
 
         Each has the ID that the generator gives the function, so the statement about a caller finds it.
+        A function of DDNet that ends the process is stated too, without a formal text: the contract then
+        names every compiled function that gets no model. Library functions that do so are the generator's.
         """
         reached = self.d.outside_types(self.functions)
         rows = {row["symbol"]: row for row in self.d.config["outside"]}
@@ -835,7 +837,7 @@ class ContractWriter:
             raise SystemExit(f"{self.component['id']} calls functions that no assumption describes: {sorted(unknown)}")
         for symbol in sorted(reached):
             item = rows[symbol]
-            if item.get("ends"):
+            if item.get("ends") and item.get("library"):
                 continue
             key, text, statement = external_id("external", symbol), item.get("lean"), item["statement"]
             if text is not None:
@@ -901,7 +903,7 @@ class ContractWriter:
     def unstated(self) -> Iterator[dict[str, str]]:
         """The outside functions that the component reaches and that no formal text can describe."""
         for item in self.outside():
-            if item["lean"] is None:
+            if item["lean"] is None and not item.get("ends"):
                 yield {"subject": f"Everything that needs to know what `{item['symbol']}` does",
                        "reason": f"{item['statement']} {item['why']}"}
 
