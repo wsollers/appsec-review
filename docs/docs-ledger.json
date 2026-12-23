@@ -585,6 +585,14 @@
       "subsystem": "code intelligence"
     },
     {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "architecture",
+      "path": "docs/architecture/ddnet-udp-components.md",
+      "reason": "Components, contracts and modeling limits of the DDNet UDP stack for generated Lean models.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
       "decision_record": true,
       "disposition": "keep",
       "kind": "architecture",
@@ -2668,6 +2676,14 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "operations",
+      "path": "docs/operations/job_lean_proposition_freeze.md",
+      "reason": "Canonical operational job contract for job_lean_proposition_freeze.",
+      "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
       "path": "docs/operations/job_model_connectivity.md",
       "reason": "Retain the authored T-130 job process and acceptance around its regenerated contract.",
       "subsystem": "review inference and guidance"
@@ -4479,6 +4495,14 @@
       "path": "docs/schemas/lean/lean-obligation-proposal.schema.json",
       "reason": "Closed JSON Schema contract (lean-obligation-proposal.schema.json) for Lean formalization and finding verification.",
       "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
+      "path": "docs/schemas/lean/lean-statement-choice.schema.json",
+      "reason": "Closed JSON Schema contract (lean-statement-choice.schema.json) for choosing the Lean statement of a claim.",
+      "subsystem": "review inference and guidance"
     },
     {
       "decision_record": false,

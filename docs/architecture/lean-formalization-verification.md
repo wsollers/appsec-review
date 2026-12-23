@@ -3,7 +3,7 @@ title: "Lean formalization and forked finding verification"
 kind: "architecture"
 subsystem: "scanners and evidence collection"
 status: "current"
-jobs: ["job_lean_claim_intake", "job_lean_finding_verification", "job_lean_formalization", "job_lean_history"]
+jobs: ["job_lean_claim_intake", "job_lean_finding_verification", "job_lean_formalization", "job_lean_history", "job_lean_proposition_freeze"]
 last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 # Lean formalization and forked finding verification
@@ -60,6 +60,15 @@ prover and gives no verdict. The rules live in `src/appsec_review/lean/determina
   it keeps both and says so.
 - `source_search.py` looks for definitions of code that is no longer compiled, because the inventory
   can't tell excluded code from deleted code.
+
+## Optional statement freezing (`job_lean_proposition_freeze`)
+
+[Statement freezing](../operations/job_lean_proposition_freeze.md) is off by default. For each claim, a
+model chooses a template, a function and expressions, without seeing any opinion about the finding.
+`mapping.py` and `render.py` in `src/appsec_review/lean/determination/` turn the choice into Lean, so
+the model never writes Lean itself. The job publishes a statement only if it compiles, and it never
+searches for a proof or a counterexample. A claim without a statement gets an `undecided` result that
+gives the reason. `upkeep.py` decides which statements from earlier rounds stay unchanged.
 
 ## Optional metadata branch (`job_lean_history`)
 
@@ -128,6 +137,9 @@ flowchart LR
   lists["Vulnerability lists and SARIF files"] --> intake
   models["job_lean_model_generation (opt-in)"] -. "Function inventory" .-> intake
   intake --> claims["Claims to decide, no verdicts"]
+  claims --> freeze["job_lean_proposition_freeze (opt-in)"]
+  models -. "Contract and models" .-> freeze
+  freeze --> statements["Frozen statements, no proof search"]
   form --> fork
   isr --> rem["job_remediation_planning -> job_remediation_validation"]
   isr --> poc["job_poc_generation"]

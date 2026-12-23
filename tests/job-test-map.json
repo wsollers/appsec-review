@@ -613,6 +613,18 @@
       "acceptance": [],
       "live": []
     },
+    "job_lean_statement_check": {
+      "unit": [
+        "tests/unit/job_lean_statement_check/test_answers.py",
+        "tests/unit/job_lean_statement_check/test_command.py",
+        "tests/unit/job_lean_statement_check/test_contract.py",
+        "tests/unit/job_lean_statement_check/test_job.py",
+        "tests/unit/job_lean_statement_check/test_questions.py"
+      ],
+      "integration": [],
+      "acceptance": [],
+      "live": []
+    },
     "job_lean_formalization": {
       "unit": [
         "tests/unit/job_lean_formalization/test_lean_formalization.py",
@@ -1111,6 +1123,14 @@
       "live": [
         "tests/integration/test_tree_sitter_ast_live.py"
       ]
+    },
+    "job_lean_proposition_freeze": {
+      "unit": [
+        "tests/unit/job_lean_proposition_freeze/test_contract.py"
+      ],
+      "integration": [],
+      "acceptance": [],
+      "live": []
     }
   },
   "common_contracts": {

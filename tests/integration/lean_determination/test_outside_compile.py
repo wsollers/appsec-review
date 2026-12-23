@@ -1,0 +1,314 @@
+"""Statements about models that call outside code, in the Lean container: what they prove and what breaks them."""
+from __future__ import annotations
+
+from pathlib import Path
+
+from tests.integration.lean_determination.test_statements_compile import THROWS, compiled
+from tests.unit.lean_determination.scenes import NO_UB, Scene, ensures
+from tests.unit.lean_determination.test_outside import RECV, RECV_TYPE
+
+MODELS = {
+    # Receives into a buffer and reads the first byte if there is one.
+    "take": ("""
+def Model.t.take.run (ext : Ext) (out : Ptr) (cap : BitVec 64) : M (BitVec 64) := do
+  let got ← ext.int 64 "recv" [.int 32 3#32, .ptr out, .int 64 cap, .int 32 0#32] (site 0)
+  if BitVec.slt 0#64 got then do
+    let first ← loadInt 1 out 1 (site 1)
+    pure (BitVec.setWidth 64 first)
+  else pure 0#64
+""", "[]"),
+    # The time that passes between two looks at the clock.
+    "wait": ("""
+def Model.t.wait.run (ext : Ext) : M (BitVec 64) := do
+  let before ← ext.int 64 "clock" [] (site 0)
+  let after ← ext.int 64 "clock" [] (site 1)
+  pure (after - before)
+""", "[]"),
+    "mixed": ("""
+def Model.t.mixed.run (ext : Ext) (loud : Bool) : M Bool := do
+  let made ← ext.ptr "make" [.int 64 4#64] (site 0)
+  if made.isNull then pure false else do
+    ext.unit "note" [.ptr made, .int 1 (b2i 1 loud)] (site 1)
+    storeInt 1 made 1#8 1 (site 2)
+    ext.bool "ask" [] (site 3)
+""", "[]"),
+}
+BUFFER = (("out", "uint8_t *", "Ptr"), ("cap", "size_t", "BitVec 64"))
+CLOCK = "i64 ()"
+
+
+def taking(*needs: str, text: str = RECV) -> Scene:
+    return Scene.of(*needs, parameters=BUFFER, result="BitVec 64", model="Model.t.take",
+                    outside={"recv": (RECV_TYPE, text)})
+
+
+def waiting(text: str) -> Scene:
+    return Scene.of(parameters=(), result="BitVec 64", model="Model.t.wait", outside={"clock": (CLOCK, text)})
+
+
+STATEMENTS = {
+    "TAKEN": taking("writable(out, cap.toNat)").statement(NO_UB),
+    "WILD": taking().statement(NO_UB),
+    "BLANK": taking("writable(out, cap.toNat)", text="returns; changes arg2, arg3.toNat").statement(NO_UB),
+    "STILL": waiting("returns").statement(ensures("result.toInt = 0")),
+    "FROZEN": waiting("returns; ensures result.toInt = 5").statement(ensures("result.toInt = 0")),
+    "ABSURD": waiting("returns; ensures result.toInt > 5 ∧ result.toInt < 3").statement(NO_UB),
+    "MIXED": Scene.of(parameters=(("loud", "bool", "Bool"),), result="Bool", model="Model.t.mixed", outside={
+        "make": ("ptr (i64)", "returns; creates; ensures result = null ∨ writable(result, arg1.toNat)"),
+        "note": ("void (ptr, i1)", "returns or throws; requires arg2 → writable(arg1, 4)"),
+        "ask": ("i1 ()", "returns"),
+    }).statement(THROWS),
+}
+VERDICTS = """
+open CxxModel
+def block (k : Kind) (l : List Byte) : Block := { kind := k, data := l.toArray }
+def room : Mem := { dyn := #[block .malloc [.undef, .undef]] }
+def P : Ptr := .loc (.dyn 0) 0
+
+-- Two looks at the clock may differ, unless the assumption fixes the answer.
+example : ¬ STILL.statement := by
+  intro h
+  obtain ⟨f, h⟩ := h (fun _ _ m => .ok (.int 64 (BitVec.ofNat 64 m.calls)) m)
+    (fun m _ => ⟨rfl, _, rfl, trivial⟩) {} (by decide)
+  exact absurd h (by simp only [STILL.Holds, STILL.outcome]; decide)
+
+theorem same_answer {e : Ext} (he : FROZEN.Outside e) (m : Mem) (s : Site) :
+    ∃ a, e.int 64 "clock" [] s m = .ok 5#64 a := by
+  have h := he m trivial ⟨.int 64 5#64, m, rfl, _, rfl, by show BitVec.toInt 5#64 = 5; decide⟩
+  revert h
+  simp only [Ext.int, M.bind_apply, Ext.call]
+  cases e "clock" [] m <;> intro h <;> try exact h.elim
+  obtain ⟨_, r, rfl, hr⟩ := h
+  obtain rfl : r = 5#64 := BitVec.eq_of_toInt_eq hr
+  exact ⟨_, rfl⟩
+
+example : FROZEN.statement := by
+  intro e he m _
+  refine ⟨0, ?_⟩
+  obtain ⟨a, ha⟩ := same_answer he m (Model.t.wait.site 0)
+  obtain ⟨b, hb⟩ := same_answer he a (Model.t.wait.site 1)
+  simp only [FROZEN.Holds, FROZEN.outcome, Model.t.wait.run]
+  rw [M.bind_of_ok ha, M.bind_of_ok hb]
+  show BitVec.toInt (5#64 - 5#64) = 0
+  decide
+
+-- An assumption that no answer can meet assumes nothing. It does not make the statement true.
+example : ¬ ABSURD.statement := by
+  intro h
+  obtain ⟨f, h⟩ := h (fun _ _ _ => .ub .libPrecondition ⟨"", 0⟩)
+    (fun m _ h => by
+      obtain ⟨_, _, _, r, _, h⟩ := h
+      exact absurd h.1 (by have := h.2; omega)) {} (by decide)
+  exact h
+
+-- Bytes that a function may change can be written, so an answer that changes only them exists.
+def filled (m : Mem) (p : Ptr) (n : Int) (x : Byte) : Mem :=
+  match p with
+  | .null => m
+  | .loc b i => m.write b i.toNat (List.replicate n.toNat x)
+
+theorem size_writeAt (xs : List Byte) : ∀ (d : Array Byte) (i : Nat), (Mem.writeAt d i xs).size = d.size := by
+  induction xs with
+  | nil => intros; rfl
+  | cons x xs ih => intro d i; simp [Mem.writeAt, ih]
+
+theorem writeAt_before (xs : List Byte) : ∀ (d : Array Byte) (i j : Nat), j < i → (Mem.writeAt d i xs)[j]? = d[j]? := by
+  induction xs with
+  | nil => intros; rfl
+  | cons x xs ih =>
+    intro d i j h
+    rw [Mem.writeAt, ih _ _ _ (by omega), Array.getElem?_setIfInBounds_ne (by omega)]
+
+theorem writeAt_within (xs : List Byte) : ∀ (d : Array Byte) (i k : Nat), i + xs.length ≤ d.size → k < xs.length →
+    (Mem.writeAt d i xs)[i + k]? = xs[k]? := by
+  induction xs with
+  | nil => intro _ _ _ _ h; exact absurd h (by simp)
+  | cons x xs ih =>
+    intro d i k h hk
+    simp only [List.length_cons] at h hk
+    rw [Mem.writeAt]
+    cases k with
+    | zero => rw [writeAt_before _ _ _ _ (by omega)]; simp [show i < d.size by omega]
+    | succ k =>
+      rw [show i + (k + 1) = i + 1 + k by omega, ih _ _ _ (by simp; omega) (by omega)]; simp
+
+theorem block_write (m : Mem) (b : BlockId) (i : Nat) (xs : List Byte) :
+    (m.write b i xs).block? b = (m.block? b).map fun o => { o with data := Mem.writeAt o.data i xs } := by
+  cases b with
+  | dyn n => simp [Mem.write, Mem.modifyBlock, Mem.block?, Array.getElem?_modify]
+  | glob g =>
+    simp only [Mem.write, Mem.modifyBlock, Mem.block?]
+    induction m.glob with
+    | nil => rfl
+    | cons row rest ih =>
+      obtain ⟨k, o⟩ := row
+      by_cases h : k = g
+      · subst h; simp [List.lookup]
+      · simp only [List.map_cons, show (k == g) = false by simp [h], Bool.false_eq_true, ite_false, List.lookup,
+        show (g == k) = false by simp [Ne.symm h]]
+        exact ih
+
+theorem taken_filled {m : Mem} {p : Ptr} {n : Int} (x : Byte) (h : TAKEN.writable' m p n = true) :
+    TAKEN.taken' m (filled m p n x) p n = filled m p n x := by
+  cases p with
+  | null => rfl
+  | loc b i =>
+    simp only [TAKEN.writable', TAKEN.readable', TAKEN.object', Bool.and_eq_true] at h
+    simp only [TAKEN.taken', filled, TAKEN.bytes', TAKEN.object', block_write]
+    cases hb : m.block? b with
+    | none => simp [hb] at h
+    | some o =>
+      by_cases hl : o.live = true
+      · simp only [hb, hl, ite_true, Bool.and_eq_true, decide_eq_true_eq] at h
+        simp only [Option.map_some, hl, ite_true]
+        congr 1
+        apply List.ext_getElem (by simp)
+        intro k h1 h2
+        have hk : k < n.toNat := by simpa using h1
+        have := writeAt_within (List.replicate n.toNat x) o.data i.toNat k (by rw [List.length_replicate]; omega) (by simpa using hk)
+        simp [Array.getD_eq_getD_getElem?, this, hk]
+      · simp [hb, hl] at h
+
+theorem answered (m : Mem) (a b : BitVec 32) (p : Ptr) (n : BitVec 64) (h : TAKEN.Covered0 m a p n b) :
+    ∃ v t, TAKEN.Answer0 m a p n b (.ok v t) := by
+  refine ⟨.int 64 0#64, filled m p n.toNat (.val 0), ?_, 0#64, rfl, ⟨by decide, ?_⟩, fun h => absurd h (by decide)⟩
+  · rw [taken_filled _ h]
+  · show (0 : Int) ≤ n.toNat; omega
+
+theorem first_byte {m : Mem} {p : Ptr} {n : Int} (s : Site) (h : TAKEN.plain' m p n = true) (hn : 0 < n) :
+    ∃ v, loadInt 1 p 1 s m = .ok v m := by
+  cases p with
+  | null => simp [TAKEN.plain', TAKEN.readable', TAKEN.object'] at h
+  | loc b i =>
+    simp only [TAKEN.plain', TAKEN.readable', TAKEN.bytes', TAKEN.object', Bool.and_eq_true] at h
+    cases hb : m.block? b with
+    | none => simp [hb] at h
+    | some o =>
+      by_cases hl : o.live = true
+      · simp only [hb, hl, ite_true, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true, List.mem_map,
+          List.mem_range] at h
+        have first := h.2 _ ⟨0, by omega, rfl⟩
+        have fits : ¬ (i < 0 ∨ i + 1 > o.data.size) := by omega
+        revert first
+        cases hx : o.data.getD (i.toNat + 0) .undef <;> intro first <;> simp at first
+        simp only [Nat.add_zero, Array.getD_eq_getD_getElem?] at hx
+        simp [loadInt, readBytes, Mem.access, Mem.bytes, M.bind_apply, hb, hl, fits, hx, leNat, liftFault]
+      · simp [hb, hl] at h
+
+-- The statement about receiving is true for everything that `recv` may do.
+theorem taken : TAKEN.statement := by
+  intro e he m p n ha
+  have h := he m 3#32 p n 0#32 ha.2.2 (answered m _ _ p n ha.2.2)
+  refine ⟨0, ?_⟩
+  simp only [TAKEN.Holds, TAKEN.outcome, Model.t.take.run, Ext.int, M.bind_apply, Ext.call]
+  revert h
+  cases e "recv" [.int 32 3#32, .ptr p, .int 64 n, .int 32 0#32] m <;> intro h <;> try exact h.elim
+  rename_i v a
+  obtain ⟨_, r, rfl, hr⟩ := h
+  simp only [dite_true, M.pure_apply]
+  split
+  · rename_i h
+    have h : 0 < r.toInt := by simpa [BitVec.slt] using h
+    obtain ⟨x, hx⟩ := first_byte (Model.t.take.site 1) (m := { a with calls := m.calls + 1 }) (hr.2 h) h
+    rw [M.bind_of_ok hx]; trivial
+  · trivial
+
+-- Any interpretation can be made to follow the assumption, so the assumption can be met.
+open Classical in
+noncomputable def given (e : Ext) : Ext := fun f args m =>
+  match args with
+  | [.int 32 a, .ptr p, .int 64 n, .int 32 b] =>
+    if TAKEN.Covered0 m a p n b then
+      if TAKEN.Answer0 m a p n b (e f args m) then e f args m
+      else if h : ∃ v t, TAKEN.Answer0 m a p n b (.ok v t) then .ok h.choose h.choose_spec.choose
+      else .outOfFuel
+    else .ub .libPrecondition ⟨f, 0⟩
+  | _ => .outOfFuel
+
+theorem given_outside (e : Ext) : TAKEN.Outside (given e) := by
+  intro m a p n b hc h
+  simp only [given, ite_eq_left hc]
+  split
+  · assumption
+  · exact h.choose_spec.choose_spec
+
+-- A call that breaks what the assumption requires may do anything.
+example : ¬ WILD.statement := by
+  intro h
+  obtain ⟨_, h⟩ := h (given fun _ _ => M.outOfFuel) (given_outside _) room .null 1#64 (by decide)
+  simp only [WILD.Holds, WILD.outcome, Model.t.take.run, Ext.int, M.bind_apply, Ext.call, given] at h
+  rw [ite_eq_right (by decide)] at h
+  exact h
+
+-- A function that may change bytes may leave them without a value.
+example : ¬ BLANK.statement := by
+  intro h
+  obtain ⟨_, h⟩ := h (fun _ args m => match args with
+      | [_, .ptr p, .int 64 n, _] => .ok (.int 64 1#64) (filled m p n.toNat .undef)
+      | _ => .outOfFuel)
+    (fun m _ p n _ hc => ⟨by rw [show BLANK.taken' = TAKEN.taken' from rfl, taken_filled _ hc], 1#64, rfl, trivial⟩)
+    room P 1#64 (by decide)
+  revert h
+  simp only [BLANK.Holds, BLANK.outcome]
+  decide
+
+-- Three functions: one makes an object, one may throw and returns nothing, one answers yes or no.
+theorem stored {m : Mem} {p : Ptr} {n : Int} (v : BitVec 8) (s : Site) (h : MIXED.writable' m p n = true)
+    (hn : 0 < n) : ∃ t, storeInt 1 p v 1 s m = .ok () t := by
+  cases p with
+  | null => simp [MIXED.writable', MIXED.readable', MIXED.object'] at h
+  | loc b i =>
+    simp only [MIXED.writable', MIXED.readable', MIXED.object', Bool.and_eq_true] at h
+    cases hb : m.block? b with
+    | none => simp [hb] at h
+    | some o =>
+      by_cases hl : o.live = true
+      · simp only [hb, hl, ite_true, Bool.and_eq_true, decide_eq_true_eq] at h
+        have fits : ¬ (i < 0 ∨ i + 1 > o.data.size) := by omega
+        simp [storeInt, writeBytes, Mem.access, leBytes, hb, hl, h.2, fits]
+      · simp [hb, hl] at h
+
+example : MIXED.statement := by
+  intro e ⟨ask, make, note⟩ m loud _
+  refine ⟨0, ?_⟩
+  have h := make m 4#64 trivial ⟨.ptr .null, m, by simp [MIXED.grown'], _, rfl, .inl rfl⟩
+  simp only [MIXED.Holds, MIXED.outcome, Model.t.mixed.run, Ext.ptr, Ext.unit, Ext.bool, Ext.int, M.bind_apply,
+    Ext.call]
+  revert h
+  cases e "make" [.int 64 4#64] m <;> intro h <;> try exact h.elim
+  rename_i a
+  obtain ⟨_, p, rfl, hp⟩ := h
+  cases p with
+  | null => trivial
+  | loc b i =>
+    have hp := hp.resolve_left (by simp)
+    have h := note { a with calls := m.calls + 1 } (.loc b i) loud fun _ => hp
+    simp only [M.pure_apply]
+    rw [ite_eq_right (by simp [Ptr.isNull])]
+    simp only [M.bind_apply, Ext.call]
+    revert h
+    cases e "note" [.ptr (.loc b i), .int 1 (b2i 1 loud)] { a with calls := m.calls + 1 } <;> intro h <;>
+      try first | exact h.elim | trivial
+    rename_i c
+    obtain ⟨hc, _⟩ := h
+    have hp : MIXED.writable' { c with calls := m.calls + 1 + 1 } (.loc b i) 4 = true := by rw [hc]; exact hp
+    obtain ⟨d, hd⟩ := stored 1#8 (Model.t.mixed.site 2) hp (by decide)
+    simp only [M.pure_apply, hd]
+    have h := ask d trivial
+    revert h
+    cases e "ask" [] d <;> intro h <;> try exact h.elim
+    obtain ⟨_, r, rfl, _⟩ := h
+    trivial
+
+def silent : Ext := fun f _ m =>
+  if f = "make" then .ok (.ptr .null) m else if f = "note" then .ok .unit m else .ok (.int 1 (b2i 1 true)) m
+theorem silent_outside : MIXED.Outside silent :=
+  ⟨fun _ _ => ⟨rfl, true, rfl, trivial⟩, fun m _ _ _ => ⟨by simp [MIXED.grown'], _, rfl, .inl rfl⟩, fun _ _ _ _ => ⟨rfl, trivial⟩⟩
+example : MIXED.exercised := by
+  intro which hw
+  exact ⟨silent, 0, room, true, silent_outside, by decide, Nat.lt_one_iff.mp hw, trivial⟩
+"""
+
+
+def test_statements_about_outside_code(tmp_path: Path) -> None:
+    assert compiled(tmp_path, MODELS, STATEMENTS, VERDICTS) == {}
