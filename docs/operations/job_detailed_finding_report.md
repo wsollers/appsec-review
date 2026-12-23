@@ -195,7 +195,8 @@ and [`reporting/code_flow.py`](../../src/appsec_review/reporting/code_flow.py).
 ## Lean decisions
 
 If the [Lean determination jobs](job_lean_determination.md) saved a run, the Markdown, HTML and PDF mark
-each finding with its decision. The JSON never has one. Refuted findings stay in their lists unless
+each finding with its decision, and first name the findings on which the review and Lean contradict each
+other. The JSON never has a decision. Refuted findings stay in their lists unless
 `move_refuted_findings = true` is set for this job. The full page with every decision, and the rules for
 both reports, are in [the final report job](job_final_report_publication.md#lean-decisions).
 

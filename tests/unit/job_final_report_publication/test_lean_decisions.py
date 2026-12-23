@@ -28,7 +28,7 @@ from .test_job_units import _setup_run, fake_executor, run_units
 
 READ_BY_PEOPLE = {"final-report.md", "final-report.html", "final-report.tex"}
 PAGES = {PAGE_MARKDOWN, PAGE_HTML}
-REFUTED, UNDECIDED = "V-1", "V-6"
+REFUTED, CONFIRMED, UNDECIDED = "V-1", "V-2", "V-6"
 
 
 def written(root: Path, monkeypatch: pytest.MonkeyPatch, *, lean: bool = True, saved: bool = True,
@@ -49,8 +49,8 @@ def written(root: Path, monkeypatch: pytest.MonkeyPatch, *, lean: bool = True, s
             publishing(run.root)
         elif lean and saved:
             ids = [row["claim_id"] for row in run.verified["packages"]]
-            decided = zip(ids, (REFUTED, UNDECIDED), strict=True)
-            publish(run.root, full_run(), {name: [claim] for name, claim in decided}, run_before())
+            decided = zip((*ids, "rejected"), (REFUTED, UNDECIDED, CONFIRMED), strict=True)
+            publish(run.root, full_run(), {name: [claim] for name, claim in decided}, run_before(), {"rejected"})
         run_units(run, build_job(executor_factory=fake_executor([])))
         folder = run.root / "jobs/job_final_report_publication/default/attempt_0001/out"
         return {row.name: re.sub(r"[0-9a-f]{64}", "digest", row.read_text(encoding="utf-8"))
@@ -85,6 +85,10 @@ def test_the_decisions_change_only_what_people_read(tmp_path: Path, monkeypatch:
         text, gone = moved[name], moved[name].index("Every finding of this list was refuted.")
         assert title in text[gone:] and text.index("Refuted by a proof about", gone) > text.index(title, gone)
         assert other in text
+        finding = listed["findings"][0]["claim_id"] if name.endswith("md") else "F01"
+        for shown in (kept[name], text):
+            assert ("The review and Lean contradict each other on 2 findings. Confirmed by the review and refuted by "
+                    f"Lean: {finding}. Rejected by the review and confirmed by Lean: V-2.") in shown.replace(r"\allowbreak{}", "").replace("{-}", "-")
     for files in (kept, moved):
         assert "## Refuted (1)" in files[PAGE_MARKDOWN] and "What it rests on" in files[PAGE_MARKDOWN]
 

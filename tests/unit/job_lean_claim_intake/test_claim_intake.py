@@ -251,6 +251,18 @@ def test_claims_without_a_contract_reach_the_next_run(review: Review, covered: t
     assert found.claim("V-3").locations == before.saved.claims.claims[2].locations
 
 
+def test_a_continued_claim_shows_what_the_review_decided_this_time(review: Review) -> None:
+    construct = {"kind": "relation_added", "subject_id": "relation-1", "body": {"relation": {
+        "claim_id": "claim-1", "kind": "supports", "predicate": "affected_construct",
+        "locator": "src/packet.cpp:13-13"}}}
+    target = review.checkout()
+    claims = review.run(target, ledger=[proposed("claim-1"), construct]).claims.claims
+    rounds, record = review.save_run(make_run(target, claims, (), tuple(map(no_contract, claims))))
+    found = review.run(target, ledger=[proposed("claim-1", "contradicted"), construct], rounds=rounds, previous_run=record)
+    assert found.origins == {"claim-1": "continued"} and found.claim("claim-1").upstream_state == "supported"
+    assert found.row("claim-1")["reported"]["upstream_state"] == "contradicted"
+
+
 def test_a_setting_may_name_the_saved_file_instead_of_its_folder(review: Review) -> None:
     before, settings = first_run(review, "V-1")
     found = review.run(

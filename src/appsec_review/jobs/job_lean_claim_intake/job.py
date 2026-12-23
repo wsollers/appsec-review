@@ -164,6 +164,7 @@ def _claim_row(row: JoinedClaim, graphs: Iterable[CallGraph], definitions: Mappi
         "compiled_in": [graph.inventory.build_profile for graph in graphs if is_located(row.claim, graph)],
         "reported": None if reported is None else {
             "claim_id": reported.claim_id, "source_finding_id": reported.source_finding_id,
+            "upstream_state": reported.upstream_state,
             "locations": [asdict(place) for place in reported.locations]},
         "changed_fields": list(row.changed),
         "followed": None if followed is None else {

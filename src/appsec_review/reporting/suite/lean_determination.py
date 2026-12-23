@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import hashlib
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 
@@ -476,11 +476,12 @@ def summary_line(result: DeterminationResult) -> str:
 
 
 def make_marks(decisions: LeanDecisions, claims_of: Mapping[str, Sequence[str]], left_out: Mapping[str, str],
-               move_refuted: bool) -> LeanMarks:
+               move_refuted: bool, rejected: Collection[str] = ()) -> LeanMarks:
     """Marks for the findings of a review.
 
     ``claims_of`` has the claims that each finding of the review became, and ``left_out`` says why a
-    finding became none. A finding counts as refuted only when every claim made from it is.
+    finding became none. A finding counts as refuted only when every claim made from it is. ``rejected``
+    has the findings that the review itself rejected.
     """
     results = {row.claim.claim_id: row.result for row in decisions.findings}
     marks = {name: FindingMark(NO_DECISION, f"{NO_DECISION}. Left out when the findings were read: {why}.")
@@ -492,4 +493,5 @@ def make_marks(decisions: LeanDecisions, claims_of: Mapping[str, Sequence[str]],
             " / ".join(dict.fromkeys(outcome_word(row.outcome) for row in rows)),
             texts[0] if len(texts) == 1 else " ".join(f"({at}) {text}" for at, text in enumerate(texts, 1)),
             all(row.outcome is Outcome.REFUTED for row in rows))
-    return LeanMarks(marks, move_refuted, decisions.record.complete)
+    return LeanMarks(marks, move_refuted, decisions.record.complete, tuple(
+        item for name in sorted(rejected) for item in claims_of[name] if results[item].outcome is Outcome.CONFIRMED))

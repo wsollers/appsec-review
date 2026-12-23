@@ -193,7 +193,7 @@ def _settings(unit: UnitContext) -> DetailedFindingReportSettings:
 
 
 def _shown(report: Mapping[str, Any], assembled: Mapping[str, Any]) -> Mapping[str, Any]:
-    return with_decisions(report, assembled, "finding_id", ("defects", "backlog_defects"))
+    return with_decisions(report, assembled, "finding_id", "disposition", ("defects", "backlog_defects"))
 
 
 def _validate(context: Any, _result: Any) -> None:

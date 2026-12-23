@@ -324,6 +324,13 @@ it was.
   the agent was.
 - For each library, whether the run found known vulnerabilities. See below.
 
+**Contradictions** are the first line of the "Lean decisions" box in the final and the detailed report. It
+has the count and names the findings: confirmed by the review and refuted by Lean, or rejected by the
+review and confirmed by Lean. Rejected means `contradicted`, `not_reachable` or
+`not_exploitable_in_observed_configuration`. These reports don't list rejected findings, so the line gives
+the ID that `lean-decisions.md` uses. The line does not say which side is right, and an undecided finding is
+never a contradiction.
+
 **Refuted findings** always have their own section on the page. They also stay in the lists of the final
 report. To list them in a section of their own there, set:
 

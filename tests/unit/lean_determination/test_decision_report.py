@@ -11,7 +11,7 @@ import pytest
 from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.acceptance import undecided
 from appsec_review.lean.determination.claims import ExcludedRecord
-from appsec_review.reporting.lean_marks import LeanReportError
+from appsec_review.reporting.lean_marks import LeanMarks, LeanReportError, marked_view, notice_lines
 from appsec_review.reporting.linked_page import render_html, render_markdown
 from appsec_review.reporting.suite import lean_determination as data
 from appsec_review.reporting.suite.lean_determination import Ground, LeanDecisions, make_marks
@@ -217,6 +217,22 @@ def test_a_finding_of_the_review_is_refuted_only_if_every_claim_made_from_it_is(
     assert "duplicate record" in marks.mark("left").text
     assert "not given to the Lean jobs" in marks.mark("never-given").text
     assert any("did not finish" in line for line in marks.notice(["one"]))
+
+
+def test_a_contradiction_needs_a_clear_answer_from_both_sides() -> None:
+    marks = make_marks(decisions(full_run()), {
+        "clear": ["V-1"], "mixed": ["V-1", "V-6"], "unsure": ["V-1"], "held": ["V-1"], "agreed": ["V-2"],
+        "wrong": ["V-2"], "rejected too": ["V-1"], "gone": ["V-3"]}, {}, False, {"wrong", "rejected too", "gone"})
+    report = {"findings": [{"id": name, "state": "confirmed"} for name in ("mixed", "agreed", "clear")],
+              "backlog": [{"id": "unsure", "state": "supported"}], "withheld": [{"id": "held", "state": "confirmed"}]}
+    view = marked_view(report, LeanMarks.from_json(marks.as_json()), "id", "state", ("findings", "backlog"), ("withheld",))
+    assert notice_lines(view, {"held": "F01", "clear": "F02"})[0] == (
+        "The review and Lean contradict each other on 3 findings. Confirmed by the review and refuted by Lean: F01, "
+        "F02. Rejected by the review and confirmed by Lean: V-2. This report does not list rejected findings. The "
+        "details of the Lean run do.")
+    view = marked_view({"findings": report["backlog"]}, make_marks(decisions(full_run()), {"unsure": ["V-1"]}, {}, False),
+                       "id", "state", ("findings",))
+    assert notice_lines(view)[0] == "The review and Lean contradict each other on no finding."
 
 
 def test_two_contracts_keep_their_own_numbers() -> None:

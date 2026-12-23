@@ -131,7 +131,7 @@ that names no commit is taken to be about this source, which is reported as a ga
 
 | What happened | Result |
 | --- | --- |
-| The same finding is reported again | It continues the earlier claim and keeps its ID. |
+| The same finding is reported again | It continues the earlier claim and keeps its ID. The record also has the ID and the state that the source gave it this time. |
 | Nothing reports it any more | It is kept. Only a later job can end a claim, with a recorded reason. |
 | A new finding may be the same, but this can't be shown | Both are kept. The new one lists the other in `may_repeat`. |
 | A new finding reuses an ID for something else | Both are kept. The new one gets the suffix `.again-2`. |
