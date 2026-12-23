@@ -61,9 +61,16 @@ SANITIZE = {
 }
 LIBRARIES = ("-lz", "-lcrypto", "-lpthread", "-ldl")
 ALLOCATION_LIMIT_MB = 1
+#: Steps a model may take: loop iterations, and how deep calls nest in a recursive model. Lean keeps a stack
+#: frame for each nested call, and a full stack ends the run of every function in the file.
 FUEL = 1_000_000
+NESTED_FUEL = 5_000
 CASES_PER_COMMAND = 40_000
 DEALLOCATORS = {"_ZdlPv": "n", "_ZdlPvm": "n", "_ZdaPv": "a", "_ZdaPvm": "a", "free": "m", "realloc": "m"}
+
+
+def step_limit(library: Library, key: Key) -> int:
+    return NESTED_FUEL if library.recursive(key) else FUEL
 
 
 @dataclass
@@ -385,12 +392,13 @@ class Comparer:
         lines: list[str] = []
         for n, p in enumerate(plans):
             closure = [p.library.module(k) for k in p.library.closure(p.result.key)]
+            fuel = step_limit(p.library, p.result.key)
             modules |= {m.name: m.text for m in (*closure, *p.raws)}
             deps += [m.name for m in closure]
             for k, m in enumerate([p.module, *(m for _, m in p.variants)]):
                 modules[m.name] = m.text
                 fn = len(entries)
-                entries.append(Entry(p.translated, m))
+                entries.append(Entry(p.translated, m, fuel))
                 lines += [c.line(f"{n}.{i}.{k}", fn) for i, c in enumerate(p.cases)]
         self.build.add(modules)
         rejected = self.build.compile([*sorted(modules), "CxxModel.Harness"])
@@ -402,7 +410,7 @@ class Comparer:
             return out, rejected
         deps = [d for d in deps if d not in rejected]
         driver = self.build.folder / "Driver.lean"
-        driver.write_text(lean_driver(kept, [*deps, *(e.module.name for e in kept)], FUEL, ALLOCATION_LIMIT_MB << 20))
+        driver.write_text(lean_driver(kept, [*deps, *(e.module.name for e in kept)], ALLOCATION_LIMIT_MB << 20))
         rows = []
         for ln in lines:
             cid, fn, rest = ln.split(" ", 2)

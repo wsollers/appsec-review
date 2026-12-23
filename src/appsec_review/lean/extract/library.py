@@ -18,7 +18,8 @@ from appsec_review.lean.runner import LeanCommandOutcome, LeanContainerRunner
 
 from .indirect import Table, Targets, build_table, print_closed
 from .leanprint import LeanModule, Printer, function_name, print_function, unit_name
-from .translate import Project, Refuse, Refused, Translated
+from .recursion import find_cycles, print_cycle
+from .translate import Project, Refused, Translated
 
 SUPPORT = Path(__file__).resolve().parent / "support"
 #: One Lean container at a time on a host, whichever session or job starts it.
@@ -65,16 +66,13 @@ class Library:
     given: Callable[[Key], Iterable[str]] = lambda key: ()  # noqa: E731
     tables: dict[Key, Table | None] = field(default_factory=dict)
     closed: dict[Key, LeanModule] = field(default_factory=dict)
+    _cycles: dict[Key, tuple[Key, ...]] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.targets = Targets(self)
 
     def translated(self, key: Key) -> Translated | Refused:
-        try:
-            return self.project.translate(*key)
-        except Refuse:
-            # Only a function inside a call cycle fails this way when asked for directly.
-            return self.project.refuse_recursion(*key)
+        return self.project.translate(*key)
 
     def name(self, key: Key) -> str:
         unit, symbol = self.canonical(key)
@@ -88,14 +86,35 @@ class Library:
             t = self.translated(key)
             if isinstance(t, Refused):
                 raise KeyError(f"{key[1]} is not modeled")
-            self.modules[key] = print_function(t, self.name(key), self.module)
+            if cycle := self.cycle(key):
+                self.modules |= print_cycle(self.members(cycle), self.canonical, self.module)
+            else:
+                self.modules[key] = print_function(t, self.name(key), self.module)
         return self.modules[key]
+
+    def callees(self, key: Key) -> list[Key]:
+        t = self.translated(key)
+        assert isinstance(t, Translated)
+        return [self.canonical(c) for c in t.callees]
+
+    def cycle(self, key: Key) -> tuple[Key, ...]:
+        """The functions that ``key`` calls and that call it, with itself. Empty if it can't call itself."""
+        key = self.canonical(key)
+        if key not in self._cycles:
+            find_cycles(key, self.callees, self._cycles)
+        return self._cycles[key]
+
+    def members(self, cycle: Iterable[Key]) -> dict[Key, tuple[Translated, str]]:
+        found = {k: self.translated(k) for k in cycle}
+        return {k: (t, self.name(k)) for k, t in found.items() if isinstance(t, Translated)}
 
     def variant(self, key: Key, suffix: str, printer: Printer) -> LeanModule:
         """The function's own module printed with other rules. Everything it calls is unchanged."""
         key = self.canonical(key)
         t = self.translated(key)
         assert isinstance(t, Translated)
+        if cycle := self.cycle(key):
+            return print_cycle(self.members(cycle), self.canonical, self.module, (key, suffix, printer))[key]
         return print_function(t, self.name(key) + suffix, self.module, printer)
 
     def table(self, key: Key) -> Table | None:
@@ -146,13 +165,33 @@ class Library:
         visit(key)
         return order
 
+    def recursive(self, key: Key) -> list[Key]:
+        """The functions in its closure that can call themselves, directly or through others.
+
+        A call through a pointer counts as a call of every function in the table that has its type."""
+        closure, table = self.closure(key), self.table(key)
+        behind = [(self.targets[e.name].signature, e.key) for e in table.entries if e.key] if table else []
+        if not behind:
+            return [k for k in closure if self.cycle(k)]
+        calls = {k: [*self.callees(k), *(f for ty, f in behind if ty in self._through(k))] for k in closure}
+        cycles: dict[Key, tuple[Key, ...]] = {}
+        for k in closure:
+            if k not in cycles:
+                find_cycles(k, calls.__getitem__, cycles)
+        return [k for k in closure if cycles[k]]
+
+    def _through(self, key: Key) -> set[str]:
+        t = self.translated(key)
+        assert isinstance(t, Translated)
+        return t.through
+
     def externals(self, key: Key) -> dict[str, tuple[str, ...]]:
         """Functions without a body that the model can call only through a named assumption, with
         the types they are called with."""
         table = self.table(key)
         out = self.direct_externals(key)
-        for _, symbol, text in table.outside.values() if table else ():
-            out[symbol] = tuple(dict.fromkeys((*out.get(symbol, ()), text)))
+        for name, (_, text) in table.outside.items() if table else ():
+            out[name] = tuple(dict.fromkeys((*out.get(name, ()), text)))
         return out
 
     def direct_externals(self, key: Key) -> dict[str, tuple[str, ...]]:

@@ -45,8 +45,8 @@ class Table:
     """The functions behind the pointers that one function and everything it reaches can call."""
 
     entries: tuple[Entry, ...] = ()
-    #: Functions outside the model, by name: the unit and symbol that declare each, and its type.
-    outside: dict[str, tuple[str, str, str]] = field(default_factory=dict)
+    #: Functions outside the model, by name: a unit that knows each, and its type.
+    outside: dict[str, tuple[str, str]] = field(default_factory=dict)
     #: Constants that only the listed functions or the given memory reach.
     constants: dict[str, GlobalData] = field(default_factory=dict)
 
@@ -121,7 +121,7 @@ def build_table(library: Library, targets: Targets, key: Key) -> Table | None:
     names: set[str] = set()
     constants: dict[str, GlobalData] = {}
     entries: dict[str, Entry] = {}
-    outside: dict[str, tuple[str, str, str]] = {}
+    outside: dict[str, tuple[str, str]] = {}
 
     def cover(start: Key) -> None:
         for k in library.direct(start):
@@ -169,7 +169,7 @@ def build_table(library: Library, targets: Targets, key: Key) -> Table | None:
             todo = True
             entry = leads_to(library, name, target)
             if entry is None:
-                outside[name] = (target.unit, target.symbol, target.signature)
+                outside[name] = (target.unit, target.signature)
                 continue
             entries[name] = entry
             if entry.key:
@@ -201,7 +201,8 @@ def leads_to(library: Library, name: str, target: _Target) -> Entry | None:
     if found is None:
         if "noreturn" in words and not target.definitions:
             return Entry(name, why="which does not return and is not modeled")
-        return None
+        described = library.project.outside_name(target.unit, target.symbol)
+        return None if described == name else Entry(name, why=f"which is described as {described}")
     if len({library.canonical(k) for k in target.definitions}) > 1:
         return Entry(name, why="which the build defines in several different ways")
     t = library.translated(found)

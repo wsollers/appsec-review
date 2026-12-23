@@ -32,6 +32,7 @@ CONTROLS = (
     Control("a call through a null pointer does nothing", "ops", "ext.through", W + "throughNull"),
     Control("a call through a pointer is left out", "ops", "ext.through", W + "throughNothing"),
     Control("a call through a pointer passes other arguments", "ops", "ext.through", W + "throughShifted"),
+    Control("a call nested 2 deep returns at once", "ops", "nested", "2"),
     Control("equality is negated", "pure", "eq", PURE["ne"]),
     Control("inequality is negated", "pure", "ne", PURE["eq"]),
     Control("a loaded value is off by one", "ops", "loadInt", W + "loadIntPlusOne"),

@@ -21,6 +21,8 @@ SIZES = (0, 1, 2, 3, 4, 5, 7, 8, 9, 12, 15, 16, 17, 20, 24, 31, 32, 33, 40, 48, 
 COUNT_WORDS = {"len", "length", "size", "n", "num", "count", "cnt", "cap", "capacity", "bytes", "max", "limit", "sz"}
 INDEX_WORDS = {"idx", "index", "pos", "offset", "off", "i", "j", "slot", "at", "start", "end"}
 MAX_BUFFERS = 48
+#: Bytes in front of the value of a std::map or std::set node: color, parent and two children.
+NODE_LINKS = 32
 UNSUPPORTED = ("function<", "unordered_map<", "unordered_set<", "deque<", "list<", "thread", "basic_ostream", "basic_istream",
                "basic_ofstream", "basic_ifstream", "basic_stringstream", "basic_regex", "shared_ptr<", "condition_variable")
 
@@ -29,6 +31,10 @@ NoGenerator = NoTypeInfo
 
 #: What a pointer points into: the number of a buffer, or the name of a function (``f:``) or constant (``g:``).
 Target = int | str
+
+
+class TooManyBuffers(NoGenerator):
+    pass
 
 
 @dataclass
@@ -133,6 +139,9 @@ class Generator:
         self.case = Case()
         self.rng = random.Random(0)
         self.friendly = True
+        #: From this many buffers on, a case follows no more pointers inside its objects. A linked structure
+        #: fits that way. The function's own arguments still get storage.
+        self.enough = MAX_BUFFERS
 
     def is_integer(self, ref: int | None) -> bool:
         _, d = strip(self.m, ref)
@@ -147,6 +156,21 @@ class Generator:
         return out
 
     def one(self) -> Case:
+        state = self.rng.getstate()
+        for self.enough in (MAX_BUFFERS, MAX_BUFFERS // 2, MAX_BUFFERS // 4, 2):
+            self.rng.setstate(state)
+            try:
+                return self.attempt()
+            except TooManyBuffers:
+                pass
+        self.enough = 0
+        self.rng.setstate(state)
+        return self.attempt()
+
+    def full(self) -> bool:
+        return len(self.case.buffers) >= self.enough
+
+    def attempt(self) -> Case:
         self.case = Case()
         scope = _Scope()
         slots: list[tuple[str, Target, int] | None] = [None] * len(self.params)
@@ -192,7 +216,7 @@ class Generator:
 
     def buffer(self, kind: str, data: list[int | None], align: int = 16) -> int:
         if len(self.case.buffers) >= MAX_BUFFERS:
-            raise NoGenerator("input needs too many buffers")
+            raise TooManyBuffers("input needs too many buffers")
         self.case.buffers.append(Buffer(kind, align, data))
         return len(self.case.buffers) - 1
 
@@ -268,6 +292,8 @@ class Generator:
             if self.pointees is None or (is_reference and not found):
                 raise NoGenerator("function pointer")
             return (f"f:{rng.choice(found)}", 0) if found else None
+        if not is_reference and name != "this" and depth and self.full():
+            return None
         seen = scope.pointers.get(base)
         if seen and not is_reference and rng.random() < 0.6:
             b, lo, hi = seen
@@ -432,7 +458,10 @@ class Generator:
             self.std_vector(d, b, off, depth)
             return
         if name.startswith("_Rb_tree<"):
-            self.empty_tree(b, off)
+            self.tree(d, b, off, depth)
+            return
+        if name.startswith("_Rb_tree_node<"):
+            self.loose_node(self.type_parameter(d, 0), b, off, None, 0)
             return
         if self.pointees and name.startswith(("function<", "_Function_base")):
             self.std_function(self.pointees, d, b, off, depth)
@@ -530,16 +559,12 @@ class Generator:
         self.write(b, off + 16, cap, 8)
 
     def std_vector(self, d: dict[str, Any], b: int, off: int, depth: int) -> None:
-        parameters = [self.m.di(x) or {} for x in self.m.di_list(d.get("templateParams"))]
-        item = next((x for x in parameters if x.get("tag_") == "DITemplateTypeParameter"), None)
-        if item is None:
-            raise NoGenerator("vector element type is unknown")
-        ref = item.get("type")
+        ref = self.type_parameter(d, 0)
         size = sizeof(self.m, ref)
         if size == 1:
             raw = self.blob()
         else:
-            n = 0 if depth > 2 else self.rng.choice((0, 0, 1, 2, 3, 5))
+            n = 0 if depth > 2 or self.full() else self.rng.choice((0, 0, 1, 2, 3, 5))
             raw = [None] * (n * size)
         spare = self.rng.choice((0, 0, 1, 4)) * size
         if not raw and not spare:
@@ -554,13 +579,58 @@ class Generator:
         self.point(b, off + 8, to, len(raw))
         self.point(b, off + 16, to, len(raw) + spare)
 
-    def empty_tree(self, b: int, off: int) -> None:
-        """An empty std::map or std::set. Non-empty trees are not generated."""
+    def type_parameter(self, d: dict[str, Any], at: int) -> int | None:
+        every = [self.m.di(x) or {} for x in self.m.di_list(d.get("templateParams"))]
+        types = [x.get("type") for x in every if x.get("tag_") == "DITemplateTypeParameter"]
+        if at >= len(types):
+            raise NoGenerator(f"element type of {str(d.get('name')).split('<')[0]} is unknown")
+        return types[at]
+
+    def tree(self, d: dict[str, Any], b: int, off: int, depth: int) -> None:
+        """The contents of a std::map or std::set. Its links are correct, but its keys are not in order."""
+        item, head = self.type_parameter(d, 1), (b, off + 8)
+        size = 0 if depth > 3 or self.full() else self.rng.choice((0, 0, 1, 2, 3, 5))
+        nodes: list[int] = []
+
+        def grow(n: int, parent: tuple[int, int]) -> int | None:
+            if not n or self.full():
+                return None
+            to, left = self.tree_node(item, None, 0, parent, depth + 1), self.rng.randrange(n)
+            self.point(to, 16, grow(left, (to, 0)))
+            nodes.append(to)
+            self.point(to, 24, grow(n - 1 - left, (to, 0)))
+            return to
+
+        root = grow(size, head)
         self.write(b, off + 8, 0, 8)
-        self.point(b, off + 16, None)
-        self.point(b, off + 24, b, off + 8)
-        self.point(b, off + 32, b, off + 8)
-        self.write(b, off + 40, 0, 8)
+        self.point(b, off + 16, root)
+        self.point(b, off + 24, *((nodes[0],) if nodes else head))
+        self.point(b, off + 32, *((nodes[-1],) if nodes else head))
+        self.write(b, off + 40, len(nodes), 8)
+
+    def tree_node(self, item: int | None, b: int | None, off: int, parent: tuple[int, int] | None, depth: int) -> int:
+        """A node with a color, a parent and a value. Without ``b`` it gets its own buffer."""
+        if b is None:
+            b = self.buffer("n", [None] * (NODE_LINKS + (sizeof(self.m, item) + 7) // 8 * 8))
+        self.write(b, off, self.rng.randint(0, 1), 4)
+        self.write(b, off + 4, 0, 4)
+        self.point(b, off + 8, *(parent or (None,)))
+        self.fill(item, "", b, off + NODE_LINKS, None, depth)
+        return b
+
+    def loose_node(self, item: int | None, b: int | None, off: int, parent: tuple[int, int] | None, depth: int) -> int:
+        """A node outside any map. Its links can lead back to a node or to another buffer of the case."""
+        rng = self.rng
+        b = self.tree_node(item, b, off, parent, 2)
+        for at in (16, 24):
+            r = rng.random()
+            if depth > 12 or self.full() or r < (0.3 if depth else 0.1):
+                self.point(b, off + at, None)
+            elif r > (0.99 if self.friendly else 0.9):
+                self.point(b, off + at, rng.randrange(len(self.case.buffers)))
+            else:
+                self.point(b, off + at, self.loose_node(item, None, 0, (b, off), depth + 1))
+        return b
 
 
 def sizeof_array(module: Module, d: dict[str, Any]) -> int:

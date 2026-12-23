@@ -231,3 +231,59 @@ def test_a_model_without_such_a_call_stays_as_it_is() -> None:
     key = ("0.cpp", "twice")
     assert lib.table(key) is None and lib.entry(key) is lib.module(key)
     assert list(lib.texts(key)) == [lib.module(key).name]
+
+
+ROUND = """
+define dso_local i32 @walk(i32 noundef %n, ptr noundef %f) {
+  %z = icmp eq i32 %n, 0
+  br i1 %z, label %stop, label %more
+stop:
+  %s = call i32 %f(i32 noundef %n)
+  ret i32 %s
+more:
+  %m = add i32 %n, -1
+  %r = call i32 @walk(i32 noundef %m, ptr noundef %f)
+  ret i32 %r
+}
+define dso_local i32 @leaf(i32 noundef %n) {
+  ret i32 %n
+}
+define dso_local i32 @back(i32 noundef %n) {
+  %r = call i32 @start(i32 noundef %n)
+  ret i32 %r
+}
+define dso_local i32 @start(i32 noundef %n) {
+  %b = icmp eq i32 %n, 0
+  %f = select i1 %b, ptr @leaf, ptr @back
+  %r = call i32 %f(i32 noundef %n)
+  ret i32 %r
+}
+"""
+
+
+def test_a_function_that_calls_itself_can_also_call_through_a_pointer() -> None:
+    lib = library(ROUND, given=["leaf"])
+    key = ("0.cpp", "walk")
+    assert listed(lib, "walk") == {"leaf": "model"}
+    assert "within (ext : Ext) (fuel : Nat) : Nat" in lib.module(key).text
+    assert "Model.x0_cpp.walk.run (Ext.table (functions' fuel) Ext.none fuel) fuel n f" in lib.entry(key).text
+    assert [k[1] for k in lib.recursive(key)] == ["walk"]
+
+
+def test_a_circle_that_only_a_pointer_closes_counts_as_recursion() -> None:
+    lib = library(ROUND)
+    assert sorted(k[1] for k in lib.recursive(("0.cpp", "start"))) == ["back", "start"]
+    assert library().recursive(("0.cpp", "pick")) == []
+
+
+def test_a_boundary_function_of_one_file_keeps_its_name_behind_a_pointer() -> None:
+    mine = "define internal void @mine() {\n  ret void\n}\n"
+    caller = "define dso_local void @f(i1 zeroext %b) {\n  %p = select i1 %b, ptr @mine, ptr null\n  call void %p()\n  ret void\n}\n"
+    p = project(mine + caller, mine + caller.replace("@f", "@g"), boundary=("mine@0.cpp",))
+    p.know(lambda unit, symbol: False, {("0.cpp", "mine"): "mine@0.cpp", ("1.cpp", "mine"): "mine@0.cpp"})
+    lib = Library(p)
+    assert listed(lib, "f") == {} and lib.externals(("0.cpp", "f")) == {"mine@0.cpp": ("void ()",)}
+    # The second copy has another address, so a description under the first name would not be found.
+    other = lib.table(("1.cpp", "g"))
+    assert other is not None and [e.why for e in other.entries] == ["which is described as mine@0.cpp"]
+    assert lib.externals(("1.cpp", "g")) == {}

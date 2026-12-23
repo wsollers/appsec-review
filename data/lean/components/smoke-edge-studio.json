@@ -1,0 +1,146 @@
+{
+  "schema": "appsec-review/lean-component-contract/1",
+  "contract_id": "smoke-edge-studio",
+  "title": "Smoke C++ edge daemon: choice of the studio command",
+  "snapshot": {
+    "target": "appsec-review-smoke-cpp",
+    "snapshot_id": "944563fb01bcb4861e6f8dd0e39fb18a4af96bb6",
+    "content_algorithm": null,
+    "content_sha256": null,
+    "git_sha": "944563fb01bcb4861e6f8dd0e39fb18a4af96bb6"
+  },
+  "build_profile": "debug-o0",
+  "functions": [
+    {
+      "function_id": "anonymous-namespace-.trim_line_end:7b7da3555d",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::trim_line_end",
+      "linkage_name": "_ZN12_GLOBAL__N_113trim_line_endEPc",
+      "unit": "src/studio.cpp",
+      "source_path": "src/studio.cpp",
+      "start_line": 31,
+      "end_line": 36,
+      "preconditions": [
+        {
+          "precondition_id": "line-rest",
+          "statement": "text is a zero-terminated text of at most 1019 bytes in writable memory, chosen by the client.",
+          "lean_expr": "terminated(text) ∧ writable(text, strlen(text) + 1) ∧ strlen(text) ≤ 1019",
+          "assumption_ids": [
+            "line-rest"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "handle_studio_request:3881602561",
+      "role": "entry",
+      "qualified_name": "handle_studio_request",
+      "linkage_name": "_Z21handle_studio_requestPKcPci",
+      "source_path": "src/studio.cpp",
+      "start_line": 40,
+      "end_line": 55,
+      "preconditions": [
+        {
+          "precondition_id": "request-parts",
+          "statement": "verb and arg are zero-terminated texts of the request line that do not overlap, with at most 1022 bytes together.",
+          "lean_expr": "terminated(verb) ∧ terminated(arg) ∧ writable(arg, strlen(arg) + 1) ∧ strlen(verb) + strlen(arg) ≤ 1022 ∧ separate(verb, strlen(verb) + 1, arg, strlen(arg) + 1)",
+          "assumption_ids": [
+            "request-parts"
+          ]
+        }
+      ]
+    }
+  ],
+  "interfaces": [
+    {
+      "interface_id": "request-socket",
+      "description": "The bytes of one request, which serve_once receives from the socket whose number is the second command line argument. The client chooses them.",
+      "calls": []
+    }
+  ],
+  "assumptions": [
+    {
+      "assumption_id": "line-rest",
+      "kind": "caller_obligation",
+      "statement": "text is a zero-terminated text of at most 1019 bytes in writable memory. handle_studio_request, the only caller, passes the part of the request line behind the command word. serve_once receives at most 1023 bytes into a static array of 1024 and writes a zero after them. The shortest command word in kStudioVerbs has 3 letters, and a space follows it. The client chooses the text.",
+      "guarantor": "caller",
+      "guarantor_detail": "serve_once, which receives and terminates the line, handle_request, which passes part of it, and handle_studio_request, which knows the command words",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(text) ∧ writable(text, strlen(text) + 1) ∧ strlen(text) ≤ 1019",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp serve_once: static char line, recv, then line[n] = 0",
+        "src/request.cpp handle_request: last branch",
+        "src/studio.cpp kStudioVerbs and handle_studio_request"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_113trim_line_endEPc@src/studio.cpp",
+          "sha256": "ba20ef0934a49e52f143c78a736dc77e2417e537f948a55ed0219a57e39fcfed"
+        }
+      ]
+    },
+    {
+      "assumption_id": "request-parts",
+      "kind": "caller_obligation",
+      "statement": "verb and arg are zero-terminated texts that do not overlap, arg lies in writable memory, and together they have at most 1022 bytes. handle_request passes two parts of the request line with one byte between them, and only if there is a second part. serve_once receives at most 1023 bytes into a static array of 1024 and writes a zero after them. The client chooses both texts.",
+      "guarantor": "caller",
+      "guarantor_detail": "serve_once, which receives and terminates the line, and handle_request, which splits it",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(verb) ∧ terminated(arg) ∧ writable(arg, strlen(arg) + 1) ∧ strlen(verb) + strlen(arg) ≤ 1022 ∧ separate(verb, strlen(verb) + 1, arg, strlen(arg) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp serve_once: static char line, recv, then line[n] = 0",
+        "src/request.cpp handle_request: last branch"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z21handle_studio_requestPKcPci",
+          "sha256": "33b26d3efa7c9d97ffbedc341d22333d5272436541d20ba39f2fcb4ee5b31662"
+        }
+      ]
+    }
+  ],
+  "exclusions": [
+    {
+      "subject": "the functions in kStudioVerbs",
+      "reason": "Every studio command has a function in another source file with a contract of its own. handle_studio_request calls it through a pointer in a constant table."
+    },
+    {
+      "subject": "the socket that handle_studio_request answers on",
+      "reason": "sock can be any number. serve_once passes on the descriptor that main reads from the command line, and nothing in the program checks that it is an open socket."
+    },
+    {
+      "subject": "other requests and other processes",
+      "reason": "One process of smoke_server serves one request line and then ends. Its state does not carry over to another request except through files. Nothing here covers how many processes run at once or what they share."
+    },
+    {
+      "subject": "the build that was analysed",
+      "reason": "The models come from an unoptimised debug build with Clang 18 for x86-64 Linux, configured by the root CMakeLists.txt with the bundled zlib, bzip2, lz4 and cJSON. The target has no file that deploys smoke_server, so nothing says how it is built where it runs. A result holds for the analysed build. It does not carry over by itself to another compiler, optimisation level or library version."
+    }
+  ],
+  "differences": [
+    {
+      "difference_id": "build",
+      "analysed": "Clang without optimisation, from CMakeLists.txt, on x86-64 Linux.",
+      "deployed": "Not known: nothing in the repository says how the daemon is built where it runs.",
+      "assumptions": [],
+      "source_paths": []
+    }
+  ],
+  "programs": [
+    {
+      "program_id": "smoke_server",
+      "main_path": "src/main.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    }
+  ]
+}
