@@ -80,6 +80,7 @@ def showPtr : Ptr → String
   | .null => "n"
   | .loc (.dyn b) off => s!"p {b} {off}"
   | .loc (.glob g) off => s!"p g:{g} {off}"
+  | .loc (.code f) off => s!"p f:{f} {off}"
 
 def showVal : Val → String
   | .unit => "u"
