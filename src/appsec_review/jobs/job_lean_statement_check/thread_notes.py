@@ -35,10 +35,17 @@ _STARTED = {StartKind.THREAD: ("a thread that runs", "started in"), StartKind.SI
 
 @dataclass
 class ThreadNotes:
-    """``say`` are the notes in order, and ``show`` the functions whose code the reader needs, with the reason."""
+    """``say`` are the notes in order, and ``show`` the functions whose code the reader needs, with the reason.
+
+    ``writers`` are the functions that can write what the function uses, ``unlisted`` the objects for which there
+    was no room, and ``unknown`` what could not be found out.
+    """
 
     say: list[str] = field(default_factory=list)
     show: dict[str, str] = field(default_factory=dict)
+    writers: dict[str, None] = field(default_factory=dict)
+    unlisted: dict[str, None] = field(default_factory=dict)
+    unknown: dict[str, None] = field(default_factory=dict)
     #: Whether everything was followed and nothing else can write what the function uses.
     settled: bool = True
 
@@ -55,6 +62,9 @@ def thread_notes(record: ThreadAccess, rows: Mapping[str, FunctionFingerprint], 
             return None
         followed.append((program, row))
         out.settled &= not (row.contested or row.unknown or program.unknown)
+        out.writers.update(dict.fromkeys(lines.key for item in row.contested for lines in item.written_in))
+        out.unlisted.update((f"writes to {tell.object(item.object)}", None) for item in row.contested[_OBJECTS:])
+        out.unknown.update(dict.fromkeys((*row.unknown, *program.unknown)))
     if not followed:
         return None
     # Many programs of one target have the same threads, or none. Each sentence is said once, with all their names.

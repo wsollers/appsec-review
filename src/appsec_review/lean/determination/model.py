@@ -1067,11 +1067,35 @@ class Contradiction:
 
 
 @dataclass(frozen=True, slots=True)
+class DescriptionBasis:
+    """What was tested, in which code, and with what. A later round needs it to tell whether a contradiction still counts.
+
+    ``description_sha256`` covers only what a call can contradict: the function and the Lean text about it.
+    ``code_sha256`` and ``environment_sha256`` are those of the correspondence record. Null is unknown.
+    """
+
+    description_sha256: str
+    contract_id: str
+    function_id: str
+    code_sha256: str | None
+    environment_sha256: str | None
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> DescriptionBasis:
+        read = Fields(raw, where)
+        result = cls(read.sha256("description_sha256"), read.identifier("contract_id"), read.identifier("function_id"),
+                     read.optional("code_sha256", read.sha256), read.optional("environment_sha256", read.sha256))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
 class DescriptionTests(Document):
     """How the description of a function outside the model held up when the real function was called.
 
-    ``assumption`` is the assumption's ID and ``content_sha256``, so tests of an installed copy say
-    nothing about another copy. ``checked`` counts the calls that the description covers. They are
+    ``assumption`` is the assumption's ID and ``content_sha256``, so tests that passed say nothing about
+    another installed copy. A contradiction counts against the same description everywhere, which
+    ``basis`` names. Tests without it were made before it existed and have to be run again. ``checked`` counts the calls that the description covers. They are
     evidence from tests, never a proof. ``not_covered`` counts calls that it says nothing about.
     ``undecided`` counts calls that neither passed nor contradicted it, because they can reach bytes
     whose value the model does not know, such as a library's own.
@@ -1094,6 +1118,7 @@ class DescriptionTests(Document):
     transcript_sha256: str | None
     cost: Cost
     undecided: int = optional_field(0)
+    basis: DescriptionBasis | None = optional_field(None)
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> DescriptionTests:
@@ -1105,7 +1130,8 @@ class DescriptionTests(Document):
             read.optional("generator", read.identifier), read.optional("seed", read.integer), read.integer("checked"),
             read.integer("not_covered"), read.items("contradictions", Contradiction.from_mapping),
             read.optional("not_run", read.text), read.optional("transcript_sha256", read.sha256), read_cost(read),
-            read.optional("undecided", read.integer) or 0)
+            read.optional("undecided", read.integer) or 0,
+            read.optional("basis", lambda name: DescriptionBasis.from_mapping(read.take(name), f"tests.{name}")))
         read.done()
         run = (result.native_build, result.generator, result.seed, result.transcript_sha256)
         if any((item is None) != (result.not_run is not None) for item in run):

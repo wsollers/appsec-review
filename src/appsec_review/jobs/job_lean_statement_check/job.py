@@ -36,7 +36,7 @@ from appsec_review.jobs.job_lean_proposition_freeze.inputs import (
 )
 from appsec_review.lean.asking import recorded
 from appsec_review.lean.determination.claims import Claim, ClaimSet
-from appsec_review.lean.determination.identity import Cost, DocumentRef
+from appsec_review.lean.determination.identity import Agent, Cost, DocumentRef
 from appsec_review.lean.determination.inventory import CODE_DEPENDENCIES, CallGraph, SnapshotInventory
 from appsec_review.lean.determination.model import ModelManifest
 from appsec_review.lean.determination.object_access import ObjectAccess
@@ -188,16 +188,20 @@ def _last_answer(task: Task, rounds: Iterable[EarlierRound]) -> StatementCheck |
     return found
 
 
-def _why_asked(task: Task, last: StatementCheck | None) -> str:
+def _why_asked(task: Task, last: StatementCheck | None, agent: Agent | None) -> str:
     if last is None:
         return "nothing was asked about this before"
     if last.subject_sha256 != task.subject_sha256:
         return "what the earlier answer was about has changed"
-    return "the earlier answer came from another agent, model or prompt"
+    if last.checker != agent:
+        return "the earlier answer came from another agent, model or prompt"
+    if last.lists is None:
+        return "the earlier answer does not say which source was missing"
+    return "source was missing when the earlier answer was given"
 
 
-def _entry(task: Task, found: Kept | Reply, last: StatementCheck | None,
-           counted_under: str | None) -> tuple[RoundItem | None, QuestionRow]:
+def _entry(task: Task, found: Kept | Reply, last: StatementCheck | None, counted_under: str | None,
+           agent: Agent | None) -> tuple[RoundItem | None, QuestionRow]:
     def item(disposition: Disposition, reason: str, previous: DocumentRef | None, current: DocumentRef | None,
              cost: Cost) -> RoundItem:
         return RoundItem(ItemKind.STATEMENT_CHECK, item_name(task.subject, task.subject_id, task.subject_sha256),
@@ -209,7 +213,7 @@ def _entry(task: Task, found: Kept | Reply, last: StatementCheck | None,
                      _NOTHING),
                 QuestionRow(task.subject, task.subject_id, task.subject_sha256, QuestionResult.KEPT, None, ref, None,
                             None, counted_under, _NOTHING))
-    cost, reason = found.cost, _why_asked(task, last)
+    cost, reason = found.cost, _why_asked(task, last, agent)
     if counted_under is not None:
         cost, reason = _NOTHING, f"{reason}; asked once in this run and counted under {counted_under}"
     previous, current = last and last.ref, found.check and found.check.ref
@@ -233,6 +237,7 @@ def _round_items(job: JobContext, claims: ClaimSet, checker: Checker, reader: Ch
     for given in (*answers.kept, *answers.replies):
         found.setdefault(given.task.subject_sha256, []).append(given)
     counted: dict[str, str] = {}
+    agents = checking_agents(checker.agent, reader.agent)
     result = {}
     for row in checked:
         contract = row.component.contract
@@ -241,7 +246,8 @@ def _round_items(job: JobContext, claims: ClaimSet, checker: Checker, reader: Ch
         questions: list[QuestionRow] = []
         for task in row.questions.tasks:
             digest = task.subject_sha256
-            entries = [_entry(task, given, _last_answer(task, earlier), counted.get(digest)) for given in found[digest]]
+            entries = [_entry(task, given, _last_answer(task, earlier), counted.get(digest), agents.get(task.subject))
+                       for given in found[digest]]
             items.append(entries[0][0])
             questions += [question for _, question in entries]
             counted.setdefault(digest, contract.contract_id)
@@ -325,7 +331,7 @@ def _request_sha256(document: Mapping[str, Any]) -> str:
 def _says(answer: Mapping[str, Any], check: StatementCheck) -> bool:
     if check.subject is CheckSubject.FAILURE_CLASS:
         return set(answer["failure_classes"]) == set(check.failure_classes)
-    return answer["answer"] == check.answer
+    return answer["answer"] == (check.said or check.answer)
 
 
 def _validate_output(context: JobContext, result: Mapping[str, Any] | None) -> None:
