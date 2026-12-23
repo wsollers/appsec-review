@@ -7,8 +7,5 @@
     "(anonymous namespace)::run_ping": "host:Ptr port:Ptr",
     "main": "argc:32 argv:Ptr"
   },
-  "outside": {
-    "_ZNSt6chrono3_V212system_clock3nowEv": "i64 ()",
-    "getenv": "ptr (ptr)"
-  }
+  "outside": {}
 }
