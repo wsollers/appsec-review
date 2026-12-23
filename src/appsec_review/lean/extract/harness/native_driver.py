@@ -148,7 +148,10 @@ def build(request: dict, name: str, sanitize: list[str]) -> dict | None:
     """Compile the target units and link them with the runtime. Returns an error record on failure.
 
     A library the image lacks is left out. Code that needs it then calls address zero, and those cases
-    count as failed."""
+    count as failed.
+
+    The target's static initializers do not run. A case sets every variable that its model reads, and all
+    cases start from one process, so an initializer that fails would end every one of them."""
     objects = []
     for n, item in enumerate(request["units"]):
         out = str(Path(f"{name}-{item['output']}").resolve())
@@ -158,6 +161,8 @@ def build(request: dict, name: str, sanitize: list[str]) -> dict | None:
         # Units of different programs can be linked together, and each has its own main.
         edits = ["--redefine-sym", f"main=lx_target_main_{n}"]
         edits += [f"--globalize-symbol={s}" for s in item["globalize"]]
+        # The sanitizers' own initializers have a priority below 100, which programs may not use.
+        edits += [f"--remove-section={s}" for s in (".init_array*", "!.init_array.[0-9]", "!.init_array.[0-9][0-9]")]
         code, text = run(["objcopy", *edits, out], ".")
         if code:
             return {"error": "objcopy failed", "detail": text}

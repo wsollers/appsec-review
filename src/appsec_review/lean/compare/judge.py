@@ -82,7 +82,7 @@ OTHER_PATH = "the run that looks for indeterminate values ended or answered diff
 UNREADABLE = "the program ended in a way that left no memory to read"
 
 #: Source files of the comparison itself. No report blames them.
-HARNESS = ("native_runtime.cpp", "native_calls.cpp")
+HARNESS = ("native_runtime.cpp", "native_tree.h", "native_calls.cpp")
 
 #: Exit codes of a native run that was stopped from outside: the KILL, ALRM and XCPU signals.
 LIMITS = (1009, 1014, 1024)
