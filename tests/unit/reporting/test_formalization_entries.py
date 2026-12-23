@@ -1,0 +1,156 @@
+"""Naming a pipeline run, after comparing its contracts with the fixed entry list."""
+from __future__ import annotations
+
+from collections.abc import Callable
+from dataclasses import replace
+import hashlib
+import json
+from pathlib import Path
+import subprocess
+from typing import Any
+
+import pytest
+
+from appsec_review.jobs.job_lean_model_generation.project import folder_identity
+from appsec_review.lean.determination import vocabulary as V
+from appsec_review.lean.determination.component import ComponentContract, ContractFunction
+from appsec_review.lean.determination.identity import SnapshotRef
+from appsec_review.reporting.formalization_entries import compare_entries, main
+from tests.unit.lean_determination.examples import Target
+
+HERE, OTHER = "1" * 40, "2" * 40
+ENTRY, INTERNAL = V.FunctionRole.ENTRY, V.FunctionRole.INTERNAL
+
+
+def function(name: str, role: V.FunctionRole = ENTRY, path: str = "src/a.cpp") -> ContractFunction:
+    return replace(Target().contract.functions[0], function_id=name, role=role, qualified_name=f"demo::{name}(int)",
+                   linkage_name=f"_Z{name}", source_path=path, preconditions=())
+
+
+def contract(name: str, commit: str | None, *functions: ContractFunction) -> ComponentContract:
+    return replace(Target().contract, contract_id=name, functions=functions, interfaces=(), assumptions=(),
+                   snapshot=SnapshotRef("demo", name, "sha256-tree", "0" * 64, commit))
+
+
+def entry_list(commit: str | None = HERE, *, entries: str = "", internal: str = "", **extra: Any) -> dict[str, Any]:
+    names = {"entries": entries.split(), "internal": internal.split()}
+    return {**({"git_sha": commit} if commit else {}), **extra, **{role: [
+        {"source_path": "src/a.cpp", "linkage_name": f"_Z{name}", "name": name} for name in rows]
+        for role, rows in names.items()}}
+
+
+@pytest.fixture
+def source(tmp_path: Path) -> Path:
+    (tmp_path / "target/src").mkdir(parents=True)
+    (tmp_path / "target/src/a.cpp").write_text("int parse(int); int check(int);\n", encoding="utf-8")
+    return tmp_path / "target"
+
+
+def names(keys: tuple[tuple[str, str], ...]) -> str:
+    return " ".join(name.removeprefix("_Z") for _, name in keys)
+
+
+def test_added_missing_and_changed_functions_are_told_apart(source: Path) -> None:
+    found = compare_entries(entry_list(entries="parse", internal="check gone"), (
+        contract("one", HERE, function("parse"), function("check")), contract("two", HERE, function("fresh"))), source)
+    assert (names(found.added), names(found.missing), names(found.changed)) == ("fresh", "gone", "check")
+
+
+def test_the_contract_that_answers_in_the_run_decides_the_role(source: Path) -> None:
+    listed = entry_list(entries="parse")
+    here, other = contract("here", HERE, function("parse")), contract("other", OTHER, function("parse", INTERNAL))
+    assert compare_entries(listed, (here, other), source).changed == ()
+    second = replace(here, contract_id="second", functions=(function("parse", INTERNAL),))
+    found = compare_entries(listed, (here, second), source)
+    assert names(found.changed) == names(found.unanswered) == "parse"
+    found = compare_entries(entry_list(None, entries="parse"), (here, other), source)
+    assert names(found.changed) == "parse"
+
+
+def test_a_function_only_another_commit_has_does_not_count(source: Path) -> None:
+    listed, here = entry_list(entries="parse"), contract("here", HERE, function("parse"))
+    other = contract("other", OTHER, function("later"), function("moved", path="src/new.cpp"), function("check"))
+    found = compare_entries(listed, (here, other), source)
+    assert (names(found.added), found.not_here) == ("check", 2)
+
+
+@pytest.fixture
+def name_run(tmp_path: Path, source: Path) -> Callable[..., int]:
+    """Run the command on a small pipeline checkout. ``change`` edits the registry first."""
+    checkout, root = tmp_path / "pipeline", tmp_path / "root"
+    (checkout / "contracts").mkdir(parents=True)
+    (checkout / "data/lean/libraries").mkdir(parents=True)
+    (checkout / "contracts/packets.json").write_text(json.dumps(Target().contract.to_dict()), encoding="utf-8")
+    for step in (["init", "-q"], ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-q", "--allow-empty", "-m", "x"]):
+        subprocess.run(["git", "-C", str(checkout), *step], check=True)
+    (root / "data/lean/evaluation").mkdir(parents=True)
+    rows = Target().contract.functions
+    listed = {"contracts": ["packets"], **{key: [
+        {"source_path": row.source_path, "linkage_name": row.linkage_name, "name": row.qualified_name}
+        for row in rows if row.role is role] for key, role in (("entries", ENTRY), ("internal", INTERNAL))}}
+
+    def run(*extra: str, change: Callable[[dict[str, Any]], Any] = lambda raw: None, copied: bool = True,
+            **lists: Any) -> int:
+        made = {key: value for key, value in {**listed, **lists}.items() if copied or key != "contracts"}
+        (tmp_path / "entries.json").write_text(json.dumps(made), encoding="utf-8")
+        digest = hashlib.sha256((tmp_path / "entries.json").read_bytes()).hexdigest()
+        path = root / "data/lean/evaluation/registry.json"
+        registry = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else {
+            "rounds": [{"list_id": "L", "target": Target().contract.snapshot.target}], "required_commits": []}
+        registry["entry_lists"] = [{"list_id": "L", "snapshot_id": "v1", "sha256": digest}]
+        change(registry)
+        path.write_text(json.dumps(registry), encoding="utf-8")
+        return main(["L", "run-1", "--snapshot", "v1", "--entries", str(tmp_path / "entries.json"), "--source",
+                     str(source), "--pipeline", str(checkout), "--contracts-dir", "contracts", "--root", str(root), *extra])
+
+    return run
+
+
+def registered(tmp_path: Path) -> dict[str, Any]:
+    return json.loads((tmp_path / "root/data/lean/evaluation/registry.json").read_text(encoding="utf-8"))["rounds"][0]
+
+
+def test_a_run_is_named_once_and_a_repair_adds_its_commit(tmp_path: Path, name_run: Callable[..., int]) -> None:
+    with pytest.raises(SystemExit):
+        name_run("--repair")
+    assert name_run() == 0
+    [row] = registered(tmp_path)["runs"]
+    folders = tmp_path / "pipeline/contracts", tmp_path / "pipeline/data/lean/libraries"
+    assert row["contracts_sha256"] == folder_identity(*folders) and len(row["pipeline_commit"]) == 40
+    assert (row["snapshot_id"], row["target"], row["contracts_dir"]) == ("v1", "", "contracts")
+    with pytest.raises(SystemExit):
+        name_run()
+    (folders[1] / "glibc.json").write_text("{}", encoding="utf-8")
+    assert name_run("--repair") == 0
+    [again] = registered(tmp_path)["runs"]
+    assert again["repaired_commits"] == [row["pipeline_commit"]]
+    assert again["contracts_sha256"] == folder_identity(*folders) != row["contracts_sha256"]
+
+
+@pytest.mark.parametrize("lists, change, said", [
+    ({"entries": []}, lambda raw: None, "is not on the list"),
+    ({}, lambda raw: raw.update(required_commits=[{"commit": OTHER}]), f"the pipeline lacks {OTHER}"),
+    ({}, lambda raw: raw.update(required_commits=[{"commit": None, "still_missing": "the build fix"}]), "the build fix"),
+], ids=["function", "commit", "fix-to-come"])
+def test_a_run_that_does_not_fit_is_not_named(
+        tmp_path: Path, name_run: Callable[..., int], capsys: pytest.CaptureFixture[str], lists: dict[str, Any],
+        change: Callable[[dict[str, Any]], Any], said: str) -> None:
+    assert name_run(change=change, **lists) == 1
+    assert said in capsys.readouterr().out and not registered(tmp_path).get("runs")
+
+
+def test_only_a_list_copied_from_contracts_needs_one_for_each_function(name_run: Callable[..., int]) -> None:
+    listed = {key: [{"source_path": row.source_path, "linkage_name": row.linkage_name, "function": row.qualified_name}
+                    for row in Target().contract.functions if row.role is role]
+              for key, role in (("entries", ENTRY), ("internal", INTERNAL))}
+    listed["internal"].append({"source_path": "src/b.cpp", "linkage_name": "_Zb", "function": "b"})
+    assert name_run(**listed) == 1
+    assert name_run(copied=False, **listed) == 0
+
+
+def test_a_replaced_entry_list_and_an_edited_checkout_are_refused(
+        tmp_path: Path, name_run: Callable[..., int], capsys: pytest.CaptureFixture[str]) -> None:
+    with pytest.raises(SystemExit):
+        name_run(change=lambda raw: raw["entry_lists"][0].update(replaced="It was extended."))
+    subprocess.run(["git", "-C", str(tmp_path / "pipeline"), "add", "contracts"], check=True)
+    assert name_run() == 1 and "not committed" in capsys.readouterr().out

@@ -608,7 +608,8 @@ def _check_source(run_id: str, list_id: str, reviewed: SnapshotRef, claims: Iter
 
 
 def _check_contracts(output: Path, registered: Mapping[str, Any]) -> None:
-    check_contracts(output.resolve().parents[4], registered["target"], registered["contracts_dir"])
+    check_contracts(output.resolve().parents[4], registered["target"], registered["contracts_dir"],
+                    registered["contracts_sha256"])
 
 
 def read_runs(list_id: str, known: Mapping[str, Any], rows: Iterable[Mapping[str, str]], folder: Path,
