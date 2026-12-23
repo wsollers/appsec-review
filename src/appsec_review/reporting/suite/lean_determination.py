@@ -419,6 +419,8 @@ REASONS: Mapping[UndecidedReason, ReasonText] = {
     _R.NO_PROOF_OR_COUNTEREXAMPLE: ReasonText(
         "No proof and no failing input", "The search ended without either."),
     _R.RESOURCE_LIMIT: ReasonText("A limit was reached", "The work stopped at its limit for time, tries or cost."),
+    _R.NOT_REACHED: ReasonText(
+        "The time ended before its turn", "Nobody looked for a proof yet. A later run continues with these findings."),
     _R.STATEMENT_NOT_BOUND: ReasonText(
         "The proof is not of the fixed statement", "What was proved is not exactly the statement that was fixed before."),
     _R.STATEMENT_NOT_ACCEPTED: ReasonText(

@@ -3276,7 +3276,7 @@
     {
       "assumption_id": "earlier-routes",
       "kind": "caller_obligation",
-      "statement": "server already has routes, 96 bytes each in the analysed build: at least the four photo routes and at most 100 in all. main registers the photo routes first and then calls the four register functions once each. Today only the photo routes come before those of this file.",
+      "statement": "server already has routes, 96 bytes each in the analysed build: at least the four photo routes and at most 100 in all. main registers the photo routes first and then calls each register function once. Today only the photo routes come before those of this file.",
       "guarantor": "caller",
       "guarantor_detail": "The main function in api.cpp, which registers the photo routes first",
       "formal_role": "hypothesis",

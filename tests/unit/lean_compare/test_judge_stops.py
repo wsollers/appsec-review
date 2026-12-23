@@ -111,3 +111,10 @@ def test_a_call_of_code_the_build_lacks_counts_as_failed(model: str) -> None:
     run = parse("1.0 report " + json.dumps(report))[1]
     case = Case(1, frozenset(), frozenset(), lambda site: ("/target/a.c", 3))
     assert judge(run, parse(model)[1], None, case) == Verdict("failed", NOT_BUILT)
+
+
+@pytest.mark.parametrize("call", ["constructor", "member"])
+def test_a_call_on_a_null_object_is_the_null_argument_of_the_model(call: str) -> None:
+    line = Case(1, frozenset(), frozenset(), lambda site: ("/target/a.c", 3))
+    model = parse("1.0.0 ub nonnullArg fail 0")[1]
+    assert judge(native(f"{call} call on null pointer of type 'T'", None), model, None, line).result == "error"

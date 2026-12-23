@@ -1,0 +1,37 @@
+{
+  "sources": [
+    "app/src/telemetry_digest.cpp"
+  ],
+  "parameters": {
+    "(anonymous namespace)::CaptureLog::add": "this_:Ptr value:32",
+    "(anonymous namespace)::CaptureLog::begin": "this_:Ptr label:Ptr",
+    "(anonymous namespace)::CaptureLog::purge": "this_:Ptr keep:64",
+    "(anonymous namespace)::CaptureLog::finish": "this_:Ptr",
+    "(anonymous namespace)::CaptureLog::annotate": "this_:Ptr text:Ptr",
+    "(anonymous namespace)::CaptureLog::CaptureLog": "this_:Ptr",
+    "(anonymous namespace)::CaptureLog::~CaptureLog": "this_:Ptr",
+    "(anonymous namespace)::bucket_for": "frame_ms:32",
+    "(anonymous namespace)::mark_ticks": "seconds:32 micros:32",
+    "(anonymous namespace)::place_marks": "agg_result:Ptr marks:Ptr",
+    "(anonymous namespace)::read_frames": "agg_result:Ptr body:Ptr",
+    "(anonymous namespace)::bucket_upper": "bucket:64",
+    "(anonymous namespace)::count_frames": "agg_result:Ptr frames:Ptr",
+    "(anonymous namespace)::source_index": "column:64 columns:64 count:64",
+    "(anonymous namespace)::tick_fraction": "micros:32",
+    "(anonymous namespace)::FrameHistogram::FrameHistogram": "this_:Ptr",
+    "(anonymous namespace)::replay_captures": "agg_result:Ptr ops:Ptr",
+    "(anonymous namespace)::frame_percentile": "histogram:Ptr percent:64",
+    "(anonymous namespace)::Capture::Capture": "this_:Ptr",
+    "(anonymous namespace)::Capture::~Capture": "this_:Ptr",
+    "(anonymous namespace)::sparkline": "agg_result:Ptr frames:Ptr columns:64",
+    "camera::digest_telemetry": "agg_result:Ptr body:Ptr",
+    "(anonymous namespace)::CaptureLog::summary": "agg_result:Ptr this_:Ptr",
+    "(anonymous namespace)::place_marks::(unnamed)::operator()<std::pair<int, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > >, std::pair<int, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > > >": "this_:Ptr a:Ptr b:Ptr"
+  },
+  "outside": {
+    "_ZNK8nlohmann4json3getIlEET_v": "i64 (ptr)",
+    "_ZNSt13runtime_errorC2EPKc": "void (ptr, ptr)",
+    "_ZNSt12out_of_rangeC1EPKc": "void (ptr, ptr)",
+    "_ZNSt12out_of_rangeC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE": "void (ptr, ptr)"
+  }
+}

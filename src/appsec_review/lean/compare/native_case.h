@@ -16,8 +16,16 @@ union LxValue {
 struct LxFunction {
   const char *name;
   void (*call)(const LxValue *, LxValue *);
-  const char *result;  // one letter per returned register: 'i' integer, 'p' pointer, 'd' double, 'f' float
+  // One letter per returned register: 'i' integer, 'p' pointer, 'd' double, 'f' float. For a register that
+  // holds a structure with unused bytes, its size as a digit.
+  const char *result;
 };
+
+// A register that holds a structure.
+struct LxHeld1 { uint8_t v; };
+struct LxHeld2 { uint16_t v; };
+struct LxHeld4 { uint32_t v; };
+struct LxHeld8 { uint64_t v; };
 
 extern const LxFunction lx_functions[];
 extern const int lx_function_count;

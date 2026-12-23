@@ -1,0 +1,27 @@
+{
+  "sources": [
+    "app/src/save_index.cpp"
+  ],
+  "parameters": {
+    "(anonymous namespace)::LabelIndex::add_text": "this_:Ptr chunk_coerce0:64 chunk_coerce1:Ptr",
+    "(anonymous namespace)::LabelIndex::add_items": "this_:Ptr chunk_coerce0:64 chunk_coerce1:Ptr",
+    "(anonymous namespace)::LabelIndex::LabelIndex": "this_:Ptr",
+    "(anonymous namespace)::LabelIndex::~LabelIndex": "this_:Ptr",
+    "(anonymous namespace)::PaletteColor::PaletteColor": "this_:Ptr",
+    "(anonymous namespace)::byte_at": "data_coerce0:64 data_coerce1:Ptr offset:64",
+    "(anonymous namespace)::Thumbnail::add_pixels": "this_:Ptr chunk_coerce0:64 chunk_coerce1:Ptr",
+    "(anonymous namespace)::Thumbnail::set_palette": "this_:Ptr chunk_coerce0:64 chunk_coerce1:Ptr",
+    "(anonymous namespace)::Thumbnail::next": "this_:Ptr",
+    "(anonymous namespace)::Thumbnail::Thumbnail": "this_:Ptr",
+    "(anonymous namespace)::Thumbnail::~Thumbnail": "this_:Ptr",
+    "(anonymous namespace)::printable": "text_coerce0:64 text_coerce1:Ptr",
+    "(anonymous namespace)::read_be16": "data_coerce0:64 data_coerce1:Ptr offset:64",
+    "camera::index_save_container": "agg_result:Ptr raw:Ptr",
+    "(anonymous namespace)::LabelIndex::names": "agg_result:Ptr this_:Ptr",
+    "(anonymous namespace)::Thumbnail::colors": "agg_result:Ptr this_:Ptr"
+  },
+  "outside": {
+    "_ZNKSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEcvSt17basic_string_viewIcS2_EEv": "{i64, ptr} (ptr)",
+    "_ZSt24__throw_out_of_range_fmtPKcz": "void (ptr, ptr, i64, i64)"
+  }
+}
