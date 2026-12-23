@@ -4,6 +4,7 @@
 //   clang++-18 -O0 -std=c++17 -g -S -emit-llvm -Xclang -disable-O0-optnone -Xclang -disable-llvm-passes
 //     -fno-discard-value-names limits.cpp -o limits.ll
 #include <cstddef>
+#include <cstdio>
 #include <cstring>
 
 struct Row { int id; char name[8]; char tail[4]; int last; };
@@ -16,11 +17,13 @@ struct Two : Left, Base { int tail; };
 struct Inner { int a; int b; };
 struct Outer { Inner in; int next; };
 union Either { Inner small; char wide[32]; };
+struct Opaque;
 struct Holder { char *text; Base *base; };
 
 extern "C" void outside(char *p);
 extern "C" char *through(char *p);
 extern "C" void look(Holder *h);
+extern "C" void watch(Opaque *o);
 
 static void clear(char *p, size_t n) {
     memset(p, 0, n); // unchecked
@@ -148,6 +151,16 @@ void wrong_union(Either *u, size_t n) {
     memset(&u->small, 0, n); // unchecked
 }
 
+// -- a type without a definition here: a base class or first member of it would leave no trace
+
+void wrong_opaque(Opaque *o, size_t n) { clear_any(o, n); }
+void wrong_opaque_byte(Opaque *o) {
+    memset(o, 0, 1); // unchecked
+}
+void wrong_opaque_outside(Opaque *o) {
+    watch(o); // unchecked
+}
+
 static const Packet PACKET = {"first", "second"};
 static const Outer OUTER = {{1, 2}, 3};
 static const Row ROWS[2] = {{1, "one", "o", 1}, {2, "two", "t", 2}};
@@ -199,6 +212,8 @@ void right_base_fields(Derived *d) {
     b->tag[3] = 2;
     d->level = 3;
 }
+void right_file(FILE *f) { fclose(f); }
+void right_nothing_of_an_opaque(Opaque *o) { memset(o, 0, 0); }
 void right_derived_length(Derived *d) { memset(d, 0, sizeof(Derived)); }
 void right_plain_base(Base *b, size_t n) { clear_base(b, n); }
 void right_constant_length(char *to) { memcpy(to, PACKET.data, 8); }
