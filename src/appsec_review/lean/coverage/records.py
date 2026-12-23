@@ -217,11 +217,15 @@ def load_lean(inputs: Inputs) -> LeanRecords:
     summaries = inputs.parsed(LEAN_MODEL_GENERATION_TOOL_IO, _mapping,
                               "it is unknown whether a contract failed before anything was published for it",
                               only="summary.json")
+    of_contract, by_ref = {}, {}
+    for row in manifests:
+        of_contract.setdefault(row.value.contract, row)
+    for row in inventories:
+        by_ref.setdefault(row.value.ref, row)
     components = []
     for contract in contracts:
-        manifest = next((row for row in manifests if row.value.contract == contract.value.ref), None)
-        inventory = next((row for row in inventories
-                          if manifest is not None and row.value.ref == manifest.value.inventory), None)
+        manifest = of_contract.get(contract.value.ref)
+        inventory = by_ref.get(manifest.value.inventory) if manifest is not None else None
         components.append(Component(
             contract.value.build_profile, contract.value.contract_id,
             MODELED if manifest else NO_READABLE_MODEL,

@@ -75,6 +75,7 @@ from appsec_review.observability.findings.target_identity import ResolvedTargetI
 from appsec_review.runtime import Job, JobContext, TargetAccess, Unit, UnitContext, UnitExecutor
 from appsec_review.runtime.artifacts import sanitize_instance_slug
 from appsec_review.runtime.configuration import configuration_snapshot
+from appsec_review.storage.atomic import atomic_json
 
 from .functions import Comparison, FunctionRow, counted, function_rows, new_elsewhere
 from .named import doubts
@@ -89,8 +90,7 @@ from .project import (
     compile_project,
     files_all_missing,
     folder_identity,
-    imported_names,
-    library_files,
+    library_record,
     open_project,
     origins_of,
     run_commit,
@@ -354,11 +354,13 @@ class _Generation:
         graph = CallGraph(inventory)
         libraries: list[LinkedLibrary] = []
         self.attempt(f"finding the library files for build profile {name}", (),
-                     lambda: libraries.extend(library_files(native, project, program, work / "libraries")))
+                     lambda: libraries.extend(native.libraries(project, program, work / "libraries")))
         imports: list[LibraryImports | str] = []
         if names := names_to_search(row for contract in contracts for row in contract.assumptions):
             self.attempt(f"reading what the libraries of build profile {name} use", (),
-                         lambda: imports.append(imported_names(native, project, program, names, work / "imports")))
+                         lambda: imports.append(native.imports(project, program, names, work / "imports")))
+        atomic_json(saved / "libraries.json",
+                    library_record(project, native.image, libraries, imports[0] if imports else None))
         exceptions = Exceptions(program, graph, origins)
         ready = _Profile(program, graph, origins, Toolchain(compiler, self.lean.tool, native.image), exceptions,
                          tuple(libraries), NamesUsed(exceptions, imports[0] if imports else "they could not be read"),
