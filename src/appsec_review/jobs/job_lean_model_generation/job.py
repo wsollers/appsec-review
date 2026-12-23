@@ -45,6 +45,7 @@ from appsec_review.lean.determination.inventory import CallGraph, SnapshotInvent
 from appsec_review.lean.determination.library_sizes import check_sizes
 from appsec_review.lean.determination.model import LinkedLibrary, ModelManifest, check_manifest
 from appsec_review.lean.determination.rounds import RoundItem
+from appsec_review.lean.determination.searching import names_to_search
 from appsec_review.lean.determination.upkeep import plan_upkeep
 from appsec_review.lean.extract.boundary import blocking_functions, bounded_program
 from appsec_review.lean.extract.build_difference import COVERING, BuildComparison
@@ -60,6 +61,7 @@ from appsec_review.lean.extract.manifest import (
     component_library,
     scoped_functions,
 )
+from appsec_review.lean.extract.names_used import LibraryImports, NamesUsed, unmet
 from appsec_review.lean.extract.returning import doubt
 from appsec_review.lean.extract.uncaught import Exceptions, caught
 from appsec_review.lean.fault_barrier import record_lean_gap, wrap_non_halting_unit
@@ -81,6 +83,7 @@ from .project import (
     compile_project,
     files_all_missing,
     folder_identity,
+    imported_names,
     library_files,
     open_project,
     origins_of,
@@ -152,6 +155,7 @@ class _Profile:
     chain: Toolchain
     exceptions: Exceptions
     libraries: tuple[LinkedLibrary, ...]
+    uses: NamesUsed
     comparison: BuildComparison
     #: What the previous rounds of the components are compared with, by the digest of their inventory.
     earlier: dict[str, Comparison] = field(default_factory=dict)
@@ -330,8 +334,13 @@ class _Generation:
         libraries: list[LinkedLibrary] = []
         self.attempt(f"finding the library files for build profile {name}", (),
                      lambda: libraries.extend(library_files(native, project, program, work / "libraries")))
-        ready = _Profile(program, graph, origins, Toolchain(compiler, self.lean.tool, native.image),
-                         Exceptions(program, graph, origins), tuple(libraries),
+        imports: list[LibraryImports | str] = []
+        if names := names_to_search(row for contract in contracts for row in contract.assumptions):
+            self.attempt(f"reading what the libraries of build profile {name} use", (),
+                         lambda: imports.append(imported_names(native, project, program, names, work / "imports")))
+        exceptions = Exceptions(program, graph, origins)
+        ready = _Profile(program, graph, origins, Toolchain(compiler, self.lean.tool, native.image), exceptions,
+                         tuple(libraries), NamesUsed(exceptions, imports[0] if imports else "they could not be read"),
                          BuildComparison(project.commands, project.recorded,
                                          lambda commands: native.front_end(project, commands, work / "as-built")))
         for contract in contracts:
@@ -388,7 +397,8 @@ class _Generation:
         for row in manifest.boundary_functions:
             if text := doubt(row):
                 self.gap(f"Component {name}: {text}", name)
-        for text in (*caught(rebound.contract, manifest), *doubts(rebound.contract, program, profile.graph)):
+        for text in (*caught(rebound.contract, manifest), *doubts(rebound.contract, program, profile.graph),
+                     *unmet(rebound.contract, manifest)):
             self.gap(f"Component {name}: {text}", name)
         self.components[name].update(
             status="generated", contract=plain(rebound.contract.ref), manifest=plain(manifest.ref),
@@ -418,7 +428,7 @@ class _Generation:
         def make(moved: ComponentContract, **rejected: Mapping[str, str]) -> ModelPackage:
             return build_manifest(program, profile.graph, moved, profile.chain, profile.origins, f"manifest:{name}",
                                   library=library, blocking=blocking, exceptions=profile.exceptions,
-                                  libraries=profile.libraries, different=different, **rejected)
+                                  libraries=profile.libraries, different=different, uses=profile.uses, **rejected)
 
         rebound = rebind_contract(contract, profile.graph, {})
         package = make(rebound.contract)
