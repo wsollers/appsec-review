@@ -42,7 +42,7 @@ from appsec_review.retrieval import (
     RelationRecord, index_fingerprint, write_manifest,
 )
 from appsec_review.retrieval.core import resolve_context_manifest
-from appsec_review.retrieval.index import load_verified_manifest
+from appsec_review.retrieval.index import _resolve_external_endpoints, load_verified_manifest
 from appsec_review.runtime import Job, Unit, UnitContext, UnitExecutor
 from appsec_review.runtime.artifacts import read_instance_status, resolve_artifact_inputs
 from appsec_review.runtime.contracts import DispatchClass, TargetAccess
@@ -632,9 +632,74 @@ def build_job(*, infer: Infer | None = None, fail_task: str | None = None) -> Jo
             path = Path(unit.job.attempt_root) / "out" / ANALYSIS_PLAN.name / shard_filename
             path.parent.mkdir(parents=True, exist_ok=True)
         reused = path.exists()
+        run_root_resolved = Path(unit.job.run_root).resolve()
+        existing, upstream_path, upstream_sha = _base_indexes(unit.job)
         if not reused:
             builder = IndexBuilder(path, name="analysis", fingerprint=fingerprint,
                                    target_snapshot=unit.job.source_fingerprint, shard_id="target-analysis-plan")
+            graph = plan["build_topology"]["executable_graph"]
+            candidate_pairs: dict[tuple[str, str], str] = {}
+            for selection in plan["scanner_selections"]:
+                for scope in selection["scope"]:
+                    pair = (str(scope["path"]), str(scope["sha256"]))
+                    candidate_pairs.setdefault(
+                        pair,
+                        LogicalIdentity.derive(
+                            EntityKind.SOURCE_FILE, unit.job.source_fingerprint,
+                            {"path": pair[0], "sha256": pair[1]},
+                        ).value,
+                    )
+            for system in plan["build_topology"]["build_systems"]:
+                manifest = system.get("manifest")
+                if isinstance(manifest, Mapping):
+                    pair = (str(manifest["path"]), str(manifest["sha256"]))
+                    candidate_pairs.setdefault(
+                        pair,
+                        LogicalIdentity.derive(
+                            EntityKind.SOURCE_FILE, unit.job.source_fingerprint,
+                            {"path": pair[0], "sha256": pair[1]},
+                        ).value,
+                    )
+            for fact in graph.get("facts", []):
+                pair = (str(fact["path"]), str(fact["sha256"]))
+                candidate_pairs.setdefault(
+                    pair,
+                    LogicalIdentity.derive(
+                        EntityKind.SOURCE_FILE, unit.job.source_fingerprint,
+                        {"path": pair[0], "sha256": pair[1]},
+                    ).value,
+                )
+            admitted_base_paths = [(run_root_resolved / item.relative_path).resolve() for item in existing]
+            missing_source_ids = (
+                _resolve_external_endpoints(
+                    admitted_base_paths,
+                    (("plan_inputs", tuple(sorted(set(candidate_pairs.values()))), "target-analysis-plan"),),
+                )
+                if candidate_pairs
+                else set()
+            )
+            materialized_inputs: dict[tuple[str, str], str] = {}
+
+            def _resolve_plan_input(path_value: str, sha_value: str) -> str:
+                pair = (str(path_value), str(sha_value))
+                src_val = candidate_pairs[pair]
+                if src_val not in missing_source_ids:
+                    return src_val
+                existing_alt = materialized_inputs.get(pair)
+                if existing_alt is not None:
+                    return existing_alt
+                alt = LogicalIdentity.derive(
+                    EntityKind.EVIDENCE_ARTIFACT,
+                    unit.job.source_fingerprint,
+                    {"analysis_plan_input": pair[0], "sha256": pair[1]},
+                )
+                builder.add_entity(EntityRecord(
+                    alt, pair[0], "analysis_plan_input", pair[0],
+                    {"path": pair[0], "sha256": pair[1]},
+                ))
+                materialized_inputs[pair] = alt.value
+                return alt.value
+
             component_ids: dict[str, str] = {}
             for component in plan["components"]:
                 identity = LogicalIdentity.derive(EntityKind.COMPONENT, unit.job.source_fingerprint,
@@ -652,10 +717,9 @@ def build_job(*, infer: Infer | None = None, fail_task: str | None = None) -> Jo
                         builder.add_relation(RelationRecord(RelationKind.SUPPORTS, identity.value,
                             component_ids[component["component_id"]], True, 1.0))
                 for scope in selection["scope"]:
-                    source_id = LogicalIdentity.derive(EntityKind.SOURCE_FILE, unit.job.source_fingerprint,
-                                                       {"path": scope["path"], "sha256": scope["sha256"]})
+                    target_id = _resolve_plan_input(scope["path"], scope["sha256"])
                     builder.add_relation(RelationRecord(RelationKind.SUPPORTS, identity.value,
-                                                        source_id.value, True, 1.0,
+                                                        target_id, True, 1.0,
                                                         payload={"scope_path": scope["path"]}))
             for index, action in enumerate(plan["build_topology"]["build_actions"], 1):
                 identity = LogicalIdentity.derive(EntityKind.BUILD_ACTION, unit.job.source_fingerprint,
@@ -665,11 +729,9 @@ def build_job(*, infer: Infer | None = None, fail_task: str | None = None) -> Jo
                 system = plan["build_topology"]["build_systems"][index - 1]
                 manifest = system.get("manifest")
                 if isinstance(manifest, Mapping):
-                    source_id = LogicalIdentity.derive(EntityKind.SOURCE_FILE, unit.job.source_fingerprint,
-                        {"path": manifest["path"], "sha256": manifest["sha256"]})
+                    target_id = _resolve_plan_input(manifest["path"], manifest["sha256"])
                     builder.add_relation(RelationRecord(RelationKind.DERIVED_FROM, identity.value,
-                                                        source_id.value, True, 1.0))
-            graph = plan["build_topology"]["executable_graph"]
+                                                        target_id, True, 1.0))
             bindings_by_fact = {}
             for binding in graph.get("bindings", []):
                 bindings_by_fact.setdefault(binding["fact_id"], []).append({
@@ -681,10 +743,9 @@ def build_job(*, infer: Infer | None = None, fail_task: str | None = None) -> Jo
                 payload["bindings"] = bindings_by_fact.get(fact["fact_id"], [])
                 builder.add_entity(EntityRecord(identity, "build-fact:" + fact["fact_id"][:16],
                                                  fact["predicate"], fact["path"], payload))
-                source_id = LogicalIdentity.derive(EntityKind.SOURCE_FILE, unit.job.source_fingerprint,
-                                                    {"path": fact["path"], "sha256": fact["sha256"]})
+                target_id = _resolve_plan_input(fact["path"], fact["sha256"])
                 builder.add_relation(RelationRecord(RelationKind.DERIVED_FROM, identity.value,
-                                                    source_id.value, True, 1.0,
+                                                    target_id, True, 1.0,
                                                     payload={"span": fact["span"]}))
             builder.add_coverage("analysis-plan", "complete" if not plan["coverage_gaps"] else "partial",
                                  None if not plan["coverage_gaps"] else "; ".join(plan["coverage_gaps"][:10]))
@@ -693,13 +754,11 @@ def build_job(*, infer: Infer | None = None, fail_task: str | None = None) -> Jo
             sha256 = IndexBuilder(path, name="analysis", fingerprint=fingerprint,
                                   target_snapshot=unit.job.source_fingerprint,
                                   shard_id="target-analysis-plan").attest_existing()
-        run_root_resolved = Path(unit.job.run_root).resolve()
         rel_path = path.resolve().relative_to(run_root_resolved).as_posix()
         identity = IndexIdentity("analysis", "appsec-review/retrieval-index/2", sha256, fingerprint,
             rel_path,
             {"job": "job_target_analysis_plan", "unit": unit.unit_id}, tuple(plan["coverage_gaps"]),
             "target-analysis-plan")
-        existing, upstream_path, upstream_sha = _base_indexes(unit.job)
         if hasattr(unit.job, "output_file"):
             manifest_path = unit.job.output_file(ANALYSIS_PLAN_DOCUMENTS, "index-manifest.json")
         else:

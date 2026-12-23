@@ -10,7 +10,6 @@
     "camera::int_field": "obj:Ptr key:Ptr fallback:64"
   },
   "outside": {
-    "_ZNK8nlohmann4json3getIlEET_v": "i64 (ptr)",
-    "_ZNSt13runtime_errorC1EPKc": "void (ptr, ptr)"
+    "_ZNK8nlohmann4json3getIlEET_v": "i64 (ptr)"
   }
 }

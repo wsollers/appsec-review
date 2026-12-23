@@ -1,7 +1,8 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 import hashlib
+from itertools import accumulate
 from pathlib import PurePosixPath
 import re
 from typing import Any, Iterable, Mapping
@@ -306,18 +307,38 @@ def plan_scopes(catalog: Mapping[str, Any], *, max_files_per_scope: int = 128,
             if not chunks:
                 chunks.append([])
         for chunk_index, chunk in enumerate(chunks):
-            native = {"policy": POLICY_IDENTITY, "source_resolution": SOURCE_IDENTITY,
-                      "project": project_id, "translation": translation_id, "language": language,
-                      "root": translation_root, "chunk": chunk_index,
-                      "files": [{"path": item["path"], "sha256": item["sha256"],
-                                 **scope_fields(item), **source_native(item)} for item in chunk]}
-            digest = hashlib.sha256(canonical_json(native)).hexdigest()[:20]
             scopes.append(Scope(
-                f"{_slug(project_id)}-{_slug(translation_id)}-{_slug(language)}-{digest}",
+                _scope_id(project_id, translation_id, language, translation_root, chunk_index, chunk),
                 project_id, project_root, translation_id, translation_root, language,
                 tuple(chunk), relevant,
             ))
     return tuple(scopes)
+
+
+def _scope_id(project_id: str, translation_id: str, language: str, translation_root: str,
+              chunk: int | str, files: Iterable[Mapping[str, Any]]) -> str:
+    native = {"policy": POLICY_IDENTITY, "source_resolution": SOURCE_IDENTITY,
+              "project": project_id, "translation": translation_id, "language": language,
+              "root": translation_root, "chunk": chunk,
+              "files": [{"path": item["path"], "sha256": item["sha256"],
+                         **scope_fields(item), **source_native(item)} for item in files]}
+    digest = hashlib.sha256(canonical_json(native)).hexdigest()[:20]
+    return f"{_slug(project_id)}-{_slug(translation_id)}-{_slug(language)}-{digest}"
+
+
+def split_scope(scope: Scope) -> tuple[Scope, Scope]:
+    """Cut a scope of two or more files where its source bytes are closest to half, keeping order."""
+    if len(scope.files) < 2:
+        raise ValueError("a source scope of one file cannot be split")
+    running = list(accumulate(int(item.get("size_bytes", 0)) for item in scope.files))
+    cut = min(range(1, len(scope.files)), key=lambda count: abs(2 * running[count - 1] - running[-1]))
+
+    def part(index: int, files: tuple[Mapping[str, Any], ...]) -> Scope:
+        return replace(scope, files=files, scope_id=_scope_id(
+            scope.project_id, scope.translation_scope_id, scope.language, scope.translation_root,
+            f"{scope.scope_id}/{index}", files))
+
+    return part(0, scope.files[:cut]), part(1, scope.files[cut:])
 
 
 def partition_scopes(scopes: Iterable[Scope], locks: Mapping[str, GrammarLock]) -> tuple[tuple[Scope, ...], tuple[Mapping[str, Any], ...]]:

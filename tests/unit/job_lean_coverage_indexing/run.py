@@ -29,6 +29,8 @@ FLAGS = ("/usr/bin/clang++", "-O2", "-g", "-DNDEBUG", "-c", PATH)
 SETTINGS = {
     "job_cpp_compiled_analysis": 'lane = "cpp"',
     "job_lean_claim_intake": "enabled = true\nrun_findings = true\nrun_states = []\nlists = []\nsarif = []",
+    "job_lean_history": "enabled = false\nassumptions = []\ndeclarations = []",
+    "job_target_catalog": "max_document_files = 1\nmax_document_file_bytes = 1024\nmax_document_records = 1",
 }
 TOML = """[runtime]
 runs_dir = "runs"
@@ -147,14 +149,17 @@ class Outcome:
         return {row["code"] for row in self.rows("gaps")}
 
 
-def run(root: Path, files: Sequence[File], *, source: str = "one") -> Outcome:
+def run(root: Path, files: Sequence[File], *, source: str = "one", crashed: Iterable[str] = ()) -> Outcome:
     """Publish the files as their own jobs would, then run the index job in the same run.
 
     ``source`` names the state of the target the run reviews. It is the one of ``Target()`` unless given.
+    ``crashed`` jobs fail twice under the runtime's guard instead, which then publishes placeholders for them.
     """
-    by_job: dict[str, list[File]] = {"job_review_intake": []}
+    crashed = frozenset(crashed)
+    by_job: dict[str, list[File]] = {"job_review_intake": [], **{job_id: [] for job_id in sorted(crashed)}}
     for row in files:
-        by_job.setdefault(row[0].job, []).append(row)
+        if row[0].job not in crashed:
+            by_job.setdefault(row[0].job, []).append(row)
     lines = [TOML]
     for job_id in sorted({*by_job, JOB_ID}):
         lines += [f"[jobs.{job_id}]", f'name = "{job_id.removeprefix("job_")}"', f"[jobs.{job_id}.settings]",
@@ -166,14 +171,17 @@ def run(root: Path, files: Sequence[File], *, source: str = "one") -> Outcome:
     loaded = load_config(config)
     runner, run_id = JobRunner(loaded), None
     for job_id, rows in by_job.items():
-        def publish(context: JobContext, rows: list[File] = rows) -> dict[str, Any]:
+        def publish(context: JobContext, job_id: str = job_id, rows: list[File] = rows) -> dict[str, Any]:
+            if job_id in crashed:
+                raise RuntimeError("made-up crash")
             for artifact, name, content in rows:
                 context.write_bytes(artifact, name, content)
             return {"terminal_status": "SUCCEEDED"}
 
-        run_id = runner.run(Job(job_id, job_id.removeprefix("job_"), publish, target_access=TargetAccess.CHECKOUT,
-                                produces=tuple(dict.fromkeys(row[0] for row in rows))),
-                            run_id=run_id, target_root=checkout, source_fingerprint=sha(source))["run_id"]
+        produces = A.ARTIFACTS_BY_JOB[job_id] if job_id in crashed else tuple(dict.fromkeys(row[0] for row in rows))
+        run_id = JobRunner(loaded, oom_guard=job_id in crashed).run(
+            Job(job_id, job_id.removeprefix("job_"), publish, target_access=TargetAccess.CHECKOUT, produces=produces),
+            run_id=run_id, target_root=checkout, source_fingerprint=sha(source))["run_id"]
 
     def another(job_id: str, handler: Callable[[JobContext], dict[str, Any]]) -> dict[str, Any]:
         return runner.run(Job(job_id, job_id.removeprefix("job_"), handler, produces=()), run_id=run_id)

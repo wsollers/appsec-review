@@ -1021,6 +1021,11 @@ def discover_build_inventory(files: Sequence[Mapping[str, Any]], *,
             extra.extend(str(item["path"]) for item in unit["engine_project"].get("inventory", {}).get("embedded_packages", ()))
         if extra:
             unit["descriptors"] = sorted(dict.fromkeys([*unit.get("descriptors", ()), *extra]))
+        if unit["build_system"] == "cmake":
+            # Includes files that are no unit here (folded, demoted), so the planner can tell that a
+            # CMake unit is the only one in the repository.
+            unit["descriptor_facts"] = {"repository_cmake_lists": sum(
+                PurePosixPath(path).name.lower() == "cmakelists.txt" for path in inventory_paths)}
     _bind_unnamed_headers(values, inventory_paths, build_trees, trees, read_text)
     # Orphan decision: a compiled-language source is claimed when a build point names it (source or
     # header through an include directory, or containment in a member directory), or when it sits
