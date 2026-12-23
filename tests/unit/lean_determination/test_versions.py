@@ -21,7 +21,8 @@ SHORT = ensures("result.toNat ≤ n.toNat")
 STOPS = replace(NO_UB, may_abort=True)
 NO_MODEL: dict[str, Any] = {
     "status": V.FunctionModelStatus.NOT_MODELED, "model_symbol": None, "model_sha256": None, "result_type": None,
-    "not_modeled_reason": V.NotModeledReason.INLINE_ASSEMBLY, "not_modeled_detail": "asm at line 3"}
+    "not_modeled_reason": V.NotModeledReason.INLINE_ASSEMBLY, "not_modeled_detail": "asm at line 3",
+    "unchecked_limits": None}
 READ_U16 = SourceLocation(PATH, 4, None, None, "read_u16", sha("line"))
 CALLERS = (V.DependencyKind.DIRECT_CALLERS, "read_u16")
 WRONG_RESULT = claim(Target(), cwe=None, hint=None, statement="parse returns more than the length it was given.")
@@ -121,6 +122,7 @@ def test_shared_claimed_code_needs_every_version_that_calls_it() -> None:
     assert Scene.of(NEED, pin=CALLERS).compiled_twice().frozen(row).other_versions == ("parse_b",)
     refused = Scene.of(NEED, pin=CALLERS).compiled_twice(**NO_MODEL).freeze(row)
     assert isinstance(refused, DeterminationResult) and f"called by parse, as compiled in {UNITS[1]}" in refused.explanation
+    assert not refused.explanation.endswith(",")
 
 
 def test_claimed_code_with_its_own_copy_in_a_version_left_out_can_still_confirm() -> None:

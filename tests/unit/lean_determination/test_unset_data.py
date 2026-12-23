@@ -164,8 +164,9 @@ def test_words_can_make_any_claim_one_about_data_that_was_never_set(
 
 
 def test_derived_failure_and_chosen_faults_count_too() -> None:
-    scene, unset = Scene.of(*OUT), (K.UNINITIALIZED_READ,)
-    refused(scene.freeze(lead(Target()), claimed_error_kinds=unset, derived_failure="it reads n"), "is taken to report")
+    scene, unset = Scene.of(*OUT), (K.OUT_OF_BOUNDS_READ, K.UNINITIALIZED_READ)
+    refused(scene.freeze(lead(Target()), claimed_error_kinds=unset, derived_failure="it reads past the end"),
+            "is taken to report")
     refused(scene.freeze(lead(Target()), claimed_error_kinds=(K.OUT_OF_BOUNDS_READ,),
                          derived_failure="it sends a member that was not set"), "'not set'")
 
@@ -202,3 +203,32 @@ def test_data_from_an_earlier_use_is_not_told_apart_by_being_set(
     else:
         scene.frozen(row, ensures("result.toNat = old(u8(p))"))
     assert not isinstance(scene.freeze(about("CWE-125", "The previous length is read.")), DeterminationResult)
+
+
+RECV_READS = "recv reads them before it changes them"
+
+
+@pytest.mark.parametrize(("clause", "named"), [
+    ("returns; changes arg2, arg3.toNat", "the arg3 (unsigned) bytes at arg2"),
+    ("returns; requires writable(arg2, 64); changes arg2, 64", "the 64 bytes at arg2"),
+    ("returns; requires initialized(arg2, 32); changes arg2, 64", "the 64 bytes at arg2"),
+    ("returns; requires terminated(arg2); changes arg2, 64", "the 64 bytes at arg2"),
+    ("returns; requires arg1.toInt > 0 → initialized(arg2, 64); changes arg2, 64", "the 64 bytes at arg2"),
+    ("returns; requires initialized(arg2, 8); changes arg2, 8; changes arg2 + 8, 8", "may change the 8 bytes at (arg2 + 8 bytes)."),
+    ("returns; changes arg2, 64 if arg1.toInt > 0", "(only if "),
+    ("returns; requires initialized(arg2, arg3.toNat); changes arg2, arg3.toNat", None),
+    ("returns; requires initialized(arg2, 64); changes arg2, 32", None),
+    ("returns; requires arg1.toInt > 0 → initialized(arg2, 64); changes arg2, 64 if arg1.toInt > 0", None),
+])
+def test_reader_is_told_where_a_call_may_read_data_before_it_changes_it(clause: str, named: str | None) -> None:
+    """A finding that ``recv`` is given bytes that were never set does not show if ``changes`` is all that is said."""
+    scene = Scene.of(*OUT, outside={"recv": (RECV, clause)})
+    found = [row for row in scene.frozen(about(), SET).reading if RECV_READS in row]
+    if named is None:
+        assert not found
+    else:
+        line, = found
+        assert named in line and "Check that in the documentation" in line
+        assert "at arg2 and" not in line
+    other = scene.frozen(about("CWE-125", "A read goes past the end of the packet."), Property(T.NO_UNDEFINED_BEHAVIOR))
+    assert not any(RECV_READS in row for row in other.reading)
