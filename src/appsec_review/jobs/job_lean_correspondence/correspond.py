@@ -250,9 +250,23 @@ def unfinished(state: DecisionState, name: str, harness: Harness, why: str, spen
 
 
 def _order(state: DecisionState, rows: Iterable[ModelFunction]) -> list[ModelFunction]:
-    """The functions the contract names come first, because claims are made about those."""
-    named = {f.function_id for f in state.contract.functions}
-    return sorted(rows, key=lambda row: (row.function_id not in named, row.key))
+    """Each function the contract names, together with everything it calls that is still in ``rows``.
+
+    A claim about a named function needs all of these. The one with the fewest left is always next, so that a
+    round that runs out of time leaves as many of them complete as it can. What no named function calls is last.
+    """
+    left = {row.function_id: row for row in rows}
+    named = [row for name in {f.function_id for f in state.contract.functions}
+             if (row := state.manifest.function(name)) is not None and row.modeled]
+    waiting = {row.key: {called.function_id for called in state.manifest.closure(row.function_id)} & left.keys()
+               for row in named}
+    out: list[ModelFunction] = []
+    while waiting:
+        found = waiting.pop(min(waiting, key=lambda key: (len(waiting[key]), key)))
+        out += sorted((left.pop(name) for name in found), key=lambda row: row.key)
+        for others in waiting.values():
+            others -= found
+    return [*out, *sorted(left.values(), key=lambda row: row.key)]
 
 
 def _items(out: ComponentRound, planned: dict[str, UpkeepItem]) -> tuple[RoundItem, ...]:

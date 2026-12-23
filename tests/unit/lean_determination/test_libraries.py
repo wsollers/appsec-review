@@ -37,6 +37,7 @@ from appsec_review.lean.determination.model import (
     Package,
     ReplacedCalls,
 )
+from appsec_review.lean.determination.searching import WantedNames
 from tests.unit.lean_determination.examples import PATH, Target, closed, searching, sha, tool
 
 KIND = LibraryQuestion("kind", (QuestionParameter("o", "json"),), None, ("null", "text", "other"), "What o holds.")
@@ -153,6 +154,7 @@ PLAIN = LibraryLimit("plain-build", "The library was built without its debug mod
 LIMITED = replace(JSON, limits=(HOOK, PLAIN), functions=(
     replace(CONTAINS, limits=("no-hook",)), replace(JSON.functions[1], limits=("no-hook", "plain-build"))))
 HOOK_ID, PLAIN_ID = "limit:nlohmann-json-3.11.3/no-hook", "limit:nlohmann-json-3.11.3/plain-build"
+OWN_NEW = LibraryLimit("no-own-new", "The program does not define its own operator new.", "[new.delete.single]", (), ("_Znwm",))
 
 
 def limited() -> ComponentContract:
@@ -168,6 +170,23 @@ def test_a_limit_of_a_library_becomes_an_assumption_that_its_descriptions_name()
     assert [(rows[name].kind, rows[name].not_used) for name in (HOOK_ID, PLAIN_ID)] == [
         (V.AssumptionKind.PROGRAM_CODE, HOOK.not_used), (V.AssumptionKind.ENVIRONMENT, ())]
     assert limited().always_used == described().always_used
+
+
+def test_a_limit_on_what_a_program_defines_is_searched_too():
+    library = replace(JSON, limits=(OWN_NEW,), functions=(replace(CONTAINS, limits=("no-own-new",)), JSON.functions[1]))
+    assert closed(library) == library
+    use = replace(USE, sha256=library.identity_sha256)
+    contract = closed(expand(replace(Target().contract, libraries=(use,)), {library.library_id: library}))
+    row = contract.assumption("limit:nlohmann-json-3.11.3/no-own-new")
+    assert (row.kind, row.not_used, row.not_defined) == (V.AssumptionKind.PROGRAM_CODE, (), ("_Znwm",))
+    assert WantedNames.of((row, *limited().assumptions)) == WantedNames(("json_set_hook",), ("_Znwm",))
+    other = replace(library, limits=(replace(OWN_NEW, not_defined=("_Znwm", "_Znam")),))
+    assert other.entry_sha256(other.functions[0]) != library.entry_sha256(library.functions[0])
+    changed = replace(contract, assumptions=tuple(
+        replace(item, not_defined=("_Znam",)) if item is row else item for item in contract.assumptions))
+    assert changed.assumption(row.assumption_id).text_sha256 != row.text_sha256
+    with pytest.raises(ValueError, match="is not what nlohmann-json-3.11.3 says"):
+        ComponentContract.from_mapping(changed.to_dict())
 
 
 def test_an_assumption_of_the_contract_counts_everywhere_although_a_description_names_it():
@@ -222,12 +241,14 @@ def renamed(row: ExternalAssumption) -> ExternalAssumption:
     (lambda row: replace(row, kind=V.AssumptionKind.TOOLCHAIN_BEHAVIOR, guarantor=V.Guarantor.TOOLCHAIN)
      if row.assumption_id == PLAIN_ID else row,
      "must be an ambient program_code or environment"),
-    (lambda row: replace(row, not_used=()), "requires not_used exactly when it is a program_code"),
+    (lambda row: replace(row, not_used=()), "requires not_used or not_defined exactly when it is a program_code"),
     (lambda row: replace(row, not_used=HOOK.not_used) if row.assumption_id == PLAIN_ID else row,
-     "requires not_used exactly when it is a program_code"),
+     "requires not_used or not_defined exactly when it is a program_code"),
+    (lambda row: replace(row, not_defined=("_Znwm",)) if row.assumption_id == PLAIN_ID else row,
+     "requires not_used or not_defined exactly when it is a program_code"),
     (lambda row: replace(row, limits=(HOOK_ID,)) if row.assumption_id == "caller-length" else row,
      "must be a library_behavior"),
-], ids=["unnamed", "wrong-kind", "no-names", "names-nobody-searches", "limit-of-a-caller"])
+], ids=["unnamed", "wrong-kind", "no-names", "names-nobody-searches", "definitions-nobody-searches", "limit-of-a-caller"])
 def test_a_limit_that_nothing_would_decide_is_refused(
         change: Callable[[ExternalAssumption], ExternalAssumption], text: str):
     contract = limited()
@@ -247,7 +268,9 @@ def test_a_contract_cannot_take_the_id_of_a_limit():
     ({"limits": (HOOK, PLAIN, replace(PLAIN, limit_id="spare"))}, "only in its limits or only in the entries"),
     ({"limits": (HOOK, PLAIN, PLAIN)}, "duplicate"),
     ({"limits": (replace(HOOK, not_used=HOOK.not_used * 2), PLAIN)}, "duplicate"),
-], ids=["unknown", "unused", "twice", "name-twice"])
+    ({"limits": (replace(HOOK, not_defined=("_Znwm", "_Znwm")), PLAIN)}, "duplicate"),
+    ({"limits": (replace(HOOK, not_defined=("operator new",)), PLAIN)}, "not_defined"),
+], ids=["unknown", "unused", "twice", "name-twice", "definition-twice", "not-a-symbol"])
 def test_a_library_file_whose_limits_and_entries_do_not_fit_is_refused(change: dict[str, Any], text: str):
     with pytest.raises(ValueError, match=text):
         LibraryDescriptions.from_mapping(replace(LIMITED, **change).to_dict())

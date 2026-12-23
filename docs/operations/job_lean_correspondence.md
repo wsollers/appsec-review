@@ -182,20 +182,28 @@ longer than the comparison. A round in which nothing changed took 10 seconds for
 no container and wrote no transcript.
 
 The default `total_seconds` is meant for a run on top of a saved round. It is far too short for a first run
-over all contracts: with 1,428 modeled functions on a busy host, 128 had a result after two hours, and one
-component got no time at all.
+over all contracts. In a measured run on a busy host, 128 of 1,428 modeled functions had a result after two
+hours, and one component got no time at all. Since then the translator also follows library code, so one contract
+can have thousands of models.
 
 | Run | `total_seconds` | What to expect |
 | --- | --- | --- |
 | On top of a complete saved round | 7200, the default | Enough for about 130 new or changed functions on a busy host, and about 350 on a quiet one. |
-| First run over all contracts of Smoke C++ | 86400, the maximum | About 8 hours on a quiet host, and 14 to 22 hours on a busy one. The job ends when it is done, so a high limit costs nothing. |
+| First run over all contracts | 86400, the maximum | About 4,300 functions on a quiet host, and about 1,500 on a busy one. The job ends when it is done, so a high limit costs nothing. |
 
-**A function that was not compared cannot support a dismissal.** A claim about it stays undecided with
-`correspondence_missing`, and no proof is attempted. A failing input that the native code reproduces can still
-confirm the claim. So make one complete comparison first, let the run finish so that `job_lean_round_record`
-saves it, and name that round in `previous_rounds`. Later runs then only compare what changed. A new
-compiler, image or Lean version, or another value of `cases`, `seed` or `controls`, makes a new complete
-comparison necessary.
+Smoke C++ has more than one run can compare: about 25,500 models over all contracts by a calculation from the
+calls, or about 140 hours on a quiet host. A model that several contracts use is compared once for each of them.
+A complete comparison therefore takes several runs. Name the saved round of each run in `previous_rounds` of the
+next one, which then continues with the functions that are still missing.
+
+**A function that was not compared cannot support a dismissal.** This also holds for every modeled function that it
+calls, directly or through others: a claim stays undecided with `correspondence_missing` until all of them are
+compared, and no proof is attempted. The job therefore completes the functions that a contract names one after the
+other. A failing input that the native code reproduces can still confirm the claim.
+
+So make one complete comparison first. Let each run finish, so that `job_lean_round_record` saves it. Later runs
+then only compare what changed. A new compiler, image or Lean version, or another value of `cases`, `seed` or
+`controls`, makes a new complete comparison necessary.
 
 ## Process
 
@@ -212,7 +220,9 @@ runs both sides and judges the results. No AI model is used.
 4. Give `none` with a reason to each function that cannot be compared, for example because it takes a
    value the input generator cannot make.
 5. Translate the saved compiler output again and check that the models are the ones the manifest names.
-6. Compare the other functions in groups of one source file, those of the contract first. For each group:
+6. Compare the other functions in groups of one source file. A function that the contract names is compared together
+   with everything it calls, and the one with the fewest models left to compare is always next. A round that runs out
+   of time so leaves as many named functions complete as it can. For each group:
    1. Generate the inputs, and choose deliberately wrong models.
    2. Build the native code twice, once for each group of sanitizers, and run every input in both builds.
       The static initializers of the target do not run, because each case sets the variables that its model reads.
@@ -250,7 +260,7 @@ flowchart TD
 | Gap | Cause | What to do |
 | --- | --- | --- |
 | `PRODUCER_FAILED` | The comparison of one function failed, also when it was tried alone. | Read the reason and the receipts. The next round tries again. |
-| `TRUNCATED` | Functions were not reached in time. The functions the contract names go first. Claims about the others cannot be dismissed. | Raise `total_seconds`, or name the saved round of this run in `previous_rounds` of the next one, which then continues with the functions that are left. |
+| `TRUNCATED` | Functions were not reached in time. Each function that the contract names goes first, together with everything it calls. Claims about the others cannot be dismissed. | Raise `total_seconds`, or name the saved round of this run in `previous_rounds` of the next one, which then continues with the functions that are left. |
 | `PRODUCER_BLOCKED` | No comparison could start for a component, or its functions could not be compared because an image is missing, is not the pinned one, or has another Lean version than the models were made with. | Restore the image, or rerun `job_lean_model_generation` when the new image is wanted. Then resume the run. |
 | `PROVENANCE_UNAVAILABLE` | The model that would be tested is not the one the manifest names. | Rerun `job_lean_model_generation`. |
 | `PRODUCER_REPORTED_GAP` | The library cannot compare some functions, a part of the evidence is missing, such as the memory sanitizer build, or an assumption could not be checked against any call. | Each record says why. |

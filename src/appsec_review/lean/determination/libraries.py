@@ -189,27 +189,38 @@ def read_unused(read: Fields, name: str) -> tuple[UnusedName, ...]:
     return rows
 
 
+def read_undefined(read: Fields, name: str) -> tuple[str, ...]:
+    return read.scalars(name, "symbol", limit=256)
+
+
 @dataclass(frozen=True, slots=True)
 class LibraryLimit:
     """Something that descriptions take for granted and no expression about one call can state.
 
-    With names in ``not_used`` it is about the whole program: it holds when nothing in the program uses
-    any of them, which code finds out. Without names it is about the installation, and the independent
-    check is asked about it.
+    With names it is about the whole program, and code finds out whether it holds: nothing in the program may
+    use a name in ``not_used``, and nothing that a program adds to the libraries of every program may define a
+    name in ``not_defined``. Calling such a function is fine. Without names it is about the installation, and
+    the independent check is asked about it.
     """
 
     limit_id: str
     statement: str
     documentation: str
     not_used: tuple[UnusedName, ...]
+    not_defined: tuple[str, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> LibraryLimit:
         read = Fields(raw, where)
         result = cls(read.identifier("limit_id"), read.text("statement"), read.text("documentation"),
-                     read_unused(read, "not_used"))
+                     read_unused(read, "not_used"), read.optional("not_defined", lambda name: read_undefined(read, name)) or ())
         read.done()
         return result
+
+    @property
+    def searched(self) -> bool:
+        """Whether code finds out if this holds."""
+        return bool(self.not_used or self.not_defined)
 
 
 @dataclass(frozen=True, slots=True)

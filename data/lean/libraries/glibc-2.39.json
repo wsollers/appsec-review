@@ -87,6 +87,18 @@
   ],
   "limits": [
     {
+      "limit_id": "no-own-malloc",
+      "statement": "The program does not define malloc, calloc, realloc or free itself. The library would call that function in place of its own.",
+      "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Replacing-malloc.html",
+      "not_used": [],
+      "not_defined": [
+        "malloc",
+        "calloc",
+        "realloc",
+        "free"
+      ]
+    },
+    {
       "limit_id": "stream-buffers",
       "statement": "Nobody gives a stream of the program a buffer or functions of its own. setvbuf, setbuf, setbuffer, fmemopen, open_memstream, open_wmemstream and fopencookie can do that. So reading, writing and closing a stream only touches memory of the library and never runs code of the program.",
       "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Controlling-Buffering.html, https://sourceware.org/glibc/manual/2.39/html_node/String-Streams.html, https://sourceware.org/glibc/manual/2.39/html_node/Streams-and-Cookies.html",
@@ -287,6 +299,7 @@
       "lean_expr": "returns or ends; requires from_heap(arg1) ∧ writable(arg1, 216) ∧ 0xFBAD0000 ≤ u32(arg1) ∧ u32(arg1) ≤ 0xFBADFFFF; changes arg1, 216; releases arg1",
       "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Closing-Streams.html#index-fclose, https://github.com/bminor/glibc/blob/glibc-2.39/libio/iofclose.c, https://github.com/bminor/glibc/blob/glibc-2.39/libio/pclose.c, https://github.com/bminor/glibc/blob/glibc-2.39/libio/bits/types/struct_FILE.h, https://github.com/bminor/glibc/blob/glibc-2.39/libio/libio.h",
       "limits": [
+        "no-own-malloc",
         "stream-buffers",
         "no-jump-out",
         "no-cancellation"
@@ -316,6 +329,7 @@
       "lean_expr": "returns; requires 1 ≤ arg2.toInt ∧ 0xFBAD0000 ≤ u32(arg3) ∧ u32(arg3) ≤ 0xFBADFFFF ∧ separate(arg1, arg2.toNat, arg3, 216); changes arg1, arg2.toNat; changes arg3, 216; creates; ensures (result = null ∨ (result = arg1 ∧ terminated(arg1) ∧ strlen(arg1) < arg2.toNat)) ∧ 0xFBAD0000 ≤ u32(arg3) ∧ u32(arg3) ≤ 0xFBADFFFF",
       "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Line-Input.html#index-fgets, https://manpages.ubuntu.com/manpages/noble/en/man3/fgets.3.html, https://github.com/bminor/glibc/blob/glibc-2.39/libio/bits/types/struct_FILE.h, https://github.com/bminor/glibc/blob/glibc-2.39/libio/libio.h",
       "limits": [
+        "no-own-malloc",
         "stream-buffers",
         "no-cancellation"
       ]
@@ -332,6 +346,7 @@
       "lean_expr": "returns; requires terminated(arg1) ∧ terminated(arg2); creates; ensures result = null ∨ (created(result) ∧ from_heap(result) ∧ writable(result, 216) ∧ 0xFBAD0000 ≤ u32(result) ∧ u32(result) ≤ 0xFBADFFFF)",
       "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Opening-Streams.html#index-fopen, https://github.com/bminor/glibc/blob/glibc-2.39/libio/iofopen.c, https://github.com/bminor/glibc/blob/glibc-2.39/libio/bits/types/struct_FILE.h, https://github.com/bminor/glibc/blob/glibc-2.39/libio/libio.h",
       "limits": [
+        "no-own-malloc",
         "no-cancellation"
       ]
     },
@@ -362,6 +377,7 @@
       "lean_expr": "returns; requires 0xFBAD0000 ≤ u32(arg4) ∧ u32(arg4) ≤ 0xFBADFFFF ∧ separate(arg1, arg2.toNat * arg3.toNat, arg4, 216); changes arg1, arg2.toNat * arg3.toNat; changes arg4, 216; creates; ensures result.toNat ≤ arg3.toNat ∧ plain(arg1, arg2.toNat * result.toNat) ∧ 0xFBAD0000 ≤ u32(arg4) ∧ u32(arg4) ≤ 0xFBADFFFF",
       "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Block-Input_002fOutput.html#index-fread, https://github.com/bminor/glibc/blob/glibc-2.39/libio/bits/types/struct_FILE.h, https://github.com/bminor/glibc/blob/glibc-2.39/libio/libio.h",
       "limits": [
+        "no-own-malloc",
         "stream-buffers",
         "no-cancellation"
       ]
@@ -390,6 +406,7 @@
       "lean_expr": "returns or ends; requires 0xFBAD0000 ≤ u32(arg4) ∧ u32(arg4) ≤ 0xFBADFFFF ∧ initialized(arg1, arg2.toNat * arg3.toNat) ∧ separate(arg1, arg2.toNat * arg3.toNat, arg4, 216); changes arg4, 216; creates; ensures result.toNat ≤ arg3.toNat ∧ 0xFBAD0000 ≤ u32(arg4) ∧ u32(arg4) ≤ 0xFBADFFFF",
       "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Block-Input_002fOutput.html#index-fwrite, https://sourceware.org/glibc/manual/2.39/html_node/Operation-Error-Signals.html#index-SIGPIPE, https://github.com/bminor/glibc/blob/glibc-2.39/libio/bits/types/struct_FILE.h, https://github.com/bminor/glibc/blob/glibc-2.39/libio/libio.h",
       "limits": [
+        "no-own-malloc",
         "stream-buffers",
         "no-jump-out",
         "no-cancellation"
@@ -417,7 +434,10 @@
       ],
       "statement": "For an IPv4 or IPv6 address and an output buffer that is large enough, inet_ntop writes the address as zero-terminated text into the buffer and returns the buffer. It changes no other memory. An IPv4 text has at most 15 characters and needs a buffer of 16 bytes. An IPv6 text has at most 45 and needs 46. Calls with another address family or a smaller buffer are not covered. Calls with the same arguments and the same memory behind them always have the same result.",
       "lean_expr": "returns; requires (arg1.toNat = 2 ∧ 16 ≤ arg4.toNat ∧ plain(arg2, 4) ∧ separate(arg2, 4, arg3, arg4.toNat)) ∨ (arg1.toNat = 10 ∧ 46 ≤ arg4.toNat ∧ plain(arg2, 16) ∧ separate(arg2, 16, arg3, arg4.toNat)); changes arg3, arg4.toNat; ensures result = arg3 ∧ terminated(arg3) ∧ strlen(arg3) ≤ 45 ∧ (arg1.toNat = 2 → strlen(arg3) ≤ 15)",
-      "documentation": "https://manpages.ubuntu.com/manpages/noble/en/man3/inet_ntop.3.html"
+      "documentation": "https://manpages.ubuntu.com/manpages/noble/en/man3/inet_ntop.3.html",
+      "limits": [
+        "printf-conversions"
+      ]
     },
     {
       "entry_id": "lstat",
@@ -497,6 +517,7 @@
       "lean_expr": "returns or ends; requires from_heap(arg1) ∧ writable(arg1, 216) ∧ 0xFBAD0000 ≤ u32(arg1) ∧ u32(arg1) ≤ 0xFBADFFFF; changes arg1, 216; releases arg1",
       "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Pipe-to-a-Subprocess.html#index-pclose, https://github.com/bminor/glibc/blob/glibc-2.39/libio/pclose.c, https://github.com/bminor/glibc/blob/glibc-2.39/libio/iofclose.c, https://github.com/bminor/glibc/blob/glibc-2.39/libio/bits/types/struct_FILE.h, https://github.com/bminor/glibc/blob/glibc-2.39/libio/libio.h",
       "limits": [
+        "no-own-malloc",
         "stream-buffers",
         "no-jump-out",
         "no-cancellation"
@@ -529,6 +550,7 @@
       "lean_expr": "returns; requires terminated(arg1) ∧ terminated(arg2); creates; ensures result = null ∨ (created(result) ∧ from_heap(result) ∧ writable(result, 216) ∧ 0xFBAD0000 ≤ u32(result) ∧ u32(result) ≤ 0xFBADFFFF)",
       "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Pipe-to-a-Subprocess.html#index-popen, https://github.com/bminor/glibc/blob/glibc-2.39/libio/iopopen.c, https://github.com/bminor/glibc/blob/glibc-2.39/libio/bits/types/struct_FILE.h, https://github.com/bminor/glibc/blob/glibc-2.39/libio/libio.h",
       "limits": [
+        "no-own-malloc",
         "no-cancellation"
       ]
     },
@@ -544,6 +566,7 @@
       "lean_expr": "returns or ends; requires terminated(arg1); format arg1; creates",
       "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Formatted-Output-Functions.html#index-printf, https://sourceware.org/glibc/manual/2.39/html_node/Formatted-Output-Basics.html, https://sourceware.org/glibc/manual/2.39/html_node/Operation-Error-Signals.html#index-SIGPIPE",
       "limits": [
+        "no-own-malloc",
         "stream-buffers",
         "standard-output",
         "printf-conversions",
@@ -593,6 +616,7 @@
       "lean_expr": "returns or ends; requires 0 ≤ arg1.toInt ∧ arg1.toInt ≤ 255; creates; ensures result.toInt = arg1.toInt ∨ result.toInt = -1",
       "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Simple-Output.html#index-putchar, https://sourceware.org/glibc/manual/2.39/html_node/Operation-Error-Signals.html#index-SIGPIPE",
       "limits": [
+        "no-own-malloc",
         "stream-buffers",
         "standard-output",
         "no-jump-out",
@@ -624,7 +648,10 @@
       ],
       "statement": "realpath looks up a path, a zero-terminated string, and returns null or its second argument. That argument has to be a buffer of 4096 bytes, which is PATH_MAX, apart from the path. If realpath does not return null, the buffer holds an absolute path of at most 4095 bytes that starts with a slash, and a zero after it. If it returns null, the buffer can hold anything. It changes nothing else except errno. Two calls with the same arguments and the same memory behind them can have different results.",
       "lean_expr": "returns; requires terminated(arg1) ∧ separate(arg1, strlen(arg1) + 1, arg2, 4096); changes arg2, 4096; ensures result = null ∨ (result = arg2 ∧ terminated(arg2) ∧ strlen(arg2) ≤ 4095 ∧ u8(arg2) = 47)",
-      "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Symbolic-Links.html#index-realpath, https://manpages.ubuntu.com/manpages/noble/en/man3/realpath.3.html"
+      "documentation": "https://sourceware.org/glibc/manual/2.39/html_node/Symbolic-Links.html#index-realpath, https://manpages.ubuntu.com/manpages/noble/en/man3/realpath.3.html",
+      "limits": [
+        "no-own-malloc"
+      ]
     },
     {
       "entry_id": "recv",
