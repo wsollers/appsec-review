@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from enum import StrEnum
 from typing import Any, ClassVar
 
-from appsec_review.lean.determination._fields import Document, Fields, unique_by
+from appsec_review.lean.determination._fields import Document, Fields, optional_field, unique_by
 from appsec_review.lean.determination.identity import Agent, Cost, DocumentRef, read_cost, read_ref
 from appsec_review.lean.determination.rounds import RoundItem
 from appsec_review.lean.determination.vocabulary import CheckSubject
@@ -25,18 +25,25 @@ class QuestionResult(StrEnum):
 
 
 _ASKED = (QuestionResult.ANSWERED, QuestionResult.FAILED)
+_BY_DIGEST = (CheckSubject.REPORTED_INPUT, CheckSubject.FAILURE_CLASS)
 
 
 def item_name(subject: CheckSubject, subject_id: str, subject_sha256: str | None) -> str:
     """What round items and gaps call a question.
 
     Several can be about one assumption: whether it is true, whether its kind is right, and for each
-    finding that disputes it whether the reported input ever arrives.
+    finding that disputes it whether the reported input ever arrives. Every question about the words of a
+    finding has the same ID, so only the digest tells them apart.
     """
-    if subject is CheckSubject.REPORTED_INPUT and subject_sha256 is not None:
+    if subject in _BY_DIGEST and subject_sha256 is not None:
         return f"{subject.value}:{subject_id}:{subject_sha256[:12]}"
-    return (f"{subject.value}:{subject_id}" if subject in (CheckSubject.ASSUMPTION_KIND, CheckSubject.REPORTED_INPUT)
-            else subject_id)
+    return f"{subject.value}:{subject_id}" if subject in (CheckSubject.ASSUMPTION_KIND, *_BY_DIGEST) else subject_id
+
+
+def _once(row: QuestionRow) -> str:
+    """What may be listed once. Several earlier answers can stand about the words of one finding."""
+    name = f"{row.subject.value} {item_name(row.subject, row.subject_id, row.subject_sha256)}"
+    return f"{name} {row.check}" if row.subject is CheckSubject.FAILURE_CLASS else name
 
 
 @dataclass(frozen=True, slots=True)
@@ -82,7 +89,10 @@ class QuestionRow:
 
 @dataclass(frozen=True, slots=True)
 class StatementCheckRoundItems(Document):
-    """One component. The questions were asked in a random order made from ``run_id``."""
+    """One component. The questions were asked in a random order made from ``run_id``.
+
+    ``reader`` is the agent that named the failures in the findings, and ``checker`` answered the rest.
+    """
 
     SCHEMA: ClassVar[str] = ROUND_ITEMS_SCHEMA
 
@@ -94,6 +104,7 @@ class StatementCheckRoundItems(Document):
     previous_rounds: tuple[str, ...]
     items: tuple[RoundItem, ...]
     questions: tuple[QuestionRow, ...]
+    reader: Agent | None = optional_field(None)
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> StatementCheckRoundItems:
@@ -104,13 +115,12 @@ class StatementCheckRoundItems(Document):
             Agent.from_mapping(read.take("checker"), "round_items.checker"),
             read.scalars("previous_rounds", "identifier"),
             read.items("items", RoundItem.from_mapping, limit=_LIMIT),
-            read.items("questions", QuestionRow.from_mapping, limit=_LIMIT))
+            read.items("questions", QuestionRow.from_mapping, limit=_LIMIT),
+            read.optional("reader", lambda name: Agent.from_mapping(read.take(name), f"round_items.{name}")))
         read.done()
         unique_by(result.items, lambda row: (row.kind, row.subject), "round_items.items")
         # Several findings can dispute one assumption, and nothing tells their questions apart without a digest.
         unique_by(tuple(row for row in result.questions
                         if row.subject is not CheckSubject.REPORTED_INPUT or row.subject_sha256 is not None),
-                  lambda row: item_name(row.subject, row.subject_id, row.subject_sha256)
-                  if row.subject is CheckSubject.REPORTED_INPUT else (row.subject, row.subject_id),
-                  "round_items.questions")
+                  _once, "round_items.questions")
         return result

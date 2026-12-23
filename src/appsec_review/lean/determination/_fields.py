@@ -217,6 +217,22 @@ class Document:
         return canonical_json_sha256(self.to_dict())
 
 
+class LargeDocument(Document):
+    """A document that computes its hash once, because that takes seconds for thousands of functions.
+
+    The hash is not a field: comparisons and the written document leave it out, and a copy computes its own.
+    """
+
+    __slots__ = ("_identity",)
+    _identity: str
+
+    @property
+    def identity_sha256(self) -> str:
+        if not hasattr(self, "_identity"):
+            object.__setattr__(self, "_identity", canonical_json_sha256(self.to_dict()))
+        return self._identity
+
+
 def read_lines(read: Fields, name: str, minimum: int = 0, *, limit: int = LIST_LIMIT) -> tuple[str, ...]:
     """Lines of text, which may be long and may repeat."""
     return read.items(name, lambda item, at: Fields({"line": item}, at).text("line", 40_000),

@@ -17,7 +17,9 @@ They are not portable between daemons or hosts, and pinning never edits tracked 
 
 ## Host procedure
 
-Do not rebuild or move tags while a review uses them. After an explicitly authorized image build
+Do not rebuild or move tags while a review uses them. `containers/build.py build` moves a pinned tag
+to another image only with `--replace-pinned <id>`
+([Build and validation](../../containers/README.md#build-and-validation)). After an explicitly authorized image build
 and smoke, inspect and publish the local bindings:
 
 ```bash

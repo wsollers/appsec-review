@@ -188,19 +188,19 @@
           ]
         },
         {
+          "precondition_id": "whole-entries",
+          "statement": "The bytes in use are whole entries without gaps, each of which starts with its own length from 4 to 244.",
+          "lean_expr": "chained(i, u64(this_ + 512), 4, u8(this_ + i), u8(this_ + i) ≤ 244)",
+          "assumption_ids": [
+            "log-history"
+          ]
+        },
+        {
           "precondition_id": "room-used",
           "statement": "At least 269 bytes are in use.",
           "lean_expr": "269 ≤ u64(this_ + 512)",
           "assumption_ids": [
             "oldest-entry"
-          ]
-        },
-        {
-          "precondition_id": "oldest",
-          "statement": "The log is empty, or its first byte is from 4 to 244.",
-          "lean_expr": "u64(this_ + 512) = 0 ∨ (4 ≤ u8(this_) ∧ u8(this_) ≤ 244)",
-          "assumption_ids": [
-            "log-oldest"
           ]
         }
       ]
@@ -237,14 +237,6 @@
           "assumption_ids": [
             "log-room"
           ]
-        },
-        {
-          "precondition_id": "first-byte",
-          "statement": "When the log is empty, value is from 4 to 244.",
-          "lean_expr": "u64(this_ + 512) = 0 → 4 ≤ value.toNat ∧ value.toNat ≤ 244",
-          "assumption_ids": [
-            "first-byte"
-          ]
         }
       ]
     },
@@ -275,18 +267,10 @@
         },
         {
           "precondition_id": "whole-entries",
-          "statement": "The bytes in use are whole entries without gaps, each of which starts with its own length from 4 to 244. No expression can say this.",
-          "lean_expr": null,
+          "statement": "The bytes in use are whole entries without gaps, each of which starts with its own length from 4 to 244.",
+          "lean_expr": "chained(i, u64(this_ + 512), 4, u8(this_ + i), u8(this_ + i) ≤ 244)",
           "assumption_ids": [
             "log-history"
-          ]
-        },
-        {
-          "precondition_id": "oldest",
-          "statement": "The log is empty, or its first byte is from 4 to 244.",
-          "lean_expr": "u64(this_ + 512) = 0 ∨ (4 ≤ u8(this_) ∧ u8(this_) ≤ 244)",
-          "assumption_ids": [
-            "log-oldest"
           ]
         },
         {
@@ -388,18 +372,10 @@
         },
         {
           "precondition_id": "whole-entries",
-          "statement": "The bytes in use are whole entries without gaps, each of which starts with its own length from 4 to 244. No expression can say this.",
-          "lean_expr": null,
+          "statement": "The bytes in use are whole entries without gaps, each of which starts with its own length from 4 to 244.",
+          "lean_expr": "chained(i, u64(this_ + 512), 4, u8(this_ + i), u8(this_ + i) ≤ 244)",
           "assumption_ids": [
             "log-history"
-          ]
-        },
-        {
-          "precondition_id": "oldest",
-          "statement": "The log is empty, or its first byte is from 4 to 244.",
-          "lean_expr": "u64(this_ + 512) = 0 ∨ (4 ≤ u8(this_) ∧ u8(this_) ≤ 244)",
-          "assumption_ids": [
-            "log-oldest"
           ]
         },
         {
@@ -524,113 +500,12 @@
     },
     {
       "assumption_id": "log-history",
-      "kind": "caller_obligation",
-      "statement": "Between calls, the bytes of the log in use are whole entries, one after the other without a gap. Each entry starts with its own length in bytes, which is from 4 to 244. This is what the log itself holds, not something that a caller passes: the log starts empty, and only its own functions append, put and drop_oldest change it. No expression can say this, because the place of an entry depends on the lengths of all entries before it.",
-      "guarantor": "caller",
-      "guarantor_detail": "SessionTools, which uses its log only through append, records and used",
-      "formal_role": "ambient",
-      "lean_expr": null,
-      "origin": "model",
-      "source_refs": [
-        "gameserver/src/event_log.hpp: EventLog::append, EventLog::put, EventLog::drop_oldest",
-        "gameserver/src/session_tools.hpp: class SessionTools, events_"
-      ],
-      "describes": [
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN10studio_udp8EventLog6appendEhtRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "06bca963dead6e5d1236f3c5572bbc4894b477753939a95cb3173e8a2472c589"
-        },
-        {
-          "kind": "direct_callers",
-          "subject": "_ZNK10studio_udp8EventLog7recordsEv",
-          "sha256": "408674e89fd0639bb1901c6f3dbc6e010a11f9abdd3ce2774bc72f871d9c7cb1"
-        },
-        {
-          "kind": "function_closure",
-          "subject": "_ZN10studio_udp8EventLog6appendEhtRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "de3bf270c740e7126381ff343e1f366ac485b596a1c033040671b375e4f2e502"
-        }
-      ]
-    },
-    {
-      "assumption_id": "log-room",
-      "kind": "caller_obligation",
-      "statement": "At least one of the 512 bytes is free. append first removes entries until the whole new entry fits, and then calls put once for each of its bytes.",
-      "guarantor": "caller",
-      "guarantor_detail": "EventLog::append",
-      "formal_role": "hypothesis",
-      "lean_expr": "u64(this_ + 512) < 512",
-      "origin": "model",
-      "source_refs": [
-        "gameserver/src/event_log.hpp: EventLog::append"
-      ],
-      "describes": [
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN10studio_udp8EventLog3putEh",
-          "sha256": "41581b06bc20ae2929357f7aac2128c4c19a29d4f6b8fe2d43781e1502ab1e3d"
-        }
-      ]
-    },
-    {
-      "assumption_id": "first-byte",
-      "kind": "caller_obligation",
-      "statement": "When the log is empty, value is from 4 to 244. append first writes the length of the new entry, which is 4 plus a text length of at most 240, and then the rest of the entry.",
-      "guarantor": "caller",
-      "guarantor_detail": "EventLog::append",
-      "formal_role": "hypothesis",
-      "lean_expr": "u64(this_ + 512) = 0 → 4 ≤ value.toNat ∧ value.toNat ≤ 244",
-      "origin": "model",
-      "source_refs": [
-        "gameserver/src/event_log.hpp: EventLog::append, clip_length"
-      ],
-      "describes": [
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN10studio_udp8EventLog3putEh",
-          "sha256": "41581b06bc20ae2929357f7aac2128c4c19a29d4f6b8fe2d43781e1502ab1e3d"
-        },
-        {
-          "kind": "function_closure",
-          "subject": "_ZN10studio_udp8EventLog6appendEhtRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "de3bf270c740e7126381ff343e1f366ac485b596a1c033040671b375e4f2e502"
-        }
-      ]
-    },
-    {
-      "assumption_id": "oldest-entry",
-      "kind": "caller_obligation",
-      "statement": "At least 269 bytes are in use. append makes this call only while the bytes in use and the new entry together exceed 512, and an entry has at most 244 bytes.",
-      "guarantor": "caller",
-      "guarantor_detail": "EventLog::append",
-      "formal_role": "hypothesis",
-      "lean_expr": "269 ≤ u64(this_ + 512)",
-      "origin": "model",
-      "source_refs": [
-        "gameserver/src/event_log.hpp: EventLog::append, clip_length"
-      ],
-      "describes": [
-        {
-          "kind": "direct_callers",
-          "subject": "_ZN10studio_udp8EventLog11drop_oldestEv",
-          "sha256": "28d69953040f3de369fa025a4bcd4889b3ff4b7726cc6c63feb429de9d55d011"
-        },
-        {
-          "kind": "function_closure",
-          "subject": "_ZN10studio_udp8EventLog6appendEhtRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "de3bf270c740e7126381ff343e1f366ac485b596a1c033040671b375e4f2e502"
-        }
-      ]
-    },
-    {
-      "assumption_id": "log-oldest",
       "kind": "data_invariant",
-      "statement": "Between calls, the log is empty or its first byte is from 4 to 244. The first byte is the length of the oldest entry, which append wrote as 4 plus a text length of at most 240. After drop_oldest it is the length of the next entry. The number of bytes in use is at offset 512 in the analysed build.",
+      "statement": "Between calls, the bytes of the log in use are whole entries, one after the other without a gap. Each entry starts with its own length in bytes, which is from 4 to 244, because append writes 4 plus a text length of at most 240. A new log has no entries, and drop_oldest takes the first one away. put adds a single byte, does not need the fact and is called only by append. From the first put until append returns, nothing runs that needs the fact: append calls drop_oldest only before the first put, and it does not call used or records. When append returns, it has added a whole entry, and the fact is claimed again. The number of bytes in use is at offset 512 in the analysed build.",
       "guarantor": "component_owner",
       "guarantor_detail": "EventLog: append, put and drop_oldest are its only functions that change it",
       "formal_role": "hypothesis",
-      "lean_expr": "u64(this_ + 512) = 0 ∨ (4 ≤ u8(this_) ∧ u8(this_) ≤ 244)",
+      "lean_expr": "chained(i, u64(this_ + 512), 4, u8(this_ + i), u8(this_ + i) ≤ 244)",
       "origin": "model",
       "source_refs": [
         "gameserver/src/event_log.hpp: class EventLog, append, put, drop_oldest, clip_length"
@@ -661,14 +536,60 @@
         ],
         "kept_by": [
           "studio_udp.EventLog.append:f5afed3a3e",
-          "studio_udp.EventLog.put:715ea80bbf",
           "studio_udp.EventLog.drop_oldest:4740abc32f",
           "studio_udp.EventLog.used:16396a694b",
           "studio_udp.EventLog.records:e8d43556dc"
         ],
-        "ended_by": [],
+        "ended_by": [
+          "studio_udp.EventLog.put:715ea80bbf"
+        ],
         "wordings": []
       }
+    },
+    {
+      "assumption_id": "log-room",
+      "kind": "caller_obligation",
+      "statement": "At least one of the 512 bytes is free. append first removes entries until the whole new entry fits, and then calls put once for each of its bytes.",
+      "guarantor": "caller",
+      "guarantor_detail": "EventLog::append",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(this_ + 512) < 512",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/event_log.hpp: EventLog::append"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp8EventLog3putEh",
+          "sha256": "41581b06bc20ae2929357f7aac2128c4c19a29d4f6b8fe2d43781e1502ab1e3d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "oldest-entry",
+      "kind": "caller_obligation",
+      "statement": "At least 269 bytes are in use. append makes this call only while the bytes in use and the new entry together exceed 512, and an entry has at most 244 bytes.",
+      "guarantor": "caller",
+      "guarantor_detail": "EventLog::append",
+      "formal_role": "hypothesis",
+      "lean_expr": "269 ≤ u64(this_ + 512)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/event_log.hpp: EventLog::append, clip_length"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp8EventLog11drop_oldestEv",
+          "sha256": "28d69953040f3de369fa025a4bcd4889b3ff4b7726cc6c63feb429de9d55d011"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp8EventLog6appendEhtRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "de3bf270c740e7126381ff343e1f366ac485b596a1c033040671b375e4f2e502"
+        }
+      ]
     },
     {
       "assumption_id": "event-kind",

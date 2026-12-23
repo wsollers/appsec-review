@@ -398,10 +398,11 @@ def test_a_saved_build_says_the_same_as_the_generator_without_reading_the_files_
     def view(program):
         return ({key: (body.internal, body.start, body.build, body.definition, sorted(body.targets))
                  for key, body in program.bodies.items()}, program.keys, program.by_key,
-                {key: program.interface(key) for key in program.bodies})
+                {key: program.interface(key) for key in program.bodies},
+                {(path, name): program.places[path].of(name) for path, name in program.bodies})
 
     first = saved_build.load_build(tmp_path, build, ["fill"])
-    assert view(first) == view(plain) and any(view(plain)[-1].values())
+    assert view(first) == view(plain) and any(view(plain)[-2].values())
     monkeypatch.setattr(saved_build, "captured", lambda path, digest: pytest.fail(f"read {path}"))
     monkeypatch.setattr(saved_build, "measure", lambda capture: pytest.fail("measured again"))
     again = saved_build.load_build(tmp_path, build, ["fill"])

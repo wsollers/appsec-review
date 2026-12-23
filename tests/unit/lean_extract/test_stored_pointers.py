@@ -40,6 +40,7 @@ declare void @{STRING}D1Ev(ptr)
 declare ptr @allocate(i64)
 declare void @report(ptr)
 declare void @count(i64)
+declare {{ ptr, i64 }} @split(i64)
 define dso_local ptr @stored_in(ptr noundef %p) {{
   %q = load ptr, ptr %p, align 8
   ret ptr %q
@@ -82,6 +83,9 @@ USED = {
     "an-argument-kept-for-a-function": "call void @keep(ptr %p)\n call void @clear_kept()",
     "behind-a-pointer-to-a-function": "%c = icmp eq i64 %n, 0\n %g = select i1 %c, ptr @clear_at, ptr null\n"
     " %q = load ptr, ptr %p\n call void %g(ptr %q)",
+    "in-a-pair": "%q = load ptr, ptr %p\n %a = insertvalue { ptr, i64 } undef, ptr %q, 0\n"
+    " %b = insertvalue { ptr, i64 } %a, i64 %n, 1\n %r = extractvalue { ptr, i64 } %b, 0\n store i8 0, ptr %r",
+    "pair-from-outside": "%b = call { ptr, i64 } @split(i64 %n)\n %q = extractvalue { ptr, i64 } %b, 0\n store i8 0, ptr %q",
     "result-from-outside": "%q = call ptr @allocate(i64 %n)\n store i8 0, ptr %q",
     "given-to-outside": "%q = load ptr, ptr %p\n call void @report(ptr %q)",
     "object-given-to-outside": "call void @report(ptr %p)",
@@ -101,6 +105,8 @@ NUMBERS = {
 UNUSED = {
     "own-members": "%q = getelementptr inbounds %struct.Log, ptr %p, i32 0, i32 2, i64 %n\n store i8 0, ptr %q",
     "both-arguments": "%v = load i8, ptr %p\n store i8 %v, ptr %o",
+    "an-argument-in-a-pair": "%a = insertvalue { ptr, i64 } undef, ptr %p, 0\n %b = insertvalue { ptr, i64 } %a, i64 %n, 1\n"
+    " %r = extractvalue { ptr, i64 } %b, 0\n store i8 0, ptr %r",
     "own-memory": "%x = alloca [8 x i8]\n store i64 0, ptr %x\n %q = call ptr @malloc(i64 8)\n store i64 0, ptr %q",
     "a-variable": "store i8 0, ptr @text",
     "loaded": "%q = load ptr, ptr %p\n %c = icmp eq ptr %q, null",

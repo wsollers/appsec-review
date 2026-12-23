@@ -7,7 +7,7 @@ import re
 from typing import Any, ClassVar
 
 from ..contracts import ALLOWED_STANDARD_AXIOMS
-from ._fields import MODEL_LIST_LIMIT, Document, Fields, optional_field, unique_by
+from ._fields import MODEL_LIST_LIMIT, Document, Fields, LargeDocument, optional_field, unique_by
 from .component import ComponentContract, ExternalAssumption, limit_problems
 from .identity import (
     Cost,
@@ -26,6 +26,7 @@ from .identity import (
     symbol_key,
 )
 from .expressions import function_names
+from .other_builds import OtherBuild
 from .outside import ends_program
 from .searching import ProgramSearch
 from .vocabulary import (
@@ -66,17 +67,21 @@ class TranslationUnit:
 
 @dataclass(frozen=True, slots=True)
 class ModelBuild:
+    """``project`` is the folder of the project whose build this is, and ``.`` stands for the top folder."""
+
     profile: str
     compiler: Tool
     target_triple: str
     units: tuple[TranslationUnit, ...]
+    project: str | None = optional_field(None)
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> ModelBuild:
         read = Fields(raw, where)
         result = cls(read.identifier("profile"), read_tool(read, "compiler"),
                      read.identifier("target_triple"),
-                     read.items("units", TranslationUnit.from_mapping, limit=100_000, minimum=1))
+                     read.items("units", TranslationUnit.from_mapping, limit=100_000, minimum=1),
+                     read.optional("project", lambda name: read.text(name, 512)))
         read.done()
         unique_by(result.units, lambda row: row.path, f"{where}.units")
         return result
@@ -229,6 +234,25 @@ class RegisterLayout:
 
 
 @dataclass(frozen=True, slots=True)
+class OwnObject:
+    """A parameter that points to a class of ``size`` bytes, and for which ``unchecked_limits`` is shorter.
+
+    The model reports the left out accesses if the memory ends with that one object. A proof covers this only
+    if the contract says nothing about bytes before the pointer or ``size`` and more bytes behind it.
+    """
+
+    parameter: str
+    size: int
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> OwnObject:
+        read = Fields(raw, where)
+        result = cls(read.identifier("parameter"), read.integer("size", 1))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
 class ModelFunction:
     """One compiled function and either its Lean definition or the reason there is none.
 
@@ -237,8 +261,8 @@ class ModelFunction:
     they do in ``FunctionFingerprint``. ``variables`` includes those of everything it calls.
 
     ``unchecked_limits`` covers the function and everything it calls. It is empty when no such place
-    was found, and null when nobody looked. ``registers`` has one entry for each parameter or result of
-    the Lean type ``Held n``.
+    was found, and null when nobody looked. ``own_objects`` has the parameters that it relies on.
+    ``registers`` has one entry for each parameter or result of the Lean type ``Held n``.
 
     ``uses_stored_pointers`` also covers everything it calls. It is false only when every access goes
     through a parameter, a variable, or memory that the code creates itself. It is true when the code uses
@@ -270,6 +294,7 @@ class ModelFunction:
     unchecked_limits: tuple[UncheckedLimit, ...] | None = optional_field(None)
     registers: tuple[RegisterLayout, ...] = optional_field(())
     uses_stored_pointers: bool | None = optional_field(None)
+    own_objects: tuple[OwnObject, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> ModelFunction:
@@ -288,6 +313,7 @@ class ModelFunction:
             read.optional("unchecked_limits", lambda name: read.items(name, UncheckedLimit.from_mapping, limit=10_000)),
             read.optional("registers", lambda name: read.items(name, RegisterLayout.from_mapping, minimum=1)) or (),
             read.optional("uses_stored_pointers", read.boolean),
+            read.optional("own_objects", lambda name: read.items(name, OwnObject.from_mapping, minimum=1)) or (),
         )
         read.done()
         types = {**{item.name: item.lean_type for item in result.parameters}, None: result.result_type}
@@ -302,6 +328,11 @@ class ModelFunction:
                 raise read.fail("unchecked_limits", "must not contain duplicates")
         if result.uses_stored_pointers is not None and not result.modeled:
             raise read.fail("uses_stored_pointers", "requires a model")
+        unique_by(result.own_objects, lambda row: row.parameter, f"{where}.own_objects")
+        if result.own_objects and result.unchecked_limits is None:
+            raise read.fail("own_objects", "requires unchecked_limits")
+        if not {row.parameter for row in result.own_objects} <= {item.name for item in result.parameters}:
+            raise read.fail("own_objects", "must name parameters of the model")
         model = (result.model_symbol, result.model_sha256, result.result_type)
         reason = (result.not_modeled_reason, result.not_modeled_detail)
         if result.modeled and (None in model or any(item is not None for item in reason)):
@@ -681,7 +712,7 @@ class VariableStart:
 
 
 @dataclass(frozen=True, slots=True)
-class ModelManifest(Document):
+class ModelManifest(LargeDocument):
     """What one translator run produced for one contract, snapshot and build.
 
     ``linked_libraries`` come from the build image. The library of a function that is in none is unknown.
@@ -689,7 +720,8 @@ class ModelManifest(Document):
     variable of a model that is not constant, and for those that the contents of another row lead to.
     ``named_functions`` are the only functions whose address a condition or statement may name.
     ``searches`` has a row for each program when some condition of the contract is about names that no
-    program uses.
+    program uses. ``other_builds`` has a row for each function that another project of the target compiles from
+    a file of these functions. It is empty if there is none, and None if nothing looked for other projects.
     """
 
     SCHEMA: ClassVar[str] = MODEL_MANIFEST_SCHEMA
@@ -714,6 +746,7 @@ class ModelManifest(Document):
     named_functions: tuple[NamedFunction, ...] = optional_field(())
     variable_starts: tuple[VariableStart, ...] = optional_field(())
     searches: tuple[ProgramSearch, ...] = optional_field(())
+    other_builds: tuple[OtherBuild, ...] | None = optional_field(None)
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> ModelManifest:
@@ -734,6 +767,7 @@ class ModelManifest(Document):
             read.optional("named_functions", lambda name: read.items(name, NamedFunction.from_mapping)) or (),
             read.optional("variable_starts", lambda name: read.items(name, VariableStart.from_mapping, limit=100_000)) or (),
             read.optional("searches", lambda name: read.items(name, ProgramSearch.from_mapping)) or (),
+            read.optional("other_builds", lambda name: read.items(name, OtherBuild.from_mapping, limit=100_000)),
         )
         read.done()
         unique_by(result.modules, lambda row: row.module, "manifest.modules")
@@ -855,6 +889,8 @@ def check_manifest(manifest: ModelManifest, contract: ComponentContract) -> tupl
                         if item is not None and item not in listed and item not in known)
     problems.extend(f"names were searched in {row.program_id}, which is not a program of the contract"
                     for row in manifest.searches if programs.get(row.program_id) != row.main_path)
+    problems.extend(f"the code of project {row.project} at {row.place} was compared with unknown function {item}"
+                    for row in manifest.other_builds or () for item in row.function_ids if item not in listed)
     problems.extend(f"the contract names library {row.library_id} without its terms, so its descriptions are missing"
                     for row in contract.libraries if row.terms is None)
     return tuple(problems)
@@ -1037,6 +1073,8 @@ class DescriptionTests(Document):
     ``assumption`` is the assumption's ID and ``content_sha256``, so tests of an installed copy say
     nothing about another copy. ``checked`` counts the calls that the description covers. They are
     evidence from tests, never a proof. ``not_covered`` counts calls that it says nothing about.
+    ``undecided`` counts calls that neither passed nor contradicted it, because they can reach bytes
+    whose value the model does not know, such as a library's own.
     ``case`` of a contradiction is its input, or where the transcript has it. ``not_run`` says why the
     real function could not be called, and that never counts as passed.
     """
@@ -1055,6 +1093,7 @@ class DescriptionTests(Document):
     not_run: str | None
     transcript_sha256: str | None
     cost: Cost
+    undecided: int = optional_field(0)
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> DescriptionTests:
@@ -1065,13 +1104,14 @@ class DescriptionTests(Document):
             read.optional("native_build", lambda name: NativeBuild.from_mapping(read.take(name), f"tests.{name}")),
             read.optional("generator", read.identifier), read.optional("seed", read.integer), read.integer("checked"),
             read.integer("not_covered"), read.items("contradictions", Contradiction.from_mapping),
-            read.optional("not_run", read.text), read.optional("transcript_sha256", read.sha256), read_cost(read))
+            read.optional("not_run", read.text), read.optional("transcript_sha256", read.sha256), read_cost(read),
+            read.optional("undecided", read.integer) or 0)
         read.done()
         run = (result.native_build, result.generator, result.seed, result.transcript_sha256)
         if any((item is None) != (result.not_run is not None) for item in run):
             raise ValueError("tests require native_build, generator, seed and transcript_sha256 exactly when "
                              "not_run is null")
-        if result.not_run is not None and (result.checked or result.not_covered):
+        if result.not_run is not None and (result.checked or result.not_covered or result.undecided):
             raise ValueError("tests that did not run have no calls")
         if len(result.contradictions) > result.checked:
             raise ValueError("tests have more contradictions than checked calls")

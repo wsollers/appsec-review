@@ -37,8 +37,15 @@
 
 #include "native_case.h"
 
-// The library's own class, without <stdexcept>, which brings in the templates of `std::string`.
+// The library's own classes, without <stdexcept>, which brings in the templates of `std::string`.
 namespace std {
+class logic_error : public exception {
+  const char *text;
+
+ public:
+  virtual ~logic_error() noexcept;
+  virtual const char *what() const noexcept;
+};
 class runtime_error : public exception {
   const char *text;
 
@@ -58,6 +65,7 @@ static void forbid(void *p, size_t n) {
 
 // ---- allocation
 
+static bool g_log;  // whether a recorded call is running, whose blocks are noted
 #if !LX_MEMORY
 // ASan turns a request for no bytes into one for a readable byte. Take that byte back, and remember the
 // block so its size is reported as asked. The build passes --wrap for the two C functions.
@@ -85,7 +93,17 @@ static void made(void *p, size_t n) {
   if (g_nmade++ < MAX_MADE) g_made[g_nmade - 1] = {p, n};
 }
 
-static void *asked(void *p, size_t n) {
+// Blocks that a recorded call allocated, and with which function.
+struct Noted {
+  const void *at;
+  char kind;
+};
+static const int MAX_LOG = 4096;
+static Noted g_noted[MAX_LOG];
+static int g_nlog;  // may exceed MAX_LOG, and the call then has no answer
+
+static void *asked(void *p, size_t n, char kind = 'm') {
+  if (g_log && g_nlog && g_nlog <= MAX_LOG && g_noted[g_nlog - 1].at == p) g_noted[g_nlog - 1].kind = kind;
   if (p && !n) {
     forbid(p, 1);
     if (g_nempty++ < MAX_EMPTY) g_empty[g_nempty - 1] = p;
@@ -103,13 +121,13 @@ void *operator new(size_t n) {
   void *p = ::operator new(n, std::nothrow);
   if (!p) throw std::bad_alloc();
   made(p, n);
-  return asked(p, n);
+  return asked(p, n, 'n');
 }
 void *operator new[](size_t n) {
   void *p = ::operator new[](n, std::nothrow);
   if (!p) throw std::bad_alloc();
   made(p, n);
-  return asked(p, n);
+  return asked(p, n, 'a');
 }
 #else
 static bool g_active, g_spacing;
@@ -270,7 +288,12 @@ static void space_after(size_t size) {
     if (void *p = malloc(size ? size : 1)) forbid(p, size ? size : 1);
   g_spacing = true;
 }
-extern "C" void __sanitizer_malloc_hook(const volatile void *, size_t size) { space_after(size); }
+extern "C" void __sanitizer_malloc_hook(const volatile void *p, size_t size) {
+#if !LX_MEMORY
+  if (g_log && g_spacing && g_nlog++ < MAX_LOG) g_noted[g_nlog - 1] = {const_cast<const void *>(p), 'm'};
+#endif
+  space_after(size);
+}
 extern "C" void __sanitizer_free_hook(const volatile void *) {}
 
 // ---- coverage
@@ -292,9 +315,49 @@ extern "C" RAW void __sanitizer_cov_trace_pc_guard(uint32_t *guard) {
   if (g_active && *guard && *guard < MAX_GUARDS) g_hits[*guard - 1] = 1;
 }
 
+// ---- where functions are
+
+// The functions whose calls of outside code are recorded. In the memory build, the outside functions.
+struct Code {
+  uintptr_t at, end;
+  const char *symbol;
+};
+static const int MAX_CODE = 4096;
+static Code g_code[MAX_CODE];
+static int g_ncode;
+
+/// Read where the code of some functions is: one "<address> <size> <symbol>" a line, in hex.
+static bool read_code(const char *path) {
+  FILE *in = fopen(path, "r");
+  if (!in) return false;
+  unsigned long long at, size;
+  char *symbol;
+  while (fscanf(in, "%llx %llx %ms", &at, &size, &symbol) == 3) {
+    if (g_ncode == MAX_CODE) return false;
+    g_code[g_ncode++] = {uintptr_t(at), uintptr_t(at + size), symbol};
+  }
+  return !fclose(in);
+}
+
 // ---- indeterminate values
 
 #if LX_MEMORY
+static const uintptr_t *g_bottom;
+
+/// Whether a function that the models leave outside is running. Every frame of the target has a frame
+/// pointer. Library code may use that register for something else, which ends the walk.
+RAW static bool outside() {
+  auto frame = static_cast<const uintptr_t *>(__builtin_frame_address(0));
+  while (frame < g_bottom) {
+    for (int i = 0; i < g_ncode; i++)
+      if (frame[1] > g_code[i].at && frame[1] <= g_code[i].end) return true;
+    auto next = reinterpret_cast<const uintptr_t *>(frame[0]);
+    if (next <= frame || frame[0] % 8) return false;
+    frame = next;
+  }
+  return false;
+}
+
 // MemorySanitizer waits until a value decides a branch. The model stops at the load, so check there. The
 // load of a structure can include bytes that belong to no member. The driver lists the addresses that the
 // checks of such loads return to, each with a bit for every byte that the model checks. That is none if the
@@ -317,8 +380,9 @@ RAW static bool allowed(const void *p, size_t n, const void *from) {
   return false;
 }
 
+// Code outside the model may load what nobody set, such as the unused bytes of a structure.
 RAW static void loaded(const void *p, size_t n, const void *from) {
-  if (!g_active || __msan_test_shadow(p, n) < 0 || allowed(p, n, from)) return;
+  if (!g_active || __msan_test_shadow(p, n) < 0 || allowed(p, n, from) || outside()) return;
   g_active = false;
   static const char text[] = "==1==ERROR: MemorySanitizer: load of an indeterminate value\n";
   if (write(2, text, sizeof text - 1) < 0) _exit(76);
@@ -343,6 +407,7 @@ struct Shared {
   bool overflow;
   bool finished;  // the text is the answer, not what a target that ended the program left behind
   bool stopped;   // the text is the memory of a target that ended the program
+  size_t done;    // end of the last complete line, where the text has several
   char text[1 << 23];
 };
 static Shared *g_out;
@@ -401,10 +466,16 @@ static int g_nbuf;
 struct Region {
   uint8_t *base;
   size_t size;
-  char kind;  // 'b' input buffer, 'v' variable of the case, 'h' other heap block, 'g' other global
+  /// 'b' input buffer, 'v' variable of the case, 'h' other heap block, 'g' other global, 's' stack
+  /// variable, 'l' storage of the library.
+  char kind;
+  int object;  // its number among the objects that recorded calls returned, or -1
+  char made;   // the function that made this object, as in an answer
 };
 static Region g_region[MAX_REGIONS];
 static int g_nregion;
+static bool g_stack;   // whether stack variables count as regions
+static bool g_inside;  // whether a recorded call is running
 
 static char *g_cur;
 static char *word() {
@@ -466,6 +537,13 @@ RAW static int region_of(uintptr_t v, int64_t *off) {
     if (v < b + g_buf[i].size) break;
   }
   if (found >= 0) return found;
+  for (int i = g_nbuf; i < g_nregion; i++) {
+    uintptr_t b = reinterpret_cast<uintptr_t>(g_region[i].base);
+    if (g_region[i].kind == 'l' && v >= b && v <= b + g_region[i].size) {
+      *off = int64_t(v - b);
+      return i;
+    }
+  }
   char name[256] = "";
   void *base = nullptr;
   size_t size = 0;
@@ -485,7 +563,7 @@ RAW static int region_of(uintptr_t v, int64_t *off) {
   if (reinterpret_cast<uintptr_t>(base) > v) return -1;
 #endif
   if (!what || !base) return -1;
-  char kind = !strcmp(what, "heap") ? 'h' : !strcmp(what, "global") ? 'g' : 0;
+  char kind = !strcmp(what, "heap") ? 'h' : !strcmp(what, "global") ? 'g' : g_stack && !strcmp(what, "stack") ? 's' : 0;
   if (!kind) return -1;
   *off = int64_t(v - reinterpret_cast<uintptr_t>(base));
   for (int i = 0; i < g_nregion; i++)
@@ -499,16 +577,34 @@ RAW static int region_of(uintptr_t v, int64_t *off) {
   for (int i = 0; i < g_nempty && i < MAX_EMPTY; i++)
     if (g_empty[i] == base) size = 0;
 #endif
-  g_region[g_nregion] = {static_cast<uint8_t *>(base), size, kind};
+  g_region[g_nregion] = {static_cast<uint8_t *>(base), size, kind, -1, 0};
   return g_nregion++;
+}
+
+RAW static bool live(const Region &r) {
+  if (strchr("glv", r.kind)) return true;
+#if !LX_MEMORY
+  if (r.kind == 's') return !__asan_address_is_poisoned(r.base);
+#endif
+  return __sanitizer_get_ownership(r.base);
+}
+
+/// Print a pointer that the program holds. Returns its region, or -1.
+static int put_pointer(uint64_t v, int64_t *off) {
+  int r = -1;
+  if (!v) put(" n");
+  else if ((r = region_of(v, off)) < 0) put(" x");
+  else put(" p %d %lld", r, static_cast<long long>(*off));
+  if (v) put(" @%llx", static_cast<unsigned long long>(v));
+  return r;
 }
 
 RAW static void dump_state() {
   for (int i = 0; i < g_nregion && !g_out->overflow; i++) {
     Region r = g_region[i];
-    bool live = r.kind == 'g' || r.kind == 'v' || __sanitizer_get_ownership(r.base);
-    put(" R %d %c %zu %d ", i, r.kind, r.size, live ? 1 : 0);
-    if (!live || r.size == 0) {
+    bool there = live(r);
+    put(" R %d %c %zu %d ", i, r.kind == 'l' ? 'g' : r.kind, r.size, there ? 1 : 0);
+    if (!there || r.size == 0) {
       put("- ]");
       continue;
     }
@@ -522,6 +618,22 @@ RAW static void dump_state() {
     }
     put(" ]");
   }
+}
+
+/// Forget what a recorded call looked at. Only the buffers and the objects it returned keep a number.
+static void leave_call() {
+  int n = g_nbuf;
+  for (int i = g_nbuf; i < g_nregion; i++)
+    if (g_region[i].object >= 0) g_region[n++] = g_region[i];
+  g_nregion = n;
+  g_inside = false;
+}
+
+void lx_refuse(const char *symbol) {
+  if (!g_active) return;
+  g_active = g_log = false;
+  put("refused %s", symbol);
+  finish();
 }
 
 /// Write down what a finished call left behind: whether the C++ runtime still counts an exception as
@@ -540,13 +652,14 @@ RAW static void dump_left() {
 }
 
 /// Write down the exception that the target threw: the symbol of its type information, as the model names
-/// a class, and its message if it is derived from `std::runtime_error`.
-RAW static void dump_thrown(const std::runtime_error *e) {
+/// a class, and its message if its class has one.
+template <class E>
+RAW static void dump_thrown(const E *e) {
   const std::type_info *t = abi::__cxa_current_exception_type();
   put("threw %s%s", t ? "_ZTI" : "unknown", t ? t->name() : "");
 #if !LX_MEMORY
   if (!e) return;
-  const char *what = e->std::runtime_error::what();
+  const char *what = e->E::what();
   size_t n = 0;
   while (what[n]) n++;
   put(" w %s", n ? "" : "-");
@@ -557,7 +670,8 @@ RAW static void dump_thrown(const std::runtime_error *e) {
 /// Write down the memory of a target that ended the program itself, for example in a failed assertion.
 RAW static void stopped() {
   if (!g_active) return;
-  g_active = g_spacing = false;
+  if (g_inside) leave_call();
+  g_active = g_spacing = g_log = false;
   g_out->used = 0;
   g_out->overflow = false;
   dump_state();
@@ -578,10 +692,12 @@ static uint8_t *variable(const char *name, size_t size) {
   bad("a variable of the case has no address in the native build");
   return nullptr;
 }
+#include "native_outside.h"
 
 static void run_case() {
   int fn = int(number());
   if (fn < 0 || fn >= lx_function_count) bad("unknown function");
+  g_function = fn;
   g_nbuf = int(number());
   if (g_nbuf > MAX_BUFFERS) bad("too many buffers");
   struct Link {
@@ -628,9 +744,10 @@ static void run_case() {
           b.base[k] = uint8_t(nibble(content[i][2 * k]) << 4 | nibble(content[i][2 * k + 1]));
     // ASan rounds an empty block up to one readable byte.
     if (!b.size) forbid(b.base, 1);
-    g_region[i] = {b.base, b.size, name[i] ? 'v' : 'b'};
+    g_region[i] = {b.base, b.size, name[i] ? 'v' : 'b', -1, 0};
   }
   g_nregion = g_nbuf;
+  int error = errno;  // One of the variables may be errno.
   for (int i = 0; i < nlinks; i++) {
     void *p = reference(links[i].to, links[i].off);
     memcpy(g_buf[links[i].buf].base + links[i].at, &p, 8);
@@ -665,9 +782,14 @@ static void run_case() {
     if (!LX_MEMORY) stopped();
     _exit(79);
   });
+#if LX_MEMORY
+  g_bottom = static_cast<const uintptr_t *>(__builtin_frame_address(0));
+#endif
   g_active = true;
+  errno = error;
   try {
     f.call(args, result);
+    error = errno;
     g_active = false;
     put("ok");
 #if LX_MEMORY
@@ -686,34 +808,33 @@ static void run_case() {
     if (!*f.result) put(" u");
     for (int k = 0; f.result[k]; k++) {
       int64_t off = 0;
-      void *p = result[k].p;
       if (f.result[k] < 'a') put_held(&result[k], f.result[k] - '0');
       else if (f.result[k] == 'i') put(" i %llx", static_cast<unsigned long long>(result[k].i));
-      else if (f.result[k] != 'p') put(" f %d %llx", f.result[k] == 'd' ? 64 : 32, static_cast<unsigned long long>(result[k].i));
-      else if (!p) put(" n");
-      else {
-        int r = region_of(reinterpret_cast<uintptr_t>(p), &off);
-        if (r < 0) put(" x");
-        else put(" p %d %lld", r, static_cast<long long>(off));
-        put(" @%llx", static_cast<unsigned long long>(result[k].i));
-      }
+      else if (f.result[k] == 'p') put_pointer(result[k].i, &off);
+      else put(" f %d %llx", f.result[k] == 'd' ? 64 : 32, static_cast<unsigned long long>(result[k].i));
     }
   } catch (const std::runtime_error &e) {
+    error = errno;
+    g_active = false;
+    dump_thrown(&e);
+  } catch (const std::logic_error &e) {
     g_active = false;
     dump_thrown(&e);
   } catch (...) {
+    error = errno;
     g_active = false;
-    dump_thrown(nullptr);
+    dump_thrown<std::runtime_error>(nullptr);
   }
   if (LX_MEMORY) finish();
   // The exception is destroyed by now, so its own storage is not left behind.
+  errno = error;
   dump_state();
   dump_left();
   finish();
 }
 
 int main(int argc, char **argv) {
-  if (argc != 6) return 2;
+  if (argc != 7 || !read_code(argv[6])) return 2;
   FILE *in = fopen(argv[1], "r");
   FILE *out = fopen(argv[2], "w");
   FILE *cov = fopen(argv[3], "w");
@@ -731,7 +852,13 @@ int main(int argc, char **argv) {
   int prot = PROT_READ | PROT_WRITE, flags = MAP_SHARED | MAP_ANONYMOUS | MAP_NORESERVE;
   g_out = static_cast<Shared *>(mmap(nullptr, sizeof(Shared), prot, flags, -1, 0));
   g_hits = static_cast<uint8_t *>(mmap(nullptr, MAX_GUARDS, prot, flags, -1, 0));
-  if (g_out == MAP_FAILED || g_hits == MAP_FAILED) return 2;
+  g_calls = static_cast<Shared *>(mmap(nullptr, sizeof(Shared), prot, flags, -1, 0));
+  if (g_out == MAP_FAILED || g_hits == MAP_FAILED || g_calls == MAP_FAILED) return 2;
+#if !LX_MEMORY
+  flags = MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE;
+  g_arena = static_cast<uint8_t *>(mmap(nullptr, ARENA, prot, flags, -1, 0));
+  if (g_arena == MAP_FAILED) return 2;
+#endif
 
   // Every case runs in a fork of this process, so these addresses hold for all of them.
   fprintf(out, "symbols addresses");
@@ -750,8 +877,12 @@ int main(int argc, char **argv) {
     memset(g_hits, 0, g_guards);
     g_cur = line;
     char *id = word();
-    g_out->used = 0;
-    g_out->overflow = g_out->finished = g_out->stopped = false;
+    g_id = id;
+    Shared *const both[] = {g_out, g_calls};
+    for (Shared *s : both) {
+      s->used = s->done = 0;
+      s->overflow = s->finished = s->stopped = false;
+    }
     if (ftruncate(err, 0) || lseek(err, 0, SEEK_SET)) return 2;
     fflush(out);
     pid_t pid = fork();
@@ -768,7 +899,9 @@ int main(int argc, char **argv) {
     }
     int status = 0;
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
-    if (g_out->finished && g_out->overflow) fprintf(out, "%s harness output limit\n", id);
+    fwrite(g_calls->text, 1, g_calls->done, out);
+    if (g_calls->stopped) fprintf(out, "%s harness the record of a call failed\n", id);
+    else if (g_calls->overflow || (g_out->finished && g_out->overflow)) fprintf(out, "%s harness output limit\n", id);
     else if (g_out->finished) {
       fprintf(out, "%s ", id);
       fwrite(g_out->text, 1, g_out->used, out);

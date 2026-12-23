@@ -41,7 +41,7 @@ def test_memory_claim_becomes_one_proposition() -> None:
     assert scene.frozen(row).to_dict() == frozen.to_dict()
 
 
-@pytest.mark.parametrize("rule", ["CWE-306", "CWE-400", "CWE-862", "CWE-99999"])
+@pytest.mark.parametrize("rule", ["CWE-306", "CWE-400", "CWE-862"])
 def test_rule_without_an_honest_template_is_named(rule: str) -> None:
     asked = Property(T.GUARDED_EFFECT, effect="result.toInt = 0", guard="n.toNat ≥ 2")
     refused(Scene.of(*NEEDS).freeze(about(rule), asked), R.RULE_NOT_MAPPED, rule)
@@ -396,5 +396,7 @@ def test_other_failures_can_be_judged_although_something_is_released(rule: str |
 
 
 @pytest.mark.parametrize("rule", ["CWE-590", "CWE-761", "CWE-762", "CWE-763"])
-def test_no_template_is_guessed_for_a_rule_about_the_wrong_way_to_release(rule: str) -> None:
-    refused(releasing().freeze(about(rule)), R.RULE_NOT_MAPPED, rule)
+def test_a_rule_about_the_wrong_way_to_release_needs_a_kind_and_a_clause_that_checks_it(rule: str) -> None:
+    row, faults = about(rule), (K.INVALID_FREE,)
+    refused(releasing().freeze(row, failure_classes=(), claimed_error_kinds=faults), R.NO_CLAIMED_FAILURE)
+    refused(releasing().freeze(row, claimed_error_kinds=faults), R.DISPUTED_ASSUMPTION, "fclose")

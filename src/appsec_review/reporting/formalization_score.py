@@ -892,6 +892,22 @@ def planted_summary(raw: Mapping[str, Any] | None) -> dict[str, Any]:
     }
 
 
+def planted_sets(raw: Mapping[str, Any] | None, registered: Iterable[Mapping[str, Any]]) -> dict[str, dict[str, Any]]:
+    """What the registry says about the sets with a mark. Their items count only if the whole set was asked."""
+    known = {row["kind"]: row for row in registered if "set_sha256" in row}
+    result = {}
+    for kind in ("descriptions", "ruled_out_inputs"):
+        items = raw.get(kind, ()) if raw else ()
+        row = known.get(kind, {})
+        if not items:
+            continue
+        if [sum(item["kind"] == name for item in items) for name in ("wrong", "matching")] != [
+                row.get("wrong"), row.get("correct")]:
+            raise ValueError(f"the planted {kind} are not the whole registered set")
+        result[kind] = {name: row.get(name) for name in ("wrong", "replaced", "native_runs")}
+    return result
+
+
 POSITIVE = ("Has value", "Adds value", "Points to value")
 UNTESTED_DESCRIPTIONS = ("This depends on descriptions of the target's own functions, and no test showed that the "
                          "checking agent judges those well.")
@@ -1006,6 +1022,7 @@ def agents(sets: Iterable[FindingSet], tested: Mapping[str, Any] | None) -> dict
     checked = [row for run in runs for row in run.get("checked_by", ())]
     return {"written_by": sorted({name for run in runs for name in run.get("written_by", ())}),
             "checked_by": sorted({row["model"] for row in checked}),
+            "failures_read_by": sorted({name for run in runs for name in run.get("failures_read_by", ())}),
             "tested": tested["model"] if tested else None,
             "tested_another": tested is not None and any(row != tested for row in checked)}
 
@@ -1181,12 +1198,13 @@ def score_manifest(path: Path, root: Path) -> dict[str, Any]:
               for row in manifest.get("causes", [])}
     corrections = manifest.get("corrections", [])
     sets, disagreements = load_sets(manifest, path.parent, root)
+    registry = _load(root / REGISTRY_PATH)[0]
     shown = {item.list_id for item in sets}
-    exposures = [row for row in _load(root / REGISTRY_PATH)[0].get("exposures", []) if row["list_id"] in {*shown, "all"}]
+    exposures = [row for row in registry.get("exposures", []) if row["list_id"] in {*shown, "all"}]
     result = {"schema": SCORE_SCHEMA, "second_label_disagreements": disagreements, "corrections": corrections,
-              "exposures": exposures,
+              "exposures": exposures, "planted_sets": planted_sets(planted, registry.get("planted", ())),
               "no_result": [{"list_id": known["list_id"], **{name: row[name] for name in ("run_id", "no_result")}}
-                            for known in _load(root / REGISTRY_PATH)[0]["rounds"] if known["list_id"] in shown
+                            for known in registry["rounds"] if known["list_id"] in shown
                             for row in known.get("runs", ()) if "no_result" in row],
               **score(sets, planted=planted, causes=causes), "with_corrected_labels": None}
     if corrections:

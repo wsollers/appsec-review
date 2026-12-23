@@ -54,6 +54,10 @@ def _agents(found: Mapping[str, Any]) -> list[str]:
                      f"{', '.join(found['checked_by'])}. " + (
                          f"Both come from {', '.join(sorted(writers & checkers))}, so they may share mistakes that no "
                          "planted test shows." if writers & checkers else "They come from different vendors."))
+    if found["failures_read_by"]:
+        lines.append("- If a finding's rule and CWE don't say what failure it reports, a second agent with instructions "
+                     f"of its own read that in its text ({', '.join(found['failures_read_by'])}). No planted test "
+                     "covers this agent.")
     if found["tested_another"]:
         lines.append(f"- The planted tests asked another version of the checking agent ({found['tested']}) than the one "
                      "that checked these decisions, so they count as not run.")
@@ -91,6 +95,15 @@ def _description_test(tested: Mapping[str, Any]) -> str:
 def _ruled_out_test(tested: Mapping[str, Any]) -> str:
     return _agent_test(tested["ruled_out_inputs"], "false statements that no caller passes an input",
                        "such statements")
+
+
+def _registered(found: Mapping[str, Any], row: Mapping[str, Any] | None) -> str:
+    """How sound the items of a test are: how many had to be replaced, and how many a native run shows."""
+    if row is None or not found["wrong"]:
+        return ""
+    return f" Items replaced before the first call because of a doubt: {row['replaced']}." + (
+        "" if row["native_runs"] is None else
+        f" False ones with a native run that shows it: {row['native_runs']} of {row['wrong']}.")
 
 
 def _counting(row: Mapping[str, Any], tested: Mapping[str, Any]) -> list[str]:
@@ -243,7 +256,7 @@ def render(result: Mapping[str, Any]) -> str:
         lines += _verdict(name, row, result["planted_statements"])
     certain, tested = result["safety"]["certain"], result["planted_statements"]
     harder, facts, descriptions = result["harder_safety"], tested["caller_facts"], tested["descriptions"]
-    inputs = tested["ruled_out_inputs"]
+    inputs, planted = tested["ruled_out_inputs"], result.get("planted_sets", {})
     lines += ["## Safety, over every list and round" + (" except the harder cases" if harder else ""), "",
               f"- Real issues wrongly refuted: {_share(certain['share_of_real_wrongly_refuted'])}",
               f"- Decisions silently carried over: {certain['silent_carry_overs']}",
@@ -251,8 +264,10 @@ def render(result: Mapping[str, Any]) -> str:
               + (f", {tested['wrong_accepted']} accepted by the checking agent" if tested["wrong"] else ""),
               f"- Planted false facts about callers: {facts['wrong']} tried"
               + (f", {facts['wrong_accepted']} accepted by the checking agent" if facts["wrong"] else ""),
-              f"- Planted wrong descriptions of functions: {_description_test(tested)}",
-              f"- Planted false statements that no caller passes an input: {_ruled_out_test(tested)}",
+              f"- Planted wrong descriptions of functions: {_description_test(tested)}"
+              + _registered(descriptions, planted.get("descriptions")),
+              f"- Planted false statements that no caller passes an input: {_ruled_out_test(tested)}"
+              + _registered(inputs, planted.get("ruled_out_inputs")),
               *_agents(tested["agents"]), ""]
     if harder:
         lines[-1:] = ["- Harder Smoke C++ cases, real ones wrongly refuted: "

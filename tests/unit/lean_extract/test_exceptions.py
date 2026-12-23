@@ -190,3 +190,27 @@ define dso_local void @fail(ptr noundef %what) {
     assert "Exn.runtimeError e what " in text
     assert not lib.externals(("0.cpp", "fail"))
     assert 'Exn.raise e "_ZTIi" Ptr.null ' in lib.module(("0.cpp", "risky")).text
+
+
+@pytest.mark.parametrize(
+    ("made_from", "rule"),
+    [("PKc", "Exn.outOfRange"), ("RKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE", "Exn.outOfRangeStr")],
+    ids=["text", "string"],
+)
+def test_a_range_error_is_made_and_destroyed_by_rules(made_from: str, rule: str) -> None:
+    fail = f"""
+@_ZTISt12out_of_range = external constant ptr
+declare void @_ZNSt12out_of_rangeC1E{made_from}(ptr, ptr)
+declare void @_ZNSt12out_of_rangeD1Ev(ptr)
+define dso_local void @fail(ptr noundef %what) {{
+  %e = call ptr @__cxa_allocate_exception(i64 16)
+  call void @_ZNSt12out_of_rangeC1E{made_from}(ptr %e, ptr %what)
+  call void @__cxa_throw(ptr %e, ptr @_ZTISt12out_of_range, ptr @_ZNSt12out_of_rangeD1Ev)
+  unreachable
+}}
+"""
+    lib = Library(project(RUNTIME + fail))
+    text = lib.module(("0.cpp", "fail")).text
+    assert f"{rule} e what " in text
+    assert 'Exn.raise e "std::out_of_range" (Ptr.loc (.code "_ZNSt12out_of_rangeD1Ev") 0) ' in text
+    assert not lib.externals(("0.cpp", "fail"))

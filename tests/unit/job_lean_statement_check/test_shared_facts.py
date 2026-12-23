@@ -15,7 +15,7 @@ from appsec_review.lean.determination.proposition import FrozenProposition
 from appsec_review.lean.statement_check_cli import add_parser, check_statements
 from tests.unit.job_lean_statement_check import test_job
 from tests.unit.job_lean_statement_check.scene import (
-    BUFFER_SOURCE, code_of, configuration, finding, shared_target, write_source,
+    BUFFER_SOURCE, code_of, configuration, finding, shared_target,
 )
 from tests.unit.job_lean_statement_check.test_job import Published, inputs, run
 from tests.unit.lean_determination.examples import Target, freeze
@@ -70,9 +70,8 @@ def published(scene: Target) -> Published:
             A.LEAN_SNAPSHOT_INVENTORY: {"release/snapshot-inventory.json": scene.graph.inventory.to_dict()}}
 
 
-def test_the_job_and_the_command_ask_the_same_about_both_contracts(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(test_job, "write_source", lambda root: write_source(root, BUFFER_SOURCE))
-    done = run(tmp_path, published(shared_target()))
+def test_the_job_and_the_command_ask_the_same_about_both_contracts(tmp_path: Path) -> None:
+    done = run(tmp_path, published(shared_target()), source=BUFFER_SOURCE)
     assert done.unit["terminal_status"] == "SUCCEEDED" and done.unit["gaps"] == []
     assert {row.contract.id for row in done.items} == {"packet", "buffers"}
 

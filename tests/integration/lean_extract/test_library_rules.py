@@ -351,6 +351,34 @@ def hi : Mem := mem [text [104, 105, 0]]
 #guard says "stuck" (swallow (raisingOf (P 0) "_ZN1AD1Ev") hi)
 #guard says "oobRead" (raisingOf (P 0) "" (mem [text [65]]))
 #guard says "libPrecondition" (raisingOf .null "" hi) && says "std::logic_error" (raisingOf .null "" { hi with strict := false })
+-- A range error owns its text in the same way, whether it was made from a text or from a string.
+def rangeError (make : Ptr → M Unit) : M Unit := do
+  let p ← cxaAllocate 16 at'
+  make p
+  Exn.raise p "std::out_of_range" (.loc (.code "_ZNSt12out_of_rangeD1Ev") 0) at'
+def ofText (what : Ptr) : M Unit := rangeError (Exn.outOfRange · what none at')
+def ofString (what : Ptr) : M Unit := rangeError (Exn.outOfRangeStr · what at')
+#guard says "std::out_of_range" (ofText (P 0) hi) && after (ofText (P 0) hi) == ([true, true, true], 0)
+#guard says "ok" (swallow (ofText (P 0)) hi) && after (swallow (ofText (P 0)) hi) == ([true, false, false], 0)
+#guard says "oobRead" (ofText (P 0) (mem [text [65]]))
+#guard says "libPrecondition" (ofText .null hi) && says "std::logic_error" (ofText .null { hi with strict := false })
+-- It copies as many characters as the string has, also when one of them is zero.
+def named (cs : List (BitVec 8)) (size : Nat := cs.length) : Mem := withString (cs.map .val) [] size
+def lastText (r : Outcome Unit) : List Byte := match r with
+  | .threw _ m => ((m.dyn.back?.map (·.data.toList)).getD []).drop 24
+  | _ => []
+#guard says "std::out_of_range" (ofString (P 0) (named [65#8, 0#8, 66#8]))
+#guard lastText (ofString (P 0) (named [65#8, 0#8, 66#8])) == [65#8, 0#8, 66#8, 0#8].map .val
+#guard says "std::length_error" (ofString (P 0) (named [65#8] (2 ^ 62)))
+#guard says "oobRead" (ofString (P 0) (named [65#8] 40))
+#guard says "uninitRead" (ofString (P 0) (withString [.undef] []))
+#guard says "libPrecondition" (ofString (P 0) (withString [.val 65, .undef] []))
+-- What is left behind is the base class, whose table a later virtual call would use.
+#guard match (do Exn.outOfRange (P 1) (P 0) none at'; Exn.dropOutOfRange (P 1) at'; loadPtr (P 1) 8 at')
+    (mem [text [104, 105, 0], List.replicate 16 .undef]) with
+  | .ok p _ => p == .loc (.glob "_ZTVSt11logic_error") 16
+  | _ => false
+
 -- Unless the function knows a model of it, which then runs before the exception is gone.
 def own : Exn.Release
   | "_ZN1AD1Ev" => some fun p => storeInt 8 p 7#64 8 at'

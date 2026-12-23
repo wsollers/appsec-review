@@ -10,6 +10,7 @@ from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.expressions import ExpressionError, say
 from appsec_review.lean.determination.helper_module import with_definitions
 from appsec_review.lean.determination.libraries import UnusedName
+from appsec_review.lean.determination.model import BoundaryBody, BoundaryFunction, ReturnReason
 from appsec_review.lean.determination.outside import Outside, Signature
 from appsec_review.lean.determination.proposition import FrozenProposition
 from appsec_review.lean.determination.render import NotRendered, fact_question
@@ -85,6 +86,46 @@ def test_call_may_only_end_in_the_ways_that_are_named(text: str, other: str | No
     ways = [line for line in answer.splitlines() if line.startswith("  | ")]
     assert ways[0].startswith("  | .ok ") and ways[-1] == "  | _ => False"
     assert len(ways) == (2 if other is None else 3) and (other is None or ways[1].startswith(f"  | {other}"))
+
+
+@pytest.mark.parametrize("compiled", [RECV_TYPE, "void (i32, ptr, i64, i32)"], ids=["result", "no-result"])
+def test_call_that_always_throws_has_no_way_back(compiled: str) -> None:
+    source = calling("throws; requires arg3.toNat > 0; releases arg2; creates", compiled).statement(NO_UB).source
+    assert [line for line in definition(source, "Answer0").splitlines() if line.startswith("  | ")] == [
+        "  | .threw _ after' => after' = { (grown' (released' mem' arg2) after') with calls := after'.calls }",
+        "  | _ => False"]
+    assert "Returned0" not in source and "∃" not in definition(source, "Outside0")
+    assert "heap' mem' arg2 = true" in definition(source, "Covered0")
+
+
+def test_reading_says_that_a_call_never_returns() -> None:
+    row, scene = claim(Target()), calling("throws; changes arg2, 8; releases arg2")
+    reading = scene.reading(row, scene.frozen(row))
+    text = "\n".join(reading.lines)
+    assert "A covered call to recv never returns: it always throws an exception, without undefined behaviour. It may" in text
+    assert "It creates no new objects and always releases the heap object that starts at arg2, and no other." in text
+    assert "No code after a covered call to recv runs, except what handles the exception." in text
+    assert "Nothing is assumed about which exception it is, or about what recv writes." in text
+    assert "Once recv has returned" not in text and "what recv returns" not in text
+    [warning] = [line for line in reading.warnings if "never returns" in line]
+    assert "every call the assumption covers throws." in warning and "compiled code" not in warning
+
+
+def test_compiled_code_that_can_return_contradicts_a_call_that_always_throws() -> None:
+    def built(text: str, kind: V.ReturnKind = V.ReturnKind.RETURNS) -> Scene:
+        body = BoundaryBody("recv", "src/net.cpp", None, False, (
+            ReturnReason(V.ReturnKind.THROWS, "It throws an exception.", None, None), ReturnReason(kind, "It returns.", None, 7)), ())
+        row = BoundaryFunction.of("recv", V.BoundarySource.CONTRACT, ("external:recv",), (body,), changed=())
+        scene = calling(text)
+        return replace(scene, manifest=replace(scene.manifest, boundary_functions=(row,)))
+
+    refusal = why(built("throws"))
+    assert refusal.explanation == ("assumption external:recv: throws: the compiled code of recv can return. "
+                                   "It returns. (src/net.cpp:7)")
+    row, limited = claim(Target()), built("throws; requires arg3.toNat > 0")
+    assert any("Its compiled code can return: It returns. (src/net.cpp:7)" in line
+               for line in limited.reading(row, limited.frozen(row)).warnings)
+    assert built("throws", V.ReturnKind.ENDLESS_LOOP).statement(NO_UB) and built("returns or throws").statement(NO_UB)
 
 
 def test_range_that_may_change_has_to_be_writable() -> None:
@@ -219,7 +260,8 @@ def test_nothing_is_assumed_where_no_return_could_be_as_described() -> None:
     ("returns; ensures result.toInt = 0 → created(arg2)", "created(...) needs the clause 'creates'"),
     ("returns; requires created(arg2)", "requires: created(...) describes the call"),
     ("returns; releases arg2; releases arg2", "releases is given twice; two pointers could name the same object"),
-    ("returns or throws or ends", "has to start with 'returns' or 'returns or throws' or 'returns or ends'"),
+    ("returns or throws or ends", "has to start with 'returns' or 'returns or throws' or 'returns or ends' or 'throws'"),
+    ("throws; ensures result.toInt = 0", "ensures: it says what is true once the call has returned, and with 'throws'"),
     ("ends", "has to start with 'returns'"),
     ("returns; format", "'format' is not a clause"),
     ("returns; format arg3.toNat", "format: 'arg3.toNat' is a number, not a pointer"),

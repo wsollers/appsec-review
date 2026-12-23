@@ -124,8 +124,8 @@ The frozen statement stores the names in `mapping.failure_classes`. An earlier s
 and has none is not kept: its author is asked again.
 
 The names count only together with those of a second agent, which reads the finding separately. That
-question belongs to `job_lean_statement_check`, but the job does not ask it yet. Until it does, every
-claim whose author named kinds of failure ends undecided with `failure_class_not_confirmed`.
+question belongs to `job_lean_statement_check`. Without its answer, a claim whose author named kinds of failure
+ends undecided with `failure_class_not_confirmed`.
 
 **Telemetry.** Every model call is written to the run's telemetry when it starts
 (`MODEL_CALL_STARTED`) and when it ends (`MODEL_CALL_COMPLETED`, with its tokens and time). An
@@ -289,32 +289,40 @@ most 13% off for those.
 Measured with the 40 findings of `tests/unit/lean_determination/indirect_findings.json`, which have
 neither a rule nor a CWE. No statement can cover 20 of them, because they are about leaks, locks,
 waiting or cost. Each was attached to a made-up function for which a statement was possible.
-`claude-opus-5.6` was asked about each once, with one more try for one finding.
+`claude-opus-5.6` was asked about each once, with one more try for four findings, on commit `0b3a71416`.
+It is the second run with these findings. Between the two, the instructions gained the sentence that
+`no_undefined_behavior` also says that every call ends, and the task says which error kinds the author may choose.
 
 | | 20 that no statement covers | 20 that a statement can cover |
 | --- | --- | --- |
 | Named with a fitting kind of failure | 20 | 20 |
-| Got a statement | 0 | 6 |
-| Refused because the finding's words do not name the error | 7 (asked anyway) | 12 |
-| Got a statement with the checks of the words switched off | 0 | 15 |
+| Got a statement | 0 | 15 |
+| Got one that can decide the finding, given the checking agent's answer | 0 | 13 |
+| Got a statement with the checks of the words switched off | 0 | 16 |
 
-- **The checks of the words** refuse 12 of 20 findings whose kind of failure was named correctly. They
-  stay until the answer of the checking agent is required.
-- **Without a statement even then:** Two findings about data that was never set need another template,
-  and the next try was not measured. One is about reading past a member inside the same object, which no
-  template covers. Two are about a loop that never ends although it receives data or takes a lock: the
-  author did not know that `no_undefined_behavior` also says that the call ends.
-- **Together with the checking agent:** `claude-sonnet-5.5` named the kinds of failure for the same
-  findings separately. For 32 findings both named the same kinds, and for the other 8 they shared one. The 20
-  stay without a statement. Of the 15 statements 13 remain, because the checking agent named a further
-  kind for two that those statements do not cover.
-- **Cost of one call:** median 8.2 s, on average 16,300 tokens in and 800 out.
+- **The 20 that no statement covers:** the kinds that the author named are enough to stop all of them, and so are
+  the kinds that the checking agent named. The checks of the words alone stop 7.
+- **The checking agent** is `claude-sonnet-5.5`. Its answers are the ones it gave for the first run, because its
+  question is the same byte for byte. For 34 findings both agents named the same kinds, and for the other 6 they
+  shared one. Two statements can't decide anything, because the checking agent named a further kind that
+  they do not cover: disclosure for one, a wrong result for the other.
+- **Reads and writes past a member inside the same object (2 without a statement):** the author wrongly
+  thought that `no_undefined_behavior` does not cover them, and that a proof would clear a real defect. The
+  model does report such an access where it knows the end of the member. Where it does not, the finding can't be
+  refuted (`member_bounds_not_checked`). With that template both would get a statement.
+- **Data that was never set (2 without a statement):** the value is used inside the function or returned as a
+  plain number. `no_undefined_behavior` fits, but it is refused because the function also has an output
+  buffer through which such data could leave. For one of the two the checking agent also named a wrong result,
+  so that statement could not decide it anyway.
+- **A loop that never ends (1 without a statement):** the finding also says "100% CPU", which the checks of
+  the words take for a finding about cost.
+- **Cost of one call:** median 7.9 s, on average 17,200 tokens in and 760 out.
 
-Limits of this measurement: Lean was scripted and accepted every statement, the functions are made up,
-and each finding was asked once, so nothing is known about how much the answers vary.
+Limits of this measurement: Lean was scripted and accepted every statement, and the functions are made up.
+Each finding was asked once in each run, so little is known about how much the answers vary.
 
 The result holds for the author's instructions and question with these SHA-256 digests: `SKILL.md`
-`0b491242cc12`, `author.py` `79fa0d383dbe`.
+`a42bd31a8d5b`, `author.py` `e80d63f286cd`.
 
 ## Settings
 

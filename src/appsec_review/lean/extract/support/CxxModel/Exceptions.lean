@@ -1,4 +1,4 @@
-import CxxModel.Libc
+import CxxModel.StdString
 /-!
 # CxxModel.Exceptions
 
@@ -63,6 +63,32 @@ def dropRuntimeError (this : Ptr) (s : Site) : M Unit := do
   storePtr this (.loc (.glob "_ZTVSt13runtime_error") 16) 8 s
   dropText (← loadPtr (← ptrAdd this 8 s) 8 s) s
 
+/-- The longest text that an exception can hold (`max_size` of the older `std::string`). -/
+def longestText : Nat := 4611686018427387897
+
+/-- A constructor of `std::out_of_range`. Its base class `std::logic_error` is made first, with the text. -/
+def outOfRangeWith (this : Ptr) (text : M (List Byte)) (s : Site) : M Unit := do
+  storePtr this (.loc (.glob "_ZTVSt11logic_error") 16) 8 s
+  let t ← newText (← text) s
+  storePtr (← ptrAdd this 8 s) t 8 s
+  storePtr this (.loc (.glob "_ZTVSt12out_of_range") 16) 8 s
+
+/-- `std::out_of_range(const char*)`. As in `throwMsg`, a null text throws `std::logic_error`. -/
+def outOfRange (this what : Ptr) (lim : Option Nat) (s : Site) : M Unit :=
+  outOfRangeWith this
+    (unlessNull what (throwStd "std::logic_error" s) (do pure ((← cstring what lim s).map .val)) s) s
+
+/-- `std::out_of_range(const std::string&)`. It copies as many characters as the string says it has. -/
+def outOfRangeStr (this what : Ptr) (s : Site) : M Unit :=
+  outOfRangeWith this (do
+    if (← StdString.size what s).toNat > longestText then throwStd "std::length_error" s
+    else StdString.copied (← StdString.contents what s) s) s
+
+/-- The destructor of `std::out_of_range`, which ends as the one of its base class. -/
+def dropOutOfRange (this : Ptr) (s : Site) : M Unit := do
+  storePtr this (.loc (.glob "_ZTVSt11logic_error") 16) 8 s
+  dropText (← loadPtr (← ptrAdd this 8 s) 8 s) s
+
 /-! ## Throwing and handling -/
 
 /-- `__cxa_throw`. `release` is the destructor of the object, or null. -/
@@ -85,6 +111,7 @@ def destroy (p : Ptr) (s : Site) (own : Release := fun _ => none) : M Unit := do
     | some bl => match bl.release with
       | Ptr.null => pure ()
       | Ptr.loc (.code "_ZNSt13runtime_errorD1Ev") 0 => dropRuntimeError p s
+      | Ptr.loc (.code "_ZNSt12out_of_rangeD1Ev") 0 => dropOutOfRange p s
       | Ptr.loc (.code name) 0 => ((own name).getD
           (fun _ => M.stuck "destroying an exception whose destructor has no rule" s)) p
       | _ => M.stuck "destroying an exception whose destructor has no rule" s
