@@ -6,17 +6,19 @@ from __future__ import annotations
 
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 import hashlib
 from pathlib import Path
 import time
 from typing import Any, Protocol, TypeVar
 
 from appsec_review.jobs.job_lean_claim_intake.current_code import TargetFiles
+from appsec_review.lean.asking import printable
 from appsec_review.lean.determination.acceptance import (
     check_determination,
     check_removal,
     code_removed,
+    model_obstacles,
     not_covered,
     refutation_obstacles,
 )
@@ -28,8 +30,11 @@ from appsec_review.lean.determination.counterexample import (
     SensitivityResult,
     version_evidence,
 )
+from appsec_review.lean.determination.dependencies import DecisionState
+from appsec_review.lean.determination.disagreements import model_disagreement
 from appsec_review.lean.determination.identity import Cost
 from appsec_review.lean.determination.inventory import CallGraph, SnapshotInventory
+from appsec_review.lean.determination.model import ModelDisagreement
 from appsec_review.lean.determination.proposition import FrozenProposition, LeanStatement, Property
 from appsec_review.lean.determination.render import NotRendered, read_question, render_statement
 from appsec_review.lean.determination.result import DeterminationResult
@@ -41,6 +46,7 @@ from appsec_review.lean.determination.upkeep import UpkeepAction
 from appsec_review.lean.determination.vocabulary import (
     CheckAnswer,
     CheckSubject,
+    DisagreementKind,
     FunctionRole,
     PropertyTemplate,
     UndecidedReason,
@@ -49,7 +55,7 @@ from appsec_review.storage.shared import PublicationThreadPoolExecutor
 
 from .inputs import Ground, Inputs
 from .measure import Meter, Preparation
-from .outcome import Case, confirm, leave_undecided, refute, stop_at_obstacles
+from .outcome import Case, confirm, leave_undecided, reconsider, refute, stop_at_obstacles
 from .proving import Attempt, KnownProof
 from .records import LeanUse, Route, Step, StepKind, StepResult
 
@@ -88,7 +94,11 @@ class _Failed(Exception):
 
 @dataclass
 class Decider:
-    """``tools`` has one entry for each component and ``deadline`` is a time of ``time.monotonic``."""
+    """``tools`` has one entry for each component and ``deadline`` is a time of ``time.monotonic``.
+
+    ``disagreements`` are the inputs of this run on which the compiled code did not do what its model
+    does. Each one counts for every claim that rests on the model, also for those decided before.
+    """
 
     inputs: Inputs
     tools: Mapping[str, Tools]
@@ -99,11 +109,17 @@ class Decider:
     target: Path | None
     workers: int
     deadline: float
+    disagreements: tuple[ModelDisagreement, ...] = field(default=(), init=False)
+    _grounds: dict[tuple[str, int], Ground] = field(default_factory=dict, init=False)
 
     def decide(self) -> tuple[Case, ...]:
         """Every claim of the run, each with its one result."""
         cases = [self._case(claim) for claim in self.inputs.claims.claims]
-        self._removed([row for row in cases if self._may_be_removed(row)])
+        for case in cases:
+            if why := self.inputs.unusable.get(case.claim.claim_id):
+                case.route = Route.STOPPED
+                leave_undecided(case, UndecidedReason.TOOL_FAILURE, why)
+        self._removed([row for row in cases if row.result is None and self._may_be_removed(row)])
         repeated = repeated_claims(self.inputs.claims)
         for case in cases:
             if case.result is None:
@@ -118,7 +134,27 @@ class Decider:
                     # Opened here, because two proof searches must not start it at the same time.
                     self.prepare(self.tools[case.contract_id].open_checker)
                     pool.submit(self._guard, case, self._prove)
+        if self.disagreements:
+            for case in cases:
+                self._guard(case, self._reconsider)
         return tuple(cases)
+
+    def _reconsider(self, case: Case) -> None:
+        case.ground = self._current(case.ground)
+        reconsider(case)
+
+    def _current(self, ground: Ground | None) -> Ground | None:
+        """The component, with the disagreements that this run has found so far."""
+        new = self.disagreements
+        if ground is None or not new:
+            return ground
+        name = (ground.contract_id, len(new))
+        if name not in self._grounds:
+            start = self.inputs.grounds[ground.contract_id]
+            state = _with_disagreements(start.state, new)
+            self._grounds[name] = replace(start, state=replace(state, others={
+                other: _with_disagreements(row, new) for other, row in state.others.items()}))
+        return self._grounds[name]
 
     # -- what is known before anything runs
 
@@ -227,6 +263,7 @@ class Decider:
 
     def _examine(self, case: Case) -> None:
         """Everything short of a proof. The case has no result afterwards only when a proof is wanted."""
+        case.ground = self._current(case.ground)
         claim, statement, ground = case.claim, case.statement, case.ground
         case.obstacles = refutation_obstacles(claim, statement, ground.state)
         if (not_covered(claim, statement, ground.state)
@@ -248,6 +285,8 @@ class Decider:
             case, StepKind.COUNTEREXAMPLE, f"{folder}/search",
             lambda: tools.search(claim, statement, entries.rendered), _read_search)
         self._keep_files(f"{folder}/search", found.files)
+        self.disagreements += _seen_to_differ(case, found)
+        case.ground = self._current(case.ground)
         self._after_search(case, found, entries)
         if case.result is not None:
             return
@@ -284,6 +323,13 @@ class Decider:
             leave_undecided(case, UndecidedReason.NO_PROOF_OR_COUNTEREXAMPLE,
                             "No proof was looked for, because the statement is false when bytes that nobody has set "
                             f"are read. That is no failure of the code. {found.unset}")
+        elif against := model_obstacles(case.statement, case.ground.state):
+            leave_undecided(case, against[0].reason, "No proof was looked for, because "
+                            f"{'; '.join(row.text for row in against)}\n{_read_search(found)[1]}", against[0].subject)
+        elif found.compared == 0:
+            leave_undecided(case, UndecidedReason.INPUTS_NOT_COMPARED,
+                            "No proof was looked for, because on no allowed input could the compiled code be compared "
+                            f"with the model. {_read_search(found)[1]}", case.statement.function_id)
 
     def _keep_files(self, folder: str, files: Sequence[Path]) -> None:
         if files:
@@ -292,6 +338,11 @@ class Decider:
     # -- a proof
 
     def _prove(self, case: Case) -> None:
+        case.ground = self._current(case.ground)
+        if against := model_obstacles(case.statement, case.ground.state):
+            leave_undecided(case, against[0].reason, "No proof was looked for, because "
+                            f"{'; '.join(row.text for row in against)}", against[0].subject)
+            return
         folder = f"{claim_folder(case.ground, case.claim)}/proof"
         known = _earlier_proofs(case)
         attempt = self.prover(case.ground, case.statement, known, folder, self.deadline)
@@ -417,6 +468,9 @@ def _read_search(found: SearchResult) -> tuple[StepResult, str]:
     if found.unanswered:
         counts = sorted(found.unanswered.items())
         text += " Without an answer: " + ", ".join(f"{count} {name}" for name, count in counts)
+    if found.not_compared:
+        text += (f" On {sum(found.not_compared.values())} the compiled code could not be compared with the model: "
+                 + "; ".join(f"{why} ({count})" for why, count in sorted(found.not_compared.items())) + ".")
     if found.entry_notes:
         text += " Not replayed from an entry function: " + "; ".join(found.entry_notes)
     if found.unset:
@@ -438,6 +492,23 @@ def _read_sensitivity(tried: SensitivityResult) -> tuple[StepResult, str]:
         text += f" None of them fails in {', '.join(missing)}, which was compiled differently."
     return (StepResult.FOUND if tried.check and not missing else StepResult.NOT_FOUND), (
         text + "".join(f"\n{line}" for line in lines))
+
+
+def _with_disagreements(state: DecisionState, new: tuple[ModelDisagreement, ...]) -> DecisionState:
+    """If nobody looked for earlier ones, those of this run do not make up for it."""
+    return state if state.disagreements is None else replace(state, disagreements=(*state.disagreements, *new))
+
+
+def _seen_to_differ(case: Case, found: SearchResult) -> tuple[ModelDisagreement, ...]:
+    """What a search saw of wrong models, as records. Of an input that it did not keep only the text is left."""
+    state, rows = case.ground.state, []
+    for kind, texts in ((DisagreementKind.DIFFERS, found.disagreements),
+                        (DisagreementKind.NO_MATCHING_RUN, found.unmatched)):
+        kept = [(row.function_id, row.seen, row.line, row.log_sha256) for row in found.differences if row.kind is kind]
+        rows.extend((kind, *row) for row in kept or [(case.statement.function_id, text, None, None)
+                                                     for text in texts[:1]])
+    return tuple(model_disagreement(kind, name, state.manifest, state.graph, case.claim.ref, printable(seen), line, log)
+                 for kind, name, seen, line, log in rows)
 
 
 def _earlier_proofs(case: Case) -> tuple[KnownProof, ...]:

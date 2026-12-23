@@ -259,6 +259,7 @@
             "other_builds",
             "callbacks",
             "description_tests",
+            "model_disagreement",
             "shared_facts",
             "checker",
             "settings"

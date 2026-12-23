@@ -20,7 +20,7 @@ from appsec_review.runtime import execution_safety as safety
 
 from .claude_cli import ModelOutputError, parse_model_payload
 from .cyber_filter import build_policy_detail, is_cyber_policy_rejection, raise_for_soft_cyber_refusal
-from .request import ModelRequest, ModelResult, ReviewModelRequest, plan_prompt, review_user_text
+from .request import ModelRequest, ModelResult, ReviewModelRequest, plan_wire, review_user_text
 from .untrusted_boundary import sanitize_transport_request
 from .errors import CopilotRoutingError, ExecutionLimit, ModelTimeout, PromptLimitExceeded, ProviderError
 from ._copilot_worker import (
@@ -513,12 +513,12 @@ def _classify_session_error(
     )
 
 
-def _prompt_text(request: ModelRequest | ReviewModelRequest) -> str:
+def _wire_texts(request: ModelRequest | ReviewModelRequest) -> tuple[str | None, str]:
     sanitized, _ = sanitize_transport_request(request)
     if not isinstance(sanitized, ReviewModelRequest):
-        return json.dumps(plan_prompt(sanitized), sort_keys=True)
+        return plan_wire(sanitized)
 
-    return review_user_text(sanitized)
+    return None, review_user_text(sanitized)
 
 
 def _is_unrequested_model_error(exc: ProviderError) -> bool:
@@ -674,7 +674,7 @@ async def _send_once(client: Any, catalog: Mapping[str, Any],
                              f"effort {request.reasoning}")
         from .wire_codec import encode_request_for_wire
         wire_request, wire_codec = encode_request_for_wire(request)
-        prompt = _prompt_text(wire_request)
+        system_text, prompt = _wire_texts(wire_request)
         # Above its own maximum a model may reject the request, so without a known maximum send no output limit.
         output_maximum = _model_output_maximum(model)
         output_limit = min(request.max_output_tokens, output_maximum) if limit_output and output_maximum else None
@@ -742,6 +742,9 @@ async def _send_once(client: Any, catalog: Mapping[str, Any],
         context_tier = _context_tier_for_request(model, request.max_input_tokens)
         if context_tier is not None:
             session_kwargs["context_tier"] = context_tier
+        if system_text is not None:
+            # Copilot caches only its system text across sessions, never the start of a message.
+            session_kwargs["system_message"] = {"mode": "append", "content": system_text}
         session = await client.create_session(
             model=request.model, reasoning_effort=request.reasoning,
             working_directory=working, config_directory=working,

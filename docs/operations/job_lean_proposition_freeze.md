@@ -324,6 +324,22 @@ Each finding was asked once in each run, so little is known about how much the a
 The result holds for the author's instructions and question with these SHA-256 digests: `SKILL.md`
 `a42bd31a8d5b`, `author.py` `e80d63f286cd`.
 
+**These instructions have changed since, and the new ones have not been measured.** They now say two things
+that the four findings without a statement needed:
+
+- `no_undefined_behavior` covers an access that leaves an array or a member but stays inside the object around it.
+- For data that was never set, the template depends on whether this call uses the data or hands it on through
+  memory. An output buffer is no longer a reason to choose `postcondition`. If the function can hand memory to
+  its caller, a run can confirm the finding, but a proof can't dismiss it (`unset_data_not_covered`).
+
+They also say what a statement can state about a `double`: nothing about one that the function receives, and of
+a returned one only whether it is finite or a NaN and what its whole part is. The question lists those facts
+only if one of the offered functions returns a `double`.
+
+`tests/unit/lean_determination/member_findings.json` has six new findings for them: four about members and two
+about data that was never set. What is expected of each was written down before any model was asked, and
+`test_member_findings.py` runs these expected answers through the job.
+
 ## Settings
 
 | Setting | Meaning |
@@ -360,7 +376,7 @@ gaps, because the run could not examine something:
 
 | Gap code | Meaning |
 | --- | --- |
-| `INPUT_UNAVAILABLE` | A component contract has no published model, an earlier round belongs to a component without one, or `contract-choice.json` is missing. |
+| `INPUT_UNAVAILABLE` | A component contract has no published model, an earlier round belongs to a component without one, or `contract-choice.json` is missing or can't be read. |
 | `PRODUCER_REPORTED_GAP` | A claim ended with `tool_failure` or `resource_limit`: a module of the model does not compile, the contract that answers for the code has no model in this run, the model call failed, or Lean ran out of time or memory. |
 
 A statement that Lean rejected on every try ends as `property_not_expressible`, because no reason

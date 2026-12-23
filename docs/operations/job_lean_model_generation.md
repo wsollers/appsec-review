@@ -322,7 +322,9 @@ job finds out which. It reads the function's code and everything that code calls
 of variables that are passed on or stored.
 
 - `changed_variables` in its row of `boundary_functions` lists those of the model's variables that it can
-  write. A statement takes every other variable to stay the same.
+  write. A statement takes the model's other variables to stay the same, but not a variable that the model
+  doesn't name: a pointer that the function gets can lead into one. A contract rules that out with
+  `not_in_variable(p)`.
 - If that cannot be told, `changed_variables` is null and `changed_reason` says why, for example because the
   function calls through a pointer or a file did not compile. A statement then lets every variable change
   that is not constant.
@@ -827,6 +829,7 @@ it calls. While the list is not empty, no out-of-bounds finding about the functi
 | Access | Not in the list if |
 | --- | --- |
 | `memcpy`, `memcmp` and other library functions with a length, called through a wrapper such as `mem_copy(to, from, n)` | The caller passes an array member itself: the model then takes its size along and reports a longer access as `subobjectOob`. Or the length that the caller passes is constant or bounded, and fits. |
+| Loop over an array member, such as `for (char &c : row.name)`, or the loop with which the compiler builds, copies or destroys its elements | The pointer starts and ends at constant distances from the same address, the loop stops when it equals the end, and every element in between is inside the member. |
 | The last member of a class that a parameter of the function points to, such as `name` in `rename(Row *row, unsigned i)` | The member ends exactly where the class ends. A proof also covers memory in which only this one object exists, and there the end of the member is the end of the memory. The same goes for a first member and an access before it. |
 | Call through a pointer that gets a part of an object | No function with an assumption and no library rule has the type of the call. A modeled function behind the pointer has a list of its own. Any other address ends in a call without an assumption, about which nothing can be proved. |
 
@@ -841,7 +844,9 @@ These stay in the list even if they are fine:
   not known
 - the last member of a class if padding follows it, because a derived class may use the padding
 - a member of a parameter of a *called* function, because its caller may pass a part of a larger object
-- anything passed on inside functions that call each other in a circle
+- anything passed on inside functions that call each other in a circle, or by a function that is only called
+  through a pointer
+- a loop that stops at `p < end` instead of `p != end`, or whose end is not constant
 
 `uses_stored_pointers` says whether the function, or anything it calls, uses memory through a pointer that it reads
 from memory, makes from a number, or gets from outside the model. It is `false` only when every access goes through a

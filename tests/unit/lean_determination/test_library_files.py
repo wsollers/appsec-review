@@ -10,9 +10,9 @@ from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.describing import LIBRARIES_DIR, expand, load_libraries
 from appsec_review.lean.determination.expressions import parameters_of
 from appsec_review.lean.determination.libraries import LibraryUse, TypeSize
-from appsec_review.lean.determination.library_calls import LibraryCall
+from appsec_review.lean.determination.library_calls import LibraryCall, read_outside
 from appsec_review.lean.determination.library_module import library_module, stand_in_statement
-from appsec_review.lean.determination.outside import PREFIX, Outside, Signature
+from appsec_review.lean.determination.outside import PREFIX, Signature
 
 ROOT = Path(__file__).resolve().parents[3]
 LIBRARIES, PROBLEMS = load_libraries(ROOT / LIBRARIES_DIR)
@@ -42,7 +42,7 @@ def test_every_description_reads_and_names_each_pointer(library, entry) -> None:
             assert call.unclear == () and call.ends is entry.ends_by_exception
             continue
         listed = Signature.read(f"{row.symbol}, compiled as {fixed}, is not modeled.")
-        covered = Outside.read(f"{PREFIX}{row.symbol}", listed, (), entry.lean_expr).covered
+        covered = read_outside(f"{PREFIX}{row.symbol}", listed, (), entry.lean_expr).covered
         pointers = {name for name, kind in listed.parameters if kind == "Ptr"}
         assert pointers <= (parameters_of(covered) if covered is not None else set())
 

@@ -1,14 +1,17 @@
 title = "DDNet 20.2.1 UDP stack: message numbers and registered UUIDs"
 code = '/(uuid_manager|protocol_ex)\.'
+every_program = true
 entry = ["UnpackMessageId", "CUuidManager::LookupUuid", "ParseUuid"]
 
 [[interface]]
 id = "datagrams"
-description = "UDP datagrams from connected clients. The server reads the number or the UUID of each message in them here."
+description = """UDP datagrams. The server reads the number or the UUID of each message from a client here, and the game client those of
+each message from a server."""
 
 [[interface]]
 id = "map-and-demo-files"
-description = "Map files that the server loads and copies, and demo files that it reads back. Both name item types by UUID."
+description = """Map files and demo files that the server, the game client and the tools read. Both name item types by UUID, and demo
+files also hold messages."""
 
 [[interface]]
 id = "score-database"
@@ -18,14 +21,14 @@ description = "The server's score database. It returns the UUID of a saved team 
 id = "MESSAGE-UNPACKER"
 kind = "caller_obligation"
 guarantor = "caller"
-statement = """UnpackMessageId gets an unpacker that was just reset with the data of one received message and not used since. The data is
-at most 1395 initialized bytes that may be written. The unpacker, the packer and the three results are not part of it. The
+statement = """UnpackMessageId gets an unpacker that was just reset with the data of one message and not used since. The data is at most
+64 KiB of initialized bytes that may be written. The unpacker, the packer and the three results are not part of it. The
 values of the bytes are not limited in any way, and there may be none."""
-why = """The only caller resets a local unpacker with the packet's data and size right before (server.cpp:1759-1767). The data is a
-chunk inside m_aChunkData, which has 1397 bytes (network.h:186), behind a chunk header of at least 2 bytes
-(network.cpp:57-127)."""
-refs = ["src/engine/server/server.cpp:1756-1772", "src/engine/server/server.cpp:3116-3136", "src/engine/shared/network.h:179-188", "src/engine/shared/network.cpp:57-127"]
-pins = ["direct_callers", "function_closure:_ZN10CNetServer4RecvEP9CNetChunkPi"]
+why = """All four callers reset a local unpacker right before. The data is a chunk of a received packet, at most 1395 bytes in
+m_aChunkData (server.cpp:1759-1767, client.cpp:1640-1649, network.h:186), or a message from a demo file. That one lies in a
+member of 64 KiB and has the size that CVariableInt::Decompress returned (demo.cpp:675-682, demo.h:133)."""
+refs = ["src/engine/server/server.cpp:1756-1772", "src/engine/client/client.cpp:1638-1656", "src/engine/client/client.cpp:2794-2808", "src/tools/demo_extract_chat.cpp:147-160", "src/engine/shared/demo.cpp:666-688", "src/engine/shared/demo.cpp:745-750", "src/engine/shared/demo.h:128-133", "src/engine/shared/network.h:179-188"]
+pins = ["direct_callers", "function_closure:_ZN10CNetServer4RecvEP9CNetChunkPi", "function_closure:_ZN10CNetClient4RecvEP9CNetChunkPib", "function_closure:_ZN11CDemoPlayer6DoTickEv"]
 
 [[assumption]]
 id = "NO-ANTIBOT-MODULE"
@@ -43,8 +46,9 @@ kind = "caller_obligation"
 guarantor = "caller"
 statement = """UnpackMessageId gets pointers to an `int`, a `bool` and a UUID for its results. These three, the unpacker and the packer
 are five separate live objects. The results need not be initialized."""
-why = "The only caller passes the addresses of five local variables (server.cpp:1759-1768)."
-refs = ["src/engine/server/server.cpp:1756-1772"]
+why = """Each of the four callers passes the addresses of five local variables (server.cpp:1759-1768, client.cpp:1640-1649 and
+2796-2805, demo_extract_chat.cpp:149-157)."""
+refs = ["src/engine/server/server.cpp:1756-1772", "src/engine/client/client.cpp:1638-1656", "src/engine/client/client.cpp:2794-2808", "src/tools/demo_extract_chat.cpp:147-160"]
 pins = ["direct_callers"]
 
 [[assumption]]
@@ -53,22 +57,36 @@ kind = "caller_obligation"
 guarantor = "caller"
 statement = """The packer given to UnpackMessageId is a live, writable CMsgPacker. Its contents do not matter: before UnpackMessageId adds
 anything, it constructs the packer anew in the same place."""
-why = """The only caller passes a local CMsgPacker (server.cpp:1761). protocol_ex.cpp:67 and 72 construct it anew with placement new,
-and nothing reads it before that."""
-refs = ["src/engine/server/server.cpp:1756-1772", "src/engine/shared/protocol_ex.cpp:57-77", "src/engine/message.h:9-31"]
+why = """Each caller passes a local CMsgPacker (server.cpp:1761, client.cpp:1642 and 2798, demo_extract_chat.cpp:151).
+protocol_ex.cpp:67 and 72 construct it anew with placement new, and nothing reads it before that."""
+refs = ["src/engine/server/server.cpp:1756-1772", "src/engine/client/client.cpp:1638-1656", "src/engine/client/client.cpp:2794-2808", "src/tools/demo_extract_chat.cpp:147-160", "src/engine/shared/protocol_ex.cpp:57-77", "src/engine/message.h:9-26"]
 pins = ["direct_callers"]
 
 [[assumption]]
-id = "UNPACKER-IN-USE"
+id = "UUID-UNPACKER"
 kind = "caller_obligation"
 guarantor = "caller"
-statement = """UnpackUuid gets a live unpacker that was reset. Its position is where the `codec` component leaves it: between the start
-and the end of its live buffer. The bytes from there to the end are initialized, have any values, may be written and do not
-contain the unpacker."""
-why = """All calls are in UnpackMessageId (protocol_ex.cpp:46, 60, 82, 94), which passes on the unpacker it got. In between it only
-calls GetInt, UnpackUuid and Error. The contract of `codec` states what these keep."""
-refs = ["src/engine/shared/protocol_ex.cpp:20-106", "src/engine/shared/packer.cpp:96-222"]
-pins = ["direct_callers", "function_closure:_ZN9CUnpacker6GetIntEv", "function_closure:_ZN9CUnpacker6GetRawEi"]
+statement = "UnpackUuid gets a live unpacker that it may change."
+why = """All calls are in UnpackMessageId (protocol_ex.cpp:46, 60, 82, 94), which passes on the unpacker it got. That is a local
+variable of its caller."""
+refs = ["src/engine/shared/protocol_ex.cpp:20-106", "src/engine/server/server.cpp:1756-1772", "src/engine/client/client.cpp:1638-1656"]
+pins = ["direct_callers", "direct_callers:_Z15UnpackMessageIdPiPbP5CUuidP9CUnpackerP10CMsgPacker"]
+
+[[assumption]]
+id = "UNPACKER-USE"
+kind = "caller_obligation"
+guarantor = "caller"
+ambient = true
+statement = """The unpacker given to UnpackUuid was reset before. The buffer given to Reset is still alive, and nobody but the
+unpacker's methods changed it since."""
+why = """The four callers of UnpackMessageId reset the unpacker right before (server.cpp:1759, client.cpp:1640 and 2797,
+demo_extract_chat.cpp:150). UnpackMessageId then only calls GetInt, UnpackUuid and Error on it (protocol_ex.cpp:20-106)."""
+refs = ["src/engine/shared/protocol_ex.cpp:20-106", "src/engine/server/server.cpp:1756-1772", "src/engine/client/client.cpp:1638-1656", "src/engine/client/client.cpp:2794-2808", "src/tools/demo_extract_chat.cpp:147-160"]
+pins = ["direct_callers", "direct_callers:_Z15UnpackMessageIdPiPbP5CUuidP9CUnpackerP10CMsgPacker"]
+
+[[assumption]]
+id = "UNPACKER-STATE"
+kept = ["CUuidManager::UnpackUuid"]
 
 [[assumption]]
 id = "UUID-RESULT"
@@ -81,14 +99,33 @@ refs = ["src/engine/shared/protocol_ex.cpp:20-106", "src/engine/shared/uuid_mana
 pins = ["direct_callers", "direct_callers:_Z15UnpackMessageIdPiPbP5CUuidP9CUnpackerP10CMsgPacker"]
 
 [[assumption]]
-id = "PACKER-IN-USE"
+id = "UUID-PACKER"
 kind = "caller_obligation"
 guarantor = "caller"
-statement = """PackUuid gets a live CPacker that was reset. Its buffer and position are as the `codec` component leaves them: the buffer is
-writable and apart from the packer's other fields, and the position is in it or at its end."""
-why = "The only caller resets the packer and adds one integer before the call (server.cpp:881-923)."
-refs = ["src/engine/server/server.cpp:879-928", "src/engine/shared/packer.h:11-51", "src/engine/shared/packer.cpp:10-94"]
-pins = ["direct_callers", "function_closure:_ZN15CAbstractPacker6AddIntEi"]
+statement = "PackUuid gets a live CPacker that it may change."
+why = """The two callers, one in the server and one in the client, pass a local variable (server.cpp:881-923,
+client.cpp:141-187)."""
+refs = ["src/engine/server/server.cpp:879-928", "src/engine/client/client.cpp:139-193"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "PACKER-USE"
+kind = "caller_obligation"
+guarantor = "caller"
+ambient = true
+statement = "The packer given to PackUuid was reset before, and it is not a copy of another packer."
+why = """Both callers construct a CPacker, call Reset and add one integer before the call (server.cpp:881-923,
+client.cpp:141-187). A CPacker holds its own buffer (packer.h:37-51)."""
+refs = ["src/engine/server/server.cpp:879-928", "src/engine/client/client.cpp:139-193", "src/engine/shared/packer.h:11-51"]
+pins = ["direct_callers"]
+
+[[assumption]]
+id = "PACKER-MEMORY"
+kept = ["CUuidManager::PackUuid"]
+
+[[assumption]]
+id = "PACKER-STATE"
+kept = ["CUuidManager::PackUuid"]
 
 [[assumption]]
 id = "REGISTERED-ID"
@@ -97,10 +134,11 @@ guarantor = "caller"
 statement = """GetUuid, GetName and PackUuid only get IDs that are registered in the manager: 65536 plus the position of one of its
 names."""
 why = """Types of messages, snapshot items and map items are constants of enums that start at OFFSET_UUID and are registered in
-order before main (global_uuid_manager.cpp:7-16), or results of LookupUuid other than -1. Callers check for smaller
-values first (server.cpp:916, snapshot.cpp:79, datafile.cpp:888). teehistorian.cpp:219-225 counts up to NumUuids."""
-refs = ["src/engine/shared/global_uuid_manager.cpp:7-16", "src/engine/shared/protocol_ex.h:10-23", "src/engine/shared/protocol_ex.cpp:57-77", "src/engine/server/server.cpp:879-928", "src/engine/shared/snapshot.cpp:76-103", "src/engine/shared/snapshot.cpp:826-900", "src/engine/shared/datafile.cpp:855-910", "src/engine/shared/datafile.cpp:1068-1120", "src/game/server/teehistorian.cpp:215-230"]
-pins = ["direct_callers", "direct_callers:_ZN15CDataFileWriter24GetExtendedItemTypeIndexEiPK5CUuid", "direct_callers:_ZN16CSnapshotBuilder24GetExtendedItemTypeIndexEi"]
+order before main (global_uuid_manager.cpp:7-16), or results of LookupUuid other than -1. Callers check for smaller values
+first (server.cpp:916, client.cpp:180, snapshot.cpp:79, datafile.cpp:888 and 1096). The client looks for snapshot items by
+constants only (gameclient.cpp, items.cpp). teehistorian.cpp:219-225 counts up to NumUuids."""
+refs = ["src/engine/shared/global_uuid_manager.cpp:7-16", "src/engine/shared/protocol_ex.h:10-23", "src/engine/shared/protocol_ex.cpp:57-77", "src/engine/server/server.cpp:879-928", "src/engine/client/client.cpp:139-193", "src/engine/shared/snapshot.cpp:76-103", "src/engine/shared/snapshot.cpp:826-900", "src/engine/client/client.cpp:2433-2475", "src/game/client/sixup_translate_snapshot.cpp:30-60", "src/engine/shared/datafile.cpp:855-910", "src/engine/shared/datafile.cpp:1068-1120", "src/game/server/teehistorian.cpp:215-230"]
+pins = ["direct_callers", "direct_callers:_ZN15CDataFileWriter24GetExtendedItemTypeIndexEiPK5CUuid", "direct_callers:_ZN16CSnapshotBuilder24GetExtendedItemTypeIndexEi", "direct_callers:_ZNK7CClient12SnapFindItemEiii"]
 
 [[assumption]]
 id = "ID-TO-INDEX"
@@ -116,8 +154,9 @@ id = "INDEX-TO-ID"
 kind = "caller_obligation"
 guarantor = "caller"
 statement = "GetId only gets the position of a registered name, which is not negative and far below 2 billion."
-why = """LookupUuid passes the m_Id of an index entry (uuid_manager.cpp:176). RegisterName stores the position there (line 154), and
-the names are a short list in the source."""
+why = """LookupUuid passes the m_Id of an index entry (uuid_manager.cpp:176). RegisterName stored the position there (line 154), and
+the names are a short list in the source. No condition can speak about every entry of the index, so this limit only counts
+for confirming a finding."""
 refs = ["src/engine/shared/uuid_manager.cpp:137-179"]
 pins = ["direct_callers", "function_closure:_ZN12CUuidManager12RegisterNameEiPKc"]
 
@@ -146,9 +185,10 @@ id = "NAME-TEXT"
 kind = "caller_obligation"
 guarantor = "caller"
 statement = "The name given to RegisterName and CalculateUuid is a zero-terminated string of less than 2 GiB."
-why = """All names are literals: those of the registration lists, and those in teehistorian.cpp:29-33 and save.cpp:446.
-RegisterName passes its own on."""
-refs = ["src/engine/shared/protocol_ex.cpp:13-18", "src/engine/shared/teehistorian_ex.cpp:5-10", "src/game/mapitems_ex.cpp:5-10", "src/game/server/teehistorian.cpp:27-36", "src/game/server/save.cpp:440-450"]
+why = """All names but one are literals: those of the registration lists, and those in teehistorian.cpp:29-33 and save.cpp:446.
+RegisterName passes its own on. The tool uuid passes its first command-line argument after it checked that there is one
+(uuid.cpp:13-19). The operating system ends each argument with a zero byte."""
+refs = ["src/engine/shared/protocol_ex.cpp:13-18", "src/engine/shared/teehistorian_ex.cpp:5-10", "src/game/mapitems_ex.cpp:5-10", "src/game/server/teehistorian.cpp:27-36", "src/game/server/save.cpp:440-450", "src/tools/uuid.cpp:8-24"]
 pins = ["direct_callers"]
 
 [[assumption]]
@@ -158,7 +198,7 @@ guarantor = "caller"
 statement = """FormatUuid gets a writable buffer and its true size, which is at least 37 bytes (UUID_MAXSTRSIZE) and less than 2 GiB."""
 why = """All callers but one pass an array of at least UUID_MAXSTRSIZE bytes and its sizeof. register.cpp:536 passes what is left of
 m_aVerifyPacketPrefix (register.cpp:142) behind a header of fixed length."""
-refs = ["src/engine/shared/uuid_manager.h:31-32", "src/engine/server/register.cpp:142-144", "src/engine/server/register.cpp:530-540", "src/engine/shared/protocol_ex.cpp:79-104", "src/game/server/teehistorian.cpp:96-112", "src/game/server/scoreworker.cpp:1755-1762"]
+refs = ["src/engine/shared/uuid_manager.h:31-32", "src/tools/uuid.cpp:19-21", "src/tools/map_test.cpp:41-42", "src/engine/server/register.cpp:142-144", "src/engine/server/register.cpp:530-540", "src/engine/shared/protocol_ex.cpp:79-104", "src/game/server/teehistorian.cpp:96-112", "src/game/server/scoreworker.cpp:1755-1762"]
 pins = ["direct_callers"]
 
 [[assumption]]
@@ -197,8 +237,8 @@ id = "CONVERTED-UUID"
 kind = "caller_obligation"
 guarantor = "caller"
 statement = """UuidToInts reads a UUID whose 16 bytes are all initialized and writes four aligned integers that are not part of it."""
-why = """The callers pass a UUID that GetUuid returned or that a map file held, and a local array, a member, or an item of 16 bytes
-in the snapshot builder's aligned buffer (snapshot.cpp:81-83, 831-839, datafile.cpp:55-60)."""
+why = """The callers pass a UUID that GetUuid returned or that a map file held, and a local array (snapshot.cpp:81-83), a member
+(datafile.cpp:55-60), or an item of 16 bytes in the snapshot builder's aligned buffer (snapshot.cpp:831-839)."""
 refs = ["src/engine/shared/snapshot.cpp:76-84", "src/engine/shared/snapshot.cpp:826-841", "src/engine/shared/datafile.cpp:48-66", "src/engine/shared/datafile.cpp:1068-1105"]
 pins = ["direct_callers", "direct_callers:_ZN7CItemEx8FromUuidE5CUuid"]
 
@@ -208,8 +248,10 @@ kind = "caller_obligation"
 guarantor = "caller"
 statement = "Both UUIDs of a comparison are complete: all 16 bytes of each were set. They may be the same object."
 why = """The callers compare constants, registered UUIDs, UUIDs that a complete read from a file returned (datafile.cpp:868, 899,
-demo.cpp:1294), results of ParseUuid that it reported as valid, and team IDs from the database."""
-refs = ["src/engine/shared/datafile.cpp:886-910", "src/engine/shared/datafile.cpp:1068-1105", "src/engine/shared/demo.cpp:1290-1300", "src/game/server/scoreworker.cpp:66-100", "src/game/server/scoreworker.cpp:1880-1890"]
+demo.cpp:1294), results of ParseUuid that it reported as valid, and team IDs from the database. The client compares 16
+received bytes, after it tested the unpacker's error flag, with a member that starts as zero and that RandomUuid sets
+(client.cpp:1945-1950, client.h:230)."""
+refs = ["src/engine/shared/datafile.cpp:886-910", "src/engine/shared/datafile.cpp:1068-1105", "src/engine/shared/demo.cpp:1290-1300", "src/engine/client/client.cpp:1943-1951", "src/engine/client/client.h:230", "src/game/server/scoreworker.cpp:66-100", "src/game/server/scoreworker.cpp:1880-1890"]
 pins = ["direct_callers"]
 
 [[assumption]]
@@ -293,11 +335,11 @@ assumption = "MESSAGE-OUTPUTS"
 [[require]]
 id = "unpacker"
 of = "UnpackMessageId"
-text = """`pUnpacker` was just reset: its position is the start of its data and its error flag is 0. The data is 0 to 1395
-initialized, writable bytes with any values. None of the five objects is part of it."""
+text = """`pUnpacker` was just reset: its position is the start of its data and its error flag is 0. The data is at most 64 KiB
+of initialized, writable bytes with any values. None of the five objects is part of it."""
 lean = """writable(pUnpacker, {CUnpacker}) ∧ aligned(pUnpacker, 8) ∧ u8(pUnpacker + {CUnpacker.m_Error}) = 0
 ∧ ptr(pUnpacker + {CUnpacker.m_pStart}) = ptr(pUnpacker + {CUnpacker.m_pCurrent})
-∧ 0 ≤ {unread:pUnpacker} ∧ {unread:pUnpacker} ≤ 1395
+∧ 0 ≤ {unread:pUnpacker} ∧ {unread:pUnpacker} ≤ 65536
 ∧ {unread_bytes:pUnpacker}
 ∧ separate(pId, 4, {unread_start:pUnpacker}, {unread:pUnpacker})
 ∧ separate(pSys, 1, {unread_start:pUnpacker}, {unread:pUnpacker})
@@ -315,11 +357,18 @@ assumption = "MESSAGE-PACKER"
 [[require]]
 id = "unpacker"
 of = "CUuidManager::UnpackUuid"
-text = """`pUnpacker` was reset. Its position is between the start and the end of its live buffer. The bytes from there to the end are
-initialized and writable, have any values and do not contain the unpacker."""
-lean = """writable(pUnpacker, {CUnpacker}) ∧ aligned(pUnpacker, 8) ∧ initialized(pUnpacker, {CUnpacker.m_Error} + 1)
-∧ {unpacker_position:pUnpacker} ∧ {unread_bytes:pUnpacker}"""
-assumption = "UNPACKER-IN-USE"
+text = "`pUnpacker` points to a live, writable CUnpacker."
+lean = "writable(pUnpacker, {CUnpacker}) ∧ aligned(pUnpacker, 8)"
+assumption = "UUID-UNPACKER"
+
+[[require]]
+id = "unpacker-state"
+of = "CUuidManager::UnpackUuid"
+text = """`pUnpacker` was reset, and its buffer is still alive and unchanged. So all four fields are set, and the bytes from the
+current position to the end can be unpacked. They have any values."""
+lean = "{unpacker_state:pUnpacker}"
+wording = true
+assumption = ["UNPACKER-STATE", "UNPACKER-USE"]
 
 [[require]]
 id = "result"
@@ -333,12 +382,26 @@ assumption = "UUID-RESULT"
 [[require]]
 id = "packer"
 of = "CUuidManager::PackUuid"
-text = """`pPacker` was reset. Its buffer has the recorded size, is writable and does not overlap the packer's other fields. The
-current position is in the buffer or at its end."""
-lean = """writable(pPacker, {CPacker}) ∧ aligned(pPacker, 8)
-∧ initialized(pPacker + {CAbstractPacker.m_pCurrent}, {CAbstractPacker.m_Error} + 1 - {CAbstractPacker.m_pCurrent})
-∧ {packer_buffer:pPacker} ∧ {packer_position:pPacker}"""
-assumption = "PACKER-IN-USE"
+text = "`pPacker` points to a live, writable CPacker."
+lean = "writable(pPacker, {CPacker}) ∧ aligned(pPacker, 8)"
+assumption = "UUID-PACKER"
+
+[[require]]
+id = "packer-buffer"
+of = "CUuidManager::PackUuid"
+text = "The buffer of `pPacker` has the recorded size, is writable and does not overlap the packer's own fields."
+lean = "{packer_buffer:pPacker}"
+wording = true
+assumption = ["PACKER-MEMORY", "PACKER-USE"]
+
+[[require]]
+id = "packer-position"
+of = "CUuidManager::PackUuid"
+text = """`pPacker` was reset, so its current position, its end and its error flag are set. The end is the buffer plus its size, and
+the current position is in the buffer or at its end. The error flag is 0 or 1."""
+lean = "{packer_state:pPacker}"
+wording = true
+assumption = ["PACKER-STATE", "PACKER-USE"]
 
 [[require]]
 id = "names"
@@ -408,6 +471,7 @@ of = "GetId"
 text = "`Index` is not negative, and adding 65536 to it does not overflow."
 lean = "0 ≤ Index.toInt ∧ Index.toInt ≤ 0x7fffffff - 65536"
 assumption = "INDEX-TO-ID"
+confirms_only = true
 
 [[require]]
 id = "empty"
@@ -467,10 +531,24 @@ text = "All 16 bytes of the UUIDs in both entries are initialized."
 lean = "plain(this_, {CUuid}) ∧ plain(Other, {CUuid})"
 assumption = "COMPARED-UUIDS"
 
+# ------------------------------------------------------------------------------- What happens after a log line
+
+[[outside_use]]
+symbol = "_Z7dbg_msgPKcS0_z"
+statement = """The functions of this contract read none of that memory after a log line. `UnpackMessageId` returns right after it.
+`CUuidManager::DebugDump` goes on with the manager's list of names, which a log line does not change."""
+refs = ["src/engine/shared/protocol_ex.cpp:78-106", "src/engine/shared/uuid_manager.cpp:208-217"]
+
+[[difference]]
+difference_id = "antibot-module"
+analysed = "The option ANTIBOT is off, so the server has no antibot module."
+deployed = "An operator can build the server with a module of its own. DDNet does not publish one."
+assumptions = ["NO-ANTIBOT-MODULE"]
+source_paths = []
+
 [[exclusion]]
-subject = "What the global objects hold when UnpackMessageId runs"
-reason = """A condition can only name what an argument leads to. g_UuidManager is filled before main (global_uuid_manager.cpp:16), and
-g_Config.m_Debug, which decides whether some messages are logged, has any value the operator set."""
+subject = "What g_UuidManager holds when UnpackMessageId runs"
+reason = "It is a global variable, which the program fills before main (global_uuid_manager.cpp:16)."
 
 [[exclusion]]
 subject = "What single entries of the list of names and of the sorted index hold"
@@ -484,7 +562,7 @@ For the free part it stays open, which only affects RegisterName and the destruc
 
 [[exclusion]]
 subject = "Whether two registered names have the same UUID"
-reason = "This depends on the MD5 values of the names. RegisterName checks it and stops the server before main if so."
+reason = "This depends on the MD5 values of the names. RegisterName checks it and stops the program before main if so."
 
 [[exclusion]]
 subject = "Calls of UnpackUuid without a result argument"

@@ -24,6 +24,25 @@ def project(*units: str, boundary: tuple[str, ...] = ()) -> Project:
     return p
 
 
+def many_texts(count: int) -> str:
+    """``call`` calls ``text`` through a pointer, which returns one of ``count`` texts of 20 characters."""
+    lines = [f'@text{i} = private unnamed_addr constant [20 x i8] c"{i:019}\\00", align 1' for i in range(count)]
+    lines.append(f"@texts = dso_local constant [{count} x ptr] [{', '.join(f'ptr @text{i}' for i in range(count))}], align 8")
+    return "\n".join(lines) + """
+@code = dso_local constant [1 x ptr] [ptr @text], align 8
+define dso_local ptr @text(i64 noundef %i) {
+  %p = getelementptr inbounds ptr, ptr @texts, i64 %i
+  %r = load ptr, ptr %p, align 8
+  ret ptr %r
+}
+define dso_local ptr @call(i64 noundef %i) {
+  %f = load ptr, ptr @code, align 8
+  %r = call ptr %f(i64 noundef %i)
+  ret ptr %r
+}
+"""
+
+
 def refusals(p: Project, symbol: str, unit: str = "0.cpp") -> list[tuple[str, str]]:
     result = p.translate(unit, symbol)
     return [(r.construct, r.detail) for r in result.reasons] if isinstance(result, Refused) else []

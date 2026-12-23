@@ -23,7 +23,7 @@ from .identity import (
     read_ref,
     read_tool,
 )
-from .source_lists import SourceList, left_out, read_source_lists, rules_out_yes
+from .source_lists import SourceList, asks_about_callers, left_out, read_source_lists, rules_out_yes
 from .vocabulary import (
     SHOWN_BY_SOURCE,
     AssumptionKind,
@@ -456,6 +456,8 @@ class CheckUse:
     have the answer ``cannot_tell`` without a record when nothing is known to call the function.
 
     ``missing`` has the source that the model was not shown, with only the lists that lacked something.
+    ``passes_on`` is its answer whether a direct caller hands on something the condition depends on. It is
+    there only when code above the direct callers was missing, and a yes needs a no there.
     """
 
     subject: CheckSubject
@@ -463,6 +465,7 @@ class CheckUse:
     answer: CheckAnswer | None
     record: DocumentRef | None
     missing: tuple[SourceList, ...] = optional_field(())
+    passes_on: CheckAnswer | None = optional_field(None)
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> CheckUse:
@@ -470,7 +473,8 @@ class CheckUse:
         result = cls(read.enum("subject", CheckSubject), read.text("subject_id"),
                      read.optional("answer", lambda name: read.enum(name, CheckAnswer)),
                      read.optional("record", lambda name: read_ref(read, name)),
-                     read.optional("missing", lambda name: read_source_lists(read, name)) or ())
+                     read.optional("missing", lambda name: read_source_lists(read, name)) or (),
+                     read.optional("passes_on", lambda name: read.enum(name, CheckAnswer)))
         read.done()
         by_rule = result.subject is CheckSubject.INPUT_LIMITS and result.answer is CheckAnswer.CANNOT_TELL
         if (result.answer is None) != (result.record is None) and not by_rule:
@@ -479,6 +483,10 @@ class CheckUse:
             raise ValueError(f"{where}.missing is only for lists of an answer that lacked something")
         if result.answer is CheckAnswer.YES and rules_out_yes(result.missing):
             raise ValueError(f"{where}.answer cannot be yes when source that decides it was missing")
+        if result.passes_on is not None and not asks_about_callers(result.subject, result.missing):
+            raise ValueError(f"{where}.passes_on is only for a condition whose callers' callers were not shown")
+        if result.answer is CheckAnswer.YES and result.passes_on not in (None, CheckAnswer.NO):
+            raise ValueError(f"{where}.answer cannot be yes when a direct caller may hand on what it was given")
         return result
 
 

@@ -187,11 +187,14 @@ def test_functions_of_one_name_that_only_their_own_files_can_call_stay_apart(tmp
 def test_copies_of_one_inline_function_are_left_out_together(tmp_path: Path) -> None:
     head = "local image head and 3\n"
     code = Code(tmp_path, {"a.c": f"{head}next call head\n", "b.c": f"{head}far call head\n"}, ("next", "far"))
-    manifest = code.manifest(code.contract("head@a.c"))
+    name = "head@usr/include/lib.h"
+    manifest = code.manifest(code.contract(name))
 
     assert modeled(manifest) == {"next": True, "far": True}
-    assert all("external:head@a.c" in row.assumption_ids for row in manifest.functions)
-    assert manifest.boundary_functions[0].bodies == (body("head@a.c", "usr/include/lib.h", 1, fakes.IMAGE),)
+    assert all(f"external:{name}" in row.assumption_ids for row in manifest.functions)
+    assert manifest.boundary_functions[0].bodies == (body(name, "usr/include/lib.h", 1, fakes.IMAGE),)
+    said, = (item.statement for item in manifest.generated_assumptions if item.assumption_id == f"external:{name}")
+    assert Signature.read(said).symbol == name
 
 
 def test_a_function_only_its_own_file_can_call_can_end_the_program(tmp_path: Path) -> None:
@@ -212,7 +215,7 @@ def test_reading_the_code_without_the_contracts_boundary_is_refused(tmp_path: Pa
 
 def test_an_unknown_boundary_function_is_refused(tmp_path: Path) -> None:
     code = Code(tmp_path, {"a.c": "low and 1\nlocal deep and 1\nnext call low deep\n"}, ("next",))
-    with pytest.raises(ManifestError, match="no such functions: deep, lwo. .* ends with @ and the file"):
+    with pytest.raises(ManifestError, match="no such functions: deep, lwo. .* ends with @ and the file it is in"):
         code.manifest(code.contract(), extra=("lwo", "deep"))
 
 

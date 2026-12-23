@@ -101,6 +101,33 @@ contradicted. The claim is then undecided with `description_contradicted`.
 Each result lists the calls for each description it uses, under `calls`. A contradiction found in a later round
 reopens an earlier refutation even if none of its own code changed.
 
+### Models that the compiled code contradicted
+
+The search for a failing input runs the compiled function on the same inputs as its model. If they differ, the model
+is wrong, and a proof about it shows nothing about the program. The search publishes this as
+`lean_model_disagreement`, and no refutation may rest on that model.
+
+| What the search found | The claim it searched for | Every other claim that rests on the model |
+| --- | --- | --- |
+| The compiled function did something else than the model | `correspondence_disagrees` | `model_contradicted` |
+| The language leaves the result open, and the compiled function matched none of the runs that were tried | `native_result_not_modeled` | `native_result_not_modeled` |
+
+- **What counts as resting on it:** The claimed function itself, a function it calls, or a function that a proved
+  fact is about. A wrong model of a caller says nothing about the functions it calls. The search can't tell whether
+  the function itself or one that it calls is wrong, so it names the function it ran.
+- **The order of the claims doesn't matter.** When all claims are decided, the job checks each refutation again,
+  also those it kept from an earlier round. A withdrawn one keeps its proof in the result.
+- **In which contracts:** In every contract that models the same function with the same code.
+- **How long a difference counts:** Over all later rounds, until the function's code changes or the
+  [model comparison](job_lean_correspondence.md) runs the same input again and both agree. A new model alone doesn't
+  end it, because random inputs may not hit the same place twice. `kept_disagreements` of each round keeps the
+  record. It counts again if a later round has the old code again.
+- **How long an unmatched result counts:** The same, but a new model ends it too. The compiled code may have been
+  right all along, with a value that wasn't tried.
+- **Inputs that couldn't be compared**, for example because the native build lacks a function, are counted in the
+  search step with their causes. If that was every input, the claim is undecided with `inputs_not_compared`.
+- **A confirmation** never depends on these records, because the native code failed as well.
+
 ### Functions that are said never to return
 
 A model stops at the call of such a function, so everything after the call counts as never reached. If the
@@ -261,11 +288,24 @@ The job ends with gaps that name each claim that a failure or a limit left open.
   `job_lean_fact_proof` again tries them with the current ones.
 - **Records about descriptions are missing:** The gap gives their number for each contract. Claims that rest on
   such a description can't be refuted. They can still be confirmed.
+- **A record of an earlier job is missing or can't be read:** The gap names the kind of record, the component,
+  the number of records and the first error. The record then counts in the way that can't refute anything wrongly:
+  - Without exactly one readable statement or result, the claim is undecided because of `tool_failure`. The next
+    round does it again.
+  - A comparison counts as not made, a fact as not proved.
+  - An answer of the independent check may have been a "no". So no answer to the same question counts, not even
+    one from an earlier round. If the record doesn't even show which question it answers, no answer counts at all.
+  - Without lemmas from the facts job, the proof search starts without them.
+  - If the configuration has no settings of `job_lean_model_generation`, nobody knows which earlier rounds exist.
+    The job goes on as if there were none.
 - **`total_seconds` is over:** The job stops asking, keeps everything that is finished and publishes. A
   claim for which no proof was tried yet is undecided because of `not_reached`, and one whose proof was
   cut off because of `resource_limit`. The next run continues with both. The order in which claims get
   their turn depends only on their IDs, not on the tool or list that reported them.
 - **The Lean image cannot be started at all:** The job fails.
+- **The claim set, a contract, a model or a named earlier round can't be read:** The job fails. Without them
+  it can't say which claims exist, what the statements are about, or which "no" and which contradictions
+  earlier rounds recorded.
 
 An `undecided` result alone is not a gap. The result names its reasons.
 
@@ -310,7 +350,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `publish` | `publish.decisions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_determination/stage.py#L146) |
+| `publish` | `publish.decisions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_determination/stage.py#L158) |
 
 ### Accepted input declarations
 
@@ -339,6 +379,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `lean_determination_result` | `publish` | `appsec-review/lean-determination-result/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `lean_determination_round_items` | `publish` | `appsec-review/lean-determination-round-items/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `lean_determination_tool_io` | `state` | `appsec-review/container-execution/1` | protected | Not indexed | `coverage`, `query_dataset_inventory` |
+| `lean_model_disagreement` | `publish` | `appsec-review/lean-model-disagreement/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `lean_proof_source` | `publish` | `appsec-review/lean-proof-source/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 
 Protected and artifact-only routes expose sanitized metadata, not payload access.
@@ -482,10 +523,14 @@ flowchart LR
   output_schema2["appsec-review/container-execution/1"]
   job --> output2
   output2 -. schema .-> output_schema2
-  output3["lean_proof_source"]
-  output_schema3["appsec-review/lean-proof-source/1"]
+  output3["lean_model_disagreement"]
+  output_schema3["appsec-review/lean-model-disagreement/1"]
   job --> output3
   output3 -. schema .-> output_schema3
+  output4["lean_proof_source"]
+  output_schema4["appsec-review/lean-proof-source/1"]
+  job --> output4
+  output4 -. schema .-> output_schema4
 ```
 
 <!-- generated:end -->

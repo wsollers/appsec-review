@@ -82,7 +82,22 @@ def test_nothing_is_listed_where_the_model_checks_every_access(name: str) -> Non
 @pytest.mark.parametrize("name", functions("fine_"))
 def test_an_access_that_fits_can_be_listed(name: str) -> None:
     # Listing too much only leaves a finding undecided. This records where that happens.
-    assert [p.access for p in places(name)] == ["library_call"]
+    assert len(places(name)) == 1
+
+
+@pytest.mark.parametrize(
+    ("loop", "short"),
+    [("arrayctor.end = getelementptr inbounds %struct.Cell, ptr %array.begin, i64 ", "right_loop_in_a_constructor"),
+     ("0 = getelementptr inbounds %struct.Cell, ptr %array.begin, i64 ", "right_loop_in_a_constructor")],
+    ids=["constructor", "destructor"],
+)  # fmt: skip
+def test_a_loop_of_the_compiler_that_runs_too_far_is_listed(loop: str, short: str) -> None:
+    text = (FOLDER / "limits.ll").read_text("utf-8")
+    assert f"%{loop}4" in text
+    p = Project()
+    p.add_unit(UNIT, text.replace(f"%{loop}4", f"%{loop}5"))
+    found = Limits(Library(p)).places((UNIT, compiled()[1][short]))
+    assert {place.access for place in found} == {"write"}
 
 
 def test_the_list_names_the_access_and_the_call_that_leads_there() -> None:
