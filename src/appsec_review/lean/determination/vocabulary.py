@@ -239,6 +239,7 @@ class UndecidedReason(StrEnum):
     FUNCTION_NOT_MODELED = "function_not_modeled"
     PROPERTY_NOT_EXPRESSIBLE = "property_not_expressible"
     STOP_NOT_ACCEPTED = "stop_not_accepted"
+    UNSET_DATA_NOT_COVERED = "unset_data_not_covered"
     DISPUTED_ASSUMPTION = "disputed_assumption"
     ASSUMPTIONS_NOT_SATISFIABLE = "assumptions_not_satisfiable"
     CORRESPONDENCE_MISSING = "correspondence_missing"

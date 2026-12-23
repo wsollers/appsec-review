@@ -174,6 +174,16 @@ class NotRendered(ValueError):
         self.reason, self.explanation, self.subject = reason, explanation, subject
 
 
+_NUMBER = (r"(?:[\w:]+ \()?(?:u?int(?:8|16|32|64)_t|size_t|(?:(?:un)?signed |long |short )*(?:char|short|int|long|double)"
+           r"|bool|float|wchar_t|char(?:8|16|32)_t|std::byte)\)?")
+_TEXT = r"std::(?:\w+::)*(?:basic_)?string"
+# The source types of pointers that a function takes as input only: to constant numbers and to text it cannot change.
+_INPUT_ONLY = re.compile(
+    rf"const {_NUMBER}(?:\[\d*\])* [*&](?: const)?|const {_TEXT}(?:_view)?(?:<[^*&]*>)? &"
+    rf"|(?:const )?{_TEXT}_view(?:<[^*&]*>)? \(bytes \d+ to \d+\)")
+_NUMBERS = re.compile(r"Unit|Bool|BitVec \d+|\((?:Bool|BitVec \d+) × (?:Bool|BitVec \d+)\)")
+
+
 class _NoStop(NotRendered):
     """``may_abort`` was chosen, and nothing the function can reach ends the program."""
 
@@ -207,6 +217,16 @@ class Question:
     def inputs(self) -> tuple[ModelParameter, ...]:
         """The parameters the source has. The model's own come before them."""
         return self.function.parameters[len(self.function.parameters) - len(self.parameters):]
+
+    @property
+    def ways_out(self) -> tuple[tuple[str, str], ...]:
+        """The names through which memory can reach the caller, each with the words for a reader.
+
+        A number is none, because the model reports data that was not set when it makes a number from it.
+        """
+        rows = [(name, f"{name} ({row.source_type})") for (name, kind), row in zip(self.parameters, self.inputs)
+                if kind == "Ptr" and not _INPUT_ONLY.fullmatch(row.source_type)]
+        return (*rows, *(() if _NUMBERS.fullmatch(self.result) else (("result", "the result"),)))
 
     @property
     def allowed(self) -> tuple[Term, ...]:
@@ -1061,6 +1081,7 @@ def _left_out(question: Question, proposition: FrozenProposition, claim: Claim, 
     if releasing := dict.fromkeys(row.symbol for row in question.outside if row.releases is not None):
         yield (f"Whether an object that {_and(releasing)} releases came from the function that belongs to this one is not "
                "checked. The statement does not answer a finding about that, whatever words the finding uses for it.")
+    yield from _handed_on(question)
     yield "Other threads, signals, timing, and undefined behaviour that the model does not check for."
     if question.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR:
         yield "Results that are wrong but well defined, such as an unsigned number that wrapped around."
@@ -1078,6 +1099,23 @@ def _left_out(question: Question, proposition: FrozenProposition, claim: Claim, 
             yield f"The finding also names {place.path}:{place.start_line}, which is not inside any of these functions."
     for row in contract.exclusions:
         yield f"The contract excludes {row.subject}: {row.reason}"
+
+
+def _handed_on(question: Question) -> Iterator[str]:
+    ways = [text for _, text in question.ways_out] + (["an exception"] if question.may_throw else [])
+    if not ways:
+        return
+    named = question.claimed is not None and any(
+        row.op == "fact" and row.name == "initialized" and not row.before for row in question.claimed.walk())
+    yield (f"Whether the call hands data that was never set to its caller, through {_or(ways).removeprefix(' or ')}"
+           f"{', except for the bytes that the property calls initialized' if named else ''}. The model reports such "
+           "data only where it is used, not where it is copied, and it counts bytes that an earlier use left there as "
+           f"set. So the statement does not answer a finding about {'other bytes' if named else 'that'}, whatever words "
+           "the finding uses.")
+    given = {name for name, _ in question.ways_out}
+    if inputs := [name for name, kind in question.parameters if kind == "Ptr" and name not in given]:
+        yield (f"Whether the call changes what {_and(inputs)} points to. The source only lets it read there, so it is "
+               "not listed as a way to hand data on.")
 
 
 _UNSIGNED = re.compile(r"\b(unsigned|size_t|uint\w*_t|uintptr_t|u?char8_t|u8|u16|u32|u64)\b")

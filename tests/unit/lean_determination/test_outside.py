@@ -12,7 +12,7 @@ from appsec_review.lean.determination.render import NotRendered, fact_question
 from appsec_review.lean.determination.result import DeterminationResult
 from appsec_review.lean.determination.statement_check import assumption_task
 from tests.unit.lean_determination.examples import FACT, FUNCTIONS, Target, claim
-from tests.unit.lean_determination.scenes import NO_UB, Scene, ensures, left_open
+from tests.unit.lean_determination.scenes import COPY, NO_UB, Scene, ensures, left_open
 
 R = V.UndecidedReason
 RECV_TYPE = "i64 (i32, ptr, i64, i32)"
@@ -349,7 +349,8 @@ def test_reading_warns_about_an_answer_that_never_varies(text: str, warned: bool
     ("CWE-415", "returns; requires writable(arg2, 1)", False),
 ])
 def test_fault_can_be_a_call_that_the_assumption_does_not_cover(rule: str, text: str, possible: bool) -> None:
-    result = calling(text).freeze(claim(Target(), cwe=rule, hint=None))
+    scene = Scene.of(parameters=COPY[:2], outside={"recv": (RECV_TYPE, text)})
+    result = scene.freeze(claim(Target(), cwe=rule, hint=None))
     assert isinstance(result, FrozenProposition) is possible
     if isinstance(result, DeterminationResult):
         assert result.undecided_reason is R.PROPERTY_NOT_EXPRESSIBLE

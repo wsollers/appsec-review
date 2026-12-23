@@ -102,6 +102,9 @@ _BROKEN = {"writable": _BAD_POINTER | {_K.OUT_OF_BOUNDS_WRITE}, "readable": _BAD
            **dict.fromkeys(("initialized", "plain", "terminated", "lacks"),
                            _BAD_POINTER | {_K.OUT_OF_BOUNDS_READ, _K.UNINITIALIZED_READ}),
            **dict.fromkeys(_ORIGINS, _BAD_POINTER), "from_heap": _BAD_POINTER}
+# The facts that are false, or have no value, where memory was never set.
+_READS_SET = frozenset({"initialized", "plain", "terminated", "lacks", "strlen", "same", "ptr",
+                        *(f"{sign}{bits}" for sign in "iu" for bits in (8, 16, 32, 64))})
 
 
 def ends_program(statement: str) -> bool:
@@ -224,6 +227,19 @@ class Outside:
     def helpers(self) -> tuple[str, ...]:
         return (*dict.fromkeys("taken'" if when is None else "takenIf'" for _, _, when in self.changes), *(("released'",) if self.releases is not None else ()),
                 *(("grown'",) if self.creates else ()))
+
+    @property
+    def unclear(self) -> tuple[str, ...]:
+        """The pointers for which nothing tells whether the memory they lead to has to be set.
+
+        A range that the function changes counts as one it writes. One that is only ``writable`` does not.
+        """
+        needed = required(self.covered) if self.covered is not None else []
+        said = [*(row for need in needed for row in need.walk() if row.op == "fact" and row.name in _READS_SET),
+                *(row for row in needed if row.op == "=" and any(side.op == "null" for side in row.args)),
+                *(start for start, _, _ in self.changes), *(() if self.releases is None else (self.releases,))]
+        named = {name for row in said for name in parameters_of(row)}
+        return tuple(name for name, kind in self.signature.parameters if kind == "Ptr" and name not in named)
 
     @property
     def detects(self) -> frozenset[ModelErrorKind]:

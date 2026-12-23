@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from appsec_review.lean.determination import vocabulary as V
+from appsec_review.lean.determination.expressions import Scope, condition, situations, truth
 from appsec_review.lean.determination.proposition import Property
 from appsec_review.lean.determination.render import NotRendered
 from tests.unit.lean_determination.examples import ROOT, Target, claim, lead
@@ -171,6 +172,14 @@ def test_every_way_past_a_repeated_condition_is_checked_and_named(text: str, cas
     row, scene = claim(Target(), cwe="CWE-20", hint=None), Scene.of(*NEEDS)
     assert f"def situations : Nat := {cases}\n" in scene.statement(ensures(text)).source
     assert any(line.startswith(warned) for line in scene.reading(row, scene.frozen(row, ensures(text))).warnings)
+
+
+def test_part_about_only_the_outer_index_stays_with_its_index() -> None:
+    term = condition("every(i, 8, every(j, 8, i < j → ptr(p + 8 * i) = null ∨ ptr(p + 8 * i) ≠ ptr(p + 8 * j)))",
+                     Scope((("p", "Ptr"),)))
+    assert situations(term)
+    for case in situations(term):
+        assert truth(case)
 
 
 def test_reading_says_which_inputs_a_distance_leaves_out() -> None:

@@ -13,12 +13,14 @@ returns the proposition. It refuses a choice whose proof would leave room for th
 * a stop of the program as a proper end, for a claim that a stop could confirm, or that mentions one
 * another program as a proper end, for a claim that could be about what gets started
 * a release by a function outside the model, for a claim that could be about the wrong way to release
+* a function that can hand on data that was never set, for a claim about such data, unless the property says
+  that the data is set. The model reports such data where it is used, not where it is copied
 
 An explanation says what to change, so it can be given back to whoever chose.
 """
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 import re
 from types import MappingProxyType
@@ -27,7 +29,7 @@ from .acceptance import undecided
 from .claims import Claim, PropertyHint
 from .component import ComponentContract
 from .dependencies import proposition_dependencies
-from .expressions import Term, has_input, has_output, show
+from .expressions import Sort, Term, alternatives, has_input, has_output, reached_through, required, show
 from .identity import Agent
 from .inventory import CallGraph
 from .model import ModelFunction, ModelManifest, assumption_index, check_manifest
@@ -120,6 +122,27 @@ _ORIGIN = re.compile("|".join((
 _TWICE = re.compile(r"\bdouble[- ](?:free|release|delete|close)|\btwice\b|\bsecond (?:time|free|release|call)\b"
                     r"|\balready (?:been )?(?:freed|released|deleted|closed)\b", re.I)
 _TWICE_RULES = frozenset({"CWE-415", "CWE-1341", "cpp/double-free"})
+# Rules about data that was never set, and one that is only about it if the words say so.
+_ABOUT_UNSET = frozenset({"CWE-456", "CWE-457", "CWE-824", "CWE-908", "CWE-909",
+                          "cpp/conditionally-uninitialized-variable", "cpp/uninitialized-local"})
+_MAYBE_UNSET = "CWE-665"
+_HOW = (r"(?:(?:be|been|being|get|gets|fully|properly|correctly|always|ever|yet|completely|entirely|explicitly|first|"
+        r"necessarily|all|actually|otherwise|previously|even|itself|securely|safely|the|its|this|that|any|every) )*")
+_SET = r"(?:initiali[sz]\w*|zero(?:e[ds]|ing)?|clear(?:s|ed|ing)?|fill(?:s|ed|ing)?|populat\w+|assign(?:s|ed|ing)?|memset)"
+_UNSET = re.compile("|".join((
+    r"\b(?:un|non)-?init\w*|\bun-?(?:set|written|filled|assigned|populated|zeroed|cleared)\b",
+    rf"(?:\bnot|\bnever|\bcannot|n't) {_HOW}(?:{_SET}|written|writes?|set)\b",
+    rf"\b(?:without|fail(?:s|ed|ing)? to|forg[eo]t(?:s|ting)? to|omit\w*|skip\w*) {_HOW}(?:{_SET}|sett?(?:ing)?|writ(?:e|ing))\b",
+    r"\b(?:before|no|missing|lack\w*|incomplete|partial(?:ly)?) (?:\w+ ){0,3}(?:initiali[sz]\w*|zeroing|memset)\b")), re.I)
+# Memory that was released is called these things as well, and any use of it is an error.
+_GARBAGE = re.compile(r"\bgarbage\b|\bindeterminate\b|\bundefined (?:values?|bytes?|contents?|data|memory)\b", re.I)
+# Data from an earlier use was set once, so being set does not tell it from the right data.
+_LEFT_OVER = re.compile("|".join((
+    r"\b(?:stale|left-?over|residual) (?:(?!pointer|reference|iterator|handle)\w+ ){0,2}"
+    r"(?:data|bytes?|memory|contents?|stack|heap|values?)\b",
+    r"\b(?:previous|earlier|prior) (?:\w+(?:'s|')? ){0,2}(?:data|bytes?|memory|contents?|payload)\b",
+    r"\b(?:from|of) (?:the |an? )?(?:previous|earlier|prior|last) (?:\w+ )?(?:packet|datagram|request|message|call|"
+    r"connection|session|client|user|player|allocation|frame)s?\b")), re.I)
 # In practice these do nothing but stop the program, so another way to stop it does not answer them.
 _ONLY_STOPS = frozenset({ModelErrorKind.NULL_DEREFERENCE, ModelErrorKind.DIVISION_BY_ZERO})
 _TURNED = MappingProxyType({"=": "=", "≥": "≤", "≤": "≥"})
@@ -159,20 +182,37 @@ def templates_for(claim: Claim) -> tuple[PropertyTemplate, ...]:
     rule = rule_of(claim)
     if rule is not None and rule in _NOT_HONEST:
         raise NotRendered(UndecidedReason.RULE_NOT_MAPPED, f"{rule} has no template: {_NOT_HONEST[rule]}", rule)
-    hint = claim.hint or hint_for(claim.alert.rule_id if claim.alert is not None else None, claim.cwe)
+    rows, unset = _by_rule(claim), _why_unset(claim) is not None
+    if not rows and not unset:
+        raise NotRendered(UndecidedReason.RULE_NOT_MAPPED, f"{rule} has no template" + (
+            " unless the claim says that something is not initialized" if rule == _MAYBE_UNSET else ""), rule)
+    return _with_postcondition(rows) if unset or _why_left_over(claim) is not None else rows
+
+
+def _hint(claim: Claim) -> PropertyHint | None:
+    return claim.hint or hint_for(claim.alert.rule_id if claim.alert is not None else None, claim.cwe)
+
+
+def _by_rule(claim: Claim) -> tuple[PropertyTemplate, ...]:
+    """The templates that answer the rule of the claim, or all of them if it has no rule."""
+    hint = _hint(claim)
     if hint is None:
-        if rule is not None:
-            raise NotRendered(UndecidedReason.RULE_NOT_MAPPED, f"{rule} has no template", rule)
-        return tuple(PropertyTemplate)
+        return tuple(PropertyTemplate) if rule_of(claim) is None else ()
     if PropertyTemplate.POSTCONDITION in hint.templates:
         return tuple(row for row in hint.templates if row is not PropertyTemplate.NO_UNDEFINED_BEHAVIOR)
     return hint.templates
+
+
+def _with_postcondition(rows: tuple[PropertyTemplate, ...]) -> tuple[PropertyTemplate, ...]:
+    return tuple(dict.fromkeys((*(rows or (PropertyTemplate.NO_UNDEFINED_BEHAVIOR,)), PropertyTemplate.POSTCONDITION)))
 
 
 def _freeze(claim: Claim, choice: Choice, contract: ComponentContract, manifest: ModelManifest,
             graph: CallGraph) -> FrozenProposition:
     _same_snapshot(claim, contract, manifest, graph)
     allowed = templates_for(claim)
+    if _why_unset(claim, choice.derived_failure) or _why_left_over(claim, choice.derived_failure):
+        allowed = _with_postcondition(allowed)
     if claim.statement is None and choice.derived_failure is None:
         raise NotRendered(UndecidedReason.NO_CLAIMED_FAILURE,
                           "the claim names no failure, and none was chosen for it in derived_failure")
@@ -198,6 +238,7 @@ def _freeze(claim: Claim, choice: Choice, contract: ComponentContract, manifest:
     for question in questions:
         _check_started(claim, choice, question)
         _check_origin(claim, choice, kinds, question)
+        _check_unset(claim, choice, kinds, question)
     claimed = _claimed_functions(claim, graph)
     covered = {row.key: row for item in versions.function_ids for row in manifest.closure(item)}
     _check_reached(claimed, versions, covered, contract, manifest, graph)
@@ -320,12 +361,128 @@ def _check_origin(claim: Claim, choice: Choice, kinds: tuple[ModelErrorKind, ...
         "what it releases came from the function that belongs to it", releasing[0].assumption_id)
 
 
+def _why_unset(claim: Claim, derived_failure: str | None = None) -> str | None:
+    """What makes the claim one about data that was never set, or None."""
+    rule = rule_of(claim)
+    if not _by_rule(claim) and rule not in _ABOUT_UNSET and rule != _MAYBE_UNSET:
+        return None
+    if about := sorted({row for row in (rule, claim.cwe) if row is not None} & _ABOUT_UNSET):
+        return f"{about[0]} is about data that was never set"
+    text = _words(claim, derived_failure)
+    said = _UNSET.search(text) or (None if _is_about_released(claim) else _GARBAGE.search(text))
+    return None if said is None else f"the claim says {said[0]!r}, so it could be about data that was never set"
+
+
+def _why_left_over(claim: Claim, derived_failure: str | None = None) -> str | None:
+    """What makes the claim one about data that an earlier use left in memory, or None."""
+    said = None if _is_about_released(claim) else _LEFT_OVER.search(_words(claim, derived_failure))
+    return None if said is None else (
+        f"the claim says {said[0]!r}, so it could be about data that an earlier use left there")
+
+
+def _is_about_released(claim: Claim) -> bool:
+    hint = _hint(claim)
+    return hint is not None and bool({ModelErrorKind.DANGLING_POINTER, ModelErrorKind.INVALID_FREE} & {*hint.error_kinds})
+
+
+def _check_unset(claim: Claim, choice: Choice, kinds: tuple[ModelErrorKind, ...], question: Question) -> None:
+    """The model reports data that was never set where it is used, not where it is copied.
+
+    So for a claim about such data, a function that can hand memory on needs a property that says the data is
+    set. It may say nothing else that the claim does not, because a false property confirms the claim.
+    """
+    function = question.function
+    old, why = _why_left_over(claim, choice.derived_failure), _why_unset(claim, choice.derived_failure)
+    if why is None and ModelErrorKind.UNINITIALIZED_READ in kinds:
+        why = "the claim is taken to report data that was never set"
+
+    def refused(because: str, what: str, subject: str = function.function_id) -> NotRendered:
+        return NotRendered(UndecidedReason.UNSET_DATA_NOT_COVERED, f"{because}. {what}", subject)
+
+    template, ways = choice.property.template, dict(question.ways_out)
+    ensures = question.term("ensures") if template is PropertyTemplate.POSTCONDITION else None
+    if old is not None and (template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR
+                            or ensures is not None and _says_set(ensures, {*ways}, lambda row: False)):
+        raise refused(old, "Such data counts as set, so neither no_undefined_behavior nor initialized(...) tells it from "
+                           "the right data. Use postcondition and say what the bytes or the result have to be")
+    if why is None:
+        return
+    for row in question.outside:
+        if row.unclear:
+            raise refused(why, f"{function.qualified_name} can pass data on through {' and '.join(row.unclear)} of "
+                               f"{row.symbol}, which is outside the model, and the contract does not say whether the data "
+                               "there has to be set. Its clause 'requires' can say so, for example with initialized(...)",
+                          row.assumption_id)
+    if not ways:
+        if ensures is not None and old is None and PropertyTemplate.POSTCONDITION not in _by_rule(claim):
+            raise refused(why, f"{function.qualified_name} has nothing through which it could hand memory to its caller, "
+                               "so only a use of the data matters. Use no_undefined_behavior")
+        return
+    through, signs = " or ".join(ways.values()), _WRAPAROUND.get(rule_of(claim) or "")
+    if ensures is None:
+        raise refused(why, "The model reports such data where it is used, not where it is copied, and "
+                           f"{function.qualified_name} can hand memory to its caller through {through}. Use postcondition "
+                           "and say that the bytes the finding is about are set after the call, as in "
+                           "result.toInt = 0 → initialized(<place>, <size>)")
+    if not _says_set(ensures, {*ways}, lambda row: old is not None or signs is not None and _is_exact(row, signs)):
+        raise refused(why, "ensures has to say that the bytes the finding is about are set after the call, with "
+                           f"initialized(<place>, <size>), a place reached through {through}, and a size above 0. Only a "
+                           "condition on what the call returned or stored, such as an error code, or a null test of a "
+                           "pointer on the way to that place may excuse it. It may claim nothing else, because the finding "
+                           f"would count as confirmed if that were false. This does not fit: {show(ensures, False)}")
+
+
+def _says_set(term: Term, ways: set[str], also: Callable[[Term], bool]) -> bool:
+    """Whether the condition says that bytes the caller can reach are set, and nothing else but what ``also`` allows."""
+    if term.op == "∧":
+        rows = [(row, _says_set(row, ways, also)) for row in required(term)]
+        return any(done for _, done in rows) and all(done or also(row) for row, done in rows)
+    if term.op == "→":
+        return (all(_excuses(row, "≠", term.args[1], ways) for row in required(term.args[0]))
+                and _says_set(term.args[1], ways, also))
+    if term.op == "∨":
+        rows = [(row, _says_set(row, ways, also)) for row in alternatives(term)]
+        return any(done for _, done in rows) and all(done or _excuses(row, "=", term, ways) for row, done in rows)
+    if term.op == "every":
+        return _says_set(term.args[0], ways, also)
+    if term.op != "fact" or term.name != "initialized" or term.before:
+        return False
+    place, size = term.args
+    return _is_handed_on(place, ways) and not (size.op == "number" and size.value < 1)
+
+
+def _is_handed_on(place: Term, ways: set[str]) -> bool:
+    *_, start = reached_through(place)
+    return start.op == "result" or start.name in ways
+
+
+def _excuses(row: Term, sign: str, what: Term, ways: set[str]) -> bool:
+    """Whether bytes may stay unset in this case: the call reports it, or a pointer that leads to them is null.
+
+    A report is a value. Facts such as terminated(...) are none, because they can be false only for data that was
+    never set. A value stored where the function only reads is the caller's own.
+    """
+    facts = [item for item in row.walk() if item.op == "fact"]
+    if (has_output(row) and not has_input(row)
+            and all(item.sort is not Sort.CONDITION and item.args and _is_handed_on(item.args[0], ways) for item in facts)):
+        return True
+    if row.op != sign or not any(side.op == "null" for side in row.args):
+        return False
+    places = [item.args[0] for item in what.walk() if item.op == "fact" and item.name == "initialized"]
+    return bool(places) and all(any(side in reached_through(place) for side in row.args) for place in places)
+
+
 def _said(claim: Claim, choice: Choice) -> tuple[str | None, PropertyHint | None, str]:
     """The rule of the claim, the failure that rule names if it names one, and all words that say what is claimed."""
     alert, rule = claim.alert, rule_of(claim)
     hint = None if rule in _NAMES_NO_FAILURE else hint_for(alert.rule_id if alert is not None else None, claim.cwe)
-    return rule, hint, " ".join(filter(None, (
-        claim.title, claim.statement, choice.derived_failure, (claim.property_class or "").replace("_", " "),
+    return rule, hint, _words(claim, choice.derived_failure)
+
+
+def _words(claim: Claim, derived_failure: str | None) -> str:
+    alert = claim.alert
+    return " ".join(filter(None, (
+        claim.title, claim.statement, derived_failure, (claim.property_class or "").replace("_", " "),
         *(() if alert is None else (alert.rule_name, alert.rule_id.replace("-", " ").replace("/", " "))))))
 
 
@@ -347,14 +504,16 @@ def _same_snapshot(claim: Claim, contract: ComponentContract, manifest: ModelMan
 
 def _claimed_kinds(claim: Claim, choice: Choice) -> tuple[ModelErrorKind, ...]:
     """The faults that confirm the claim. A rule that names them leaves nothing to choose."""
-    hint = claim.hint or hint_for(claim.alert.rule_id if claim.alert is not None else None, claim.cwe)
+    hint, rule = _hint(claim), rule_of(claim)
     chosen = tuple(sorted(set(choice.claimed_error_kinds)))
-    if hint is not None:
-        if chosen and set(chosen) != set(hint.error_kinds):
+    if hint is not None or rule is not None:
+        # A rule without an entry gets here only if the claim is about data that was never set.
+        fixed = hint.error_kinds if hint is not None else (ModelErrorKind.UNINITIALIZED_READ,)
+        if chosen and set(chosen) != set(fixed):
             raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
-                              f"{hint.basis} reports {', '.join(hint.error_kinds) or 'no fault of the model'}, "
-                              f"not {', '.join(chosen)}")
-        chosen = tuple(sorted(set(hint.error_kinds)))
+                              f"{hint.basis if hint is not None else rule} reports "
+                              f"{', '.join(fixed) or 'no fault of the model'}, not {', '.join(chosen)}")
+        chosen = tuple(sorted(set(fixed)))
     if not chosen and choice.property.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR:
         raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
                           "claimed_error_kinds has to name the fault that the claim reports")

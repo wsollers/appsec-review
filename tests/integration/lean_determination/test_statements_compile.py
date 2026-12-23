@@ -113,6 +113,14 @@ def Model.t.marks.run (p : Ptr) (n : BitVec 64) (out : Ptr) (cap : BitVec 64) : 
   else if n == 9#64 then Libc.abort (site 4)
   else pure 0#32
 """, "[]"),
+    # Sends a struct of which only the first half was ever written.
+    "hollow": ("""
+def Model.t.hollow.run (p : Ptr) (n : BitVec 64) (out : Ptr) (cap : BitVec 64) : M (BitVec 32) := do
+  let reply ← alloca 8 4
+  storeInt 4 reply 7#32 4 (site 0)
+  Libc.memcpy out reply 8#64 none none (site 1)
+  pure 0#32
+""", "[]"),
     "ends": ("""
 def Model.t.ends.run (p : Ptr) (n : BitVec 64) (out : Ptr) (cap : BitVec 64) : M (BitVec 32) :=
   Libc.noreturn "assert_failed" (site 0)
@@ -130,6 +138,7 @@ REJECTS = Scene.of("n.toNat > 0 → plain(p, n.toNat)", "writable(out, 1)", para
 STOPS = Property(T.NO_UNDEFINED_BEHAVIOR, may_abort=True)
 ASSERTS = Scene.of("n.toNat > 0 → plain(p, n.toNat)", "writable(out, 1)", model="Model.t.asserts").ending("assert_failed")
 MARKS = Scene.of("n.toNat > 0", "plain(p, n.toNat)", "writable(out, 1)", model="Model.t.marks").ending("assert_failed")
+HOLLOW = Scene.of("writable(out, 8)", model="Model.t.hollow")
 LEFT = "distance(ptr(r), ptr(r + 8))"
 
 
@@ -199,6 +208,9 @@ STATEMENTS = {
         T.GUARDED_EFFECT, effect="result.toInt = 5 ∨ u8(out) = 7", guard="n.toNat = 2", may_abort=True)),
     "ENDSMADE": MARKS.statement(Property(T.BOUNDED_OUTPUT, measure="allocated()", bound="100", may_abort=True)),
     "ENDSONLY": Scene.of(parameters=COPY, model="Model.t.ends").ending("assert_failed").statement(STOPS),
+    "QUIET": HOLLOW.statement(NO_UB),
+    "FILLED": HOLLOW.statement(ensures("result.toInt = 0 → initialized(out, 8)")),
+    "PARTLY": HOLLOW.statement(ensures("result.toInt = 0 → initialized(out, 4)")),
     "BOTH": Scene.of(*NEEDS, model="Model.t.checked").compiled_twice(
         needs=(), model_symbol="Model.t.unchecked.run").statement(NO_UB),
     "MIXED": ASSERTS.compiled_twice(needs=NEEDS, model_symbol="Model.t.checked.run", assumption_ids=()).statement(STOPS),
@@ -410,6 +422,13 @@ example : ¬ ENDSONLY.exercised := by
   intro h
   obtain ⟨_, _, _, _, _, _, _, h⟩ := h 0 (by decide)
   exact h.2.elim
+
+-- Copying data that was never set is no error. Only a statement about the copy finds it.
+def reply : Mem := mem [bytes [], bytes [0, 0, 0, 0, 0, 0, 0, 0]]
+example : FILLED.Allowed reply (P 0) 0#64 (P 1) 8#64 := by decide
+example : QUIET.Holds 0 reply (P 0) 0#64 (P 1) 8#64 := by decide
+example : PARTLY.Holds 0 reply (P 0) 0#64 (P 1) 8#64 := by decide
+example : ¬ FILLED.Holds 0 reply (P 0) 0#64 (P 1) 8#64 := by decide
 
 -- Each compiled version has its own inputs and outcome. A failure in one of them breaks the statement.
 example : BOTH.Version0.Holds 0 real (P 0) 4#64 (P 1) 3#64 := by decide

@@ -823,6 +823,19 @@ def required(term: Term) -> list[Term]:
     return _parts(term, "∧")
 
 
+def alternatives(term: Term) -> list[Term]:
+    """The conditions of which one has to hold for this one to hold."""
+    return _parts(term, "∨")
+
+
+def reached_through(place: Term) -> Iterator[Term]:
+    """The place, the pointer it is counted from, where that was stored, and so on to a parameter or the result."""
+    yield place
+    while place.args:
+        place = place.args[0]
+        yield place
+
+
 def required_each(term: Term) -> Iterator[Term]:
     """The same, with what holds for each index of an ``every``. It is there at least once."""
     for row in required(term):
@@ -948,7 +961,9 @@ def _table(term: Term, choices: dict[object, tuple[int, ...]]) -> Callable[[dict
 
 
 def _is_computable(term: Term) -> bool:
-    return all(row.op in ("index", "number", "every") or row.op in _LEVEL and row.sort is not P for row in term.walk())
+    """Whether the value follows from the term alone, without an index of an ``every`` around it."""
+    return not indices(term) and all(
+        row.op in ("index", "number", "every") or row.op in _LEVEL and row.sort is not P for row in term.walk())
 
 
 def _computed(term: Term, known: dict[str, int]) -> int:
