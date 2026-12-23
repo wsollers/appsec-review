@@ -83,6 +83,34 @@
       "sha256": "851c85e0b08fe07833b7123cd29046c759248371cdb521604c02fd0a09f89bf0"
     }
   ],
+  "required_commits": [
+    {
+      "commit": "e411602b97f819da5090dfd22afd826814b34ba0"
+    },
+    {
+      "commit": "def54427ba3b0bd131cb870840cc9cceff7a85c1"
+    },
+    {
+      "commit": "2cf19a1cb3f7befea9122e0e12947648e770d1ba"
+    },
+    {
+      "commit": "f6e148ac6e8a8bb903fae63fc463aaff5e833589"
+    },
+    {
+      "commit": "4386ab2a3f635aa9951587b246f9e0ed9ef90f84"
+    },
+    {
+      "commit": "384f27476aa62d543f54cf74daeceeb6e2a5d4db"
+    },
+    {
+      "commit": "3e7054630bd8519c8487fc946ad7babdaf3f2b2c"
+    },
+    {
+      "commit": null,
+      "target": "ddnet",
+      "still_missing": "the fix for job_project_build, which can't handle DDNet's build files yet"
+    }
+  ],
   "exposures": [
     {
       "list_id": "smoke-cpp-r0",

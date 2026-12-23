@@ -8,8 +8,10 @@ import pytest
 from appsec_review.lean.determination import stated
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.expressions import condition, lean_condition
+from appsec_review.lean.determination.model import ModelVariable
 from appsec_review.lean.determination.proposition import Property
 from appsec_review.lean.determination.vocabulary import PropertyTemplate
+from tests.unit.lean_determination.boxes import box
 from tests.unit.lean_determination.scenes import NO_UB, Scene, ensures
 from tests.unit.lean_determination.test_smoke_contracts import contracts, scope
 
@@ -35,6 +37,27 @@ def test_every_condition_is_read_in_a_long_statement_and_in_each_version() -> No
     assert "def Allowed18 " in stated.text_of(statement, f"{space}.Version0")
     assert (len(first.allowed), first.unread, len(second.allowed), second.unread) == (19, (), 1, ())
     assert first.parameters == second.parameters == {"n": "BitVec 32", "out": "CxxModel.Ptr"}
+
+
+def test_only_what_a_call_is_given_counts_as_a_parameter() -> None:
+    """The meaning of a library's objects comes before the memory."""
+    statement = Scene.of("box(b)", parameters=(("b", "Box *", "Ptr"),), result="Unit").using(box()).statement(NO_UB)
+    said = stated.read(statement, statement.constant.rpartition(".")[0])
+    assert "(library_box" in statement.source and said.parameters == {"b": "CxxModel.Ptr"}
+
+
+def test_an_address_of_a_variable_is_read_but_not_that_of_errno() -> None:
+    """A case has the contents of each variable, but not of ``errno``."""
+    needs = "i32(variable(tries@src/a-1.cpp)) = 7", "plain(variable(tries@src/a-1.cpp) + 1, 2)", "i32(errno) = 7"
+    scene = Scene.of(*needs, parameters=OUT, result="Unit", variables=(
+        ModelVariable("tries@src/a-1.cpp", "tries", "int", 4, False),))
+    statement = scene.statement(NO_UB)
+    said = stated.read(statement, statement.constant.rpartition(".")[0])
+    assert (len(said.allowed), len(said.unread)) == (2, 1) and "errno" in said.unread[0]
+
+    def leaves(t: stated.Node) -> set[tuple[str, object]]:
+        return {(t.op, t.value)} if not t.args else {x for a in t.args for x in leaves(a)}
+    assert all(("variable", "tries@src/a-1.cpp") in leaves(t) for t in said.allowed)
 
 
 @pytest.mark.parametrize("old, new", (("readable'", "odd'"), ("8", "8 - 2 - 1"), ("8", "other")))

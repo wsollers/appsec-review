@@ -9,23 +9,27 @@ A contract does not always say how the parts of a library object belong together
 program could have would make a failure look real. So the types decide what may change:
 
 * A number can take any value, a ``bool`` only 0 and 1, and an enumeration only its enumerators.
-* A pointer can only lead to an object of its own type that the input already has.
+* A pointer can only lead to an object of its own type that the input already has. One to a function
+  can only become null. Pointers to virtual tables stay as generated, and so do ``std::function``
+  objects and structures that arrive in a register.
 * Only plain arrays of numbers grow. The characters of a ``std::string`` and the numbers in a
   ``std::vector`` can change, and their count changes together with everything that records it. The other
-  links and counts of library objects stay as generated, and so do variables.
+  links and counts of library objects stay as generated.
+* A variable of the program can change like an object of its type, but not its size, and no pointer is led to
+  it. One without a debug type stays as generated.
 """
 
 from __future__ import annotations
 
 import random
-from collections.abc import Iterator, Sequence
+from collections.abc import Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from functools import cached_property
 from math import log2
 from typing import Any
 
 from ..compare.inputs import NODE_LINKS, Buffer, Case
-from ..compare.variables import places
+from ..compare.variables import PREFIX, places
 from ..extract.debuginfo import NoTypeInfo, Parameter, sizeof, strip
 from ..extract.llir import Module
 from .stated import Node, Stated
@@ -35,6 +39,7 @@ LARGEST = 1 << 16
 #: How often a case is changed at most, and how many terms are evaluated for that.
 STEPS, WORK = 60, 20_000
 
+#: A buffer and a place in it. A function or a constant has a number below that of a null pointer.
 Pointer = tuple[int, int]
 NULL: Pointer = (-1, 0)
 #: What a byte of an object belongs to: nothing, a number, or something that only changes as a whole.
@@ -90,9 +95,7 @@ class Types:
         elif tag == "DW_TAG_enumeration_type":
             yield Cell(0, size, "enum", values=tuple(int(e.get("value", 0)) % (1 << 8 * size) for e in members))
         elif tag in LINKED:
-            to, target = strip(m, d.get("baseType"))
-            code = target is not None and target["tag_"] == "DISubroutineType"
-            yield Cell(0, size, "fixed" if code else "pointer", to, nullable=tag == LINKED[0])
+            yield Cell(0, size, "pointer", strip(m, d.get("baseType"))[0], nullable=tag == LINKED[0])
         elif tag == "DW_TAG_array_type":
             base = d.get("baseType")
             each = self.size(base)
@@ -113,14 +116,16 @@ class Types:
             yield Cell(0, size, "tree", self.held(d, 1))
         elif name.startswith("_Rb_tree_node<"):
             yield Cell(0, size, "node", self.held(d, 0))
-        elif d["tag_"] != "DICompositeType":
+        elif d["tag_"] != "DICompositeType" or name.startswith("function<"):
             yield Cell(0, size, "fixed")
         else:
             for e in members:
                 flags, at = str(e.get("flags", "")), int(e.get("offset", 0))
                 if e.get("tag") not in ("DW_TAG_member", "DW_TAG_inheritance") or "DIFlagStaticMember" in flags:
                     continue
-                if "DIFlagBitField" in flags:
+                if str(e.get("name", "")).startswith("_vptr"):
+                    yield Cell(at // 8, 8, "fixed")
+                elif "DIFlagBitField" in flags:
                     yield Cell(at // 8, (at % 8 + int(e["size"]) + 7) // 8, "fixed")
                 elif self.size(e.get("baseType")):
                     yield from moved(self.cells(e.get("baseType")), at // 8)
@@ -136,6 +141,10 @@ class Types:
 
 def moved(cells: Sequence[Cell], by: int) -> Iterator[Cell]:
     return (replace(c, at=c.at + by) for c in cells)
+
+
+def pointer(to: int | str, at: int) -> Pointer:
+    return (to if isinstance(to, int) else -2 - int.from_bytes(to.encode(), "little"), at)
 
 
 def number_at(b: Buffer, at: int, size: int) -> int | None:
@@ -162,16 +171,17 @@ class Layout:
 
 
 class _Walk:
-    """Follows the types from the parameters through a case."""
+    """Follows the types from the parameters and the variables through a case."""
 
-    def __init__(self, types: Types, case: Case, rows: Sequence[Parameter | None]) -> None:
+    def __init__(self, types: Types, case: Case, rows: Sequence[Parameter | None], variables: Mapping[str, int]) -> None:
         self.types, self.case, self.out = types, case, Layout()
-        self.variables = set(places(case).values())
+        stored = places(case)
+        self.unknown = {b for kind, b in stored.items() if kind not in variables}
         self.claimed: dict[int, Any] = {}
         self.torn: set[int] = set()
         copies: set[int] = set()  # the callee's own objects, which no other pointer leads to
         for row, (kind, to, _) in zip(rows, case.args, strict=False):
-            if kind != "p":
+            if kind != "p" or isinstance(to, str):
                 continue
             if row is None:
                 self.follow(None, to)
@@ -181,15 +191,18 @@ class _Walk:
                 copies.add(to)
             elif (cell := passed(types, row)) is not None and cell.kind == "pointer":
                 self.follow(cell.type, to)
+        for kind, b in stored.items():
+            if kind in variables:
+                self.follow(variables[kind], b)
         for b in self.torn:
             self.out.bytes.pop(b, None)
-        unusable = self.torn | copies
+        unusable = self.torn | copies | set(stored.values())
         self.out.arrays = [b for b in self.out.arrays if b not in unusable]
         self.out.homes = {t: [p for p in found if p[0] not in unusable] for t, found in self.out.homes.items()}
 
     def claim(self, b: int, what: Any) -> bool:
         """Whether this is the first time that something says what is in a buffer."""
-        if b in self.variables:
+        if b in self.unknown:
             return False
         if b in self.claimed:
             if self.claimed[b] != what:
@@ -199,7 +212,13 @@ class _Walk:
         self.out.bytes[b] = bytearray(len(self.case.buffers[b].data))
         return True
 
-    def follow(self, ref: int | None, b: int, library: bool = False) -> None:
+    def link(self, b: int, at: int) -> Pointer:
+        """Where the pointer that is stored there leads, or null if there is none."""
+        return pointer(*self.case.buffers[b].links.get(at, NULL))
+
+    def follow(self, ref: int | None, b: int | str, library: bool = False) -> None:
+        if isinstance(b, str) or b < 0:
+            return
         ref, _ = strip(self.types.module, ref)
         numbers = self.types.numbers(ref)
         if not self.claim(b, "numbers" if numbers else ref):
@@ -225,26 +244,25 @@ class _Walk:
 
     def place(self, ref: int | None, b: int, base: int, library: bool) -> None:
         for c in moved(self.types.cells(ref), base):
-            links = self.case.buffers[b].links
             if c.at + c.size > len(self.case.buffers[b].data):
                 continue
             self.mark(b, c.at, c.size, NUMBER if c.kind == "number" else FIXED)
             if c.kind in ("bool", "enum", "pointer"):
                 self.out.cells[b, c.at] = c
-            if c.kind == "pointer" and c.at in links:
-                self.follow(c.type, links[c.at][0], library)
+            if c.kind == "pointer":
+                self.follow(c.type, self.link(b, c.at)[0], library)
             elif c.kind == "string":
                 self.string(b, c)
             elif c.kind == "vector":
                 self.vector(b, c)
-            elif c.kind == "tree" and c.at + 16 in links:
-                self.node(links[c.at + 16][0], c.type)
+            elif c.kind == "tree":
+                self.node(self.link(b, c.at + 16)[0], c.type)
             elif c.kind == "node":
                 self.inside(b, c.at, c.type)
 
     def string(self, b: int, c: Cell) -> None:
-        count, link = number_at(self.case.buffers[b], c.at + 8, 8), self.case.buffers[b].links.get(c.at)
-        if count is None or link is None:
+        count, link = number_at(self.case.buffers[b], c.at + 8, 8), self.link(b, c.at)
+        if count is None or link[0] < 0:
             return
         if link == (b, c.at + 16) and count < 16:
             self.mark(b, c.at + 16, count, NUMBER)
@@ -257,8 +275,8 @@ class _Walk:
         self.out.cells[b, c.at + 8] = replace(c, kind="count")
 
     def vector(self, b: int, c: Cell) -> None:
-        links, each = self.case.buffers[b].links, self.types.size(c.type)
-        (to, start), (last, end), (spare, room) = (links.get(c.at + k, NULL) for k in (0, 8, 16))
+        each = self.types.size(c.type)
+        (to, start), (last, end), (spare, room) = (self.link(b, c.at + k) for k in (0, 8, 16))
         if to < 0 or start or not to == last == spare or not each or not self.claim(to, (b, c.at)):
             return
         self.out.library.add(to)
@@ -272,11 +290,13 @@ class _Walk:
             self.place(c.type, to, at, True)
 
     def node(self, b: int, item: int | None) -> None:
+        if b < 0:
+            return
         if len(self.case.buffers[b].data) == NODE_LINKS + (self.types.size(item) + 7) // 8 * 8:
             if self.claim(b, ("node", item)):
                 self.out.library.add(b)
                 self.inside(b, 0, item)
-        elif b not in self.variables:
+        elif b not in self.unknown:
             self.torn.add(b)
 
     def inside(self, b: int, at: int, item: int | None) -> None:
@@ -284,8 +304,7 @@ class _Walk:
         self.mark(b, at + NODE_LINKS, (self.types.size(item) + 7) // 8 * 8, PADDING)
         self.place(item, b, at + NODE_LINKS, True)
         for k in (16, 24):
-            if at + k in self.case.buffers[b].links:
-                self.node(self.case.buffers[b].links[at + k][0], item)
+            self.node(self.link(b, at + k)[0], item)
 
 
 def passed(types: Types, row: Parameter | None) -> Cell | None:
@@ -296,6 +315,8 @@ def passed(types: Types, row: Parameter | None) -> Cell | None:
         return None
     cells = [c for c in types.cells(row.type) if c.at == row.offset]
     if row.role == "part":
+        if row.llvm.ty[0] not in ("ptr", "int"):
+            return None
         size = 8 if row.llvm.ty[0] == "ptr" else (row.llvm.ty[1] + 7) // 8
         return next((c for c in cells if c.size == size), None)
     _, d = strip(types.module, row.type)
@@ -307,20 +328,21 @@ class Attempt:
     """One case while it changes. Buffers are copied when they are first written to."""
 
     def __init__(self, types: Types, rows: Sequence[Parameter | None], said: Stated, case: Case,
-                 known: Sequence[int], rng: random.Random) -> None:
+                 known: Sequence[int], rng: random.Random, variables: Mapping[str, int] | None = None) -> None:
         self.types, self.rows, self.said, self.known, self.rng = types, rows, said, known, rng
+        self.variables, self.stored = variables or {}, places(case)
         self.case, self.own = Case(list(case.buffers), list(case.args)), set[int]()
         self.index = {name: n for n, name in enumerate(said.parameters)}
 
     def again(self) -> Attempt:
-        other = Attempt(self.types, self.rows, self.said, self.case, self.known, self.rng)
+        other = Attempt(self.types, self.rows, self.said, self.case, self.known, self.rng, self.variables)
         if "layout" in self.__dict__:
             other.layout = self.layout
         return other
 
     @cached_property
     def layout(self) -> Layout:
-        return _Walk(self.types, self.case, self.rows).out
+        return _Walk(self.types, self.case, self.rows, self.variables).out
 
     def reshaped(self) -> None:
         self.__dict__.pop("layout", None)
@@ -369,9 +391,11 @@ class Attempt:
             return t.value
         if op == "name":
             kind, x, y = self.case.args[self.index[t.value]]
-            return (x, y) if kind == "p" else NULL if kind == "n" else x
+            return pointer(x, y) if kind == "p" else NULL if kind == "n" else x
         if op == "null":
             return NULL
+        if op == "variable":
+            return pointer(self.stored.get(kind := PREFIX + t.value, kind), 0)
         if op in ("∧", "∨"):
             return (all if op == "∧" else any)(self.value(a) for a in t.args)
         if op == "→":
@@ -407,7 +431,7 @@ class Attempt:
     def fact(self, op: str, args: list[Any]) -> Any:
         p, *rest = args
         if op == "moved":
-            return (p[0], p[1] + rest[0]) if p[0] >= 0 else NULL
+            return (p[0], p[1] + rest[0]) if p != NULL else NULL
         if op in ("readable", "writable"):
             return self.readable(p, rest[0])
         if op == "initialized":
@@ -422,7 +446,7 @@ class Attempt:
             if p[0] < 0:
                 return None
             b = self.case.buffers[p[0]]
-            return b.links.get(p[1]) or (NULL if number_at(b, p[1], 8) == 0 else None)
+            return pointer(*b.links[p[1]]) if p[1] in b.links else NULL if number_at(b, p[1], 8) == 0 else None
         if op == "length":
             return self.length(p)
         if op == "lacks":
@@ -505,6 +529,8 @@ class Attempt:
         return True
 
     def write_pointer(self, p: Pointer, to: Pointer) -> bool:
+        if to[0] < NULL[0]:
+            return False
         cell = self.layout.cells.get(p)
         if cell is not None and cell.kind == "end":
             return self.resize(p, to, self.types.size(cell.type))
@@ -537,7 +563,7 @@ class Attempt:
     def fits(self, cell: Cell, to: Pointer) -> bool:
         """Whether a pointer of this type may lead there."""
         if to[0] < 0:
-            return cell.nullable
+            return cell.nullable and to == NULL
         if self.types.numbers(cell.type):
             unit = self.types.size(cell.type) or 1
             return to[0] in self.layout.arrays and 0 <= to[1] <= self.size_of(to) and to[1] % unit == 0
@@ -763,7 +789,8 @@ class Attempt:
         rng = self.rng
         if op == "owned":
             p = self.value(args[1])
-            if p[0] not in self.layout.bytes or p[0] in self.layout.library or not self.put(args[1], (p[0], 0)):
+            if (p[0] not in self.layout.bytes or p[0] in self.layout.library or p[0] in self.stored.values()
+                    or not self.put(args[1], (p[0], 0))):
                 return False
             self.buffer(p[0]).kind = args[0].value
             return True
@@ -811,17 +838,19 @@ def mentioned(t: Node) -> set[int]:
     return {t.value} if t.op == "number" else {n for a in t.args for n in mentioned(a)}
 
 
-def repaired(case: Case, said: Stated, types: Types, rows: Sequence[Parameter | None], rng: random.Random) -> Case:
+def repaired(case: Case, said: Stated, types: Types, rows: Sequence[Parameter | None], rng: random.Random,
+             variables: Mapping[str, int] | None = None) -> Case:
     """The case after changes that make it meet the conditions of a statement, as far as that worked.
 
-    Half of the cases also aim for the limits that a confirmation has to keep.
+    Half of the cases also aim for the limits that a confirmation has to keep. ``variables`` has the debug
+    type of each variable that may change, by the kind of its buffer.
     """
     goals = [parts(said.allowed), parts(said.limits) if rng.random() < 0.5 else []]
     size = sum(t.size for part in goals for t in part)
     if not size:
         return case
     known = sorted({n for part in goals for t in part for n in mentioned(t)})
-    best = Attempt(types, rows, said, case, known, rng)
+    best = Attempt(types, rows, said, case, known, rng, variables)
 
     def wrong(state: Attempt) -> tuple[float, float]:
         first, second = (sum(state.cost(t) for t in part) for part in goals)
