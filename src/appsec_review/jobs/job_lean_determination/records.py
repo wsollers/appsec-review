@@ -1,7 +1,7 @@
-"""What the job did for every claim and every fact, with the time and model use of each step.
+"""What the jobs did for every fact and every claim, with the time and model use of each step.
 
-This document is for whoever looks at a run afterwards. No agent of a later round may be shown it,
-because it says how earlier searches ended.
+These documents are for whoever looks at a run afterwards. No agent of a later round may be shown them,
+because they say how earlier searches ended.
 """
 from __future__ import annotations
 
@@ -16,7 +16,6 @@ from appsec_review.lean.determination.identity import Cost, DocumentRef, read_co
 from appsec_review.lean.determination.rounds import RoundItem
 from appsec_review.lean.determination.vocabulary import ItemKind, Outcome, UndecidedReason
 
-ROUND_ITEMS_SCHEMA = "appsec-review/lean-determination-round-items/1"
 _LIMIT = 200_000
 
 
@@ -261,10 +260,11 @@ class ClaimRow:
 
 
 @dataclass(frozen=True, slots=True)
-class DeterminationRoundItems(Document):
-    """``preparation`` is work that no single claim or fact caused, such as compiling the models."""
+class RoundItems(Document):
+    """What both jobs say about a round.
 
-    SCHEMA: ClassVar[str] = ROUND_ITEMS_SCHEMA
+    ``preparation`` is work that no single claim or fact caused, such as compiling the models.
+    """
 
     run_id: str
     claim_set: DocumentRef
@@ -274,11 +274,9 @@ class DeterminationRoundItems(Document):
     settings_sha256: str
     preparation: Cost
     preparation_lean: LeanUse
-    facts: tuple[FactRow, ...]
-    claims: tuple[ClaimRow, ...]
 
     @classmethod
-    def from_mapping(cls, raw: Mapping[str, Any]) -> DeterminationRoundItems:
+    def _read(cls, raw: Mapping[str, Any], rows: str, kind: Any) -> Any:
         read = Fields(raw, "round_items")
         read.schema(cls.SCHEMA)
         result = cls(
@@ -286,9 +284,36 @@ class DeterminationRoundItems(Document):
             read.items("models", DocumentRef.from_mapping), read.scalars("previous_rounds", "identifier"),
             read.sha256("settings_sha256"), read_cost(read, "preparation"),
             LeanUse.from_mapping(read.take("preparation_lean"), "round_items.preparation_lean"),
-            read.items("facts", FactRow.from_mapping, limit=_LIMIT),
-            read.items("claims", ClaimRow.from_mapping, limit=_LIMIT))
+            read.items(rows, kind.from_mapping, limit=_LIMIT))
         read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class FactRoundItems(RoundItems):
+    """The facts that claims of this round rest on."""
+
+    SCHEMA: ClassVar[str] = "appsec-review/lean-fact-round-items/1"
+
+    facts: tuple[FactRow, ...]
+
+    @classmethod
+    def from_mapping(cls, raw: Mapping[str, Any]) -> FactRoundItems:
+        result = cls._read(raw, "facts", FactRow)
         unique_by(result.facts, lambda row: f"{row.contract_id}:{row.statement.id}", "round_items.facts")
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class DeterminationRoundItems(RoundItems):
+    """Every claim of this round."""
+
+    SCHEMA: ClassVar[str] = "appsec-review/lean-determination-round-items/1"
+
+    claims: tuple[ClaimRow, ...]
+
+    @classmethod
+    def from_mapping(cls, raw: Mapping[str, Any]) -> DeterminationRoundItems:
+        result = cls._read(raw, "claims", ClaimRow)
         unique_by(result.claims, lambda row: row.claim.id, "round_items.claims")
         return result

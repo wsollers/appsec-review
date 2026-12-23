@@ -183,6 +183,18 @@ def test_a_reply_stopped_at_the_output_budget_is_classified_truncated(monkeypatc
     assert raised.value.usage == {"input_tokens": 1, "output_tokens": 4000, "cache_tokens": None}
 
 
+def test_a_reply_stopped_at_the_output_budget_is_rejected_even_if_it_parses(monkeypatch) -> None:
+    text = json.dumps(VALUE) + "\n\nOn reflection, the second recipe is wrong. Corrected:\n"
+    stdout = json.dumps({"type": "result", "subtype": "success", "is_error": False, "stop_reason": "max_tokens",
+                         "usage": {"input_tokens": 1, "output_tokens": 4000}, "result": text})
+    assert parse_model_payload(stdout, SCHEMA) == VALUE
+    with pytest.raises(ModelOutputError) as raised:
+        _send_with_stdout(monkeypatch, stdout)
+    assert raised.value.failure_class == "truncated_output" and raised.value.stop_reason == "max_tokens"
+    assert raised.value.usage == {"input_tokens": 1, "output_tokens": 4000, "cache_tokens": None}
+    assert raised.value.rejected_output == text
+
+
 @pytest.mark.parametrize("envelope", [
     {"stop_reason": "refusal", "is_error": False, "subtype": "success"},
     {"stop_reason": "end_turn", "is_error": True, "subtype": "success"},

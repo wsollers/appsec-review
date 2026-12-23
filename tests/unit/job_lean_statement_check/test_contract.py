@@ -11,6 +11,7 @@ import pytest
 from appsec_review.jobs.job_lean_statement_check import JOB_ID
 from appsec_review.jobs.job_lean_statement_check.settings import StatementCheckSettings
 from appsec_review.lean.contracts import validate_lean_document
+from appsec_review.lean.determination.vocabulary import FailureClass
 from appsec_review.orchestration.topology import wave1_dependencies
 from appsec_review.runtime.registry import builtin_registry
 
@@ -43,3 +44,7 @@ def test_the_example_answers_have_the_format_the_checker_must_use() -> None:
     assert {row["answer"] for row in examples} == {"cannot_tell", "no", "yes"}
     for row in examples:
         assert not list(validate_lean_document("statement-check-answer.schema.json", row, ROOT))
+    skill = (ROOT / "pipeline" / "skills" / "lean-failure-classes" / "SKILL.md").read_text("utf-8")
+    [example] = [json.loads(row) for row in re.findall(r"```json\n(.*?)\n```", skill, re.DOTALL)]
+    assert not list(validate_lean_document("failure-classes-answer.schema.json", example, ROOT))
+    assert set(example["failure_classes"]) <= set(FailureClass)

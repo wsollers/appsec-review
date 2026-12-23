@@ -1096,6 +1096,23 @@ def compile_request_response_contract(request: Any) -> dict[str, Any]:
         )
         return ResponseContract(schema, None, role, expected_format, enums, invariants).to_dict()
 
+    # The kinds of failure that the text of one finding reports
+    if schema == "appsec-review/failure-classes-answer/1":
+        expected_format = {
+            "required": ["schema", "reason", "failure_classes"],
+            "additionalProperties": False,
+            "skeleton": {
+                "schema": schema,
+                "reason": "<what goes wrong according to the text, and which class each of those is>",
+                "failure_classes": ["<failure_class>"],
+            },
+        }
+        invariants = (
+            "Exact closed top-level keys `{schema, reason, failure_classes}`, with `reason` a non-empty string of at most 4000 characters.",
+            "`failure_classes` holds only names from `choose_from`, each at most once. It is an empty list if the text reports no failure at all.",
+        )
+        return ResponseContract(schema, None, role, expected_format, {}, invariants).to_dict()
+
     # 14. The statement that answers one finding; application code renders the Lean text
     if schema == "appsec-review/lean-statement-choice/1":
         enums = _load_schema_enums("lean/lean-statement-choice.schema.json")

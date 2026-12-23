@@ -1,7 +1,7 @@
 """The formalization scorer follows the published evaluation plan. All data here is made up."""
 from __future__ import annotations
 
-from dataclasses import replace
+from dataclasses import asdict, replace
 import hashlib
 import json
 from pathlib import Path
@@ -13,7 +13,7 @@ from appsec_review.interchange import GapCode, ProducerStatus
 from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.acceptance import undecided as without_answer
 from appsec_review.lean.determination.bundle import save_bundle
-from appsec_review.lean.determination.claims import SourceLocation
+from appsec_review.lean.determination.claims import Claim, SourceLocation
 from appsec_review.lean.determination.component import ExternalAssumption, FactKeepers
 from appsec_review.lean.determination.dependencies import Grounds
 from appsec_review.lean.determination.identity import Cost, Dependency, OutsideSource
@@ -485,6 +485,63 @@ def test_lead_is_also_shown_where_a_tool_could_read_the_code() -> None:
         "pipeline": 40, "best_non_lean": 25, "cbmc": 25, "esbmc": 25, "sanitizers": 40}
 
 
+def untested(rows: list[Case], *which: int, tools: tuple[str, ...] = ("cbmc", "esbmc", "sanitizers")) -> list[Case]:
+    """The same cases, where the chosen ones got no harness for these tools."""
+    return [replace(row, answers={**row.answers, **{
+        name: Answer(row.label.finding_id, "not_tested", "blocked") for name in tools}}) if index in which else row
+        for index, row in enumerate(rows)]
+
+
+def test_a_finding_a_tool_never_tested_is_not_one_it_left_undecided() -> None:
+    [row] = untested([case(False, pipeline=says_refuted(), cbmc=says_refuted(), esbmc=says_refuted(),
+                           sanitizers=undecided())], 0, tools=("esbmc",))
+    # One tool's result does not stand for the combined check when another could not be tried.
+    assert [outcome_of(row, name, unasked=True) for name in ("cbmc", "esbmc", COMBINED)] == [
+        "refuted", "not_tested", "not_tested"]
+    [shown] = [view["methods"] for view in views([row], 0, ("pipeline", "cbmc", "esbmc", COMBINED))
+               if (view["view"], view["labels"]) == ("in scope", "certain")]
+    assert {name: (part["findings"], part["not_tested"], part["undecided"]) for name, part in shown.items()} == {
+        "pipeline": (1, 0, 0), "cbmc": (1, 0, 0), "esbmc": (0, 1, 0), COMBINED: (0, 1, 0)}
+
+
+def test_pipeline_gains_nothing_where_the_best_non_lean_check_was_not_tested() -> None:
+    rows = group(20, 20, 12)
+    assert value(untested(rows, *range(30, 40)))["verdict"] == "Has value"
+    few = value(untested(rows, *range(29, 40)))
+    assert (few["verdict"], few["figures"]["compared"], few["figures"]["scored"]) == ("Not enough evidence", 29, 40)
+    # The pipeline is right on the first twelve. Ten of them are left out, but still count as removed.
+    ahead = value(untested(rows, *range(10)))
+    assert (ahead["verdict"], ahead["figures"]["pipeline_only"], ahead["figures"]["removed"]) == (
+        "Not enough evidence", 2, 12)
+    # A small lead on too few tested findings is no evidence of no value either.
+    assert value(group(20, 20, 0))["rule"] == 3
+    assert value(untested(group(20, 20, 0), *range(29, 40)))["verdict"] == "Not enough evidence"
+
+
+def test_wrong_refutations_count_also_where_no_tool_was_tested() -> None:
+    rows = group(20, 20, 12)
+    wrong = [*rows[:-2], *(replace(row, answers={**row.answers, "pipeline": says_refuted()}) for row in rows[-2:])]
+    assert value(untested(wrong, *range(40)))["rule"] == 1
+
+
+def test_report_says_how_many_findings_were_blocked() -> None:
+    rows = untested(group(20, 20, 12), 0, 1, 2)
+    rows[3] = replace(rows[3], answers={**rows[3].answers, "esbmc": Answer("F003", "not_tested", "not_started")})
+    found = score([FindingSet("S", "smoke", "smoke", 0, tuple(rows), {})])
+    text = render({**found, "corrections": []})
+    assert ("The best non-Lean check did not test 4 of 40 findings, because a content filter stopped sessions that "
+            "write its harnesses: 3 were blocked and 1 not started. By tool: 3 for CBMC, 4 for ESBMC, 3 for sanitizers."
+            ) in text
+    assert found["verdicts"]["smoke_support"]["figures"]["compared"] == 36
+
+
+@pytest.mark.parametrize(("method", "reason"), [("pipeline", "blocked"), ("model_reading", "blocked"), ("esbmc", ""),
+                                                ("esbmc", "too hard")])
+def test_only_a_tool_whose_session_was_stopped_can_say_not_tested(method: str, reason: str) -> None:
+    with pytest.raises(ValueError):
+        Answer.from_mapping({"finding_id": "F", "outcome": "not_tested", "reason": reason}, method)
+
+
 def test_verdict_says_when_reading_or_a_cheaper_check_did_as_well() -> None:
     rows = tuple(replace(row, answers={**row.answers, "existing_review": Answer(
         row.label.finding_id, "says_real" if row.label.label == "real" else "says_not_real")})
@@ -932,6 +989,12 @@ def attempt(run: Path, job_id: str, number: int, status: str | None, *, error: s
     return folder
 
 
+def took_in(folder: Path, target: Target, *claims: Claim) -> None:
+    """The output of the intake job."""
+    write(folder / "out/lean_claim_set/lean-claim-set.json", claim_set(target, *claims).to_dict())
+    write(folder / "out/lean_claim_intake/lean-claim-intake.json", {"snapshot": asdict(target.snapshot)})
+
+
 def saved_in(folder: Path, made: Run) -> dict[str, str]:
     """The manifest entry of a run saved as the output of this attempt."""
     ref = save_run(folder / "out/lean_run_record", made.saved, made.bundles)
@@ -957,7 +1020,7 @@ def test_run_that_ended_without_a_model_is_finished_and_says_why(tmp_path: Path)
     made = make_run(target, (row,), (), (no_contract(row),))
     run = tmp_path / made.saved.record.run_id
     intake = attempt(run, "job_lean_claim_intake", 1, "SUCCEEDED")
-    write(intake / "out/lean_claim_set/lean-claim-set.json", claim_set(target, row).to_dict())
+    took_in(intake, target, row)
     tried = attempt(run, "job_lean_model_generation", 1, "COMPLETED_WITH_GAPS")
     write(tried / "out/lean_model_generation_tool_io/summary.json", {"components": [{"contract_id": "packets"}]})
     last = attempt(run, ROUND, 1, "COMPLETED_WITH_GAPS", job_lean_claim_intake=1)
@@ -973,13 +1036,27 @@ def test_run_that_ended_without_a_model_is_finished_and_says_why(tmp_path: Path)
     assert "Reasons given: packets got no model; codec got no model." in text
 
 
+def test_run_on_other_source_than_the_list_is_no_result(tmp_path: Path) -> None:
+    target, wrong = Target(), Target(name="v2")
+    row = claim(target)
+    result = without_answer(row, V.UndecidedReason.SNAPSHOT_MISMATCH, "It is about another version.")
+    made = make_run(wrong, (row,), (), (result,))
+    run = tmp_path / made.saved.record.run_id
+    intake = attempt(run, "job_lean_claim_intake", 1, "SUCCEEDED")
+    took_in(intake, wrong, row)
+    for entry in (saved_in(attempt(run, ROUND, 1, "SUCCEEDED", job_lean_claim_intake=1), made),
+                  {"claims": str(intake / "out")}):
+        with pytest.raises(ValueError, match="no finding on list-1 is about the source"):
+            read_runs("list-1", named(made), [entry], tmp_path)
+
+
 def test_run_that_did_not_use_its_registered_contracts_is_no_result(tmp_path: Path) -> None:
     target = Target()
     row = claim(target)
     made = make_run(target, (row,), (), (no_contract(row),))
     run = tmp_path / made.saved.record.run_id
     intake = attempt(run, "job_lean_claim_intake", 1, "SUCCEEDED")
-    write(intake / "out/lean_claim_set/lean-claim-set.json", claim_set(target, row).to_dict())
+    took_in(intake, target, row)
     tried = attempt(run, "job_lean_model_generation", 1, "NOT_APPLICABLE")
     write(tried / "out/lean_model_generation_tool_io/summary.json", {"components": []})
     attempt(run, ROUND, 1, "NOT_APPLICABLE", job_lean_claim_intake=1)
@@ -1028,7 +1105,7 @@ def test_run_without_a_saved_round_leaves_every_claim_it_read_undecided(tmp_path
     made = make_run(target, (row,), (), (no_contract(row),))
     run = tmp_path / made.saved.record.run_id
     intake = attempt(run, "job_lean_claim_intake", 1, "SUCCEEDED")
-    write(intake / "out/lean_claim_set/lean-claim-set.json", claim_set(target, row).to_dict())
+    took_in(intake, target, row)
     last = attempt(run, ROUND, 1, "FAILED", error="ValueError", job_lean_claim_intake=1)
     entry = [{"claims": str(intake / "out")}]
 
@@ -1224,6 +1301,21 @@ def test_harder_cases_do_not_take_the_second_agents_evidence_as_their_own(
     assert [(row.label.memory, sorted(row.label.programs)) for row in sets[0].cases] == [
         (True, ["demo/v1/src"]), (False, ["demo/v1/app", "demo/v1/src"])]
     assert disagreements == {"L-r0": 1}
+
+
+def test_findings_that_were_not_tested_must_be_the_registered_ones(files: Path) -> None:
+    path, manifest = files / "root/data/lean/evaluation/registry.json", files / "private/manifest.json"
+    write(files / "private/esbmc.json", {"schema": ANSWERS_SCHEMA, "list_id": "L-r0", "method": "esbmc", "answers": [
+        {"finding_id": "F-1", "outcome": "not_tested", "reason": "blocked"}, {"finding_id": "F-2", "outcome": "undecided"}]})
+    listed = json.loads(manifest.read_text(encoding="utf-8"))
+    listed["sets"][0]["answers"].append("esbmc.json")
+    with pytest.raises(ValueError, match="not tested are not the registered ones"):
+        load_sets(listed, files / "private", files / "root", ())
+    registry = json.loads(path.read_text(encoding="utf-8"))
+    registry["rounds"][0]["not_tested_sha256"] = hashlib.sha256(b"esbmc F-1 blocked\n").hexdigest()
+    write(path, registry)
+    sets, _ = load_sets(listed, files / "private", files / "root", ())
+    assert sets[0].cases[0].answers["esbmc"].outcome == "not_tested"
 
 
 @pytest.fixture

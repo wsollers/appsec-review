@@ -533,8 +533,11 @@ until the runs are finished, because comparing them would show what changed betw
 The [list for the registered Smoke C++ findings](../../data/lean/evaluation/smoke-cpp-r0-entries.json) is fixed
 too. A script copied it from the 19 contracts for `60a3030`: 140 entry functions, and 201 others that count as
 internal. It goes by function ID, so a later change to a contract's text does not change it. It is public because
-it only repeats what the contracts say. The list for the harder cases follows once every file they touch has a
-contract.
+it only repeats what the contracts say.
+
+The [list for the harder cases](../../data/lean/evaluation/smoke-cpp-hard-r0-entries.json) is made the same way from
+the contracts for `944563f`: 259 entry functions and 480 internal ones. A function that only a contract for `60a3030`
+lists comes from there, with its line numbers moved to `944563f`. A run chooses between contracts in the same way.
 
 **The input-limit question** is asked once per entry function: do the stated inputs leave out a limit that
 the source enforces?
@@ -820,8 +823,38 @@ Yes in the "can confirm" column means under [the standard above](#what-a-confirm
   Otherwise it refutes the finding if CBMC or ESBMC has a valid refutation. Otherwise it is undecided.
 - **Native tests** used for sanitizers get the same check as a harness, and are recorded with their own
   engine name.
-- **KLEE** is not a baseline, because no job runs it yet. If a KLEE job exists before the pipeline first
-  runs on a list, it joins the combined check under the same rules as CBMC and ESBMC.
+- **KLEE** is not a baseline, because no job runs it and none is planned for now. Someone would have to write a
+  harness for every function. This is looked at again after the first registered run.
+
+#### Findings a tool never tested
+
+The provider of the model that writes the harnesses can block a session. A finding without a harness or native test
+for that reason is **not tested**, separately for each tool. It is never "undecided by the tool", because the tool
+had no chance to answer. The same holds for a session that is not started because others like it were blocked.
+
+- **What is not covered:** if a tool can't read the code, or a session finished and gave a reason for leaving out a
+  harness, the finding stays undecided. That is a limit of the method.
+- **A tool's own figures** use only the findings it tested. The number it did not test has its own column.
+- **The best non-Lean check** tested a finding only if none of its tools was kept from testing it. Every comparison
+  with it uses only those findings. The pipeline gets no point for the others.
+- **At least 30 findings must be left** for a comparison. With fewer it ends as "not enough evidence", and so does
+  every verdict that needs it.
+- **The pipeline's own figures** still cover every scored finding: wrong refutations, decided findings and false
+  positives removed. Two wrong refutations give "no value as built" even if no tool tested anything.
+- **Beside each result**, the report says how many findings were not tested. Which ones were blocked was not random,
+  so the tested ones may not be typical.
+- **The pipeline gets no such exception.** Its agents write its models and statements, so a finding that they were
+  blocked on stays undecided.
+
+This also applies to the [harder Smoke C++ cases](../../data/lean/evaluation/smoke-cpp-hard-rules.md). Their rules
+were registered earlier and are not edited, so the addition is made here.
+
+Which findings were not tested stays private until the results are published, like the baseline answers. The SHA-256
+of that list is in `registry.json` as `not_tested_sha256`, and the scorer refuses any other list.
+
+A blocked session is not repeated, reworded or split, and no other model or account is used to get past the block.
+If the user arranges approved access before anything is scored, the missing sessions run with the same instructions.
+That becomes an entry in the change log.
 
 #### Exploits the review writes
 
@@ -876,6 +909,14 @@ The evaluator knows the labels, so the evaluator does not write baseline harness
 Separate sessions that see only the published list do that.
 
 On Smoke C++, the model, CBMC, ESBMC and sanitizer baselines cover in-scope findings only.
+
+**Smoke C++ harnesses are mostly missing.** Ten sessions were planned for the 75 findings in scope. Two finished, with
+12 findings. The provider's content filter stopped three, with 25 findings, before they had written anything. The other
+five, with 38 findings, were not started. These 63 are
+[not tested](#findings-a-tool-never-tested). With 12 findings left, the comparison with the best non-Lean check on
+Smoke C++ ends as "not enough evidence".
+
+**On DDNet**, one session starts first. If it is blocked, the others are not started.
 
 ## GitHub's code scanning
 
@@ -986,8 +1027,10 @@ applies gives the verdict.
 5. **Not enough evidence**: anything else.
 
 The best non-Lean check runs on the same alerts. If it does as well, the report says the gain over
-GitHub does not come from Lean. If the default suite has too few alerts, results for the wider suite
-and the wider group are still reported, but they do not replace this verdict.
+GitHub does not come from Lean. If it [did not test](#findings-a-tool-never-tested) at least 30 alerts, or all of them
+if there are fewer, the report says there is not enough evidence for where the gain comes from. If the default suite
+has too few alerts, results for the wider suite and the wider group are still reported, but they do not replace this
+verdict.
 
 ## Decision rule
 
@@ -1003,17 +1046,18 @@ applies gives the verdict.
 1. **No value as built**: two or more real issues wrongly refuted.
 2. **Has value**: all of these hold.
    - No real issue was wrongly refuted, and no decision was silently carried over.
-   - At least 30 in-scope findings were scored.
+   - At least 30 in-scope findings were scored that the best non-Lean check also
+     [tested](#findings-a-tool-never-tested).
    - The pipeline removed at least 25% of not-real findings, and at least five.
    - It was correct where the best non-Lean check was not at least five more times than the reverse,
-     with a one-sided exact McNemar p-value of 0.05 or less.
+     with a one-sided exact McNemar p-value of 0.05 or less. Only findings that check tested are compared.
    - At least three of its extra correct decisions were refutations. Extra confirmations alone would
      show the value of native testing, not of proof.
    - The [planted-statement test](#testing-the-checking-agent) ran with at least 20 wrong statements.
      Its result is stated next to the verdict.
-3. **No value as built**: at least 30 in-scope findings were scored, and the one-sided 95% upper
-   bound on the share only the pipeline got right is below 15%. With 40 findings, that means two or
-   fewer; with 37, one or none.
+3. **No value as built**: at least 30 in-scope findings were scored that the best non-Lean check also tested, and the
+   one-sided 95% upper bound on the share of them that only the pipeline got right is below 15%. With 40 findings,
+   that means two or fewer; with 37, one or none.
 4. **Not enough evidence**: anything else, including exactly one wrong refutation or any silent
    carry-over.
 
@@ -1096,9 +1140,23 @@ for each finding.
 - **The run that counts is named before it starts**, in the `runs` field of its list in `registry.json`, with its
   `run_id` and `pipeline_commit`. There is one for each list, and for the DDNet list one for each version of the
   code. The scorer refuses a run that is not named there.
-- **The commit is stated, not checked.** A run records what its sources were, but not as a commit.
-- **The commit must contain `e411602b97f819da5090dfd22afd826814b34ba0`.** Before that fix, a refutation could rest on
-  an exception ending the program although some caller might catch it. The evaluator checks this when naming the run.
+- **The pipeline commit is stated, not checked.** A run records what its own code was, but not as a commit.
+- **The pipeline commit must contain these fixes.** The evaluator checks this when naming the run.
+
+  | Commit | Without it |
+  |---|---|
+  | `e411602b97f819da5090dfd22afd826814b34ba0` | A refutation could rest on an exception ending the program although some caller might catch it |
+  | `def54427ba3b0bd131cb870840cc9cceff7a85c1`, `2cf19a1cb3f7befea9122e0e12947648e770d1ba` | A run did not know which commit it reviewed, so it could not choose between contracts for the same function |
+  | `f6e148ac6e8a8bb903fae63fc463aaff5e833589` | A finding could go to a contract that was not chosen for the run's commit |
+  | `4386ab2a3f635aa9951587b246f9e0ed9ef90f84` | A run on changed files could still name the commit as its source |
+  | `384f27476aa62d543f54cf74daeceeb6e2a5d4db` | Contracts could lose conditions about library functions that are compiled into the target |
+
+  A DDNet run also needs a fix for the job that builds the target, which can't handle DDNet's build files yet. Its
+  commit is added here before the first DDNet run.
+- **The run must have reviewed the source the list is about.** The scorer refuses a run if none of the list's findings
+  belongs to the source it reviewed. Such a run is no result, for the same reason as a run without contracts (below).
+  Before a run counts, the evaluator also checks that it linked its source to the commit as `exact`. That covers the
+  files the review reads. A file that was deleted or left out is not noticed.
 - **The run must have used the contracts meant for it.** The registry names the `target` and the `contracts_dir` that
   must be in the run's settings for `job_lean_model_generation`. The scorer refuses a run with other settings, and a
   run that found no usable contract for its target. Such a run would leave every finding undecided only because of how
@@ -1164,7 +1222,8 @@ The manifest (`appsec-review/formalization-scoring/1`) names the files. Paths ar
   the report gives the job's reasons. The scorer refuses to treat a run this way if it finds a saved round in the
   run's folder.
 - **Baseline answers** use one file per method and list (`appsec-review/formalization-answers/1`), with
-  the outcome, the check answers, where the native failure started, and the cost.
+  the outcome, the check answers, where the native failure started, and the cost. The outcome `not_tested` needs the
+  reason `blocked` or `not_started`. Only CBMC, ESBMC and sanitizers can have it.
 - **A check that was never made** is not treated as passed. In a verdict it counts in the way that makes
   that verdict harder to reach.
 - **A price or time nobody measured** is shown as not measured, never as zero.
@@ -1290,3 +1349,5 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
 | 2026-12-23 | Recorded that the coordinating session learned how many findings on each registered list have neither a rule nor a weakness type that the pipeline maps, and that it then let the pipeline decide more kinds of findings. The registry has the details. Rules, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
 | 2026-12-23 | Recorded that the design session, which had read the Smoke C++ list without labels, wrote five weakness types that were added to the pipeline's mapping, and that the session working on the determination job saw four file names from the evaluation folder. Recorded how the review of DDNet ended, including the code fix made while it ran. Rules, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
 | 2026-12-23 | Recorded that three more sessions saw parts of the evaluation files: a diff of the registry, its name and line count, and a few lines of the scoring code and of this plan. None saw a finding or a label, by the coordinating session's account. Rules, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
+| 2026-12-23 | At the coordinator's request: a finding whose harness could not be written because the writing session was blocked or not started is "not tested" and not "undecided". Comparisons with the best non-Lean check use only findings it tested, and need at least 30 of them. For Smoke C++ this concerns 63 of 75 findings, so that comparison can't be decided. This makes "has value" harder to reach, and rule 3 needs the same 30 findings. No numeric threshold changed. The report now has the supporting calculation on Smoke C++ that this plan always promised. KLEE is no baseline for now. A registered run needs five more fixes, and the scorer refuses a run on other source than its list. Recorded that the session comparing models with the native code now reads the source of the harder cases | As above. No pipeline or tool result on any finding existed. Harnesses for 12 Smoke C++ findings had been written, and none had been run |
+| 2026-12-23 | Published the entry list for the harder Smoke C++ cases and its hash. It repeats what the public contracts say and names no case. Rules, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |

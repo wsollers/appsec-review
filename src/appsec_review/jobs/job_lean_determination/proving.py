@@ -161,10 +161,11 @@ def _form_problems(raw: Mapping[str, Any], asked: Mapping[str, Any]) -> Iterable
 class ProofWriter(ModelAgent[Answer]):
     """The model that writes proofs. It never shares a session with the checker of the statement."""
 
-    def __init__(self, repository_root: Path, run_root: Path, settings: DeterminationSettings, infer: Infer) -> None:
+    def __init__(self, repository_root: Path, run_root: Path, settings: DeterminationSettings, infer: Infer,
+                 job_id: str | None = None) -> None:
         super().__init__(repository_root, run_root, WORKER_ID, AGENT_NAME, profile=settings.model,
                          retry=settings.retry, infer=infer,
-                         read=lambda raw, asked: read_answer(raw, asked, repository_root))
+                         read=lambda raw, asked: read_answer(raw, asked, repository_root), job_id=job_id)
 
 
 class _Stop(Exception):
@@ -302,11 +303,15 @@ class ProofSearch:
         self._proved: dict[str, KnownProof] = {}
         self._turns: dict[str, threading.Lock] = {}
 
+    def shelf(self, contract_id: str) -> Shelf:
+        """The lemmas about one component's model that every search in it can use."""
+        return self._shelves.setdefault(contract_id, Shelf())
+
     def __call__(self, ground: Ground, statement: Provable, known: Sequence[KnownProof], folder: str,
                  deadline: float) -> Attempt:
         with self._turns.setdefault(statement.statement_sha256, threading.Lock()):
             own = time.monotonic() + self.limits.seconds
-            work = _Work(ground, statement, folder, self._shelves.setdefault(ground.contract_id, Shelf()),
+            work = _Work(ground, statement, folder, self.shelf(ground.contract_id),
                          min(own, deadline), "statement" if own < deadline else "job",
                          known_texts(statement, ground.component.modules))
             steps = self._steps(work, known)
