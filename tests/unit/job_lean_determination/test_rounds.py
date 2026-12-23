@@ -181,6 +181,24 @@ def test_a_refutation_is_reopened_when_a_real_call_contradicts_a_description_tha
     assert (result.basis, result.previous.result) == (DecisionBasis.WITHDRAWN, before.results["V-1"].ref)
 
 
+def test_a_refutation_is_reopened_when_a_real_call_of_another_contract_contradicts_its_description(tmp_path: Path) -> None:
+    """Both contracts say the same about ``recv``. The code and the contract of the finding stay as they were."""
+    other = pinned(replace(target(), component="server", scope=("unrelated",), called=("unrelated",),
+                           **describing("unrelated")))
+    place = replace(pinned(target(**describing("parse"))), beside=(other,))
+    before = first(tmp_path, place)
+    assert before.decided == REFUTED
+    after = edited(place, "unrelated")
+    fits = run(tmp_path, kept(before, after), name="run-2", **before.as_run())
+    assert fits.decided == REFUTED and fits.results["V-1"].basis is DecisionBasis.CARRIED_OVER
+    wrong = replace(after, beside=(replace(after.beside[0], recorded=(contradicting("unrelated"),)),))
+    done = run(tmp_path, kept(before, wrong), name="run-3", **before.as_run())
+    result = done.results["V-1"]
+    assert done.decided == {"V-1": ("undecided", "description_contradicted")} and not done.writer.requests
+    assert result.undecided_subject == RECV.assumption_id
+    assert (result.basis, result.previous.result) == (DecisionBasis.WITHDRAWN, before.results["V-1"].ref)
+
+
 def test_nothing_is_refuted_when_the_tests_of_a_description_are_gone(tmp_path: Path) -> None:
     place = given(target(**describing("parse")))
     assert run(tmp_path, place).decided == REFUTED
