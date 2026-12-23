@@ -394,7 +394,9 @@ def answering (answers : Array Answer) (objects : Objects) (buffer : Nat → Blo
         | .returns => .ok v m'
         | .ends => .aborted f m'
         | .throws ty =>
-          let (p, m'') := m'.push { kind := .exn ty, data := Array.replicate unknownException libraryByte }
+          -- A handler describes the object of a library class itself, as after `throwStd`.
+          let data := if (Exn.libraryBases ty).isSome then #[] else Array.replicate unknownException libraryByte
+          let (p, m'') := m'.push { kind := .exn ty, data }
           .threw p m''
 
 /-- Storage that the library owns is there from the start. Its content arrives with the answer. -/

@@ -143,6 +143,30 @@ The model has no stack, so it never says that nested calls fit in the stack of t
 Every model that can reach such a function rests on the assumption `model:nested-calls:<function>`,
 which says exactly that. A finding about running out of stack cannot be refuted with a model.
 
+A thrown exception is one of the ways a model can end, next to a return, an error and a stop of the
+program. Handlers and `throw;` are translated with the rules of the C++ runtime:
+
+- The first handler that fits takes the exception: one for its class, one for a class it is derived from, or
+  `catch (...)`. If none fits, the exception goes on to the caller.
+- A handler that ends destroys the exception and runs its destructor. `throw;` passes the same exception on.
+- An exception that leaves the function is an outcome with the type that was thrown.
+
+A function that uses exceptions still has no model in these cases, each with its own reason:
+
+- it catches a pointer that was thrown, as in `catch (const char* text)`;
+- it has a list of the types it may throw;
+- it contains `throw;` but no handler, so its effect depends on what its caller is handling.
+
+Some exceptions end the model as `stuck`, which decides nothing:
+
+- one that comes from outside the model, unless it has a class of the standard library;
+- one whose class has several bases or a virtual one, when a handler for another class has to be decided;
+- one whose destructor has no model, when its last handler ends;
+- one thrown by a function that was called through a pointer, when a handler for another class has to be
+  decided or its destructor has to run;
+- `throw;` when only a caller can have a handler, as in a function that sorts exceptions for its callers;
+- one that the standard library throws, when a handler reads its text.
+
 ### Numbers with a fraction, atomic accesses and printed text
 
 These follow the compiled code exactly. A case without an exact rule leaves the function listed with

@@ -160,8 +160,8 @@ static bool named(int r) {
   if (r < g_nsnap || g_region[r].object >= 0) return true;
   if (g_region[r].kind != 'h' || !live(g_region[r])) return false;
   for (int i = 0; i < g_nlog && i < MAX_LOG; i++)
-    if (g_made[i].at == g_region[r].base) {
-      g_region[r].made = g_made[i].kind;
+    if (g_noted[i].at == g_region[r].base) {
+      g_region[r].made = g_noted[i].kind;
       g_region[r].object = g_nobject++;
       g_new[g_nnew++] = r;
       return true;
@@ -295,7 +295,7 @@ RAW static void answer(int row, const uint64_t *result, const char *thrown) {
   put("%s@%d= ", g_id, g_call);
   if (g_lost) put("lost %s", g_lost);
   else {
-    put("answer %s %s>%s %s%s %d", f.name, f.arguments, f.results, thrown ? "t:" : "r", thrown ? thrown : "", count);
+    put("answer %s %s>%s %s%s %d", f.name, f.arguments, f.results, thrown ? "t:_ZTI" : "r", thrown ? thrown : "", count);
     for (int i = 0; i < count; i++)
       if (f.results[i] != 'p') put(" i %llx", static_cast<unsigned long long>(cut(result[i], f.results[i])));
       else if (values[i] < 0) put(" n");
@@ -332,9 +332,8 @@ void lx_after(int row, const uint64_t *result) {
 
 void lx_threw(int row) {
   recording(true);
-  char *name = thrown_type();
-  answer(row, nullptr, name ? name : "unknown");
-  free(name);
+  const std::type_info *t = abi::__cxa_current_exception_type();
+  answer(row, nullptr, t ? t->name() : "unknown");
   recording(false);
 }
 #endif

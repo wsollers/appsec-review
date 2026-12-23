@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib
 import re
 import shutil
 import subprocess
@@ -12,6 +13,8 @@ import pytest
 from appsec_review.lean.compare import run
 from appsec_review.lean.compare.calls import native_shims, native_symbols
 from appsec_review.lean.compare.judge import report_location
+from appsec_review.lean.determination.counterexample import target_place
+from appsec_review.lean.extract.library import Library
 
 from ..lean_extract.programs import project
 
@@ -96,3 +99,53 @@ def test_a_report_never_blames_the_harness(file: str) -> None:
 def test_a_target_with_a_main_function_does_not_hide_every_frame() -> None:
     frames = [["fail", "/target/a.c", 3], ["main", f"/work/{run.RUNTIME[0]}", 9]]
     assert report_location({"frames": frames}, {"main"}) == ("/target/a.c", 3)
+
+
+COPY = "_ZNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEC{}ERKS4_"
+RULE = COPY.format(1)
+CONSTRUCTORS = f"""
+define dso_local void @f(ptr noundef %p, ptr noundef %q) {{
+  call void @{RULE}(ptr noundef %p, ptr noundef %q)
+  call void @_ZN1XC2Ev(ptr noundef %p)
+  ret void
+}}
+define dso_local void @_ZN1XC2Ev(ptr noundef %p) {{
+  store i8 0, ptr %p, align 1
+  ret void
+}}
+define dso_local void @_ZN1XC1Ev(ptr noundef %p) {{
+  store i8 0, ptr %p, align 1
+  ret void
+}}
+declare void @{RULE}(ptr noundef, ptr noundef)
+"""
+
+
+@pytest.mark.parametrize(
+    "inner, blamed",
+    [
+        ([[COPY.format(2), "/usr/basic_string.h", 548]], ("/target/a.cpp", 4)),
+        ([["_ZN1XC2Ev", "/target/x.cpp", 7]], ("/target/x.cpp", 7)),
+    ],
+    ids=["rule", "model"],
+)
+def test_a_constructor_is_known_by_the_name_a_report_has(inner: list[list], blamed: tuple[str, int]) -> None:
+    replaced = Library(project(CONSTRUCTORS)).replaced(("0.cpp", "f"))
+    assert report_location({"frames": [*inner, ["f", "/target/a.cpp", 4]]}, replaced) == blamed
+
+
+def test_a_failed_check_in_library_code_belongs_to_its_caller(monkeypatch: pytest.MonkeyPatch) -> None:
+    # The driver runs as a script in its container, next to the module it imports.
+    monkeypatch.syspath_prepend(HERE.parent / "extract/harness")
+    driver = importlib.import_module("native_driver")
+    text = """/usr/include/c++/13/bits/basic_string.h:267:6: runtime error: execution reached an unreachable program point
+    #0 0x55d0 (/scratch/address+0x1000) (BuildId: 01)
+    #1 0x55d1 (/scratch/address+0x2000) (BuildId: 01)
+    #2 0x7f00 (/lib/libc.so.6+0x3000) (BuildId: 02)
+"""
+    report = driver.report(text, 78, "address")
+    assert report["frames"] == ["1000", "2000"]
+    report["frames"] = [[RULE, report["file"], 267], ["f", "/target/a.cpp", 4]]
+    assert report_location(report, {RULE}) == ("/target/a.cpp", 4)
+    assert report_location(report, set()) == (report["file"], 267)
+    assert target_place(report) == ("a.cpp", 4)

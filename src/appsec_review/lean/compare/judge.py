@@ -12,6 +12,8 @@ from collections.abc import Callable, Mapping, Set
 from dataclasses import dataclass, field, replace
 from types import MappingProxyType
 
+from appsec_review.lean.extract.exceptions import thrown_type
+
 from . import floats
 
 #: Reports of an access outside every live block. A far-off address can hit anything.
@@ -131,6 +133,14 @@ class Run:
     answer: Run | None = None
     #: Of such a call in the model: how it fits each description of the function, as ``Answers.lean`` prints it.
     checks: list[str] = field(default_factory=list)
+    #: The size and region of each live block from ``operator new``. None if that is not known, as after
+    #: a call to a function outside the model.
+    left: tuple[tuple[int, str], ...] | None = None
+    #: Whether an exception still counts as being handled.
+    handling: bool = False
+    #: The message of the exception that left the function, as hexadecimal bytes. None if it is not known,
+    #: as for a class that is not derived from ``std::runtime_error``.
+    message: str | None = None
 
 
 @dataclass(frozen=True)
@@ -178,6 +188,13 @@ def _regions(words: list[str]) -> dict[str, Region]:
     return found
 
 
+def _left(run: Run, words: list[str]) -> None:
+    """Read ``<handling> {<size> <region>}*``. A region that nothing reached natively is ``-1``."""
+    if words:
+        run.handling = words[0] == "1"
+        run.left = tuple((int(n), r) for n, r in zip(words[1::2], words[2::2], strict=True))
+
+
 def parse(line: str) -> tuple[str, Run]:
     cid, status, *rest = line.split(" ", 2)
     text = rest[0] if rest else ""
@@ -196,13 +213,19 @@ def parse(line: str) -> tuple[str, Run]:
     if status == "addresses":
         rows = [x.rpartition("=") for x in text.split()]
         return cid, Run(status, symbols={name: int(at, 16) for name, _, at in rows})
+    if status == "answer":
+        symbol, shape, end, *more = text.split(" ", 3)
+        if end.startswith("t:"):
+            text = " ".join((symbol, shape, f"t:{thrown_type(end[2:])}", *more))
     if status not in ("ok", "threw", "call"):
         return cid, Run(status, text)
+    text, _, left = text.partition(" L ")
     words = text.split()
     run = Run(status)
+    _left(run, left.split())
     at = 0
     if status == "threw":
-        run.detail, at = words[0], 1
+        run.detail, at = thrown_type(words[0]), 1
     if status == "call":
         run.detail, at = f"{words[0]} {words[1]}", 2
     while at < len(words) and words[at] != "R":
@@ -219,6 +242,9 @@ def parse(line: str) -> tuple[str, Run]:
             at += 3
         elif k == "h":
             run.values.append(("h", words[at + 1]))
+            at += 2
+        elif k == "w":
+            run.message = "" if words[at + 1] == "-" else words[at + 1]
             at += 2
         elif k[0] == "@":
             run.held[len(run.values) - 1] = int(k[1:], 16)
@@ -263,6 +289,12 @@ def same_register(native: str, memory: str | None, model: str, used: Set[int]) -
         elif k >= skip and m != n:
             return f"{where} is {m} in the model, {n} in native"
     return None
+
+
+def _whole_pointer(region: Region, at: int) -> bool:
+    """Whether all bytes of the pointer that starts at ``at`` are there. A copy of a buffer can end within one,
+    and the rest says nothing that a native run could confirm."""
+    return region.data[2 * at : 2 * at + 16] == "pp" * 8 and not any(k in region.links for k in range(at + 1, at + 8))
 
 
 def same_memory(
@@ -348,7 +380,7 @@ def same_memory(
         skip = 0
         for k in range(m.size):
             b = m.data[2 * k : 2 * k + 2]
-            if k in m.links:
+            if k in m.links and _whole_pointer(m, k):
                 held = int.from_bytes(bytes.fromhex(n.data[2 * k : 2 * k + 16]), "little")
                 why = match(m.links[k], n.links.get(k), held, f"block {name} byte {k}")
                 if why:
@@ -369,12 +401,23 @@ def same_memory(
                 b = FILL  # The native side fills indeterminate storage, so a missed write shows.
             if b != n.data[2 * k : 2 * k + 2]:
                 return f"block {name} byte {k} is {b} in the model, {n.data[2 * k : 2 * k + 2]} in native"
+    if model.left is None or native.left is None:
+        return None
+    if model.handling != native.handling:
+        return f"an exception is still being handled in {'the model' if model.handling else 'native'} only"
+    mine = sorted(size for size, name in model.left if name not in pair)
+    theirs = sorted(size for size, name in native.left if name not in back)
+    if mine != theirs:
+        return f"unreachable blocks from operator new: sizes {mine} in the model, {theirs} in native"
     return None
 
 
 def same_outcome(a: Run, b: Run, locate: Callable[[tuple[str, int]], tuple[str, int] | None]) -> bool:
     """Whether two model runs ended the same way. A native report names a line, so sites on one line are equal."""
-    ends = [(r.status, r.detail, r.values, r.regions, r.kind, r.site and locate(r.site)) for r in (a, b)]
+    ends = [
+        (r.status, r.detail, r.message, r.values, r.regions, r.handling, r.kind, r.site and locate(r.site))
+        for r in (a, b)
+    ]
     return ends[0] == ends[1] and [*map(_asked, a.calls)] == [*map(_asked, b.calls)]
 
 
@@ -436,10 +479,10 @@ def report_location(report: dict, contracts: Set[str]) -> tuple[str, int] | None
     """The source line a report blames. Frames of code that a contract stands in for are skipped.
 
     The harness has a ``main`` of its own below every frame of the target, which may also have one."""
-    if report.get("file"):
-        return report["file"], int(report["line"])
     frames = [f for f in report.get("frames", []) if not f[1].endswith(HARNESS)]
     inner = max((i + 1 for i, f in enumerate(frames) if f[0] in contracts), default=0)
+    if report.get("file") and not inner:
+        return report["file"], int(report["line"])
     for _, file, line in frames[inner:]:
         if file and line and "compiler-rt" not in file and file != "??":
             return file, line
@@ -488,6 +531,9 @@ def _judge(native: Run, model: Run, relaxed: Run | None, case: Case) -> Verdict:
         return Verdict("mismatch", f"model {model.status}, native {native.status}")
     if model.status == "threw" and model.detail != native.detail:
         return Verdict("mismatch", f"model throws {model.detail}, native {native.detail}")
+    if None not in (model.message, native.message) and model.message != native.message:
+        texts = [bytes.fromhex(str(x.message)).decode("latin-1") for x in (model, native)]
+        return Verdict("mismatch", f"the exception says {texts[0]!r} in the model, {texts[1]!r} in native")
     why = same_memory(native, model, case.buffers, case.private, case.variables, case.used)
     if why:
         return Verdict("mismatch", why)
