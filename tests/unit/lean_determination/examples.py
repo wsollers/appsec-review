@@ -56,6 +56,7 @@ from appsec_review.lean.determination.description_tests import (
     needed,
     tests_id,
 )
+from appsec_review.lean.determination.disagreements import model_disagreement
 from appsec_review.lean.determination.facts import FactProof, FactStatement, fact_needs, index_facts
 from appsec_review.lean.determination.identity import (
     Agent,
@@ -85,6 +86,7 @@ from appsec_review.lean.determination.model import (
     FunctionCorrespondence,
     LeanModule,
     ModelBuild,
+    ModelDisagreement,
     ModelFunction,
     ModelManifest,
     ModelParameter,
@@ -372,7 +374,8 @@ class Target:
             None, None, correspondence_dependencies(row.function_id, bare), Cost(container_ms=50)))
             for row in manifest.functions if row.modeled and row.function_id not in records}
         return replace(bare, correspondences=records, others={row.component: row.state for row in self.beside},
-                       facts=index_facts(self.fact_proofs, self.checker, self.library), proof_library_sha256=self.library)
+                       facts=index_facts(self.fact_proofs, self.checker, self.library), proof_library_sha256=self.library,
+                       disagreements=())
 
     @cached_property
     def fact_statements(self) -> tuple[FactStatement, ...]:
@@ -662,6 +665,14 @@ def follows(result: DeterminationResult, previous: RoundBundle,
     """The result, recorded as the successor of the same claim's decision in an earlier round."""
     before = next(row for row in previous.results if row.claim.id == result.claim.id)
     return follow_on(result, EarlierDecision.of(before, previous.record.round_id), "See the plan.", evidence)
+
+
+def seen(target: Target, name: str = "parse", kind: V.DisagreementKind = V.DisagreementKind.DIFFERS,
+         **changes: Any) -> ModelDisagreement:
+    """What the search for the claim found: the compiled function does something that its model doesn't."""
+    row = model_disagreement(kind, name, target.manifest, target.state.graph, claim(target).ref, "n = 3: 0 and 7",
+                             case="case 3 0", log_sha256=sha("search log"))
+    return closed(replace(row, **changes))
 
 
 def finished(target: Target, claims: tuple[Claim, ...], propositions: tuple[FrozenProposition, ...],

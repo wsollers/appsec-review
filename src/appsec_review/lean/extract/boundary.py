@@ -35,7 +35,7 @@ def with_boundary(program: Program, symbols: Iterable[str]) -> Program:
         return program
     result = copy.copy(program)
     result.project = project
-    project.know(result.is_ambiguous, program.project.local)
+    project.know_as(program.project)
     return result
 
 

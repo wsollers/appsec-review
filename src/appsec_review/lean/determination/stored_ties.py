@@ -27,7 +27,7 @@ from .expressions import Sort, Term, alternatives, required
 _PROMISES = ("readable", "writable", "initialized", "plain")
 _TEXTS = ("terminated", "strlen", "lacks")
 _FROM_HEAP = ("from_heap", "from_new", "from_new_array", "from_malloc")
-_ONLY_PLACES = (*_FROM_HEAP, "separate", "different_objects")  # what they say stays true in a smaller object
+_ONLY_PLACES = (*_FROM_HEAP, "separate", "different_objects", "not_in_variable")  # what they say stays true in a smaller object
 _FLIPPED = {"≤": "≥", "<": ">", "≥": "≤", ">": "<", "=": "="}
 _OPPOSITE = {"≤": ">", "<": "≥", "≥": "<", ">": "≤", "≠": "="}
 _POINTER_SIZE = 8
@@ -88,8 +88,10 @@ def leaves_object(terms: Collection[Term], parameter: str, size: int) -> bool:
     """Whether the contract promises or reads bytes at the parameter that are not surely among the first ``size``.
 
     That includes what it says at pointers which it ties to the parameter, and a variable of the program there:
-    that has all bytes of its own type.
+    that has all bytes of its own type. The entries of a list can be anywhere.
     """
+    if any(item.op == "linked" for term in terms for item in term.walk()):
+        return True
     said, root = _contract(terms), Term("parameter", Sort.POINTER, name=parameter, before=True)
     routes = said.routes(root, [tie for group in said.groups() for tie in group])
     if routes is None or any(name.op != "parameter" and not _is_stored(name) for name in routes):
@@ -130,6 +132,15 @@ def _rows(term: Term, holds: bool, at: tuple[int, ...], when: Cases, read: Cases
                 yield _Row(item, holds, inside, needed or _ALWAYS)
     else:
         yield _Row(term, holds, when, read or _ALWAYS)
+        for number, item in enumerate(counted(term)):
+            for so in (True, False):
+                place = (*at, number, int(so))
+                yield from _rows(item, so, place, when | {(place, 0)}, None)
+
+
+def counted(term: Term) -> Iterator[Term]:
+    """The conditions in the sums of a comparison. What it says about a sum can need them, or their opposite, for an index."""
+    return (item.args[1] for item in term.walk() if item.op == "total" and len(item.args) > 1)
 
 
 class _Contract:

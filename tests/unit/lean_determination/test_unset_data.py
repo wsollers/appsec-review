@@ -2,21 +2,28 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from typing import Any
 
 import pytest
 
 from appsec_review.lean.determination import vocabulary as V
+from appsec_review.lean.determination.acceptance import check_determination, refutation_obstacles
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.mapping import templates_for
+from appsec_review.lean.determination.model import ModelManifest, ModelParameter
 from appsec_review.lean.determination.proposition import FrozenProposition, Property
 from appsec_review.lean.determination.result import DeterminationResult
-from tests.unit.lean_determination.examples import Target, claim, lead
+from tests.unit.lean_determination.examples import Target, claim, confirmed, freeze, lead, refuted
 from tests.unit.lean_determination.scenes import COPY, NO_UB, SCALE, Scene, T, ensures
+from tests.unit.lean_determination.test_acceptance import reopened
+from tests.unit.lean_determination.test_library_statements import decided
 
 R, K = V.UndecidedReason, V.ModelErrorKind
 OUT = ("writable(out, cap.toNat)",)
 SET = ensures("result.toInt = 0 → initialized(out, 8)")
 RECV = "i64 (i32, ptr, i64, i32)"
+ERRORS = tuple(sorted(K))
+LEAVES = "DATA THAT WAS NEVER SET AND LEAVES THE CALL."
 
 
 def about(rule: str | None = "CWE-457", statement: str = "A member of the reply is used.") -> Claim:
@@ -31,6 +38,26 @@ def refused(result: FrozenProposition | DeterminationResult, *parts: str,
         assert part in f"{result.undecided_subject} {result.explanation}"
 
 
+def kept(scene: Scene, row: Claim, *chosen: Property, **changes: Any) -> tuple[tuple[str | None, str], ...]:
+    """What stops a proof from dismissing the claim, because data that was never set can leave the call."""
+    proposition = scene.frozen(row, *chosen, **changes)
+    found = tuple((item.subject, item.text) for item in refutation_obstacles(row, proposition, decided(scene))
+                  if item.reason is R.UNSET_DATA_NOT_COVERED)
+    if not chosen:
+        assert any(line.startswith(f"- {LEAVES}") for line in proposition.reading) is bool(found)
+    return found
+
+
+class Writes(Target):
+    """The parser also gets a buffer to write to."""
+
+    @property
+    def manifest(self) -> ModelManifest:  # type: ignore[override]
+        made = super().manifest
+        return replace(made, functions=tuple(replace(row, parameters=(
+            *row.parameters, ModelParameter("out", "uint8_t *", "Ptr"))) for row in made.functions))
+
+
 def takes(*kinds: str, result: str = "BitVec 32") -> Scene:
     """A function with pointers of these source types."""
     return Scene.of(parameters=tuple((f"p{number}", kind, "Ptr") for number, kind in enumerate(kinds)), result=result,
@@ -38,12 +65,46 @@ def takes(*kinds: str, result: str = "BitVec 32") -> Scene:
 
 
 @pytest.mark.parametrize("rule", ["CWE-456", "CWE-457", "CWE-824", "CWE-908", "CWE-909"])
-def test_absence_of_errors_is_no_answer_if_the_data_can_be_copied_out(rule: str) -> None:
+def test_absence_of_errors_dismisses_nothing_if_the_data_can_be_copied_out(rule: str) -> None:
     """A member that was never set and is copied to ``out`` gives no error, and the finding is real."""
-    scene, unset = Scene.of(*OUT), (K.UNINITIALIZED_READ,)
-    refused(scene.freeze(about(rule), claimed_error_kinds=unset), rule, "through out (uint8_t *)",
-            "initialized(<place>, <size>)")
-    assert scene.frozen(about(rule), SET, claimed_error_kinds=unset).claimed_error_kinds == unset
+    scene, unset = Scene.of(*OUT, possible_errors=ERRORS), (K.UNINITIALIZED_READ,)
+    (subject, text), = kept(scene, about(rule), claimed_error_kinds=unset)
+    assert subject is None and text.startswith(rule) and "through out (uint8_t *)." in text
+    assert kept(scene, about(rule), SET, claimed_error_kinds=unset) == ()
+    refused(scene.freeze(about(rule), ensures("result.toInt = 0"), claimed_error_kinds=unset), "This does not fit")
+    refused(Scene.of(*OUT, possible_errors=(K.OUT_OF_BOUNDS_READ,)).freeze(about(rule), claimed_error_kinds=unset),
+            "needs postcondition with initialized(...)", reason=R.PROPERTY_NOT_EXPRESSIBLE)
+
+
+def test_a_use_confirms_a_finding_that_a_proof_cannot_dismiss() -> None:
+    target = Writes()
+    for row in (about(), about("CWE-125", "parse sends its reply too early.")):
+        proposition = freeze(target, row, claimed_error_kinds=(K.UNINITIALIZED_READ,))
+        state = target.checked(row, proposition)
+        (found,) = refutation_obstacles(row, proposition, state)
+        assert (found.reason, found.subject) == (R.UNSET_DATA_NOT_COVERED, None)
+        result = refuted(target, row, proposition)
+        assert any(found.text in item for item in check_determination(result, row, proposition, state))
+        assert check_determination(reopened(result, found.reason, None), row, proposition, state) == ()
+        shown = confirmed(target, row, proposition)
+        assert shown.counterexample is not None
+        used = replace(shown, counterexample=replace(shown.counterexample, model_error=K.UNINITIALIZED_READ))
+        assert check_determination(used, row, proposition, state) == ()
+
+
+def test_only_what_the_data_can_leave_through_keeps_a_finding_open() -> None:
+    target, row = Target(), about()
+    proposition = freeze(target, row, claimed_error_kinds=(K.UNINITIALIZED_READ,))
+    state = target.checked(row, proposition)
+    assert refutation_obstacles(row, proposition, state) == ()
+    result = refuted(target, row, proposition)
+    assert result.sensitivity is not None
+    result = replace(result, sensitivity=replace(result.sensitivity, model_error=K.UNINITIALIZED_READ))
+    assert check_determination(result, row, proposition, state) == ()
+    assert "nothing shows that the finding is unset_data_not_covered" in check_determination(
+        reopened(result, R.UNSET_DATA_NOT_COVERED, None), row, proposition, state)
+    (_, thrown), = kept(takes(), row, Property(T.NO_UNDEFINED_BEHAVIOR, may_throw=True))
+    assert "through an exception." in thrown
 
 
 @pytest.mark.parametrize("text", [
@@ -98,7 +159,8 @@ def test_only_a_use_matters_if_nothing_can_be_handed_on(kinds: tuple[str, ...]) 
 ])
 def test_any_other_pointer_can_hand_data_on(kind: str) -> None:
     scene = takes(kind)
-    refused(scene.freeze(about()), f"through p0 ({kind})")
+    (_, text), = kept(scene, about())
+    assert f"through p0 ({kind})." in text
     line, = (row for row in scene.frozen(about("CWE-125")).reading if "never set" in row)
     assert f"through p0 ({kind})." in line and "does not answer a finding about that" in line
 
@@ -137,6 +199,9 @@ def test_function_outside_the_model_has_to_say_whether_it_needs_the_data(clause:
         assert isinstance(result, FrozenProposition), result.explanation
     else:
         refused(result, "external:send", "arg2 of send", "'requires'")
+    found = kept(Scene.of(parameters=COPY[:2], outside={"send": (RECV, clause)}, possible_errors=ERRORS), about())
+    assert [subject for subject, _ in found] == ([] if clear else ["external:send"])
+    assert clear or "arg2 of send" in found[0][1] and "'requires'" in found[0][1]
 
 
 @pytest.mark.parametrize(("rule", "statement", "counts"), [
@@ -152,31 +217,30 @@ def test_function_outside_the_model_has_to_say_whether_it_needs_the_data(clause:
 ])
 def test_words_can_make_any_claim_one_about_data_that_was_never_set(
         rule: str | None, statement: str, counts: bool) -> None:
-    kinds = () if rule else (K.OUT_OF_BOUNDS_READ,)
-    row = about(rule, statement)
-    result = Scene.of(*OUT).freeze(row, claimed_error_kinds=kinds)
+    row, scene = about(rule, statement), Scene.of(*OUT, possible_errors=ERRORS)
+    found = kept(scene, row, claimed_error_kinds=() if rule else (K.OUT_OF_BOUNDS_READ,))
+    assert ["so it could be about data that was never set" in text for _, text in found] == [True] * counts
     if counts:
-        refused(result, "so it could be about data that was never set")
         assert T.POSTCONDITION in templates_for(row)
-        Scene.of(*OUT).frozen(row, SET)
-    else:
-        assert not isinstance(result, DeterminationResult) or result.undecided_reason is not R.UNSET_DATA_NOT_COVERED
+        assert kept(scene, row, SET) == ()
 
 
 def test_derived_failure_and_chosen_faults_count_too() -> None:
     scene, unset = Scene.of(*OUT), (K.OUT_OF_BOUNDS_READ, K.UNINITIALIZED_READ)
-    refused(scene.freeze(lead(Target()), claimed_error_kinds=unset, derived_failure="it reads past the end"),
-            "is taken to report")
-    refused(scene.freeze(lead(Target()), claimed_error_kinds=(K.OUT_OF_BOUNDS_READ,),
-                         derived_failure="it sends a member that was not set"), "'not set'")
+    (_, text), = kept(scene, lead(Target()), claimed_error_kinds=unset, derived_failure="it reads past the end")
+    assert "is taken to report" in text
+    (_, text), = kept(scene, lead(Target()), claimed_error_kinds=(K.OUT_OF_BOUNDS_READ,),
+                      derived_failure="it sends a member that was not set")
+    assert "'not set'" in text
 
 
 def test_a_rule_about_wrong_initialization_can_mean_a_wrong_value_or_data_that_was_never_set() -> None:
-    scene, unset = Scene.of(*OUT), (V.FailureClass.UNSET_DATA,)
+    scene, unset = Scene.of(*OUT, possible_errors=ERRORS), (V.FailureClass.UNSET_DATA,)
     wrong = about("CWE-665", "The limit starts at the wrong value.")
     assert scene.frozen(wrong, ensures("result.toInt ≥ 0")).claimed_error_kinds == ()
     row = about("CWE-665", "The limit is left uninitialized.")
-    refused(scene.freeze(row, claimed_error_kinds=(K.UNINITIALIZED_READ,)), "through out (uint8_t *)")
+    (_, text), = kept(scene, row, claimed_error_kinds=(K.UNINITIALIZED_READ,), failure_classes=unset)
+    assert "through out (uint8_t *)" in text
     assert scene.frozen(row, SET, claimed_error_kinds=(K.UNINITIALIZED_READ,), failure_classes=unset).property == SET
     refused(scene.freeze(row, SET, claimed_error_kinds=(K.NULL_DEREFERENCE,), failure_classes=unset),
             "null_dereference is not", reason=R.PROPERTY_NOT_EXPRESSIBLE)

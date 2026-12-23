@@ -10,7 +10,8 @@ import pytest
 
 from appsec_review.lean.compare import record
 from appsec_review.lean.compare.descriptions import CallChecks
-from appsec_review.lean.compare.judge import parse
+from appsec_review.lean.compare.judge import Run, parse
+from appsec_review.lean.compare.outside_calls import Outside
 from appsec_review.lean.compare.run import Comparer, Comparison, Coverage, _Plan
 
 RETURNS_1 = "0 ok i 1"
@@ -23,17 +24,28 @@ BLOCKS = [("f", "a.c", 10), ("f", "a.c", 11), ("g", "a.c", 90)]
 PATHS = [[0], [1], [2]]
 
 
-def score(native: list[str], model: list[str], *wrong: list[str], ran: list[int] | None = None) -> Comparison:
+def run_of(text: str) -> Run:
+    """The run whose last line is the last of ``text``. The lines before it are its calls and their answers."""
+    *before, last = (parse(line)[1] for line in text.split("\n"))
+    last.calls = [row for row in before if row.status == "call"]
+    for call, answer in zip(last.calls, [row for row in before if row.status == "answer"], strict=False):
+        call.answer = answer
+    return last
+
+
+def score(native: list[str], model: list[str], *wrong: list[str], ran: list[int] | None = None,
+          outside: tuple[str, ...] = (), unrecorded: frozenset[str] = frozenset()) -> Comparison:
     """Judge the cases of one function. ``wrong`` are runs of deliberately wrong models."""
     cases = [SimpleNamespace(buffers=[], line=lambda key, n: f"case {key}") for _ in native]
     module = SimpleNamespace(name="M")
     result = Comparison(("a.c", "f"))
     project = SimpleNamespace(registers=lambda unit, symbol: SimpleNamespace(result=None))
     library = SimpleNamespace(replaced=lambda key: frozenset(), contracts=lambda key: set(), project=project)
-    plan = _Plan(result, SimpleNamespace(unit="a.c", symbol="f"), module, cases, [(f"wrong {k}", module) for k in range(len(wrong))], library)
+    plan = _Plan(result, SimpleNamespace(unit="a.c", symbol="f"), module, cases, [(f"wrong {k}", module) for k in range(len(wrong))], library,
+                 outside=tuple(Outside(name, name, "i", "i") for name in outside), unrecorded=unrecorded)
     comparer = Comparer(library, None, None, None, Path())  # type: ignore[arg-type]
-    here = {f"0.{i}.{k}": parse(line)[1] for k, runs in enumerate((model, *wrong)) for i, line in enumerate(runs)}
-    there = {f"0.{i}": parse(line)[1] for i, line in enumerate(native)}
+    here = {f"0.{i}.{k}": run_of(line) for k, runs in enumerate((model, *wrong)) for i, line in enumerate(runs)}
+    there = {f"0.{i}": run_of(line) for i, line in enumerate(native)}
     taken = {f"0.{i}": p for i, p in enumerate(ran or [0] * len(native))}
     comparer.score(0, plan, there, here, lambda site: None, (set(), set()), {}, Coverage(BLOCKS, PATHS, taken))
     return result
@@ -106,6 +118,37 @@ def test_a_wrong_model_that_an_undecided_case_hides_is_not_caught() -> None:
     result = score([RETURNS_1, RETURNS_1], [RETURNS_1, UNDECIDED], [RETURNS_1, RETURNS_2])
     assert not result.tested
     assert [c.unseen for c in result.controls] == [True]
+
+
+def test_a_wrong_model_that_differs_only_where_nothing_was_judged_is_listed_as_such() -> None:
+    result = score([RETURNS_1] * 3, [RETURNS_1, RETURNS_1, UNDECIDED], [RETURNS_1, RETURNS_1, RETURNS_2])
+    evidence = record.tested_evidence(result)
+    assert (evidence.negative_controls, evidence.unexercised_controls, evidence.unjudged_controls) == (0, (), ("wrong 0",))
+    assert "no input that could be judged told any of 1" in record.shortfall(result, evidence)
+
+
+def test_too_many_inconclusive_inputs_are_named_as_the_reason() -> None:
+    result = score([RETURNS_1] * 3, [RETURNS_1, UNDECIDED, UNDECIDED], [RETURNS_2] * 3)
+    evidence = record.tested_evidence(result)
+    assert not evidence.passed and evidence.negative_controls_detected == 1
+    assert record.shortfall(result, evidence) == "only 1 of the 3 inputs could be judged, and 2 could not"
+
+
+CALL = "0 call look i>i i 7"
+
+
+@pytest.mark.parametrize(("answers", "recorded"), [(1, {"look": 1, "atof": 0}), (0, {"look": 0, "atof": 0})])
+def test_a_function_that_no_agreed_input_called_is_listed_without_an_answer(
+    answers: int, recorded: dict[str, int]
+) -> None:
+    """The first input makes the call. If the call has no answer, the function agrees only where it returns early."""
+    answered = f"{CALL}\n0 answer look i>i r 1 i 1 0 0 0 0\n{RETURNS_1}"
+    native = [answered if answers else f"{CALL}\n0 unanswered look", RETURNS_1, RETURNS_1]
+    model = [f"{CALL}\n{RETURNS_1}" if answers else f"{CALL}\n0 aborted unanswered", RETURNS_1, RETURNS_1]
+    result = score(native, model, [RETURNS_2] * 3, outside=("look",), unrecorded=frozenset({"atof"}))
+    evidence = record.tested_evidence(result)
+    assert evidence.passed and evidence.agreed == 2 + answers
+    assert {row.symbol: row.recorded for row in evidence.replaced} == recorded
 
 
 @pytest.mark.parametrize("wrong", [OVERFLOW, RETURNS_2], ids=["error", "value"])

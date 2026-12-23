@@ -12,7 +12,7 @@ from typing import Any
 
 from appsec_review.storage.atomic import canonical_json_sha256
 
-from .blind_spots import STACK_ASSUMPTION, about_a_stop, hint_of, out_of_stack
+from .blind_spots import STACK_ASSUMPTION, about_a_stop, hint_of, out_of_stack, why_unset
 from .claims import Claim, ClaimSet
 from .component import ExternalAssumption
 from .description_tests import DescriptionRecord, FoundContradiction
@@ -24,6 +24,7 @@ from .dependencies import (
     callers_unseen,
     compare_dependencies,
     containing_programs,
+    contradicted_models,
     correspondence_dependencies,
     decision_dependencies,
     differences_touching,
@@ -48,7 +49,7 @@ from .library_module import libraries_behind
 from .member_bounds import MEMBER_ASSUMPTION, only_past_the_end, unseen, why_out_of_bounds
 from .model import FunctionCorrespondence, assumption_index
 from .proposition import FrozenProposition, check_coverage, check_proposition
-from .render import describe, stated_questions
+from .render import SAY_SET, describe, stated_questions, unset_can_leave
 from .result import (
     AssumptionUse,
     BuildUse,
@@ -64,7 +65,7 @@ from .result import (
     SharedPart,
 )
 from .searching import why_not_met
-from .source_lists import left_out
+from .source_lists import asks_about_callers, left_out
 from .statement_check import FINDING, has_known_caller, input_limits_sha256, map_problem, reported_inputs, start_problem
 from .tracing import follow_claim, functions_at, may_be_generated, removal_neighbours
 from .unmodeled import may_wait, never_ends, not_modeled, why_may_wait
@@ -77,6 +78,7 @@ from .vocabulary import (
     CorrespondenceLevel,
     DecisionBasis,
     DependencyKind,
+    DisagreementKind,
     FailureClass,
     FunctionRole,
     ModelErrorKind,
@@ -85,6 +87,7 @@ from .vocabulary import (
     PropertyTemplate,
     RemainingEffect,
     RunEnding,
+    SourceListKind,
     TraceStatus,
     UndecidedReason,
 )
@@ -274,7 +277,7 @@ def _check_uses(asked: Iterable[Question], state: DecisionState) -> tuple[CheckU
     for subject, name, digest in asked:
         found = state.answers(subject, digest)
         uses.extend(CheckUse(subject, name if number == 1 else f"{name}:{number}", row.answer, row.ref,
-                             left_out(row.lists)) for number, row in enumerate(found, 1))
+                             left_out(row.lists), row.passes_on) for number, row in enumerate(found, 1))
         if not found:
             uses.append(CheckUse(subject, name, None, None))
     return tuple(uses)
@@ -376,7 +379,9 @@ def _refused(row: CheckUse) -> str | None:
         return None
     said = ("was not made" if row.answer is None else "named no failure that the finding reports"
             if row.subject is CheckSubject.FAILURE_CLASS else f"answered {row.answer.value}")
-    missing = [item.words for item in row.missing if item.decides] if row.answer is CheckAnswer.CANNOT_TELL else []
+    handed_on = asks_about_callers(row.subject, row.missing) and row.passes_on is not CheckAnswer.NO
+    missing = [item.words for item in row.missing if item.decides or handed_on and item.kind is SourceListKind.CALLS_CALLER
+               ] if row.answer is CheckAnswer.CANNOT_TELL else []
     why = f", and it was not shown {'; '.join(missing)}" if missing else ""
     return f"the independent check of {row.subject.value} {row.subject_id} {said}{why}"
 
@@ -421,6 +426,7 @@ def refutation_obstacles(claim: Claim, proposition: FrozenProposition, state: De
     for used, where in ((ground, state), *((part.ground, part.state) for part in ground.parts)):
         found.extend(_against_descriptions(used, where, "" if used is ground else
                                            f"contract {where.contract.contract_id}: "))
+    found.extend(_against_models(ground, state, DisagreementKind.DIFFERS))
     found.extend(Obstacle(R.INTERNAL_FACT_NOT_PROVED, name, text) for name, text in _unproved(ground))
     found.extend(Obstacle(R.INTERNAL_FACT_NOT_PROVED, name, text) for name, text in entry_problems(
         proposition.stated_functions, proposition.property.template, proposition.assumption_ids,
@@ -448,7 +454,15 @@ def refutation_obstacles(claim: Claim, proposition: FrozenProposition, state: De
             found.append(Obstacle(
                 R.CORRESPONDENCE_DISAGREES if record is not None and record.disagrees
                 else R.CORRESPONDENCE_MISSING, item, f"function {item} has no correspondence evidence"))
+    # These come last, so that a result has this reason only when nothing else stands in the way.
+    found.extend(_against_models(ground, state, DisagreementKind.NO_MATCHING_RUN))
     return tuple(found)
+
+
+def model_obstacles(proposition: FrozenProposition, state: DecisionState) -> tuple[Obstacle, ...]:
+    """Those of ``refutation_obstacles`` that a search for some claim can add while others are decided."""
+    ground = Grounds.of(proposition, state)
+    return tuple(row for kind in DisagreementKind for row in _against_models(ground, state, kind))
 
 
 def _reported_kinds(claim: Claim, proposition: FrozenProposition, state: DecisionState) -> tuple[ModelErrorKind, ...]:
@@ -477,7 +491,9 @@ def _blind_spots(claim: Claim, proposition: FrozenProposition, state: DecisionSt
             "checks that a claim about it needs"))
     why = why_out_of_bounds(claim, kinds, failure)
     counted = _counts_memory(claim, proposition)
-    if why is None and not endless and not counted:
+    unset = why_unset(claim, failure, kinds) if (
+        proposition.property.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR) else None
+    if why is None and unset is None and not endless and not counted:
         return
     try:
         questions = stated_questions(proposition, state.contract, state.manifest)
@@ -488,6 +504,11 @@ def _blind_spots(claim: Claim, proposition: FrozenProposition, state: DecisionSt
         texts = [text for row in questions for text in unseen(row, only_past_end=only_past_the_end(claim, failure))]
         for text in dict.fromkeys(texts):
             yield Obstacle(UndecidedReason.MEMBER_BOUNDS_NOT_CHECKED, MEMBER_ASSUMPTION, f"{why}. {text}")
+    if unset is not None:
+        for name, text in dict.fromkeys(item for row in questions for item in unset_can_leave(row)):
+            yield Obstacle(UndecidedReason.UNSET_DATA_NOT_COVERED, name, (
+                f"{unset}. {text} The model reports such data only where it is used, not where it is copied, so a proof would "
+                f"not show that none leaves the call{'' if name is None else f'. {SAY_SET}'}"))
     if endless:
         waiting = {part.assumption_id: part.symbol for row in questions for part in row.outside if may_wait(part.symbol)}
         for name, symbol in waiting.items():
@@ -543,6 +564,26 @@ def _against_descriptions(ground: Grounds, state: DecisionState, prefix: str) ->
             yield Obstacle(UndecidedReason.DESCRIPTION_TESTS_MISSING, name,
                            f"{prefix}the recorded calls that {name} was checked against are missing for "
                            f"{function_id} in contract {contract_id}{more}, so a contradiction may be lost")
+
+
+def _against_models(ground: Grounds, state: DecisionState, kind: DisagreementKind) -> Iterable[Obstacle]:
+    """Functions whose compiled code did what their model does not do. Unknown counts against them."""
+    differs = kind is DisagreementKind.DIFFERS
+    for used, where in ((ground, state), *((part.ground, part.state) for part in ground.parts)):
+        prefix = "" if used is ground else f"contract {where.contract.contract_id}: "
+        for name, rows in contradicted_models(used, where):
+            if rows is None and differs:
+                yield Obstacle(UndecidedReason.MODEL_CONTRADICTED, name,
+                               f"{prefix}nobody looked whether a search saw the compiled code of {name} do something "
+                               "else than its model")
+            if found := [row for row in rows or () if row.kind is kind]:
+                more = f" (and {len(found) - 1} more)" if len(found) > 1 else ""
+                yield Obstacle(
+                    UndecidedReason.MODEL_CONTRADICTED if differs else UndecidedReason.NATIVE_RESULT_NOT_MODELED, name,
+                    f"{prefix}the compiled code of {name} did " + (
+                        "something else than its model" if differs else
+                        "what none of the tried runs of its model did, where the language leaves the result open")
+                    + f". The search for claim {found[0].claim.id} found it: {found[0].seen}{more}")
 
 
 def _limits_not_met(ground: Grounds, state: DecisionState) -> Iterable[tuple[str, str]]:
@@ -759,8 +800,10 @@ def _undecided_problems(result: DeterminationResult, claim: Claim, proposition: 
     if reason in (UndecidedReason.OBJECT_STATE_ASSUMED, UndecidedReason.INTERNAL_FACT_NOT_PROVED,
                   UndecidedReason.CALLERS_NOT_COVERED, UndecidedReason.OTHER_BUILD_NOT_COVERED,
                   UndecidedReason.DESCRIPTION_CONTRADICTED, UndecidedReason.DESCRIPTION_TESTS_MISSING,
+                  UndecidedReason.MODEL_CONTRADICTED, UndecidedReason.NATIVE_RESULT_NOT_MODELED,
                   UndecidedReason.STACK_USE_NOT_MODELED,
                   UndecidedReason.DISPUTED_ASSUMPTION, UndecidedReason.MEMBER_BOUNDS_NOT_CHECKED,
+                  UndecidedReason.UNSET_DATA_NOT_COVERED,
                   UndecidedReason.RELEASE_NOT_MODELED, UndecidedReason.CONCURRENCY_NOT_MODELED,
                   UndecidedReason.COST_NOT_MODELED, UndecidedReason.ASSUMPTION_UNCONFIRMED,
                   UndecidedReason.STOP_NOT_ACCEPTED, UndecidedReason.FAILURE_CLASS_NOT_CONFIRMED,

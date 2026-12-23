@@ -99,6 +99,9 @@
         "statement_not_accepted",
         "assumption_not_supported",
         "assumption_unconfirmed",
+        "model_contradicted",
+        "native_result_not_modeled",
+        "inputs_not_compared",
         "object_state_assumed",
         "internal_fact_not_proved",
         "callers_not_covered",
@@ -500,6 +503,7 @@
             "uncaught_exceptions",
             "other_builds",
             "description_tests",
+            "model_disagreement",
             "shared_facts",
             "checker",
             "settings"
@@ -842,6 +846,15 @@
           "items": {
             "$ref": "#/$defs/source_list"
           }
+        },
+        "passes_on": {
+          "type": "string",
+          "enum": [
+            "yes",
+            "no",
+            "cannot_tell"
+          ],
+          "description": "The agent's answer whether a direct caller hands on something that the condition depends on. Only when code above the direct callers was missing. A yes in answer needs no here."
         }
       }
     },

@@ -6,7 +6,7 @@ recorded is measured again and equal; a dependency that cannot be measured count
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 
 from .acceptance import check_determination, derived, result_id
@@ -125,6 +125,12 @@ class CarryDecision:
     result: DeterminationResult | None
     reason: str
     changes: tuple[DependencyChange, ...] = ()
+
+
+def count_undecided(results: Iterable[DeterminationResult]) -> dict[str, int]:
+    """How many claims stayed undecided for each reason. A claim has one: the first that stood in the way."""
+    counts = Counter(row.undecided_reason.value for row in results if row.undecided_reason is not None)
+    return dict(sorted(counts.items()))
 
 
 def carry_forward(previous: DeterminationResult, claim: Claim, proposition: FrozenProposition | None,

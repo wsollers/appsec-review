@@ -12,8 +12,7 @@
       "second_labels_sha256": "70ca7676b498321fb0663e1dae1243fb058be225b45631a8adc2254032932c7e",
       "answers_sha256": {
         "model_reading": "68e7894b9cf2bb8dc634ac2fb0bda91fe3afac6fab29fafb4832ee5714861ae4"
-      },
-      "not_tested_sha256": "4a7cb3ee2a590ee4756e4092a94bb0434fee5245727edcb731193d71025d6e61"
+      }
     },
     {
       "list_id": "ddnet-fix-history-r0",
@@ -40,6 +39,21 @@
       "answers_sha256": {
         "model_reading": "5af128aba4f6e6ed616dd7e5f8bc282d50782d090352413d8fa03227c38e0dfe"
       }
+    }
+  ],
+  "scanner_alerts": [
+    {
+      "alerts_id": "ddnet-github-extended-20.2.1",
+      "target": "ddnet",
+      "suite": "cpp-security-extended.qls",
+      "used_for": "question C only",
+      "sarif_sha256": "4335b8762c4e6233bfab0fc908dcbd594307bd276546f3e54c264d99c06cc021",
+      "alerts": 15,
+      "list_sha256": "de742ac8f089fd17d9c152b6ea20898c369687ce160f5a110a495992e3233d93",
+      "labels_sha256": "05a3682367f3c4cf3a905d41fb6be771b536d3b68cf4a632894eb90bf84429f3",
+      "second_labels_sha256": "8d828a7ec57d759fa05de2402f046cf3054a6d3395a891742814698352998d77",
+      "corrected_labels_sha256": "1d7e0060c49a3e115770a415eab731d5023e747dfce78a9f3d70a500dc08f3e4",
+      "corrected_labels": 1
     }
   ],
   "case_rules": [
@@ -169,6 +183,9 @@
       "commit": "5096e72707875a72413c0be673493021dcd936d5"
     },
     {
+      "commit": "cdf4ea5acb22c20c1ba8cb47fd2823e5f6a373bd"
+    },
+    {
       "commit": "fd89b5e7387bb9f1f19a900f71da7ea06f22deb6",
       "target": "ddnet"
     },
@@ -206,23 +223,15 @@
     },
     {
       "commit": null,
-      "still_missing": "the coordinator's check of 957f7d37e and 5096e7270, about functions said never to return and contradicted descriptions, with files that were not compiled"
-    },
-    {
-      "commit": null,
       "still_missing": "the fix so that a yes of a model that stepped in for the checking agent supports no refutation"
     },
     {
       "commit": null,
-      "still_missing": "the fixes for comparing functions that call outside code, also with chosen answers, so that no wrong model passes as tested"
+      "still_missing": "the fix so that a function that reads a value nobody set does not pass as tested although the model left out a call to outside code before that read"
     },
     {
       "commit": null,
-      "still_missing": "the fix so that a difference between model and compiled code found by the search counts for everything that rests on the function, also in later rounds"
-    },
-    {
-      "commit": null,
-      "still_missing": "the fix so that a search result that the model never produced ends undecided"
+      "still_missing": "the fix so that a contradicted description of outside code is recognized again when its ID differs between contracts or rounds"
     },
     {
       "commit": null,

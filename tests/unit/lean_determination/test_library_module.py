@@ -88,6 +88,12 @@ def test_function_that_may_end_the_program_has_its_own_definitions() -> None:
     assert "place' = \"a\"" in source and "place' = \"b\"" in source
 
 
+def test_functions_of_the_stand_in_change_no_variable() -> None:
+    # It has to show at least what every statement assumes, and a statement can take the variables to stay the same.
+    source = stand_in_statement(*box(_several("returns; requires box(arg1); changes variables", a="void (ptr, ptr)"))).source
+    assert not any(name in source for name in ("variedBut'", "calledBack'", "varied'"))
+
+
 def _question(**changed: object) -> Callable[[dict[str, Any]], object]:
     return lambda raw: raw["terms"]["questions"][0].update(changed)
 
