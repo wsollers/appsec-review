@@ -151,6 +151,7 @@ class Library:
     tables: dict[Key, Table | None] = field(default_factory=dict)
     closed: dict[Key, LeanModule] = field(default_factory=dict)
     _cycles: dict[Key, tuple[Key, ...]] = field(default_factory=dict)
+    _names: dict[str, Key] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         self.targets = Targets(self)
@@ -159,10 +160,15 @@ class Library:
         return self.project.translate(*key)
 
     def name(self, key: Key) -> str:
-        unit, symbol = self.canonical(key)
-        t = self.project.done[(unit, symbol)]
+        """The module's name. A function that many units have is named after its file, not after one of them."""
+        key = self.canonical(key)
+        t = self.project.done[key]
         assert isinstance(t, Translated)
-        return f"Model.{unit_name(unit)}.{function_name(short_name(t, self.project), symbol)}"
+        home = unit_name(self.project.written_in.get(key, key[0]))
+        name = f"Model.{home}.{function_name(short_name(t, self.project), key[1])}"
+        if (other := self._names.setdefault(name, key)) != key:
+            raise ValueError(f"{key[1]} in {key[0]} and {other[1]} in {other[0]} would both be named {name}")
+        return name
 
     def module(self, key: Key) -> LeanModule:
         key = self.canonical(key)

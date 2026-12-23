@@ -16,7 +16,8 @@ from appsec_review.lean.determination.identity import Cost, DocumentRef, SourceL
 from appsec_review.lean.determination.result import NamedValue, NativeReproduction, RecordedCalls
 from appsec_review.lean.determination.reuse import UNFINISHED
 from appsec_review.lean.determination.run_record import JobState
-from appsec_review.lean.determination.statement_check import map_problem, start_problem
+from appsec_review.lean.determination.source_lists import rules_out_yes
+from appsec_review.lean.determination.statement_check import StatementCheck, map_problem, start_problem
 from appsec_review.lean.determination.vocabulary import (
     AssumptionKind,
     AssumptionSupport,
@@ -529,12 +530,21 @@ def _answer(answer: CheckAnswer | None) -> str:
     return "not asked" if answer is None else words(answer)
 
 
+def _why_not_counted(record: StatementCheck) -> str:
+    if rules_out_yes(record.lists):
+        return "source that decides this was not shown to it"
+    about = ("it also said that a direct caller hands on something this depends on"
+             if record.passes_on is CheckAnswer.YES else
+             "it did not rule out that a direct caller hands on something this depends on")
+    return f"{about}, and the code that calls the direct callers was not shown to it"
+
+
 def _reason(item: CheckAnswerRow) -> str:
     """Why the checking agent answered this, and which source it did not get to see."""
     if item.record is None:
         return "" if item.use.record is None else "Its record is not in this run."
     said = "" if item.record.said is None else (
-        f"It said {words(item.record.said)}, which does not count, because source that decides this was not shown to it.")
+        f"It said {words(item.record.said)}, which does not count, because {_why_not_counted(item.record)}.")
     missing = "; ".join(row.words for row in item.use.missing)
     return " ".join(filter(None, (item.record.reason, said, missing and f"Not shown to it: {missing}.")))
 

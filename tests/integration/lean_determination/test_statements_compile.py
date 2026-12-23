@@ -11,10 +11,12 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+from unittest.mock import patch
 
 import pytest
 
 from appsec_review.lean.contracts import LEAN_IMAGE_TAG_DEFAULT
+from appsec_review.lean.determination import render
 from appsec_review.lean.determination.component import FactWording, Precondition
 from appsec_review.lean.determination.proposition import LeanStatement, Property
 from appsec_review.lean.determination.render import fact_question, render_statement
@@ -59,6 +61,12 @@ def Model.t.granted.run (token want : Ptr) : M Bool := do
   let a ← loadInt 4 token 1 (site 0)
   let b ← loadInt 4 want 1 (site 1)
   pure (a == b)
+""", "[]"),
+    # Checks that one number fits into an int, and returns the other.
+    "narrow": ("""
+def Model.t.narrow.run (x y : Fp 64) : M (Fp 64) := do
+  let _ ← fpToSigned 32 x (site 0)
+  pure y
 """, "[]"),
     # The parameter has the name of a definition in the rendered file.
     "grab": ("""
@@ -164,7 +172,8 @@ EVERY_FACT = " ∧ ".join((
     "readable(p, 1)", "writable(p, 1)", "initialized(p, 1)", "plain(p, 1)", "aligned(p, 4)", "terminated(p)",
     "strlen(p) < 9", *(f"{kind}{size}(p) > 0" for kind in "ui" for size in (8, 16, 32, 64)), "ptr(p) ≠ null",
     "same(p, out, 4)", "separate(p, 1, out, 1)", "different_objects(ptr(p), p)", "dangling(ptr(p))",
-    "distance(ptr(p), out) = 0", "from_malloc(p)", "from_new(p)", "lacks(p, 0x25)", "from_heap(p)", "from_new_array(out + 4 - n.toInt)"))
+    "distance(ptr(p), out) = 0", "from_malloc(p)", "from_new(p)", "lacks(p, 0x25)", "from_heap(p)",
+    "from_new_array(out + 4 - n.toInt)", "not_in_variable(ptr(p) + 4)"))
 TWO = (("token", "const void *", "Ptr"), ("want", "const void *", "Ptr"))
 FUELED = (("fuel", "", "Nat"), *COPY)
 THROWS = Property(T.NO_UNDEFINED_BEHAVIOR, may_throw=True)
@@ -213,11 +222,25 @@ def long(start: int) -> str:
     return " ∧ ".join(f"i32(p + {4 * number}) ≤ {number}" for number in range(start, start + 27))
 
 
+def listed() -> Scene:
+    """An object with a pointer to a table of numbers, each condition of which reads that pointer again."""
+    return reader("writable(r, 8)", *(" ∧ ".join(
+        f"(ptr(r) = null ∨ u32(ptr(r) + {4 * number}) ≤ 99)" for number in range(start, start + 12)) for start in (0, 12)),
+        "ptr(r) = null ∨ writable(ptr(r), 96)", "ptr(r) ≠ null", model="Model.t.marked")
+
+
+def named(scene: Scene) -> LeanStatement:
+    """The statement as it is written when it is too long to be read easily."""
+    with patch.object(render, "_NAME_READS_FROM", 0):
+        return scene.statement(NO_UB)
+
+
 def row(start: int, more: int) -> str:
     """A long condition on row i of a table of bytes with 20 in a row."""
     return " ∧ ".join(f"u8(r + 20 * i + {column}) ≤ {column * more} + i" for column in range(start, start + 10))
 
 
+NARROW = Scene.of(parameters=(("x", "double", "Fp 64"), ("y", "double", "Fp 64")), result="Fp 64", model="Model.t.narrow")
 STATEMENTS = {
     "SAFE": Scene.of(*NEEDS, model="Model.t.checked").statement(NO_UB),
     "FAULTY": Scene.of(parameters=COPY, model="Model.t.unchecked").statement(NO_UB),
@@ -245,6 +268,8 @@ STATEMENTS = {
     "MOVED": reader("writable(r, 16)", "aligned(r, 8)", f"plain(ptr(r), {LEFT})", f"{LEFT} > 0").statement(
         ensures(f"distance(old(ptr(r)), ptr(r)) = 1 ∧ {LEFT} = old({LEFT}) - 1")),
     "NOTNEG": reader(f"¬({LEFT} < 0)").statement(NO_UB),
+    "NARROW": NARROW.statement(NO_UB),
+    "FINITE": NARROW.statement(ensures("finite(result)")),
     "NEW": Scene.of(parameters=(("Allowed", "size_t", "BitVec 64"),), result="(Ptr × Bool)", model="Model.t.grab").statement(
         ensures("result.1 = null ∨ created(result.1)")),
     "LACKS": reader("lacks(r, 0x25)").statement(NO_UB),
@@ -308,6 +333,8 @@ STATEMENTS = {
     "OVERLOOKED": reader(*BUFFER, "allocations_succeed", model="Model.t.regrown").statement(ensures(" ∧ ".join(BUFFER))),
     "NESTED": NESTS.statement(ensures(" ∧ ".join(APART).replace("(r", "(result"))),
     "NESTEDTOO": NESTS.statement(ensures(" ∧ ".join(BUFFER).replace("(r", "(result"))),
+    "LISTED": listed().statement(NO_UB),
+    "NAMED": named(listed()),
     "MIXED": ASSERTS.compiled_twice(needs=NEEDS, model_symbol="Model.t.checked.run", assumption_ids=()).statement(STOPS),
 }
 VERDICTS = """
@@ -337,6 +364,20 @@ example : ¬ SAFE.Allowed (mem [bytes [2, 0, 7, 8, 9]] tab) (P 0) 4#64 (P 0 3) 2
 example : LONG.Allowed (mem [bytes (List.replicate 132 0)] tab) (P 0) 4#64 (P 0) 3#64 := by decide
 example : ¬ LONG.Allowed (mem [bytes (List.replicate 128 0 ++ [33, 0, 0, 0])] tab) (P 0) 4#64 (P 0) 3#64 := by decide
 example : ¬ LONG.Allowed (mem [bytes (List.replicate 128 0)] tab) (P 0) 4#64 (P 0) 3#64 := by decide
+
+-- Names for repeated reads change how a condition is written, not what it says, and a proof takes it apart as before.
+example : @NAMED.Allowed = @LISTED.Allowed := rfl
+example : @NAMED.statement = @LISTED.statement := rfl
+def table (x : Nat) : Mem :=
+  mem [{ kind := .new, data := (ptrBytes (P 1)).toArray }, bytes ((List.range 24).flatMap fun i => [if i = 23 then x else i, 0, 0, 0])]
+example : NAMED.Allowed (table 99) (P 0) := by decide
+example : ¬ NAMED.Allowed (table 100) (P 0) := by decide
+example (m : Mem) (r : Ptr) (h : NAMED.Allowed m r) : (pointer' m r).isSome = true := by
+  obtain ⟨_, _, _, ⟨⟨h, _⟩, _⟩, _⟩ := h
+  exact h.1
+example (m : Mem) (r : Ptr) (h : NAMED.Allowed1 m r) : (pointer' m r).isSome = true := by
+  simp only [NAMED.Allowed1] at h
+  exact h.1.1.1
 
 -- A copy that is both out of bounds and overlapping is reported as out of bounds. One only overlaps.
 example : ¬ FAULTY.Holds 0 (mem [bytes [1, 2, 3, 4]]) (P 0) 4#64 (P 0 1) 4#64 := by decide
@@ -656,6 +697,20 @@ example : ¬ BOTH.statement := by
   intro ⟨_, h⟩
   obtain ⟨f, h⟩ := h (mem [bytes [1, 2, 3, 4]]) (P 0) 4#64 (P 0 1) 4#64 (by decide)
   exact absurd h (by simp only [BOTH.Version1.Holds, BOTH.Version1.outcome]; decide)
+
+-- A number that the function receives can be anything, also a NaN of either kind and an infinity.
+def one : Fp 64 := .bits 0x3FF0000000000000#64
+def infinite : Fp 64 := .bits 0x7FF0000000000000#64
+example (x y : Fp 64) : NARROW.Allowed (mem []) x y := by simp only [NARROW.Allowed]; decide
+example : NARROW.Holds 0 (mem []) one infinite := by decide +kernel
+example : ¬ NARROW.Holds 0 (mem []) infinite one := by decide +kernel
+example : ¬ NARROW.Holds 0 (mem []) (.bits 0x7FF8000000000001#64) one := by decide +kernel
+example : ¬ NARROW.statement := by
+  intro h
+  obtain ⟨f, h⟩ := h (mem []) .nan one (by decide)
+  exact absurd h (by simp only [NARROW.Holds, NARROW.outcome]; decide)
+example : FINITE.Holds 0 (mem []) one one := by decide +kernel
+example : ¬ FINITE.Holds 0 (mem []) one infinite := by decide +kernel
 
 -- Only the version with a place to stop accepts a stop.
 example : MIXED.Version0.Holds 0 (sent []) (P 0) 0#64 (P 1) 1#64 := by decide

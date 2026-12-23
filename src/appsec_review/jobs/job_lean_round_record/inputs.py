@@ -38,7 +38,8 @@ from appsec_review.jobs.artifacts import (
     LEAN_STATEMENT_CHECK_ROUND_ITEMS,
     LEAN_UNFROZEN_RESULT,
 )
-from appsec_review.jobs.job_lean_determination.inputs import published_documents, published_tests
+from appsec_review.jobs.job_lean_determination.inputs import published_tests
+from appsec_review.jobs.job_lean_determination.reading import published_documents
 from appsec_review.jobs.job_lean_determination.records import DeterminationRoundItems, FactRoundItems
 from appsec_review.jobs.job_lean_model_generation.previous import load_previous
 from appsec_review.jobs.job_lean_model_generation.settings import JOB_ID as MODEL_JOB, ModelGenerationSettings

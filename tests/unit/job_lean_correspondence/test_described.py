@@ -68,8 +68,8 @@ def gaps(done: ComponentRound) -> list[str]:
 
 
 @pytest.mark.parametrize("written, left", [
-    (("count@src/a.cpp",), """(errnoFrom' (varied' mem' after' [("count@src/a.cpp", 4)]) after')"""),
-    ((), "(errnoFrom' mem' after')"),
+    (("count@src/a.cpp",), """(errnoFrom' (variedBut' mem' after' ["(errno)"]) after')"""),
+    ((), """(errnoFrom' (variedBut' mem' after' ["count@src/a.cpp", "(errno)"]) after')"""),
 ], ids=["can-write", "can-not-write"])
 def test_a_described_call_may_change_the_variables_that_its_code_can_write(written: tuple[str, ...], left: str) -> None:
     state = state_of(target("returns"))
