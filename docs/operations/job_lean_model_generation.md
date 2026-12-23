@@ -308,7 +308,9 @@ then `regenerated`.
 
 The environment variable `APPSEC_REVIEW_LEAN_CONTAINERS` limits how many Lean containers of these jobs
 and of the development sessions run at once on a host. The default is 2, and 1 allows one at a time. A
-second one starts only while at least 6 GB of memory is available. Each running container holds a lock on
+second one starts only while at least 6 GB of memory is available, both on the host and in the group
+`appsecreview-actions.slice` that the tool containers share, where file cache counts as free. If that group
+can't be read, only the host is checked. Each running container holds a lock on
 `/tmp/appsec-lean-container.lock` or `/tmp/appsec-lean-container-2.lock`, so a script can take part
 with `flock`. The Dagster containers have their own `/tmp`, so the stack counts separately from the host.
 
