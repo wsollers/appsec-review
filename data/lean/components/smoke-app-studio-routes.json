@@ -802,12 +802,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_117parse_json_objectERKN7httplib7RequestE@app/src/studio_routes.cpp",
-          "sha256": "f80861662ea1e8e07adf2904e30749e90e0308b92ee93af93739c59a20df2a9b"
+          "sha256": "172fca118a65f8391547a5a8fd3fd5e6939e8c8d0f8d506dc5f97c67ff26c9b7"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_117parse_json_objectERKN7httplib7RequestE@app/src/studio_routes.cpp",
-          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+          "sha256": "d492a33527de98f40c3a39d432ecaa241636824a85a4060596bb0e738b1002b9"
         }
       ]
     },
@@ -828,17 +828,17 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_113check_subjectERKN7httplib7RequestERKSt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES3_EE@app/src/studio_routes.cpp",
-          "sha256": "4001e7c9434fbc9a05ac3703eb79b050d559a9cf5dad288aedfe3ef6ab4f96b1"
+          "sha256": "72bf3ab0e35f77e2b5ff5ef967c3f75b03971e2da36d1db1ec444902574d975b"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_113check_subjectERKN7httplib7RequestERKSt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES3_EE@app/src/studio_routes.cpp",
-          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+          "sha256": "d492a33527de98f40c3a39d432ecaa241636824a85a4060596bb0e738b1002b9"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZN12_GLOBAL__N_113check_subjectERKN7httplib7RequestERKSt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES3_EE@app/src/studio_routes.cpp",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         }
       ]
     },
@@ -859,22 +859,22 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_113check_subjectERKN7httplib7RequestERKSt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES3_EE@app/src/studio_routes.cpp",
-          "sha256": "4001e7c9434fbc9a05ac3703eb79b050d559a9cf5dad288aedfe3ef6ab4f96b1"
+          "sha256": "72bf3ab0e35f77e2b5ff5ef967c3f75b03971e2da36d1db1ec444902574d975b"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
-          "sha256": "5d5ffb99e61f11476e8a02ee6a734200a0e446e9b4bdfba128d603ff7b99b15a"
+          "sha256": "e2b0a7823a199de0b54fc86cc8f2d658c9e8d75df9d9b41dee659850ceee8ab3"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_113check_subjectERKN7httplib7RequestERKSt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES3_EE@app/src/studio_routes.cpp",
-          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+          "sha256": "d492a33527de98f40c3a39d432ecaa241636824a85a4060596bb0e738b1002b9"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
-          "sha256": "2c370d0c66cdf8bca44c77b0c348591fbba1b924bd2ecc0664b44ec974d043ea"
+          "sha256": "e6d93c367db53114da3788e69a408bad106cbfc0bc4e7f11d9c5a0f28e64f780"
         }
       ]
     },
@@ -895,17 +895,17 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_117parse_json_objectERKN7httplib7RequestE@app/src/studio_routes.cpp",
-          "sha256": "f80861662ea1e8e07adf2904e30749e90e0308b92ee93af93739c59a20df2a9b"
+          "sha256": "172fca118a65f8391547a5a8fd3fd5e6939e8c8d0f8d506dc5f97c67ff26c9b7"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_117parse_json_objectERKN7httplib7RequestE@app/src/studio_routes.cpp",
-          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+          "sha256": "d492a33527de98f40c3a39d432ecaa241636824a85a4060596bb0e738b1002b9"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZN12_GLOBAL__N_117parse_json_objectERKN7httplib7RequestE@app/src/studio_routes.cpp",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         }
       ]
     },
@@ -926,12 +926,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110reply_jsonERN7httplib8ResponseERKN8nlohmann4jsonE@app/src/studio_routes.cpp",
-          "sha256": "7167833e2c0970498e49dc0cdd01bf749e404d939877016cfc421751e743798c"
+          "sha256": "c94bd1504832e25cad7ededd60ce7ada0a0885a53318fd518d2dfc865dce4c40"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_110reply_jsonERN7httplib8ResponseERKN8nlohmann4jsonE@app/src/studio_routes.cpp",
-          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+          "sha256": "d492a33527de98f40c3a39d432ecaa241636824a85a4060596bb0e738b1002b9"
         }
       ]
     },
@@ -955,12 +955,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110reply_jsonERN7httplib8ResponseERKN8nlohmann4jsonE@app/src/studio_routes.cpp",
-          "sha256": "7167833e2c0970498e49dc0cdd01bf749e404d939877016cfc421751e743798c"
+          "sha256": "c94bd1504832e25cad7ededd60ce7ada0a0885a53318fd518d2dfc865dce4c40"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_110reply_jsonERN7httplib8ResponseERKN8nlohmann4jsonE@app/src/studio_routes.cpp",
-          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+          "sha256": "d492a33527de98f40c3a39d432ecaa241636824a85a4060596bb0e738b1002b9"
         }
       ]
     },
@@ -981,32 +981,32 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110reply_jsonERN7httplib8ResponseERKN8nlohmann4jsonE@app/src/studio_routes.cpp",
-          "sha256": "7167833e2c0970498e49dc0cdd01bf749e404d939877016cfc421751e743798c"
+          "sha256": "c94bd1504832e25cad7ededd60ce7ada0a0885a53318fd518d2dfc865dce4c40"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZN12_GLOBAL__N_110reply_jsonERN7httplib8ResponseERKN8nlohmann4jsonE@app/src/studio_routes.cpp",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_0clESC_RNS0_8ResponseE@app/src/studio_routes.cpp",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_1clESC_RNS0_8ResponseE@app/src/studio_routes.cpp",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_2clESC_RNS0_8ResponseE@app/src/studio_routes.cpp",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_3clESC_RNS0_8ResponseE@app/src/studio_routes.cpp",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         }
       ]
     },
@@ -1028,12 +1028,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
-          "sha256": "5d5ffb99e61f11476e8a02ee6a734200a0e446e9b4bdfba128d603ff7b99b15a"
+          "sha256": "e2b0a7823a199de0b54fc86cc8f2d658c9e8d75df9d9b41dee659850ceee8ab3"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
-          "sha256": "2c370d0c66cdf8bca44c77b0c348591fbba1b924bd2ecc0664b44ec974d043ea"
+          "sha256": "e6d93c367db53114da3788e69a408bad106cbfc0bc4e7f11d9c5a0f28e64f780"
         }
       ]
     },
@@ -1054,12 +1054,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
-          "sha256": "5d5ffb99e61f11476e8a02ee6a734200a0e446e9b4bdfba128d603ff7b99b15a"
+          "sha256": "e2b0a7823a199de0b54fc86cc8f2d658c9e8d75df9d9b41dee659850ceee8ab3"
         },
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         }
       ]
     },
@@ -1081,22 +1081,22 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_0clESC_RNS0_8ResponseE@app/src/studio_routes.cpp",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_1clESC_RNS0_8ResponseE@app/src/studio_routes.cpp",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_2clESC_RNS0_8ResponseE@app/src/studio_routes.cpp",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_3clESC_RNS0_8ResponseE@app/src/studio_routes.cpp",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         }
       ]
     },
@@ -1116,22 +1116,22 @@
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_0clESC_RNS0_8ResponseE@app/src/studio_routes.cpp",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_1clESC_RNS0_8ResponseE@app/src/studio_routes.cpp",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_2clESC_RNS0_8ResponseE@app/src/studio_routes.cpp",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_3clESC_RNS0_8ResponseE@app/src/studio_routes.cpp",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         }
       ]
     },
@@ -1153,27 +1153,27 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
-          "sha256": "5d5ffb99e61f11476e8a02ee6a734200a0e446e9b4bdfba128d603ff7b99b15a"
+          "sha256": "e2b0a7823a199de0b54fc86cc8f2d658c9e8d75df9d9b41dee659850ceee8ab3"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_0clESC_RNS0_8ResponseE@app/src/studio_routes.cpp",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_1clESC_RNS0_8ResponseE@app/src/studio_routes.cpp",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_2clESC_RNS0_8ResponseE@app/src/studio_routes.cpp",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_3clESC_RNS0_8ResponseE@app/src/studio_routes.cpp",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         }
       ]
     },
@@ -1195,42 +1195,42 @@
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2EOSF_@app/src/studio_routes.cpp",
-          "sha256": "da67621a28520dda61d096427cf26980899f962eec94b6b95336fe3c79be4c23"
+          "sha256": "b190dfd2c14391feb69cd0bff1b352a0b86a05c0f84b999e57fa10979e6915d7"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2ERKSF_@app/src/studio_routes.cpp",
-          "sha256": "7f3424f73777845cf38e7d6688fe1e0fe43e08d9b7fa9a4a034507f2867360e6"
+          "sha256": "6b8006ea2c3c2d9f61a6a02eb0a394d0e4daa12ca9396183743afd49344469dc"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2EOSF_@app/src/studio_routes.cpp",
-          "sha256": "74fd78d79f26242ca59785dd6a7b219e7f174c4b18832c9f0bcf4d18509b74ff"
+          "sha256": "aebff54f3e694909ffc86346b4377fa8cf0951a4a1ded69b417e2a4669bb0f29"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2ERKSF_@app/src/studio_routes.cpp",
-          "sha256": "056c2acfe9d18fc1d218023b69602e0d7d14c27494b8d6dbdce5cbf2b4f7ceb4"
+          "sha256": "7d2214e7548e52efb3f1f8ddc3e6ae2b92a3700eb7f6b4250a629092caf382d8"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2EOSF_@app/src/studio_routes.cpp",
-          "sha256": "0136539aff888150e97cf08a9db465c231242bb2217f0c588d2ca0824cacd79e"
+          "sha256": "9fd9e4c345e0e2645d71dc57ec3b9936824a30ed0c5bf7b8363df56ad0fe82d0"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2ERKSF_@app/src/studio_routes.cpp",
-          "sha256": "4b01cf4bcb65a323da362cef300df8ad13c1ea8db43cb90c7254356716e3d489"
+          "sha256": "43176697707cf4db70566abf4694e50655e539af89fe66bc40a66bb34b24c61e"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2EOSF_@app/src/studio_routes.cpp",
-          "sha256": "3855e4d2688910a26ade3507816bcc030ddeb27d8fd1345854cf43dbefaa3155"
+          "sha256": "7a4ede10be0ab4bbf24b388c77bec14de751df30abcba79f5ad475523d1483bf"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2ERKSF_@app/src/studio_routes.cpp",
-          "sha256": "3753cb967ddc6c6d0791eaabaa44dc095c57a78fe5bffe8cfc174b4432f23dc1"
+          "sha256": "ee07c128f61907df1710db1e82b30701d08454a93348c0b552f94e11c27843fd"
         },
         {
           "kind": "function_closure",
@@ -1240,7 +1240,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2ERKSF_@app/src/studio_routes.cpp",
-          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+          "sha256": "d492a33527de98f40c3a39d432ecaa241636824a85a4060596bb0e738b1002b9"
         },
         {
           "kind": "function_closure",
@@ -1250,7 +1250,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2ERKSF_@app/src/studio_routes.cpp",
-          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+          "sha256": "d492a33527de98f40c3a39d432ecaa241636824a85a4060596bb0e738b1002b9"
         },
         {
           "kind": "function_closure",
@@ -1260,7 +1260,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2ERKSF_@app/src/studio_routes.cpp",
-          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+          "sha256": "d492a33527de98f40c3a39d432ecaa241636824a85a4060596bb0e738b1002b9"
         },
         {
           "kind": "function_closure",
@@ -1270,7 +1270,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2ERKSF_@app/src/studio_routes.cpp",
-          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+          "sha256": "d492a33527de98f40c3a39d432ecaa241636824a85a4060596bb0e738b1002b9"
         }
       ]
     },
@@ -1291,42 +1291,42 @@
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2EOSF_@app/src/studio_routes.cpp",
-          "sha256": "da67621a28520dda61d096427cf26980899f962eec94b6b95336fe3c79be4c23"
+          "sha256": "b190dfd2c14391feb69cd0bff1b352a0b86a05c0f84b999e57fa10979e6915d7"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2ERKSF_@app/src/studio_routes.cpp",
-          "sha256": "7f3424f73777845cf38e7d6688fe1e0fe43e08d9b7fa9a4a034507f2867360e6"
+          "sha256": "6b8006ea2c3c2d9f61a6a02eb0a394d0e4daa12ca9396183743afd49344469dc"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2EOSF_@app/src/studio_routes.cpp",
-          "sha256": "74fd78d79f26242ca59785dd6a7b219e7f174c4b18832c9f0bcf4d18509b74ff"
+          "sha256": "aebff54f3e694909ffc86346b4377fa8cf0951a4a1ded69b417e2a4669bb0f29"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2ERKSF_@app/src/studio_routes.cpp",
-          "sha256": "056c2acfe9d18fc1d218023b69602e0d7d14c27494b8d6dbdce5cbf2b4f7ceb4"
+          "sha256": "7d2214e7548e52efb3f1f8ddc3e6ae2b92a3700eb7f6b4250a629092caf382d8"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2EOSF_@app/src/studio_routes.cpp",
-          "sha256": "0136539aff888150e97cf08a9db465c231242bb2217f0c588d2ca0824cacd79e"
+          "sha256": "9fd9e4c345e0e2645d71dc57ec3b9936824a30ed0c5bf7b8363df56ad0fe82d0"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2ERKSF_@app/src/studio_routes.cpp",
-          "sha256": "4b01cf4bcb65a323da362cef300df8ad13c1ea8db43cb90c7254356716e3d489"
+          "sha256": "43176697707cf4db70566abf4694e50655e539af89fe66bc40a66bb34b24c61e"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2EOSF_@app/src/studio_routes.cpp",
-          "sha256": "3855e4d2688910a26ade3507816bcc030ddeb27d8fd1345854cf43dbefaa3155"
+          "sha256": "7a4ede10be0ab4bbf24b388c77bec14de751df30abcba79f5ad475523d1483bf"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2ERKSF_@app/src/studio_routes.cpp",
-          "sha256": "3753cb967ddc6c6d0791eaabaa44dc095c57a78fe5bffe8cfc174b4432f23dc1"
+          "sha256": "ee07c128f61907df1710db1e82b30701d08454a93348c0b552f94e11c27843fd"
         },
         {
           "kind": "function_closure",
@@ -1336,7 +1336,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2ERKSF_@app/src/studio_routes.cpp",
-          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+          "sha256": "d492a33527de98f40c3a39d432ecaa241636824a85a4060596bb0e738b1002b9"
         },
         {
           "kind": "function_closure",
@@ -1346,7 +1346,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2ERKSF_@app/src/studio_routes.cpp",
-          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+          "sha256": "d492a33527de98f40c3a39d432ecaa241636824a85a4060596bb0e738b1002b9"
         },
         {
           "kind": "function_closure",
@@ -1356,7 +1356,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2ERKSF_@app/src/studio_routes.cpp",
-          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+          "sha256": "d492a33527de98f40c3a39d432ecaa241636824a85a4060596bb0e738b1002b9"
         },
         {
           "kind": "function_closure",
@@ -1366,7 +1366,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2ERKSF_@app/src/studio_routes.cpp",
-          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+          "sha256": "d492a33527de98f40c3a39d432ecaa241636824a85a4060596bb0e738b1002b9"
         }
       ]
     },
@@ -1389,47 +1389,47 @@
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2EOSF_@app/src/studio_routes.cpp",
-          "sha256": "da67621a28520dda61d096427cf26980899f962eec94b6b95336fe3c79be4c23"
+          "sha256": "b190dfd2c14391feb69cd0bff1b352a0b86a05c0f84b999e57fa10979e6915d7"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2ERKSF_@app/src/studio_routes.cpp",
-          "sha256": "7f3424f73777845cf38e7d6688fe1e0fe43e08d9b7fa9a4a034507f2867360e6"
+          "sha256": "6b8006ea2c3c2d9f61a6a02eb0a394d0e4daa12ca9396183743afd49344469dc"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2EOSF_@app/src/studio_routes.cpp",
-          "sha256": "74fd78d79f26242ca59785dd6a7b219e7f174c4b18832c9f0bcf4d18509b74ff"
+          "sha256": "aebff54f3e694909ffc86346b4377fa8cf0951a4a1ded69b417e2a4669bb0f29"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2ERKSF_@app/src/studio_routes.cpp",
-          "sha256": "056c2acfe9d18fc1d218023b69602e0d7d14c27494b8d6dbdce5cbf2b4f7ceb4"
+          "sha256": "7d2214e7548e52efb3f1f8ddc3e6ae2b92a3700eb7f6b4250a629092caf382d8"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2EOSF_@app/src/studio_routes.cpp",
-          "sha256": "0136539aff888150e97cf08a9db465c231242bb2217f0c588d2ca0824cacd79e"
+          "sha256": "9fd9e4c345e0e2645d71dc57ec3b9936824a30ed0c5bf7b8363df56ad0fe82d0"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2ERKSF_@app/src/studio_routes.cpp",
-          "sha256": "4b01cf4bcb65a323da362cef300df8ad13c1ea8db43cb90c7254356716e3d489"
+          "sha256": "43176697707cf4db70566abf4694e50655e539af89fe66bc40a66bb34b24c61e"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2EOSF_@app/src/studio_routes.cpp",
-          "sha256": "3855e4d2688910a26ade3507816bcc030ddeb27d8fd1345854cf43dbefaa3155"
+          "sha256": "7a4ede10be0ab4bbf24b388c77bec14de751df30abcba79f5ad475523d1483bf"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2ERKSF_@app/src/studio_routes.cpp",
-          "sha256": "3753cb967ddc6c6d0791eaabaa44dc095c57a78fe5bffe8cfc174b4432f23dc1"
+          "sha256": "ee07c128f61907df1710db1e82b30701d08454a93348c0b552f94e11c27843fd"
         },
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         }
       ]
     },
@@ -1450,42 +1450,42 @@
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0D2Ev@app/src/studio_routes.cpp",
-          "sha256": "834a081ba401794fc67d90a6564d91218324ef710db5a76de6e30a0992ede688"
+          "sha256": "e6797ebccd517064bce3415f509dda53b8f1b1bf4a09691a9aac7239d6e90673"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1D2Ev@app/src/studio_routes.cpp",
-          "sha256": "9b38011d538abf65e3f8a9d9781119c157d464858e8db931b62118f8be707a29"
+          "sha256": "db80db77c3891c878cc7aa57517b66fdfdecd3a6bda34bc088f5a0ce09bbbc11"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2D2Ev@app/src/studio_routes.cpp",
-          "sha256": "4031efe23c7a9d6560efcbbc44f45823cfb3bedf127069ebb52a1b02c76d51c9"
+          "sha256": "c7c37031b354a9f4a47e2d72f679a6a3158077281c784db62df89c3380868c4d"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3D2Ev@app/src/studio_routes.cpp",
-          "sha256": "829a12ac3401576d2f3efced77bc061b0394f9d82a5e9864eee2736add6f9b7a"
+          "sha256": "311ba06f378ec24f5e9b4594db4bc77745bc65e8297c36f964b3895e833359cd"
         },
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0D2Ev@app/src/studio_routes.cpp",
-          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+          "sha256": "d492a33527de98f40c3a39d432ecaa241636824a85a4060596bb0e738b1002b9"
         },
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1D2Ev@app/src/studio_routes.cpp",
-          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+          "sha256": "d492a33527de98f40c3a39d432ecaa241636824a85a4060596bb0e738b1002b9"
         },
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2D2Ev@app/src/studio_routes.cpp",
-          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+          "sha256": "d492a33527de98f40c3a39d432ecaa241636824a85a4060596bb0e738b1002b9"
         },
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3D2Ev@app/src/studio_routes.cpp",
-          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+          "sha256": "d492a33527de98f40c3a39d432ecaa241636824a85a4060596bb0e738b1002b9"
         }
       ]
     },
@@ -1508,22 +1508,22 @@
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0D2Ev@app/src/studio_routes.cpp",
-          "sha256": "834a081ba401794fc67d90a6564d91218324ef710db5a76de6e30a0992ede688"
+          "sha256": "e6797ebccd517064bce3415f509dda53b8f1b1bf4a09691a9aac7239d6e90673"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1D2Ev@app/src/studio_routes.cpp",
-          "sha256": "9b38011d538abf65e3f8a9d9781119c157d464858e8db931b62118f8be707a29"
+          "sha256": "db80db77c3891c878cc7aa57517b66fdfdecd3a6bda34bc088f5a0ce09bbbc11"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2D2Ev@app/src/studio_routes.cpp",
-          "sha256": "4031efe23c7a9d6560efcbbc44f45823cfb3bedf127069ebb52a1b02c76d51c9"
+          "sha256": "c7c37031b354a9f4a47e2d72f679a6a3158077281c784db62df89c3380868c4d"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3D2Ev@app/src/studio_routes.cpp",
-          "sha256": "829a12ac3401576d2f3efced77bc061b0394f9d82a5e9864eee2736add6f9b7a"
+          "sha256": "311ba06f378ec24f5e9b4594db4bc77745bc65e8297c36f964b3895e833359cd"
         },
         {
           "kind": "function_closure",
@@ -1533,12 +1533,12 @@
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2ERKSF_@app/src/studio_routes.cpp",
-          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+          "sha256": "d492a33527de98f40c3a39d432ecaa241636824a85a4060596bb0e738b1002b9"
         },
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0D2Ev@app/src/studio_routes.cpp",
-          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+          "sha256": "d492a33527de98f40c3a39d432ecaa241636824a85a4060596bb0e738b1002b9"
         },
         {
           "kind": "function_closure",
@@ -1548,12 +1548,12 @@
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2ERKSF_@app/src/studio_routes.cpp",
-          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+          "sha256": "d492a33527de98f40c3a39d432ecaa241636824a85a4060596bb0e738b1002b9"
         },
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1D2Ev@app/src/studio_routes.cpp",
-          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+          "sha256": "d492a33527de98f40c3a39d432ecaa241636824a85a4060596bb0e738b1002b9"
         },
         {
           "kind": "function_closure",
@@ -1563,12 +1563,12 @@
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2ERKSF_@app/src/studio_routes.cpp",
-          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+          "sha256": "d492a33527de98f40c3a39d432ecaa241636824a85a4060596bb0e738b1002b9"
         },
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2D2Ev@app/src/studio_routes.cpp",
-          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+          "sha256": "d492a33527de98f40c3a39d432ecaa241636824a85a4060596bb0e738b1002b9"
         },
         {
           "kind": "function_closure",
@@ -1578,17 +1578,17 @@
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2ERKSF_@app/src/studio_routes.cpp",
-          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+          "sha256": "d492a33527de98f40c3a39d432ecaa241636824a85a4060596bb0e738b1002b9"
         },
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3D2Ev@app/src/studio_routes.cpp",
-          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+          "sha256": "d492a33527de98f40c3a39d432ecaa241636824a85a4060596bb0e738b1002b9"
         },
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         }
       ]
     },
@@ -1610,47 +1610,47 @@
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2EOSF_@app/src/studio_routes.cpp",
-          "sha256": "da67621a28520dda61d096427cf26980899f962eec94b6b95336fe3c79be4c23"
+          "sha256": "b190dfd2c14391feb69cd0bff1b352a0b86a05c0f84b999e57fa10979e6915d7"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2ERKSF_@app/src/studio_routes.cpp",
-          "sha256": "7f3424f73777845cf38e7d6688fe1e0fe43e08d9b7fa9a4a034507f2867360e6"
+          "sha256": "6b8006ea2c3c2d9f61a6a02eb0a394d0e4daa12ca9396183743afd49344469dc"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2EOSF_@app/src/studio_routes.cpp",
-          "sha256": "74fd78d79f26242ca59785dd6a7b219e7f174c4b18832c9f0bcf4d18509b74ff"
+          "sha256": "aebff54f3e694909ffc86346b4377fa8cf0951a4a1ded69b417e2a4669bb0f29"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2ERKSF_@app/src/studio_routes.cpp",
-          "sha256": "056c2acfe9d18fc1d218023b69602e0d7d14c27494b8d6dbdce5cbf2b4f7ceb4"
+          "sha256": "7d2214e7548e52efb3f1f8ddc3e6ae2b92a3700eb7f6b4250a629092caf382d8"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2EOSF_@app/src/studio_routes.cpp",
-          "sha256": "0136539aff888150e97cf08a9db465c231242bb2217f0c588d2ca0824cacd79e"
+          "sha256": "9fd9e4c345e0e2645d71dc57ec3b9936824a30ed0c5bf7b8363df56ad0fe82d0"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2ERKSF_@app/src/studio_routes.cpp",
-          "sha256": "4b01cf4bcb65a323da362cef300df8ad13c1ea8db43cb90c7254356716e3d489"
+          "sha256": "43176697707cf4db70566abf4694e50655e539af89fe66bc40a66bb34b24c61e"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2EOSF_@app/src/studio_routes.cpp",
-          "sha256": "3855e4d2688910a26ade3507816bcc030ddeb27d8fd1345854cf43dbefaa3155"
+          "sha256": "7a4ede10be0ab4bbf24b388c77bec14de751df30abcba79f5ad475523d1483bf"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2ERKSF_@app/src/studio_routes.cpp",
-          "sha256": "3753cb967ddc6c6d0791eaabaa44dc095c57a78fe5bffe8cfc174b4432f23dc1"
+          "sha256": "ee07c128f61907df1710db1e82b30701d08454a93348c0b552f94e11c27843fd"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_113check_subjectERKN7httplib7RequestERKSt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES3_EE@app/src/studio_routes.cpp",
-          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+          "sha256": "d492a33527de98f40c3a39d432ecaa241636824a85a4060596bb0e738b1002b9"
         },
         {
           "kind": "function_closure",
@@ -1660,7 +1660,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2ERKSF_@app/src/studio_routes.cpp",
-          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+          "sha256": "d492a33527de98f40c3a39d432ecaa241636824a85a4060596bb0e738b1002b9"
         },
         {
           "kind": "function_closure",
@@ -1670,7 +1670,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2ERKSF_@app/src/studio_routes.cpp",
-          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+          "sha256": "d492a33527de98f40c3a39d432ecaa241636824a85a4060596bb0e738b1002b9"
         },
         {
           "kind": "function_closure",
@@ -1680,7 +1680,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2ERKSF_@app/src/studio_routes.cpp",
-          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+          "sha256": "d492a33527de98f40c3a39d432ecaa241636824a85a4060596bb0e738b1002b9"
         },
         {
           "kind": "function_closure",
@@ -1690,32 +1690,32 @@
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2ERKSF_@app/src/studio_routes.cpp",
-          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+          "sha256": "d492a33527de98f40c3a39d432ecaa241636824a85a4060596bb0e738b1002b9"
         },
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_0clESC_RNS0_8ResponseE@app/src/studio_routes.cpp",
-          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+          "sha256": "d492a33527de98f40c3a39d432ecaa241636824a85a4060596bb0e738b1002b9"
         },
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_1clESC_RNS0_8ResponseE@app/src/studio_routes.cpp",
-          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+          "sha256": "d492a33527de98f40c3a39d432ecaa241636824a85a4060596bb0e738b1002b9"
         },
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_2clESC_RNS0_8ResponseE@app/src/studio_routes.cpp",
-          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+          "sha256": "d492a33527de98f40c3a39d432ecaa241636824a85a4060596bb0e738b1002b9"
         },
         {
           "kind": "function_closure",
           "subject": "_ZZN6camera22register_studio_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_3clESC_RNS0_8ResponseE@app/src/studio_routes.cpp",
-          "sha256": "4c63d91ee02b61319034d274c8e87737ef6c8dcf24d050cd1280797435001ddf"
+          "sha256": "d492a33527de98f40c3a39d432ecaa241636824a85a4060596bb0e738b1002b9"
         },
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         }
       ],
       "keepers": {

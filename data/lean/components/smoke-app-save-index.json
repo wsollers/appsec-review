@@ -732,12 +732,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN6camera20index_save_containerERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "0ec4988eb38ac1a78b98683fac9fc27951e47353b7aee7bc557d50184c7ef1b7"
+          "sha256": "0611ba4a0f2232a64e668548bd0be86232d611065130b12e2ee2d1af0125a1ee"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN6camera20index_save_containerERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "8180e1ba28ce5e349a9b1dbb732754b861b5e79a0841b0dd68738155941fb47b"
+          "sha256": "e3be5eb0208c4510fdedfd601444750f27571b82c794be7f940aca92cc2ed42a"
         }
       ]
     },
@@ -757,7 +757,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK12_GLOBAL__N_110LabelIndex5namesB5cxx11Ev@app/src/save_index.cpp",
-          "sha256": "990feca68512e04d7db957a4c8f318c0c99de9673d4dfda40981888853d9415f"
+          "sha256": "817bfbe4dc1f12113eb5332bb6410b1d9dff5985c9d56b516e0c5852cc2626b6"
         },
         {
           "kind": "function_closure",
@@ -782,12 +782,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK12_GLOBAL__N_19Thumbnail6colorsEv@app/src/save_index.cpp",
-          "sha256": "f4f84aab932f0d46c12787f912c9c82234c817a92dab4c81162ad266b0a53711"
+          "sha256": "740dfd361e6063880a064b9fba335ede8d78c82e2ce2bdb3ca7c753ce3fbf584"
         },
         {
           "kind": "function_closure",
           "subject": "_ZNK12_GLOBAL__N_19Thumbnail6colorsEv@app/src/save_index.cpp",
-          "sha256": "2211e651fad205c19a42481dee3307a351aa2f35b455c2f03fa25d162cefd152"
+          "sha256": "73bc707adb6cfab67f2322544daf4c013eb9b48d55ee82efe0e2cb3996e58193"
         }
       ]
     },
@@ -811,12 +811,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN6camera20index_save_containerERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "0ec4988eb38ac1a78b98683fac9fc27951e47353b7aee7bc557d50184c7ef1b7"
+          "sha256": "0611ba4a0f2232a64e668548bd0be86232d611065130b12e2ee2d1af0125a1ee"
         },
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         }
       ]
     },
@@ -837,27 +837,27 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110LabelIndex9add_itemsESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
-          "sha256": "25e4f471eb2d797088022d1e1f3521c2f4cbcd040ffdaed2a45e0ea996914fa9"
+          "sha256": "80cae43daf7641480420d5853bfcec2b19494214cb9dd1de3f739ef88a2a65d4"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_17byte_atESt17basic_string_viewIcSt11char_traitsIcEEm@app/src/save_index.cpp",
-          "sha256": "98483e0c15d62f7c620b0f1aabba04a0d48d87ed539091a04abc89df0df6c4b0"
+          "sha256": "2a3d1a1eb29b0802ab01c62b5f4a9a5689192bc4be2fe7bde1d0d3dbc2133e99"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_19Thumbnail10add_pixelsESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
-          "sha256": "a8e4c0ba4f4e2c6221932377d7ccfa83bcde830cd47ea0a5386ac81b93027525"
+          "sha256": "c67ecea308d6e8967955453923a9087102e7688fd1471cfce92ea6410c27a549"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_19Thumbnail11set_paletteESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
-          "sha256": "afbacf11c8d8ddbec8c88cc057971201f19eb3db70dc5a757c3ddf864fa623dc"
+          "sha256": "344f652f1e7db60ff5b240b73f145afa4c939d496c7174410b8baf40dcd8ce6e"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_19read_be16ESt17basic_string_viewIcSt11char_traitsIcEEm@app/src/save_index.cpp",
-          "sha256": "319007f2cf6528a55740ff679f7ec0c93ee0c5a6b0ff795f451f696e03b6fc05"
+          "sha256": "2f8c66db28c9fd3788ec334b80f8399fc9ddb3800071df10402f6d63b8e9e362"
         },
         {
           "kind": "function_closure",
@@ -887,27 +887,27 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110LabelIndex9add_itemsESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
-          "sha256": "25e4f471eb2d797088022d1e1f3521c2f4cbcd040ffdaed2a45e0ea996914fa9"
+          "sha256": "80cae43daf7641480420d5853bfcec2b19494214cb9dd1de3f739ef88a2a65d4"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_17byte_atESt17basic_string_viewIcSt11char_traitsIcEEm@app/src/save_index.cpp",
-          "sha256": "98483e0c15d62f7c620b0f1aabba04a0d48d87ed539091a04abc89df0df6c4b0"
+          "sha256": "2a3d1a1eb29b0802ab01c62b5f4a9a5689192bc4be2fe7bde1d0d3dbc2133e99"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_19Thumbnail10add_pixelsESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
-          "sha256": "a8e4c0ba4f4e2c6221932377d7ccfa83bcde830cd47ea0a5386ac81b93027525"
+          "sha256": "c67ecea308d6e8967955453923a9087102e7688fd1471cfce92ea6410c27a549"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_19Thumbnail11set_paletteESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
-          "sha256": "afbacf11c8d8ddbec8c88cc057971201f19eb3db70dc5a757c3ddf864fa623dc"
+          "sha256": "344f652f1e7db60ff5b240b73f145afa4c939d496c7174410b8baf40dcd8ce6e"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_19read_be16ESt17basic_string_viewIcSt11char_traitsIcEEm@app/src/save_index.cpp",
-          "sha256": "319007f2cf6528a55740ff679f7ec0c93ee0c5a6b0ff795f451f696e03b6fc05"
+          "sha256": "2f8c66db28c9fd3788ec334b80f8399fc9ddb3800071df10402f6d63b8e9e362"
         },
         {
           "kind": "function_closure",
@@ -932,12 +932,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110LabelIndex9add_itemsESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
-          "sha256": "25e4f471eb2d797088022d1e1f3521c2f4cbcd040ffdaed2a45e0ea996914fa9"
+          "sha256": "80cae43daf7641480420d5853bfcec2b19494214cb9dd1de3f739ef88a2a65d4"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_19read_be16ESt17basic_string_viewIcSt11char_traitsIcEEm@app/src/save_index.cpp",
-          "sha256": "319007f2cf6528a55740ff679f7ec0c93ee0c5a6b0ff795f451f696e03b6fc05"
+          "sha256": "2f8c66db28c9fd3788ec334b80f8399fc9ddb3800071df10402f6d63b8e9e362"
         },
         {
           "kind": "function_closure",
@@ -963,7 +963,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110LabelIndex8add_textESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
-          "sha256": "0a2f003c1f5e611570dbc60c105f8448ccc5f816c1ef38f1a4c0f69d54fbb65d"
+          "sha256": "ce1a3d007f1398c17c6fb312d1e168fe64e48ceff8df2b0f1e65629e36cb1f9b"
         },
         {
           "kind": "direct_callers",
@@ -994,17 +994,17 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110LabelIndex8add_textESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
-          "sha256": "0a2f003c1f5e611570dbc60c105f8448ccc5f816c1ef38f1a4c0f69d54fbb65d"
+          "sha256": "ce1a3d007f1398c17c6fb312d1e168fe64e48ceff8df2b0f1e65629e36cb1f9b"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110LabelIndex9add_itemsESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
-          "sha256": "25e4f471eb2d797088022d1e1f3521c2f4cbcd040ffdaed2a45e0ea996914fa9"
+          "sha256": "80cae43daf7641480420d5853bfcec2b19494214cb9dd1de3f739ef88a2a65d4"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN6camera20index_save_containerERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "8180e1ba28ce5e349a9b1dbb732754b861b5e79a0841b0dd68738155941fb47b"
+          "sha256": "e3be5eb0208c4510fdedfd601444750f27571b82c794be7f940aca92cc2ed42a"
         }
       ]
     },
@@ -1025,17 +1025,17 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_19Thumbnail10add_pixelsESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
-          "sha256": "a8e4c0ba4f4e2c6221932377d7ccfa83bcde830cd47ea0a5386ac81b93027525"
+          "sha256": "c67ecea308d6e8967955453923a9087102e7688fd1471cfce92ea6410c27a549"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_19Thumbnail11set_paletteESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
-          "sha256": "afbacf11c8d8ddbec8c88cc057971201f19eb3db70dc5a757c3ddf864fa623dc"
+          "sha256": "344f652f1e7db60ff5b240b73f145afa4c939d496c7174410b8baf40dcd8ce6e"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN6camera20index_save_containerERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "8180e1ba28ce5e349a9b1dbb732754b861b5e79a0841b0dd68738155941fb47b"
+          "sha256": "e3be5eb0208c4510fdedfd601444750f27571b82c794be7f940aca92cc2ed42a"
         }
       ]
     },
@@ -1055,27 +1055,27 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110LabelIndex8add_textESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
-          "sha256": "0a2f003c1f5e611570dbc60c105f8448ccc5f816c1ef38f1a4c0f69d54fbb65d"
+          "sha256": "ce1a3d007f1398c17c6fb312d1e168fe64e48ceff8df2b0f1e65629e36cb1f9b"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110LabelIndex9add_itemsESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
-          "sha256": "25e4f471eb2d797088022d1e1f3521c2f4cbcd040ffdaed2a45e0ea996914fa9"
+          "sha256": "80cae43daf7641480420d5853bfcec2b19494214cb9dd1de3f739ef88a2a65d4"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110LabelIndexC2Ev@app/src/save_index.cpp",
-          "sha256": "cfbc08ef7ab2cf03204047f7a3075b3f57923cb8c0b080a509a4f24563a56e38"
+          "sha256": "ad00eed414ad47ea229d93594f25082b7b4ebb4214876f4d0219d7556af4116a"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110LabelIndexD2Ev@app/src/save_index.cpp",
-          "sha256": "ecad2c87d76c49c95829d1ba0249963ccc0537022c8c3bfeeddc9e860057052a"
+          "sha256": "fc2d19ca0666c272d82b9ac70d9b3f774bea35af9c962560bf3b24d0269c4dd1"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12_GLOBAL__N_110LabelIndex5namesB5cxx11Ev@app/src/save_index.cpp",
-          "sha256": "990feca68512e04d7db957a4c8f318c0c99de9673d4dfda40981888853d9415f"
+          "sha256": "817bfbe4dc1f12113eb5332bb6410b1d9dff5985c9d56b516e0c5852cc2626b6"
         },
         {
           "kind": "function_closure",
@@ -1100,27 +1100,27 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110LabelIndex8add_textESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
-          "sha256": "0a2f003c1f5e611570dbc60c105f8448ccc5f816c1ef38f1a4c0f69d54fbb65d"
+          "sha256": "ce1a3d007f1398c17c6fb312d1e168fe64e48ceff8df2b0f1e65629e36cb1f9b"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110LabelIndex9add_itemsESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
-          "sha256": "25e4f471eb2d797088022d1e1f3521c2f4cbcd040ffdaed2a45e0ea996914fa9"
+          "sha256": "80cae43daf7641480420d5853bfcec2b19494214cb9dd1de3f739ef88a2a65d4"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110LabelIndexC2Ev@app/src/save_index.cpp",
-          "sha256": "cfbc08ef7ab2cf03204047f7a3075b3f57923cb8c0b080a509a4f24563a56e38"
+          "sha256": "ad00eed414ad47ea229d93594f25082b7b4ebb4214876f4d0219d7556af4116a"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110LabelIndexD2Ev@app/src/save_index.cpp",
-          "sha256": "ecad2c87d76c49c95829d1ba0249963ccc0537022c8c3bfeeddc9e860057052a"
+          "sha256": "fc2d19ca0666c272d82b9ac70d9b3f774bea35af9c962560bf3b24d0269c4dd1"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12_GLOBAL__N_110LabelIndex5namesB5cxx11Ev@app/src/save_index.cpp",
-          "sha256": "990feca68512e04d7db957a4c8f318c0c99de9673d4dfda40981888853d9415f"
+          "sha256": "817bfbe4dc1f12113eb5332bb6410b1d9dff5985c9d56b516e0c5852cc2626b6"
         },
         {
           "kind": "function_closure",
@@ -1150,7 +1150,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         }
       ],
       "keepers": {
@@ -1190,27 +1190,27 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110LabelIndex8add_textESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
-          "sha256": "0a2f003c1f5e611570dbc60c105f8448ccc5f816c1ef38f1a4c0f69d54fbb65d"
+          "sha256": "ce1a3d007f1398c17c6fb312d1e168fe64e48ceff8df2b0f1e65629e36cb1f9b"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110LabelIndex9add_itemsESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
-          "sha256": "25e4f471eb2d797088022d1e1f3521c2f4cbcd040ffdaed2a45e0ea996914fa9"
+          "sha256": "80cae43daf7641480420d5853bfcec2b19494214cb9dd1de3f739ef88a2a65d4"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110LabelIndexC2Ev@app/src/save_index.cpp",
-          "sha256": "cfbc08ef7ab2cf03204047f7a3075b3f57923cb8c0b080a509a4f24563a56e38"
+          "sha256": "ad00eed414ad47ea229d93594f25082b7b4ebb4214876f4d0219d7556af4116a"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110LabelIndexD2Ev@app/src/save_index.cpp",
-          "sha256": "ecad2c87d76c49c95829d1ba0249963ccc0537022c8c3bfeeddc9e860057052a"
+          "sha256": "fc2d19ca0666c272d82b9ac70d9b3f774bea35af9c962560bf3b24d0269c4dd1"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12_GLOBAL__N_110LabelIndex5namesB5cxx11Ev@app/src/save_index.cpp",
-          "sha256": "990feca68512e04d7db957a4c8f318c0c99de9673d4dfda40981888853d9415f"
+          "sha256": "817bfbe4dc1f12113eb5332bb6410b1d9dff5985c9d56b516e0c5852cc2626b6"
         },
         {
           "kind": "function_closure",
@@ -1240,7 +1240,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         }
       ],
       "keepers": {
@@ -1280,17 +1280,17 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110LabelIndex8add_textESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
-          "sha256": "0a2f003c1f5e611570dbc60c105f8448ccc5f816c1ef38f1a4c0f69d54fbb65d"
+          "sha256": "ce1a3d007f1398c17c6fb312d1e168fe64e48ceff8df2b0f1e65629e36cb1f9b"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110LabelIndex9add_itemsESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
-          "sha256": "25e4f471eb2d797088022d1e1f3521c2f4cbcd040ffdaed2a45e0ea996914fa9"
+          "sha256": "80cae43daf7641480420d5853bfcec2b19494214cb9dd1de3f739ef88a2a65d4"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN6camera20index_save_containerERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "8180e1ba28ce5e349a9b1dbb732754b861b5e79a0841b0dd68738155941fb47b"
+          "sha256": "e3be5eb0208c4510fdedfd601444750f27571b82c794be7f940aca92cc2ed42a"
         }
       ]
     },
@@ -1311,17 +1311,17 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110LabelIndexD2Ev@app/src/save_index.cpp",
-          "sha256": "ecad2c87d76c49c95829d1ba0249963ccc0537022c8c3bfeeddc9e860057052a"
+          "sha256": "fc2d19ca0666c272d82b9ac70d9b3f774bea35af9c962560bf3b24d0269c4dd1"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12_GLOBAL__N_110LabelIndex5namesB5cxx11Ev@app/src/save_index.cpp",
-          "sha256": "990feca68512e04d7db957a4c8f318c0c99de9673d4dfda40981888853d9415f"
+          "sha256": "817bfbe4dc1f12113eb5332bb6410b1d9dff5985c9d56b516e0c5852cc2626b6"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN6camera20index_save_containerERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "8180e1ba28ce5e349a9b1dbb732754b861b5e79a0841b0dd68738155941fb47b"
+          "sha256": "e3be5eb0208c4510fdedfd601444750f27571b82c794be7f940aca92cc2ed42a"
         }
       ]
     },
@@ -1341,37 +1341,37 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_19Thumbnail10add_pixelsESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
-          "sha256": "a8e4c0ba4f4e2c6221932377d7ccfa83bcde830cd47ea0a5386ac81b93027525"
+          "sha256": "c67ecea308d6e8967955453923a9087102e7688fd1471cfce92ea6410c27a549"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_19Thumbnail11set_paletteESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
-          "sha256": "afbacf11c8d8ddbec8c88cc057971201f19eb3db70dc5a757c3ddf864fa623dc"
+          "sha256": "344f652f1e7db60ff5b240b73f145afa4c939d496c7174410b8baf40dcd8ce6e"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_19Thumbnail4nextEv@app/src/save_index.cpp",
-          "sha256": "48e1d47279a76468f55f4906f0f1c6c4d54111531018b23883fa2e5009bce158"
+          "sha256": "134d7da93d5b278705e604976896e14d225af6af2ff4ca90f564f2416de0e787"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_19ThumbnailC2Ev@app/src/save_index.cpp",
-          "sha256": "2352183603e9d722415dc82d081a4da4536419291e1ece09fb5b87a0be5d54f6"
+          "sha256": "fa76ca2c127ede34ace4432c2f4ba8fa66d51ef6dfd8321317d423b1e86ddc50"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_19ThumbnailD2Ev@app/src/save_index.cpp",
-          "sha256": "044a31c0c2ada0ba97b187416804f1e3a9a992304a73ab0a8358cf201f9b9779"
+          "sha256": "59091f63bd8fe708e2eabb6b8b0ec2b627ff951508a22c1a9ccb847b788936a6"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12_GLOBAL__N_19Thumbnail6colorsEv@app/src/save_index.cpp",
-          "sha256": "f4f84aab932f0d46c12787f912c9c82234c817a92dab4c81162ad266b0a53711"
+          "sha256": "740dfd361e6063880a064b9fba335ede8d78c82e2ce2bdb3ca7c753ce3fbf584"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_19ThumbnailC2Ev@app/src/save_index.cpp",
-          "sha256": "30b985ef5efd088d5f6ceb1aa6c5a0538b9cb83c5d9eea61bf7f49940c52b736"
+          "sha256": "dad2ea7c1962c54efc408794e223017768a1caee06a7f4239ddb0ea31ee09656"
         }
       ]
     },
@@ -1391,42 +1391,42 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_19Thumbnail10add_pixelsESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
-          "sha256": "a8e4c0ba4f4e2c6221932377d7ccfa83bcde830cd47ea0a5386ac81b93027525"
+          "sha256": "c67ecea308d6e8967955453923a9087102e7688fd1471cfce92ea6410c27a549"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_19Thumbnail11set_paletteESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
-          "sha256": "afbacf11c8d8ddbec8c88cc057971201f19eb3db70dc5a757c3ddf864fa623dc"
+          "sha256": "344f652f1e7db60ff5b240b73f145afa4c939d496c7174410b8baf40dcd8ce6e"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_19Thumbnail4nextEv@app/src/save_index.cpp",
-          "sha256": "48e1d47279a76468f55f4906f0f1c6c4d54111531018b23883fa2e5009bce158"
+          "sha256": "134d7da93d5b278705e604976896e14d225af6af2ff4ca90f564f2416de0e787"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_19ThumbnailC2Ev@app/src/save_index.cpp",
-          "sha256": "2352183603e9d722415dc82d081a4da4536419291e1ece09fb5b87a0be5d54f6"
+          "sha256": "fa76ca2c127ede34ace4432c2f4ba8fa66d51ef6dfd8321317d423b1e86ddc50"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_19ThumbnailD2Ev@app/src/save_index.cpp",
-          "sha256": "044a31c0c2ada0ba97b187416804f1e3a9a992304a73ab0a8358cf201f9b9779"
+          "sha256": "59091f63bd8fe708e2eabb6b8b0ec2b627ff951508a22c1a9ccb847b788936a6"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12_GLOBAL__N_19Thumbnail6colorsEv@app/src/save_index.cpp",
-          "sha256": "f4f84aab932f0d46c12787f912c9c82234c817a92dab4c81162ad266b0a53711"
+          "sha256": "740dfd361e6063880a064b9fba335ede8d78c82e2ce2bdb3ca7c753ce3fbf584"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_19Thumbnail10add_pixelsESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
-          "sha256": "0ab8c86797fc871c5fe5498eb89b98a51a19eaeba5b8caafd9cc13726f386d25"
+          "sha256": "c8a68c8511ffe60d023c69217620d2339679f75eaf043d2b7f206a69616759b9"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_19Thumbnail11set_paletteESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
-          "sha256": "485631a5d9bf951e6cf7e4ef72eb1e182fa3a6399fa216d265f3db05ce4fa03b"
+          "sha256": "edd3194cc0dd2aa14311d3ef0ebbf54ad9cb4357d011152414699319cddc0b00"
         },
         {
           "kind": "function_closure",
@@ -1436,22 +1436,22 @@
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_19ThumbnailC2Ev@app/src/save_index.cpp",
-          "sha256": "30b985ef5efd088d5f6ceb1aa6c5a0538b9cb83c5d9eea61bf7f49940c52b736"
+          "sha256": "dad2ea7c1962c54efc408794e223017768a1caee06a7f4239ddb0ea31ee09656"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_19ThumbnailD2Ev@app/src/save_index.cpp",
-          "sha256": "7693abe858e84ca8ddafc49f98298b39e07aed7531038aac8da01f4302d60b00"
+          "sha256": "3e5b1f2d2b774911179223de78c80d5dde6e80d15bdeb9745bc6ec3a37003292"
         },
         {
           "kind": "function_closure",
           "subject": "_ZNK12_GLOBAL__N_19Thumbnail6colorsEv@app/src/save_index.cpp",
-          "sha256": "2211e651fad205c19a42481dee3307a351aa2f35b455c2f03fa25d162cefd152"
+          "sha256": "73bc707adb6cfab67f2322544daf4c013eb9b48d55ee82efe0e2cb3996e58193"
         },
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         }
       ],
       "keepers": {
@@ -1491,42 +1491,42 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_19Thumbnail10add_pixelsESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
-          "sha256": "a8e4c0ba4f4e2c6221932377d7ccfa83bcde830cd47ea0a5386ac81b93027525"
+          "sha256": "c67ecea308d6e8967955453923a9087102e7688fd1471cfce92ea6410c27a549"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_19Thumbnail11set_paletteESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
-          "sha256": "afbacf11c8d8ddbec8c88cc057971201f19eb3db70dc5a757c3ddf864fa623dc"
+          "sha256": "344f652f1e7db60ff5b240b73f145afa4c939d496c7174410b8baf40dcd8ce6e"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_19Thumbnail4nextEv@app/src/save_index.cpp",
-          "sha256": "48e1d47279a76468f55f4906f0f1c6c4d54111531018b23883fa2e5009bce158"
+          "sha256": "134d7da93d5b278705e604976896e14d225af6af2ff4ca90f564f2416de0e787"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_19ThumbnailC2Ev@app/src/save_index.cpp",
-          "sha256": "2352183603e9d722415dc82d081a4da4536419291e1ece09fb5b87a0be5d54f6"
+          "sha256": "fa76ca2c127ede34ace4432c2f4ba8fa66d51ef6dfd8321317d423b1e86ddc50"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_19ThumbnailD2Ev@app/src/save_index.cpp",
-          "sha256": "044a31c0c2ada0ba97b187416804f1e3a9a992304a73ab0a8358cf201f9b9779"
+          "sha256": "59091f63bd8fe708e2eabb6b8b0ec2b627ff951508a22c1a9ccb847b788936a6"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12_GLOBAL__N_19Thumbnail6colorsEv@app/src/save_index.cpp",
-          "sha256": "f4f84aab932f0d46c12787f912c9c82234c817a92dab4c81162ad266b0a53711"
+          "sha256": "740dfd361e6063880a064b9fba335ede8d78c82e2ce2bdb3ca7c753ce3fbf584"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_19Thumbnail10add_pixelsESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
-          "sha256": "0ab8c86797fc871c5fe5498eb89b98a51a19eaeba5b8caafd9cc13726f386d25"
+          "sha256": "c8a68c8511ffe60d023c69217620d2339679f75eaf043d2b7f206a69616759b9"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_19Thumbnail11set_paletteESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
-          "sha256": "485631a5d9bf951e6cf7e4ef72eb1e182fa3a6399fa216d265f3db05ce4fa03b"
+          "sha256": "edd3194cc0dd2aa14311d3ef0ebbf54ad9cb4357d011152414699319cddc0b00"
         },
         {
           "kind": "function_closure",
@@ -1536,22 +1536,22 @@
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_19ThumbnailC2Ev@app/src/save_index.cpp",
-          "sha256": "30b985ef5efd088d5f6ceb1aa6c5a0538b9cb83c5d9eea61bf7f49940c52b736"
+          "sha256": "dad2ea7c1962c54efc408794e223017768a1caee06a7f4239ddb0ea31ee09656"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_19ThumbnailD2Ev@app/src/save_index.cpp",
-          "sha256": "7693abe858e84ca8ddafc49f98298b39e07aed7531038aac8da01f4302d60b00"
+          "sha256": "3e5b1f2d2b774911179223de78c80d5dde6e80d15bdeb9745bc6ec3a37003292"
         },
         {
           "kind": "function_closure",
           "subject": "_ZNK12_GLOBAL__N_19Thumbnail6colorsEv@app/src/save_index.cpp",
-          "sha256": "2211e651fad205c19a42481dee3307a351aa2f35b455c2f03fa25d162cefd152"
+          "sha256": "73bc707adb6cfab67f2322544daf4c013eb9b48d55ee82efe0e2cb3996e58193"
         },
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         }
       ],
       "keepers": {
@@ -1591,42 +1591,42 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_19Thumbnail10add_pixelsESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
-          "sha256": "a8e4c0ba4f4e2c6221932377d7ccfa83bcde830cd47ea0a5386ac81b93027525"
+          "sha256": "c67ecea308d6e8967955453923a9087102e7688fd1471cfce92ea6410c27a549"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_19Thumbnail11set_paletteESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
-          "sha256": "afbacf11c8d8ddbec8c88cc057971201f19eb3db70dc5a757c3ddf864fa623dc"
+          "sha256": "344f652f1e7db60ff5b240b73f145afa4c939d496c7174410b8baf40dcd8ce6e"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_19Thumbnail4nextEv@app/src/save_index.cpp",
-          "sha256": "48e1d47279a76468f55f4906f0f1c6c4d54111531018b23883fa2e5009bce158"
+          "sha256": "134d7da93d5b278705e604976896e14d225af6af2ff4ca90f564f2416de0e787"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_19ThumbnailC2Ev@app/src/save_index.cpp",
-          "sha256": "2352183603e9d722415dc82d081a4da4536419291e1ece09fb5b87a0be5d54f6"
+          "sha256": "fa76ca2c127ede34ace4432c2f4ba8fa66d51ef6dfd8321317d423b1e86ddc50"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_19ThumbnailD2Ev@app/src/save_index.cpp",
-          "sha256": "044a31c0c2ada0ba97b187416804f1e3a9a992304a73ab0a8358cf201f9b9779"
+          "sha256": "59091f63bd8fe708e2eabb6b8b0ec2b627ff951508a22c1a9ccb847b788936a6"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12_GLOBAL__N_19Thumbnail6colorsEv@app/src/save_index.cpp",
-          "sha256": "f4f84aab932f0d46c12787f912c9c82234c817a92dab4c81162ad266b0a53711"
+          "sha256": "740dfd361e6063880a064b9fba335ede8d78c82e2ce2bdb3ca7c753ce3fbf584"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_19Thumbnail10add_pixelsESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
-          "sha256": "0ab8c86797fc871c5fe5498eb89b98a51a19eaeba5b8caafd9cc13726f386d25"
+          "sha256": "c8a68c8511ffe60d023c69217620d2339679f75eaf043d2b7f206a69616759b9"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_19Thumbnail11set_paletteESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
-          "sha256": "485631a5d9bf951e6cf7e4ef72eb1e182fa3a6399fa216d265f3db05ce4fa03b"
+          "sha256": "edd3194cc0dd2aa14311d3ef0ebbf54ad9cb4357d011152414699319cddc0b00"
         },
         {
           "kind": "function_closure",
@@ -1636,22 +1636,22 @@
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_19ThumbnailC2Ev@app/src/save_index.cpp",
-          "sha256": "30b985ef5efd088d5f6ceb1aa6c5a0538b9cb83c5d9eea61bf7f49940c52b736"
+          "sha256": "dad2ea7c1962c54efc408794e223017768a1caee06a7f4239ddb0ea31ee09656"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_19ThumbnailD2Ev@app/src/save_index.cpp",
-          "sha256": "7693abe858e84ca8ddafc49f98298b39e07aed7531038aac8da01f4302d60b00"
+          "sha256": "3e5b1f2d2b774911179223de78c80d5dde6e80d15bdeb9745bc6ec3a37003292"
         },
         {
           "kind": "function_closure",
           "subject": "_ZNK12_GLOBAL__N_19Thumbnail6colorsEv@app/src/save_index.cpp",
-          "sha256": "2211e651fad205c19a42481dee3307a351aa2f35b455c2f03fa25d162cefd152"
+          "sha256": "73bc707adb6cfab67f2322544daf4c013eb9b48d55ee82efe0e2cb3996e58193"
         },
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         }
       ],
       "keepers": {
@@ -1692,22 +1692,22 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_19Thumbnail10add_pixelsESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
-          "sha256": "a8e4c0ba4f4e2c6221932377d7ccfa83bcde830cd47ea0a5386ac81b93027525"
+          "sha256": "c67ecea308d6e8967955453923a9087102e7688fd1471cfce92ea6410c27a549"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_19Thumbnail11set_paletteESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
-          "sha256": "afbacf11c8d8ddbec8c88cc057971201f19eb3db70dc5a757c3ddf864fa623dc"
+          "sha256": "344f652f1e7db60ff5b240b73f145afa4c939d496c7174410b8baf40dcd8ce6e"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_19Thumbnail4nextEv@app/src/save_index.cpp",
-          "sha256": "48e1d47279a76468f55f4906f0f1c6c4d54111531018b23883fa2e5009bce158"
+          "sha256": "134d7da93d5b278705e604976896e14d225af6af2ff4ca90f564f2416de0e787"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN6camera20index_save_containerERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "8180e1ba28ce5e349a9b1dbb732754b861b5e79a0841b0dd68738155941fb47b"
+          "sha256": "e3be5eb0208c4510fdedfd601444750f27571b82c794be7f940aca92cc2ed42a"
         }
       ]
     },
@@ -1728,17 +1728,17 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_19ThumbnailD2Ev@app/src/save_index.cpp",
-          "sha256": "044a31c0c2ada0ba97b187416804f1e3a9a992304a73ab0a8358cf201f9b9779"
+          "sha256": "59091f63bd8fe708e2eabb6b8b0ec2b627ff951508a22c1a9ccb847b788936a6"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12_GLOBAL__N_19Thumbnail6colorsEv@app/src/save_index.cpp",
-          "sha256": "f4f84aab932f0d46c12787f912c9c82234c817a92dab4c81162ad266b0a53711"
+          "sha256": "740dfd361e6063880a064b9fba335ede8d78c82e2ce2bdb3ca7c753ce3fbf584"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN6camera20index_save_containerERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
-          "sha256": "8180e1ba28ce5e349a9b1dbb732754b861b5e79a0841b0dd68738155941fb47b"
+          "sha256": "e3be5eb0208c4510fdedfd601444750f27571b82c794be7f940aca92cc2ed42a"
         }
       ]
     },
@@ -1758,7 +1758,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK12_GLOBAL__N_110LabelIndex5namesB5cxx11Ev@app/src/save_index.cpp",
-          "sha256": "990feca68512e04d7db957a4c8f318c0c99de9673d4dfda40981888853d9415f"
+          "sha256": "817bfbe4dc1f12113eb5332bb6410b1d9dff5985c9d56b516e0c5852cc2626b6"
         },
         {
           "kind": "function_closure",
@@ -1783,12 +1783,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK12_GLOBAL__N_19Thumbnail6colorsEv@app/src/save_index.cpp",
-          "sha256": "f4f84aab932f0d46c12787f912c9c82234c817a92dab4c81162ad266b0a53711"
+          "sha256": "740dfd361e6063880a064b9fba335ede8d78c82e2ce2bdb3ca7c753ce3fbf584"
         },
         {
           "kind": "function_closure",
           "subject": "_ZNK12_GLOBAL__N_19Thumbnail6colorsEv@app/src/save_index.cpp",
-          "sha256": "2211e651fad205c19a42481dee3307a351aa2f35b455c2f03fa25d162cefd152"
+          "sha256": "73bc707adb6cfab67f2322544daf4c013eb9b48d55ee82efe0e2cb3996e58193"
         }
       ]
     },
@@ -1808,7 +1808,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112PaletteColorC2Ev@app/src/save_index.cpp",
-          "sha256": "23abc9f77a851e41990f3f3f9d21d5168de0cd97ea703b7ad34ec5b4f0ac6899"
+          "sha256": "0ea06cd48fc6b31d12cbf6b58d69c67482bbd41303885df4320e1e8867b5df74"
         },
         {
           "kind": "function_closure",
@@ -1835,37 +1835,37 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110LabelIndex8add_textESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
-          "sha256": "0a2f003c1f5e611570dbc60c105f8448ccc5f816c1ef38f1a4c0f69d54fbb65d"
+          "sha256": "ce1a3d007f1398c17c6fb312d1e168fe64e48ceff8df2b0f1e65629e36cb1f9b"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110LabelIndex9add_itemsESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
-          "sha256": "25e4f471eb2d797088022d1e1f3521c2f4cbcd040ffdaed2a45e0ea996914fa9"
+          "sha256": "80cae43daf7641480420d5853bfcec2b19494214cb9dd1de3f739ef88a2a65d4"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110LabelIndexC2Ev@app/src/save_index.cpp",
-          "sha256": "cfbc08ef7ab2cf03204047f7a3075b3f57923cb8c0b080a509a4f24563a56e38"
+          "sha256": "ad00eed414ad47ea229d93594f25082b7b4ebb4214876f4d0219d7556af4116a"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_19Thumbnail10add_pixelsESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
-          "sha256": "a8e4c0ba4f4e2c6221932377d7ccfa83bcde830cd47ea0a5386ac81b93027525"
+          "sha256": "c67ecea308d6e8967955453923a9087102e7688fd1471cfce92ea6410c27a549"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_19Thumbnail11set_paletteESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
-          "sha256": "afbacf11c8d8ddbec8c88cc057971201f19eb3db70dc5a757c3ddf864fa623dc"
+          "sha256": "344f652f1e7db60ff5b240b73f145afa4c939d496c7174410b8baf40dcd8ce6e"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12_GLOBAL__N_110LabelIndex5namesB5cxx11Ev@app/src/save_index.cpp",
-          "sha256": "990feca68512e04d7db957a4c8f318c0c99de9673d4dfda40981888853d9415f"
+          "sha256": "817bfbe4dc1f12113eb5332bb6410b1d9dff5985c9d56b516e0c5852cc2626b6"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12_GLOBAL__N_19Thumbnail6colorsEv@app/src/save_index.cpp",
-          "sha256": "f4f84aab932f0d46c12787f912c9c82234c817a92dab4c81162ad266b0a53711"
+          "sha256": "740dfd361e6063880a064b9fba335ede8d78c82e2ce2bdb3ca7c753ce3fbf584"
         },
         {
           "kind": "function_closure",
@@ -1885,12 +1885,12 @@
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_19Thumbnail10add_pixelsESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
-          "sha256": "0ab8c86797fc871c5fe5498eb89b98a51a19eaeba5b8caafd9cc13726f386d25"
+          "sha256": "c8a68c8511ffe60d023c69217620d2339679f75eaf043d2b7f206a69616759b9"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_19Thumbnail11set_paletteESt17basic_string_viewIcSt11char_traitsIcEE@app/src/save_index.cpp",
-          "sha256": "485631a5d9bf951e6cf7e4ef72eb1e182fa3a6399fa216d265f3db05ce4fa03b"
+          "sha256": "edd3194cc0dd2aa14311d3ef0ebbf54ad9cb4357d011152414699319cddc0b00"
         },
         {
           "kind": "function_closure",
@@ -1900,12 +1900,12 @@
         {
           "kind": "function_closure",
           "subject": "_ZNK12_GLOBAL__N_19Thumbnail6colorsEv@app/src/save_index.cpp",
-          "sha256": "2211e651fad205c19a42481dee3307a351aa2f35b455c2f03fa25d162cefd152"
+          "sha256": "73bc707adb6cfab67f2322544daf4c013eb9b48d55ee82efe0e2cb3996e58193"
         },
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         }
       ]
     }

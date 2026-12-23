@@ -1108,7 +1108,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111CrumbWriter5writeERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
-          "sha256": "7b0af990e9c416e8af90114ed2b382cf8bee07d579ccf2200181d610abc653f9"
+          "sha256": "441c631ad55cc914ff4e18302a72bf63ec76ee0add3c6c2d6460f67f2377e37a"
         },
         {
           "kind": "direct_callers",
@@ -1118,12 +1118,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN6camera17build_crash_traceERKN8nlohmann4jsonE",
-          "sha256": "2af257adea1ff184029a43094f3853daa3b5afa176959148e7380b80a03c3b41"
+          "sha256": "eef34d405832ae70010f9665b3799e7fc473646783c90d2915670a2dd82c11f4"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12_GLOBAL__N_112ScopeTracker6framesEv@app/src/crash_trace.cpp",
-          "sha256": "fbcd9581de932785a96aa2441fdc820cfb3ff1dfbb55cbe9635cc24c809cfca9"
+          "sha256": "21270b936ee17880518db9cf9293b96179babc3cdaa2c595f94fd748b7c2555b"
         },
         {
           "kind": "function_closure",
@@ -1133,17 +1133,17 @@
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_113replay_scopesERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
-          "sha256": "f3794782b6f30ba698b284e2dc324b3db5de718e6c080aae17fded5fcdbc2466"
+          "sha256": "a3a956748d4819c7724cc73e11d7bc3ce981e6d07ee9bf9b48e1107d330487b1"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN6camera17build_crash_traceERKN8nlohmann4jsonE",
-          "sha256": "35323eac6d7ea16b6c6dbcddc332b2db5cadb829c163194a58ca6f8037dfd846"
+          "sha256": "7353c1f2b7fd7e6f373b0877da5452aa83162f2291ca39c0f6a2217af89ef80d"
         },
         {
           "kind": "function_closure",
           "subject": "_ZNK12_GLOBAL__N_112ScopeTracker6framesEv@app/src/crash_trace.cpp",
-          "sha256": "6ecbff08ef186f2e0ac2fcf8590709a27888af5ec86cb8648102ea432c5f20ce"
+          "sha256": "1a01f74f43f29de78e6a06fd1c68098cdc9cb2fcee09384deddab6f8028a2918"
         }
       ]
     },
@@ -1190,7 +1190,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN6camera17build_crash_traceERKN8nlohmann4jsonE",
-          "sha256": "2af257adea1ff184029a43094f3853daa3b5afa176959148e7380b80a03c3b41"
+          "sha256": "eef34d405832ae70010f9665b3799e7fc473646783c90d2915670a2dd82c11f4"
         }
       ]
     },
@@ -1220,12 +1220,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111CrumbWriter5writeERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
-          "sha256": "7b0af990e9c416e8af90114ed2b382cf8bee07d579ccf2200181d610abc653f9"
+          "sha256": "441c631ad55cc914ff4e18302a72bf63ec76ee0add3c6c2d6460f67f2377e37a"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112within_depthERKN8nlohmann4jsonEi@app/src/crash_trace.cpp",
-          "sha256": "62e029fb5b5419771d6fbb5b7a3623826b076c25e7b46ff98de7676a0846476b"
+          "sha256": "78237b3afda85f723684cac1a165b98e1eeea614b3f4044e909bba139ea6b703"
         },
         {
           "kind": "function_closure",
@@ -1261,7 +1261,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112within_depthERKN8nlohmann4jsonEi@app/src/crash_trace.cpp",
-          "sha256": "62e029fb5b5419771d6fbb5b7a3623826b076c25e7b46ff98de7676a0846476b"
+          "sha256": "78237b3afda85f723684cac1a165b98e1eeea614b3f4044e909bba139ea6b703"
         },
         {
           "kind": "function_closure",
@@ -1297,17 +1297,17 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111CrumbWriter5writeERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
-          "sha256": "7b0af990e9c416e8af90114ed2b382cf8bee07d579ccf2200181d610abc653f9"
+          "sha256": "441c631ad55cc914ff4e18302a72bf63ec76ee0add3c6c2d6460f67f2377e37a"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111CrumbWriterC2Ev@app/src/crash_trace.cpp",
-          "sha256": "d34da4bbc4fa1acc016eef5788734f28e8bd872cf4ee52c75b01b0fa456fbc0c"
+          "sha256": "4e841167f8ec182e82a8e24b44aa1a91bcf81f4fc3237b9090f0d4ef9c6a0e47"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111CrumbWriterD2Ev@app/src/crash_trace.cpp",
-          "sha256": "e91422a9b549bb29747a9d03721a664ce13d24269c9a0f3fe9d6e61d1bf57a93"
+          "sha256": "0333891561fef815b1312283caa7e10c242a3082ae9b9d649e2b143dbcc0467f"
         },
         {
           "kind": "direct_callers",
@@ -1348,17 +1348,17 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111CrumbWriter5writeERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
-          "sha256": "7b0af990e9c416e8af90114ed2b382cf8bee07d579ccf2200181d610abc653f9"
+          "sha256": "441c631ad55cc914ff4e18302a72bf63ec76ee0add3c6c2d6460f67f2377e37a"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111CrumbWriterC2Ev@app/src/crash_trace.cpp",
-          "sha256": "d34da4bbc4fa1acc016eef5788734f28e8bd872cf4ee52c75b01b0fa456fbc0c"
+          "sha256": "4e841167f8ec182e82a8e24b44aa1a91bcf81f4fc3237b9090f0d4ef9c6a0e47"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111CrumbWriterD2Ev@app/src/crash_trace.cpp",
-          "sha256": "e91422a9b549bb29747a9d03721a664ce13d24269c9a0f3fe9d6e61d1bf57a93"
+          "sha256": "0333891561fef815b1312283caa7e10c242a3082ae9b9d649e2b143dbcc0467f"
         },
         {
           "kind": "direct_callers",
@@ -1398,7 +1398,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         }
       ],
       "keepers": {
@@ -1445,12 +1445,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111CrumbWriter5writeERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
-          "sha256": "7b0af990e9c416e8af90114ed2b382cf8bee07d579ccf2200181d610abc653f9"
+          "sha256": "441c631ad55cc914ff4e18302a72bf63ec76ee0add3c6c2d6460f67f2377e37a"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111CrumbWriterD2Ev@app/src/crash_trace.cpp",
-          "sha256": "e91422a9b549bb29747a9d03721a664ce13d24269c9a0f3fe9d6e61d1bf57a93"
+          "sha256": "0333891561fef815b1312283caa7e10c242a3082ae9b9d649e2b143dbcc0467f"
         },
         {
           "kind": "function_closure",
@@ -1487,7 +1487,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111CrumbWriter5writeERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
-          "sha256": "7b0af990e9c416e8af90114ed2b382cf8bee07d579ccf2200181d610abc653f9"
+          "sha256": "441c631ad55cc914ff4e18302a72bf63ec76ee0add3c6c2d6460f67f2377e37a"
         },
         {
           "kind": "direct_callers",
@@ -1528,12 +1528,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111CrumbWriter5writeERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
-          "sha256": "7b0af990e9c416e8af90114ed2b382cf8bee07d579ccf2200181d610abc653f9"
+          "sha256": "441c631ad55cc914ff4e18302a72bf63ec76ee0add3c6c2d6460f67f2377e37a"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111CrumbWriterD2Ev@app/src/crash_trace.cpp",
-          "sha256": "e91422a9b549bb29747a9d03721a664ce13d24269c9a0f3fe9d6e61d1bf57a93"
+          "sha256": "0333891561fef815b1312283caa7e10c242a3082ae9b9d649e2b143dbcc0467f"
         },
         {
           "kind": "direct_callers",
@@ -1563,7 +1563,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111CrumbWriter5writeERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
-          "sha256": "7b0af990e9c416e8af90114ed2b382cf8bee07d579ccf2200181d610abc653f9"
+          "sha256": "441c631ad55cc914ff4e18302a72bf63ec76ee0add3c6c2d6460f67f2377e37a"
         },
         {
           "kind": "function_closure",
@@ -1599,7 +1599,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111CrumbWriter5writeERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
-          "sha256": "7b0af990e9c416e8af90114ed2b382cf8bee07d579ccf2200181d610abc653f9"
+          "sha256": "441c631ad55cc914ff4e18302a72bf63ec76ee0add3c6c2d6460f67f2377e37a"
         },
         {
           "kind": "direct_callers",
@@ -1614,7 +1614,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZN6camera17build_crash_traceERKN8nlohmann4jsonE",
-          "sha256": "35323eac6d7ea16b6c6dbcddc332b2db5cadb829c163194a58ca6f8037dfd846"
+          "sha256": "7353c1f2b7fd7e6f373b0877da5452aa83162f2291ca39c0f6a2217af89ef80d"
         }
       ]
     },
@@ -1665,7 +1665,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111CrumbWriter5writeERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
-          "sha256": "7b0af990e9c416e8af90114ed2b382cf8bee07d579ccf2200181d610abc653f9"
+          "sha256": "441c631ad55cc914ff4e18302a72bf63ec76ee0add3c6c2d6460f67f2377e37a"
         },
         {
           "kind": "function_closure",
@@ -1690,7 +1690,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111CrumbWriter5writeERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
-          "sha256": "7b0af990e9c416e8af90114ed2b382cf8bee07d579ccf2200181d610abc653f9"
+          "sha256": "441c631ad55cc914ff4e18302a72bf63ec76ee0add3c6c2d6460f67f2377e37a"
         },
         {
           "kind": "function_closure",
@@ -1715,7 +1715,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111CrumbWriter5writeERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
-          "sha256": "7b0af990e9c416e8af90114ed2b382cf8bee07d579ccf2200181d610abc653f9"
+          "sha256": "441c631ad55cc914ff4e18302a72bf63ec76ee0add3c6c2d6460f67f2377e37a"
         },
         {
           "kind": "function_closure",
@@ -1773,7 +1773,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_113replay_scopesERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
-          "sha256": "f3794782b6f30ba698b284e2dc324b3db5de718e6c080aae17fded5fcdbc2466"
+          "sha256": "a3a956748d4819c7724cc73e11d7bc3ce981e6d07ee9bf9b48e1107d330487b1"
         }
       ]
     },
@@ -1798,7 +1798,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_113replay_scopesERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
-          "sha256": "f3794782b6f30ba698b284e2dc324b3db5de718e6c080aae17fded5fcdbc2466"
+          "sha256": "a3a956748d4819c7724cc73e11d7bc3ce981e6d07ee9bf9b48e1107d330487b1"
         }
       ]
     },
@@ -1823,22 +1823,22 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker5enterERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "5cb5fb53f07927385edaed9c530fe185e3a7ae0b365118fdaafdf08ce58cb817"
+          "sha256": "3c751fe4070ceb54a05b8cafe6ffcd89d5a2274ef3f229cd5560820ef470064b"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker5leaveERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "ab2f233819c4396081d5fa72cdbb6439139df6b966f8285b1154e7ba94208966"
+          "sha256": "a2044a54965fd514712988d05bd2fbe85ab2baad21603c55cb13d201e1df84e2"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker5resetEv@app/src/crash_trace.cpp",
-          "sha256": "9845fe6500bed949defcfd23419a4fe70aa4bb7ba31b7cbea912351b479cb375"
+          "sha256": "252124328c305b921bbe95126dcb3ee74999d8510a79a84661030f86624f25f4"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker7retitleERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "3fd2e420437cc5c4e0278127e720ed599687c5fc33b75ea17876a53d6b47abbc"
+          "sha256": "a142b280f74053e651d0961b4c0e40b7ff6984c9fd15c9b28fa238d135d51147"
         },
         {
           "kind": "direct_callers",
@@ -1848,12 +1848,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTrackerC2Ev@app/src/crash_trace.cpp",
-          "sha256": "dcddaa17a08c5a9b2e88d750c0fe928ad04030ea8cf9f28b05666500081baa4c"
+          "sha256": "face3eaf8c4338bcf619452afb39f6bc5660595b334721bd60f56654b8449409"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTrackerD2Ev@app/src/crash_trace.cpp",
-          "sha256": "d674ce010cfa0c1aee0ef023f398f9f33221d13113e748330f8644797b33e887"
+          "sha256": "262d60d0038668e19e6ddf5757cc692b53c71649903d2bd858ad9dfcba97a18e"
         },
         {
           "kind": "direct_callers",
@@ -1868,12 +1868,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK12_GLOBAL__N_112ScopeTracker6framesEv@app/src/crash_trace.cpp",
-          "sha256": "fbcd9581de932785a96aa2441fdc820cfb3ff1dfbb55cbe9635cc24c809cfca9"
+          "sha256": "21270b936ee17880518db9cf9293b96179babc3cdaa2c595f94fd748b7c2555b"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_112ScopeTrackerC2Ev@app/src/crash_trace.cpp",
-          "sha256": "87f3ce3f3806aaca96374c17bcf68e10d8bf35032a50d15de1edf44200c91778"
+          "sha256": "7d19e4c0e08e0e2dc3762a3c43feed64d1eae45cc40402bc72ad4b61587660a6"
         }
       ]
     },
@@ -1899,22 +1899,22 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker5enterERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "5cb5fb53f07927385edaed9c530fe185e3a7ae0b365118fdaafdf08ce58cb817"
+          "sha256": "3c751fe4070ceb54a05b8cafe6ffcd89d5a2274ef3f229cd5560820ef470064b"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker5leaveERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "ab2f233819c4396081d5fa72cdbb6439139df6b966f8285b1154e7ba94208966"
+          "sha256": "a2044a54965fd514712988d05bd2fbe85ab2baad21603c55cb13d201e1df84e2"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker5resetEv@app/src/crash_trace.cpp",
-          "sha256": "9845fe6500bed949defcfd23419a4fe70aa4bb7ba31b7cbea912351b479cb375"
+          "sha256": "252124328c305b921bbe95126dcb3ee74999d8510a79a84661030f86624f25f4"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker7retitleERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "3fd2e420437cc5c4e0278127e720ed599687c5fc33b75ea17876a53d6b47abbc"
+          "sha256": "a142b280f74053e651d0961b4c0e40b7ff6984c9fd15c9b28fa238d135d51147"
         },
         {
           "kind": "direct_callers",
@@ -1924,12 +1924,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTrackerC2Ev@app/src/crash_trace.cpp",
-          "sha256": "dcddaa17a08c5a9b2e88d750c0fe928ad04030ea8cf9f28b05666500081baa4c"
+          "sha256": "face3eaf8c4338bcf619452afb39f6bc5660595b334721bd60f56654b8449409"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTrackerD2Ev@app/src/crash_trace.cpp",
-          "sha256": "d674ce010cfa0c1aee0ef023f398f9f33221d13113e748330f8644797b33e887"
+          "sha256": "262d60d0038668e19e6ddf5757cc692b53c71649903d2bd858ad9dfcba97a18e"
         },
         {
           "kind": "direct_callers",
@@ -1939,7 +1939,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK12_GLOBAL__N_112ScopeTracker6framesEv@app/src/crash_trace.cpp",
-          "sha256": "fbcd9581de932785a96aa2441fdc820cfb3ff1dfbb55cbe9635cc24c809cfca9"
+          "sha256": "21270b936ee17880518db9cf9293b96179babc3cdaa2c595f94fd748b7c2555b"
         },
         {
           "kind": "function_closure",
@@ -1949,7 +1949,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker5enterERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "4d80fa5751154f07907826a3a88fac22f4300646dd20254dfb83aa9e12324035"
+          "sha256": "9726847abaad2ddefc65234708564238ac10ad852e6bd7151d9a4300ef0d8bfa"
         },
         {
           "kind": "function_closure",
@@ -1974,12 +1974,12 @@
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_112ScopeTrackerC2Ev@app/src/crash_trace.cpp",
-          "sha256": "87f3ce3f3806aaca96374c17bcf68e10d8bf35032a50d15de1edf44200c91778"
+          "sha256": "7d19e4c0e08e0e2dc3762a3c43feed64d1eae45cc40402bc72ad4b61587660a6"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_112ScopeTrackerD2Ev@app/src/crash_trace.cpp",
-          "sha256": "5b28e7229f690643a588251ca1aad6077722a922701e6a952544dc01e49a90c4"
+          "sha256": "2495333d07d9b7ad3de137d61f1db23570403851dd8e3fdc5c3b24e9dd4eeefa"
         },
         {
           "kind": "function_closure",
@@ -1989,12 +1989,12 @@
         {
           "kind": "function_closure",
           "subject": "_ZNK12_GLOBAL__N_112ScopeTracker6framesEv@app/src/crash_trace.cpp",
-          "sha256": "6ecbff08ef186f2e0ac2fcf8590709a27888af5ec86cb8648102ea432c5f20ce"
+          "sha256": "1a01f74f43f29de78e6a06fd1c68098cdc9cb2fcee09384deddab6f8028a2918"
         },
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         }
       ],
       "keepers": {
@@ -2043,22 +2043,22 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker5enterERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "5cb5fb53f07927385edaed9c530fe185e3a7ae0b365118fdaafdf08ce58cb817"
+          "sha256": "3c751fe4070ceb54a05b8cafe6ffcd89d5a2274ef3f229cd5560820ef470064b"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker5leaveERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "ab2f233819c4396081d5fa72cdbb6439139df6b966f8285b1154e7ba94208966"
+          "sha256": "a2044a54965fd514712988d05bd2fbe85ab2baad21603c55cb13d201e1df84e2"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker5resetEv@app/src/crash_trace.cpp",
-          "sha256": "9845fe6500bed949defcfd23419a4fe70aa4bb7ba31b7cbea912351b479cb375"
+          "sha256": "252124328c305b921bbe95126dcb3ee74999d8510a79a84661030f86624f25f4"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker7retitleERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "3fd2e420437cc5c4e0278127e720ed599687c5fc33b75ea17876a53d6b47abbc"
+          "sha256": "a142b280f74053e651d0961b4c0e40b7ff6984c9fd15c9b28fa238d135d51147"
         },
         {
           "kind": "direct_callers",
@@ -2068,12 +2068,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTrackerC2Ev@app/src/crash_trace.cpp",
-          "sha256": "dcddaa17a08c5a9b2e88d750c0fe928ad04030ea8cf9f28b05666500081baa4c"
+          "sha256": "face3eaf8c4338bcf619452afb39f6bc5660595b334721bd60f56654b8449409"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTrackerD2Ev@app/src/crash_trace.cpp",
-          "sha256": "d674ce010cfa0c1aee0ef023f398f9f33221d13113e748330f8644797b33e887"
+          "sha256": "262d60d0038668e19e6ddf5757cc692b53c71649903d2bd858ad9dfcba97a18e"
         },
         {
           "kind": "direct_callers",
@@ -2083,7 +2083,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK12_GLOBAL__N_112ScopeTracker6framesEv@app/src/crash_trace.cpp",
-          "sha256": "fbcd9581de932785a96aa2441fdc820cfb3ff1dfbb55cbe9635cc24c809cfca9"
+          "sha256": "21270b936ee17880518db9cf9293b96179babc3cdaa2c595f94fd748b7c2555b"
         },
         {
           "kind": "function_closure",
@@ -2093,7 +2093,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker5enterERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "4d80fa5751154f07907826a3a88fac22f4300646dd20254dfb83aa9e12324035"
+          "sha256": "9726847abaad2ddefc65234708564238ac10ad852e6bd7151d9a4300ef0d8bfa"
         },
         {
           "kind": "function_closure",
@@ -2118,12 +2118,12 @@
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_112ScopeTrackerC2Ev@app/src/crash_trace.cpp",
-          "sha256": "87f3ce3f3806aaca96374c17bcf68e10d8bf35032a50d15de1edf44200c91778"
+          "sha256": "7d19e4c0e08e0e2dc3762a3c43feed64d1eae45cc40402bc72ad4b61587660a6"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_112ScopeTrackerD2Ev@app/src/crash_trace.cpp",
-          "sha256": "5b28e7229f690643a588251ca1aad6077722a922701e6a952544dc01e49a90c4"
+          "sha256": "2495333d07d9b7ad3de137d61f1db23570403851dd8e3fdc5c3b24e9dd4eeefa"
         },
         {
           "kind": "function_closure",
@@ -2133,12 +2133,12 @@
         {
           "kind": "function_closure",
           "subject": "_ZNK12_GLOBAL__N_112ScopeTracker6framesEv@app/src/crash_trace.cpp",
-          "sha256": "6ecbff08ef186f2e0ac2fcf8590709a27888af5ec86cb8648102ea432c5f20ce"
+          "sha256": "1a01f74f43f29de78e6a06fd1c68098cdc9cb2fcee09384deddab6f8028a2918"
         },
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         }
       ],
       "keepers": {
@@ -2188,22 +2188,22 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker5enterERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "5cb5fb53f07927385edaed9c530fe185e3a7ae0b365118fdaafdf08ce58cb817"
+          "sha256": "3c751fe4070ceb54a05b8cafe6ffcd89d5a2274ef3f229cd5560820ef470064b"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker5leaveERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "ab2f233819c4396081d5fa72cdbb6439139df6b966f8285b1154e7ba94208966"
+          "sha256": "a2044a54965fd514712988d05bd2fbe85ab2baad21603c55cb13d201e1df84e2"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker5resetEv@app/src/crash_trace.cpp",
-          "sha256": "9845fe6500bed949defcfd23419a4fe70aa4bb7ba31b7cbea912351b479cb375"
+          "sha256": "252124328c305b921bbe95126dcb3ee74999d8510a79a84661030f86624f25f4"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker7retitleERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "3fd2e420437cc5c4e0278127e720ed599687c5fc33b75ea17876a53d6b47abbc"
+          "sha256": "a142b280f74053e651d0961b4c0e40b7ff6984c9fd15c9b28fa238d135d51147"
         },
         {
           "kind": "direct_callers",
@@ -2213,12 +2213,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTrackerC2Ev@app/src/crash_trace.cpp",
-          "sha256": "dcddaa17a08c5a9b2e88d750c0fe928ad04030ea8cf9f28b05666500081baa4c"
+          "sha256": "face3eaf8c4338bcf619452afb39f6bc5660595b334721bd60f56654b8449409"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTrackerD2Ev@app/src/crash_trace.cpp",
-          "sha256": "d674ce010cfa0c1aee0ef023f398f9f33221d13113e748330f8644797b33e887"
+          "sha256": "262d60d0038668e19e6ddf5757cc692b53c71649903d2bd858ad9dfcba97a18e"
         },
         {
           "kind": "direct_callers",
@@ -2228,7 +2228,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK12_GLOBAL__N_112ScopeTracker6framesEv@app/src/crash_trace.cpp",
-          "sha256": "fbcd9581de932785a96aa2441fdc820cfb3ff1dfbb55cbe9635cc24c809cfca9"
+          "sha256": "21270b936ee17880518db9cf9293b96179babc3cdaa2c595f94fd748b7c2555b"
         },
         {
           "kind": "function_closure",
@@ -2238,7 +2238,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker5enterERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "4d80fa5751154f07907826a3a88fac22f4300646dd20254dfb83aa9e12324035"
+          "sha256": "9726847abaad2ddefc65234708564238ac10ad852e6bd7151d9a4300ef0d8bfa"
         },
         {
           "kind": "function_closure",
@@ -2263,12 +2263,12 @@
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_112ScopeTrackerC2Ev@app/src/crash_trace.cpp",
-          "sha256": "87f3ce3f3806aaca96374c17bcf68e10d8bf35032a50d15de1edf44200c91778"
+          "sha256": "7d19e4c0e08e0e2dc3762a3c43feed64d1eae45cc40402bc72ad4b61587660a6"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_112ScopeTrackerD2Ev@app/src/crash_trace.cpp",
-          "sha256": "5b28e7229f690643a588251ca1aad6077722a922701e6a952544dc01e49a90c4"
+          "sha256": "2495333d07d9b7ad3de137d61f1db23570403851dd8e3fdc5c3b24e9dd4eeefa"
         },
         {
           "kind": "function_closure",
@@ -2278,12 +2278,12 @@
         {
           "kind": "function_closure",
           "subject": "_ZNK12_GLOBAL__N_112ScopeTracker6framesEv@app/src/crash_trace.cpp",
-          "sha256": "6ecbff08ef186f2e0ac2fcf8590709a27888af5ec86cb8648102ea432c5f20ce"
+          "sha256": "1a01f74f43f29de78e6a06fd1c68098cdc9cb2fcee09384deddab6f8028a2918"
         },
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         }
       ],
       "keepers": {
@@ -2333,22 +2333,22 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker5enterERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "5cb5fb53f07927385edaed9c530fe185e3a7ae0b365118fdaafdf08ce58cb817"
+          "sha256": "3c751fe4070ceb54a05b8cafe6ffcd89d5a2274ef3f229cd5560820ef470064b"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker5leaveERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "ab2f233819c4396081d5fa72cdbb6439139df6b966f8285b1154e7ba94208966"
+          "sha256": "a2044a54965fd514712988d05bd2fbe85ab2baad21603c55cb13d201e1df84e2"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker5resetEv@app/src/crash_trace.cpp",
-          "sha256": "9845fe6500bed949defcfd23419a4fe70aa4bb7ba31b7cbea912351b479cb375"
+          "sha256": "252124328c305b921bbe95126dcb3ee74999d8510a79a84661030f86624f25f4"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker7retitleERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "3fd2e420437cc5c4e0278127e720ed599687c5fc33b75ea17876a53d6b47abbc"
+          "sha256": "a142b280f74053e651d0961b4c0e40b7ff6984c9fd15c9b28fa238d135d51147"
         },
         {
           "kind": "direct_callers",
@@ -2358,12 +2358,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTrackerC2Ev@app/src/crash_trace.cpp",
-          "sha256": "dcddaa17a08c5a9b2e88d750c0fe928ad04030ea8cf9f28b05666500081baa4c"
+          "sha256": "face3eaf8c4338bcf619452afb39f6bc5660595b334721bd60f56654b8449409"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTrackerD2Ev@app/src/crash_trace.cpp",
-          "sha256": "d674ce010cfa0c1aee0ef023f398f9f33221d13113e748330f8644797b33e887"
+          "sha256": "262d60d0038668e19e6ddf5757cc692b53c71649903d2bd858ad9dfcba97a18e"
         },
         {
           "kind": "direct_callers",
@@ -2373,7 +2373,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK12_GLOBAL__N_112ScopeTracker6framesEv@app/src/crash_trace.cpp",
-          "sha256": "fbcd9581de932785a96aa2441fdc820cfb3ff1dfbb55cbe9635cc24c809cfca9"
+          "sha256": "21270b936ee17880518db9cf9293b96179babc3cdaa2c595f94fd748b7c2555b"
         },
         {
           "kind": "function_closure",
@@ -2383,7 +2383,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker5enterERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "4d80fa5751154f07907826a3a88fac22f4300646dd20254dfb83aa9e12324035"
+          "sha256": "9726847abaad2ddefc65234708564238ac10ad852e6bd7151d9a4300ef0d8bfa"
         },
         {
           "kind": "function_closure",
@@ -2408,12 +2408,12 @@
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_112ScopeTrackerC2Ev@app/src/crash_trace.cpp",
-          "sha256": "87f3ce3f3806aaca96374c17bcf68e10d8bf35032a50d15de1edf44200c91778"
+          "sha256": "7d19e4c0e08e0e2dc3762a3c43feed64d1eae45cc40402bc72ad4b61587660a6"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_112ScopeTrackerD2Ev@app/src/crash_trace.cpp",
-          "sha256": "5b28e7229f690643a588251ca1aad6077722a922701e6a952544dc01e49a90c4"
+          "sha256": "2495333d07d9b7ad3de137d61f1db23570403851dd8e3fdc5c3b24e9dd4eeefa"
         },
         {
           "kind": "function_closure",
@@ -2423,12 +2423,12 @@
         {
           "kind": "function_closure",
           "subject": "_ZNK12_GLOBAL__N_112ScopeTracker6framesEv@app/src/crash_trace.cpp",
-          "sha256": "6ecbff08ef186f2e0ac2fcf8590709a27888af5ec86cb8648102ea432c5f20ce"
+          "sha256": "1a01f74f43f29de78e6a06fd1c68098cdc9cb2fcee09384deddab6f8028a2918"
         },
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         }
       ],
       "keepers": {
@@ -2478,22 +2478,22 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker5enterERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "5cb5fb53f07927385edaed9c530fe185e3a7ae0b365118fdaafdf08ce58cb817"
+          "sha256": "3c751fe4070ceb54a05b8cafe6ffcd89d5a2274ef3f229cd5560820ef470064b"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker5leaveERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "ab2f233819c4396081d5fa72cdbb6439139df6b966f8285b1154e7ba94208966"
+          "sha256": "a2044a54965fd514712988d05bd2fbe85ab2baad21603c55cb13d201e1df84e2"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker5resetEv@app/src/crash_trace.cpp",
-          "sha256": "9845fe6500bed949defcfd23419a4fe70aa4bb7ba31b7cbea912351b479cb375"
+          "sha256": "252124328c305b921bbe95126dcb3ee74999d8510a79a84661030f86624f25f4"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker7retitleERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "3fd2e420437cc5c4e0278127e720ed599687c5fc33b75ea17876a53d6b47abbc"
+          "sha256": "a142b280f74053e651d0961b4c0e40b7ff6984c9fd15c9b28fa238d135d51147"
         },
         {
           "kind": "direct_callers",
@@ -2513,7 +2513,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_113replay_scopesERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
-          "sha256": "f3794782b6f30ba698b284e2dc324b3db5de718e6c080aae17fded5fcdbc2466"
+          "sha256": "a3a956748d4819c7724cc73e11d7bc3ce981e6d07ee9bf9b48e1107d330487b1"
         }
       ]
     },
@@ -2534,7 +2534,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTrackerD2Ev@app/src/crash_trace.cpp",
-          "sha256": "d674ce010cfa0c1aee0ef023f398f9f33221d13113e748330f8644797b33e887"
+          "sha256": "262d60d0038668e19e6ddf5757cc692b53c71649903d2bd858ad9dfcba97a18e"
         },
         {
           "kind": "direct_callers",
@@ -2544,12 +2544,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK12_GLOBAL__N_112ScopeTracker6framesEv@app/src/crash_trace.cpp",
-          "sha256": "fbcd9581de932785a96aa2441fdc820cfb3ff1dfbb55cbe9635cc24c809cfca9"
+          "sha256": "21270b936ee17880518db9cf9293b96179babc3cdaa2c595f94fd748b7c2555b"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_113replay_scopesERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
-          "sha256": "f3794782b6f30ba698b284e2dc324b3db5de718e6c080aae17fded5fcdbc2466"
+          "sha256": "a3a956748d4819c7724cc73e11d7bc3ce981e6d07ee9bf9b48e1107d330487b1"
         }
       ]
     },
@@ -2608,17 +2608,17 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker5enterERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "5cb5fb53f07927385edaed9c530fe185e3a7ae0b365118fdaafdf08ce58cb817"
+          "sha256": "3c751fe4070ceb54a05b8cafe6ffcd89d5a2274ef3f229cd5560820ef470064b"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker5leaveERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "ab2f233819c4396081d5fa72cdbb6439139df6b966f8285b1154e7ba94208966"
+          "sha256": "a2044a54965fd514712988d05bd2fbe85ab2baad21603c55cb13d201e1df84e2"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker7retitleERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "3fd2e420437cc5c4e0278127e720ed599687c5fc33b75ea17876a53d6b47abbc"
+          "sha256": "a142b280f74053e651d0961b4c0e40b7ff6984c9fd15c9b28fa238d135d51147"
         },
         {
           "kind": "direct_callers",
@@ -2638,7 +2638,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         }
       ]
     },
@@ -2658,12 +2658,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK12_GLOBAL__N_112ScopeTracker6framesEv@app/src/crash_trace.cpp",
-          "sha256": "fbcd9581de932785a96aa2441fdc820cfb3ff1dfbb55cbe9635cc24c809cfca9"
+          "sha256": "21270b936ee17880518db9cf9293b96179babc3cdaa2c595f94fd748b7c2555b"
         },
         {
           "kind": "function_closure",
           "subject": "_ZNK12_GLOBAL__N_112ScopeTracker6framesEv@app/src/crash_trace.cpp",
-          "sha256": "6ecbff08ef186f2e0ac2fcf8590709a27888af5ec86cb8648102ea432c5f20ce"
+          "sha256": "1a01f74f43f29de78e6a06fd1c68098cdc9cb2fcee09384deddab6f8028a2918"
         }
       ]
     },
@@ -2683,7 +2683,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110ScopeFrameC2Ev@app/src/crash_trace.cpp",
-          "sha256": "9e65ad42bb17233de5222d3125b5e50ae5604086d630ef4a186fb0b464331344"
+          "sha256": "9790c383d5c11aaaf9680ba09881578de7a9a273e29ddfb6fbe37aee994026c5"
         },
         {
           "kind": "function_closure",
@@ -2708,7 +2708,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110ScopeFrameD2Ev@app/src/crash_trace.cpp",
-          "sha256": "8ff663a63c1fa52c31d4855ccf6933f8425574cd20bb52e7745a90c77a886bb8"
+          "sha256": "52fbd4299dbc1d6f5c6d18098030b9309192cb34296122f79f6334ecbc91bb7a"
         },
         {
           "kind": "function_closure",
@@ -2733,7 +2733,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_110ScopeFrameD2Ev@app/src/crash_trace.cpp",
-          "sha256": "8ff663a63c1fa52c31d4855ccf6933f8425574cd20bb52e7745a90c77a886bb8"
+          "sha256": "52fbd4299dbc1d6f5c6d18098030b9309192cb34296122f79f6334ecbc91bb7a"
         },
         {
           "kind": "function_closure",
@@ -2748,7 +2748,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker5enterERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "4d80fa5751154f07907826a3a88fac22f4300646dd20254dfb83aa9e12324035"
+          "sha256": "9726847abaad2ddefc65234708564238ac10ad852e6bd7151d9a4300ef0d8bfa"
         },
         {
           "kind": "function_closure",
@@ -2783,7 +2783,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_111CrumbWriter5writeERKN8nlohmann4jsonE@app/src/crash_trace.cpp",
-          "sha256": "7b0af990e9c416e8af90114ed2b382cf8bee07d579ccf2200181d610abc653f9"
+          "sha256": "441c631ad55cc914ff4e18302a72bf63ec76ee0add3c6c2d6460f67f2377e37a"
         },
         {
           "kind": "direct_callers",
@@ -2793,22 +2793,22 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker5enterERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "5cb5fb53f07927385edaed9c530fe185e3a7ae0b365118fdaafdf08ce58cb817"
+          "sha256": "3c751fe4070ceb54a05b8cafe6ffcd89d5a2274ef3f229cd5560820ef470064b"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker5leaveERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "ab2f233819c4396081d5fa72cdbb6439139df6b966f8285b1154e7ba94208966"
+          "sha256": "a2044a54965fd514712988d05bd2fbe85ab2baad21603c55cb13d201e1df84e2"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker5resetEv@app/src/crash_trace.cpp",
-          "sha256": "9845fe6500bed949defcfd23419a4fe70aa4bb7ba31b7cbea912351b479cb375"
+          "sha256": "252124328c305b921bbe95126dcb3ee74999d8510a79a84661030f86624f25f4"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker7retitleERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "3fd2e420437cc5c4e0278127e720ed599687c5fc33b75ea17876a53d6b47abbc"
+          "sha256": "a142b280f74053e651d0961b4c0e40b7ff6984c9fd15c9b28fa238d135d51147"
         },
         {
           "kind": "direct_callers",
@@ -2833,7 +2833,7 @@
         {
           "kind": "function_closure",
           "subject": "_ZN12_GLOBAL__N_112ScopeTracker5enterERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/crash_trace.cpp",
-          "sha256": "4d80fa5751154f07907826a3a88fac22f4300646dd20254dfb83aa9e12324035"
+          "sha256": "9726847abaad2ddefc65234708564238ac10ad852e6bd7151d9a4300ef0d8bfa"
         },
         {
           "kind": "function_closure",
@@ -2863,7 +2863,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+          "sha256": "ad2720090ea66b20cc32fba4133f90fd790bbd4b64a555518b27f255aaaa10a5"
         }
       ]
     }
