@@ -59,6 +59,12 @@ def described_libraries(uses: Iterable[LibraryUse]) -> tuple[LibraryModule, ...]
     return tuple(library_module(use) for use in uses if use.terms is not None and (use.terms.types or use.terms.questions))
 
 
+def libraries_behind(statement: LeanStatement, uses: Iterable[LibraryUse]) -> tuple[str, ...]:
+    """The IDs of the libraries whose descriptions the statement assumes. Each has to be shown possible."""
+    needed = {row.name for row in statement.modules}
+    return tuple(row.words.library_id for row in described_libraries(uses) if row.name in needed)
+
+
 def lean_modules(libraries: Iterable[LibraryModule]) -> tuple[StatementModule, ...]:
     """What a statement about these libraries has to be compiled with."""
     rows = tuple(StatementModule(row.name, row.source) for row in libraries)

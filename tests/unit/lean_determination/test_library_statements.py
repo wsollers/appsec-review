@@ -10,27 +10,38 @@ import pytest
 from appsec_review.jobs.job_lean_determination.proving import describe_task
 from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination._fields import plain
+from appsec_review.lean.determination.acceptance import check_determination, refutation_obstacles
+from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.counterexample import NotRun, evaluate
+from appsec_review.lean.determination.dependencies import DecisionState
 from appsec_review.lean.determination.facts import misfiled_state
 from appsec_review.lean.determination.libraries import LibraryDescriptions
 from appsec_review.lean.determination.library_module import library_module, stand_in_statement
-from appsec_review.lean.determination.proposition import LeanStatement
+from appsec_review.lean.determination.member_bounds import unseen
+from appsec_review.lean.determination.proposition import FrozenProposition, LeanStatement, Property
 from appsec_review.lean.determination.render import NotRendered, describe_outside
 from appsec_review.lean.determination.statement_check import assumption_task
 from tests.unit.lean_determination.boxes import COMPILED, box, described
-from tests.unit.lean_determination.examples import Target, claim, closed
+from tests.unit.lean_determination.examples import Target, claim, closed, confirmed, refuted, sha, tool
 from tests.unit.lean_determination.scenes import NO_UB, Scene, ensures
 from tests.unit.lean_determination.test_outside import definition
 
 BOX = (("b", "Box *", "Ptr"), ("q", "Box *", "Ptr"), ("n", "size_t", "BitVec 64"))
 LIB = "library_box_1'"
 CLAIM = claim(Target())
+ABOUT_MEMORY = claim(Target(), cwe="CWE-789", hint=None, statement="The size is not checked.")
+MEMORY = Property(V.PropertyTemplate.BOUNDED_OUTPUT, measure="allocated()", bound="100")
+COST, UNCONFIRMED = V.UndecidedReason.COST_NOT_MODELED, V.UndecidedReason.ASSUMPTION_UNCONFIRMED
 MODULE = library_module(box()[1]).name
 WORLD = f"({LIB} : {MODULE}.Meaning) (ext' : CxxModel.Ext)"
 
 
 def calling(*needs: str, calls: tuple[str, ...] = ("add",), library=box(), **more) -> Scene:
     return Scene.of(*needs, parameters=BOX, outside={name: (COMPILED[name], None) for name in calls}, **more).using(library)
+
+
+def decided(scene: Scene) -> DecisionState:
+    return DecisionState(scene.contract, scene.manifest, scene.graph, {}, tool("checker"), sha("s"), sha("n"))
 
 
 def without_calls(*needs: str) -> Scene:
@@ -90,6 +101,13 @@ def test_statement_about_unknown_contents_is_not_run_on_inputs() -> None:
         evaluate(SimpleNamespace(library=None, build=None), asked, {})
 
 
+def test_pointers_tied_by_the_description_of_a_library_are_noticed() -> None:
+    text = ("returns; requires box(arg1); ensures box(arg1) ∧ "
+            "each(i, count(arg1), item(arg1, i) = arg1 + 8 * i ∧ box(item(arg1, i)))")
+    scene = calling("box(b)", calls=("empty",), library=box(described("empty", text)))
+    assert any("The contract says about empty that" in row for row in unseen(scene.question(NO_UB), only_past_end=False))
+
+
 def test_library_that_nothing_names_is_left_out() -> None:
     plain = Scene.of("readable(b, 4)", parameters=BOX)
     assert plain.using(box()).statement(NO_UB) == plain.statement(NO_UB)
@@ -116,15 +134,18 @@ def test_each_compiled_version_is_about_every_meaning() -> None:
     assert source.count(f"def statement : Prop :=\n  ∀ {WORLD}, Outside {LIB} ext' →") == 2
 
 
+def only_recv(raw) -> None:
+    raw["terms"].update(types=[], questions=[])
+    raw["functions"] = [{**raw["functions"][0], "symbols": [{"symbol": "recv", "compiled": "i64 (ptr)"}],
+                         "lean_expr": "returns; requires readable(arg1, 4)"}]
+
+
+RECV = Scene.of(parameters=BOX, outside={"recv": ("i64 (ptr)", None)}).using(box(only_recv, sizes=()))
+
+
 def test_library_without_types_or_questions_keeps_the_form_for_single_functions() -> None:
-    def plain(raw) -> None:
-        raw["terms"].update(types=[], questions=[])
-        raw["functions"] = [{**raw["functions"][0], "symbols": [{"symbol": "recv", "compiled": "i64 (ptr)"}],
-                             "lean_expr": "returns; requires readable(arg1, 4)"}]
-    library, use = box(plain, sizes=())
-    outside = {"recv": ("i64 (ptr)", None)}
     text = {"recv": ("i64 (ptr)", "returns; requires readable(arg1, 4)")}
-    assert (Scene.of(parameters=BOX, outside=outside).using((library, use)).statement(NO_UB)
+    assert (RECV.statement(NO_UB)
             == Scene.of(parameters=BOX, outside=text).statement(NO_UB))
 
 
@@ -166,10 +187,51 @@ def test_reading_explains_the_library() -> None:
     reading = scene.reading(CLAIM, scene.frozen(CLAIM))
     assert sum("Objects of box 1.0" in row for row in reading.assumed) == 1
     assert any("together with objects of box 1.0" in row for row in reading.must_occur)
-    assert any("How much memory, stack and time add and get uses" in row for row in reading.left_out)
+    assert not any("Memory that add and get may use" in row for row in reading.left_out)
+    limit = scene.reading(CLAIM, scene.frozen(ABOUT_MEMORY, MEMORY))
+    assert any("Memory that add and get may use and release again" in row for row in limit.left_out)
     words = [re.split(r"[:(]", row)[0] for row in reading.meanings]
     assert len(words) == len(set(words)) and {"box", "place", "count", "place_of", "item", "inside", "apart"} <= set(words)
     assert "key" not in words
+
+
+def obstacles(scene: Scene, row: Claim, found: FrozenProposition, reason: V.UndecidedReason) -> list[str | None]:
+    return [item.subject for item in refutation_obstacles(row, found, decided(scene)) if item.reason is reason]
+
+
+@pytest.mark.parametrize(("row", "asked"), [
+    (ABOUT_MEMORY, MEMORY),
+    (ABOUT_MEMORY, replace(MEMORY, measure="count(b)")),
+    (claim(Target(), cwe=None, hint=None, statement="The size of a packet is not checked."), MEMORY),
+], ids=["rule-and-measure", "rule", "measure"])
+def test_memory_used_by_a_library_leaves_a_finding_about_memory_open(row: Claim, asked: Property) -> None:
+    needs = ("box(b)", "box(q)", "apart(box(b), box(q))")
+    calls = calling(*needs, calls=("add", "get"))
+    assert obstacles(calls, row, calls.frozen(row, asked), COST) == ["external:add", "external:get"]
+    alone = without_calls(*needs)
+    assert obstacles(alone, row, alone.frozen(row, asked), COST) == []
+
+
+def test_memory_used_by_a_library_does_not_matter_for_other_findings() -> None:
+    scene = calling("box(b)", "box(q)", "apart(box(b), box(q))")
+    assert obstacles(scene, CLAIM, scene.frozen(CLAIM), COST) == []
+    row = claim(Target(), cwe=None, hint=None, statement="A packet can make the count too large.")
+    limit = replace(MEMORY, measure="count(b)")
+    assert obstacles(scene, row, scene.frozen(row, limit), COST) == []
+
+
+def test_library_without_a_proved_stand_in_decides_nothing() -> None:
+    target, scene = Target(), calling("box(b)", "box(q)", "apart(box(b), box(q))")
+    found = scene.frozen(CLAIM)
+    assert obstacles(scene, CLAIM, found, UNCONFIRMED) == ["box-1"]
+    text = "nothing shows that a library can behave as everything said about box-1 requires"
+    state = decided(scene)
+    for result in (refuted(target, CLAIM, found, state=state), confirmed(target, CLAIM, found, state=state)):
+        assert any(text in problem for problem in check_determination(result, CLAIM, found, state))
+
+
+def test_library_that_ties_no_calls_together_needs_no_stand_in() -> None:
+    assert obstacles(RECV, CLAIM, RECV.frozen(CLAIM), UNCONFIRMED) == []
 
 
 def test_check_of_one_description_explains_its_words() -> None:

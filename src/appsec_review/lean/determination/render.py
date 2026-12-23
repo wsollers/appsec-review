@@ -1195,9 +1195,9 @@ def _left_out(question: Question, proposition: FrozenProposition, claim: Claim, 
         yield (f"What {_symbols(question)} may do outside the program's memory, such as to "
                "files, the network or a clock. Whether the assumptions about this are true, also for code that calls "
                "back into the program or keeps a pointer for later, is checked separately.")
-    if described := dict.fromkeys(row.symbol for row in question.outside if isinstance(row, LibraryCall)):
-        yield (f"How much memory, stack and time {_and(described)} uses. The statement does not answer a finding about "
-               "that, and a limit on memory counts what is allocated there as unknown.")
+        if question.template is PropertyTemplate.BOUNDED_OUTPUT:
+            yield (f"Memory that {_symbols(question)} may use and release again before the call ends. If the finding is about "
+                   "how much memory is used, a proof does not dismiss it.")
     if releasing := dict.fromkeys(row.symbol for row in question.outside if row.releases is not None):
         yield (f"Whether an object that {_and(releasing)} releases came from the function that belongs to this one is not "
                "checked. The statement does not answer a finding about that, whatever words the finding uses for it.")
