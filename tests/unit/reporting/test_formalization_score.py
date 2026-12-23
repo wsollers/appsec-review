@@ -9,20 +9,24 @@ from typing import Any
 
 import pytest
 
+from appsec_review.interchange import GapCode, ProducerStatus
 from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.bundle import save_bundle
+from appsec_review.lean.determination.claims import SourceLocation
 from appsec_review.lean.determination.component import ExternalAssumption
 from appsec_review.lean.determination.identity import Cost, Dependency, OutsideSource
-from appsec_review.lean.determination.model import BoundaryFunction
+from appsec_review.lean.determination.model import BoundaryBody, BoundaryFunction, ReturnReason
 from appsec_review.lean.determination.result import ScriptedAnswer
 from appsec_review.lean.determination.rounds import RoundItem
+from appsec_review.lean.determination.run_record import GapCount, JobState, save_run
 from appsec_review.lean.determination.statement_check import index_checks, outside_answer_task
 from appsec_review.reporting.formalization_answers import (
     ANSWERS_SCHEMA,
     Answer,
     Answers,
-    answers_from_bundles,
-    read_bundles,
+    BundledLibrary,
+    answers_from_parts,
+    read_runs,
 )
 from appsec_review.reporting.formalization_report import main, render
 from appsec_review.reporting.formalization_score import (
@@ -68,6 +72,7 @@ from tests.unit.lean_determination.examples import (
     refuted,
     sha,
 )
+from tests.unit.lean_determination.runs import DONE, Decided, make_run, no_contract
 
 YES, NO, UNSURE = V.CheckAnswer.YES, V.CheckAnswer.NO, V.CheckAnswer.CANNOT_TELL
 KEPT, REDONE = V.DecisionBasis.CARRIED_OVER, V.DecisionBasis.REDONE
@@ -287,7 +292,7 @@ def test_leaving_judged_refutations_undecided_adds_no_silent_carry_over() -> Non
 
 
 def test_refutations_on_described_functions_count_in_full_and_are_listed_by_function() -> None:
-    copy, log = "uncompress (third_party/zlib/uncompr.c)", "dbg_msg (src/base/log.cpp)"
+    copy, log = "str_format (src/base/str.cpp)", "dbg_msg (src/base/log.cpp)"
     names = {"F000": (log,), "W0": (copy, log)}
 
     def rests(row: Case) -> Case:
@@ -307,6 +312,24 @@ def test_refutations_on_described_functions_count_in_full_and_are_listed_by_func
     assert (shown["described"]["of"], shown["none"]["of"]) == (2, 20)
     text = render({**found, "corrections": []})
     assert log in text
+
+
+def test_refutations_that_rest_on_third_party_code_count_everywhere_and_are_listed_by_library() -> None:
+    rows = [replace(row, answers={**row.answers, "pipeline": replace(row.answers["pipeline"], third_party=("zlib",))})
+            if row.label.label == "not_real" else row for row in group(20, 20, 20)]
+    tool = Answer.from_mapping({"finding_id": "T", "outcome": "refuted", "statement": "yes", "assumptions": "yes",
+                                "third_party": ["C standard library"]}, "cbmc")
+    wrong = case(real=True, about=label("T"), pipeline=says_refuted("T", third_party=("zlib", "OpenSSL")), cbmc=tool)
+    found = score([FindingSet("L", "ddnet", "fix_history", 0, (*rows, wrong), {})])
+    row = found["verdicts"]["value"]
+    assert row["figures"]["removed"] == 20
+    assert [row[f"without_described_{kind}"]["figures"]["removed"] for kind in ("effects", "functions")] == [20, 20]
+    pipeline, cbmc = found["refutations"]
+    assert {name: (part["count"], part["of"]) for name, part in pipeline["third_party"]["certain"]["libraries"].items()} == {
+        "OpenSSL": (1, 1), "zlib": (1, 21)}
+    assert list(cbmc["third_party"]["certain"]["libraries"]) == ["C standard library"]
+    assert found["wrong_refutations"][0]["third_party"] == ["zlib", "OpenSSL"]
+    assert "OpenSSL" in render({**found, "corrections": []})
 
 
 def test_results_for_described_functions_are_shown_together_and_a_stop_counts_only_if_checked() -> None:
@@ -463,7 +486,7 @@ def test_round_reports_silent_decisions_that_are_now_wrong_and_needless_work() -
     assert (found["silent_carry_overs_now_wrong"], found["redone_without_need"]) == (1, 1)
 
 
-# -- pipeline bundles ------------------------------------------------------------------------------------
+# -- pipeline runs ---------------------------------------------------------------------------------------
 
 
 LISTED = {"list-1": sha("list-1")}
@@ -479,7 +502,7 @@ def test_bundle_keeps_a_refused_check_apart_from_missing_evidence() -> None:
 
     def read(result: Any, **checks: Any) -> Answer:
         bundle = replace(whole, results=(result,), statement_checks=target.checks(row, proposition, **checks))
-        return answers_from_bundles("list-1", [bundle], LISTED).rows["V-1"]
+        return answers_from_parts("list-1", [bundle], LISTED).rows["V-1"]
 
     good = read(made)
     assert (good.outcome, good.statement, good.assumptions, good.problems) == ("refuted", YES, YES, ())
@@ -492,33 +515,60 @@ def test_bundle_keeps_a_refused_check_apart_from_missing_evidence() -> None:
     assert read(made, statement=NO).stale_check
 
 
-def described_by(target: Target, *left_out: str) -> tuple[str, ...]:
-    """The label of a refutation when the models leave out some compiled functions."""
+def left_out(name: str, *said_to_end: str, never_returns: bool = True) -> BoundaryFunction:
+    reasons = () if never_returns else (ReturnReason(V.ReturnKind.UNKNOWN, "an indirect call", PATH, 3),)
+    body = BoundaryBody(name, PATH, None, never_returns, reasons, ())
+    return BoundaryFunction.of(name, V.BoundarySource.CONTRACT, said_to_end, (body,), said_to_end)
+
+
+def refutation(target: Target, *functions: BoundaryFunction, bundled: tuple[BundledLibrary, ...] = ()) -> Answer:
+    """A refutation as it is read when the models leave out some compiled functions."""
     row = claim(target)
     proposition = freeze(target, row)
     whole = finished(target, (row,), (proposition,), (refuted(target, row, proposition),))
-    manifest = replace(whole.manifest, boundary_functions=tuple(
-        BoundaryFunction.of(name, V.BoundarySource.CONTRACT, (), ()) for name in left_out))
-    [found] = answers_from_bundles("list-1", [replace(whole, manifest=manifest)], LISTED).rows.values()
-    return found.described
+    manifest = replace(whole.manifest, boundary_functions=functions)
+    [found] = answers_from_parts("list-1", [replace(whole, manifest=manifest)], LISTED, bundled).rows.values()
+    return found
+
+
+def rests_on(target: Target, *names: str, bundled: tuple[BundledLibrary, ...] = ()) -> tuple[Any, Any]:
+    found = refutation(target, *map(left_out, names), bundled=bundled)
+    assert not found.stops_only
+    return found.described, found.third_party
 
 
 def outside_fact(symbol: str) -> ExternalAssumption:
     return ExternalAssumption(f"external:{symbol}", V.AssumptionKind.LIBRARY_BEHAVIOR, "It changes no memory.",
-                              V.Guarantor.LIBRARY, "As compiled", V.FormalRole.AMBIENT, None,
+                              V.Guarantor.LIBRARY, "Packet library 2.1, as compiled", V.FormalRole.AMBIENT, None,
                               V.AuthorKind.DETERMINISTIC, (), (Dependency(V.DependencyKind.LIBRARY, symbol, sha(symbol)),))
 
 
-def test_bundle_labels_a_refutation_that_only_describes_a_function_of_the_target() -> None:
+def test_bundle_tells_described_functions_of_the_project_from_third_party_code() -> None:
     plain = Target()
     target = replace(plain, generated=(("parse", outside_fact("read_u16")), ("parse", outside_fact("gone"))))
-    assert described_by(target) == ()
-    assert described_by(target, "read_u16", "unused") == (f"read_u16 ({PATH})",)
-    assert described_by(target, "gone") == ("gone (source not known)",)
+    ours = f"read_u16 ({PATH})"
+    assert rests_on(target) == rests_on(target, "read_u16", "unused") == ((ours,), ("Packet library",))
+    assert rests_on(target, "gone") == (("gone (source not known)", ours), ())
+    folder = PATH.rsplit("/", 1)[0] + "/"
+    for changed, expected in (((), ((), ("Packet library", "zlib"))), (("read_u16",), ((ours,), ("Packet library",)))):
+        assert rests_on(target, bundled=(BundledLibrary(folder, "zlib", changed),)) == expected
     image = OutsideSource("build image", sha("image"))
     header = replace(plain, scope=("parse",), functions=tuple(
         replace(row, outside=image) if row.linkage_name == "read_u16" else row for row in plain.functions))
-    assert described_by(replace(header, generated=(("parse", outside_fact("read_u16")),)), "read_u16") == ()
+    assert rests_on(replace(header, generated=(("parse", outside_fact("read_u16")),)), "read_u16") == (
+        (), ("Packet library",))
+
+
+def test_bundle_takes_a_stop_only_from_the_check_of_the_compiled_code() -> None:
+    fact = outside_fact("read_u16")
+    target, name = replace(Target(), generated=(("parse", fact),)), fact.assumption_id
+    ours = (f"read_u16 ({PATH})",)
+    assert refutation(target, left_out("read_u16", name)).stops_only == ours
+    for other in (left_out("read_u16", name, never_returns=False), left_out("read_u16")):
+        found = refutation(target, other)
+        assert (found.described, found.stops_only) == (ours, ())
+    more = replace(target, generated=(("parse", replace(fact, lean_expr="returns", formal_role=V.FormalRole.HYPOTHESIS)),))
+    assert refutation(more, left_out("read_u16", name)).stops_only == ()
 
 
 def test_bundle_counts_any_judged_fact_about_callers_and_reads_uncovered_programs_as_undecided() -> None:
@@ -529,7 +579,7 @@ def test_bundle_counts_any_judged_fact_about_callers_and_reads_uncovered_program
     whole = finished(target, (row,), (proposition,), (made,))
     contract = replace(whole.contract, assumptions=tuple(
         replace(item, kind=V.AssumptionKind.ENVIRONMENT) for item in whole.contract.assumptions))
-    [found] = answers_from_bundles("list-1", [replace(whole, contract=contract)], LISTED).rows.values()
+    [found] = answers_from_parts("list-1", [replace(whole, contract=contract)], LISTED).rows.values()
     assert found.judged_callers and not found.described
 
     unknown = Target(programs=())
@@ -540,7 +590,7 @@ def test_bundle_counts_any_judged_fact_about_callers_and_reads_uncovered_program
     for result, problems in ((made, True), (closed(replace(made, outcome=V.Outcome.UNDECIDED, undecided_reason=reason,
                                                            remaining_effects=())), False)):
         bundle = finished(unknown, (row,), (proposition,), (result,))
-        [found] = answers_from_bundles("list-1", [bundle], LISTED).rows.values()
+        [found] = answers_from_parts("list-1", [bundle], LISTED).rows.values()
         assert (bool(found.problems), settle(found, unasked=False)) == (problems, "undecided")
     assert found.reason == "callers_not_covered"
 
@@ -551,7 +601,7 @@ def test_bundle_confirmation_from_an_internal_function_does_not_count() -> None:
     proposition = freeze(target, row)
     run = native(level=V.ReproductionLevel.FUNCTION_HARNESS)
     bundle = finished(target, (row,), (proposition,), (confirmed(target, row, proposition, run=run),))
-    found = answers_from_bundles("list-1", [bundle], LISTED).rows["V-1"]
+    found = answers_from_parts("list-1", [bundle], LISTED).rows["V-1"]
     assert found.started_at == "internal"
     assert ["calling a function of the target directly" in item for item in found.problems] == [True]
     assert settle(found, unasked=True) == "undecided"
@@ -572,7 +622,7 @@ def test_bundle_confirmation_needs_the_input_limits_and_what_the_run_set_up(
     made = confirmed(target, row, proposition, run=native(setup=setup), state=target.checked(row, proposition, **answers))
     bundle = replace(finished(target, (row,), (proposition,), (confirmed(target, row, proposition),)),
                      results=(made,), statement_checks=target.checks(row, proposition, **answers))
-    found = answers_from_bundles("list-1", [bundle], LISTED).rows["V-1"]
+    found = answers_from_parts("list-1", [bundle], LISTED).rows["V-1"]
     assert (found.started_at, found.problems, found.stale_check) == ("entry", (), False)
     assert (found.input_limits, found.setup) == read
     assert settle(found, unasked=False) == counts_as
@@ -583,7 +633,7 @@ def test_bundle_refutation_that_rests_on_a_proved_fact_is_read_without_problems(
     row = claim(target)
     proposition = freeze(target, row)
     whole = finished(target, (row,), (proposition,), (refuted(target, row, proposition),))
-    found = answers_from_bundles("list-1", [whole], LISTED).rows["V-1"]
+    found = answers_from_parts("list-1", [whole], LISTED).rows["V-1"]
     assert (found.outcome, found.assumptions, found.problems, found.judged_callers) == ("refuted", YES, (), True)
 
 
@@ -594,7 +644,7 @@ def test_bundle_shows_a_duty_that_may_be_object_state_as_an_unsupported_assumpti
     made = refuted(target, row, proposition, state=target.checked(row, proposition, kind=NO))
     bundle = replace(finished(target, (row,), (proposition,), (refuted(target, row, proposition),)),
                      results=(made,), statement_checks=target.checks(row, proposition, kind=NO))
-    found = answers_from_bundles("list-1", [bundle], LISTED).rows["V-1"]
+    found = answers_from_parts("list-1", [bundle], LISTED).rows["V-1"]
     assert (found.statement, found.assumptions, found.problems) == (YES, NO, ())
     assert settle(found, unasked=False) == "undecided"
 
@@ -611,7 +661,7 @@ def test_bundle_counts_an_impossible_answer_from_outside_against_the_setup() -> 
                      state=replace(target.state, checks=index_checks(checks)))
     bundle = replace(finished(target, (row,), (proposition,), (confirmed(target, row, proposition),)),
                      results=(made,), statement_checks=checks)
-    found = answers_from_bundles("list-1", [bundle], LISTED).rows["V-1"]
+    found = answers_from_parts("list-1", [bundle], LISTED).rows["V-1"]
     assert (found.input_limits, found.setup, found.problems) == (YES, NO, ())
     assert settle(found, unasked=False) == "undecided"
 
@@ -626,7 +676,7 @@ def test_bundle_shares_the_cost_of_an_assumption_between_its_findings() -> None:
                        None, Cost(wall_ms=20, cost_microusd=0))
     built = replace(shared, kind=V.ItemKind.MODEL, subject="parse", cost=Cost(wall_ms=500, cost_microusd=0))
     bundle = replace(bundle, record=replace(bundle.record, items=(*bundle.record.items, shared, built)))
-    found = answers_from_bundles("list-1", [bundle], LISTED)
+    found = answers_from_parts("list-1", [bundle], LISTED)
     assert [row.cost.wall_ms for row in found.rows.values()] == [100, 100]
     assert found.total is not None and found.build is not None
     assert (found.total.wall_ms, found.build.wall_ms) == (200, 500)
@@ -638,21 +688,52 @@ def test_two_components_that_contradict_each_other_settle_nothing() -> None:
     proposition = freeze(target, row)
     bundles = [finished(target, (row,), (proposition,), (made,)) for made in (
         confirmed(target, row, proposition), refuted(target, row, proposition))]
-    found = answers_from_bundles("list-1", bundles, LISTED).rows["V-1"]
+    found = answers_from_parts("list-1", bundles, LISTED).rows["V-1"]
     assert found.outcome == "refuted" and settle(found, unasked=True) == "undecided"
     assert wrongly_dismissed(case(pipeline=found), "pipeline")
 
 
-def test_saved_bundle_is_read_only_for_the_published_list(tmp_path: Path) -> None:
+def test_saved_run_gives_an_answer_for_every_claim_and_its_whole_cost(tmp_path: Path) -> None:
     target = Target()
     row = claim(target)
+    script = claim(target, claim_id="V-2", locations=(SourceLocation("run.py", 3, None, None, None, sha("line")),))
     proposition = freeze(target, row)
-    ref = save_bundle(tmp_path / "one", finished(target, (row,), (proposition,), (
-        refuted(target, row, proposition),)))
-    entry = [{"path": "one", "sha256": ref.sha256}]
-    assert read_bundles("list-1", sha("list-1"), entry, tmp_path).rows["V-1"].outcome == "refuted"
+    build = JobState("job_lean_model_generation", ProducerStatus.COMPLETED_WITH_GAPS,
+                     (GapCount(GapCode.PRODUCER_REPORTED_GAP, 3),), (), Cost(wall_ms=500))
+    failed = JobState("job_lean_statement_check", None, (), (), Cost())
+    made = make_run(target, (row, script), (Decided(target, (refuted(target, row, proposition),), (proposition,)),),
+                    (no_contract(script),), jobs=(DONE, build, failed))
+    ref = save_run(tmp_path / "out/lean_run_record", made.saved, made.bundles)
+    for bundle in made.bundles:
+        save_bundle(tmp_path / "out/lean_round_bundle" / bundle.contract_id, bundle)
+    entry = [{"path": "out", "sha256": ref.sha256}]
+    known = {"list_sha256": sha("list-1"), "runs": [
+        {"run_id": made.saved.record.run_id, "pipeline_commit": "c0ffee123456"}]}
+
+    found = read_runs("list-1", known, entry, tmp_path)
+    assert {key: (part.outcome, part.reason) for key, part in found.rows.items()} == {
+        "V-1": ("refuted", None), "V-2": ("undecided", "no_component_contract")}
+    assert found.total is not None and found.build is not None
+    assert (found.build.wall_ms, found.total.wall_ms + 500) == (500, made.saved.record.cost.wall_ms)
+    [state] = found.runs
+    assert not state["finished"] and state["unfinished_jobs"] == [failed.job_id]
+
+    labels = tuple(Case(label(key), {"pipeline": part}) for key, part in found.rows.items())
+    scored = score([FindingSet("list-1", "ddnet", "fix_history", 0, labels, {"pipeline": found})])
+    assert "did not finish" in scored["verdicts"]["value"]["notes"][-1]
+    report = render({**scored, "corrections": []})
+    assert f"not finished ({failed.job_id} did not finish)" in report and "of commit c0ffee123:" in report
+    assert "3 producer reported gap" in report
+
     with pytest.raises(ValueError, match="different version of list-1"):
-        read_bundles("list-1", sha("another list"), entry, tmp_path)
+        read_runs("list-1", {**known, "list_sha256": sha("another list")}, entry, tmp_path)
+    with pytest.raises(ValueError, match="not a run that was named"):
+        read_runs("list-1", {**known, "runs": []}, entry, tmp_path)
+    with pytest.raises(ValueError, match="did not read list-2"):
+        read_runs("list-2", known, entry, tmp_path)
+    (tmp_path / "out/lean_round_bundle" / target.component).rename(tmp_path / "elsewhere")
+    with pytest.raises((ValueError, OSError)):
+        read_runs("list-1", known, entry, tmp_path)
 
 
 # -- files -----------------------------------------------------------------------------------------------

@@ -66,7 +66,7 @@ def _described(row: Mapping[str, Any], tested: Mapping[str, Any]) -> list[str]:
     rows = [(text, part["verdict"], part["figures"]["real_wrongly_refuted"],
              part["figures"].get("removed", part["figures"].get("false_alarms_removed")))
             for key, text in _DESCRIBED.items() for part in (row[key] if key else row,)]
-    return ["The proof does not look into a described function of the target. How much depends on those:",
+    return ["The proof does not look into a described function of the project. How much depends on those:",
             *_table(("Refutations that count", "Result", "Real wrongly refuted", "False positives removed"), rows),
             "- (b) keeps a refutation that only uses that a described function never returns, if a check of the "
             "compiled code says so too. It still assumes that no exception leaves that function where one could.",
@@ -89,10 +89,22 @@ def _verdict(name: str, row: Mapping[str, Any], tested: Mapping[str, Any]) -> li
         for key, value in row["figures"].items()))]
 
 
+def _run(row: Mapping[str, Any]) -> str:
+    missing = [*(f"{name} did not finish" for name in row["unfinished_jobs"]),
+               *(f"contract {name} has no saved round" for name in row["contracts_without_round"])]
+    if row["claims_stopped_by_a_tool"]:
+        missing.append(f"claims whose decision a tool stopped: {row['claims_stopped_by_a_tool']}")
+    gaps = "; ".join(f"{name}: " + ", ".join(f"{count} {code.replace('_', ' ')}" for code, count in codes.items())
+                     for name, codes in row["gaps"].items())
+    return (f"Pipeline run {row['run_id']} of commit {row['commit'][:9]}{', which continues ' + row['continues'] if row['continues'] else ''}: "
+            f"{'finished' if row['finished'] else 'not finished (' + '; '.join(missing) + ')'}."
+            f"{' Gaps that jobs reported: ' + gaps + '.' if gaps else ''}")
+
+
 def _list(row: Mapping[str, Any]) -> list[str]:
     lines = [f"## {row['list_id']} ({row['target']}, round {row['round']})", "",
              f"{row['findings']} findings, {row['cannot_tell']} that could not be labelled, "
-             f"{row['not_applicable']} whose code is gone."]
+             f"{row['not_applicable']} whose code is gone.", *(line for run in row["runs"] for line in ("", _run(run)))]
     for view in row["views"]:
         if not view["methods"]:
             continue
@@ -177,10 +189,20 @@ def render(result: Mapping[str, Any]) -> str:
                      ("only that one never returns", found["stops_only"]), ("none", found["none"]),
                      *found["functions"].items()) if part["of"]]
     if described:
-        lines += ["### Refutations that were wrong, by described function of the target", "",
+        lines += ["### Refutations that were wrong, by described function of the project", "",
                   "These rest on a description of what the function does, not on its code. Certain labels only. One "
                   "refutation can rest on several functions."]
         lines += _table(("Method", "Lists", "Described function", "Wrong"), described)
+    libraries = [(_NAMES[row["method"]], row["lists"], name, part["of"], _share(certain[name]) if name in certain
+                  else "none judged") for row in result["refutations"]
+                 for certain in ({"any library": row["third_party"]["certain"]["third_party"],
+                                  **row["third_party"]["certain"]["libraries"]},)
+                 for name, part in (("any library", row["third_party"]["all"]["third_party"]),
+                                    *row["third_party"]["all"]["libraries"].items()) if part["of"]]
+    if libraries:
+        lines += ["### Refutations that rest on a description of third-party code", "",
+                  "They count in (a), (b) and (c). One refutation can rest on several libraries."]
+        lines += _table(("Method", "Lists", "Library", "Refutations", "Wrong, certain labels only"), libraries)
     if descriptions["wrong"]:
         lines += ["### Planted wrong descriptions, by what was wrong", "", "Too few of each kind for a rate."]
         lines += _table(("What was wrong", "Tried", "Accepted"), (

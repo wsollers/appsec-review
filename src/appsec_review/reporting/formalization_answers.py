@@ -1,6 +1,6 @@
 """What each compared method said about each finding, in one format.
 
-The Lean pipeline's answers are read from its round bundles. Every other method supplies a file in the
+The Lean pipeline's answers are read from its saved runs. Every other method supplies a file in the
 same format, so the scorer holds all of them to one standard. The rules are in
 ``docs/processes/formalization-value-evaluation.md``.
 """
@@ -9,10 +9,13 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
+import re
 from typing import Any
 
+from appsec_review.interchange import ProducerStatus
 from appsec_review.lean.determination.acceptance import check_determination, check_uses
-from appsec_review.lean.determination.bundle import RoundBundle, load_bundle
+from appsec_review.lean.determination.bundle import RoundBundle, SavedPart, load_bundle
+from appsec_review.lean.determination.component import ExternalAssumption
 from appsec_review.lean.determination.dependencies import DecisionState
 from appsec_review.lean.determination.facts import index_facts
 from appsec_review.lean.determination.identity import Cost, Tool
@@ -21,6 +24,13 @@ from appsec_review.lean.determination.model import assumption_index
 from appsec_review.lean.determination.proposition import FrozenProposition
 from appsec_review.lean.determination.result import DeterminationResult
 from appsec_review.lean.determination.rounds import RoundItem
+from appsec_review.lean.determination.run_record import (
+    JobState,
+    RunRecord,
+    items_of,
+    load_run,
+    previous_parts,
+)
 from appsec_review.lean.determination.statement_check import index_checks
 from appsec_review.lean.determination.vocabulary import (
     AssumptionKind,
@@ -33,9 +43,12 @@ from appsec_review.lean.determination.vocabulary import (
     ItemKind,
     Outcome,
     ReproductionLevel,
+    UndecidedReason,
 )
+from appsec_review.runtime.artifacts import sanitize_instance_slug
 
 ANSWERS_SCHEMA = "appsec-review/formalization-answers/1"
+RUN_FOLDER, ROUNDS_FOLDER = "lean_run_record", "lean_round_bundle"
 
 PIPELINE = "pipeline"
 TOOLS = ("cbmc", "esbmc", "sanitizers")
@@ -86,10 +99,11 @@ class Answer:
     answers it scripted for outside functions included, or yes if that was nothing. ``problems`` lists
     required evidence that is missing, checks left aside. ``judged_callers`` says that a refutation rests
     on facts about the target's own callers that an agent judged and nothing proved, and ``judged_threads``
-    the same about other threads. ``described`` names the functions of the target whose behavior a
+    the same about other threads. ``described`` names the functions the project wrote whose behavior a
     refutation takes from a description instead of their code. ``stops_only`` names those of them where it
-    only uses that the function never returns, and a check of the compiled code says the same. ``modelled``
-    says that the finding got a Lean statement, or that a tool could compile the code its harness needs.
+    only uses that the function never returns, and a check of the compiled code says the same.
+    ``third_party`` names the libraries it takes the behavior of a function from. ``modelled`` says that the
+    finding got a Lean statement, or that a tool could compile the code its harness needs.
     """
 
     finding_id: str
@@ -109,6 +123,7 @@ class Answer:
     judged_threads: bool = False
     described: tuple[str, ...] = ()
     stops_only: tuple[str, ...] = ()
+    third_party: tuple[str, ...] = ()
     cost: Cost = Cost()
 
     @classmethod
@@ -130,7 +145,7 @@ class Answer:
             basis=DecisionBasis(raw["basis"]) if raw.get("basis") else None,
             stale_check=raw.get("stale_check", False), judged_callers=raw.get("judged_callers", False),
             judged_threads=raw.get("judged_threads", False), described=tuple(raw.get("described", ())),
-            stops_only=tuple(raw.get("stops_only", ())),
+            stops_only=tuple(raw.get("stops_only", ())), third_party=tuple(raw.get("third_party", ())),
             cost=Cost.from_mapping(raw["cost"], "answer.cost") if "cost" in raw else Cost(), **asked)
         if extra := sorted(set(result.stops_only) - set(result.described)):
             raise ValueError(f"stops_only names {extra[0]}, which is not in described")
@@ -144,7 +159,8 @@ class Answers:
     """All answers of one method for one list.
 
     ``total`` counts work shared by several findings once, and ``build`` is what the models cost before
-    any finding was judged. ``upkeep`` says what the pipeline reused or made again in a round.
+    any finding was judged. ``upkeep`` says what the pipeline reused or made again in a round, and ``runs``
+    whether each run it was read from finished.
     """
 
     list_id: str
@@ -153,6 +169,7 @@ class Answers:
     upkeep: tuple[Mapping[str, Any], ...] = ()
     total: Cost | None = None
     build: Cost | None = None
+    runs: tuple[Mapping[str, Any], ...] = ()
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> Answers:
@@ -164,15 +181,39 @@ class Answers:
         return cls(raw["list_id"], method, rows, tuple(raw.get("upkeep", ())), total, build)
 
 
-# -- pipeline bundles ------------------------------------------------------------------------------------
+# -- pipeline runs ---------------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class BundledLibrary:
+    """A library whose copy the target carries. The project wrote the functions that it ``changed``."""
+
+    folder: str
+    library: str
+    changed: tuple[str, ...] = ()
+
+    @classmethod
+    def from_mapping(cls, raw: Mapping[str, Any]) -> BundledLibrary:
+        if not raw["folder"].endswith("/"):
+            raise ValueError(f"the folder of {raw['library']} must end with a slash")
+        return cls(raw["folder"], raw["library"], tuple(raw["changed"]))
+
+    def has(self, row: FunctionFingerprint) -> bool:
+        return (row.source_path or "").startswith(self.folder) and row.qualified_name not in self.changed
 
 
 _STARTED_AT = {ReproductionLevel.FUNCTION_HARNESS: "internal", ReproductionLevel.COMPONENT_ENTRY: "entry",
                ReproductionLevel.PROGRAM: "program"}
 _WORST_FIRST = (CheckAnswer.NO, CheckAnswer.CANNOT_TELL, None, CheckAnswer.YES)
 _BUILD = (ItemKind.MODEL, ItemKind.CORRESPONDENCE)
+_BUILD_JOBS = ("job_lean_model_generation", "job_lean_correspondence")
+_TOOL_FAILED = (UndecidedReason.TOOL_FAILURE, UndecidedReason.WAITING_FOR_RECHECK)
+_ENDED = (ProducerStatus.COMPLETED, ProducerStatus.COMPLETE, ProducerStatus.SUCCEEDED, ProducerStatus.NOT_APPLICABLE,
+          ProducerStatus.COMPLETED_WITH_GAPS)
 _NOT_YES = "the independent check of "
 _NOT_SUPPORTED = "which the independent check did not support"
+_STANDARD = {"C++ standard library": ("C++ library", "C++ standard library"),
+             "C standard library": ("C library", "C standard library")}
 
 
 def _worst(answers: Iterable[CheckAnswer | None], otherwise: CheckAnswer | None) -> CheckAnswer | None:
@@ -205,16 +246,16 @@ def _state(bundle: RoundBundle, result: DeterminationResult) -> DecisionState:
         index_checks(bundle.statement_checks, next(iter(agents), None)), index_facts(bundle.fact_proofs, checker))
 
 
-def _shares(bundle: RoundBundle) -> tuple[dict[str, Cost], Cost, Cost]:
+def _shares(part: SavedPart) -> tuple[dict[str, Cost], Cost, Cost]:
     """Cost per finding with shared work divided, the cost no finding can be charged with, and the build cost."""
     names: dict[str, set[object]] = {
         row.claim.id: {row.claim.id, row.ref, row.proposition, row.proposition.id if row.proposition else None,
                        *(use.record for use in row.checks), *(use.assumption_id for use in row.assumptions),
                        *(use.proof for use in row.facts)} - {None}
-        for row in bundle.results}
+        for row in part.results}
     shares: dict[str, list[Cost]] = {key: [] for key in names}
     shared, build = [], []
-    for item in bundle.record.items:
+    for item in items_of(part):
         if item.kind in _BUILD:
             build.append(item.cost)
             continue
@@ -230,26 +271,48 @@ def _part(cost: Cost, among: int) -> Cost:
     return Cost(**{name: value if value is None else value // among for name, value in asdict(cost).items()})
 
 
-def _rests_on(bundle: RoundBundle, result: DeterminationResult) -> dict[str, Any]:
-    """What a refutation takes from the target's own code without a proof, as the labels of an ``Answer``.
+def _rests_on(part: SavedPart, result: DeterminationResult, bundled: Sequence[BundledLibrary]) -> dict[str, Any]:
+    """What a refutation takes from code without a proof, as the labels of an ``Answer``.
 
     A function whose compiled body the models leave out counts as described even if the contract calls its
-    assumption a library fact. One without a known body counts too, so that doubt cannot help the pipeline.
-    Bodies that come from outside the target, such as a system header, do not.
+    assumption a library fact. A function of a library, linked or bundled, is third-party code instead. If the
+    models leave out a body that is not known, the function counts as described, so doubt cannot help the pipeline.
+    A described function only stops the program if its compiled code confirms that it never returns and the
+    assumption states nothing else for the proof.
     """
-    if result.outcome is not Outcome.REFUTED:
+    if result.outcome is not Outcome.REFUTED or not isinstance(part, RoundBundle):
         return {}
-    known, functions = assumption_index(bundle.contract, bundle.manifest), CallGraph(bundle.inventory).rows
-    left_out = {row.symbol for row in bundle.manifest.boundary_functions}
-    callers, threads, described = False, False, set[str]()
+    known, functions = assumption_index(part.contract, part.manifest), CallGraph(part.inventory).rows
+    left_out = {row.symbol for row in part.manifest.boundary_functions}
+    stops = {(name, row.symbol) for row in part.manifest.boundary_functions if row.never_returns
+             for name in row.said_to_end if known[name].lean_expr is None}
+    callers, threads, described, effects, libraries = False, False, set[str](), set[str](), set[str]()
+
+    def sort(row: FunctionFingerprint, item: ExternalAssumption) -> None:
+        library = next((copy.library for copy in bundled if copy.has(row)), None)
+        if row.in_target and library is None:
+            name = f"{row.qualified_name} ({row.source_path or 'source not known'})"
+            described.add(name)
+            if (item.assumption_id, row.linkage_name) not in stops:
+                effects.add(name)
+        else:
+            libraries.add(library or _library_name(item))
+
     for use in result.assumptions:
         item = known.get(use.assumption_id)
         if item is None or item.internal:
             continue
         subjects = {row.subject for row in item.describes}
-        for symbol in subjects & left_out:
+        called = {row.subject for row in item.describes if row.kind is DependencyKind.LIBRARY}
+        for symbol in subjects & left_out | called:
             bodies = [row for row in functions.values() if row.linkage_name == symbol]
-            described |= {_place(row) for row in bodies if row.in_target} if bodies else {f"{symbol} (source not known)"}
+            for row in bodies:
+                sort(row, item)
+            if not bodies and symbol in left_out:
+                described.add(f"{symbol} (source not known)")
+                effects.add(f"{symbol} (source not known)")
+            elif not bodies:
+                libraries.add(_library_name(item))
         if use.support is not AssumptionSupport.JUDGED:
             continue
         if item.kind is AssumptionKind.CONCURRENCY:
@@ -257,28 +320,34 @@ def _rests_on(bundle: RoundBundle, result: DeterminationResult) -> dict[str, Any
         elif item.differs_by_program:
             callers = True
         else:
-            described |= {_place(functions[key]) for key in subjects & functions.keys() if functions[key].in_target}
-    return {"judged_callers": callers, "judged_threads": threads, "described": tuple(sorted(described))}
+            for key in subjects & functions.keys():
+                if functions[key].in_target:
+                    sort(functions[key], item)
+    return {"judged_callers": callers, "judged_threads": threads, "described": tuple(sorted(described)),
+            "stops_only": tuple(sorted(described - effects)), "third_party": tuple(sorted(libraries))}
 
 
-def _place(row: FunctionFingerprint) -> str:
-    return f"{row.qualified_name} ({row.source_path or 'source not known'})"
+def _library_name(item: ExternalAssumption) -> str:
+    """The library as the contract names it. Contracts word the two standard libraries in many ways."""
+    said = item.guarantor_detail
+    return next((name for name, words in _STANDARD.items() if any(word in said for word in words)),
+                re.split(r"[,;(]|\.\s|\s\d", said)[0].strip())
 
 
-def _answer(bundle: RoundBundle, result: DeterminationResult, proposition: FrozenProposition | None,
-            cost: Cost) -> Answer:
-    claim = next(row for row in bundle.claims.claims if row.claim_id == result.claim.id)
+def _answer(part: SavedPart, result: DeterminationResult, proposition: FrozenProposition | None, cost: Cost,
+            bundled: Sequence[BundledLibrary]) -> Answer:
+    claim = next(row for row in part.claims.claims if row.claim_id == result.claim.id)
     problems: tuple[str, ...] = ()
     stale = False
-    if result.outcome is not Outcome.CODE_REMOVED:  # The bundle check covers removals.
-        state = _state(bundle, result) if proposition else None
+    if result.outcome is not Outcome.CODE_REMOVED:  # Reading the run covers removals.
+        state = _state(part, result) if proposition and isinstance(part, RoundBundle) else None
         problems = tuple(row for row in check_determination(result, claim, proposition, state)
                          if not row.startswith(_NOT_YES) and not row.endswith(_NOT_SUPPORTED))
         stale = proposition is not None and state is not None and (
             result.checks != check_uses(proposition, state, result.run_use))
     said = {subject: {row.subject_id: row.answer for row in result.checks if row.subject is subject}
             for subject in CheckSubject}
-    tries = [row.attempt for row in bundle.statement_checks for use in result.checks
+    tries = [row.attempt for row in part.statement_checks for use in result.checks
              if use.subject is CheckSubject.LEAN_STATEMENT and use.record == row.ref]
     native = result.counterexample.native if result.counterexample else None
     return Answer(
@@ -293,7 +362,7 @@ def _answer(bundle: RoundBundle, result: DeterminationResult, proposition: Froze
                       *said[CheckSubject.OUTSIDE_ANSWER].values()), CheckAnswer.YES)
         if native else None, attempt=max(tries, default=1),
         modelled=proposition is not None, basis=result.basis, stale_check=stale,
-        cost=cost, **_rests_on(bundle, result))
+        cost=cost, **_rests_on(part, result, bundled))
 
 
 def _joined(first: Answer, second: Answer) -> Answer:
@@ -315,36 +384,76 @@ def _upkeep(items: Iterable[RoundItem], never_modelled: set[str]) -> tuple[Mappi
                  for (kind, disposition), costs in sorted(rows.items()))
 
 
-def answers_from_bundles(list_id: str, bundles: Sequence[RoundBundle], lists: Mapping[str, str]) -> Answers:
+def answers_from_parts(list_id: str, parts: Sequence[SavedPart], lists: Mapping[str, str],
+                       bundled: Sequence[BundledLibrary] = (), jobs: Iterable[JobState] = ()) -> Answers:
     """The pipeline's answers to the findings of some published lists, given as list ID and digest.
 
-    There is one bundle per component contract and snapshot.
+    A run has one part per component contract, and one for the claims that no saved round has. ``bundled`` are
+    the libraries whose copies the target carries. ``jobs`` did work that belongs to no single record.
     """
     rows: dict[str, Answer] = {}
     unshared, build, items = [], [], []
-    for bundle in bundles:
-        sources = {row.source_id: row.sha256 for row in bundle.claims.sources}
+    for part in parts:
+        sources = {row.source_id: row.sha256 for row in part.claims.sources}
         wrong = sorted(key for key in sources.keys() & lists.keys() if sources[key] != lists[key])
         if wrong:
-            raise ValueError(f"{bundle.record.round_id} read a different version of {wrong[0]}")
-        asked = {row.claim_id for row in bundle.claims.claims if row.source_id in lists}
-        propositions = {row.ref: row for row in bundle.propositions}
-        costs, spare, built = _shares(bundle)
+            raise ValueError(f"{part.round_id} read a different version of {wrong[0]}")
+        asked = {row.claim_id for row in part.claims.claims if row.source_id in lists}
+        propositions = {row.ref: row for row in part.propositions}
+        costs, spare, built = _shares(part)
         unshared.append(spare)
         build.append(built)
-        items.extend(bundle.record.items)
-        for result in bundle.results:
+        items.extend(items_of(part))
+        for result in part.results:
             key = result.claim.id
             if key not in asked:
                 continue
-            found = _answer(bundle, result, propositions[result.proposition] if result.proposition else None,
-                            costs[key])
+            found = _answer(part, result, propositions[result.proposition] if result.proposition else None,
+                            costs[key], bundled)
             rows[key] = _joined(rows[key], found) if key in rows else found
+    for job in jobs:
+        (build if job.job_id in _BUILD_JOBS else unshared).append(job.shared_cost)
     never = {key for key, row in rows.items() if not row.modelled and row.outcome == UNDECIDED}
     return Answers(list_id, PIPELINE, rows, _upkeep(items, never),
                    add_costs((*(row.cost for row in rows.values()), *unshared)), add_costs(build))
 
 
-def read_bundles(list_id: str, list_sha256: str, rows: Iterable[Mapping[str, str]], folder: Path) -> Answers:
-    return answers_from_bundles(
-        list_id, [load_bundle(folder / row["path"], row["sha256"]) for row in rows], {list_id: list_sha256})
+def _run_state(record: RunRecord, parts: Iterable[SavedPart]) -> dict[str, Any]:
+    """Whether a run finished, and what is missing if it did not.
+
+    A gap alone does not count against it. Jobs also report limits as gaps, such as a function without a model,
+    and those are no failure of the run.
+    """
+    found = {"unfinished_jobs": [row.job_id for row in record.jobs if row.status not in _ENDED],
+             "contracts_without_round": [row.contract.id for row in record.without_round],
+             "claims_stopped_by_a_tool": sum(
+                 row.undecided_reason in _TOOL_FAILED for part in parts for row in part.results)}
+    return {"run_id": record.run_id, "finished": not any(found.values()),
+            "continues": record.previous_run.id if record.previous_run else None, **found,
+            "gaps": {row.job_id: {gap.code.value: gap.count for gap in row.gaps} for row in record.jobs if row.gaps}}
+
+
+def read_runs(list_id: str, known: Mapping[str, Any], rows: Iterable[Mapping[str, str]], folder: Path,
+              bundled: Sequence[BundledLibrary] = ()) -> Answers:
+    """The pipeline's answers from saved runs, each given as the output of ``job_lean_round_record`` and a digest.
+
+    The digest is that of the run record, which names the digest of every bundle. A run is refused if a bundle
+    is missing or differs, if a claim is in no part of it, or if it did not read the list.
+    """
+    parts: list[SavedPart] = []
+    jobs: list[JobState] = []
+    states = []
+    named = {row["run_id"]: row["pipeline_commit"] for row in known.get("runs", [])}
+    for row in rows:
+        output = folder / row["path"]
+        run = load_run(output / RUN_FOLDER, row["sha256"])
+        if list_id not in {source.source_id for source in run.claims.sources}:
+            raise ValueError(f"{run.record.run_id} did not read {list_id}")
+        if run.record.run_id not in named:
+            raise ValueError(f"{run.record.run_id} is not a run that was named for {list_id}")
+        found = previous_parts(run, [load_bundle(
+            output / ROUNDS_FOLDER / sanitize_instance_slug(item.contract.id), item.sha256) for item in run.record.rounds])
+        parts.extend(found)
+        jobs.extend(run.record.jobs)
+        states.append({**_run_state(run.record, found), "commit": named[run.record.run_id]})
+    return replace(answers_from_parts(list_id, parts, {list_id: known["list_sha256"]}, bundled, jobs), runs=tuple(states))
