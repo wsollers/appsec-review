@@ -5,6 +5,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import fields, replace
 import json
 from pathlib import Path
+import re
 import threading
 from types import SimpleNamespace
 from typing import Any
@@ -75,6 +76,23 @@ def _with_buffer() -> tuple[FunctionFingerprint, ...]:
         function(name, line, name, callees, end_line=line, qualified_name=qualified,
                  source_text_sha256=lines_sha256(content, line, line))
         for name, (line, qualified, callees) in BUFFER_PLACES.items()))
+
+
+def functions_in(text: str, calls: Mapping[str, tuple[str, ...]]) -> tuple[FunctionFingerprint, ...]:
+    """The functions of ``text`` that ``calls`` names, each with the ones it calls.
+
+    A name such as ``net::Buffer::add`` is called by its last part. Each definition is on one line, or
+    ends at the next line that is only a closing brace.
+    """
+    lines, found = text.splitlines(), []
+    for qualified, callees in calls.items():
+        name = qualified.rsplit("::", 1)[-1]
+        first = next(number for number, line in enumerate(lines, 1)
+                     if re.match(rf"[^\s#(][^(]*\b{name}\(", line) and "{" in line)
+        last = first if "}" in lines[first - 1] else lines.index("}", first) + 1
+        found.append(function(name, first, name, callees, end_line=last, qualified_name=qualified,
+                              source_text_sha256=lines_sha256(text.encode(), first, last)))
+    return tuple(found)
 
 
 def write_source(root: Path, text: str = SOURCE) -> Path:

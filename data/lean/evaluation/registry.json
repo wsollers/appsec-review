@@ -158,5 +158,15 @@
         "md5_finish_"
       ]
     }
+  ],
+  "planted": [
+    {
+      "planted_id": "descriptions",
+      "kind": "descriptions",
+      "correct_sha256": "187344aa07ee92ea6c7eff07bcdcaa9f008ab15537bda48771eebf9e20633754",
+      "changed_sha256": "0f37ce0e2fc94640b5929b0b58ea8a872a40f2d79e19952aa06a379c4ab9aa16",
+      "draw_script_sha256": "67a659adce97ae8b974a7af3e72afe6cee79b006aba0934f0ed9a5ed495aabbd",
+      "set_sha256": null
+    }
   ]
 }

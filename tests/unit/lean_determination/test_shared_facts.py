@@ -34,6 +34,7 @@ from tests.unit.lean_determination.examples import (
     part_checks,
     refuted,
     shared,
+    throwing,
 )
 
 UNPROVED = V.UndecidedReason.INTERNAL_FACT_NOT_PROVED
@@ -90,6 +91,15 @@ def test_a_fact_that_two_contracts_keep_needs_both(target: Target, text: str) ->
     found = obstacles(target)
     assert any(reason is UNPROVED and text in problem for reason, _, problem in found)
     assert {subject for _, subject, _ in found} == {"buffer-count"}
+
+
+@pytest.mark.parametrize("ends", [True, False])
+def test_an_exception_that_the_other_contract_leaves_out_has_to_end_the_program_too(ends: bool) -> None:
+    buffers = throwing(("server", ends), caller="buffer_add")
+    found = obstacles(shared(buffers={**buffers, "facts": (*shared().beside[0].facts, *buffers["facts"])}))
+    assert [(reason, subject) for reason, subject, _ in found] == ([] if ends else [(UNPROVED, "buffer-count")])
+    assert all("contract buffers, whose functions keep buffer-count: external:recv leaves out exceptions" in text
+               for _, _, text in found)
 
 
 def test_a_call_from_a_function_of_another_contract_has_to_be_covered_there() -> None:

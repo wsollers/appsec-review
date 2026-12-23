@@ -24,6 +24,7 @@ from appsec_review.jobs.job_lean_correspondence import job as correspondence_job
 from appsec_review.jobs.job_lean_correspondence.job import JOB_ID, UNIT_ID, ROUND_ITEMS_NAME, record_name
 from appsec_review.jobs.job_lean_model_generation import JOB_ID as MODEL_JOB_ID
 from appsec_review.lean.determination._fields import plain
+from appsec_review.lean.determination.bundle import save_bundle
 from appsec_review.lean.determination.model import BoundaryBody, BoundaryFunction, FunctionCorrespondence
 from appsec_review.lean.determination.vocabulary import BoundarySource
 from appsec_review.lean.saved_capture import save_capture
@@ -36,9 +37,10 @@ from appsec_review.runtime.artifacts import (
     write_instance_status,
 )
 from appsec_review.storage.atomic import atomic_json, file_sha256
+from tests.unit.job_lean_claim_intake.review import undecided_round
 from tests.unit.job_lean_correspondence.fakes import DISAGREED, HARNESS, Fake
 from tests.unit.lean.test_saved_capture import made
-from tests.unit.lean_determination.examples import Target
+from tests.unit.lean_determination.examples import Target, claim
 
 ROOT = Path(__file__).resolve().parents[3]
 Outputs = Mapping[tuple[Any, str], dict[str, Any]]
@@ -132,6 +134,20 @@ def test_each_function_gets_one_record_with_what_it_rests_on(tmp_path: Path, mon
     assert items["native_environment_sha256"] == HARNESS.sha256 and items["previous_round"] is None
     assert not (Path(job.attempt_root) / "steps" / "compare" / "function_correspondence" / "work").exists() or not any(
         (Path(job.attempt_root) / "steps" / "compare" / "function_correspondence" / "work").iterdir())
+
+
+@pytest.mark.parametrize("named", ["", "bundle.json"], ids=["folder", "file"])
+def test_the_configured_round_is_the_one_continued_from(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, named: str) -> None:
+    target = Target()
+    install(monkeypatch, Fake())
+    ref = save_bundle(tmp_path / "round", undecided_round(target, [claim(target)]))
+    earlier = {"contract_id": "packet", "path": str((tmp_path / "round" / named).relative_to(ROOT)), "sha256": ref.sha256}
+    job = context(tmp_path / "run", published(target, "p"), target.graph.inventory, {"previous_rounds": [earlier]})
+
+    assert execute(job)["gaps"] == []
+    items = json.loads((job.output_dir(LEAN_CORRESPONDENCE_ROUND_ITEMS) / "p" / ROUND_ITEMS_NAME).read_bytes())
+    assert items["previous_round"] == ref.id
 
 
 def test_a_component_that_cannot_be_read_does_not_stop_the_others(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
