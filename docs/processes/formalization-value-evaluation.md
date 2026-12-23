@@ -731,6 +731,9 @@ The manifest (`appsec-review/formalization-scoring/1`) names the files. Paths ar
 - **A check that was never made** is not treated as passed. In a verdict it counts in the way that makes
   that verdict harder to reach.
 - **A price or time nobody measured** is shown as not measured, never as zero.
+- **The harder Smoke C++ cases** (`harder_cases` in `registry.json`) get two results of their own, one
+  against a model reading the source and one against the best non-Lean check. They are left out of the
+  safety counts behind the two verdicts. The report shows them by component and by kind as counts only.
 
 The bundles do not yet hold the answers about input limits and test setup described in
 [What a confirmation needs](#what-a-confirmation-needs). Until they do, only a failure in the target's
@@ -776,3 +779,4 @@ own program counts as a pipeline confirmation.
 | 2026-12-22 | Recorded the as-is history ranking on the four fix-history snapshots by hash. It measures search hints and enters no verdict. Rules and thresholds are unchanged | The source-reading baseline had been scored, in private. Nothing else |
 | 2026-12-22 | Recorded the ESBMC version, the header it needs, and which files CBMC and ESBMC can read. No search has run. Rules and thresholds are unchanged | The source-reading baseline had been scored, in private. Nothing else |
 | 2026-12-22 | At the user's request, added a separate set of 36 harder Smoke C++ cases and registered its rules by hash before any case was committed. It has its own result. The first Smoke C++ list, the DDNet lists, both verdicts and every threshold are unchanged | The source-reading baseline had been scored on the first two lists, in private. Nothing else |
+| 2026-12-22 | Added the harder Smoke C++ cases to the scorer, following their registered rules, before any case was received. The scores of the first two lists did not change. Rules and thresholds are unchanged | The source-reading baseline had been scored on the first two lists, in private. Nothing else |
