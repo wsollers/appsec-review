@@ -20,6 +20,10 @@ looks for a proof or a counterexample:
   findings share is asked about once. This includes assumptions that only the proof of a fact about an
   object relies on. If functions of several components keep such a fact, each of those components gets
   its own questions, even when no statement is about it.
+  An overflow in another object, or a write through a dead pointer, is no reason to say that a fact about an
+  object is false, because it is a finding of its own. An overflow from one member into another member of the same
+  object is one. A description of an outside function is false if it leaves out an exception that the function's
+  documentation allows.
 - **The kind of each assumption:** Is this really something the caller or another named party sees to?
   If it is true only because of what the program stored earlier, it has to be proved as a fact about an
   object, and the answer is `no`. This is not asked about facts that are already filed that way, about
@@ -47,7 +51,8 @@ Only `yes` counts, and the job succeeds whatever the answers are. What each answ
 
 The check of the statement itself accepts that a marked condition leaves out what the finding describes, because
 that is asked separately. It still answers `no` if an unmarked condition or a limit of the author does so, and
-names it. It also answers `no` if a condition assumes that the failure doesn't happen.
+names it. It also answers `no` if a condition assumes that the failure doesn't happen. A condition about something
+that the finding doesn't mention is no reason for a `no` while the reported failure can still happen under it.
 
 When a needed answer is missing or is not `yes`, the finding stays undecided.
 

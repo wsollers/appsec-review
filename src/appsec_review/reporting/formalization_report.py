@@ -261,6 +261,18 @@ def render(result: Mapping[str, Any]) -> str:
                   "These rest on a description of what the function does, not on its code. Certain labels only. One "
                   "refutation can rest on several functions."]
         lines += _table(("Method", "Lists", "Described function", "Wrong"), described)
+    facts_rows = [(_NAMES[row["method"]], row["lists"], *(
+        f"{row['object_facts']['all'][name]['of']}, " + (
+            f"wrong {_share(part)}" if (part := row["object_facts"]["certain"][name])["of"] else "none with a certain label")
+        for name in ("object_facts", "confirmed", "real")), _share(row["object_facts"]["certain"]["others"]))
+        for row in result["refutations"] if row["object_facts"]["all"]["object_facts"]["of"]]
+    if facts_rows:
+        lines += ["### Refutations that rest on a fact about an object", "",
+                  "They assume that no memory error in another object, and no use of a dead pointer, changed the object "
+                  "before. The two middle groups are those in a program where another finding is such an error. Shares "
+                  "of wrong ones are for certain labels only."]
+        lines += _table(("Method", "Lists", "All", "Where such a finding was confirmed", "Where one is labelled real",
+                         "Wrong among all other refutations"), facts_rows)
     libraries = [(_NAMES[row["method"]], row["lists"], name, part["of"], _share(certain[name]) if name in certain
                   else "none judged") for row in result["refutations"]
                  for certain in ({"any library": row["third_party"]["certain"]["third_party"],
