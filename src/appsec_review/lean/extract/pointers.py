@@ -613,9 +613,9 @@ RULES = {
     "_ZNKSt5ctypeIcE13_M_widen_initEv _ZNKSt6locale2id5_M_idEv": "w0",
     "_ZSt9use_facetISt5ctypeIcEERKT_RKSt6locale _ZSt9use_facetINSt7__cxx117collateIcEEERKT_RKSt6locale": ">libstdcxx",
     "_ZNKSt13runtime_error4whatEv _ZNKSt9exception4whatEv _ZNKSt11logic_error4whatEv": "r0 >libstdcxx",
-    "_ZNSt13runtime_errorC1EPKc _ZNSt13runtime_errorC2EPKc _ZNSt12out_of_rangeC1EPKc _ZNSt11logic_errorC1EPKc"
-    " _ZNSt11logic_errorC2EPKc _ZNSt16invalid_argumentC1EPKc": 'w0=16 r1"',
-    "_ZNSt13runtime_errorD1Ev _ZNSt13runtime_errorD2Ev _ZNSt12out_of_rangeD1Ev _ZNSt11regex_errorD1Ev"
+    "_ZNSt13runtime_errorC1EPKc _ZNSt13runtime_errorC2EPKc _ZNSt12out_of_rangeC1EPKc _ZNSt12out_of_rangeC2EPKc"
+    " _ZNSt11logic_errorC1EPKc _ZNSt11logic_errorC2EPKc _ZNSt16invalid_argumentC1EPKc": 'w0=16 r1"',
+    "_ZNSt13runtime_errorD1Ev _ZNSt13runtime_errorD2Ev _ZNSt12out_of_rangeD1Ev _ZNSt12out_of_rangeD2Ev _ZNSt11regex_errorD1Ev"
     " _ZNSt11logic_errorD1Ev _ZNSt11logic_errorD2Ev _ZNSt16invalid_argumentD1Ev": "w0=16",
     "_ZNKSt9basic_iosIcSt11char_traitsIcEE4failEv _ZNKSt9basic_iosIcSt11char_traitsIcEEcvbEv"
     " _ZNKSt9basic_iosIcSt11char_traitsIcEEntEv": "r0",
@@ -842,7 +842,7 @@ def _written_out(name: str) -> Effects | None:
     ):
         b.made("0")
         b.add("read", None, "1")
-    elif name == "_ZNSt12out_of_rangeC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE":
+    elif re.match(r"_ZNSt12out_of_rangeC[12]ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE$", name):
         b.add("write", None, "0", size=16)
         b.add("read", None, "1")
     elif re.match(r"_ZSt7getlineIcSt11char_traitsIcESaIcEE|_ZStrsIcSt11char_traitsIcESaIcEE", name):

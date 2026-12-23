@@ -207,8 +207,8 @@ def exnType (m : Mem) : Ptr → String
     | _ => "unknown"
   | .null => "unknown"
 
-/-- The message of an exception derived from `std::runtime_error`, if the model has it. In such an object
-the address of the text follows the one of the virtual table. -/
+/-- The message of an exception derived from `std::runtime_error` or `std::logic_error`, if the model has
+it. In such an object the address of the text follows the one of the virtual table. -/
 def showMessage (m : Mem) (p : Ptr) : String :=
   let text : M (List (BitVec 8)) := do Libc.cstring (← loadPtr (← ptrAdd p 8 default) 8 default) none default
   match text m with
