@@ -6,7 +6,8 @@ nothing about the code, and writes the whole Lean file itself.
 
 A rendered file defines, in its own namespace and in this order:
 
-``Allowed mem' args``         the inputs the contract allows
+``Allowed mem' args``         the inputs the contract allows. In a long statement its conditions are
+                              ``Allowed0``, ``Allowed1`` and so on
 ``outcome fuel' mem' args``   what the model does on an input
 ``Claimed mem' args result' after'``   the property of a normal return
 ``Thrown mem' args after'``   the property of an exception, only if the property has ``may_throw``
@@ -59,6 +60,7 @@ from .expressions import (
     at_most,
     conclusions,
     condition,
+    decidable_by,
     defined,
     glossary,
     has_input,
@@ -444,6 +446,10 @@ def _precondition(row: Precondition, scope: Scope) -> Term | None:
 
 # The Lean file
 
+# With more parts than this in all its conditions, a statement helps Lean to see that they are decidable.
+_LONG = 200
+
+
 def render_statement(question: Question) -> LeanStatement:
     """The same question always gives the same bytes, and the name is taken from those bytes."""
     text = _source(question, "@")
@@ -478,7 +484,7 @@ def _source(question: Question, name: str) -> str:
 
     def decidable(what: str, binders: str, applied: str) -> str:
         return (f"instance{binders} : Decidable ({use(what)}{applied}) := by\n"
-                f"  delta {use(what)}; infer_instance")
+                f"  delta {use(what)}; {decidable_by(long)}")
 
     def ends(what: str, first: str = "") -> str:
         """That the model ends as ``what`` says, or in another accepted way as its counterpart says."""
@@ -492,9 +498,12 @@ def _source(question: Question, name: str) -> str:
         return " ∨\n  ".join(f"(which' = {number} ∧ {text})" for number, text in rows) or "False"
 
     counts = f"(which' : Nat){given_ext} ({_FUEL} : Nat){inputs}" if ext else f"(which' {_FUEL} : Nat){inputs}"
-    allowed = [_STRICT, f"constants' {BEFORE} = true", *map(lean_condition, question.allowed)]
     terms = [*question.allowed, *([claimed] if claimed is not None else []), *cases,
              *(term for row in question.outside for term in row.terms)]
+    long = sum(1 for term in terms for _ in term.walk()) > _LONG
+    needs = list(map(lean_condition, question.allowed))
+    allowed = [_STRICT, f"constants' {BEFORE} = true",
+               *([f"{use(f'Allowed{number}')} {BEFORE}{args}" for number, _ in enumerate(needs)] if long else needs)]
     assumed = " ∧ ".join(f"Outside{number}{ext}" for number, _ in enumerate(question.outside))
     blocks = [
         f"import CxxModel\nimport {question.module}",
@@ -506,9 +515,12 @@ def _source(question: Question, name: str) -> str:
         _CONSTANTS.format(module=question.module),
         *helpers(terms, (name for row in question.outside for name in row.helpers)),
         *(_stoppable(throws) if stops else _ENDED if throws else _RETURNED),
+        *(block for number, need in enumerate(needs if long else ()) for block in (
+            f"/-- Precondition {number + 1}. -/\ndef Allowed{number}{inputs} : Prop :=\n  {need}",
+            decidable(f"Allowed{number}", inputs, f" {BEFORE}{args}"))),
         f"/-- The inputs the contract allows. -/\ndef Allowed{inputs} : Prop :=\n  " + " ∧\n  ".join(allowed),
         decidable("Allowed", inputs, f" {BEFORE}{args}"),
-        *(block for number, row in enumerate(question.outside) for block in row.definitions(number)),
+        *(block for number, row in enumerate(question.outside) for block in row.definitions(number, long)),
         *((f"/-- Everything assumed about functions outside the model. -/\ndef Outside{given_ext} : Prop :=\n"
            f"  {assumed}",) if question.outside else ()),
         f"/-- What the model does on an input. -/\ndef outcome{given_ext} ({_FUEL} : Nat){inputs} : "
