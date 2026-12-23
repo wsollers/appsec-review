@@ -6,10 +6,13 @@ import re
 import pytest
 
 from appsec_review.lean.contracts import FORBIDDEN_SAFETY_PROOF_TACTICS
+from appsec_review.lean.determination.helper_module import every_module
 from appsec_review.lean.proof_library import (
-    PROOF_LIBRARY_ROOT, PROOF_LIBRARY_STATEMENTS_LIMIT, proof_library_digest, proof_library_modules,
-    proof_library_statements,
+    PROOF_LIBRARY_HELPERS, PROOF_LIBRARY_ROOT, PROOF_LIBRARY_STATEMENTS_LIMIT, proof_library_digest,
+    proof_library_modules, proof_library_statements,
 )
+
+OWN = sorted(name for name in proof_library_modules() if name.split(".")[0] == PROOF_LIBRARY_ROOT and name != PROOF_LIBRARY_HELPERS)
 
 ROOT_TEXT = "import CxxProof.Made\n"
 MADE = '''import CxxProof.Exec
@@ -81,13 +84,21 @@ def test_every_module_is_listed_within_the_limit_and_every_name_once() -> None:
     text = proof_library_statements()
 
     assert len(text) <= PROOF_LIBRARY_STATEMENTS_LIMIT
-    assert set(re.findall(r"^# (\S+)", text, re.MULTILINE)) == set(proof_library_modules()) - {PROOF_LIBRARY_ROOT}
+    assert set(re.findall(r"^# (\S+)", text, re.MULTILINE)) == set(OWN) - {PROOF_LIBRARY_ROOT}
     names = re.findall(r"^(?:def |structure |tactic )?([\w.]+).* -- ", text, re.MULTILINE)
     names += [name for row in re.findall(r" Also ((?:[\w.]+, )*[\w.]+)\.$", text, re.MULTILINE) for name in row.split(", ")]
     assert len(names) == len(set(names))
 
 
-@pytest.mark.parametrize("name", sorted(proof_library_modules()))
+def test_the_definitions_that_statements_share_come_with_the_library_under_one_fixed_name() -> None:
+    modules = proof_library_modules()
+
+    assert re.findall(r"^import (\S+)", modules[PROOF_LIBRARY_HELPERS], re.MULTILINE) == [name for name, _ in every_module()]
+    assert {name: text for name, text in modules.items() if name not in (*OWN, PROOF_LIBRARY_HELPERS)} == dict(every_module())
+    assert [name for name in OWN if re.search(r"\bof_[0-9a-f]{16}\b", modules[name])] == []
+
+
+@pytest.mark.parametrize("name", OWN)
 def test_a_module_adds_nothing_to_a_proof_but_its_lemmas(name: str) -> None:
     text = proof_library_modules()[name]
     code = re.sub(r"/-.*?-/|--[^\n]*", "", text, flags=re.DOTALL)
