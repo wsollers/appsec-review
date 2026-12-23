@@ -13,6 +13,7 @@ from functools import cached_property, lru_cache
 from typing import Any
 
 from .expressions import ERRNO, POINTER
+from .named_reads import written_out
 from .proposition import LeanStatement
 
 #: The helper functions that a condition can use, by their Lean names, with the number of arguments.
@@ -86,11 +87,14 @@ class Stated:
 
 
 def text_of(statement: LeanStatement, space: str) -> str:
-    """The part of a statement's file that defines a namespace of one compiled version, or else all of it."""
+    """The part of a statement's file that defines a namespace of one compiled version, or else all of it.
+
+    Reads that a long statement gives a name are written out again.
+    """
     _, inside, version = space.removeprefix(statement.constant.rpartition(".")[0]).rpartition(".")
     if not inside:
-        return statement.source
-    return statement.source.partition(f"\nnamespace {version}\n")[2].partition(f"\nend {version}\n")[0]
+        return written_out(statement.source)
+    return written_out(statement.source.partition(f"\nnamespace {version}\n")[2].partition(f"\nend {version}\n")[0])
 
 
 @lru_cache(maxsize=64)

@@ -67,7 +67,7 @@ sarif = [{ path = "path/to/alerts.sarif", sha256 = "<SHA-256 of the file>", sour
 
 | Setting | Meaning |
 | --- | --- |
-| `run_findings` | Include the findings of `job_inference_security_review`. |
+| `run_findings` | Include the findings of `job_inference_security_review`. This needs the review data index, so the job fails when the run has none. Lists and SARIF files don't need it. |
 | `run_states` | Include only findings in these states. Empty means all. The rest are listed as excluded. |
 | `lists` | Vulnerability lists, each with its path and SHA-256. |
 | `sarif` | SARIF files. `source_id` is part of every alert's claim ID, so keep it the same between rounds. `query_suite` is optional. |
@@ -251,7 +251,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `collect` | `collect.claims` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_claim_intake/job.py#L264) |
+| `collect` | `collect.claims` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_claim_intake/job.py#L269) |
 
 ### Accepted input declarations
 

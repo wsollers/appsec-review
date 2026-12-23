@@ -68,6 +68,7 @@ from .expressions import (
     RESULT,
     ExpressionError,
     Scope,
+    Sort,
     Term,
     amount,
     at_least_one,
@@ -106,11 +107,12 @@ from .helper_module import ending, shared_modules, with_definitions
 from .identity import SourceLocation
 from .inventory import FunctionFingerprint
 from .libraries import outside_id, without_type
-from .library_calls import LibraryCall
+from .library_calls import LibraryCall, read_outside
 from .library_module import MAPS, LibraryModule, described_libraries, lean_modules, scope_with, shared_imports
 from .library_words import needs_objects, shared_glossary
 from .member_bounds import TEXT_TYPE, only_past_the_end, promises_bytes, unseen, why_out_of_bounds
 from .model import ModelFunction, ModelManifest, ModelParameter, ModelVariable, assumption_index
+from .named_reads import with_names
 from .outside import EXAMPLE, EXT, PREFIX, TERMINATE, Outside, Signature, ends_program, stop_name
 from .proposition import LONGEST, FrozenProposition, LeanStatement, Property, StatementModule, used_assumptions
 from .unmodeled import never_ends
@@ -141,6 +143,8 @@ _VARIABLES = f"""\
 def variables' (m : {MEM}) : Bool := m.hasState {{module}}.state"""
 
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+# Only longer statements name the reads that a condition repeats. The others are easy enough to read, and keep their text.
+_NAME_READS_FROM = LONGEST // 2
 _FUEL, _EXT, _BY, _ALL = "fuel'", "ext'", "by'", "Outside"
 Called = Outside | LibraryCall
 
@@ -159,7 +163,8 @@ _NUMBER = (r"(?:[\w:]+ \()?(?:u?int(?:8|16|32|64)_t|size_t|(?:(?:un)?signed |lon
 _INPUT_ONLY = re.compile(
     rf"const {_NUMBER}(?:\[\d*\])* [*&](?: const)?|const {TEXT_TYPE}(?:_view)?(?:<[^*&]*>)? &"
     rf"|(?:const )?{TEXT_TYPE}_view(?:<[^*&]*>)? \(bytes \d+ to \d+\)")
-_NUMBERS = re.compile(r"Unit|Bool|BitVec \d+|\((?:Bool|BitVec \d+) × (?:Bool|BitVec \d+)\)")
+_SCALAR = r"(?:Bool|BitVec \d+|Fp \d+)"
+_NUMBERS = re.compile(rf"Unit|{_SCALAR}|\({_SCALAR} × {_SCALAR}\)")
 
 
 class _NoStop(NotRendered):
@@ -513,8 +518,6 @@ def _signature(function: ModelFunction,
                 raise ExpressionError(f"it does not say which members {name or 'the result'} has in its register")
         if any(len(kinds) != 1 for name, kinds in plain if name is not None):
             raise ExpressionError("a parameter has no single value")
-        if any(DOUBLE in kinds for _, kinds in plain):
-            raise ExpressionError(f"values of type CxxModel.{DOUBLE} are not supported")
     except ExpressionError as error:
         raise broken(f"cannot be used: {error}") from error
     result = str(function.result_type).replace("CxxModel.", "").strip()
@@ -566,7 +569,7 @@ def _outside_function(assumption: ExternalAssumption, generated: ExternalAssumpt
     for row in libraries:
         if assumption.library is not None and row.words.library_id == assumption.library.library_id:
             return LibraryCall.read(assumption.assumption_id, signature, callers, text, row.words, variables, code)
-    return Outside.read(assumption.assumption_id, signature, callers, text, variables, code, manifest.function_names)
+    return read_outside(assumption.assumption_id, signature, callers, text, variables, code, manifest.function_names)
 
 
 def code_behind(generated: ExternalAssumption, variables: Iterable[ModelVariable], manifest: ModelManifest) -> Code:
@@ -610,9 +613,9 @@ def describe_outside(assumption: ExternalAssumption, manifest: ModelManifest,
                           f"assumption {assumption.assumption_id}: {error}", assumption.assumption_id) from error
     if not isinstance(found, LibraryCall):
         return (*found.reading(), *found.warnings())
-    home = next(row for row in libraries if row.words.library_id == found.words.library_id)
-    return (home.reading(), *found.reading(), *found.warnings(), *home.words.glossary(found.terms),
-            *shared_glossary(found.terms))
+    home = next((row for row in libraries if row.words.library_id == found.words.library_id), None)
+    return (*((home.reading(),) if home is not None else ()), *found.reading(), *found.warnings(),
+            *(home.words.glossary(found.terms) if home is not None else ()), *shared_glossary(found.terms))
 
 
 def _places_to_stop(function: ModelFunction, manifest: ModelManifest,
@@ -711,13 +714,19 @@ def render_statement(question: Question, *others: Question) -> LeanStatement:
     imports = tuple(dict.fromkeys((
         "CxxModel", *(row for row, _ in shared), *(row.module for row in questions),
         *own, *(row.name for item in questions for row in item.libraries))))
-    text = _source(questions, "@", imports)
     last = re.sub(r"[^A-Za-z0-9_]", "_", question.function.qualified_name.split("::")[-1])[:40]
-    name = f"Determination.of_{last}_{hashlib.sha256(text.encode()).hexdigest()[:16]}"
-    try:
-        statement = LeanStatement(name, f"{name}.statement", imports, _source(questions, name, imports), (
+
+    def written(named: int) -> LeanStatement:
+        text = _source(questions, "@", imports, named)
+        name = f"Determination.of_{last}_{hashlib.sha256(text.encode()).hexdigest()[:16]}"
+        return LeanStatement(name, f"{name}.statement", imports, _source(questions, name, imports, named), (
             *(StatementModule(*row) for row in shared),
             *lean_modules(_libraries(questions), shared=_only_shared(questions), maps=MAPS in own)))
+
+    try:
+        statement = written(int(len(_source(questions, "@", imports)) > _NAME_READS_FROM))
+        if len(with_definitions(statement)) > LONGEST:
+            statement = written(2)
         if len(with_definitions(statement)) > LONGEST:
             raise ValueError("it is too long to be read by the independent check")
         return statement
@@ -747,22 +756,22 @@ def _conditions(question: Question) -> tuple[Term, ...]:
             *(term for row in question.outside for term in row.terms))
 
 
-def _source(questions: tuple[Question, ...], name: str, imports: Iterable[str]) -> str:
+def _source(questions: tuple[Question, ...], name: str, imports: Iterable[str], named: int = 0) -> str:
     return "\n\n".join((
         "\n".join(f"import {row}" for row in imports),
         "/-! Written by code from a chosen property and the component contract. Do not edit. -/",
         "set_option autoImplicit false\nset_option linter.unusedVariables false\nset_option maxRecDepth 10000\n"
         "set_option synthInstance.maxSize 10000\nset_option synthInstance.maxHeartbeats 200000",
-        f"namespace {name}", *_blocks(questions, name), f"end {name}")) + "\n"
+        f"namespace {name}", *_blocks(questions, name, named), f"end {name}")) + "\n"
 
 
-def _blocks(questions: tuple[Question, ...], name: str) -> tuple[str, ...]:
+def _blocks(questions: tuple[Question, ...], name: str, named: int = 0) -> tuple[str, ...]:
     """Everything between the start and the end of the namespace."""
     if len(questions) == 1:
-        return (_constants(questions[0]), *_definitions(questions[0], name))
+        return (_constants(questions[0]), *_definitions(questions[0], name, named))
     parts = [f"Version{number}" for number, _ in enumerate(questions)]
     return (*(block for part, row in zip(parts, questions) for block in (
-        f"namespace {part}", _constants(row), *_definitions(row, f"{name}.{part}"), f"end {part}")),
+        f"namespace {part}", _constants(row), *_definitions(row, f"{name}.{part}", named), f"end {part}")),
         "/-- The statement to decide, for every compiled version. -/\ndef statement : Prop :=\n  "
         + " ∧ ".join(f"{part}.statement" for part in parts))
 
@@ -772,8 +781,18 @@ def _constants(question: Question) -> str:
     return "\n\n".join(text.format(module=question.module) for text in texts)
 
 
-def _definitions(question: Question, name: str) -> tuple[str, ...]:
-    """Everything about one compiled version, for the namespace ``name``."""
+def _definitions(question: Question, name: str, named: int = 0) -> tuple[str, ...]:
+    """Everything about one compiled version, for the namespace ``name``.
+
+    ``named`` gives names to the reads that a condition repeats, if Lean is led through its parts anyway: 1 to those
+    that mean the same in the whole condition, 2 also to those that use an index.
+    """
+    limits, terms = [term for _, term in question.limits], _terms(question)
+    long = is_long(terms)
+
+    def write(term: Term) -> str:
+        return with_names(lean_condition(term), named > 1) if named and long else lean_condition(term)
+
     names = [row for row, _ in question.variables]
     args = "".join(f" {row}" for row in names)
     values = "".join(f" ({row} : {_ptr(kind)})" for row, kind in question.variables)
@@ -789,8 +808,8 @@ def _definitions(question: Question, name: str) -> tuple[str, ...]:
     claimed, cases = question.claimed, question.situations
     after, by, which = f" ({AFTER} : {MEM})", f" ({_BY} : String)", " which'"
     throws, stops = question.may_throw, bool(question.stops)
-    left = "True" if question.only_returns or question.unreturned is None else lean_condition(question.unreturned)
-    situations = [*map(lean_condition, cases), *([] if question.only_returns else ["True"])]
+    left = "True" if question.only_returns or question.unreturned is None else write(question.unreturned)
+    situations = [*map(write, cases), *([] if question.only_returns else ["True"])]
     rejected = [(number, row) for number, row in enumerate(cases) if row == question.rejects]
 
     def use(what: str) -> str:
@@ -814,16 +833,14 @@ def _definitions(question: Question, name: str) -> tuple[str, ...]:
 
     excused = f"usedGone' ({use('outcome')}{ext} {_FUEL} {BEFORE}{args}) = true ∨\n  " if question.keeps else ""
     counts = f"(which' : Nat){given_world} ({_FUEL} : Nat){inputs}" if world else f"(which' {_FUEL} : Nat){inputs}"
-    limits, terms = [term for _, term in question.limits], _terms(question)
     variables = question.function.variables
-    long = is_long(terms)
-    needs = list(map(lean_condition, question.allowed))
+    needs = list(map(write, question.allowed))
     allowed = [_STRICT, f"constants' {BEFORE} = true", *([f"variables' {BEFORE} = true"] if variables else []),
                *([f"hasErrno' {BEFORE} = true"] if question.errno else []),
                *([f"{use(f'Allowed{number}')}{on}" for number, _ in enumerate(needs)] if long else needs)]
     assumed = " ∧ ".join((
         *(f"{row.name}.Lawful {row.words.variable}" for row in question.libraries),
-        *(f"Outside{number}{f' {row.words.variable}' if isinstance(row, LibraryCall) else ''}{ext}"
+        *(f"Outside{number}{row.meaning if isinstance(row, LibraryCall) else ''}{ext}"
           for number, row in enumerate(question.outside))))
     about = "functions outside the model" if not libs else (
         "objects of the described libraries" + " and functions outside the model" * bool(ext))
@@ -834,15 +851,15 @@ def _definitions(question: Question, name: str) -> tuple[str, ...]:
         f"/-- The inputs the contract allows. -/\ndef Allowed{given} : Prop :=\n  " + " ∧\n  ".join(allowed),
         decidable("Allowed", given, on),
         *((f"/-- What else the contract says about calls that can happen. The statement does not assume it. -/\n"
-           f"def Limits{given} : Prop :=\n  " + " ∧\n  ".join(map(lean_condition, limits)),
+           f"def Limits{given} : Prop :=\n  " + " ∧\n  ".join(map(write, limits)),
            decidable("Limits", given, on)) if limits else ()),
-        *(block for number, row in enumerate(question.outside) for block in row.definitions(number, long)),
+        *(block for number, row in enumerate(question.outside) for block in row.definitions(number, long, write)),
         *((f"/-- Everything assumed about {about}. -/\ndef Outside{given_world} : Prop :=\n"
            f"  {assumed}",) if world else ()),
         f"/-- What the model does on an input. -/\ndef outcome{given_ext} ({_FUEL} : Nat){inputs} : "
         f"{_OUTCOME} {result} :=\n  {run}",
         f"/-- What has to hold after a normal return. -/\ndef Claimed{given}{returned} : Prop :=\n  "
-        + (lean_condition(claimed) if claimed is not None else "True"),
+        + (write(claimed) if claimed is not None else "True"),
         decidable("Claimed", given + returned, f"{on} {RESULT} {AFTER}"),
         *((f"/-- What has to hold when an exception leaves the function. -/\ndef Thrown{given}{after} : Prop :=\n  "
            + left, decidable("Thrown", given + after, f"{on} {AFTER}")) if throws else ()),
@@ -860,11 +877,11 @@ def _definitions(question: Question, name: str) -> tuple[str, ...]:
         f"def Situation (which' : Nat){given}{returned} : Prop :=\n  {chosen(enumerate(situations))}",
         decidable("Situation", f" (which' : Nat){given}{returned}", f" which'{on} {RESULT} {AFTER}"),
         *((f"/-- The situations that an exception can show too. -/\ndef ThrownSituation (which' : Nat){given}{after} "
-           f": Prop :=\n  {chosen((number, lean_condition(row)) for number, row in rejected)}",
+           f": Prop :=\n  {chosen((number, write(row)) for number, row in rejected)}",
            decidable("ThrownSituation", f" (which' : Nat){given}{after}", f" which'{on} {AFTER}"))
           if throws else ()),
         *((f"/-- The situations that a stop can show too. -/\ndef StoppedSituation (which' : Nat){given}{by}{after} "
-           f": Prop :=\n  {use('Place')} {_BY} ∧ ({chosen((number, lean_condition(row)) for number, row in rejected)})",
+           f": Prop :=\n  {use('Place')} {_BY} ∧ ({chosen((number, write(row)) for number, row in rejected)})",
            decidable("StoppedSituation", f" (which' : Nat){given}{by}{after}", f" which'{on} {_BY} {AFTER}"))
           if stops else ()),
         f"def Occurs {counts} : Prop :=\n"
@@ -882,7 +899,7 @@ def _definitions(question: Question, name: str) -> tuple[str, ...]:
 
 
 def _ptr(kind: str) -> str:
-    return re.sub(r"\bHeld\b", "CxxModel.Held", re.sub(r"\bPtr\b", POINTER, kind))
+    return re.sub(r"\b(Held|Fp)\b", r"CxxModel.\1", re.sub(r"\bPtr\b", POINTER, kind))
 
 
 def _lean_type(kind: str) -> str:
@@ -977,7 +994,7 @@ def describe(proposition: FrozenProposition, claim: Claim, contract: ComponentCo
 
     several = len(questions) > 1
     failure = proposition.mapping.derived_failure
-    unset = ModelErrorKind.UNINITIALIZED_READ in proposition.claimed_error_kinds or why_unset(claim, failure) is not None
+    unset = why_unset(claim, failure, proposition.claimed_error_kinds) is not None
     leaves_array = why_out_of_bounds(claim, proposition.claimed_error_kinds, failure) is not None
     past_end = leaves_array and only_past_the_end(claim, failure)
     libraries = tuple(row.words for row in _libraries(questions))
@@ -990,7 +1007,8 @@ def describe(proposition: FrozenProposition, claim: Claim, contract: ComponentCo
         (*("Each of these for every version on its own.",) * several,
          f"At least one input is allowed{fitting}. In the Lean text: satisfiable.", *each(_must_occur)),
         (*_not_covered(versions), *each(lambda row: _unseen_accesses(row, leaves_array, past_end)),
-         *each(lambda row: _left_out(row, proposition, claim, contract, manifest))),
+         *(each(_unseen_unset) if unset else ()),
+         *each(lambda row: _left_out(row, proposition, claim, contract, manifest, unset))),
         each(lambda row: _warnings(row, proposition, unset, leaves_array, manifest)),
         each(lambda row: _gaps(row, proposition, contract, manifest)),
         (*glossary(terms), *(line for row in libraries for line in row.glossary(terms)), *shared_glossary(terms)))
@@ -1149,7 +1167,8 @@ def _claimed(question: Question, proposition: FrozenProposition, claim: Claim,
     if proposition.mapping.derived_failure is not None:
         yield f"The finding names no failure. This one was chosen for it: {proposition.mapping.derived_failure}"
     for (name, kind), row in zip(question.parameters, question.inputs):
-        yield f"Input {name}: any value of type {row.source_type} ({kind} in the model), unless restricted below."
+        yield f"Input {name}: any value of type {row.source_type} ({kind} in the model), " + (
+            "also an infinity or a NaN. No condition below can restrict it." if kind == DOUBLE else "unless restricted below.")
     for layout in function.registers:
         who = "The result" if layout.parameter is None else f"Input {layout.parameter}"
         members = _and(f"{called(row, layout)} ({row.source_type}, {row.size} byte{'s' * (row.size != 1)}"
@@ -1244,7 +1263,7 @@ def _assumed(question: Question, proposition: FrozenProposition, contract: Compo
 
 
 def _left_out(question: Question, proposition: FrozenProposition, claim: Claim, contract: ComponentContract,
-              manifest: ModelManifest) -> Iterator[str]:
+              manifest: ModelManifest, unset: bool) -> Iterator[str]:
     function = question.function
     ends = "a stop of the program anywhere else" if question.stops else "an abort"
     ends = f"{ends} and anything" if question.may_throw else f"an exception, {ends} and anything"
@@ -1282,7 +1301,7 @@ def _left_out(question: Question, proposition: FrozenProposition, claim: Claim, 
     if not {item for row in manifest.closure(function.function_id) for item in row.assumption_ids}.isdisjoint(_LATER):
         yield ("What this code registers to run when the program or a thread ends, such as the destructors of static "
                "objects. The model leaves all of that out, so the statement does not answer a finding about it.")
-    yield from _handed_on(question)
+    yield from _handed_on(question, unset and question.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR)
     yield "Other threads, signals, timing, and undefined behaviour that the model does not check for."
     yield ("Whether memory, files, connections and other objects are released again, also after an error or an exception. "
            "The statement does not answer a finding about that.")
@@ -1319,8 +1338,41 @@ def _unseen_accesses(question: Question, claimed: bool, past_end: bool) -> Itera
             yield f"Accesses that leave an array or a member but stay inside the object around it. {text}"
 
 
-def _handed_on(question: Question) -> Iterator[str]:
-    ways = [text for _, text in question.ways_out] + (["an exception"] if question.may_throw else [])
+SAY_SET = "Its clause 'requires' can say so, for example with initialized(...)"
+
+
+def unset_can_leave(question: Question) -> Iterator[tuple[str | None, str]]:
+    """How data that was never set can leave the call although nothing undefined happens in it.
+
+    First comes the name of what the contract says about an outside function that gets the data. Its clause ``requires``
+    could say that the data is set. The name is None for the ways to the caller, which no contract can close.
+    """
+    name = question.function.qualified_name
+    for row in question.outside:
+        if row.unclear:
+            yield row.assumption_id, (
+                f"{name} can pass data on through {' and '.join(row.unclear)} of {row.symbol}, which is outside the model, "
+                "and the contract does not say whether the data there has to be set.")
+    if ways := _to_caller(question):
+        yield None, f"{name} can hand memory to its caller through {' or '.join(ways)}."
+
+
+def _to_caller(question: Question) -> list[str]:
+    return [text for _, text in question.ways_out] + ["an exception"] * question.may_throw
+
+
+def _unseen_unset(question: Question) -> Iterator[str]:
+    ways = [text for _, text in unset_can_leave(question)]
+    if ways and question.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR:
+        yield (f"DATA THAT WAS NEVER SET AND LEAVES THE CALL. {' '.join(ways)} The model reports such data only where it is "
+               "used, not where it is copied, and it counts bytes that an earlier use left there as set. The finding could be "
+               "about data that leaves, so the statement cannot dismiss it. Returning it as a plain number counts as a use. If "
+               "the finding is about a use in this call, a call that shows the use still confirms it.")
+
+
+def _handed_on(question: Question, said_before: bool) -> Iterator[str]:
+    """``said_before`` when ``_unseen_unset`` already names the ways."""
+    ways = _to_caller(question)
     if not ways:
         return
     named = question.claimed is not None and any(
@@ -1328,11 +1380,12 @@ def _handed_on(question: Question) -> Iterator[str]:
     said = None if question.claimed is None else set_in_result(question.claimed)
     named = [*["the bytes that the property calls initialized"] * named,
              *["the members of the result that it says have a value"] * (said is not None)]
-    yield (f"Whether the call hands data that was never set to its caller, through {_or(ways).removeprefix(' or ')}"
-           f"{f', except for {_and(named)}' if named else ''}. The model reports such "
-           "data only where it is used, not where it is copied, and it counts bytes that an earlier use left there as "
-           f"set. So the statement does not answer a finding about {'other bytes' if named else 'that'}, whatever words "
-           "the finding uses.")
+    if not said_before:
+        yield (f"Whether the call hands data that was never set to its caller, through {' or '.join(ways)}"
+               f"{f', except for {_and(named)}' if named else ''}. The model reports such "
+               "data only where it is used, not where it is copied, and it counts bytes that an earlier use left there as "
+               f"set. So the statement does not answer a finding about {'other bytes' if named else 'that'}, whatever words "
+               "the finding uses.")
     for layout in question.function.registers if said is not None else ():
         for union in (False, True):
             if layout.parameter is None and (left := [called(row, layout) for row in layout.members
@@ -1419,6 +1472,9 @@ def _warnings(question: Question, proposition: FrozenProposition, unset: bool, l
     for row in dict.fromkeys(openings(asked)):
         if row.op == "chained":
             yield f"Nothing is claimed about any entry when {show(row.args[0], False)} is 0, in {show(row, False)}.{_each(row)}"
+        elif row.op == "linked":
+            yield (f"Nothing is claimed about any entry when {show(row.args[0], False)} is null, in {show(row, False)}."
+                   + _each(row))
         elif row.op != "→":
             yield f"There is more than one way to meet {show(row, False)}. Each has to answer the finding.{_each(row)}"
         else:
@@ -1440,7 +1496,8 @@ def _warnings(question: Question, proposition: FrozenProposition, unset: bool, l
 
 def _each(term: Term) -> str:
     return "".join(f" Here {row.name} is any number from 0 to {row.high}." if row.high is not None else
-                   f" Here {row.name} is any number that the condition around it is about."
+                   f" Here {row.name} is any {'entry of the list' if row.sort is Sort.POINTER else 'number'} that the "
+                   "condition around it is about."
                    for row in sorted(indices(term), key=lambda row: row.name))
 
 

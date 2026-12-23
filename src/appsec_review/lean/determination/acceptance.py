@@ -12,7 +12,7 @@ from typing import Any
 
 from appsec_review.storage.atomic import canonical_json_sha256
 
-from .blind_spots import STACK_ASSUMPTION, about_a_stop, hint_of, out_of_stack
+from .blind_spots import STACK_ASSUMPTION, about_a_stop, hint_of, out_of_stack, why_unset
 from .claims import Claim, ClaimSet
 from .component import ExternalAssumption
 from .description_tests import DescriptionRecord, FoundContradiction
@@ -49,7 +49,7 @@ from .library_module import libraries_behind
 from .member_bounds import MEMBER_ASSUMPTION, only_past_the_end, unseen, why_out_of_bounds
 from .model import FunctionCorrespondence, assumption_index
 from .proposition import FrozenProposition, check_coverage, check_proposition
-from .render import describe, stated_questions
+from .render import SAY_SET, describe, stated_questions, unset_can_leave
 from .result import (
     AssumptionUse,
     BuildUse,
@@ -491,7 +491,9 @@ def _blind_spots(claim: Claim, proposition: FrozenProposition, state: DecisionSt
             "checks that a claim about it needs"))
     why = why_out_of_bounds(claim, kinds, failure)
     counted = _counts_memory(claim, proposition)
-    if why is None and not endless and not counted:
+    unset = why_unset(claim, failure, kinds) if (
+        proposition.property.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR) else None
+    if why is None and unset is None and not endless and not counted:
         return
     try:
         questions = stated_questions(proposition, state.contract, state.manifest)
@@ -502,6 +504,11 @@ def _blind_spots(claim: Claim, proposition: FrozenProposition, state: DecisionSt
         texts = [text for row in questions for text in unseen(row, only_past_end=only_past_the_end(claim, failure))]
         for text in dict.fromkeys(texts):
             yield Obstacle(UndecidedReason.MEMBER_BOUNDS_NOT_CHECKED, MEMBER_ASSUMPTION, f"{why}. {text}")
+    if unset is not None:
+        for name, text in dict.fromkeys(item for row in questions for item in unset_can_leave(row)):
+            yield Obstacle(UndecidedReason.UNSET_DATA_NOT_COVERED, name, (
+                f"{unset}. {text} The model reports such data only where it is used, not where it is copied, so a proof would "
+                f"not show that none leaves the call{'' if name is None else f'. {SAY_SET}'}"))
     if endless:
         waiting = {part.assumption_id: part.symbol for row in questions for part in row.outside if may_wait(part.symbol)}
         for name, symbol in waiting.items():
@@ -560,7 +567,7 @@ def _against_descriptions(ground: Grounds, state: DecisionState, prefix: str) ->
 
 
 def _against_models(ground: Grounds, state: DecisionState, kind: DisagreementKind) -> Iterable[Obstacle]:
-    """Functions whose compiled code did what their model does not do. Unknown counts against them."""
+    """Functions that ran where the compiled code did what the model does not do. Unknown counts against them."""
     differs = kind is DisagreementKind.DIFFERS
     for used, where in ((ground, state), *((part.ground, part.state) for part in ground.parts)):
         prefix = "" if used is ground else f"contract {where.contract.contract_id}: "
@@ -570,13 +577,12 @@ def _against_models(ground: Grounds, state: DecisionState, kind: DisagreementKin
                                f"{prefix}nobody looked whether a search saw the compiled code of {name} do something "
                                "else than its model")
             if found := [row for row in rows or () if row.kind is kind]:
-                more = f" (and {len(found) - 1} more)" if len(found) > 1 else ""
+                known, row = where.disagreements, where.manifest.function(name)
+                assert known is not None and row is not None
+                more = f". There are {len(found) - 1} more such records" if len(found) > 1 else ""
                 yield Obstacle(
                     UndecidedReason.MODEL_CONTRADICTED if differs else UndecidedReason.NATIVE_RESULT_NOT_MODELED, name,
-                    f"{prefix}the compiled code of {name} did " + (
-                        "something else than its model" if differs else
-                        "what none of the tried runs of its model did, where the language leaves the result open")
-                    + f". The search for claim {found[0].claim.id} found it: {found[0].seen}{more}")
+                    f"{prefix}{known.explain(found[0], row, where.graph)}{more}")
 
 
 def _limits_not_met(ground: Grounds, state: DecisionState) -> Iterable[tuple[str, str]]:
@@ -796,6 +802,7 @@ def _undecided_problems(result: DeterminationResult, claim: Claim, proposition: 
                   UndecidedReason.MODEL_CONTRADICTED, UndecidedReason.NATIVE_RESULT_NOT_MODELED,
                   UndecidedReason.STACK_USE_NOT_MODELED,
                   UndecidedReason.DISPUTED_ASSUMPTION, UndecidedReason.MEMBER_BOUNDS_NOT_CHECKED,
+                  UndecidedReason.UNSET_DATA_NOT_COVERED,
                   UndecidedReason.RELEASE_NOT_MODELED, UndecidedReason.CONCURRENCY_NOT_MODELED,
                   UndecidedReason.COST_NOT_MODELED, UndecidedReason.ASSUMPTION_UNCONFIRMED,
                   UndecidedReason.STOP_NOT_ACCEPTED, UndecidedReason.FAILURE_CLASS_NOT_CONFIRMED,

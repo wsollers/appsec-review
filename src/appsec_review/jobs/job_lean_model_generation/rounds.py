@@ -12,6 +12,7 @@ from appsec_review.lean.determination.bundle import RoundBundle
 from appsec_review.lean.determination.rounds import RoundItem
 from appsec_review.lean.determination.upkeep import UpkeepAction, UpkeepItem
 from appsec_review.lean.determination.vocabulary import DependencyKind, Disposition, ItemKind
+from appsec_review.lean.extract.installed import Installed
 
 KINDS = (ItemKind.MODEL, ItemKind.ASSUMPTION)
 DISPOSITIONS = {
@@ -24,14 +25,15 @@ DISPOSITIONS = {
 
 
 def measured_digests(contract: ComponentContract, manifest: ModelManifest, graph: CallGraph,
-                     image_sha256: str) -> Mapping[tuple[str, str], str]:
+                     installed: Installed) -> Mapping[tuple[str, str], str]:
     """What ``rebind_contract`` takes as measured for a contract that is not pinned yet: the digest of each
-    library, image and tool that the models rest on now, and of the image for the library functions that only
+    library, image and tool that the models rest on now, and of the library file for the functions that only
     the contract names. Those are behind a function that it describes, so no model calls them."""
     # A file that did not compile may define the function, so then nobody knows whose code runs.
     named = {} if graph.inventory.incomplete_units else {
-        (DependencyKind.LIBRARY.value, name): image_sha256
-        for row in contract.assumptions for name, called in called_libraries(row, graph).items() if called}
+        (DependencyKind.LIBRARY.value, name): sha256
+        for row in contract.assumptions for name, called in called_libraries(row, graph).items()
+        if called and (sha256 := installed.digest(name)) is not None}
     return {**named, **_outside(manifest.generated_assumptions)}
 
 

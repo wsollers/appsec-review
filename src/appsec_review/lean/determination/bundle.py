@@ -27,7 +27,6 @@ from .description_tests import (
     index_tests,
     still_counting,
 )
-from .disagreements import standing
 from .facts import FactProof, FactStatement
 from .identity import DocumentRef, read_ref
 from .inventory import CallGraph, SnapshotInventory
@@ -200,8 +199,9 @@ class RoundBundle:
     source by digest; without it an earlier proof cannot be run again. ``description_tests`` has those
     that count for this round, also when they were run in an earlier one. ``kept_description_tests`` has
     older ones, of any contract, whose contradiction still counts, also if no function here uses the description.
-    ``disagreements`` are what the searches of this round saw of wrong models of this contract, and
-    ``kept_disagreements`` the older ones of any contract that no comparison has settled since.
+    ``disagreements`` are what this round saw of wrong models of this contract, and ``kept_disagreements``
+    all older ones of any contract. Whether one still counts depends on the comparisons of the round that
+    asks, because an input that agrees with one model says nothing about the next.
     """
 
     record: MaintenanceRound
@@ -301,7 +301,7 @@ def _link_problems(bundle: RoundBundle) -> Iterable[str]:
     if any(row.contract_id != bundle.contract_id or row.model_sha256 not in {
             item.model_sha256 for item in bundle.manifest.functions if item.function_id == row.function_id}
             for row in bundle.disagreements):
-        yield "a search of this round disagreed with a model that the round does not have"
+        yield "this round disagreed with a model that it does not have"
     known = refs_of((*bundle.disagreements, *bundle.kept_disagreements))
     if len(set(known)) != len(known):
         yield "a disagreement about a model is there twice"
@@ -484,12 +484,12 @@ def recorded_tests(bundles: Iterable[RoundBundle]) -> dict[str, DescriptionRecor
 
 
 def disagreeing(part: SavedPart) -> tuple[ModelDisagreement, ...]:
-    """What the searches up to a saved part saw of wrong models. Claims that no contract covers have none."""
+    """What the rounds up to a saved part saw of wrong models. Claims that no contract covers have none."""
     return tuple(row for name in ("kept_disagreements", "disagreements") for row in getattr(part, name, ()))
 
 
-def recorded_disagreements(bundles: Iterable[RoundBundle]) -> tuple[ModelDisagreement, ...]:
-    """Every one that counts for the decisions of a run. ``bundles`` has all contracts of the run."""
+def recorded_disagreements(bundles: Iterable[SavedPart]) -> tuple[ModelDisagreement, ...]:
+    """Every one that the decisions of a run have to consider. ``bundles`` has all contracts of the run."""
     return tuple({row.ref: row for part in bundles for row in disagreeing(part)}.values())
 
 
@@ -572,14 +572,12 @@ def keep_earlier(current: P, previous: SavedPart | None, elsewhere: Iterable[Sav
 
 def complete_bundle(current: RoundBundle, previous: RoundBundle | None,
                     elsewhere: Iterable[SavedPart] = (),
-                    compared: Iterable[DescriptionTests] = (),
-                    correspondences: Iterable[FunctionCorrespondence] = ()) -> RoundBundle:
+                    compared: Iterable[DescriptionTests] = ()) -> RoundBundle:
     """Add what later rounds need from earlier ones, and refuse a round that lost or misused it.
 
     ``current`` holds what this round made. ``previous`` is the last round of the same contract and
     ``elsewhere`` the other parts of the previous run that claims came from, as its moves say.
-    ``compared`` has the description tests that this round made for other contracts, and
-    ``correspondences`` its comparisons of their functions.
+    ``compared`` has the description tests that this round made for other contracts.
     """
     others = tuple(elsewhere)
     require(_round_problems(current, previous, others), "the round cannot follow the previous one")
@@ -591,10 +589,7 @@ def complete_bundle(current: RoundBundle, previous: RoundBundle | None,
         new = refs_of(current.disagreements)
         done = replace(keep_earlier(current, previous, others),
                        kept_description_tests=_contradicted(current, parts, compared),
-                       kept_disagreements=tuple(
-                           row for row in standing((row for part in parts for row in disagreeing(part)),
-                                                   (*current.correspondences, *correspondences))
-                           if row.ref not in new))
+                       kept_disagreements=tuple(row for row in recorded_disagreements(parts) if row.ref not in new))
     require(check_bundle(done), "the round is not complete")
     return done
 
@@ -738,8 +733,8 @@ class CorrespondencePart:
 
     ``description_tests`` belong to ``correspondences`` only. Those of a record in ``kept_correspondences``
     are not saved, so their absence does not mean that no call contradicted a description.
-    ``disagreements`` are inputs, of any contract, on which a model was seen to be wrong. A new comparison
-    that runs one of them again and finds both alike says so in ``TestedEvidence.rechecked``.
+    ``disagreements`` are inputs, of any contract, on which a model was seen to be wrong. ``to_run_again``
+    says which of them a new comparison has to run, and ``TestedEvidence.rechecked`` what came of it.
     """
 
     round_id: str

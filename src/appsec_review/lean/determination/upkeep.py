@@ -233,9 +233,9 @@ def _plan_correspondence(record: FunctionCorrespondence, code: _Code, current: D
         return UpkeepItem(kind, subject, UpkeepAction.REDO, "its comparison did not run to the end", changes,
                           record.ref)
     if not changes:
-        return UpkeepItem(kind, subject, UpkeepAction.KEEP, "the code, the model and the tools are unchanged", (),
+        return UpkeepItem(kind, subject, UpkeepAction.KEEP, "the code, the model, the callbacks and the tools are unchanged", (),
                           record.ref)
-    same_model = {row.kind for row in changes} <= {K.LEAN_TOOLCHAIN, K.ENVIRONMENT, K.PROGRAM}
+    same_model = {row.kind for row in changes} <= {K.LEAN_TOOLCHAIN, K.ENVIRONMENT, K.PROGRAM, K.CALLBACKS}
     return UpkeepItem(kind, subject, UpkeepAction.RECHECK if same_model else UpkeepAction.REDO, _describe(changes),
                       changes, record.ref)
 

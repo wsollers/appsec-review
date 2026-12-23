@@ -322,7 +322,9 @@ job finds out which. It reads the function's code and everything that code calls
 of variables that are passed on or stored.
 
 - `changed_variables` in its row of `boundary_functions` lists those of the model's variables that it can
-  write. A statement takes every other variable to stay the same.
+  write. A statement takes the model's other variables to stay the same, but not a variable that the model
+  doesn't name: a pointer that the function gets can lead into one. A contract rules that out with
+  `not_in_variable(p)`.
 - If that cannot be told, `changed_variables` is null and `changed_reason` says why, for example because the
   function calls through a pointer or a file did not compile. A statement then lets every variable change
   that is not constant.
@@ -371,7 +373,8 @@ Every row of `boundary_functions` has the result:
 - `never_returns` is true if every way through every compiled version stops at a call that ends the program.
   These are `llvm.trap`, `abort`, `_exit`, `_Exit`, `std::terminate`, and compiled functions that pass the
   same check. `exit` does not count, because it first runs functions that the program registered.
-- `said_to_end` lists the assumptions that say it never returns.
+- `said_to_end` lists the assumptions that say it never returns. A description that starts with `throws` isn't
+  one of them if an exception is the only way out that the code shows.
 - `contradicted` is true if `said_to_end` is not empty and the code can return.
 
 Each entry of `bodies` has the details:
@@ -626,8 +629,16 @@ and that has no system root of its own is answered from the tool image. If the l
 gap says so and the models are published without this list.
 
 `<build profile>/libraries.json` in the job's tool output records which image was asked, and the path and
-SHA-256 of every library file that was read. The `library` pins of the assumptions still name the tool image,
-so they don't show when only the project's build image gets a new library.
+SHA-256 of every library file that was read.
+
+The `library` pins of the assumptions, and of the contract's descriptions, have the SHA-256 of that library file. So
+an assumption about `puts` has to be checked again when the project gets another C library, and stays valid when
+only the image around it was built again. If a function is in no row of `linked_libraries`, the pin is the ID of
+the image that was asked. If nobody recorded that image, there is no pin, and no refutation can rest on the
+assumption. Two changes don't show in these pins:
+
+- Another version of a library that the named file itself uses.
+- A prebuilt library that belongs to the project and not to its image. Its functions are in no row.
 
 ## Which functions can change what a fact says about an object
 
@@ -830,6 +841,10 @@ it calls. While the list is not empty, no out-of-bounds finding about the functi
 | Loop over an array member, such as `for (char &c : row.name)`, or the loop with which the compiler builds, copies or destroys its elements | The pointer starts and ends at constant distances from the same address, the loop stops when it equals the end, and every element in between is inside the member. |
 | The last member of a class that a parameter of the function points to, such as `name` in `rename(Row *row, unsigned i)` | The member ends exactly where the class ends. A proof also covers memory in which only this one object exists, and there the end of the member is the end of the memory. The same goes for a first member and an access before it. |
 | Call through a pointer that gets a part of an object | No function with an assumption and no library rule has the type of the call. A modeled function behind the pointer has a list of its own. Any other address ends in a call without an assumption, about which nothing can be proved. |
+| Call of a function outside the model that gets a pointer into a member, or could find one in memory | The contract describes the function, and each range that the description names after `requires`, `changes`, `releases`, `format` or `scan` stays in the member that its pointer was made for. A length counts if it is constant or bounded at the call. A call that ends the program has to get no pointer into a member. |
+
+A length also counts as constant if it comes from a modeled function that returns the same number every time, such as
+`std::array::size()`.
 
 The rule for the last member holds only while the contract says nothing about bytes outside that one object. So `own_objects`
 in the manifest names each such parameter with the size of its class. If the contract does describe other bytes there, or
@@ -845,6 +860,10 @@ These stay in the list even if they are fine:
 - anything passed on inside functions that call each other in a circle, or by a function that is only called
   through a pointer
 - a loop that stops at `p < end` instead of `p != end`, or whose end is not constant
+- a call of an outside function whose description names a text with an unknown end, such as `terminated(arg1)`, or memory
+  behind a pointer that it reads from memory, such as `ptr(arg1 + 8)`, while a pointer into a member may be there
+- an access through a pointer that an outside function returned or stored, if the function could reach a member. Memory
+  that it changes may hold such a pointer unless the description says `plain` about it or it is shorter than a pointer
 
 `uses_stored_pointers` says whether the function, or anything it calls, uses memory through a pointer that it reads
 from memory, makes from a number, or gets from outside the model. It is `false` only when every access goes through a
@@ -883,10 +902,11 @@ code could be such a caller.
 A file that does not compile has the same effect on everything that rests on code, because the unread
 file could call or replace any of it.
 
-A library function that is not compiled into the program has the digest of the build image, so another image
-invalidates every assumption that names it. If a description of a compiled function also names a library function,
-such as `sendto` behind `net_udp_send`, the compiled code must really call it. A name without such a call gets no
-digest, and a [gap](#gaps) says so.
+A library function that is not compiled into the program has the digest of its
+[library file](#library-files-of-outside-functions), so another version of the library invalidates every
+assumption that names it. If a description of a compiled function also names a library function, such as `sendto`
+behind `net_udp_send`, the compiled code must really call it. A name without such a call gets no digest, and a
+[gap](#gaps) says so.
 
 ### What happened to each function
 
@@ -999,7 +1019,7 @@ full error.
 | `producer_reported_gap` with `of the target also compiles its code` | Another project compiles the same files, and its code is different or could not be compared. No finding there can be refuted. | Read `other_builds` in the manifest. If a package is missing, set [`other_projects_tool_id`](#other-projects-that-compile-the-same-files) to an image that has it. A real difference stays. |
 | `producer_reported_gap` with `through a pointer stay undecided` | The contract names a function that the model cannot run. | Read the reason. Add the function to the contract, or describe it with the `external:` assumption in the gap. |
 | `producer_reported_gap` with `have the same ID` | Several files in `contracts` have the same contract ID. | If the gap says that none is used, set the commit of one file to that of this run after checking its text, or give the files different IDs. |
-| `producer_failed` | A file did not compile, the build compiles it several times with different results, or its command has an option that can change the program. | Fix the build, or build that file without the option. Until then nothing that rests on code can be kept. |
+| `producer_failed` with `files did not compile` | A file did not compile, the build compiles it several times with different results, or its command has an option that can change the program. There is one gap for each build profile, with the number of files and the first reason. `incomplete_units` in `snapshot-inventory.json` has all of them. | Fix the build, or build that file without the option. Until then nothing that rests on code can be kept. If most files are missing, look for one cause first, such as a header that only the build container has. |
 | `input_unavailable` with `no accepted C++ project` | No C++ project that was built contains the contract's files. | Look for a gap about a project that was not built, and fix that build. |
 | `input_unavailable` with `fits several C++ projects` | Several projects have the same number of the contract's files, and none contains the others. | Give each project its own contract. |
 | `input_unavailable` | A contract file, the C++ build output or the previous round cannot be used. Without the previous round the models are still published, but no round items. | Fix the named file or setting. |
@@ -1076,7 +1096,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L684) |
+| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L691) |
 
 ### Accepted input declarations
 

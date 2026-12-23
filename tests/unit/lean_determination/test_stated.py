@@ -113,6 +113,12 @@ def test_the_newer_forms_are_read(need: str, conditions: int) -> None:
     assert said.unread == () and len(said.allowed) == 1 and said.allowed[0].size > conditions
 
 
+def test_a_list_is_left_out_of_the_search() -> None:
+    statement = Scene.of("linked(x, out, ptr(x + 8), from_heap(x))", "n.toNat = 7", parameters=OUT, result="Unit").statement(NO_UB)
+    said = stated.read(statement, statement.constant.rpartition(".")[0])
+    assert (len(said.allowed), len(said.unread)) == (1, 1) and "linked'" in said.unread[0]
+
+
 @contracts
 def test_every_form_in_the_published_contracts_is_known(contract: ComponentContract) -> None:
     """One index of each loop shows the form of the rest."""
@@ -121,4 +127,6 @@ def test_every_form_in_the_published_contracts_is_known(contract: ComponentContr
             if need.lean_expr not in (None, "allocations_succeed"):
                 here = scope(contract, function)
                 text = lean_condition(condition(need.lean_expr, here))
+                if "CxxMaps." in text or "CxxObjects." in text:
+                    continue  # the search leaves out what it can't read about maps, strings and separate objects
                 assert stated._Reader(dict(here.parameters), 1).read(stated._nested(text), {}).size, need.lean_expr

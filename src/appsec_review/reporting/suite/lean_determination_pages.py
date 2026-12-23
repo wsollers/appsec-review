@@ -68,6 +68,7 @@ TITLE = "Lean decisions about the supplied findings"
 _OPEN_ROWS = 12
 _LONG_TEXT = 800
 _NAMED_PROGRAMS = 3
+BUILD_FILES = "build-files"
 
 
 @dataclass(frozen=True, slots=True)
@@ -210,6 +211,7 @@ def _no_ending(job: JobState) -> str:
 
 def _why_incomplete(decisions: LeanDecisions) -> Iterator[Line]:
     record = decisions.record
+    yield from decisions.missing_files
     for job in record.jobs:
         if job.finished:
             continue
@@ -271,6 +273,7 @@ def _summary(decisions: LeanDecisions, places: Places) -> Iterator[Block]:
     yield Table(("", "Count"), tuple(rows))
     if input_left_out or refuted.not_carried_over or refuted.remaining_effects or refuted.standing_assumptions:
         yield Para("A refuted finding can be in several of the lines that begin with \"Of these\".")
+    yield from _build_files(decisions, places)
     yield Heading(3, "Cost of the run")
     yield Table(_COST_HEAD, (_cost_cells(decisions.record.cost),))
     yield Para("Work time adds up work that ran at the same time. An unknown price is not zero.")
@@ -300,6 +303,22 @@ def _breakdown(decisions: LeanDecisions, places: Places) -> Iterator[Block]:
         for cost in (costs[name] if name is not None else decisions.uncovered_cost,)))
 
 
+def _build_files(decisions: LeanDecisions, places: Places) -> Iterator[Block]:
+    """How much of each build could be read. Older records don't have the numbers, and then nothing is said."""
+    builds = decisions.record.builds
+    if not builds:
+        return
+    yield Heading(3, "Files that could be read", BUILD_FILES)
+    yield Table(("Build profile", "Files", "Did not compile"), tuple(
+        (Code(row.build_profile), fmt_int(row.files),
+         places.document(None, decisions.inventories[row.build_profile], fmt_int(row.unread_files))
+         if row.unread_files else "0") for row in builds))
+    if any(row.unread_files for row in builds):
+        yield Para(("No finding of a build can be refuted while one of its files is missing. The code in that file could "
+                    "call the same functions or change the same memory. The linked record names the files and the "
+                    "errors under ", Code("incomplete_units"), "."))
+
+
 def _reason_anchor(reason: UndecidedReason) -> str:
     return f"why-{reason.value}"
 
@@ -311,6 +330,9 @@ def _reasons(decisions: LeanDecisions, places: Places) -> Iterator[Block]:
     yield Table(("Reason", "Findings", "What it means"), tuple(
         ((Link(text.label, f"#{_reason_anchor(reason)}"), " (", Code(reason.value), ")"), fmt_int(count), text.meaning)
         for reason, count in decisions.reasons for text in (reason_text(reason),)))
+    if missing := sum(row.unread_files for row in decisions.record.builds):
+        yield Para((Link(many(missing, "file"), f"#{BUILD_FILES}"), " did not compile. No finding of the same build can "
+                    "be refuted, whatever reason is given here."))
 
 
 # --- One finding ----------------------------------------------------------------------------------

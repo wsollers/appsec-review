@@ -8,6 +8,7 @@ from dataclasses import replace
 from hashlib import sha256
 import importlib.util
 from pathlib import Path
+import re
 import sys
 from types import SimpleNamespace
 
@@ -146,6 +147,32 @@ def test_a_fact_can_name_one_overload_by_a_parameter(udp_model, monkeypatch):
         writer.keepers({**fact, "ended": ["CRing::Set(pOther)"]})
 
 
+def test_a_component_says_what_it_reads_after_a_call_with_effects_that_no_argument_names(udp_model):
+    log = {"symbol": "log", "statement": "A line can be sent.", "why": "", "refs": ["log.cpp:1"], "by_contract": True}
+    clock = {"symbol": "clock", "statement": "It counts.", "why": "", "refs": []}
+    use = {"symbol": "log", "statement": "Nothing is read afterwards.", "refs": ["log.cpp:1", "send.cpp:7"]}
+
+    def texts(reached, *uses):
+        d = SimpleNamespace(functions=[], config={"outside": [log, clock]}, outside_types=lambda _: {name: set() for name in reached})
+        component = {"id": "ring", "macros": {}, "outside_use": list(uses)}
+        return {row["symbol"]: (row["statement"], row["refs"]) for row in udp_model.ContractWriter(d, component).outside()}
+
+    assert texts(["log", "clock"], use) == {
+        "log": ("A line can be sent. Nothing is read afterwards.", ["log.cpp:1", "send.cpp:7"]), "clock": ("It counts.", [])}
+    for reached, uses in ((["log"], ()), (["clock"], (use,)), (["clock"], ({**use, "symbol": "clock"},))):
+        with pytest.raises(SystemExit, match=r"ring.toml needs \[\[outside_use\]\] for each row it reaches that says by_contract"):
+            texts(reached, *uses)
+
+
+def test_an_assumption_can_be_pinned_to_a_library_function_that_the_build_does_not_compile(udp_model):
+    d = SimpleNamespace(functions=[], graph=SimpleNamespace(rows={"log": None}),
+                        origins=SimpleNamespace(outside={"/": SimpleNamespace(sha256="a" * 64)}))
+    writer = udp_model.ContractWriter(d, {"id": "ring", "macros": {}})
+
+    assert writer.describes({"id": "BROKEN-PIPE", "pins": ["library:sendto"]}) == [
+        {"kind": "library", "subject": "sendto", "sha256": "a" * 64}]
+
+
 def test_a_fact_is_said_in_the_words_of_a_function_that_makes_it_true(udp_model, monkeypatch):
     pointer = SimpleNamespace(name="", attrs={})
     functions = [SimpleNamespace(component="ring", row=SimpleNamespace(qualified_name=name, key=name), role="internal",
@@ -209,6 +236,20 @@ def test_contracts_that_share_a_fact_state_it_alike_and_name_each_other(udp_mode
         describes(writer, {**duty, "pins": ["direct_callers"]})
     with pytest.raises(SystemExit, match=r"ring.toml changes the shared fact ROOM: \['lean'\]"):
         udp_model.share_facts(document(lean="2 ≤ u32(this_)"))
+
+
+def test_a_shared_statement_about_the_system_needs_no_function_that_keeps_it(udp_model, monkeypatch):
+    fact = {"id": "NO-PIPE", "kind": "library_behavior", "guarantor": "operating_system", "statement": "No pipe breaks.", "why": ""}
+    document = {"fact": [fact], "component": [
+        {"id": name, "title": "", "macros": {}, "assumption": [{"id": "NO-PIPE"}]} for name in ("ring", "list")]}
+    udp_model.share_facts(document)
+    monkeypatch.setattr(udp_model.ContractWriter, "outside", lambda self: ())
+    monkeypatch.setattr(udp_model.ContractWriter, "describes", lambda self, item: [])
+    d = SimpleNamespace(functions=[], members=SimpleNamespace(value=str))
+    (ring,), (other,) = (udp_model.ContractWriter(d, item).assumptions() for item in document["component"])
+    assert ring == other
+    assert (ring["kind"], ring["guarantor"], ring["formal_role"], ring["keepers"]) == (
+        "library_behavior", "operating_system", "ambient", None)
 
 
 NESTED = """
@@ -518,3 +559,17 @@ def test_a_contract_covers_other_programs_only_when_its_component_says_so(udp_mo
                                       {"id": "part", "macros": {}, **checked})
 
     assert [(row["program_id"], row["callers_checked"], row["function_ids"]) for row in writer.programs()] == expected
+
+
+@pytest.mark.parametrize("place, right", [
+    ("src/a.cpp:1-3", True), ("src/a.cpp:3", True), ("https://example.org/page.html", True),
+    ("src/a.cpp:2-4", False), ("src/a.cpp:3-2", False), ("src/b.cpp:1", False)])
+def test_a_reference_to_lines_that_the_source_does_not_have_stops_the_tool(udp_model, tmp_path, place, right):
+    (tmp_path / "src").mkdir()
+    (tmp_path / "src/a.cpp").write_text("one\ntwo\nthree\n")
+    contract = SimpleNamespace(contract_id="c", assumptions=(SimpleNamespace(assumption_id="A", source_refs=(place,)),))
+    if right:
+        udp_model.check_places(contract, tmp_path)
+    else:
+        with pytest.raises(SystemExit, match=re.escape(f"A: {place}")):
+            udp_model.check_places(contract, tmp_path)

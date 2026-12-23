@@ -17,7 +17,7 @@ from .query import LOOKUP_ONLY, MANIFEST_SCHEMA, totals
 from .records import Row
 
 #: Raise it when equal inputs would give other rows.
-FORMAT = "1"
+FORMAT = "2"
 
 
 def _entities(rows: Mapping[str, Sequence[Row]], target_snapshot: str) -> Iterable[EntityRecord]:
