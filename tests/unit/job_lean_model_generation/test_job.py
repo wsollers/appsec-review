@@ -496,6 +496,22 @@ def for_commit(contract: Mapping[str, Any], commit: str | None) -> dict[str, Any
                                      "content_sha256": "0" * 64}}
 
 
+def test_the_job_finds_the_commit_and_the_target_in_the_source_history_of_the_run(bench: Bench) -> None:
+    files = {"a.c": "shared and 3\n"}
+    contracts = {name: for_commit(bench.contract(files, ("shared",), name), commit)
+                 for name, commit in ((NAME, OLD), ("second", NEW))}
+    for contract in contracts.values():
+        contract["snapshot"]["target"] = "packets"
+    got = run_job(bench.folder, bench.monkeypatch, (NEW, fakes.TARGET), contracts, fakes.scopes(files),
+                  lambda *_: FakeNative(), fakes.lean())
+
+    assert got.result["terminal_status"] == "COMPLETED" and got.result["run_target_names"] == ["packets"]
+    [shared] = got.result["contract_choice"]["shared_functions"]
+    assert shared["answered_by"] == "second" and got.result["contract_choice"]["commit"] == NEW
+    assert got.component(NAME)["status"] == got.component("second")["status"] == "generated"
+    assert manifest_of(got).snapshot.git_sha == NEW
+
+
 @pytest.mark.parametrize("first, second, run, used, said", [
     (OLD, NEW, OLD, NAME, None),
     (OLD, NEW, NEW, "second", None),

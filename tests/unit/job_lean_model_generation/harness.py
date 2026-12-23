@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime, timezone
 import hashlib
 import json
 from pathlib import Path
@@ -12,6 +13,7 @@ import pytest
 
 from appsec_review.config import load_config
 from appsec_review.jobs.artifacts import (
+    HISTORY_DOCUMENTS,
     LEAN_COMPONENT_CONTRACT,
     LEAN_MODEL_GENERATION_TOOL_IO,
     LEAN_MODEL_MANIFEST,
@@ -30,7 +32,7 @@ from appsec_review.lean.determination.rounds import MaintenanceRound, RoundItem,
 from appsec_review.lean.determination.vocabulary import ClaimSourceKind
 from appsec_review.observability.findings.target_identity import ResolvedTargetIdentity
 from appsec_review.runtime import JobRunner
-from appsec_review.runtime.artifacts import current_link_path
+from appsec_review.runtime.artifacts import INSTANCE_STATUS_SCHEMA, current_link_path
 from tests.capture_fakes import build_capture_toml
 
 CONFIG = """
@@ -88,11 +90,32 @@ def identity_of(target: str, commit: str | None, content: str | None) -> Resolve
                                   snapshot_commit=commit, source_fingerprint=content, resolution_source="test")
 
 
-def run_job(folder: Path, monkeypatch: pytest.MonkeyPatch, identity: ResolvedTargetIdentity,
+def publish_binding(run_root: Path, commit: str, repository: str) -> None:
+    """Publish which commit the target is, as the source-history job does."""
+    attempt = run_root / "jobs" / HISTORY_DOCUMENTS.job / "default" / "attempt_0001"
+    folder = attempt / "out" / HISTORY_DOCUMENTS.name
+    folder.mkdir(parents=True)
+    (folder / "resolve_sources-bind_snapshot-binding.json").write_text(json.dumps({
+        "schema": "appsec-review/source-history-binding/1", "run_id": run_root.name, "binding": "exact",
+        "snapshot_commit": commit,
+        "source": {"source_id": ".", "root": ".", "source_count": 1, "github_repository": repository},
+    }), encoding="utf-8")
+    (attempt / "status.json").write_text(json.dumps({
+        "schema": INSTANCE_STATUS_SCHEMA, "job_id": HISTORY_DOCUMENTS.job, "instance": "default", "attempt": 1,
+        "terminal_status": "SUCCEEDED"}), encoding="utf-8")
+    (attempt.parent / "current").symlink_to(attempt.name)
+
+
+def run_job(folder: Path, monkeypatch: pytest.MonkeyPatch, identity: ResolvedTargetIdentity | tuple[str, str],
             contracts: Mapping[str, Any], scopes: Callable[[Path], tuple[Any, Sequence[IndexScope], Mapping[str, str]]],
             native: Any, lean: Any, settings: str = "") -> Outcome:
-    """Run the job once in ``folder``, with extra TOML ``settings``, and return what it published."""
-    monkeypatch.setattr(job_module, "resolve_target_identity", lambda *_args, **_kwargs: identity)
+    """Run the job once in ``folder``, with extra TOML ``settings``, and return what it published.
+
+    With a commit and a repository as ``identity``, the source history of the run records them and the job
+    finds them itself.
+    """
+    if isinstance(identity, ResolvedTargetIdentity):
+        monkeypatch.setattr(job_module, "resolve_target_identity", lambda *_args, **_kwargs: identity)
     components = folder / "data" / "lean" / "components"
     components.mkdir(parents=True, exist_ok=True)
     for old in components.iterdir():
@@ -103,7 +126,11 @@ def run_job(folder: Path, monkeypatch: pytest.MonkeyPatch, identity: ResolvedTar
     config = folder / "appsec-review.toml"
     config.write_text(CONFIG.format(job=JOB_ID, settings=settings) + build_capture_toml(), encoding="utf-8")
     cfg = load_config(config)
-    outcome = JobRunner(cfg).run(build_job(native_factory=native, lean_factory=lean, scope_loader=scopes))
+    runner, run_id = JobRunner(cfg), None
+    if not isinstance(identity, ResolvedTargetIdentity):
+        run_id, run_root = runner.runs.create(datetime.now(timezone.utc))
+        publish_binding(run_root, *identity)
+    outcome = runner.run(build_job(native_factory=native, lean_factory=lean, scope_loader=scopes), run_id=run_id)
     out = current_link_path(cfg.runtime.runs_dir / outcome["run_id"], JOB_ID) / "out"
     return Outcome(json.loads((out / LEAN_MODEL_GENERATION_TOOL_IO.name / "summary.json").read_text("utf-8")), out)
 
