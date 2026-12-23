@@ -46,7 +46,8 @@ could not start. Such a record says nothing about the function, and the next rou
 - **How the function ends:** a return with its value, an error, a stop of the program, or an exception
   with its type. A class derived from `std::runtime_error` or `std::logic_error` also has its message
   compared, if the model describes that text.
-- **Memory** that the caller can still reach through the arguments, the result and global data.
+- **Memory** that the caller can still reach through the arguments, the result and global data. This also
+  holds where the function stops the program, for example in a failed assertion or with `_exit`.
 - **What the function leaves behind:** heap storage that it allocated and that nothing reaches any more,
   and how many exceptions are still being handled. A handler that never ends, or a model that forgets to
   free something, is visible only here.
@@ -61,9 +62,12 @@ comparison records what each call read, wrote, created, released and returned. T
 the same order. A different call, or a different number of calls, is a disagreement. `replaced` in the
 record lists the functions that answered and how often.
 
-Some functions are never run, because they use the network, start programs or end the process. A function
-that calls one of them by name stays at `none` with that reason. If only a pointer can lead there, the function
-is compared, and an input that takes it there says nothing.
+Some functions are never run, because they use the network, start programs or run other code of the
+target, as `exit` does with its handlers. A function that calls one of them by name stays at `none` with that
+reason. If only a pointer can lead there, the function is compared, and an input that takes it there says nothing.
+
+`_exit`, `_Exit` and `quick_exit` may run. A call that ends the program this way has no answer, so it counts
+neither for nor against a description.
 
 If the function asks for `errno`, every input sets it first, and both sides must leave the same value. That
 last value is not compared if the function also calls a library function whose real code may set `errno`,
