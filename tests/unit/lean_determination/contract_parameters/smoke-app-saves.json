@@ -55,7 +55,6 @@
     "atoi": "i32 (ptr)",
     "_ZNSt13runtime_errorC1EPKc": "void (ptr, ptr)",
     "_ZNSt13runtime_errorC2EPKc": "void (ptr, ptr)",
-    "_ZNKSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE7compareEmmPKc": "i32 (ptr, i64, i64, ptr)",
     "_Z10EVP_DigestPKvmPhPjPK9evp_md_stPv": "i32 (ptr, i64, ptr, ptr, ptr, ptr)",
     "_ZNSt6vectorIhSaIhEE6insertEN9__gnu_cxx17__normal_iteratorIPKhS1_EEmRS4_": "ptr (ptr, ptr, i64, ptr)"
   }

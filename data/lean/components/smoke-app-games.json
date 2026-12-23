@@ -281,10 +281,18 @@
         },
         {
           "precondition_id": "request-and-resolver",
-          "statement": "req is a live httplib::Request apart from the result, and require_subject holds a function.",
+          "statement": "req is a live httplib::Request apart from the result, and require_subject is a live std::function.",
           "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(agg_result, 32, req, 224) ∧ separate(agg_result, 32, ptr(req), u64(req + 8) + 1) ∧ separate(agg_result, 32, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(agg_result, 32, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ readable(require_subject, 32) ∧ aligned(require_subject, 8)",
           "assumption_ids": [
             "optional-subject-inputs"
+          ]
+        },
+        {
+          "precondition_id": "handler-resolver",
+          "statement": "require_subject is the calling handler's copy, which holds a function.",
+          "lean_expr": "initialized(require_subject + 16, 16) ∧ ptr(require_subject + 16) ≠ null ∧ ptr(require_subject + 24) ≠ null",
+          "assumption_ids": [
+            "handler-resolver"
           ]
         }
       ]
@@ -2794,7 +2802,7 @@
     {
       "assumption_id": "optional-subject-inputs",
       "kind": "caller_obligation",
-      "statement": "req is a live httplib::Request that does not overlap the result, and require_subject is a std::function that holds a function. Ten route handlers call optional_subject, each with the request that the HTTP server gave it and the resolver that main passed when it registered the routes. That resolver is the subject function in api.cpp.",
+      "statement": "req is a live httplib::Request that does not overlap the result, and require_subject is a live std::function. Ten route handlers call optional_subject, each with the request that the HTTP server gave it and the resolver that the handler object holds.",
       "guarantor": "caller",
       "guarantor_detail": "The ten route handlers that answer requests without a login as well",
       "formal_role": "hypothesis",
@@ -4860,7 +4868,7 @@
     {
       "assumption_id": "handler-resolver",
       "kind": "data_invariant",
-      "statement": "Every handler object that the server can call holds a function in its copy of require_subject. The server only calls handlers that std::function made with the move constructor or the copy constructor of the handler class, and both give the new handler the function of the one it is made from. The handlers are const lambdas without the word mutable, so a call cannot change the copy, and no other code can reach it. Moving a handler empties the one it is made from, which is only destroyed after that. The destructor ends the handler.",
+      "statement": "Every handler object that the server can call holds a function in its copy of require_subject. The server only calls handlers that std::function made with the move constructor or the copy constructor of the handler class, and both give the new handler the function of the one it is made from. The handlers are const lambdas without the word mutable, so a call cannot change the copy, and optional_subject gets it as a const reference. No other code can reach it. Moving a handler empties the one it is made from, which is only destroyed after that. The destructor ends the handler.",
       "guarantor": "component_owner",
       "guarantor_detail": "The constructors of the handler classes; a handler cannot change its own copy",
       "formal_role": "hypothesis",
@@ -5020,6 +5028,11 @@
           "kind": "direct_callers",
           "subject": "_ZZN6camera20register_game_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN4$_14C2ERKSF_@app/src/game_services.cpp",
           "sha256": "0b1a641bd3a928bc627f8f22c20c8b61704242a9070cefd62e9e0969c7d6f74b"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_116optional_subjectERKN7httplib7RequestERKSt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES3_EE@app/src/game_services.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
         },
         {
           "kind": "function_closure",
@@ -5303,7 +5316,8 @@
           "camera.register_game_routes.-unnamed-.operator:17cefc63a6",
           "camera.register_game_routes.-unnamed-.operator:b13783fcab",
           "camera.register_game_routes.-unnamed-.operator:267f4231e1",
-          "camera.register_game_routes.-unnamed-.operator:173b8f3479"
+          "camera.register_game_routes.-unnamed-.operator:173b8f3479",
+          "anonymous-namespace-.optional_subject:c4fccebde2"
         ],
         "ended_by": [
           "camera.register_game_routes.-unnamed-.-lambda:65d8c45a12",
@@ -5322,7 +5336,16 @@
           "camera.register_game_routes.-unnamed-.-lambda:5eea534365",
           "camera.register_game_routes.-unnamed-.-lambda:7bd501f284"
         ],
-        "wordings": []
+        "wordings": [
+          {
+            "function_id": "anonymous-namespace-.optional_subject:c4fccebde2",
+            "lean_expr": "initialized(require_subject + 16, 16) ∧ ptr(require_subject + 16) ≠ null ∧ ptr(require_subject + 24) ≠ null",
+            "object": null,
+            "apart_by": null
+          }
+        ],
+        "contracts": [],
+        "starts_by": null
       }
     },
     {

@@ -334,10 +334,18 @@
         },
         {
           "precondition_id": "request-and-resolver",
-          "statement": "req is a live httplib::Request apart from the result, and require_subject holds a function.",
+          "statement": "req is a live httplib::Request apart from the result, and require_subject is a live std::function.",
           "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(agg_result, 32, req, 224) ∧ separate(agg_result, 32, ptr(req), u64(req + 8) + 1) ∧ separate(agg_result, 32, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(agg_result, 32, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ readable(require_subject, 32) ∧ aligned(require_subject, 8)",
           "assumption_ids": [
             "optional-subject-inputs"
+          ]
+        },
+        {
+          "precondition_id": "handler-resolver",
+          "statement": "require_subject is the calling handler's copy, which holds a function.",
+          "lean_expr": "initialized(require_subject + 16, 16) ∧ ptr(require_subject + 16) ≠ null ∧ ptr(require_subject + 24) ≠ null",
+          "assumption_ids": [
+            "handler-resolver"
           ]
         }
       ]
@@ -2243,7 +2251,7 @@
     {
       "assumption_id": "optional-subject-inputs",
       "kind": "caller_obligation",
-      "statement": "req is a live httplib::Request that does not overlap the result, and require_subject is a std::function that holds a function. Only the crash report handler calls optional_subject, with the request that the HTTP server gave it and the resolver that main passed when it registered the routes. That resolver is the subject function in api.cpp.",
+      "statement": "req is a live httplib::Request that does not overlap the result, and require_subject is a live std::function. Only the crash report handler calls optional_subject, with the request that the HTTP server gave it and the resolver that the handler object holds.",
       "guarantor": "caller",
       "guarantor_detail": "The crash report handler, the only caller",
       "formal_role": "hypothesis",
@@ -3369,7 +3377,7 @@
     {
       "assumption_id": "handler-resolver",
       "kind": "data_invariant",
-      "statement": "Every handler object that the server can call holds a function in its copy of require_subject. The server only calls handlers that std::function made with the move constructor or the copy constructor of the handler class, and both give the new handler the function of the one it is made from. The handlers are const lambdas without the word mutable, so a call cannot change the copy, and no other code can reach it. Moving a handler empties the one it is made from, which is only destroyed after that. The destructor ends the handler.",
+      "statement": "Every handler object that the server can call holds a function in its copy of require_subject. The server only calls handlers that std::function made with the move constructor or the copy constructor of the handler class, and both give the new handler the function of the one it is made from. The handlers are const lambdas without the word mutable, so a call cannot change the copy, and optional_subject gets it as a const reference. No other code can reach it. Moving a handler empties the one it is made from, which is only destroyed after that. The destructor ends the handler.",
       "guarantor": "component_owner",
       "guarantor_detail": "The constructors of the handler classes; a handler cannot change its own copy",
       "formal_role": "hypothesis",
@@ -3449,6 +3457,11 @@
           "kind": "direct_callers",
           "subject": "_ZZN6camera26register_save_crash_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_6C2ERKSF_@app/src/save_crash.cpp",
           "sha256": "4698b2666863f7a4c6040f2d80ae6c6245d5b55db78030cf429d09b33fbdc9fa"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_116optional_subjectERKN7httplib7RequestERKSt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES3_EE@app/src/save_crash.cpp",
+          "sha256": "47b089aea578c3affbf939213f61c41d005976f67a316900885257f5c09d0b59"
         },
         {
           "kind": "function_closure",
@@ -3588,7 +3601,8 @@
           "camera.register_save_crash_routes.-unnamed-.operator:d8973f1b11",
           "camera.register_save_crash_routes.-unnamed-.operator:8827b51664",
           "camera.register_save_crash_routes.-unnamed-.operator:c79f2a7e8e",
-          "camera.register_save_crash_routes.-unnamed-.operator:1933975802"
+          "camera.register_save_crash_routes.-unnamed-.operator:1933975802",
+          "anonymous-namespace-.optional_subject:6b22039da1"
         ],
         "ended_by": [
           "camera.register_save_crash_routes.-unnamed-.-lambda:762543353c",
@@ -3599,7 +3613,16 @@
           "camera.register_save_crash_routes.-unnamed-.-lambda:3e9dd4c313",
           "camera.register_save_crash_routes.-unnamed-.-lambda:a0016b2620"
         ],
-        "wordings": []
+        "wordings": [
+          {
+            "function_id": "anonymous-namespace-.optional_subject:6b22039da1",
+            "lean_expr": "initialized(require_subject + 16, 16) ∧ ptr(require_subject + 16) ≠ null ∧ ptr(require_subject + 24) ≠ null",
+            "object": null,
+            "apart_by": null
+          }
+        ],
+        "contracts": [],
+        "starts_by": null
       }
     },
     {
@@ -3810,27 +3833,6 @@
         {
           "kind": "library",
           "subject": "_ZNSt13runtime_errorC2EPKc",
-          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
-        }
-      ]
-    },
-    {
-      "assumption_id": "external:_ZNKSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE7compareEmmPKc",
-      "kind": "library_behavior",
-      "statement": "std::string::compare compares a part of the string at arg1 with the zero-terminated text at arg4 and returns a number. It changes no memory. It is described only for a part that starts inside the string or at its end, and then it does not throw. Nothing is said about which number comes back.",
-      "guarantor": "library",
-      "guarantor_detail": "The C++ library, as installed in image appsec-review/tool-native-cpp:1.0.0",
-      "formal_role": "hypothesis",
-      "lean_expr": "returns; requires aligned(arg1, 8) ∧ u64(arg1 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(arg1), u64(arg1 + 8) + 1) ∧ arg2.toNat ≤ u64(arg1 + 8) ∧ terminated(arg4)",
-      "origin": "model",
-      "source_refs": [
-        "app/src/save_crash.cpp: parse_save_container, the comparison with SAV1",
-        "C++17 [string.compare]: throws out_of_range only if the position is greater than the size"
-      ],
-      "describes": [
-        {
-          "kind": "library",
-          "subject": "_ZNKSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE7compareEmmPKc",
           "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
         }
       ]
