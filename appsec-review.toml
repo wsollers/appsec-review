@@ -2086,7 +2086,7 @@ enabled = false
 max_source_characters = 60000
 parallel_questions = 4
 
-# Prefer a different model from the one that writes the statements.
+# Must differ from the model that writes the statements, here and in every profile.
 [jobs.job_lean_statement_check.settings.models.default]
 provider = "claude-cli"
 model = "claude-sonnet-5-5"
@@ -4271,7 +4271,7 @@ max_input_tokens = 128000
 max_output_tokens = 16384
 max_queries = 0
 max_turns = 2
-timeout_seconds = 240
+timeout_seconds = 900
 thinking_min_output_tokens = 2048
 
 [jobs.job_lean_proposition_freeze.settings.retry]

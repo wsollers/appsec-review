@@ -28,6 +28,13 @@ def _usage(reported: Any, *, replay: bool) -> dict[str, Any]:
     return {**usage, "usage_unavailable_reason": "invalid_provider_usage" if usage != raw else None}
 
 
+def _over_limit(request: ModelRequest | ReviewModelRequest, usage: dict[str, Any]) -> dict[str, Any]:
+    """Whether the answer was longer than its limit, which not every provider enforces. None if nobody knows."""
+    tokens = usage["output_tokens"]
+    return {"max_output_tokens": request.max_output_tokens,
+            "output_limit_exceeded": None if tokens is None else tokens > request.max_output_tokens}
+
+
 def call_model(infer: Infer, request: ModelRequest | ReviewModelRequest, *, timeout_seconds: int,
                run_root: Path, run_id: str, job_id: str, attempt_id: str,
                step_id: str, task_id: str, retry_count: int = 0,
@@ -55,15 +62,17 @@ def call_model(infer: Infer, request: ModelRequest | ReviewModelRequest, *, time
         fields.update(fault_context_fields(exc))
         status = ("TIMED_OUT" if isinstance(exc, (TimeoutError, TimeoutExpired)) else
                   "CANCELLED" if not isinstance(exc, Exception) else "FAILED")
+        usage = _usage(getattr(exc, "usage", None) or getattr(exc, "result", None), replay=replay)
         emit_model_event(log, event_type="MODEL_CALL_COMPLETED", **fields,
                          terminal_status=status, retry_count=retry_count,
                          duration_ms=max(0, int((time.monotonic() - started) * 1000)),
                          error_class=type(exc).__name__,
-                         **_usage(getattr(exc, "usage", None) or getattr(exc, "result", None), replay=replay))
+                         **usage, **_over_limit(request, usage))
         raise
+    usage = _usage(result, replay=replay)
     emit_model_event(log, event_type="MODEL_CALL_COMPLETED", **fields,
                      terminal_status="SUCCEEDED", retry_count=retry_count,
                      duration_ms=max(0, int((time.monotonic() - started) * 1000)),
                      served_provider=result.served_provider, served_model=result.served_model,
-                     **_usage(result, replay=replay))
+                     **usage, **_over_limit(request, usage))
     return result

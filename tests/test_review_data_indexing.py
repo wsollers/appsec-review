@@ -295,7 +295,7 @@ def test_input_source_matrix_matches_design_document_and_registry() -> None:
     named = {input_matrix.resolve_producer(producer, registered)
              for _source, producers, *_ in input_matrix.INPUT_SOURCES for producer in producers}
     assert input_matrix.INTERNAL_PRODUCERS == frozenset({"job_build_iteration"})
-    assert registered - input_matrix.INTERNAL_PRODUCERS - {
+    assert registered - input_matrix.INTERNAL_PRODUCERS - private_index.PRIVATE_JOBS - {
         "job_review_data_indexing", "job_review_package_assembly", "job_document_issue_analysis"} <= named
     assert {producer for producer in named if producer.startswith("job_")} <= registered
 

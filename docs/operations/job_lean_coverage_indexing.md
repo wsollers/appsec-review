@@ -57,8 +57,16 @@ lists them.
 
 ### `index`
 
-The step has one task, `index.lean_coverage`. It writes the function part first and then the finding
-part. If one part fails, the other is still published and the failure is a gap.
+The step has one task, `index.lean_coverage`:
+
+1. Look for Lean artifacts in this run. If there are none, end as `NOT_APPLICABLE`.
+2. Read the function inventories, contracts, model manifests and comparison records, and the Lean files that
+   the target ships. An input that is missing or unreadable becomes a gap.
+3. Look up every function in the symbol tables, the debug information and the build records of this run.
+4. Write the function part: functions, models, assumptions, programs and totals.
+5. Write the finding part: claims, statements, checks, decisions and what the saved round records say.
+6. Publish both parts with a manifest that lists their hashes, row counts and gaps. If one part fails, the
+   other is still published and the failure is a gap.
 
 **Functions.** The job starts from the function inventory of `job_lean_model_generation`. Each function
 gets a `kind`:
