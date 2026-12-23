@@ -106,6 +106,17 @@ class BoundarySource(StrEnum):
     SETTING = "setting"
 
 
+class ReturnKind(StrEnum):
+    """Why the compiled code of a function is not known to end the program. Only the first two say that it can return."""
+
+    RETURNS = "returns"
+    RUNS_OFF_END = "runs_off_end"
+    ENDLESS_LOOP = "endless_loop"
+    THROWS = "throws"
+    JUMPS = "jumps"
+    UNKNOWN = "unknown"
+
+
 class ModelGeneration(StrEnum):
     MECHANICAL = "mechanical"
     AUTHORED = "authored"

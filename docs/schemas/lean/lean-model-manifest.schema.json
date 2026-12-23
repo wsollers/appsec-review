@@ -528,14 +528,17 @@
         }
       }
     },
-    "compiled_body": {
+    "boundary_body": {
       "type": "object",
-      "description": "One compiled version of a function: its key in the snapshot inventory and the file it was written in. outside is null when the file is part of the target, whoever wrote it.",
+      "description": "One compiled version of a function: its key in the snapshot inventory, the file it was written in, and what its code shows about leaving it. outside is null when the file is part of the target, whoever wrote it.",
       "additionalProperties": false,
       "required": [
         "key",
         "source_path",
-        "outside"
+        "outside",
+        "never_returns",
+        "reasons",
+        "exceptions"
       ],
       "properties": {
         "key": {
@@ -562,6 +565,107 @@
               "type": "null"
             }
           ]
+        },
+        "never_returns": {
+          "type": "boolean",
+          "description": "True only if every way through the code stops at a call that ends the program."
+        },
+        "reasons": {
+          "type": "array",
+          "description": "Each way through the code that is not known to end the program. Empty exactly when never_returns is true.",
+          "maxItems": 10000,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/return_reason"
+          }
+        },
+        "exceptions": {
+          "type": "array",
+          "description": "The calls through which an exception could leave. An empty list does not prove that it cannot throw.",
+          "maxItems": 10000,
+          "uniqueItems": true,
+          "items": {
+            "$ref": "#/$defs/exception_exit"
+          }
+        }
+      }
+    },
+    "return_reason": {
+      "type": "object",
+      "description": "returns and runs_off_end say that the function can return. The other kinds only say that it is not known to end the program.",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "detail",
+        "source_path",
+        "line"
+      ],
+      "properties": {
+        "kind": {
+          "enum": [
+            "returns",
+            "runs_off_end",
+            "endless_loop",
+            "throws",
+            "jumps",
+            "unknown"
+          ]
+        },
+        "detail": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000,
+          "pattern": "\\S"
+        },
+        "source_path": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
+        },
+        "line": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
+        }
+      }
+    },
+    "exception_exit": {
+      "type": "object",
+      "description": "The called function, or the words that describe a call without a name.",
+      "additionalProperties": false,
+      "required": [
+        "callee",
+        "source_path",
+        "line"
+      ],
+      "properties": {
+        "callee": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000,
+          "pattern": "\\S"
+        },
+        "source_path": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
+        },
+        "line": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1
         }
       }
     },
@@ -572,7 +676,10 @@
         "symbol",
         "source",
         "assumption_ids",
-        "bodies"
+        "bodies",
+        "never_returns",
+        "said_to_end",
+        "contradicted"
       ],
       "properties": {
         "symbol": {
@@ -602,8 +709,26 @@
           "minItems": 1,
           "maxItems": 1024,
           "items": {
-            "$ref": "#/$defs/compiled_body"
+            "$ref": "#/$defs/boundary_body"
           }
+        },
+        "never_returns": {
+          "type": "boolean",
+          "description": "True only if it is true for every body."
+        },
+        "said_to_end": {
+          "type": "array",
+          "description": "Those of assumption_ids that include that the function never returns, because the code declares it so or the models stop at its calls.",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "uniqueItems": true
+        },
+        "contradicted": {
+          "type": "boolean",
+          "description": "True if said_to_end is not empty and the code of a body can return. Nothing may rest on these assumptions then."
         }
       }
     },
