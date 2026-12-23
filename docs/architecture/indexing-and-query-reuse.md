@@ -171,6 +171,7 @@ a silent allowlist. `query_precomputed` is abbreviated `QP`; existing generic `f
 | Baseline Lean 4 formalization build, kernel replay, and correspondence map; `job_lean_formalization` | Verify target `check-sources.sh` SHA-256 excerpts, `leanchecker` replay, `#print axioms` safety, and publish sealed `.olean` cache | Artifact-only summary and coverage map plus protected `.lake/build` directory clump; runs asynchronously off the critical indexing path (`ASYNC_NON_INDEXED_JOBS`) | none | `coverage`; no general retrieval grant |
 | External assumptions and Lean declaration history; `job_lean_history` | Compare submitted revisions and evidence references with the baseline; never a proof result | Artifact-only metadata report | none | `coverage`; no general retrieval grant |
 | Generated Lean models, contract, inventory, source regions and source map; `job_lean_model_generation` | Model contracted C and C++ functions and list what could not be modeled and why; never a verdict | Artifact-only documents and Lean modules; compiler output and receipts are protected | none | `coverage`; no general retrieval grant |
+| How well each Lean model matches its native code; `job_lean_correspondence` | Compare every modeled function with the compiled code on the same inputs, or keep the earlier record; never a verdict | Artifact-only documents; comparison transcripts and receipts are protected | none | `coverage`; no general retrieval grant |
 | Findings collected for Lean to decide; `job_lean_claim_intake` | Turn supplied, scanned, reviewed and earlier findings into claims about this source, with every excluded record listed; never a verdict | Artifact-only documents | none | `coverage`; no general retrieval grant |
 | Frozen Lean statements and undecided results; `job_lean_proposition_freeze` | State what each finding claims about the modeled code before any proof search, or why it cannot be stated; never a verdict | Artifact-only records and round items; model requests, answers and compiler output are protected | none | `coverage`; no general retrieval grant |
 | Forked Lean 4 finding verification verdicts and counterexample witnesses; `job_lean_finding_verification` | Independent kernel-checked corroboration (`COUNTEREXAMPLE_CHECKED`) and refutation (`SOURCE_PROPERTY_PROVEN` vs `MODEL_PROVEN`) over modeled findings | Artifact-only summary and finding results plus protected counterexample witnesses and cells consumed by PoC generation, dossiers, and the publication gate | none | `coverage`; no general retrieval grant |
@@ -529,7 +530,7 @@ names or inspects raw run directories.
 `job_review_data_indexing` (operations: [`review-data-indexing.md`](../operations/review-data-indexing.md))
 publishes the accepted inventory before `job_review_package_assembly`. Implemented:
 
-- **Inventory and audit.** All 51 registered jobs declare first-class Python `Artifact` constants in
+- **Inventory and audit.** All 57 registered jobs declare first-class Python `Artifact` constants in
   [`src/appsec_review/jobs/artifacts.py`](../../src/appsec_review/jobs/artifacts.py)
   (`ARTIFACTS_BY_JOB`, bound on `Job.produces` and imported directly into `Job.consumes`, replacing
   retired per-job `datasets.py` files, `handoff.json`, and `latest.json`). The registry/configuration

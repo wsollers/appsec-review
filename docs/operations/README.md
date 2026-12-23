@@ -120,6 +120,7 @@ last reconciled: "5c9ed7fb2b00d37d161e309252a99b0868c28035"
 | [inference_security_review](job_inference_security_review.md) | review inference and guidance | current |
 | [language_build](job_language_build.md) | target acquisition and build | current |
 | [Collecting findings for Lean to decide](job_lean_claim_intake.md) | scanners and evidence collection | current |
+| [Comparing Lean models with their native code](job_lean_correspondence.md) | scanners and evidence collection | current |
 | [Forked Lean finding verification](job_lean_finding_verification.md) | review inference and guidance | current |
 | [Lean formalization baseline verification](job_lean_formalization.md) | scanners and evidence collection | current |
 | [Tracking external assumptions and Lean declaration history](job_lean_history.md) | scanners and evidence collection | current |

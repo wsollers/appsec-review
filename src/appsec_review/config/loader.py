@@ -854,7 +854,7 @@ PROFILE_NAMED_MODEL_JOBS: tuple[str, ...] = (
 # Jobs of which a profile may set only `settings.enabled`.
 PROFILE_ENABLED_ONLY_JOBS = frozenset({
     "job_cbmc_analysis", "job_lean_formalization", "job_lean_history", "job_lean_claim_intake",
-    "job_lean_model_generation"})
+    "job_lean_model_generation", "job_lean_correspondence"})
 PROFILE_COMPLETION_MODEL_JOBS: Mapping[str, str] = MappingProxyType({
     "job_remediation_planning": "writer",
     "job_remediation_validation": "reviewer",
@@ -1000,7 +1000,8 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
         table(root["jobs"], "jobs", {
             *PROFILE_MODEL_JOBS, *PROFILE_NAMED_MODEL_JOBS, *PROFILE_COMPLETION_MODEL_JOBS,
             JOB_ID, "job_independent_review_club", "job_cbmc_analysis", "job_lean_formalization",
-            "job_lean_history", "job_lean_claim_intake", "job_lean_model_generation"})
+            "job_lean_history", "job_lean_claim_intake", "job_lean_model_generation",
+            "job_lean_correspondence"})
         if "jobs" in root else {}
     )
     for job_id in sorted(jobs):
@@ -2156,6 +2157,9 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
         elif job_id == "job_lean_model_generation":
             from appsec_review.jobs.job_lean_model_generation.settings import ModelGenerationSettings
             typed_settings = ModelGenerationSettings.from_mapping(settings)
+        elif job_id == "job_lean_correspondence":
+            from appsec_review.jobs.job_lean_correspondence.settings import CorrespondenceSettings
+            typed_settings = CorrespondenceSettings.from_mapping(settings)
         elif job_id == "job_lean_proposition_freeze":
             from appsec_review.jobs.job_lean_proposition_freeze.settings import PropositionFreezeSettings
             typed_settings = PropositionFreezeSettings.from_mapping(settings)
@@ -2292,6 +2296,10 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
     if (history_job is not None and history_job.settings["enabled"]
             and (baseline is None or not baseline.settings.get("enabled", True))):
         raise ValueError("job_lean_history requires enabled job_lean_formalization")
+    correspondence, models = jobs.get("job_lean_correspondence"), jobs.get("job_lean_model_generation")
+    if (correspondence is not None and correspondence.settings["enabled"]
+            and (models is None or not models.settings["enabled"])):
+        raise ValueError("job_lean_correspondence requires enabled job_lean_model_generation")
     validation = jobs.get("job_remediation_validation")
     planning = jobs.get("job_remediation_planning")
     if (validation is not None and validation.settings["enabled"]

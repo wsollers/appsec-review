@@ -81,10 +81,10 @@ mechanisms:
 ### Registered Job Inventory and Dispatch Boundaries
 
 The central registry (`src/appsec_review/runtime/registry.py`) and typed configuration
-([`appsec-review.toml`](../appsec-review.toml)) register **57 semantic jobs** across three dispatch
+([`appsec-review.toml`](../appsec-review.toml)) register **58 semantic jobs** across three dispatch
 classes:
 
-- **`review_graph` (55 jobs; 48 enabled in the dev recipe, 7 opt-in):** Projected directly from
+- **`review_graph` (56 jobs; 48 enabled in the dev recipe, 8 opt-in):** Projected directly from
   each job's Python `Artifact` `PRODUCES`/`CONSUMES` declarations and `schedule_after` barriers
   into the composite `wave1_review` DAG (`src/appsec_review/orchestration/topology.py`), including
   asynchronous baseline `job_lean_formalization` and forked post-review
@@ -95,7 +95,8 @@ classes:
   in via `--cbmc` or `APPSEC_REVIEW_CBMC=true`). The other opt-ins are
   [Lean declaration history](operations/job_lean_history.md),
   [Lean claim intake](operations/job_lean_claim_intake.md),
-  [Lean model generation](operations/job_lean_model_generation.md) and
+  [Lean model generation](operations/job_lean_model_generation.md),
+  [Lean model comparison](operations/job_lean_correspondence.md) and
   [Lean statement freezing](operations/job_lean_proposition_freeze.md).
 - **`internal_transaction` (1 job):** `job_build_iteration` executes bounded internal build-probe
   iterations on behalf of project build discovery rather than as a standalone top-level review node.
