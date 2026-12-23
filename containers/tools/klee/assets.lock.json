@@ -1,0 +1,161 @@
+{
+  "schema": "appsec-review/assets-lock/1",
+  "image_id": "tool-klee",
+  "tool_version": "3.3",
+  "project": "https://github.com/klee/klee",
+  "license": "NCSA AND LGPL-2.1-or-later AND Apache-2.0 WITH LLVM-exception AND MIT",
+  "architecture": "linux/amd64",
+  "generated_from": "KLEE v3.3, klee-uclibc 1.4 and LLVM 18.1.3 sources, wllvm 1.3.1 and Ubuntu snapshot 20261015T070000Z",
+  "artifacts": [
+    {
+      "name": "klee-3.3.tar.gz",
+      "url": "https://github.com/klee/klee/archive/74f49f1d243f0e1692a00ac688a7b805b37c5646.tar.gz",
+      "path": "downloads/klee-3.3.tar.gz",
+      "sha256": "28e8656db6132b3aac88514c8831611bed088f78c923d330d854f91fee43d2a8",
+      "bytes": 1066344,
+      "version": "3.3",
+      "license": "NCSA",
+      "license_source": "https://github.com/klee/klee/blob/v3.3/LICENSE.TXT",
+      "provenance": "Source of tag v3.3, addressed by commit. The release publishes no executables.",
+      "signature_verification": {
+        "status": "not-published",
+        "reason": "No detached signature is published for this archive; HTTPS, exact byte size and SHA-256 are verified."
+      }
+    },
+    {
+      "name": "klee-uclibc-1.4.tar.gz",
+      "url": "https://github.com/klee/klee-uclibc/archive/955d502cc1f0688e82348304b053ad787056c754.tar.gz",
+      "path": "downloads/klee-uclibc-1.4.tar.gz",
+      "sha256": "f48a4112467ddbf706f4c8c9812cd4da93f5ef2d045e8b60da5d672212b0cfff",
+      "bytes": 2938422,
+      "version": "1.4",
+      "license": "LGPL-2.1-or-later",
+      "license_source": "https://github.com/klee/klee-uclibc/blob/klee_uclibc_v1.4/COPYING.LIB",
+      "provenance": "Source of tag klee_uclibc_v1.4, addressed by commit; the C library KLEE links as bitcode.",
+      "signature_verification": {
+        "status": "not-published",
+        "reason": "No detached signature is published for this archive; HTTPS, exact byte size and SHA-256 are verified."
+      }
+    },
+    {
+      "name": "uClibc-locale-030818.tgz",
+      "url": "https://uclibc.org/downloads/uClibc-locale-030818.tgz",
+      "path": "downloads/uClibc-locale-030818.tgz",
+      "sha256": "c4362be318a38f18d98dccf462d22d95bab92f05548bb93f65298fe9afaebd57",
+      "bytes": 236073,
+      "version": "030818",
+      "license": "LGPL-2.1-or-later",
+      "license_source": "https://uclibc.org/downloads/",
+      "provenance": "Locale tables that the klee-uclibc makefile would otherwise download during the build.",
+      "signature_verification": {
+        "status": "not-published",
+        "reason": "No detached signature is published for this archive; HTTPS, exact byte size and SHA-256 are verified."
+      }
+    },
+    {
+      "name": "wllvm-1.3.1-py3-none-any.whl",
+      "url": "https://files.pythonhosted.org/packages/99/f0/b878ec48fc1f5c568862a2df883e8fdd4f2a79e0b6f1bede0e3ec6dfeb8f/wllvm-1.3.1-py3-none-any.whl",
+      "path": "downloads/wllvm-1.3.1-py3-none-any.whl",
+      "sha256": "eaf9e319a8d6b56c0f43dbe118823c9e1901e5a733f4e34d44ffc26852f62091",
+      "bytes": 32694,
+      "version": "1.3.1",
+      "license": "MIT",
+      "license_source": "https://github.com/travitch/whole-program-llvm/blob/master/LICENSE",
+      "provenance": "Build stage only: compiles libc++ to bitcode beside the objects.",
+      "signature_verification": {
+        "status": "not-published",
+        "reason": "No detached signature is published for this archive; HTTPS, exact byte size and SHA-256 are verified."
+      }
+    },
+    {
+      "name": "runtimes-18.1.3.src.tar.xz",
+      "url": "https://github.com/llvm/llvm-project/releases/download/llvmorg-18.1.3/runtimes-18.1.3.src.tar.xz",
+      "path": "downloads/runtimes-18.1.3.src.tar.xz",
+      "sha256": "ff98fdb21260e4cb2ae341f188cf0b11dda491d1d2e495730ed614bbd2af824a",
+      "bytes": 6792,
+      "version": "18.1.3",
+      "license": "Apache-2.0 WITH LLVM-exception",
+      "license_source": "https://github.com/llvm/llvm-project/blob/llvmorg-18.1.3/LICENSE.TXT",
+      "provenance": "Build entry point for the libc++ libraries.",
+      "signature_verification": {
+        "status": "verified",
+        "reason": "The release's detached signature verified against the LLVM release key 474E22316ABF4785A88C6E8EA2C794A986419D8A when the lock was written (gpg reports that key as expired); the builder enforces exact byte size and SHA-256."
+      }
+    },
+    {
+      "name": "cmake-18.1.3.src.tar.xz",
+      "url": "https://github.com/llvm/llvm-project/releases/download/llvmorg-18.1.3/cmake-18.1.3.src.tar.xz",
+      "path": "downloads/cmake-18.1.3.src.tar.xz",
+      "sha256": "acfecb615d41c5b1a0a31e15324994ca06f7a3f37d8958d719b20de0d217b71b",
+      "bytes": 8704,
+      "version": "18.1.3",
+      "license": "Apache-2.0 WITH LLVM-exception",
+      "license_source": "https://github.com/llvm/llvm-project/blob/llvmorg-18.1.3/LICENSE.TXT",
+      "provenance": "CMake modules shared by the LLVM libraries.",
+      "signature_verification": {
+        "status": "verified",
+        "reason": "The release's detached signature verified against the LLVM release key 474E22316ABF4785A88C6E8EA2C794A986419D8A when the lock was written (gpg reports that key as expired); the builder enforces exact byte size and SHA-256."
+      }
+    },
+    {
+      "name": "libcxx-18.1.3.src.tar.xz",
+      "url": "https://github.com/llvm/llvm-project/releases/download/llvmorg-18.1.3/libcxx-18.1.3.src.tar.xz",
+      "path": "downloads/libcxx-18.1.3.src.tar.xz",
+      "sha256": "894cb04650f06018982696ce7c32b318e4992ee79820d432b4f91944daa92422",
+      "bytes": 4029392,
+      "version": "18.1.3",
+      "license": "Apache-2.0 WITH LLVM-exception",
+      "license_source": "https://github.com/llvm/llvm-project/blob/llvmorg-18.1.3/LICENSE.TXT",
+      "provenance": "The C++ library KLEE links as bitcode, and its headers.",
+      "signature_verification": {
+        "status": "verified",
+        "reason": "The release's detached signature verified against the LLVM release key 474E22316ABF4785A88C6E8EA2C794A986419D8A when the lock was written (gpg reports that key as expired); the builder enforces exact byte size and SHA-256."
+      }
+    },
+    {
+      "name": "libcxxabi-18.1.3.src.tar.xz",
+      "url": "https://github.com/llvm/llvm-project/releases/download/llvmorg-18.1.3/libcxxabi-18.1.3.src.tar.xz",
+      "path": "downloads/libcxxabi-18.1.3.src.tar.xz",
+      "sha256": "3be3ccff4f6b233e9d95bfbb2c509a7b35dd256aec74cf034ce82ae2774d5864",
+      "bytes": 582756,
+      "version": "18.1.3",
+      "license": "Apache-2.0 WITH LLVM-exception",
+      "license_source": "https://github.com/llvm/llvm-project/blob/llvmorg-18.1.3/LICENSE.TXT",
+      "provenance": "The C++ ABI library merged into libc++, and the headers KLEE's exception support needs.",
+      "signature_verification": {
+        "status": "verified",
+        "reason": "The release's detached signature verified against the LLVM release key 474E22316ABF4785A88C6E8EA2C794A986419D8A when the lock was written (gpg reports that key as expired); the builder enforces exact byte size and SHA-256."
+      }
+    },
+    {
+      "name": "libunwind-18.1.3.src.tar.xz",
+      "url": "https://github.com/llvm/llvm-project/releases/download/llvmorg-18.1.3/libunwind-18.1.3.src.tar.xz",
+      "path": "downloads/libunwind-18.1.3.src.tar.xz",
+      "sha256": "1a7eb28b289accc65a8fcd280a03a7ef75a927d2f1a2fa7c9c2839824469ee89",
+      "bytes": 119320,
+      "version": "18.1.3",
+      "license": "Apache-2.0 WITH LLVM-exception",
+      "license_source": "https://github.com/llvm/llvm-project/blob/llvmorg-18.1.3/LICENSE.TXT",
+      "provenance": "Unwinder headers and library used while building libc++abi.",
+      "signature_verification": {
+        "status": "verified",
+        "reason": "The release's detached signature verified against the LLVM release key 474E22316ABF4785A88C6E8EA2C794A986419D8A when the lock was written (gpg reports that key as expired); the builder enforces exact byte size and SHA-256."
+      }
+    },
+    {
+      "name": "klee-debs.tar",
+      "url": "https://snapshot.ubuntu.com/ubuntu/",
+      "path": "downloads/klee-debs.tar",
+      "sha256": "dda49de6b1856fc57357bfbd69dcb17d8f06d65e48b44035230b7e5ef457cea9",
+      "bytes": 239175680,
+      "version": "ubuntu-24.04-20261015T070000Z",
+      "license": "mixed Ubuntu packages; package copyright files retained in the image",
+      "license_source": "https://packages.ubuntu.com/noble/",
+      "provenance": "Deterministic package tar from acquire_assets.sh in the digest-pinned Ubuntu base: clang 18, LLVM 18 tools, C and C++ headers, Z3 and Python for the image; development packages for the build stage. Exact versions and SHA-256 values are recorded in packages.manifest.",
+      "signature_verification": {
+        "status": "verified",
+        "reason": "APT verified signed Release metadata and package hashes during acquisition; the builder enforces the resulting tar size and SHA-256."
+      }
+    }
+  ]
+}
