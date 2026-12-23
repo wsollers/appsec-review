@@ -492,6 +492,10 @@ model, settings and instructions. For decisions made with another version, the t
   counts these cases.
 - The items stay private until the pipeline's refutations of this kind have been checked. The hash of the final set is
   registered before the first call.
+- **The final set** is registered under `planted`. Blind agents read both conditions of every function before the
+  draw, and their answers matched on whether each one holds. No item had to be replaced after the draw. All 20
+  wrong items have a native run: a copy of the source printed a line when the left-out input arrived, and the callers
+  were unchanged. For 19 it was the target's own program, for one a small driver that starts the unchanged caller.
 
 The mark is the same as for wrong descriptions, and it also changes no outcome, verdict rule or threshold. If the
 agent fails, or the test has not run, the report says so beside (d). If a verdict is positive only because of such
@@ -1186,6 +1190,7 @@ for each finding.
   | `4df6a29d717ac1440d019e63bad185157646278e` | A contract that needs more than 1,024 assumptions was refused as a whole. That affected ten Smoke C++ contracts and possibly some for DDNet |
   | `64c4ccbaa8afc068c8dab73a016c99681aeee656` | A finding without a usable rule or CWE could be decided on the author's word alone about what failure it reports |
   | `f1a0605ccfdb3aa98688c17e15538888e4bd6ad6` | The second agent was never asked which failures a finding reports, so every finding without a usable rule or CWE ended undecided with `failure_class_not_confirmed` |
+  | `8039fe12ef4a8cd52759dc3f742f29ead40ab86a` | The search for names that a library description rules out read the libraries of the tool's own image, not those of the image that built the target. Its result was about the wrong libraries, or there was none |
   | `fd89b5e7387bb9f1f19a900f71da7ea06f22deb6`, `6b2312ad014a0ab107da12355f0e32572e4797a2`, `d31c2bb7a3e1e4e1d4fae4186377d580d3cf912d`, `4ee1b70cf7fa6146514384fcd56b789f9259dd3b` | Only for DDNet: its C++ build was refused, or most of its files had no syntax tree or no compiler output, so no model could be made |
   | `1d962823dfce1e15a04f189af94c2d10abf788c0` | Only for DDNet: seven descriptions in its contracts name library functions behind a function of DDNet. Those library functions had no digest, so no statement that rests on such a description could be decided |
 
@@ -1199,8 +1204,9 @@ for each finding.
     reports only a memory error could be confirmed by a run that returned a wrong result without any memory error.
     The same check decides whether a broken variant fails as claimed, so refutations depend on it too. It may come
     in the same commit as the comparison above.
-  - **Every run:** the result of that search on the real code of Smoke C++ and DDNet. The search is published and has
-    unit tests, but nobody knows yet how many of the limits it can show to be met. It may need another commit. A
+  - **Every run:** the result of that search on the real code of Smoke C++ and DDNet. The search and its fix
+    for the build image's libraries are published and have unit tests, but nobody knows yet how many of the limits it
+    can show to be met. It may need another commit. A
     limit that isn't shown leaves a refutation undecided and never affects a confirmation.
   - **Smoke C++:** the root project compiles the files of `app` and `gameserver` too, so the build plan leaves out
     their own projects. The Dockerfiles build exactly those two, with other macros and headers. With the fix, a
@@ -1302,6 +1308,9 @@ The manifest (`appsec-review/formalization-scoring/1`) names the files. Paths ar
 - **Baseline answers** use one file per method and list (`appsec-review/formalization-answers/1`), with
   the outcome, the check answers, where the native failure started, and the cost. The outcome `not_tested` needs the
   reason `blocked` or `not_started`. Only CBMC, ESBMC and sanitizers can have it.
+- **Planted sets with a mark** (`descriptions` and `ruled_out_inputs`) are scored only if the final set is registered
+  and the file has an answer for every item in it. The report says how many items were replaced and how many have a
+  native run.
 - **A check that was never made** is not treated as passed. In a verdict it counts in the way that makes
   that verdict harder to reach.
 - **A price or time nobody measured** is shown as not measured, never as zero.
@@ -1441,3 +1450,5 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
 | 2026-12-23 | At the coordinator's request: the question to a second agent about which failures a finding reports is published and now required by commit. The comparison of its answer with the author's is still to come. Labels, lists, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
 | 2026-12-23 | Registered the hashes for the test about ruled-out inputs, before the draw: two conditions for each of 45 functions, one that every caller keeps and one that a caller breaks, and the script that draws. There are nine functions for each of the five ways, so each way has one spare. Blind agents had checked every condition against the source. After that check, two conditions or their findings were rewritten and read again by another blind agent, and line ranges were made exact. Outcomes, thresholds and the mark are unchanged | As above. The checking agent has seen none of the items |
 | 2026-12-23 | At the coordinator's request: one more commit is required for DDNet, which records the digest of library functions that only a contract names. It has unit tests but hasn't run on DDNet yet. Labels, lists, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
+| 2026-12-23 | At the coordinator's request: one more commit is required for every run, which makes the search for ruled-out names read the libraries of the image that built the target. The search's result on the real code is still to come. Labels, lists, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
+| 2026-12-23 | Registered the final set for the test about ruled-out inputs, and the number of wrong items with a native run. The scorer now takes a planted set with a mark only if it is registered and every item has an answer, and the report says how many items were replaced and how many have a native run. Outcomes, thresholds and the mark are unchanged | As above. The checking agent has seen none of the items |

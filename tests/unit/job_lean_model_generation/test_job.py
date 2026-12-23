@@ -25,6 +25,7 @@ from appsec_review.lean.determination.libraries import (
     LibraryType,
 )
 from appsec_review.lean.determination.model import LinkedLibrary, ModelManifest
+from appsec_review.lean.determination.object_access import AccessWay, ObjectAccess
 from appsec_review.lean.determination.vocabulary import AuthorKind, NotModeledReason, TypeForm
 from appsec_review.lean.extract import library, returning
 from appsec_review.lean.saved_capture import load_capture
@@ -32,6 +33,7 @@ from appsec_review.runtime.resume import ResumePlanner
 from tests.unit.job_lean_model_generation import fakes
 from tests.unit.job_lean_model_generation.fakes import FakeLean, FakeNative
 from tests.unit.job_lean_model_generation.harness import Outcome, identity_of, run_job, save_round, scope_of
+from tests.unit.lean_determination import examples
 
 NAME = "packets"
 A = "low and 1\nnext call low\nprint call puts\n"
@@ -95,6 +97,7 @@ def test_first_round_publishes_every_document_and_the_build_the_models_came_from
     assert all(row.modeled for row in functions_of(got).values())
     assert set(got.dispositions(NAME).values()) == {"generated"}
     assert got.has("lean_model_package") and got.has("lean_model_source_map") and got.has("lean_source_regions")
+    assert not got.has("lean_object_access"), "no contract has a fact about an object"
     tool_io = got.out / "lean_model_generation_tool_io"
     assert list((tool_io / NAME / "lean" / "out").rglob("*.olean"))
     saved = load_capture(tool_io / fakes.PROFILE / "capture", got.out.parents[4])
@@ -487,6 +490,51 @@ def test_a_build_without_any_compiled_unit_still_leaves_its_evidence(bench: Benc
     assert got.has("lean_snapshot_inventory") and got.has("lean_source_regions")
     saved = load_capture(got.out / "lean_model_generation_tool_io" / fakes.PROFILE / "capture", got.out.parents[4])
     assert all(unit.error for unit in saved.capture.units.values())
+
+
+COUNTS = {"a.c": "count top global i32 0\nset ir store i32 1, ptr @count ; ret i32 0\nbump ir store i32 9, ptr @count ; ret i32 0\n"
+                 "main ir %a = call i32 @set(i32 %0) ; %b = call i32 @bump(i32 %a) ; ret i32 %b\n",
+          "b.c": "other and 7\n"}
+
+
+def keeping(contract: Mapping[str, Any], function: str) -> dict[str, Any]:
+    """The contract with the fact that a variable stays small, which only this function has to keep."""
+    kept_by = [row["function_id"] for row in contract["functions"] if row["function_id"].startswith(f"{function}:")]
+    fact = {"assumption_id": "count-small", "kind": "data_invariant", "statement": "count is at most 4.",
+            "guarantor": "component_owner", "guarantor_detail": "a.c", "formal_role": "hypothesis",
+            "lean_expr": "u32(variable(count)) \u2264 4", "origin": "model", "source_refs": ["a.c: count"],
+            "describes": [{"kind": "function_closure", "subject": function, "sha256": "0" * 64}],
+            "keepers": {"classes": [], "established_by": [], "kept_by": kept_by, "ended_by": [], "wordings": []}}
+    program = {"program_id": "a", "main_path": "a.c", "callers_checked": True, "function_ids": None}
+    return {**contract, "assumptions": [*contract["assumptions"], fact], "programs": [program]}
+
+
+def test_who_can_change_what_a_fact_speaks_of_is_worked_out_once_for_all_contracts(bench: Bench) -> None:
+    contracts = {name: keeping(bench.contract(COUNTS, (name,), name), name) for name in ("set", "bump")}
+    got = bench.run({**contracts, "plain": bench.contract(COUNTS, ("other",), "plain")}, COUNTS)
+
+    found = examples.closed(ObjectAccess.from_mapping(got.read("lean_object_access", f"{fakes.PROFILE}/object-access.json")))
+    assert found.inventory == manifest_of(got, "set").inventory
+    assert sorted(row.contract_id for row in found.facts) == ["bump", "set"]
+    for row in found.facts:
+        published = ComponentContract.from_mapping(
+            got.read("lean_component_contract", f"{row.contract_id}/component-contract.json"))
+        fact = next(item for item in published.assumptions if item.assumption_id == row.assumption_id)
+        assert row.answers(fact.content_sha256, row.listed) and row.listed == (row.contract_id,), "it is about the fact as the later jobs read it"
+        assert {item.key: item.ways for item in row.functions} == {"set": (AccessWay.WRITE,), "bump": (AccessWay.WRITE,)}
+    assert got.result["object_facts"] == {fakes.PROFILE: {"facts": 2, "answered": 2, "obstacles": {}}}
+
+
+def test_objects_that_cannot_be_followed_cost_no_component_its_models(bench: Bench) -> None:
+    def broken(*_: Any) -> Any:
+        raise MemoryError("too many objects")
+
+    bench.monkeypatch.setattr(job_module, "object_access", broken)
+    got = bench.run({"set": keeping(bench.contract(COUNTS, ("set",), "set"), "set")}, COUNTS)
+
+    assert got.component("set")["status"] == "generated" and not got.has("lean_object_access")
+    assert [gap["reason"] for gap in got.result["gaps"]] == [
+        f"following the objects of build profile {fakes.PROFILE} failed: MemoryError: too many objects"]
 
 
 @pytest.mark.parametrize("contracts, status, message", [

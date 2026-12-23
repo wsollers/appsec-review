@@ -43,17 +43,11 @@ Pair = tuple[str, str]
 
 @dataclass(frozen=True)
 class Side:
-    """The compiled code of one project, and which library file has each function that it only calls.
-
-    Where no file is known, the system root that the project was built with stands for it.
-    """
+    """The compiled code of one project, and which library file has each function that it only calls."""
 
     graph: CallGraph
     providers: Mapping[str, str]
     sysroot: str | None = None
-
-    def provider(self, symbol: str) -> str | None:
-        return self.providers.get(symbol) or self.sysroot
 
     @cached_property
     def at(self) -> Mapping[tuple[str, int], tuple[str, ...]]:
@@ -97,7 +91,7 @@ class Pairs:
     theirs: Side
     changed: Set[str]
     _steps: dict[Pair, tuple[Problem | None, tuple[tuple[str, Pair], ...]]] = field(default_factory=dict)
-    _whole: dict[Pair, Problem | None] = field(default_factory=dict)
+    _whole: dict[Pair, tuple[Pair, Problem] | None] = field(default_factory=dict)
 
     def problems(self, starts: Iterable[Pair], stops: Set[str] = frozenset(),
                  behind: Mapping[str, Sequence[str]] | None = None) -> dict[Pair, tuple[Pair, Problem]]:
@@ -132,11 +126,12 @@ class Pairs:
                 if used not in seen:
                     seen.add(used)
                     todo.append(used)
-        for used, unknown in self._not_whole(described):
-            name = shown(self.ours.graph.rows[used[0]])
-            text = f"uses {name}, which is only described and {'could not be compared' if unknown else 'has other code there'}"
+        for used, (closest, problem) in self._not_whole(described).items():
+            text = f"uses {shown(self.ours.graph.rows[used[0]])}, which is only described and "
+            if closest != used:
+                text += f"runs {shown(self.ours.graph.rows[closest[0]])}, which "
             for pair in described[used]:
-                bad.setdefault(pair, Problem(text, unknown))
+                bad.setdefault(pair, Problem(text + problem.text, problem.unknown))
         found = {pair: (pair, bad[pair]) for pair in sorted(bad)}
         queue = deque(found)
         while queue:
@@ -147,12 +142,12 @@ class Pairs:
                     queue.append(user)
         return found
 
-    def _not_whole(self, pairs: Collection[Pair]) -> list[tuple[Pair, bool]]:
+    def _not_whole(self, pairs: Collection[Pair]) -> dict[Pair, tuple[Pair, Problem]]:
         """Those of ``pairs`` whose code is not the same down to the last function that it calls."""
         if new := sorted(pair for pair in pairs if pair not in self._whole):
             found = self.problems(new)
-            self._whole.update((pair, found[pair][1] if pair in found else None) for pair in new)
-        return [(pair, problem.unknown) for pair in sorted(pairs) if (problem := self._whole[pair]) is not None]
+            self._whole.update((pair, found.get(pair)) for pair in new)
+        return {pair: problem for pair in sorted(pairs) if (problem := self._whole[pair]) is not None}
 
     def parameters(self, pair: Pair) -> Problem | None:
         """What differs in the data that a claim or a condition about the function can name."""
@@ -180,14 +175,22 @@ class Pairs:
                 or set(ours.external_callees) != set(theirs.external_callees)):
             return Problem("calls functions whose code is not in both builds")
         for name in sorted(ours.external_callees):
-            files = self.ours.provider(name), self.theirs.provider(name)
-            if None in files and not name.startswith(INTRINSIC):
-                return Problem(f"calls {name[:SHOWN_NAME]}, and it is not known which library file has it", unknown=True)
-            if files[0] != files[1]:
-                return Problem(f"calls {name[:SHOWN_NAME]}, which another library file has there")
+            if problem := self._library_problem(name):
+                return problem
         if theirs.linkage_name in self.changed:
             return Problem("is changed by the optimization level of that build")
         return None
+
+    def _library_problem(self, name: str) -> Problem | None:
+        """What differs in the library that has ``name``. Without the files, only the same system root shows that it is the
+        same one."""
+        mine, other = self.ours.providers.get(name), self.theirs.providers.get(name)
+        if mine is not None and other is not None:
+            return Problem(f"calls {name[:SHOWN_NAME]}, which another library file has there") if mine != other else None
+        same_root = mine is other and self.ours.sysroot is not None and self.ours.sysroot == self.theirs.sysroot
+        if same_root or name.startswith(INTRINSIC):
+            return None
+        return Problem(f"calls {name[:SHOWN_NAME]}, and it is not known which library file has it", unknown=True)
 
 
 def _named(build: Side, row: FunctionFingerprint) -> Mapping[str, Sequence[str]]:

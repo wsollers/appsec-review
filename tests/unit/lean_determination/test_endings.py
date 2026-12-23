@@ -69,7 +69,7 @@ def test_only_the_reported_ending_in_the_reported_place_confirms(
         proposition = freeze(target, row, property=asked, claimed_error_kinds=(), claimed_endings=reported)
         example = confirmed(target, row, proposition, ending=ending).counterexample
         assert example is not None
-        assert counterexample_matches(row, proposition, replace(example, **changes)) is shown
+        assert counterexample_matches(row, proposition, replace(example, **changes), ()) is shown
 
 
 def test_a_finding_can_name_the_function_without_a_line() -> None:
@@ -78,8 +78,25 @@ def test_a_finding_can_name_the_function_without_a_line() -> None:
     proposition = freeze(target, row, claimed_error_kinds=(), claimed_endings=(X.THROWS,))
     example = confirmed(target, row, proposition, ending=X.THROWS).counterexample
     assert example is not None
-    assert [counterexample_matches(row, proposition, replace(example, site=site)) for site in (WHOLE, READER)] == [
+    assert [counterexample_matches(row, proposition, replace(example, site=site), ()) for site in (WHOLE, READER)] == [
         True, False]
+
+
+@pytest.mark.parametrize(("rule", "ending"), [("CWE-617", X.ABORTS), ("CWE-248", X.THROWS)])
+def test_a_wrong_result_shows_no_reported_ending(rule: str, ending: V.RunEnding) -> None:
+    target = programs(server=True)
+    row = claim(target, cwe=rule, hint=None)
+    proposition = freeze(target, row, property=ASKED, claimed_error_kinds=(), claimed_endings=(ending,))
+    state = target.checked(row, proposition)
+    failed, holds = confirmed(target, row, proposition, ending=ending), refuted(target, row, proposition)
+    assert failed.counterexample is not None and holds.sensitivity is not None
+    site = CLAIM_PLACE if ending is X.ABORTS else WHOLE
+    for shown in (ending, None):
+        example = replace(failed.counterexample, ending=shown, site=site)
+        assert counterexample_matches(row, proposition, example, ()) is (shown is ending)
+        variant = replace(holds, sensitivity=replace(holds.sensitivity, model_error=None, ending=shown))
+        assert check_determination(closed(variant), row, proposition, state) == (
+            () if shown else ("the statement was not shown to fail where the claimed issue is real",))
 
 
 @pytest.mark.parametrize(("target", "problems"), [

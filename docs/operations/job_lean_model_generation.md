@@ -89,7 +89,7 @@ macros, options or headers. In Smoke C++, the review builds the top folder, whil
 **What is compared.** The files that contain or may include code of the contract's functions are compiled to LLVM IR.
 A function is the same if its own code, everything it runs and the layout of the types in it are the same.
 Functions that the contract describes instead of modeling have to be the same too, down to the last one they call.
-So have the library files behind outside functions. The optimization level alone is no difference, but the other
+So do the library files behind outside functions. The optimization level alone is no difference, but the other
 code that it selects in headers is.
 
 **The result.** `other_builds` in the manifest has one row for each function that another project compiles in a
@@ -571,6 +571,20 @@ gap says so and the models are published without this list.
 SHA-256 of every library file that was read. The `library` pins of the assumptions still name the tool image,
 so they don't show when only the project's build image gets a new library.
 
+## Which functions can change what a fact says about an object
+
+A contract can state a fact about an object that several functions share, for example that a counter never
+goes above 4. Such an assumption has `keepers`, the functions that keep it true. This job follows the pointers of
+each program that the contract names and lists every compiled function that can write, release or create such an
+object. The [statement check](job_lean_statement_check.md) needs that list.
+
+It is worked out once for all contracts of a build profile, and only if one of them has such a fact. An answer
+belongs to the exact text of the fact. It has `obstacles` where something could not be followed, for example a file
+that did not compile, assembly, or a program that is too large. Then the answer clears no function. `object_facts`
+in `summary.json` says for each build profile how many facts there are, how many have an answer without obstacles,
+and what the obstacles are. Obstacles are no gap of this job. If the whole step fails, that is a gap, and the models
+are published as usual.
+
 ## Calls through pointers
 
 A function pointer, a virtual function and a `std::function` lead to a function that the calling code does
@@ -738,13 +752,20 @@ it calls. While the list is not empty, no out-of-bounds finding about the functi
 | Access | Not in the list if |
 | --- | --- |
 | `memcpy`, `memcmp` and other library functions with a length, called through a wrapper such as `mem_copy(to, from, n)` | The caller passes an array member itself: the model then takes its size along and reports a longer access as `subobjectOob`. Or the length that the caller passes is constant or bounded, and fits. |
+| The last member of a class that a parameter of the function points to, such as `name` in `rename(Row *row, unsigned i)` | The member ends exactly where the class ends. A proof also covers memory in which only this one object exists, and there the end of the member is the end of the memory. The same goes for a first member and an access before it. |
 | Call through a pointer that gets a part of an object | No function with an assumption and no library rule has the type of the call. A modeled function behind the pointer has a list of its own. Any other address ends in a call without an assumption, about which nothing can be proved. |
+
+The rule for the last member holds only while the contract says nothing about bytes outside that one object. So `own_objects`
+in the manifest names each such parameter with the size of its class. If the contract does describe other bytes there, or
+an amount that is not known, no out-of-bounds finding about the function can be refuted either.
 
 These stay in the list even if they are fine:
 
 - a length that may be negative, because it becomes huge as an unsigned number
 - a pointer that was moved before it was passed on, or that points to a member that is no array, if the length is
   not known
+- the last member of a class if padding follows it, because a derived class may use the padding
+- a member of a parameter of a *called* function, because its caller may pass a part of a larger object
 - anything passed on inside functions that call each other in a circle
 
 `uses_stored_pointers` says whether the function, or anything it calls, uses memory through a pointer that it reads
@@ -942,6 +963,7 @@ folder name.
 | `lean_component_contract` | `<component>/component-contract.json`: the contract with this run's snapshot, line numbers and dependency digests |
 | `lean_contract_choice` | `contract-choice.json`: the original commit of every contract, and which one answers for a function that several list |
 | `lean_snapshot_inventory` | `<build profile>/snapshot-inventory.json`: every function of the build and what it calls |
+| `lean_object_access` | `<build profile>/object-access.json`: [which functions can change what a fact says about an object](#which-functions-can-change-what-a-fact-says-about-an-object). Missing if no contract has such a fact |
 | `lean_source_regions` | `<build profile>/source-regions.json`: lines that `#if` and `#ifdef` removed from the build |
 | `lean_model_manifest` | `<component>/model-manifest.json`: every function, its model or the reason there is none, and the generated assumptions |
 | `lean_model_package` | `<component>/**/*.lean`: the models, the `CxxModel` library they import, and what variables hold at the start (`ModelStart/`) |
@@ -973,7 +995,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L633) |
+| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L662) |
 
 ### Accepted input declarations
 
@@ -996,6 +1018,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `lean_model_package` | `publish` | `appsec-review/lean-source/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `lean_model_round_items` | `publish` | `appsec-review/lean-model-round-items/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `lean_model_source_map` | `publish` | `appsec-review/lean-model-source-map/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
+| `lean_object_access` | `publish` | `appsec-review/lean-object-access/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `lean_snapshot_inventory` | `publish` | `appsec-review/lean-snapshot-inventory/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `lean_source_regions` | `publish` | `appsec-review/lean-source-regions/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 
@@ -1078,14 +1101,18 @@ flowchart LR
   output_schema6["appsec-review/lean-model-source-map/1"]
   job --> output6
   output6 -. schema .-> output_schema6
-  output7["lean_snapshot_inventory"]
-  output_schema7["appsec-review/lean-snapshot-inventory/1"]
+  output7["lean_object_access"]
+  output_schema7["appsec-review/lean-object-access/1"]
   job --> output7
   output7 -. schema .-> output_schema7
-  output8["lean_source_regions"]
-  output_schema8["appsec-review/lean-source-regions/1"]
+  output8["lean_snapshot_inventory"]
+  output_schema8["appsec-review/lean-snapshot-inventory/1"]
   job --> output8
   output8 -. schema .-> output_schema8
+  output9["lean_source_regions"]
+  output_schema9["appsec-review/lean-source-regions/1"]
+  job --> output9
+  output9 -. schema .-> output_schema9
 ```
 
 <!-- generated:end -->

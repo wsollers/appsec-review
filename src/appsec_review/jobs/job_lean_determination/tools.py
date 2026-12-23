@@ -13,6 +13,7 @@ from appsec_review.jobs.job_lean_correspondence.saved import SavedModels
 from appsec_review.jobs.job_lean_correspondence.settings import CorrespondenceSettings
 from appsec_review.jobs.job_lean_model_generation.settings import JOB_ID as MODEL_JOB_ID, ModelGenerationSettings
 from appsec_review.lean.determination import counterexample
+from appsec_review.lean.determination.acceptance import shared_classes
 from appsec_review.lean.determination.checker import (
     Compiled,
     CompiledModel,
@@ -108,7 +109,8 @@ class ComponentTools:
         return counterexample.Question(
             comparisons.comparer, comparisons.key(rows[proposition.function_id]), claim, proposition,
             tuple(rows.values()), self.ground.component.contract,
-            tuple(Entry(name, comparisons.key(manifest.function(name)), statement) for name, statement in entries))
+            tuple(Entry(name, comparisons.key(manifest.function(name)), statement) for name, statement in entries),
+            shared=shared_classes(claim, proposition, self.ground.state))
 
     def search(self, claim: Claim, proposition: FrozenProposition,
                entries: Iterable[tuple[str, LeanStatement]]) -> SearchResult:
