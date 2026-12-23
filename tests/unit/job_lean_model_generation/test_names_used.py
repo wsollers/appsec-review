@@ -9,13 +9,14 @@ from typing import Any
 
 import pytest
 
+from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.describing import LIBRARIES_DIR
 from appsec_review.lean.determination.inventory import CallGraph
 from appsec_review.lean.determination.libraries import (
     LibraryDescriptions, LibraryFunction, LibraryLimit, LibrarySymbol, LibraryTerms, UnusedName,
 )
-from appsec_review.lean.determination.searching import NameUse, ProgramSearch
+from appsec_review.lean.determination.searching import NameUse, ProgramSearch, WantedNames
 from appsec_review.lean.determination.vocabulary import AuthorKind
 from appsec_review.lean.extract.capture import CaptureError
 from appsec_review.lean.extract.harness import libraries as inside
@@ -37,7 +38,8 @@ def search(folder: Path, *lines: str, own: Collection[str] = ("parse",), names: 
     files = {"a.cpp": "\n".join(lines) + "\n", **{f"{name}.cpp": text for name, text in more.items()}}
     program, graph = fakes.compiled(folder, files)
     contract, code, keys = contract_of(program, graph, own, listed)
-    return NamesUsed(code, libraries or fakes.one_library(program, names)).searches(contract, names, keys)
+    wanted = WantedNames(tuple(names))
+    return NamesUsed(code, libraries or fakes.one_library(program, wanted)).searches(contract, wanted, keys)
 
 
 def contract_of(program: Program, graph: CallGraph, own: Collection[str], listed: Sequence[dict[str, Any]] | None = None,
@@ -183,7 +185,7 @@ def image(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, always: Sequence[str]
 def test_the_image_says_what_a_program_gets_with_each_symbol(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     image(monkeypatch, tmp_path, ("/lib/start.o", "/lib/libc.so", "/lib/libpart.a", "/lib/libm.ld"), ("/lib/libtls.so",))
     got = inside.imports({"triple": "x", "symbols": ["malloc", "fork_hook", "connect", "gets", "nowhere"],
-                          "names": ["setvbuf", "stdout", "register_fork"]})
+                          "names": ["setvbuf", "stdout", "register_fork"], "defined": [], "sonames": []})
     assert got["always"] == ["/lib/start.o", "/lib/libc.so"]
     assert got["homes"] == {"malloc": ["/lib/libc.so"], "fork_hook": ["/lib/libpart.a(fork.o)"], "connect": ["/lib/libtls.so"]}
     files = {name: (row["imports"], row["needs"], row["missing"]) for name, row in got["files"].items()}
@@ -198,7 +200,7 @@ def test_the_image_says_what_a_program_gets_with_each_symbol(monkeypatch: pytest
 def test_a_library_of_every_program_comes_before_a_stand_in(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     monkeypatch.setitem(SYMBOLS, "/lib/libasan.so", "malloc T 0 1\nsetvbuf U\n")
     image(monkeypatch, tmp_path, ("/lib/libc.so",), ("/lib/libasan.so",))
-    got = inside.imports({"triple": "x", "symbols": ["malloc"], "names": ["setvbuf"]})
+    got = inside.imports({"triple": "x", "symbols": ["malloc"], "names": ["setvbuf"], "defined": [], "sonames": []})
     assert got["homes"] == {"malloc": ["/lib/libc.so"]} and list(got["files"]) == ["/lib/libc.so"]
 
 
@@ -222,6 +224,9 @@ def limited(bench: Bench) -> dict[str, Any]:  # noqa: F811
 
 
 MAIN = "main call print\n"
+MAKES = "low and 1\nnext call low\nprint call puts\nmake ir %p = call ptr @_Znwm(i64 8) ; ret i32 0\n"
+SETS = "main ir %o = call ptr @_ZSt15set_new_handlerPFvvE(ptr null) ; ret i32 0\n"
+NO_HANDLER = "limit:model/no-new-handler"
 
 
 @pytest.mark.parametrize(("source", "native", "says"), [
@@ -243,3 +248,39 @@ def test_the_job_searches_the_programs_and_says_what_is_open(
     assert len(texts) == bool(says)
     if says:
         assert says in texts[0] and "needs limit:libc-2.39/own-buffers:" in texts[0]
+
+
+def making(bench: Bench) -> dict[str, Any]:  # noqa: F811
+    """A contract with a function that calls ``operator new``."""
+    return {**bench.contract({"a.c": MAKES, "main.c": MAIN}, ("low", "make")), "programs": [
+        {"program_id": "main", "main_path": "main.c", "callers_checked": True, "function_ids": None}]}
+
+
+@pytest.mark.parametrize(("source", "native", "says"), [
+    pytest.param(MAIN, FakeNative(), None, id="met"),
+    pytest.param(SETS, FakeNative(), "_ZSt15set_new_handlerPFvvE is used by main in main.c:1", id="used"),
+    pytest.param(MAIN, FakeNative(imported=("_ZSt15set_new_handlerPFvvE",)),
+                 "_ZSt15set_new_handlerPFvvE is used by the library /usr/lib/libc.so.6", id="library"),
+])
+def test_what_the_rules_take_for_granted_is_searched_for_too(
+    bench: Bench, source: str, native: FakeNative, says: str | None,  # noqa: F811
+) -> None:
+    got = bench.run({NAME: making(bench)}, {"a.c": MAKES, "main.c": source}, native=native)
+    manifest = manifest_of(got)
+    [limit] = [row for row in manifest.generated_assumptions if row.assumption_id == NO_HANDLER]
+    assert [row.assumption_id for row in manifest.generated_assumptions if row.limits == (NO_HANDLER,)] == ["library:_Znwm"]
+    assert [row.name for row in limit.not_used] == ["_ZSt15set_new_handlerPFvvE"] == list(manifest.searches[0].names)
+    texts = [gap["reason"] for gap in got.result["gaps"] if "nothing can be refuted" in gap["reason"]]
+    assert len(texts) == bool(says) and (not says or f"needs {NO_HANDLER}: in program main, {says}" in texts[0])
+
+
+def test_a_description_of_the_contract_does_not_get_the_limits_of_the_rule_it_replaces(
+    bench: Bench,  # noqa: F811
+) -> None:
+    files = {"a.c": MAKES, "main.c": MAIN}
+    contract = making(bench)
+    first = manifest_of(bench.run({NAME: contract}, files))
+    [rule] = [plain(row) for row in first.generated_assumptions if row.assumption_id == "library:_Znwm"]
+    own = {key: value for key, value in rule.items() if key != "limits"} | {"statement": "The program has its own handler."}
+    second = manifest_of(bench.run({NAME: {**contract, "assumptions": [*contract["assumptions"], own]}}, files))
+    assert NO_HANDLER not in {row.assumption_id for row in second.generated_assumptions} and not second.searches

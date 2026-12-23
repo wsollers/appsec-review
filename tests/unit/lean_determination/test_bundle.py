@@ -27,6 +27,7 @@ from tests.unit.lean_determination.examples import (
     Target,
     agent,
     buffered,
+    called_by,
     claim,
     closed,
     finished,
@@ -56,15 +57,6 @@ def removal_round(target: Target, previous: RoundBundle, last: Target) -> RoundB
     row = previous.claims.claims[0]
     gone = follow_claim(row, last.graph, target.graph).claim
     return finished(target, (gone,), (), (follows(removed(target, row, last), previous),), previous)
-
-
-def called_by(target: Target, function_id: str) -> DescriptionTests:
-    """Calls of a real function made by ``function_id``, one of which its description rules out."""
-    return closed(DescriptionTests(
-        f"json_at:{function_id}", target.snapshot, DocumentRef("external:json_at", sha("json_at")),
-        NativeBuild(tool("clang"), (), "native-image", sha("binary")), "random", 7, 40, 2,
-        (Contradiction(function_id, "p = 00 01", 3, "result = has(o, key)", "result = 0"),), None, sha("transcript"),
-        Cost(container_ms=5)))
 
 
 def test_round_is_read_back_exactly(tmp_path: Path) -> None:

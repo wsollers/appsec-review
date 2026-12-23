@@ -53,6 +53,8 @@ class Buffer:
 class Case:
     buffers: list[Buffer] = field(default_factory=list)
     args: list[tuple[str, Target, int]] = field(default_factory=list)
+    #: What functions outside the model answer, in the form of ``answers.py``. Only a model reads them.
+    answers: str = ""
 
     @property
     def names(self) -> set[str]:
@@ -75,6 +77,8 @@ class Case:
                 out += ["h", str(x)]
             else:
                 out += ["n"] if kind == "n" else ["i", f"{x:x}"] if kind == "i" else ["p", shown(x), str(y)]
+        if self.answers:
+            out.append(self.answers)
         return " ".join(out)
 
 
@@ -229,7 +233,7 @@ class Generator:
 
     def scramble(self) -> None:
         """Leave a few bytes indeterminate."""
-        full = [b for b in self.case.buffers if b.data and not variables.is_guard(b)]
+        full = [b for b in self.case.buffers if b.data and not variables.always_set(b)]
         for b in self.rng.sample(full, min(len(full), 1)):
             for _ in range(self.rng.randint(1, 4)):
                 k = self.rng.randrange(len(b.data))

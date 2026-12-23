@@ -25,7 +25,7 @@ from appsec_review.lean.statement_check_cli import add_parser, check_statements
 from appsec_review.observability import EventLog, PipelineLog
 from appsec_review.runtime import JobContext
 from appsec_review.runtime.artifacts import Artifact, artifact_output_dir, flip_current_symlink, write_instance_status
-from tests.unit.job_lean_statement_check.scene import Model, configuration, finding, says, target, write_source
+from tests.unit.job_lean_statement_check.scene import SOURCE, Model, configuration, finding, says, target, write_source
 from tests.unit.lean_determination.examples import ROOT, claim_set, finished, freeze, refuted
 
 FINDINGS = (finding(1), finding(2, statement="parse reads two bytes from a one byte packet."))
@@ -90,7 +90,7 @@ class Ran:
 
 
 def run(root: Path, files: Published, model: Model | None = None, *, name: str = "run-1",
-        previous: tuple[RoundBundle, ...] = (), named: str = "", **settings: Any) -> Ran:
+        previous: tuple[RoundBundle, ...] = (), named: str = "", source: str = SOURCE, **settings: Any) -> Ran:
     """Run the job with its validators. Each saved round of ``previous`` is configured, oldest first.
 
     ``named`` is the file in its folder that the configured path names, if any.
@@ -113,7 +113,7 @@ def run(root: Path, files: Published, model: Model | None = None, *, name: str =
         name, "attempt_0001", "unit", ROOT, run_root, attempt, root / "metadata", {},
         JobConfig(JOB_ID, "lean_statement_check", 1, None, {"enabled": True, **settings},
                   {"check": StepConfig("check", 1, {}, {"statement_questions": TaskConfig("statement_questions", 1, {})})}),
-        EventLog(attempt / "events.jsonl"), target_root=write_source(root / "source"),
+        EventLog(attempt / "events.jsonl"), target_root=write_source(root / "source", source),
         produces=PRODUCES, consumes=CONSUMES)
     for validate in job.input_validators:
         validate(context, None)

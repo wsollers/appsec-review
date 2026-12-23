@@ -463,6 +463,8 @@ say that. The library file names it under `limits`, and each description that ne
    "not_used": [{"name": "fopencookie",
                  "except": [{"library": "libexample.so.1", "sha256": "<digest of the file>",
                              "why": "It does so only for a stream that it closes itself."}]}]},
+  {"limit_id": "no-own-allocator", "statement": "The program does not define an operator new of its own.",
+   "documentation": "[new.delete.single]", "not_used": [], "not_defined": ["_Znwm", "_Znam"]},
   {"limit_id": "no-debug-allocator", "statement": "The machine does not preload a debugging allocator.",
    "documentation": "mallopt(3)", "not_used": []}
 ],
@@ -475,10 +477,12 @@ say that. The library file names it under `limits`, and each description that ne
   program links.
 - **`except` lists builds of libraries** that somebody inspected and whose use changes nothing. Only the digest
   counts, so another build of the same library is a use again. The program's own code can't be excepted.
-- **With an empty `not_used`,** the limit is about the installation. It becomes an `environment` assumption, and
+- **With names in `not_defined`,** code decides it too. It holds only if no program of the contract has a definition
+  of its own for any of the names. Calling them is fine. A limit can have both lists, and then both have to hold.
+- **With neither,** the limit is about the installation. It becomes an `environment` assumption, and
   the independent check answers it.
 - **In the contract,** each limit is an assumption with the ID `limit:<library_id>/<limit_id>`. Only decisions
-  that use a description with that limit rest on it. The words, names and exceptions of a limit are part of the
+  that use a description with that limit rest on it. The words, both lists and the exceptions of a limit are part of the
   hash of every description that names it.
 - **An assumption that the contract states itself** and that has no `lean_expr` still counts for every decision
   of the contract, even if a description names it under `limits`.
@@ -486,11 +490,17 @@ say that. The library file names it under `limits`, and each description that ne
   undecided with `assumption_unconfirmed`, and the text names what was found and where. Confirmed findings are
   not affected.
 
-The job searches every program of the contract. The manifest has the result under `searches`, one row for each
-program, with every use found and everything that could not be read. If a limit is not met, the job also
-reports a gap that names the program, the use and the descriptions concerned.
+**The generator's own rules** have limits too. Every rule that gets memory from `operator new` takes for granted
+that nobody calls `std::set_new_handler`, because the function set there would run when memory has run out. The
+manifest then has the assumption `limit:model/no-new-handler`, and the search decides it in the same way. A
+contract that describes such a function in its own words doesn't get this limit from it.
 
-**What is searched:**
+The job searches every program of the contract. The manifest has the result under `searches`, one row for each
+program, with every use found and everything that could not be read. The result for `not_defined` is in
+`definitions` of the same row. If a limit is not met, the job also reports a gap that names the program, what was
+found and the descriptions concerned.
+
+**What is searched for a use:**
 
 - Every function that can run: what `main` reaches, what runs before and after it, functions whose address one
   of these takes, and the functions of the contract with what they reach. Code that nothing calls doesn't
@@ -500,7 +510,7 @@ reports a gap that names the program, the use and the descriptions concerned.
 - The libraries that a program linked in the project's build image would get, together with the libraries those
   need. The library that defines a name doesn't count as using it.
 
-**What makes a search incomplete,** so that no limit with names is met in that program:
+**What makes this search incomplete,** so that no limit with `not_used` is met in that program:
 
 - A file did not compile, or one has assembly outside its functions.
 - The contract does not say that the callers of this program were checked, or the build has no such `main`.
@@ -512,6 +522,26 @@ reports a gap that names the program, the use and the descriptions concerned.
 **Not covered:** a library that another library loads while the program runs, a library that the build links
 although no code that can run names anything from it, and an outside function whose name is only put together
 in assembly.
+
+**What is searched for a definition.** A definition replaces the library's in the whole program even if no code
+names it. So this search also covers code that nothing calls, and it reads what the build linked:
+
+- Every function, alias and variable of the project that other files can see, except in a file with another
+  program's `main`. A definition in a file that this program doesn't link counts too.
+- The symbol tables of the finished programs with this `main`, and of the project's own shared libraries that
+  they load.
+- The libraries of the build image that those files ask for, together with the libraries these need. The library
+  that a symbol comes from anyway, such as libstdc++ for `operator new`, doesn't count. Another allocator or a
+  sanitizer's library does.
+
+It is incomplete if a file did not compile or has assembly outside its functions, if the build left no finished
+program with this `main`, if a finished file was changed since or has no full symbol table, or if the image does
+not have a library that one of them asks for. A finished program that has the standard library built in counts as
+defining the name, because its symbol table doesn't say where a function came from. `libraries.json` lists the
+files read, with their digests.
+
+**Not covered here:** a library that somebody preloads with `LD_PRELOAD`, and a deployed program that is linked
+in another way than the analysed one. The second is a build difference, which the contract lists.
 
 ### Showing that a library's descriptions are possible
 
@@ -995,7 +1025,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L662) |
+| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L668) |
 
 ### Accepted input declarations
 
