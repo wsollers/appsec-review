@@ -271,8 +271,7 @@ class RunRecord(Document):
             read.items("follows", EarlierPart.from_mapping), read.items("jobs", JobState.from_mapping, minimum=1),
             read_cost(read), read.boolean("complete"))
         read.done()
-        contracts = (*(row.contract for row in result.rounds), *(row.contract for row in result.without_round))
-        unique_by(contracts, lambda row: row.id, "run contracts")
+        unique_by(result.contracts, lambda row: row.id, "run contracts")
         unique_by((*(row.round_id for row in result.rounds), result.uncovered.round_id,
                    *(row.round_id for row in result.follows)), lambda row: row, "run round IDs")
         unique_by(result.follows, lambda row: row.contract_id or "", "run.follows")
@@ -292,6 +291,10 @@ class RunRecord(Document):
         if result.complete and (result.without_round or not all(row.finished for row in result.jobs)):
             raise ValueError("run.complete is true although a job or a contract is not finished")
         return result
+
+    @property
+    def contracts(self) -> tuple[DocumentRef, ...]:
+        return tuple(row.contract for row in (*self.rounds, *self.without_round))
 
     @property
     def documents(self) -> tuple[DocumentRef, ...]:
@@ -344,6 +347,21 @@ def move_reason(origin: str | None, destination: str | None, *, saved: Iterable[
     return MoveReason.COVERAGE_CHANGED
 
 
+def record_run(run_id: str, snapshot: SnapshotRef, claims: ClaimSet, bundles: Iterable[RoundBundle],
+               uncovered: UncoveredClaims, jobs: Iterable[JobState],
+               without_round: Iterable[ContractWithoutRound] = (), previous: Iterable[SavedPart] = (),
+               previous_run: DocumentRef | None = None) -> SavedRun:
+    """The record of these finished parts. Nothing is checked before ``check_run`` or ``save_run``."""
+    parts, states, missing = tuple(bundles), tuple(jobs), tuple(without_round)
+    rounds = tuple(SavedRound.of(row) for row in parts)
+    results = (row for part in (*parts, uncovered) for row in part.results)
+    return SavedRun(RunRecord(
+        run_id, claims.target, snapshot, claims.ref, len(claims.claims), rounds, missing, uncovered.index,
+        len(uncovered.claims.claims), previous_run,
+        tuple(EarlierPart(row.contract_id, row.round_id) for row in previous), states,
+        run_cost(rounds, uncovered.items, states), is_complete(missing, states, results)), claims, uncovered)
+
+
 def _uncovered_problems(run: SavedRun) -> Iterable[str]:
     record, part = run.record, run.uncovered
     if part.index != record.uncovered:
@@ -388,42 +406,67 @@ def _claim_problems(run: SavedRun, parts: Sequence[SavedPart]) -> Iterable[str]:
     yield from (f"claim {key} is in {counts[key]} parts of the run" for key in expected if counts[key] != 1)
 
 
+def needed_moves(results: Mapping[str | None, Iterable[DeterminationResult]], follows: Iterable[EarlierPart],
+                 contracts: Iterable[str]) -> dict[tuple[str | None, str], ClaimMove]:
+    """The moves that each part has to list, by the part's contract and the claim.
+
+    ``results`` are those of each part of this run, by its contract. ``contracts`` are all of the run,
+    with or without a saved round. A claim moved when its decision follows one of another part. Both
+    parts list the move, unless the one it left has no round now.
+    """
+    before = {row.round_id: row.contract_id for row in follows}
+    saved, known = [key for key in results if key is not None], tuple(contracts)
+    needed = {}
+    for here, rows in results.items():
+        for row in rows:
+            if row.previous is None or row.previous.round_id not in before:
+                continue
+            origin = before[row.previous.round_id]
+            if origin == here:
+                continue
+            reason = move_reason(origin, here, saved=saved, contracts=known,
+                                 saved_before=[key for key in before.values() if key is not None])
+            move = ClaimMove(row.claim.id, row.previous, origin, here, reason, _why(reason, origin, here))
+            for holder in {here, origin} & results.keys():
+                needed[holder, row.claim.id] = move
+    return needed
+
+
+def _why(reason: MoveReason, origin: str | None, here: str | None) -> str:
+    return {
+        MoveReason.CONTRACT_REMOVED: f"This run has no contract {origin}.",
+        MoveReason.NO_MODEL: f"Contract {origin} has no saved round in this run.",
+        MoveReason.CONTRACT_ADDED: f"Contract {here} had no saved round before.",
+        MoveReason.COVERAGE_CHANGED: f"The claim now belongs to {f'contract {here}' if here else 'no contract'}.",
+    }[reason]
+
+
 def _move_problems(run: SavedRun, parts: Sequence[SavedPart]) -> Iterable[str]:
     """Every claim that changed its part says so where it left and where it arrived, and nothing else does."""
     record = run.record
-    before = {row.round_id: row.contract_id for row in record.follows}
-    by_contract = {part.contract_id: part for part in parts}
-    saved = [row.contract.id for row in record.rounds]
-    contracts = [*saved, *(row.contract.id for row in record.without_round)]
-    used = Counter(row.previous.result for part in parts for row in part.results if row.previous)
-    used.update(row.previous for part in parts for row in items_of(part)
-                if row.kind is ItemKind.DECISION and row.ended is not None and row.previous is not None)
+    before = {row.round_id for row in record.follows}
+    yield from (f"claim {row.claim.id} follows a round that the run does not follow"
+                for part in parts for row in part.results if row.previous and row.previous.round_id not in before)
     yield from (f"the earlier decision {ref.id} is followed or ended {count} times"
-                for ref, count in used.items() if count > 1)
+                for ref, count in _followed(parts).items() if count > 1)
     listed = {(part.contract_id, move.claim_id): move for part in parts for move in part.moves}
-    needed = {}
-    for part in parts:
-        for row in part.results:
-            if row.previous is None:
-                continue
-            if row.previous.round_id not in before:
-                yield f"claim {row.claim.id} follows a round that the run does not follow"
-                continue
-            origin = before[row.previous.round_id]
-            if origin == part.contract_id:
-                continue
-            reason = move_reason(origin, part.contract_id, saved=saved, contracts=contracts,
-                                 saved_before=[key for key in before.values() if key is not None])
-            expected = (row.previous, origin, part.contract_id, reason)
-            for holder in (part.contract_id, *((origin,) if origin in by_contract else ())):
-                needed[holder, row.claim.id] = expected
+    needed = needed_moves({part.contract_id: part.results for part in parts}, record.follows, [row.id for row in record.contracts])
     for key, expected in needed.items():
-        move = listed.get(key)
-        if move is None:
+        if key not in listed:
             yield f"claim {key[1]} moved, but {key[0] or 'the uncovered claims'} does not list it"
-        elif (move.previous, move.from_contract, move.to_contract, move.reason) != expected:
+        elif replace(listed[key], explanation=expected.explanation) != expected:
             yield f"the move of claim {key[1]} is not what its decision says"
     yield from (f"a move of claim {key[1]} is listed, but it did not move" for key in listed.keys() - needed.keys())
+
+
+def _followed(parts: Iterable[SavedPart]) -> Counter[DocumentRef]:
+    """How often each earlier decision is followed by a new one or ended."""
+    used: Counter[DocumentRef] = Counter()
+    for part in parts:
+        used.update(row.previous.result for row in part.results if row.previous)
+        used.update(row.previous for row in items_of(part)
+                    if row.kind is ItemKind.DECISION and row.ended is not None and row.previous is not None)
+    return used
 
 
 def items_of(part: SavedPart) -> tuple[RoundItem, ...]:
@@ -466,9 +509,7 @@ def check_followed_run(run: SavedRun, bundles: Iterable[RoundBundle], previous: 
     if {(row.contract_id, row.round_id) for row in run.record.follows} != {
             (row.contract_id, row.round_id) for row in earlier}:
         problems.append("the record names other earlier rounds than were followed")
-    used = Counter(row.previous.result for part in parts for row in part.results if row.previous)
-    used.update(row.previous for part in parts for row in items_of(part)
-                if row.kind is ItemKind.DECISION and row.ended is not None and row.previous is not None)
+    used = _followed(parts)
     known = {row.ref for part in earlier for row in part.results}
     problems += [f"the earlier decision for claim {row.claim.id} of {part.contract_id or 'the uncovered claims'} "
                  f"is followed {used[row.ref]} times" for part in earlier for row in part.results if used[row.ref] != 1]

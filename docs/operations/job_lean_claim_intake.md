@@ -49,9 +49,9 @@ sarif = [{ path = "path/to/alerts.sarif", sha256 = "<SHA-256 of the file>", sour
 | `lists` | Vulnerability lists, each with its path and SHA-256. |
 | `sarif` | SARIF files. `source_id` is part of every alert's claim ID, so keep it the same between rounds. `query_suite` is optional. |
 
-The target's name and the previous rounds come from the `target` and `previous_rounds` settings of
-[`job_lean_model_generation`](job_lean_model_generation.md). The job fails when it has neither a
-source of findings nor a previous round.
+The target's name, the previous rounds and the previous run come from the `target`, `previous_rounds` and
+`previous_run` settings of [`job_lean_model_generation`](job_lean_model_generation.md). The job fails when
+it has neither a source of findings nor an earlier round or run.
 
 ## Vulnerability list format
 
@@ -115,6 +115,10 @@ that names no commit is taken to be about this source, which is reported as a ga
 | Its code moved or was edited | The claim gets the new location. |
 | Its code is no longer compiled | The target's source is searched for the function's definition. |
 
+A claim that no contract covered comes from the previous run. It is followed in every build of the target.
+If its code is in several builds, the first one in name order that still has it gives the new location.
+A claim about code that is not compiled, such as a script, stays as it was.
+
 The inventory lists only compiled code, so code excluded by `#if` looks deleted there. Read
 `definitions_in_source` before calling code removed:
 
@@ -147,6 +151,7 @@ It fails, and publishes nothing, when:
 - a list, inventory or previous round is about something else
 - the target changed during the run
 - a previous round's build profile has no inventory in this run
+- the previous rounds leave out claims of their run, or are not those the previous run lists
 - two previous rounds follow the same claim to different code
 
 <!-- generated:begin job=job_lean_claim_intake -->

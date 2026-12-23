@@ -73,7 +73,7 @@ output, or the reasoning of the model that wrote the statement. The job does not
 Choose a different model from the one in `job_lean_proposition_freeze`. The same model is allowed, and
 each record names both.
 
-Earlier rounds come from `previous_rounds` of
+Earlier rounds come from `previous_rounds` and `previous_run` of
 [`job_lean_model_generation`](job_lean_model_generation.md). An earlier answer is kept while the
 checked content and the checker are both unchanged. The checker changes when its model, reasoning
 setting, role, skill or answer format changes. If one checker answered twice, the worse answer counts.
