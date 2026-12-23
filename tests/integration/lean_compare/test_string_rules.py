@@ -19,6 +19,9 @@ SOURCE = (Path(__file__).with_name(UNIT)).read_text("utf-8")
 #: Each function with its parameters.
 FUNCTIONS = dict(re.findall(r"^(?!//)\w[\w ]* (\w+)\((.*?)\) \{", SOURCE, re.MULTILINE))
 CASES = 40
+#: No build confirms the model's error where C++ forbids a call and the library goes on: it throws for a
+#: null text and does not look at the length here.
+UNCHECKED = {"last", "at_index"}
 
 
 @pytest.fixture(scope="module")
@@ -40,8 +43,7 @@ def results(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Comparison]:
 def test_a_rule_agrees_with_the_library(results: dict[str, Comparison], name: str) -> None:
     r = results[name]
     assert (r.reason, r.mismatches, dict(r.failed)) == ("", [], {})
-    # C++ forbids a null text. The library throws for it, so no build can confirm the model's error.
-    forbidden = {UNOBSERVED["libPrecondition"]} if "const char *" in FUNCTIONS[name] else set()
-    assert set(r.inconclusive) <= forbidden
+    allowed = {UNOBSERVED["libPrecondition"]} if "const char *" in FUNCTIONS[name] or name in UNCHECKED else set()
+    assert set(r.inconclusive) <= allowed
     assert r.values > 0
     assert r.agreed + sum(r.inconclusive.values()) == CASES

@@ -117,6 +117,11 @@ def lean_string(text: str) -> str:
 
 def block_text(g: GlobalData) -> str:
     """The contents of a constant: a list of byte values, or parts if some of the bytes hold addresses."""
+    text = _contents(g)
+    return f"{{ {text} with named := true }}" if g.named else text
+
+
+def _contents(g: GlobalData) -> str:
     if all(isinstance(x, int) for x in g.data):
         return f"Block.ofNats {g.align} [{', '.join(str(x) for x in g.data)}]"
     parts: list[str] = []

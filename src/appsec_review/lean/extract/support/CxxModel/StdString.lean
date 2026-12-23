@@ -28,13 +28,11 @@ def end_ (t : Ptr) (s : Site) : M Ptr := do
   let p ← data t s
   ptrAdd p n.toNat s
 
-/-- `operator[]`: the position may equal the size, which names the terminator. -/
-def index (t : Ptr) (pos : BitVec 64) (s : Site) : M Ptr := do
-  let n ← size t s
-  let p ← data t s
-  let m ← M.getMem
-  if m.strict && n.toNat < pos.toNat then M.ub .libPrecondition s
-  else ptrAdd p pos.toInt s
+/-- `operator[]`: the position may equal the size, which names the terminator. The library does not
+look at the size. -/
+def index (t : Ptr) (pos : BitVec 64) (s : Site) : M Ptr :=
+  requiring (do if (← size t s).toNat < pos.toNat then M.ub .libPrecondition s)
+    (do ptrAdd (← data t s) pos.toInt s) s
 
 /-- Whether the text at `p` is kept inside the object. libstdc++ relies on its length fitting there. -/
 def isLocal (t p : Ptr) (s : Site) : M Bool :=

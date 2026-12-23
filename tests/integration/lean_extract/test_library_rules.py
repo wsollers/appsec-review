@@ -50,6 +50,11 @@ def withString (l : List Byte) (more : List (List Byte)) (size : Nat := l.length
     storeInt 8 (P 0 8) (BitVec.ofNat 64 size) 8 at'
     writeBytes (P 0 16) 1 (l ++ text [0]) at'
   match init m with | .ok _ m' => m' | _ => m
+
+/-- The string object in block 0 without a length. -/
+def noLength (m : Mem) : Mem :=
+  { m with dyn := m.dyn.modify 0 fun b => { b with data :=
+    b.data.extract 0 8 ++ Array.replicate 8 .undef ++ b.data.extract 16 32 } }
 """
 
 #: Each case has its bad byte after the point where the installed library can stop.
@@ -88,6 +93,9 @@ STRICT = {
     "(withString (text [65]) [text [1, 2]]))",
     "a string from null": 'says "libPrecondition" (ctorCstr (P 0) .null none at\' (withString [] []))',
     "a string from null with a length": 'says "libPrecondition" (ctorCstrN (P 0) .null 3 none at\' (withString [] []))',
+    "a position is at most the length": 'says "libPrecondition" (index (P 0) 2 at\' (withString (text [65]) []))',
+    "a position is compared with a length that was set": 'says "libPrecondition" (index (P 0) 0 at\' '
+    "(noLength (withString (text [65]) [])))",
     "text inside the object has at most 15 characters": 'says "libPrecondition" (dtor (P 0) at\' '
     "(withString (text [65]) [] 16))",
 }
@@ -95,6 +103,8 @@ STRICT = {
 RELAXED = {
     "a string from null": 'says "std::logic_error" (ctorCstr (P 0) .null none at\' '
     "{ withString [] [] with strict := false })",
+    "a position is not compared with the length": 'says "ok" (index (P 0) 2 at\' '
+    "{ noLength (withString (text [65]) []) with strict := false })",
     "insert at a bad position": 'says "std::out_of_range" (insertN (P 0) 9 (P 1) 3 none at\' '
     "{ withString (text [65]) [text [1, 2]] with strict := false })",
 }
@@ -118,11 +128,16 @@ theorem negative (m : Mem) : ∃ r m', signed .lt m = .ok r m' ∧ r.slt 0#32 = 
   obtain ⟨r, m', run, h, _⟩ := signed_apply .lt m
   exact ⟨r, m', run, h rfl⟩
 
--- Storage that was freed can come back at the same address, and equal constants may be one object.
+-- Storage that was freed can come back at the same address, and a constant without a name can be the same
+-- object as another constant.
 def freed : Mem := { mem [text [1], text [2]] with dyn := #[{ kind := .malloc, live := false, data := #[] }, { kind := .malloc, data := #[] }] }
 #guard answer (ptrEq (P 0) (P 1) at' freed) == some false
 #guard answer (ptrEq (P 0) (P 1) at' { freed with pick := fun _ => 1 }) == some true
-#guard answer (ptrEq (P 0) (P 1) at' { mem [text [1], text [1]] .const with pick := fun _ => 1 }) == some true
+def constants (a b : Bool) : Mem := { pick := fun _ => 1,
+  dyn := #[{ Block.ofNats 1 [1] with named := a }, { Block.ofNats 1 [1] with named := b }] }
+#guard answer (ptrEq (P 0) (P 1) at' (constants false false)) == some true
+#guard answer (ptrEq (P 0) (P 1) at' (constants true false)) == some true
+#guard answer (ptrEq (P 0) (P 1) at' (constants true true)) == some false
 -- The end of one block can be the start of another. Two live blocks, even empty ones, start apart.
 #guard answer (ptrEq (P 0 1) (P 1) at' { differ with pick := fun _ => 1 }) == some true
 #guard answer (ptrEq (P 0) (P 1) at' { differ with pick := fun _ => 1 }) == some false

@@ -125,6 +125,8 @@ class GlobalVar:
     linkage: str
     thread_local: bool
     dbg: int | None = None
+    #: The address means nothing, so equal constants may be one object. True of string literals.
+    unnamed: bool = False
 
 
 class Tokens:
@@ -680,12 +682,13 @@ class Module:
         dbg = re.search(r", !dbg !(\d+)", text)
         text = text[: dbg.start()] if dbg else text
         t = Tokens(text)
-        thread = False
+        thread = unnamed = False
         linkage = "external"
         while t.peek() not in ("global", "constant"):
             w = t.next()
             linkage = w if w in LINKAGE else linkage
             thread |= w == "thread_local"
+            unnamed |= w == "unnamed_addr"
             if t.peek() == "(":
                 t.skip_group()
         constant = t.next() == "constant"
@@ -699,7 +702,7 @@ class Module:
                 t.next()
                 if t.peek() == "(":
                     t.skip_group()
-        g = GlobalVar(name, ty, constant, init, align, linkage, thread, int(dbg[1]) if dbg else None)
+        g = GlobalVar(name, ty, constant, init, align, linkage, thread, int(dbg[1]) if dbg else None, unnamed)
         self._globals[name] = g
         return g
 
