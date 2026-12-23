@@ -16,7 +16,7 @@ from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from math import gcd
 
-from ..determination.expressions import Scope, Term, condition
+from ..determination.expressions import ERRNO, Scope, Term, condition, function_names
 from .leanprint import lean_type
 from .llir import Function, Module, Type
 from .objects import WORD, Access, Objects, Thing
@@ -148,7 +148,8 @@ class _Look:
         types = parameters(fn)
         self.index: Mapping[str, int] = {n: k for k, (n, _) in enumerate(types)}
         returned = result_type(module, fn.ret) if "result" in listed.text else None
-        self.term = condition(listed.text, Scope(types, returned))
+        self.term = condition(listed.text, Scope(
+            types, returned, variables=None, functions=function_names(listed.text)))
         self.regions: set[Region] = set()
         self.reached = False
 
@@ -182,7 +183,7 @@ class _Look:
 
     def region(self, p: Term, size: int | None, contents: bool) -> None:
         for thing, at in self.places(p):
-            if thing.kind == "constant":
+            if thing.kind in ("constant", "function", "versions"):
                 continue
             most = size
             if thing.parent is not None:
@@ -198,6 +199,9 @@ class _Look:
             found = self.o.returned(self.key)
         elif p.op == "null":
             return set()
+        elif p.op == "variable" and p.name != ERRNO:
+            self.reached = True
+            return {(self.o.variable(p.name), ZERO)}
         elif p.op in ("move+", "move-"):
             by = _shift(p.args[1])
             if p.op == "move-":

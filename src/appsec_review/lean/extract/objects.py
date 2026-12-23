@@ -44,6 +44,7 @@ from .pointers import (
     renamed,
     shift,
 )
+from .statics import file_local
 
 #: An address is stored in this many bytes.
 WORD = 8
@@ -62,10 +63,17 @@ GROUPS = 4
 #: Library functions with at most this many effects are repeated at every call.
 SMALL = 12
 
+#: At most this many addresses are passed on. That takes a few minutes and about 2 GB; a server of 100 MB needs 3 million.
+WORK = 40_000_000
+
 Key = tuple[str, str]
 Reg = int | Address | None
 #: A function and a line in it.
 User = tuple[str, int | None]
+
+
+class TooLarge(Exception):
+    """The program has more ways for its addresses than can be followed."""
 
 
 @dataclass(eq=False)
@@ -153,19 +161,28 @@ class Instance:
 
 
 class Objects:
-    def __init__(self, program: Program, asked: Collection[str], target: str = "/target", small: int = SMALL) -> None:
-        """``asked`` has the functions whose arguments will be asked for, and ``target`` is where the source was."""
+    def __init__(self, program: Program, asked: Collection[str], target: str = "/target", small: int = SMALL,
+                 mains: Collection[Key] | None = None) -> None:
+        """``asked`` has the functions whose arguments will be asked for, and ``target`` is where the source was.
+
+        ``mains`` has the ``main`` functions of the one program that is looked at. Nothing says which other
+        files are linked into it, so all without a ``main`` count as part of it. None stands for every program.
+        """
         self.program, self.asked, self.target, self.small = program, frozenset(asked), f"{target}/", small
         self.effects: dict[str, Effects] = {}
         self.codes: dict[str, Code] = {}
         self.layouts: dict[str, Layout] = {}
-        self.where: dict[str, str] = {}
+        starts = None if mains is None else {unit for unit, _ in mains}
+        self.units = {unit: d for unit, d in program.digests.items()
+                      if starts is None or unit in starts or "main" not in d.m.defines}
+        #: The units that define each variable.
+        self.where: dict[str, list[str]] = {}
         #: The size of an element, for the instructions that make an array.
         self.elements: dict[int, int] = {}
-        for unit, d in program.digests.items():
+        for unit, d in self.units.items():
             for name in d.m.globals_text:
-                if d.m.defines_global(name):
-                    self.where.setdefault(name, unit)
+                if d.m.defines_global(name) and d.m.global_var(name).linkage not in ("internal", "private"):
+                    self.where.setdefault(name, []).append(unit)
         self.things: dict[object, Thing] = {}
         self.places: list[tuple[Thing, Shift]] = []
         self.ids: dict[tuple[Thing, Shift], int] = {}
@@ -192,6 +209,7 @@ class Objects:
         self.targets: dict[int, set[str]] = defaultdict(set)
         self.lost: dict[str, set[str]] = defaultdict(set)
         self.steps = 0
+        self.work = 0
         self.merged = 0
         self.library = Thing("library", "library")
         self.text = Thing("constant", "constant", text=True)
@@ -295,8 +313,12 @@ class Objects:
         unit, name = e.callee.name.split("\0")
         if by_rule(name):
             return [None]
-        found = list(dict.fromkeys(self.program.keys[k] for k in self.program.resolve(unit, name)))
-        return list(found) if found else [None]
+        found: list[str | None] = list(self.bodies(unit, name))
+        return found or [None]
+
+    def bodies(self, unit: str, name: str) -> list[str]:
+        """The functions of this program that ``name`` can mean in ``unit``."""
+        return list(dict.fromkeys(self.program.keys[k] for k in self.program.resolve(unit, name) if k[0] in self.units))
 
     # -- the graph -----------------------------------------------------------------------
 
@@ -632,7 +654,7 @@ class Objects:
         m = self.program.digests[unit].m
         target = m.resolve(name)
         if target in m.globals_text and not m.defines_global(target) and target in self.where:
-            return self.thing(self.where[target], target)
+            return self.thing(self.where[target][0], target)
         if target in m.globals_text:
             g = m.global_var(target)
             if target in TABLES and not m.defines_global(target):
@@ -642,18 +664,22 @@ class Objects:
                 return table
             if not m.defines_global(target):
                 return self.shared(("outside", target), lambda: Thing("library", target))
-            one = (unit if g.linkage in ("internal", "private") else "", target)
-            if g.constant and not self.addresses(unit, g.init, g.ty):
+            own = g.linkage in ("internal", "private")
+            one = (unit if own else "", target)
+            if one in self.things:
+                return self.things[one]
+            # Files of different programs can each have a variable of this name.
+            all_of_it = [(u, self.program.digests[u].m.global_var(target)) for u in ([unit] if own else self.where[target])]
+            contents = [row for u, v in all_of_it for row in self.addresses(u, v.init, v.ty)]
+            if not contents and all(v.constant for _, v in all_of_it):
                 return self.text
-            fresh = one not in self.things
-            out = self.shared(one, lambda: Thing("variable", target, self.size(unit, g.ty), aligned=g.align % WORD == 0))
-            if fresh:
-                for at, v in self.addresses(unit, g.init, g.ty):
-                    self.edge(self.named(v), self.cell(out, Shift(at)))
+            sizes = [self.size(u, v.ty) for u, v in all_of_it]
+            out = self.things[one] = Thing("variable", target, None if None in sizes else max(filter(None, sizes), default=0),
+                                           aligned=all(v.align % WORD == 0 for _, v in all_of_it))
+            for at, a in contents:
+                self.edge(self.named(a), self.cell(out, Shift(at)))
             return out
-        bodies = [] if by_rule(name) else list(
-            dict.fromkeys(self.program.keys[k] for k in self.program.resolve(unit, name))
-        )
+        bodies = [] if by_rule(name) else self.bodies(unit, name)
         if len(bodies) > 1:
             group = self.shared(("versions", *sorted(bodies)), lambda: Thing("versions", name))
             group.key = "\0".join(sorted(bodies))
@@ -710,15 +736,20 @@ class Objects:
         return found
 
     def solve(self) -> Objects:
-        for unit, d in self.program.digests.items():
-            for key in self.program.resolve(unit, "main")[:1] if "main" in d.m.defines else ():
-                self.start(self.program.keys[key])
+        for unit, d in self.units.items():
+            for key in self.bodies(unit, "main")[:1] if "main" in d.m.defines else ():
+                self.start(key)
             if "llvm.global_ctors" in d.m.globals_text:
                 g = d.m.global_var("llvm.global_ctors")
                 for _, a in self.addresses(unit, g.init, g.ty):
-                    for key in self.program.resolve(unit, a.name.split("\0")[1]):
-                        self.start(self.program.keys[key])
+                    for key in self.bodies(unit, a.name.split("\0")[1]):
+                        self.start(key)
         self.replaced()
+        self.settle()
+        return self
+
+    def settle(self) -> None:
+        """Pass on every address until nothing new comes in."""
         links = 0
         while self.fresh or self.waiting or self.big:
             self.prepare()
@@ -731,12 +762,14 @@ class Objects:
                 if new is None:
                     continue
                 self.steps += 1
+                self.work += len(new) * (1 + len(self.out.get(n, ())))
+                if self.work > WORK:
+                    raise TooLarge(f"more than {WORK:,} steps are needed")
                 for b in self.out.get(n, ()):
                     self.add(b, new)
                 for rule in tuple(self.rules.get(n, ())):
                     self.apply(rule, new)
                 self.prepare()
-        return self
 
     def prepare(self) -> None:
         while self.waiting or self.big:
@@ -826,9 +859,9 @@ class Objects:
     def replaced(self) -> None:
         """Functions of the build that take the place of a library function, such as ``operator new``."""
         for name in ("_Znwm", "_Znam", "_ZdlPv", "_ZdaPv", "_ZdlPvm", "_ZdaPvm", "malloc", "free", "calloc", "realloc"):
-            for unit in list(self.program.digests)[:1]:
-                for key in self.program.resolve(unit, name):
-                    self.start(self.program.keys[key])
+            for unit in list(self.units)[:1]:
+                for key in self.bodies(unit, name):
+                    self.start(key)
 
     def link(self, i: Instance) -> None:
         for number, e in enumerate(i.code.steps):
@@ -1101,6 +1134,17 @@ class Objects:
         """Everything that the result of a function can point at."""
         found = [i for (_, name), i in self.instances.items() if name == key]
         return self.single(set().union(*(self.leads(i.base + i.code.names[RESULT]) for i in found)))
+
+    def variable(self, name: str) -> Thing:
+        """A variable by the name it has in the model, which has the file of one that only its file can use."""
+        symbol, _, unit = name.partition("@")
+        here = [u for u in self.units if file_local("", u) == f"@{unit}"] if unit else self.where.get(symbol) or [
+            u for u, d in self.units.items() if symbol in d.m.globals_text]
+        if not here:
+            raise ValueError(f"no file of the program has the variable {name}")
+        found = self.thing(here[0], symbol)
+        self.settle()
+        return found
 
     def held(self, thing: Thing, at: Shift, size: int | None = WORD) -> set[int]:
         """The addresses stored in a part of an object."""
