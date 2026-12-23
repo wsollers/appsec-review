@@ -446,11 +446,8 @@ class _Translator:
         for x in self.p.statics.reach(at.name):
             if isinstance(x, GlobalData):
                 self.out.globals[x.name] = x
-                continue
-            refusal = x.refusal()
-            if refusal is not None:
-                raise refusal
-            self.out.state[x.name] = x
+            else:
+                self.out.state[x.name] = x
         return E("code", "p", (), at.name) if at.code else E("glob", "p", (), (at.name, at.offset))
 
     def extent(self, name: str) -> int | None:
@@ -1052,7 +1049,7 @@ class _Translator:
             t = f"i{flow.group(2)}"
             self.env[ins.name or ""] = E("tuple", (t, "b"), (mk(op, t, x, y), E(f"{op}Over", "b", (x, y))))
             return None
-        if name.startswith("llvm.expect."):
+        if name.startswith(("llvm.expect.", "llvm.threadlocal.address.")):
             self.define(ins, self.val(a[0]))
             return None
         if name.startswith("llvm.is.constant."):

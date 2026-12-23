@@ -48,6 +48,26 @@ def test_a_model_without_variables_does_not_mention_them() -> None:
     assert "Storage" not in text_of(project("define dso_local void @f() {\n  ret void\n}\n"))
 
 
+@pytest.mark.parametrize("line", [
+    "@v = internal thread_local global i32 7, align 4",
+    "@v = external thread_local global i32, align 4",
+])
+def test_a_thread_local_variable_is_one_variable(line: str) -> None:
+    text = line + """
+define dso_local i32 @f() {
+  %p = call align 4 ptr @llvm.threadlocal.address.p0(ptr align 4 @v)
+  store i32 1, ptr %p, align 4
+  %q = call align 4 ptr @llvm.threadlocal.address.p0(ptr align 4 @v)
+  %r = load i32, ptr %q, align 4
+  ret i32 %r
+}
+declare ptr @llvm.threadlocal.address.p0(ptr)
+"""
+    p = project(text)
+    (name,) = translated(p).state
+    assert text_of(p).count(f'(.glob "{name}")') == 2
+
+
 def test_a_caller_lists_the_variables_of_what_it_calls() -> None:
     text = """
 @v = internal global i32 1, align 4

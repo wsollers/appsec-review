@@ -57,7 +57,7 @@ REFUSALS: dict[Reason, tuple[str, ...]] = {
     Reason.INDIRECT_CALL: ("indirect call",),
     Reason.INLINE_ASSEMBLY: ("inline assembly",),
     Reason.EXCEPTION_HANDLING: ("exception handler", "typed exception handler", "exception specification"),
-    Reason.CONCURRENCY: ("atomic access", "thread-local variable"),
+    Reason.CONCURRENCY: ("atomic access",),
     Reason.SIZE_LIMIT: ("large constant table", "large stack object"),
     Reason.TRANSLATOR_FAILURE: ("compiled form that could not be read",),
     Reason.UNSUPPORTED_CALL: (
@@ -100,7 +100,6 @@ PLAIN: dict[str, str] = {
     "constant address expression": "uses an address computed at compile time in a form the model does not cover",
     "constant address outside its object": "uses a constant address outside the object it belongs to",
     "external global variable": "uses the global variable {0}, whose size the build does not show",
-    "thread-local variable": "uses the thread-local variable {0}",
     "large constant table": "uses a constant table that is too large for the model ({0})",
     "constant that contains an address": "uses constant data that contains an address in a form the model does not cover",
     "constant that refers to itself": "uses constant data that contains its own address ({0})",
@@ -150,7 +149,6 @@ PLAIN: dict[str, str] = {
 #: Compiler operations with a meaning of their own to a reader.
 INTRINSICS = (
     ("llvm.eh.typeid.for", "catches C++ exceptions of a certain type"),
-    ("llvm.threadlocal.address", "uses a thread-local variable"),
 )
 OPERAND = re.compile(r"\w+ operand of type (.*)")
 

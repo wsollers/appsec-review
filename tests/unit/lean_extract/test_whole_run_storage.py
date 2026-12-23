@@ -99,7 +99,6 @@ STORAGE = [
     ("@v = external global [0 x i32], align 4", "external global variable"),
     ("%T = type opaque\n@v = external global %T, align 1", "external global variable"),
     ("@v = extern_weak global i32, align 4", "symbol that may be absent"),
-    ("@v = external thread_local global i32, align 4", "thread-local variable"),
 ]
 
 

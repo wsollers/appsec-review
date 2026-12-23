@@ -58,7 +58,7 @@ class Storage:
     """Storage whose contents a model does not know: a variable, or a constant without a final definition.
 
     ``unit`` is the unit that describes it: one that defines it or, if ``defined`` is false, one
-    that only declares it."""
+    that only declares it. A thread-local variable has one copy here, because a model runs one thread."""
 
     name: str
     align: int
@@ -68,10 +68,6 @@ class Storage:
     symbol: str
     thread_local: bool = False
     defined: bool = True
-
-    def refusal(self) -> Refuse | None:
-        """Why a model cannot use this storage, or None if it can."""
-        return Refuse("thread-local variable", detail=self.symbol) if self.thread_local else None
 
 
 UNNAMED = re.compile(r"const_[0-9a-f]{12}")
