@@ -1,0 +1,934 @@
+{
+  "schema": "appsec-review/lean-component-contract/1",
+  "contract_id": "smoke-udp-events",
+  "title": "Smoke C++ game server: the event log and the clipping of texts",
+  "snapshot": {
+    "target": "appsec-review-smoke-cpp",
+    "snapshot_id": "944563fb01bcb4861e6f8dd0e39fb18a4af96bb6",
+    "content_algorithm": null,
+    "content_sha256": null,
+    "git_sha": "944563fb01bcb4861e6f8dd0e39fb18a4af96bb6"
+  },
+  "build_profile": "debug-o0",
+  "functions": [
+    {
+      "function_id": "studio_udp.EventRecord.EventRecord:28ed675284",
+      "role": "internal",
+      "qualified_name": "studio_udp::EventRecord::EventRecord",
+      "linkage_name": "_ZN10studio_udp11EventRecordC2EOS0_",
+      "source_path": "gameserver/src/event_log.hpp",
+      "start_line": 15,
+      "end_line": 15,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 40 bytes.",
+          "lean_expr": "writable(this_, 40) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "record-storage"
+          ]
+        },
+        {
+          "precondition_id": "source",
+          "statement": "x0 is a live EventRecord with a text of at most 240 bytes that it owns.",
+          "lean_expr": "writable(x0, 40) ∧ aligned(x0, 8) ∧ initialized(x0, 1) ∧ initialized(x0 + 2, 2) ∧ u64(x0 + 16) < 241 ∧ plain(ptr(x0 + 8), u64(x0 + 16) + 1) ∧ ((ptr(x0 + 8) = x0 + 24 ∧ u64(x0 + 16) ≤ 15) ∨ (from_new(ptr(x0 + 8)) ∧ writable(ptr(x0 + 8), u64(x0 + 24) + 1) ∧ ¬ writable(ptr(x0 + 8), u64(x0 + 24) + 2)))",
+          "assumption_ids": [
+            "record-to-move"
+          ]
+        },
+        {
+          "precondition_id": "separate",
+          "statement": "The new record overlaps neither the source nor its text.",
+          "lean_expr": "separate(this_, 40, x0, 40) ∧ separate(this_, 40, ptr(x0 + 8), u64(x0 + 16) + 1)",
+          "assumption_ids": [
+            "record-move-apart"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.EventRecord.EventRecord:638da9de8a",
+      "role": "internal",
+      "qualified_name": "studio_udp::EventRecord::EventRecord",
+      "linkage_name": "_ZN10studio_udp11EventRecordC2ERKS0_",
+      "source_path": "gameserver/src/event_log.hpp",
+      "start_line": 15,
+      "end_line": 15,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 40 bytes.",
+          "lean_expr": "writable(this_, 40) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "record-storage"
+          ]
+        },
+        {
+          "precondition_id": "source",
+          "statement": "x0 is a live EventRecord with a text of at most 240 bytes.",
+          "lean_expr": "readable(x0, 40) ∧ aligned(x0, 8) ∧ initialized(x0, 1) ∧ initialized(x0 + 2, 2) ∧ u64(x0 + 16) < 241 ∧ plain(ptr(x0 + 8), u64(x0 + 16) + 1)",
+          "assumption_ids": [
+            "record-to-copy"
+          ]
+        },
+        {
+          "precondition_id": "separate",
+          "statement": "The new record overlaps neither the source nor its text.",
+          "lean_expr": "separate(this_, 40, x0, 40) ∧ separate(this_, 40, ptr(x0 + 8), u64(x0 + 16) + 1)",
+          "assumption_ids": [
+            "record-copy-apart"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "record-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.EventRecord.EventRecord:2fd62548a1",
+      "role": "internal",
+      "qualified_name": "studio_udp::EventRecord::EventRecord",
+      "linkage_name": "_ZN10studio_udp11EventRecordC2Ev",
+      "source_path": "gameserver/src/event_log.hpp",
+      "start_line": 15,
+      "end_line": 17,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 40 bytes.",
+          "lean_expr": "writable(this_, 40) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "record-storage"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.EventRecord.-EventRecord:a5fde2c2ea",
+      "role": "internal",
+      "qualified_name": "studio_udp::EventRecord::~EventRecord",
+      "linkage_name": "_ZN10studio_udp11EventRecordD2Ev",
+      "source_path": "gameserver/src/event_log.hpp",
+      "start_line": 15,
+      "end_line": 15,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 40 bytes.",
+          "lean_expr": "writable(this_, 40) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "record-storage"
+          ]
+        },
+        {
+          "precondition_id": "text",
+          "statement": "The text of the record is live, has at most 240 bytes and is stored as a std::string stores it.",
+          "lean_expr": "u64(this_ + 16) < 241 ∧ plain(ptr(this_ + 8), u64(this_ + 16) + 1) ∧ ((ptr(this_ + 8) = this_ + 24 ∧ u64(this_ + 16) ≤ 15) ∨ (from_new(ptr(this_ + 8)) ∧ writable(ptr(this_ + 8), u64(this_ + 24) + 1) ∧ ¬ writable(ptr(this_ + 8), u64(this_ + 24) + 2)))",
+          "assumption_ids": [
+            "record-text"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.clip_length:27f2041ffe",
+      "role": "entry",
+      "qualified_name": "studio_udp::clip_length",
+      "linkage_name": "_ZN10studio_udp11clip_lengthERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEm",
+      "source_path": "gameserver/src/event_log.hpp",
+      "start_line": 21,
+      "end_line": 30,
+      "preconditions": [
+        {
+          "precondition_id": "text",
+          "statement": "text is a live std::string of fewer than 65535 bytes.",
+          "lean_expr": "aligned(text, 8) ∧ u64(text + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(text), u64(text + 8) + 1) ∧ u64(text + 8) < 65535",
+          "assumption_ids": [
+            "event-text"
+          ]
+        },
+        {
+          "precondition_id": "limit",
+          "statement": "limit is 240 or 512.",
+          "lean_expr": "limit.toNat = 240 ∨ limit.toNat = 512",
+          "assumption_ids": [
+            "clip-limit"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.EventLog.drop_oldest:4740abc32f",
+      "role": "internal",
+      "qualified_name": "studio_udp::EventLog::drop_oldest",
+      "linkage_name": "_ZN10studio_udp8EventLog11drop_oldestEv",
+      "source_path": "gameserver/src/event_log.hpp",
+      "start_line": 70,
+      "end_line": 74,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 520 bytes.",
+          "lean_expr": "writable(this_, 520) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "log-storage"
+          ]
+        },
+        {
+          "precondition_id": "log-used",
+          "statement": "Every byte of the log is set and at most 512 bytes of it are in use.",
+          "lean_expr": "plain(this_, 512) ∧ initialized(this_ + 512, 8) ∧ u64(this_ + 512) ≤ 512",
+          "assumption_ids": [
+            "log-used"
+          ]
+        },
+        {
+          "precondition_id": "oldest",
+          "statement": "At least 269 bytes are in use, and the first byte is from 4 to 244.",
+          "lean_expr": "269 ≤ u64(this_ + 512) ∧ 4 ≤ u8(this_) ∧ u8(this_) ≤ 244",
+          "assumption_ids": [
+            "oldest-entry"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.EventLog.put:715ea80bbf",
+      "role": "internal",
+      "qualified_name": "studio_udp::EventLog::put",
+      "linkage_name": "_ZN10studio_udp8EventLog3putEh",
+      "source_path": "gameserver/src/event_log.hpp",
+      "start_line": 68,
+      "end_line": 68,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 520 bytes.",
+          "lean_expr": "writable(this_, 520) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "log-storage"
+          ]
+        },
+        {
+          "precondition_id": "log-used",
+          "statement": "Every byte of the log is set and at most 512 bytes of it are in use.",
+          "lean_expr": "plain(this_, 512) ∧ initialized(this_ + 512, 8) ∧ u64(this_ + 512) ≤ 512",
+          "assumption_ids": [
+            "log-used"
+          ]
+        },
+        {
+          "precondition_id": "room",
+          "statement": "At least one of the 512 bytes is free.",
+          "lean_expr": "u64(this_ + 512) < 512",
+          "assumption_ids": [
+            "log-room"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.EventLog.append:f5afed3a3e",
+      "role": "entry",
+      "qualified_name": "studio_udp::EventLog::append",
+      "linkage_name": "_ZN10studio_udp8EventLog6appendEhtRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+      "source_path": "gameserver/src/event_log.hpp",
+      "start_line": 34,
+      "end_line": 47,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 520 bytes.",
+          "lean_expr": "writable(this_, 520) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "log-storage"
+          ]
+        },
+        {
+          "precondition_id": "log-used",
+          "statement": "Every byte of the log is set and at most 512 bytes of it are in use.",
+          "lean_expr": "plain(this_, 512) ∧ initialized(this_ + 512, 8) ∧ u64(this_ + 512) ≤ 512",
+          "assumption_ids": [
+            "log-used"
+          ]
+        },
+        {
+          "precondition_id": "whole-entries",
+          "statement": "The bytes in use are whole entries without gaps, each of which starts with its own length from 4 to 244. No expression can say this.",
+          "lean_expr": null,
+          "assumption_ids": [
+            "log-history"
+          ]
+        },
+        {
+          "precondition_id": "kind",
+          "statement": "kind is from 0 to 3.",
+          "lean_expr": "kind.toNat ≤ 3",
+          "assumption_ids": [
+            "event-kind"
+          ]
+        },
+        {
+          "precondition_id": "text",
+          "statement": "text is a live std::string of fewer than 65535 bytes.",
+          "lean_expr": "aligned(text, 8) ∧ u64(text + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(text), u64(text + 8) + 1) ∧ u64(text + 8) < 65535",
+          "assumption_ids": [
+            "event-text"
+          ]
+        },
+        {
+          "precondition_id": "separate",
+          "statement": "The log and the text do not overlap.",
+          "lean_expr": "separate(this_, 520, text, 32) ∧ separate(this_, 520, ptr(text), u64(text + 8) + 1)",
+          "assumption_ids": [
+            "event-text-apart"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.EventLog.EventLog:70bd6028b8",
+      "role": "internal",
+      "qualified_name": "studio_udp::EventLog::EventLog",
+      "linkage_name": "_ZN10studio_udp8EventLogC2Ev",
+      "source_path": "gameserver/src/event_log.hpp",
+      "start_line": 32,
+      "end_line": 77,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 520 bytes.",
+          "lean_expr": "writable(this_, 520) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "log-storage"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.EventLog.used:16396a694b",
+      "role": "internal",
+      "qualified_name": "studio_udp::EventLog::used",
+      "linkage_name": "_ZNK10studio_udp8EventLog4usedEv",
+      "source_path": "gameserver/src/event_log.hpp",
+      "start_line": 65,
+      "end_line": 65,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 520 bytes.",
+          "lean_expr": "writable(this_, 520) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "log-storage"
+          ]
+        },
+        {
+          "precondition_id": "log-used",
+          "statement": "Every byte of the log is set and at most 512 bytes of it are in use.",
+          "lean_expr": "plain(this_, 512) ∧ initialized(this_ + 512, 8) ∧ u64(this_ + 512) ≤ 512",
+          "assumption_ids": [
+            "log-used"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "studio_udp.EventLog.records:e8d43556dc",
+      "role": "internal",
+      "qualified_name": "studio_udp::EventLog::records",
+      "linkage_name": "_ZNK10studio_udp8EventLog7recordsEv",
+      "source_path": "gameserver/src/event_log.hpp",
+      "start_line": 49,
+      "end_line": 63,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "this_ is a live, aligned object of 520 bytes.",
+          "lean_expr": "writable(this_, 520) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "log-storage"
+          ]
+        },
+        {
+          "precondition_id": "log-used",
+          "statement": "Every byte of the log is set and at most 512 bytes of it are in use.",
+          "lean_expr": "plain(this_, 512) ∧ initialized(this_ + 512, 8) ∧ u64(this_ + 512) ≤ 512",
+          "assumption_ids": [
+            "log-used"
+          ]
+        },
+        {
+          "precondition_id": "whole-entries",
+          "statement": "The bytes in use are whole entries without gaps, each of which starts with its own length from 4 to 244. No expression can say this.",
+          "lean_expr": null,
+          "assumption_ids": [
+            "log-history"
+          ]
+        },
+        {
+          "precondition_id": "result",
+          "statement": "agg_result is live, aligned storage of 24 bytes for the returned list, apart from the log.",
+          "lean_expr": "writable(agg_result, 24) ∧ aligned(agg_result, 8) ∧ separate(agg_result, 24, this_, 520)",
+          "assumption_ids": [
+            "records-result"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "records-memory"
+          ]
+        }
+      ]
+    }
+  ],
+  "interfaces": [
+    {
+      "interface_id": "game-port",
+      "description": "One datagram on the UDP game port. main passes it to handle_datagram, which decodes its JSON text, and SessionTools::handle passes values from it on. Any host that can reach the port chooses them.",
+      "calls": []
+    }
+  ],
+  "assumptions": [
+    {
+      "assumption_id": "log-storage",
+      "kind": "caller_obligation",
+      "statement": "this_ is a live, aligned EventLog, 520 bytes in the analysed build. The only one is a member of SessionTools, which is a member of the server object, a local variable of main.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools and main",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 520) ∧ aligned(this_, 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: class SessionTools, events_",
+        "gameserver/src/udp_server.cpp: main, server"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp8EventLog11drop_oldestEv",
+          "sha256": "28d69953040f3de369fa025a4bcd4889b3ff4b7726cc6c63feb429de9d55d011"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp8EventLog3putEh",
+          "sha256": "41581b06bc20ae2929357f7aac2128c4c19a29d4f6b8fe2d43781e1502ab1e3d"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp8EventLog6appendEhtRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "06bca963dead6e5d1236f3c5572bbc4894b477753939a95cb3173e8a2472c589"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp8EventLogC2Ev",
+          "sha256": "55b8ed9bf3cfc8959c879c0eb328ef4ed25c08b7f07af64d71fc6b12983a003d"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK10studio_udp8EventLog4usedEv",
+          "sha256": "ef69de4822a7c4d8b3672dc119ec1511d95323f61a25ba81c53a511b2ef37c2a"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK10studio_udp8EventLog7recordsEv",
+          "sha256": "408674e89fd0639bb1901c6f3dbc6e010a11f9abdd3ce2774bc72f871d9c7cb1"
+        }
+      ]
+    },
+    {
+      "assumption_id": "log-used",
+      "kind": "data_invariant",
+      "statement": "Between calls, every byte of the log is set and at most 512 bytes of it are in use. The 512 bytes come first and the number of bytes in use, 8 bytes, follows them in the analysed build. A new log has 512 zero bytes and none in use. append makes room before it adds an entry, put adds one byte, and drop_oldest takes the first entry away.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "EventLog: append, put and drop_oldest are its only functions that change it",
+      "formal_role": "hypothesis",
+      "lean_expr": "plain(this_, 512) ∧ initialized(this_ + 512, 8) ∧ u64(this_ + 512) ≤ 512",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/event_log.hpp: class EventLog"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp8EventLog6appendEhtRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "de3bf270c740e7126381ff343e1f366ac485b596a1c033040671b375e4f2e502"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp8EventLogC2Ev",
+          "sha256": "7c1ed0ce44f1d629eb72bb965dd143a093d8a1107e1fa40775ef48c29571e377"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::EventLog"
+        ],
+        "established_by": [
+          "studio_udp.EventLog.EventLog:70bd6028b8"
+        ],
+        "kept_by": [
+          "studio_udp.EventLog.append:f5afed3a3e",
+          "studio_udp.EventLog.put:715ea80bbf",
+          "studio_udp.EventLog.drop_oldest:4740abc32f",
+          "studio_udp.EventLog.used:16396a694b",
+          "studio_udp.EventLog.records:e8d43556dc"
+        ],
+        "ended_by": [],
+        "wordings": []
+      }
+    },
+    {
+      "assumption_id": "log-history",
+      "kind": "caller_obligation",
+      "statement": "The log was empty when it was made, and only earlier calls of append have changed it since. So the bytes in use are whole entries, one after the other without a gap. Each entry starts with its own length in bytes, which is from 4 to 244. No expression can say this, because the place of an entry depends on the lengths of all entries before it.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools, which uses its log only through append, records and used",
+      "formal_role": "ambient",
+      "lean_expr": null,
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/event_log.hpp: EventLog::append, EventLog::put, EventLog::drop_oldest",
+        "gameserver/src/session_tools.hpp: class SessionTools, events_"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp8EventLog6appendEhtRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "06bca963dead6e5d1236f3c5572bbc4894b477753939a95cb3173e8a2472c589"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK10studio_udp8EventLog7recordsEv",
+          "sha256": "408674e89fd0639bb1901c6f3dbc6e010a11f9abdd3ce2774bc72f871d9c7cb1"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp8EventLog6appendEhtRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "de3bf270c740e7126381ff343e1f366ac485b596a1c033040671b375e4f2e502"
+        }
+      ]
+    },
+    {
+      "assumption_id": "log-room",
+      "kind": "caller_obligation",
+      "statement": "At least one of the 512 bytes is free. append first removes entries until the whole new entry fits, and then calls put once for each of its bytes.",
+      "guarantor": "caller",
+      "guarantor_detail": "EventLog::append",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(this_ + 512) < 512",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/event_log.hpp: EventLog::append"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp8EventLog3putEh",
+          "sha256": "41581b06bc20ae2929357f7aac2128c4c19a29d4f6b8fe2d43781e1502ab1e3d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "oldest-entry",
+      "kind": "caller_obligation",
+      "statement": "At least 269 bytes are in use, and the first byte is from 4 to 244. append makes this call only while the bytes in use and the new entry together exceed 512, and an entry has at most 244 bytes. The first byte is the length of the oldest entry, which append wrote as 4 plus a text length of at most 240.",
+      "guarantor": "caller",
+      "guarantor_detail": "EventLog::append",
+      "formal_role": "hypothesis",
+      "lean_expr": "269 ≤ u64(this_ + 512) ∧ 4 ≤ u8(this_) ∧ u8(this_) ≤ 244",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/event_log.hpp: EventLog::append, clip_length"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp8EventLog11drop_oldestEv",
+          "sha256": "28d69953040f3de369fa025a4bcd4889b3ff4b7726cc6c63feb429de9d55d011"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp8EventLog6appendEhtRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "de3bf270c740e7126381ff343e1f366ac485b596a1c033040671b375e4f2e502"
+        }
+      ]
+    },
+    {
+      "assumption_id": "event-kind",
+      "kind": "caller_obligation",
+      "statement": "kind is from 0 to 3. SessionTools::note passes on one of the four values of EventKind, which its callers name.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::note, on_squad, on_event_log, on_spectate and on_ballot",
+      "formal_role": "hypothesis",
+      "lean_expr": "kind.toNat ≤ 3",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::note",
+        "gameserver/src/session_tools.hpp: enum EventKind"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp8EventLog6appendEhtRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "5a55e4f124e774e345ccdcec12a4f04d34a157fe8adb98dda5405323fda09164"
+        }
+      ]
+    },
+    {
+      "assumption_id": "event-text",
+      "kind": "caller_obligation",
+      "statement": "text is a live std::string of fewer than 65535 bytes. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. The client chooses the texts, and a caller at most joins two texts of the same request or adds a fixed word that is shorter than the JSON text around the value. It comes from the JSON text of one datagram, which main receives into 65535 bytes, and decoding a JSON string never makes it longer.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::note, on_squad, on_event_log, on_spectate and on_ballot",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(text, 8) ∧ u64(text + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(text), u64(text + 8) + 1) ∧ u64(text + 8) < 65535",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::note, on_squad, on_event_log, on_spectate, on_ballot",
+        "gameserver/src/udp_server.cpp: main, recv_buf",
+        "gameserver/src/session_tools.hpp: field_text"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp11clip_lengthERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEm",
+          "sha256": "821e6c26b1c86d56df77f8d6df7297bd1437f119139c41ccf6520dccf149100d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp8EventLog6appendEhtRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "5a55e4f124e774e345ccdcec12a4f04d34a157fe8adb98dda5405323fda09164"
+        }
+      ]
+    },
+    {
+      "assumption_id": "event-text-apart",
+      "kind": "caller_obligation",
+      "statement": "The log and the text do not overlap. The text is a local value of the caller, and the log is a member of SessionTools.",
+      "guarantor": "caller",
+      "guarantor_detail": "SessionTools::note and its callers",
+      "formal_role": "hypothesis",
+      "lean_expr": "separate(this_, 520, text, 32) ∧ separate(this_, 520, ptr(text), u64(text + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/session_tools.hpp: SessionTools::note, on_squad, on_event_log, on_spectate, on_ballot"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp8EventLog6appendEhtRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "5a55e4f124e774e345ccdcec12a4f04d34a157fe8adb98dda5405323fda09164"
+        }
+      ]
+    },
+    {
+      "assumption_id": "clip-limit",
+      "kind": "caller_obligation",
+      "statement": "limit is 240 or 512. append passes the constant kMaxEventText and on_spectate the constant kMaxFeedFrameText.",
+      "guarantor": "caller",
+      "guarantor_detail": "EventLog::append and SessionTools::on_spectate",
+      "formal_role": "hypothesis",
+      "lean_expr": "limit.toNat = 240 ∨ limit.toNat = 512",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/event_log.hpp: kMaxEventText, EventLog::append",
+        "gameserver/src/session_tools.hpp: kMaxFeedFrameText, SessionTools::on_spectate"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp11clip_lengthERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEm",
+          "sha256": "3acf5def98226e33e3b1c7adae712b844c9ea0f44fd4271aea26b1201511b18a"
+        }
+      ]
+    },
+    {
+      "assumption_id": "record-storage",
+      "kind": "caller_obligation",
+      "statement": "this_ is live, aligned storage for one EventRecord, 40 bytes in the analysed build. It is a local variable of records or one place in the storage of the std::vector that records returns.",
+      "guarantor": "caller",
+      "guarantor_detail": "EventLog::records and the std::vector code of the C++ library",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 40) ∧ aligned(this_, 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/event_log.hpp: struct EventRecord, EventLog::records",
+        "libstdc++ of GCC 13, bits/stl_vector.h and bits/vector.tcc"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp11EventRecordC2EOS0_",
+          "sha256": "3fdc060fbc9a50c81c82d9654d24a6b4783abd078d9943648bc1983fd454d9ba"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp11EventRecordC2ERKS0_",
+          "sha256": "38ded7a41eb34011048c9c9b6b736bf4f65da440c4632bf24b67d0e5b292da68"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp11EventRecordC2Ev",
+          "sha256": "87046bd46362f617111da1a1e97e1f0823548b04a61f41ebafec6b5086a8c2e6"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp11EventRecordD2Ev",
+          "sha256": "716f330c88d913e77038a4cc41552347dc1268e391ed3b0c0557fac04cab3ceb"
+        }
+      ]
+    },
+    {
+      "assumption_id": "record-text",
+      "kind": "data_invariant",
+      "statement": "Between calls, the text of an EventRecord is live and has at most 240 bytes. Such a text is stored either inside its object, which has room for 15 bytes, or in a block of its own from operator new that has room for exactly the capacity and a terminator. A new record has an empty text, and a copy has the text of its source. records fills in a text of at most 240 bytes, because no entry of the log is longer.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "EventRecord and EventLog::records, which writes its members",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(this_ + 16) < 241 ∧ plain(ptr(this_ + 8), u64(this_ + 16) + 1) ∧ ((ptr(this_ + 8) = this_ + 24 ∧ u64(this_ + 16) ≤ 15) ∨ (from_new(ptr(this_ + 8)) ∧ writable(ptr(this_ + 8), u64(this_ + 24) + 1) ∧ ¬ writable(ptr(this_ + 8), u64(this_ + 24) + 2)))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/event_log.hpp: struct EventRecord, EventLog::records",
+        "libstdc++ of GCC 13, bits/basic_string.h"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp11EventRecordC2EOS0_",
+          "sha256": "d3dec42dfd1a60a23d2f05b0e4e3588194a582ecc1aa9f4254fdf52c3f0badfe"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp11EventRecordC2ERKS0_",
+          "sha256": "3fa1525b27016e49a3e76b016880fef9b69c49a4e039bb5c96eed060c28e9b48"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp11EventRecordC2Ev",
+          "sha256": "dd903251b2f8e7e66b8ec9574925d944223137e1a0425e6c8257eab1077fb849"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp11EventRecordD2Ev",
+          "sha256": "19103f71c1bfd769aa9c7f93b66b2415e86d5366f8296f561de28e0e92606434"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::EventRecord",
+          "studio_udp::EventLog"
+        ],
+        "established_by": [
+          "studio_udp.EventRecord.EventRecord:2fd62548a1",
+          "studio_udp.EventRecord.EventRecord:638da9de8a",
+          "studio_udp.EventRecord.EventRecord:28ed675284"
+        ],
+        "kept_by": [],
+        "ended_by": [
+          "studio_udp.EventRecord.-EventRecord:a5fde2c2ea"
+        ],
+        "wordings": []
+      }
+    },
+    {
+      "assumption_id": "record-to-copy",
+      "kind": "caller_obligation",
+      "statement": "x0 is a live EventRecord whose members are set and whose text has at most 240 bytes. records passes its local variable, which it has just filled from one entry of the log.",
+      "guarantor": "caller",
+      "guarantor_detail": "EventLog::records and the std::vector code of the C++ library",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(x0, 40) ∧ aligned(x0, 8) ∧ initialized(x0, 1) ∧ initialized(x0 + 2, 2) ∧ u64(x0 + 16) < 241 ∧ plain(ptr(x0 + 8), u64(x0 + 16) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/event_log.hpp: EventLog::records",
+        "libstdc++ of GCC 13, bits/stl_vector.h and bits/vector.tcc"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp11EventRecordC2ERKS0_",
+          "sha256": "38ded7a41eb34011048c9c9b6b736bf4f65da440c4632bf24b67d0e5b292da68"
+        }
+      ]
+    },
+    {
+      "assumption_id": "record-copy-apart",
+      "kind": "caller_obligation",
+      "statement": "The new record overlaps neither the source nor its text. The new record is a free place in the storage of the std::vector.",
+      "guarantor": "caller",
+      "guarantor_detail": "EventLog::records and the std::vector code of the C++ library",
+      "formal_role": "hypothesis",
+      "lean_expr": "separate(this_, 40, x0, 40) ∧ separate(this_, 40, ptr(x0 + 8), u64(x0 + 16) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/event_log.hpp: EventLog::records",
+        "libstdc++ of GCC 13, bits/stl_vector.h and bits/vector.tcc"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp11EventRecordC2ERKS0_",
+          "sha256": "38ded7a41eb34011048c9c9b6b736bf4f65da440c4632bf24b67d0e5b292da68"
+        }
+      ]
+    },
+    {
+      "assumption_id": "record-memory",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. The copy needs one block of at most 241 bytes. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and no deployment file sets a limit that would change this.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "The C++ library's allocator on Linux",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/event_log.hpp: struct EventRecord",
+        "deploy/k8s/gameserver.yaml",
+        "compose.yaml"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp11EventRecordC2ERKS0_",
+          "sha256": "3fa1525b27016e49a3e76b016880fef9b69c49a4e039bb5c96eed060c28e9b48"
+        }
+      ]
+    },
+    {
+      "assumption_id": "record-to-move",
+      "kind": "caller_obligation",
+      "statement": "x0 is a live EventRecord whose members are set and whose text has at most 240 bytes. Such a text is stored either inside its object, which has room for 15 bytes, or in a block of its own from operator new that has room for exactly the capacity and a terminator. It is a record in the old storage of the std::vector, which moves its records when it needs more room.",
+      "guarantor": "caller",
+      "guarantor_detail": "The std::vector code of the C++ library, for EventLog::records",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(x0, 40) ∧ aligned(x0, 8) ∧ initialized(x0, 1) ∧ initialized(x0 + 2, 2) ∧ u64(x0 + 16) < 241 ∧ plain(ptr(x0 + 8), u64(x0 + 16) + 1) ∧ ((ptr(x0 + 8) = x0 + 24 ∧ u64(x0 + 16) ≤ 15) ∨ (from_new(ptr(x0 + 8)) ∧ writable(ptr(x0 + 8), u64(x0 + 24) + 1) ∧ ¬ writable(ptr(x0 + 8), u64(x0 + 24) + 2)))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/event_log.hpp: EventLog::records",
+        "libstdc++ of GCC 13, bits/stl_vector.h and bits/vector.tcc",
+        "libstdc++ of GCC 13, bits/basic_string.h"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp11EventRecordC2EOS0_",
+          "sha256": "3fdc060fbc9a50c81c82d9654d24a6b4783abd078d9943648bc1983fd454d9ba"
+        }
+      ]
+    },
+    {
+      "assumption_id": "record-move-apart",
+      "kind": "caller_obligation",
+      "statement": "The new record overlaps neither the source nor its text. The std::vector moves its records into new storage.",
+      "guarantor": "caller",
+      "guarantor_detail": "The std::vector code of the C++ library, for EventLog::records",
+      "formal_role": "hypothesis",
+      "lean_expr": "separate(this_, 40, x0, 40) ∧ separate(this_, 40, ptr(x0 + 8), u64(x0 + 16) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/event_log.hpp: EventLog::records",
+        "libstdc++ of GCC 13, bits/stl_vector.h and bits/vector.tcc"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp11EventRecordC2EOS0_",
+          "sha256": "3fdc060fbc9a50c81c82d9654d24a6b4783abd078d9943648bc1983fd454d9ba"
+        }
+      ]
+    },
+    {
+      "assumption_id": "records-result",
+      "kind": "caller_obligation",
+      "statement": "agg_result is live, aligned storage that the compiler reserves in the caller for this one result. It is not part of the log.",
+      "guarantor": "caller",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(agg_result, 24) ∧ aligned(agg_result, 8) ∧ separate(agg_result, 24, this_, 520)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/event_log.hpp: EventLog::records",
+        "gameserver/src/session_tools.hpp: SessionTools::on_event_log"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK10studio_udp8EventLog7recordsEv",
+          "sha256": "408674e89fd0639bb1901c6f3dbc6e010a11f9abdd3ce2774bc72f871d9c7cb1"
+        }
+      ]
+    },
+    {
+      "assumption_id": "records-memory",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. The list has at most 128 records of 40 bytes, each with a text of at most 240 bytes. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and no deployment file sets a limit that would change this.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "The C++ library's allocator on Linux",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/event_log.hpp: EventLog::records",
+        "deploy/k8s/gameserver.yaml",
+        "compose.yaml"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK10studio_udp8EventLog7recordsEv",
+          "sha256": "472fa82f2612db3e1b0e288339aed7cdd56c4c92cbfa2bdcd4c12bd96278a9f1"
+        }
+      ]
+    }
+  ],
+  "exclusions": [
+    {
+      "subject": "the build that was analysed",
+      "reason": "The models come from an unoptimised debug build with Clang 18 for x86-64 Linux and the stand-in JSON library in third_party/studio_compat. gameserver/Dockerfile builds the server that is deployed on Ubuntu 20.04 with GCC, the Release setting and the nlohmann-json3-dev package. A result holds for the analysed build. It does not carry over by itself to the deployed one, whose compiler, optimisation, JSON library and object sizes differ."
+    }
+  ],
+  "differences": [
+    {
+      "difference_id": "json-library",
+      "analysed": "A small replacement for nlohmann-json from third_party/studio_compat. Its values have other sizes and another layout, and its strings end at the first zero byte.",
+      "deployed": "gameserver/Dockerfile builds the server with the nlohmann-json3-dev package of Ubuntu 20.04.",
+      "assumptions": [],
+      "source_paths": [
+        "third_party/studio_compat"
+      ]
+    },
+    {
+      "difference_id": "compiler",
+      "analysed": "Clang 18 without optimisation and the C++ library of GCC 13 on x86-64 Linux.",
+      "deployed": "gameserver/Dockerfile builds the server on Ubuntu 20.04 with the GCC and the C++ library of that system, the Release setting and -O2.",
+      "assumptions": [],
+      "source_paths": []
+    }
+  ],
+  "programs": [
+    {
+      "program_id": "studio-udp-server",
+      "main_path": "gameserver/src/udp_server.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    }
+  ]
+}

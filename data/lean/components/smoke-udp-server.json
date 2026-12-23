@@ -175,8 +175,8 @@
         },
         {
           "precondition_id": "sessions-id",
-          "statement": "The ID of the session at the root is its key.",
-          "lean_expr": "1 ≤ u64(this_ + 128) → u64(ptr(this_ + 104) + 40) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 32), u64(ptr(this_ + 104) + 40) + 1) ∧ u64(ptr(this_ + 104) + 72) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 64), u64(ptr(this_ + 104) + 72) + 1) ∧ 1 ≤ u64(ptr(this_ + 104) + 40) ∧ u64(ptr(this_ + 104) + 72) = u64(ptr(this_ + 104) + 40) ∧ same(ptr(ptr(this_ + 104) + 64), ptr(ptr(this_ + 104) + 32), u64(ptr(this_ + 104) + 40))",
+          "statement": "The session at the root has a key, and its ID is empty or that key.",
+          "lean_expr": "1 ≤ u64(this_ + 128) → u64(ptr(this_ + 104) + 40) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 32), u64(ptr(this_ + 104) + 40) + 1) ∧ u64(ptr(this_ + 104) + 72) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 64), u64(ptr(this_ + 104) + 72) + 1) ∧ 1 ≤ u64(ptr(this_ + 104) + 40) ∧ (u64(ptr(this_ + 104) + 72) = 0 ∨ (u64(ptr(this_ + 104) + 72) = u64(ptr(this_ + 104) + 40) ∧ same(ptr(ptr(this_ + 104) + 64), ptr(ptr(this_ + 104) + 32), u64(ptr(this_ + 104) + 40))))",
           "assumption_ids": [
             "sessions-id"
           ]
@@ -364,6 +364,42 @@
           "assumption_ids": [
             "request-apart"
           ]
+        },
+        {
+          "precondition_id": "decoded-text",
+          "statement": "The texts at the root of the request contain no zero byte.",
+          "lean_expr": "1 ≤ u64(req + 128) → terminated(ptr(ptr(req + 104) + 32)) ∧ strlen(ptr(ptr(req + 104) + 32)) = u64(ptr(req + 104) + 32 + 8) ∧ terminated(ptr(ptr(req + 104) + 96)) ∧ strlen(ptr(ptr(req + 104) + 96)) = u64(ptr(req + 104) + 96 + 8)",
+          "assumption_ids": [
+            "request-decoded-text"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "session-decoded-text",
+          "statement": "The key, ID, display tag, build, camera preset and peer address of the session at the root contain no zero byte.",
+          "lean_expr": "1 ≤ u64(this_ + 128) → terminated(ptr(ptr(this_ + 104) + 32)) ∧ strlen(ptr(ptr(this_ + 104) + 32)) = u64(ptr(this_ + 104) + 32 + 8) ∧ terminated(ptr(ptr(this_ + 104) + 64)) ∧ strlen(ptr(ptr(this_ + 104) + 64)) = u64(ptr(this_ + 104) + 64 + 8) ∧ terminated(ptr(ptr(this_ + 104) + 128)) ∧ strlen(ptr(ptr(this_ + 104) + 128)) = u64(ptr(this_ + 104) + 128 + 8) ∧ terminated(ptr(ptr(this_ + 104) + 288)) ∧ strlen(ptr(ptr(this_ + 104) + 288)) = u64(ptr(this_ + 104) + 288 + 8) ∧ terminated(ptr(ptr(this_ + 104) + 320)) ∧ strlen(ptr(ptr(this_ + 104) + 320)) = u64(ptr(this_ + 104) + 320 + 8) ∧ terminated(ptr(ptr(this_ + 104) + 480)) ∧ strlen(ptr(ptr(this_ + 104) + 480)) = u64(ptr(this_ + 104) + 480 + 8)",
+          "assumption_ids": [
+            "sessions-decoded-text"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "session-finished",
+          "statement": "ensure_session has finished for the session at the root.",
+          "lean_expr": "1 ≤ u64(this_ + 128) → u64(ptr(this_ + 104) + 72) = u64(ptr(this_ + 104) + 40) ∧ same(ptr(ptr(this_ + 104) + 64), ptr(ptr(this_ + 104) + 32), u64(ptr(this_ + 104) + 40)) ∧ 1 ≤ u64(ptr(this_ + 104) + 328) ∧ u64(ptr(this_ + 104) + 328) ≤ 53 ∧ terminated(ptr(ptr(this_ + 104) + 320)) ∧ strlen(ptr(ptr(this_ + 104) + 320)) = u64(ptr(this_ + 104) + 320 + 8)",
+          "assumption_ids": [
+            "sessions-finished"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "counters-started-low",
+          "statement": "The counters of ticks and session numbers are below 2^60.",
+          "lean_expr": "u64(this_ + 8) < 0x1000000000000000 ∧ u64(this_ + 16) < 0x1000000000000000",
+          "assumption_ids": [
+            "server-counters-low"
+          ],
+          "confirms_only": true
         }
       ]
     },
@@ -435,8 +471,8 @@
         },
         {
           "precondition_id": "sessions-id",
-          "statement": "The ID of the session at the root is its key.",
-          "lean_expr": "1 ≤ u64(this_ + 128) → u64(ptr(this_ + 104) + 40) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 32), u64(ptr(this_ + 104) + 40) + 1) ∧ u64(ptr(this_ + 104) + 72) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 64), u64(ptr(this_ + 104) + 72) + 1) ∧ 1 ≤ u64(ptr(this_ + 104) + 40) ∧ u64(ptr(this_ + 104) + 72) = u64(ptr(this_ + 104) + 40) ∧ same(ptr(ptr(this_ + 104) + 64), ptr(ptr(this_ + 104) + 32), u64(ptr(this_ + 104) + 40))",
+          "statement": "The session at the root has a key, and its ID is empty or that key.",
+          "lean_expr": "1 ≤ u64(this_ + 128) → u64(ptr(this_ + 104) + 40) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 32), u64(ptr(this_ + 104) + 40) + 1) ∧ u64(ptr(this_ + 104) + 72) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 64), u64(ptr(this_ + 104) + 72) + 1) ∧ 1 ≤ u64(ptr(this_ + 104) + 40) ∧ (u64(ptr(this_ + 104) + 72) = 0 ∨ (u64(ptr(this_ + 104) + 72) = u64(ptr(this_ + 104) + 40) ∧ same(ptr(ptr(this_ + 104) + 64), ptr(ptr(this_ + 104) + 32), u64(ptr(this_ + 104) + 40))))",
           "assumption_ids": [
             "sessions-id"
           ]
@@ -570,6 +606,42 @@
           ]
         },
         {
+          "precondition_id": "decoded-text",
+          "statement": "The texts at the root of the request contain no zero byte.",
+          "lean_expr": "1 ≤ u64(req + 128) → terminated(ptr(ptr(req + 104) + 32)) ∧ strlen(ptr(ptr(req + 104) + 32)) = u64(ptr(req + 104) + 32 + 8) ∧ terminated(ptr(ptr(req + 104) + 96)) ∧ strlen(ptr(ptr(req + 104) + 96)) = u64(ptr(req + 104) + 96 + 8)",
+          "assumption_ids": [
+            "request-decoded-text"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "session-decoded-text",
+          "statement": "The key, ID, display tag, build, camera preset and peer address of the session at the root contain no zero byte.",
+          "lean_expr": "1 ≤ u64(this_ + 128) → terminated(ptr(ptr(this_ + 104) + 32)) ∧ strlen(ptr(ptr(this_ + 104) + 32)) = u64(ptr(this_ + 104) + 32 + 8) ∧ terminated(ptr(ptr(this_ + 104) + 64)) ∧ strlen(ptr(ptr(this_ + 104) + 64)) = u64(ptr(this_ + 104) + 64 + 8) ∧ terminated(ptr(ptr(this_ + 104) + 128)) ∧ strlen(ptr(ptr(this_ + 104) + 128)) = u64(ptr(this_ + 104) + 128 + 8) ∧ terminated(ptr(ptr(this_ + 104) + 288)) ∧ strlen(ptr(ptr(this_ + 104) + 288)) = u64(ptr(this_ + 104) + 288 + 8) ∧ terminated(ptr(ptr(this_ + 104) + 320)) ∧ strlen(ptr(ptr(this_ + 104) + 320)) = u64(ptr(this_ + 104) + 320 + 8) ∧ terminated(ptr(ptr(this_ + 104) + 480)) ∧ strlen(ptr(ptr(this_ + 104) + 480)) = u64(ptr(this_ + 104) + 480 + 8)",
+          "assumption_ids": [
+            "sessions-decoded-text"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "session-finished",
+          "statement": "ensure_session has finished for the session at the root.",
+          "lean_expr": "1 ≤ u64(this_ + 128) → u64(ptr(this_ + 104) + 72) = u64(ptr(this_ + 104) + 40) ∧ same(ptr(ptr(this_ + 104) + 64), ptr(ptr(this_ + 104) + 32), u64(ptr(this_ + 104) + 40)) ∧ 1 ≤ u64(ptr(this_ + 104) + 328) ∧ u64(ptr(this_ + 104) + 328) ≤ 53 ∧ terminated(ptr(ptr(this_ + 104) + 320)) ∧ strlen(ptr(ptr(this_ + 104) + 320)) = u64(ptr(this_ + 104) + 320 + 8)",
+          "assumption_ids": [
+            "sessions-finished"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "counters-started-low",
+          "statement": "The counters of ticks and session numbers are below 2^60.",
+          "lean_expr": "u64(this_ + 8) < 0x1000000000000000 ∧ u64(this_ + 16) < 0x1000000000000000",
+          "assumption_ids": [
+            "server-counters-low"
+          ],
+          "confirms_only": true
+        },
+        {
           "precondition_id": "memory",
           "statement": "Every request for memory succeeds.",
           "lean_expr": "allocations_succeed",
@@ -647,8 +719,8 @@
         },
         {
           "precondition_id": "sessions-id",
-          "statement": "The ID of the session at the root is its key.",
-          "lean_expr": "1 ≤ u64(this_ + 128) → u64(ptr(this_ + 104) + 40) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 32), u64(ptr(this_ + 104) + 40) + 1) ∧ u64(ptr(this_ + 104) + 72) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 64), u64(ptr(this_ + 104) + 72) + 1) ∧ 1 ≤ u64(ptr(this_ + 104) + 40) ∧ u64(ptr(this_ + 104) + 72) = u64(ptr(this_ + 104) + 40) ∧ same(ptr(ptr(this_ + 104) + 64), ptr(ptr(this_ + 104) + 32), u64(ptr(this_ + 104) + 40))",
+          "statement": "The session at the root has a key, and its ID is empty or that key.",
+          "lean_expr": "1 ≤ u64(this_ + 128) → u64(ptr(this_ + 104) + 40) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 32), u64(ptr(this_ + 104) + 40) + 1) ∧ u64(ptr(this_ + 104) + 72) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 64), u64(ptr(this_ + 104) + 72) + 1) ∧ 1 ≤ u64(ptr(this_ + 104) + 40) ∧ (u64(ptr(this_ + 104) + 72) = 0 ∨ (u64(ptr(this_ + 104) + 72) = u64(ptr(this_ + 104) + 40) ∧ same(ptr(ptr(this_ + 104) + 64), ptr(ptr(this_ + 104) + 32), u64(ptr(this_ + 104) + 40))))",
           "assumption_ids": [
             "sessions-id"
           ]
@@ -870,6 +942,51 @@
           ]
         },
         {
+          "precondition_id": "decoded-text",
+          "statement": "The texts at the root of the request contain no zero byte.",
+          "lean_expr": "1 ≤ u64(req + 128) → terminated(ptr(ptr(req + 104) + 32)) ∧ strlen(ptr(ptr(req + 104) + 32)) = u64(ptr(req + 104) + 32 + 8) ∧ terminated(ptr(ptr(req + 104) + 96)) ∧ strlen(ptr(ptr(req + 104) + 96)) = u64(ptr(req + 104) + 96 + 8)",
+          "assumption_ids": [
+            "request-decoded-text"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "rig-decoded-text",
+          "statement": "The texts at the root of an object in the request contain no zero byte.",
+          "lean_expr": "(1 ≤ u64(req + 128) ∧ u32(ptr(req + 104) + 64) = 1) → (1 ≤ u64(ptr(req + 104) + 192) → terminated(ptr(ptr(ptr(req + 104) + 168) + 32)) ∧ strlen(ptr(ptr(ptr(req + 104) + 168) + 32)) = u64(ptr(ptr(req + 104) + 168) + 40) ∧ terminated(ptr(ptr(ptr(req + 104) + 168) + 96)) ∧ strlen(ptr(ptr(ptr(req + 104) + 168) + 96)) = u64(ptr(ptr(req + 104) + 168) + 104))",
+          "assumption_ids": [
+            "rig-decoded-text"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "session-decoded-text",
+          "statement": "The key, ID, display tag, build, camera preset and peer address of the session at the root contain no zero byte.",
+          "lean_expr": "1 ≤ u64(this_ + 128) → terminated(ptr(ptr(this_ + 104) + 32)) ∧ strlen(ptr(ptr(this_ + 104) + 32)) = u64(ptr(this_ + 104) + 32 + 8) ∧ terminated(ptr(ptr(this_ + 104) + 64)) ∧ strlen(ptr(ptr(this_ + 104) + 64)) = u64(ptr(this_ + 104) + 64 + 8) ∧ terminated(ptr(ptr(this_ + 104) + 128)) ∧ strlen(ptr(ptr(this_ + 104) + 128)) = u64(ptr(this_ + 104) + 128 + 8) ∧ terminated(ptr(ptr(this_ + 104) + 288)) ∧ strlen(ptr(ptr(this_ + 104) + 288)) = u64(ptr(this_ + 104) + 288 + 8) ∧ terminated(ptr(ptr(this_ + 104) + 320)) ∧ strlen(ptr(ptr(this_ + 104) + 320)) = u64(ptr(this_ + 104) + 320 + 8) ∧ terminated(ptr(ptr(this_ + 104) + 480)) ∧ strlen(ptr(ptr(this_ + 104) + 480)) = u64(ptr(this_ + 104) + 480 + 8)",
+          "assumption_ids": [
+            "sessions-decoded-text"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "session-finished",
+          "statement": "ensure_session has finished for the session at the root.",
+          "lean_expr": "1 ≤ u64(this_ + 128) → u64(ptr(this_ + 104) + 72) = u64(ptr(this_ + 104) + 40) ∧ same(ptr(ptr(this_ + 104) + 64), ptr(ptr(this_ + 104) + 32), u64(ptr(this_ + 104) + 40)) ∧ 1 ≤ u64(ptr(this_ + 104) + 328) ∧ u64(ptr(this_ + 104) + 328) ≤ 53 ∧ terminated(ptr(ptr(this_ + 104) + 320)) ∧ strlen(ptr(ptr(this_ + 104) + 320)) = u64(ptr(this_ + 104) + 320 + 8)",
+          "assumption_ids": [
+            "sessions-finished"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "counters-started-low",
+          "statement": "The counters of ticks and session numbers are below 2^60.",
+          "lean_expr": "u64(this_ + 8) < 0x1000000000000000 ∧ u64(this_ + 16) < 0x1000000000000000",
+          "assumption_ids": [
+            "server-counters-low"
+          ],
+          "confirms_only": true
+        },
+        {
           "precondition_id": "memory",
           "statement": "Every request for memory succeeds.",
           "lean_expr": "allocations_succeed",
@@ -947,8 +1064,8 @@
         },
         {
           "precondition_id": "sessions-id",
-          "statement": "The ID of the session at the root is its key.",
-          "lean_expr": "1 ≤ u64(this_ + 128) → u64(ptr(this_ + 104) + 40) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 32), u64(ptr(this_ + 104) + 40) + 1) ∧ u64(ptr(this_ + 104) + 72) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 64), u64(ptr(this_ + 104) + 72) + 1) ∧ 1 ≤ u64(ptr(this_ + 104) + 40) ∧ u64(ptr(this_ + 104) + 72) = u64(ptr(this_ + 104) + 40) ∧ same(ptr(ptr(this_ + 104) + 64), ptr(ptr(this_ + 104) + 32), u64(ptr(this_ + 104) + 40))",
+          "statement": "The session at the root has a key, and its ID is empty or that key.",
+          "lean_expr": "1 ≤ u64(this_ + 128) → u64(ptr(this_ + 104) + 40) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 32), u64(ptr(this_ + 104) + 40) + 1) ∧ u64(ptr(this_ + 104) + 72) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 64), u64(ptr(this_ + 104) + 72) + 1) ∧ 1 ≤ u64(ptr(this_ + 104) + 40) ∧ (u64(ptr(this_ + 104) + 72) = 0 ∨ (u64(ptr(this_ + 104) + 72) = u64(ptr(this_ + 104) + 40) ∧ same(ptr(ptr(this_ + 104) + 64), ptr(ptr(this_ + 104) + 32), u64(ptr(this_ + 104) + 40))))",
           "assumption_ids": [
             "sessions-id"
           ]
@@ -1106,6 +1223,42 @@
           ]
         },
         {
+          "precondition_id": "decoded-text",
+          "statement": "The texts at the root of the request contain no zero byte.",
+          "lean_expr": "1 ≤ u64(req + 128) → terminated(ptr(ptr(req + 104) + 32)) ∧ strlen(ptr(ptr(req + 104) + 32)) = u64(ptr(req + 104) + 32 + 8) ∧ terminated(ptr(ptr(req + 104) + 96)) ∧ strlen(ptr(ptr(req + 104) + 96)) = u64(ptr(req + 104) + 96 + 8)",
+          "assumption_ids": [
+            "request-decoded-text"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "session-decoded-text",
+          "statement": "The key, ID, display tag, build, camera preset and peer address of the session at the root contain no zero byte.",
+          "lean_expr": "1 ≤ u64(this_ + 128) → terminated(ptr(ptr(this_ + 104) + 32)) ∧ strlen(ptr(ptr(this_ + 104) + 32)) = u64(ptr(this_ + 104) + 32 + 8) ∧ terminated(ptr(ptr(this_ + 104) + 64)) ∧ strlen(ptr(ptr(this_ + 104) + 64)) = u64(ptr(this_ + 104) + 64 + 8) ∧ terminated(ptr(ptr(this_ + 104) + 128)) ∧ strlen(ptr(ptr(this_ + 104) + 128)) = u64(ptr(this_ + 104) + 128 + 8) ∧ terminated(ptr(ptr(this_ + 104) + 288)) ∧ strlen(ptr(ptr(this_ + 104) + 288)) = u64(ptr(this_ + 104) + 288 + 8) ∧ terminated(ptr(ptr(this_ + 104) + 320)) ∧ strlen(ptr(ptr(this_ + 104) + 320)) = u64(ptr(this_ + 104) + 320 + 8) ∧ terminated(ptr(ptr(this_ + 104) + 480)) ∧ strlen(ptr(ptr(this_ + 104) + 480)) = u64(ptr(this_ + 104) + 480 + 8)",
+          "assumption_ids": [
+            "sessions-decoded-text"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "session-finished",
+          "statement": "ensure_session has finished for the session at the root.",
+          "lean_expr": "1 ≤ u64(this_ + 128) → u64(ptr(this_ + 104) + 72) = u64(ptr(this_ + 104) + 40) ∧ same(ptr(ptr(this_ + 104) + 64), ptr(ptr(this_ + 104) + 32), u64(ptr(this_ + 104) + 40)) ∧ 1 ≤ u64(ptr(this_ + 104) + 328) ∧ u64(ptr(this_ + 104) + 328) ≤ 53 ∧ terminated(ptr(ptr(this_ + 104) + 320)) ∧ strlen(ptr(ptr(this_ + 104) + 320)) = u64(ptr(this_ + 104) + 320 + 8)",
+          "assumption_ids": [
+            "sessions-finished"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "counters-started-low",
+          "statement": "The counters of ticks and session numbers are below 2^60.",
+          "lean_expr": "u64(this_ + 8) < 0x1000000000000000 ∧ u64(this_ + 16) < 0x1000000000000000",
+          "assumption_ids": [
+            "server-counters-low"
+          ],
+          "confirms_only": true
+        },
+        {
           "precondition_id": "memory",
           "statement": "Every request for memory succeeds.",
           "lean_expr": "allocations_succeed",
@@ -1183,8 +1336,8 @@
         },
         {
           "precondition_id": "sessions-id",
-          "statement": "The ID of the session at the root is its key.",
-          "lean_expr": "1 ≤ u64(this_ + 128) → u64(ptr(this_ + 104) + 40) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 32), u64(ptr(this_ + 104) + 40) + 1) ∧ u64(ptr(this_ + 104) + 72) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 64), u64(ptr(this_ + 104) + 72) + 1) ∧ 1 ≤ u64(ptr(this_ + 104) + 40) ∧ u64(ptr(this_ + 104) + 72) = u64(ptr(this_ + 104) + 40) ∧ same(ptr(ptr(this_ + 104) + 64), ptr(ptr(this_ + 104) + 32), u64(ptr(this_ + 104) + 40))",
+          "statement": "The session at the root has a key, and its ID is empty or that key.",
+          "lean_expr": "1 ≤ u64(this_ + 128) → u64(ptr(this_ + 104) + 40) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 32), u64(ptr(this_ + 104) + 40) + 1) ∧ u64(ptr(this_ + 104) + 72) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 64), u64(ptr(this_ + 104) + 72) + 1) ∧ 1 ≤ u64(ptr(this_ + 104) + 40) ∧ (u64(ptr(this_ + 104) + 72) = 0 ∨ (u64(ptr(this_ + 104) + 72) = u64(ptr(this_ + 104) + 40) ∧ same(ptr(ptr(this_ + 104) + 64), ptr(ptr(this_ + 104) + 32), u64(ptr(this_ + 104) + 40))))",
           "assumption_ids": [
             "sessions-id"
           ]
@@ -1358,6 +1511,42 @@
           ]
         },
         {
+          "precondition_id": "decoded-text",
+          "statement": "The texts at the root of the request contain no zero byte.",
+          "lean_expr": "1 ≤ u64(req + 128) → terminated(ptr(ptr(req + 104) + 32)) ∧ strlen(ptr(ptr(req + 104) + 32)) = u64(ptr(req + 104) + 32 + 8) ∧ terminated(ptr(ptr(req + 104) + 96)) ∧ strlen(ptr(ptr(req + 104) + 96)) = u64(ptr(req + 104) + 96 + 8)",
+          "assumption_ids": [
+            "request-decoded-text"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "session-decoded-text",
+          "statement": "The key, ID, display tag, build, camera preset and peer address of the session at the root contain no zero byte.",
+          "lean_expr": "1 ≤ u64(this_ + 128) → terminated(ptr(ptr(this_ + 104) + 32)) ∧ strlen(ptr(ptr(this_ + 104) + 32)) = u64(ptr(this_ + 104) + 32 + 8) ∧ terminated(ptr(ptr(this_ + 104) + 64)) ∧ strlen(ptr(ptr(this_ + 104) + 64)) = u64(ptr(this_ + 104) + 64 + 8) ∧ terminated(ptr(ptr(this_ + 104) + 128)) ∧ strlen(ptr(ptr(this_ + 104) + 128)) = u64(ptr(this_ + 104) + 128 + 8) ∧ terminated(ptr(ptr(this_ + 104) + 288)) ∧ strlen(ptr(ptr(this_ + 104) + 288)) = u64(ptr(this_ + 104) + 288 + 8) ∧ terminated(ptr(ptr(this_ + 104) + 320)) ∧ strlen(ptr(ptr(this_ + 104) + 320)) = u64(ptr(this_ + 104) + 320 + 8) ∧ terminated(ptr(ptr(this_ + 104) + 480)) ∧ strlen(ptr(ptr(this_ + 104) + 480)) = u64(ptr(this_ + 104) + 480 + 8)",
+          "assumption_ids": [
+            "sessions-decoded-text"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "session-finished",
+          "statement": "ensure_session has finished for the session at the root.",
+          "lean_expr": "1 ≤ u64(this_ + 128) → u64(ptr(this_ + 104) + 72) = u64(ptr(this_ + 104) + 40) ∧ same(ptr(ptr(this_ + 104) + 64), ptr(ptr(this_ + 104) + 32), u64(ptr(this_ + 104) + 40)) ∧ 1 ≤ u64(ptr(this_ + 104) + 328) ∧ u64(ptr(this_ + 104) + 328) ≤ 53 ∧ terminated(ptr(ptr(this_ + 104) + 320)) ∧ strlen(ptr(ptr(this_ + 104) + 320)) = u64(ptr(this_ + 104) + 320 + 8)",
+          "assumption_ids": [
+            "sessions-finished"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "counters-started-low",
+          "statement": "The counters of ticks and session numbers are below 2^60.",
+          "lean_expr": "u64(this_ + 8) < 0x1000000000000000 ∧ u64(this_ + 16) < 0x1000000000000000",
+          "assumption_ids": [
+            "server-counters-low"
+          ],
+          "confirms_only": true
+        },
+        {
           "precondition_id": "memory",
           "statement": "Every request for memory succeeds.",
           "lean_expr": "allocations_succeed",
@@ -1435,8 +1624,8 @@
         },
         {
           "precondition_id": "sessions-id",
-          "statement": "The ID of the session at the root is its key.",
-          "lean_expr": "1 ≤ u64(this_ + 128) → u64(ptr(this_ + 104) + 40) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 32), u64(ptr(this_ + 104) + 40) + 1) ∧ u64(ptr(this_ + 104) + 72) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 64), u64(ptr(this_ + 104) + 72) + 1) ∧ 1 ≤ u64(ptr(this_ + 104) + 40) ∧ u64(ptr(this_ + 104) + 72) = u64(ptr(this_ + 104) + 40) ∧ same(ptr(ptr(this_ + 104) + 64), ptr(ptr(this_ + 104) + 32), u64(ptr(this_ + 104) + 40))",
+          "statement": "The session at the root has a key, and its ID is empty or that key.",
+          "lean_expr": "1 ≤ u64(this_ + 128) → u64(ptr(this_ + 104) + 40) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 32), u64(ptr(this_ + 104) + 40) + 1) ∧ u64(ptr(this_ + 104) + 72) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 64), u64(ptr(this_ + 104) + 72) + 1) ∧ 1 ≤ u64(ptr(this_ + 104) + 40) ∧ (u64(ptr(this_ + 104) + 72) = 0 ∨ (u64(ptr(this_ + 104) + 72) = u64(ptr(this_ + 104) + 40) ∧ same(ptr(ptr(this_ + 104) + 64), ptr(ptr(this_ + 104) + 32), u64(ptr(this_ + 104) + 40))))",
           "assumption_ids": [
             "sessions-id"
           ]
@@ -1560,6 +1749,42 @@
           "assumption_ids": [
             "peer-apart"
           ]
+        },
+        {
+          "precondition_id": "session-decoded-text",
+          "statement": "The key, ID, display tag, build, camera preset and peer address of the session at the root contain no zero byte.",
+          "lean_expr": "1 ≤ u64(this_ + 128) → terminated(ptr(ptr(this_ + 104) + 32)) ∧ strlen(ptr(ptr(this_ + 104) + 32)) = u64(ptr(this_ + 104) + 32 + 8) ∧ terminated(ptr(ptr(this_ + 104) + 64)) ∧ strlen(ptr(ptr(this_ + 104) + 64)) = u64(ptr(this_ + 104) + 64 + 8) ∧ terminated(ptr(ptr(this_ + 104) + 128)) ∧ strlen(ptr(ptr(this_ + 104) + 128)) = u64(ptr(this_ + 104) + 128 + 8) ∧ terminated(ptr(ptr(this_ + 104) + 288)) ∧ strlen(ptr(ptr(this_ + 104) + 288)) = u64(ptr(this_ + 104) + 288 + 8) ∧ terminated(ptr(ptr(this_ + 104) + 320)) ∧ strlen(ptr(ptr(this_ + 104) + 320)) = u64(ptr(this_ + 104) + 320 + 8) ∧ terminated(ptr(ptr(this_ + 104) + 480)) ∧ strlen(ptr(ptr(this_ + 104) + 480)) = u64(ptr(this_ + 104) + 480 + 8)",
+          "assumption_ids": [
+            "sessions-decoded-text"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "session-finished",
+          "statement": "ensure_session has finished for the session at the root.",
+          "lean_expr": "1 ≤ u64(this_ + 128) → u64(ptr(this_ + 104) + 72) = u64(ptr(this_ + 104) + 40) ∧ same(ptr(ptr(this_ + 104) + 64), ptr(ptr(this_ + 104) + 32), u64(ptr(this_ + 104) + 40)) ∧ 1 ≤ u64(ptr(this_ + 104) + 328) ∧ u64(ptr(this_ + 104) + 328) ≤ 53 ∧ terminated(ptr(ptr(this_ + 104) + 320)) ∧ strlen(ptr(ptr(this_ + 104) + 320)) = u64(ptr(this_ + 104) + 320 + 8)",
+          "assumption_ids": [
+            "sessions-finished"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "setting-decoded-text",
+          "statement": "The setting at the root contains no zero byte.",
+          "lean_expr": "terminated(ptr(ptr(this_ + 152) + 32)) ∧ strlen(ptr(ptr(this_ + 152) + 32)) = u64(ptr(this_ + 152) + 32 + 8) ∧ terminated(ptr(ptr(this_ + 152) + 64)) ∧ strlen(ptr(ptr(this_ + 152) + 64)) = u64(ptr(this_ + 152) + 64 + 8)",
+          "assumption_ids": [
+            "settings-decoded-text"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "counters-started-low",
+          "statement": "The counters of ticks and session numbers are below 2^60.",
+          "lean_expr": "u64(this_ + 8) < 0x1000000000000000 ∧ u64(this_ + 16) < 0x1000000000000000",
+          "assumption_ids": [
+            "server-counters-low"
+          ],
+          "confirms_only": true
         }
       ]
     },
@@ -1631,8 +1856,8 @@
         },
         {
           "precondition_id": "sessions-id",
-          "statement": "The ID of the session at the root is its key.",
-          "lean_expr": "1 ≤ u64(this_ + 128) → u64(ptr(this_ + 104) + 40) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 32), u64(ptr(this_ + 104) + 40) + 1) ∧ u64(ptr(this_ + 104) + 72) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 64), u64(ptr(this_ + 104) + 72) + 1) ∧ 1 ≤ u64(ptr(this_ + 104) + 40) ∧ u64(ptr(this_ + 104) + 72) = u64(ptr(this_ + 104) + 40) ∧ same(ptr(ptr(this_ + 104) + 64), ptr(ptr(this_ + 104) + 32), u64(ptr(this_ + 104) + 40))",
+          "statement": "The session at the root has a key, and its ID is empty or that key.",
+          "lean_expr": "1 ≤ u64(this_ + 128) → u64(ptr(this_ + 104) + 40) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 32), u64(ptr(this_ + 104) + 40) + 1) ∧ u64(ptr(this_ + 104) + 72) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 64), u64(ptr(this_ + 104) + 72) + 1) ∧ 1 ≤ u64(ptr(this_ + 104) + 40) ∧ (u64(ptr(this_ + 104) + 72) = 0 ∨ (u64(ptr(this_ + 104) + 72) = u64(ptr(this_ + 104) + 40) ∧ same(ptr(ptr(this_ + 104) + 64), ptr(ptr(this_ + 104) + 32), u64(ptr(this_ + 104) + 40))))",
           "assumption_ids": [
             "sessions-id"
           ]
@@ -1764,6 +1989,51 @@
           "assumption_ids": [
             "request-apart"
           ]
+        },
+        {
+          "precondition_id": "decoded-text",
+          "statement": "The texts at the root of the request contain no zero byte.",
+          "lean_expr": "1 ≤ u64(req + 128) → terminated(ptr(ptr(req + 104) + 32)) ∧ strlen(ptr(ptr(req + 104) + 32)) = u64(ptr(req + 104) + 32 + 8) ∧ terminated(ptr(ptr(req + 104) + 96)) ∧ strlen(ptr(ptr(req + 104) + 96)) = u64(ptr(req + 104) + 96 + 8)",
+          "assumption_ids": [
+            "request-decoded-text"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "session-decoded-text",
+          "statement": "The key, ID, display tag, build, camera preset and peer address of the session at the root contain no zero byte.",
+          "lean_expr": "1 ≤ u64(this_ + 128) → terminated(ptr(ptr(this_ + 104) + 32)) ∧ strlen(ptr(ptr(this_ + 104) + 32)) = u64(ptr(this_ + 104) + 32 + 8) ∧ terminated(ptr(ptr(this_ + 104) + 64)) ∧ strlen(ptr(ptr(this_ + 104) + 64)) = u64(ptr(this_ + 104) + 64 + 8) ∧ terminated(ptr(ptr(this_ + 104) + 128)) ∧ strlen(ptr(ptr(this_ + 104) + 128)) = u64(ptr(this_ + 104) + 128 + 8) ∧ terminated(ptr(ptr(this_ + 104) + 288)) ∧ strlen(ptr(ptr(this_ + 104) + 288)) = u64(ptr(this_ + 104) + 288 + 8) ∧ terminated(ptr(ptr(this_ + 104) + 320)) ∧ strlen(ptr(ptr(this_ + 104) + 320)) = u64(ptr(this_ + 104) + 320 + 8) ∧ terminated(ptr(ptr(this_ + 104) + 480)) ∧ strlen(ptr(ptr(this_ + 104) + 480)) = u64(ptr(this_ + 104) + 480 + 8)",
+          "assumption_ids": [
+            "sessions-decoded-text"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "session-finished",
+          "statement": "ensure_session has finished for the session at the root.",
+          "lean_expr": "1 ≤ u64(this_ + 128) → u64(ptr(this_ + 104) + 72) = u64(ptr(this_ + 104) + 40) ∧ same(ptr(ptr(this_ + 104) + 64), ptr(ptr(this_ + 104) + 32), u64(ptr(this_ + 104) + 40)) ∧ 1 ≤ u64(ptr(this_ + 104) + 328) ∧ u64(ptr(this_ + 104) + 328) ≤ 53 ∧ terminated(ptr(ptr(this_ + 104) + 320)) ∧ strlen(ptr(ptr(this_ + 104) + 320)) = u64(ptr(this_ + 104) + 320 + 8)",
+          "assumption_ids": [
+            "sessions-finished"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "setting-decoded-text",
+          "statement": "The setting at the root contains no zero byte.",
+          "lean_expr": "terminated(ptr(ptr(this_ + 152) + 32)) ∧ strlen(ptr(ptr(this_ + 152) + 32)) = u64(ptr(this_ + 152) + 32 + 8) ∧ terminated(ptr(ptr(this_ + 152) + 64)) ∧ strlen(ptr(ptr(this_ + 152) + 64)) = u64(ptr(this_ + 152) + 64 + 8)",
+          "assumption_ids": [
+            "settings-decoded-text"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "counters-started-low",
+          "statement": "The counters of ticks and session numbers are below 2^60.",
+          "lean_expr": "u64(this_ + 8) < 0x1000000000000000 ∧ u64(this_ + 16) < 0x1000000000000000",
+          "assumption_ids": [
+            "server-counters-low"
+          ],
+          "confirms_only": true
         }
       ]
     },
@@ -1895,8 +2165,8 @@
         },
         {
           "precondition_id": "sessions-id",
-          "statement": "The ID of the session at the root is its key.",
-          "lean_expr": "1 ≤ u64(this_ + 128) → u64(ptr(this_ + 104) + 40) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 32), u64(ptr(this_ + 104) + 40) + 1) ∧ u64(ptr(this_ + 104) + 72) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 64), u64(ptr(this_ + 104) + 72) + 1) ∧ 1 ≤ u64(ptr(this_ + 104) + 40) ∧ u64(ptr(this_ + 104) + 72) = u64(ptr(this_ + 104) + 40) ∧ same(ptr(ptr(this_ + 104) + 64), ptr(ptr(this_ + 104) + 32), u64(ptr(this_ + 104) + 40))",
+          "statement": "The session at the root has a key, and its ID is empty or that key.",
+          "lean_expr": "1 ≤ u64(this_ + 128) → u64(ptr(this_ + 104) + 40) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 32), u64(ptr(this_ + 104) + 40) + 1) ∧ u64(ptr(this_ + 104) + 72) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 64), u64(ptr(this_ + 104) + 72) + 1) ∧ 1 ≤ u64(ptr(this_ + 104) + 40) ∧ (u64(ptr(this_ + 104) + 72) = 0 ∨ (u64(ptr(this_ + 104) + 72) = u64(ptr(this_ + 104) + 40) ∧ same(ptr(ptr(this_ + 104) + 64), ptr(ptr(this_ + 104) + 32), u64(ptr(this_ + 104) + 40))))",
           "assumption_ids": [
             "sessions-id"
           ]
@@ -2580,11 +2850,11 @@
     {
       "assumption_id": "sessions-id",
       "kind": "data_invariant",
-      "statement": "The session at the root of the tree has an ID of 1 to 65534 bytes that is also its key in the map. The same holds for every other session, which no expression can say. ensure_session makes this true for a new session, whose ID the client chooses or the server makes from a counter. Every other member function has to keep it, and the destructor ends it. In this build, only ensure_session writes the ID.",
+      "statement": "The key of the session at the root of the tree is a live text of 1 to 65534 bytes, and its ID is a live text that is empty or equal to the key. The same holds for every other session, which no expression can say. ensure_session makes this true for a new session, whose key the client chooses or the server makes from a counter. The ID of a new session is empty until ensure_session copies the key. Every other member function has to keep this, and the destructor ends it. In this build, only ensure_session writes the key and the ID.",
       "guarantor": "component_owner",
       "guarantor_detail": "The member functions of StudioUdpServer in gameserver/src/udp_server.cpp; no other code reaches a field of the object",
       "formal_role": "hypothesis",
-      "lean_expr": "1 ≤ u64(this_ + 128) → u64(ptr(this_ + 104) + 40) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 32), u64(ptr(this_ + 104) + 40) + 1) ∧ u64(ptr(this_ + 104) + 72) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 64), u64(ptr(this_ + 104) + 72) + 1) ∧ 1 ≤ u64(ptr(this_ + 104) + 40) ∧ u64(ptr(this_ + 104) + 72) = u64(ptr(this_ + 104) + 40) ∧ same(ptr(ptr(this_ + 104) + 64), ptr(ptr(this_ + 104) + 32), u64(ptr(this_ + 104) + 40))",
+      "lean_expr": "1 ≤ u64(this_ + 128) → u64(ptr(this_ + 104) + 40) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 32), u64(ptr(this_ + 104) + 40) + 1) ∧ u64(ptr(this_ + 104) + 72) < 65535 ∧ plain(ptr(ptr(this_ + 104) + 64), u64(ptr(this_ + 104) + 72) + 1) ∧ 1 ≤ u64(ptr(this_ + 104) + 40) ∧ (u64(ptr(this_ + 104) + 72) = 0 ∨ (u64(ptr(this_ + 104) + 72) = u64(ptr(this_ + 104) + 40) ∧ same(ptr(ptr(this_ + 104) + 64), ptr(ptr(this_ + 104) + 32), u64(ptr(this_ + 104) + 40))))",
       "origin": "model",
       "source_refs": [
         "gameserver/src/udp_server.cpp: StudioUdpServer::ensure_session, sid"
@@ -3176,7 +3446,8 @@
       ],
       "keepers": {
         "classes": [
-          "(anonymous namespace)::SessionState"
+          "(anonymous namespace)::SessionState",
+          "(anonymous namespace)::StudioUdpServer"
         ],
         "established_by": [
           "anonymous-namespace-.SessionState.SessionState:8067618d39"
@@ -3220,7 +3491,8 @@
       ],
       "keepers": {
         "classes": [
-          "(anonymous namespace)::SessionState"
+          "(anonymous namespace)::SessionState",
+          "(anonymous namespace)::StudioUdpServer"
         ],
         "established_by": [
           "anonymous-namespace-.SessionState.SessionState:8067618d39"
@@ -3269,7 +3541,8 @@
       ],
       "keepers": {
         "classes": [
-          "(anonymous namespace)::SessionState"
+          "(anonymous namespace)::SessionState",
+          "(anonymous namespace)::StudioUdpServer"
         ],
         "established_by": [
           "anonymous-namespace-.SessionState.SessionState:8067618d39"
@@ -3313,7 +3586,9 @@
       ],
       "keepers": {
         "classes": [
-          "(anonymous namespace)::SessionState"
+          "(anonymous namespace)::CameraRig",
+          "(anonymous namespace)::SessionState",
+          "(anonymous namespace)::StudioUdpServer"
         ],
         "established_by": [
           "anonymous-namespace-.SessionState.SessionState:8067618d39"
@@ -3357,7 +3632,9 @@
       ],
       "keepers": {
         "classes": [
-          "(anonymous namespace)::CameraRig"
+          "(anonymous namespace)::CameraRig",
+          "(anonymous namespace)::SessionState",
+          "(anonymous namespace)::StudioUdpServer"
         ],
         "established_by": [
           "anonymous-namespace-.CameraRig.CameraRig:795576929a"
@@ -3411,7 +3688,9 @@
       ],
       "keepers": {
         "classes": [
-          "(anonymous namespace)::SessionState"
+          "(anonymous namespace)::CameraRig",
+          "(anonymous namespace)::SessionState",
+          "(anonymous namespace)::StudioUdpServer"
         ],
         "established_by": [
           "anonymous-namespace-.SessionState.SessionState:8067618d39"
@@ -3465,7 +3744,9 @@
       ],
       "keepers": {
         "classes": [
-          "(anonymous namespace)::SessionState"
+          "(anonymous namespace)::CameraRig",
+          "(anonymous namespace)::SessionState",
+          "(anonymous namespace)::StudioUdpServer"
         ],
         "established_by": [
           "anonymous-namespace-.SessionState.SessionState:8067618d39"
@@ -3519,7 +3800,9 @@
       ],
       "keepers": {
         "classes": [
-          "(anonymous namespace)::SessionState"
+          "(anonymous namespace)::CameraRig",
+          "(anonymous namespace)::SessionState",
+          "(anonymous namespace)::StudioUdpServer"
         ],
         "established_by": [
           "anonymous-namespace-.SessionState.SessionState:8067618d39"
@@ -4287,6 +4570,324 @@
       ]
     },
     {
+      "assumption_id": "request-decoded-text",
+      "kind": "caller_obligation",
+      "statement": "When req has members, the name and the text of the member at the root of their tree contain no zero byte. The JSON library of the analysed build builds every decoded string from zero-terminated text, so it ends at the first zero byte. The library that gameserver/Dockerfile installs can keep zero bytes. A failure that needs one therefore cannot happen in the analysed build. The same holds for every other member, which no expression can say. A value that is no text has an empty one.",
+      "guarantor": "caller",
+      "guarantor_detail": "StudioUdpServer::handle_datagram and the handlers it calls, through the JSON library of the analysed build",
+      "formal_role": "hypothesis",
+      "lean_expr": "1 ≤ u64(req + 128) → terminated(ptr(ptr(req + 104) + 32)) ∧ strlen(ptr(ptr(req + 104) + 32)) = u64(ptr(req + 104) + 32 + 8) ∧ terminated(ptr(ptr(req + 104) + 96)) ∧ strlen(ptr(ptr(req + 104) + 96)) = u64(ptr(req + 104) + 96 + 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: StudioUdpServer::handle_datagram, req",
+        "gameserver/src/udp_server.cpp: StudioUdpServer::ensure_session, on_ticket_join, on_state_tick, on_camera_sync and on_diag_console",
+        "third_party/studio_compat/nlohmann/json.hpp: value_t, class json, parse_value",
+        "third_party/studio_compat/nlohmann/json.hpp: parse_string_token",
+        "gameserver/Dockerfile: nlohmann-json3-dev"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer13on_state_tickERKN8nlohmann4jsonEjRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "8ab15c1437104498bd5718c0449fc1a31f7a4dd0145c926342c74a31d9946962"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer14ensure_sessionERKN8nlohmann4jsonEjRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "1b446272155de4a014416943db4525c8272d4c21fb03ec24aa0ff244192a7874"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer14on_camera_syncERKN8nlohmann4jsonEjRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "ae061d845972824f6781ddb128235e660a61192b9ad6019d0bedb351ce62a5a4"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer14on_client_joinERKN8nlohmann4jsonEjRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "48d5370583f5dfa775b6e514d74f120a8fd726efa4bebecfcd3b6f04fe66ec6c"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer14on_ticket_joinERKN8nlohmann4jsonEjRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc@gameserver/src/udp_server.cpp",
+          "sha256": "062c9b817f4bbc3c593657fd1ab0cb02a23106834a3c65fe0aca9de81e2d251a"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer15on_diag_consoleERKN8nlohmann4jsonE@gameserver/src/udp_server.cpp",
+          "sha256": "15c0651de13dd7f4c1ccc62490c7865edb678d910169b727681a84c052709212"
+        }
+      ]
+    },
+    {
+      "assumption_id": "rig-decoded-text",
+      "kind": "caller_obligation",
+      "statement": "When the member at the root of the request is an object with members, the name and the text at the root of its own tree contain no zero byte. The JSON library of the analysed build builds every decoded string from zero-terminated text, so it ends at the first zero byte. The library that gameserver/Dockerfile installs can keep zero bytes. A failure that needs one therefore cannot happen in the analysed build.",
+      "guarantor": "caller",
+      "guarantor_detail": "StudioUdpServer::handle_datagram, through the JSON library of the analysed build",
+      "formal_role": "hypothesis",
+      "lean_expr": "(1 ≤ u64(req + 128) ∧ u32(ptr(req + 104) + 64) = 1) → (1 ≤ u64(ptr(req + 104) + 192) → terminated(ptr(ptr(ptr(req + 104) + 168) + 32)) ∧ strlen(ptr(ptr(ptr(req + 104) + 168) + 32)) = u64(ptr(ptr(req + 104) + 168) + 40) ∧ terminated(ptr(ptr(ptr(req + 104) + 168) + 96)) ∧ strlen(ptr(ptr(ptr(req + 104) + 168) + 96)) = u64(ptr(ptr(req + 104) + 168) + 104))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: StudioUdpServer::handle_datagram, req",
+        "gameserver/src/udp_server.cpp: StudioUdpServer::ensure_session, on_ticket_join, on_state_tick, on_camera_sync and on_diag_console",
+        "third_party/studio_compat/nlohmann/json.hpp: value_t, class json, parse_value",
+        "third_party/studio_compat/nlohmann/json.hpp: parse_string_token",
+        "gameserver/Dockerfile: nlohmann-json3-dev"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer14on_camera_syncERKN8nlohmann4jsonEjRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "ae061d845972824f6781ddb128235e660a61192b9ad6019d0bedb351ce62a5a4"
+        }
+      ]
+    },
+    {
+      "assumption_id": "sessions-decoded-text",
+      "kind": "caller_obligation",
+      "statement": "The key, the ID, the display tag, the build, the camera preset and the peer address of the session at the root of the tree contain no zero byte. The first four and the preset are constants, a number after sess- or texts that json_string read from a request. The peer address comes from format_endpoint. The JSON library of the analysed build builds every decoded string from zero-terminated text, so it ends at the first zero byte. The library that gameserver/Dockerfile installs can keep zero bytes. A failure that needs one therefore cannot happen in the analysed build. Nothing is said about the player, subject, role, region and playlist, which on_ticket_join can take from the decoded ticket.",
+      "guarantor": "caller",
+      "guarantor_detail": "StudioUdpServer::ensure_session and on_camera_sync, through the JSON library of the analysed build",
+      "formal_role": "hypothesis",
+      "lean_expr": "1 ≤ u64(this_ + 128) → terminated(ptr(ptr(this_ + 104) + 32)) ∧ strlen(ptr(ptr(this_ + 104) + 32)) = u64(ptr(this_ + 104) + 32 + 8) ∧ terminated(ptr(ptr(this_ + 104) + 64)) ∧ strlen(ptr(ptr(this_ + 104) + 64)) = u64(ptr(this_ + 104) + 64 + 8) ∧ terminated(ptr(ptr(this_ + 104) + 128)) ∧ strlen(ptr(ptr(this_ + 104) + 128)) = u64(ptr(this_ + 104) + 128 + 8) ∧ terminated(ptr(ptr(this_ + 104) + 288)) ∧ strlen(ptr(ptr(this_ + 104) + 288)) = u64(ptr(this_ + 104) + 288 + 8) ∧ terminated(ptr(ptr(this_ + 104) + 320)) ∧ strlen(ptr(ptr(this_ + 104) + 320)) = u64(ptr(this_ + 104) + 320 + 8) ∧ terminated(ptr(ptr(this_ + 104) + 480)) ∧ strlen(ptr(ptr(this_ + 104) + 480)) = u64(ptr(this_ + 104) + 480 + 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: StudioUdpServer::ensure_session and on_camera_sync",
+        "gameserver/src/udp_server.cpp: format_endpoint",
+        "third_party/studio_compat/nlohmann/json.hpp: parse_string_token",
+        "gameserver/Dockerfile: nlohmann-json3-dev"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer14ensure_sessionERKN8nlohmann4jsonEjRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "5983aae12a3164c742516210dc1513059d73c42829783c1bf9d1763ed507bee1"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer14on_camera_syncERKN8nlohmann4jsonEjRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "ff7d22b32bf1ff3ff4965fe7662e8d31118b5a05d4fc06c2eb808e4fba8f5a7d"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer13on_state_tickERKN8nlohmann4jsonEjRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "8ab15c1437104498bd5718c0449fc1a31f7a4dd0145c926342c74a31d9946962"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer14ensure_sessionERKN8nlohmann4jsonEjRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "1b446272155de4a014416943db4525c8272d4c21fb03ec24aa0ff244192a7874"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer14on_camera_syncERKN8nlohmann4jsonEjRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "ae061d845972824f6781ddb128235e660a61192b9ad6019d0bedb351ce62a5a4"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer14on_client_joinERKN8nlohmann4jsonEjRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "48d5370583f5dfa775b6e514d74f120a8fd726efa4bebecfcd3b6f04fe66ec6c"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer14on_ticket_joinERKN8nlohmann4jsonEjRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc@gameserver/src/udp_server.cpp",
+          "sha256": "062c9b817f4bbc3c593657fd1ab0cb02a23106834a3c65fe0aca9de81e2d251a"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer15handle_datagramEPKhmRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "22f9627f8b8c90fb0d932aa64c1ab8930dcc922a633b3601452c112fdb962f53"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer15on_diag_consoleERKN8nlohmann4jsonE@gameserver/src/udp_server.cpp",
+          "sha256": "15c0651de13dd7f4c1ccc62490c7865edb678d910169b727681a84c052709212"
+        }
+      ]
+    },
+    {
+      "assumption_id": "sessions-finished",
+      "kind": "caller_obligation",
+      "statement": "ensure_session has finished for the session at the root of the tree. Its ID then equals its key, and its peer address is the text that format_endpoint made, 1 to 53 characters without a zero byte. Each handler calls ensure_session to the end before it uses a session. Only an exception can stop it earlier. The program catches none, so it ends then and handles no further datagram. The same holds for every other session, which no expression can say.",
+      "guarantor": "caller",
+      "guarantor_detail": "main and the handlers of StudioUdpServer, through the order of their calls",
+      "formal_role": "hypothesis",
+      "lean_expr": "1 ≤ u64(this_ + 128) → u64(ptr(this_ + 104) + 72) = u64(ptr(this_ + 104) + 40) ∧ same(ptr(ptr(this_ + 104) + 64), ptr(ptr(this_ + 104) + 32), u64(ptr(this_ + 104) + 40)) ∧ 1 ≤ u64(ptr(this_ + 104) + 328) ∧ u64(ptr(this_ + 104) + 328) ≤ 53 ∧ terminated(ptr(ptr(this_ + 104) + 320)) ∧ strlen(ptr(ptr(this_ + 104) + 320)) = u64(ptr(this_ + 104) + 320 + 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: StudioUdpServer::ensure_session",
+        "gameserver/src/udp_server.cpp: format_endpoint",
+        "gameserver/src/udp_server.cpp: main, the handle_datagram call"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer14ensure_sessionERKN8nlohmann4jsonEjRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "5983aae12a3164c742516210dc1513059d73c42829783c1bf9d1763ed507bee1"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer13on_state_tickERKN8nlohmann4jsonEjRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "8ab15c1437104498bd5718c0449fc1a31f7a4dd0145c926342c74a31d9946962"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer14ensure_sessionERKN8nlohmann4jsonEjRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "1b446272155de4a014416943db4525c8272d4c21fb03ec24aa0ff244192a7874"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer14on_camera_syncERKN8nlohmann4jsonEjRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "ae061d845972824f6781ddb128235e660a61192b9ad6019d0bedb351ce62a5a4"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer14on_client_joinERKN8nlohmann4jsonEjRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "48d5370583f5dfa775b6e514d74f120a8fd726efa4bebecfcd3b6f04fe66ec6c"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer14on_ticket_joinERKN8nlohmann4jsonEjRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc@gameserver/src/udp_server.cpp",
+          "sha256": "062c9b817f4bbc3c593657fd1ab0cb02a23106834a3c65fe0aca9de81e2d251a"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer15handle_datagramEPKhmRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "22f9627f8b8c90fb0d932aa64c1ab8930dcc922a633b3601452c112fdb962f53"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer15on_diag_consoleERKN8nlohmann4jsonE@gameserver/src/udp_server.cpp",
+          "sha256": "15c0651de13dd7f4c1ccc62490c7865edb678d910169b727681a84c052709212"
+        }
+      ]
+    },
+    {
+      "assumption_id": "settings-decoded-text",
+      "kind": "caller_obligation",
+      "statement": "The name and the value of the setting at the root of the tree contain no zero byte. Each is a constant of the constructor or a text that json_string read from a request. The JSON library of the analysed build builds every decoded string from zero-terminated text, so it ends at the first zero byte. The library that gameserver/Dockerfile installs can keep zero bytes. A failure that needs one therefore cannot happen in the analysed build. The same holds for every other setting, which no expression can say.",
+      "guarantor": "caller",
+      "guarantor_detail": "The constructor of StudioUdpServer and StudioUdpServer::on_diag_console, through the JSON library of the analysed build",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(ptr(ptr(this_ + 152) + 32)) ∧ strlen(ptr(ptr(this_ + 152) + 32)) = u64(ptr(this_ + 152) + 32 + 8) ∧ terminated(ptr(ptr(this_ + 152) + 64)) ∧ strlen(ptr(ptr(this_ + 152) + 64)) = u64(ptr(this_ + 152) + 64 + 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: StudioUdpServer, cvars_",
+        "gameserver/src/udp_server.cpp: StudioUdpServer::StudioUdpServer and on_diag_console, cvars_[key]",
+        "libstdc++ of GCC 13, bits/stl_tree.h",
+        "third_party/studio_compat/nlohmann/json.hpp: parse_string_token",
+        "gameserver/Dockerfile: nlohmann-json3-dev"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer15on_diag_consoleERKN8nlohmann4jsonE@gameserver/src/udp_server.cpp",
+          "sha256": "8a6278bed918ee9a26389e809a6315a5011450552658969873590660ea27562e"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServerC2ENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES6_@gameserver/src/udp_server.cpp",
+          "sha256": "45c0ef078385f5408185fbed420af7c05885010c78456cda371a1cc716634a74"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer15handle_datagramEPKhmRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "22f9627f8b8c90fb0d932aa64c1ab8930dcc922a633b3601452c112fdb962f53"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer15on_diag_consoleERKN8nlohmann4jsonE@gameserver/src/udp_server.cpp",
+          "sha256": "15c0651de13dd7f4c1ccc62490c7865edb678d910169b727681a84c052709212"
+        }
+      ]
+    },
+    {
+      "assumption_id": "server-counters-low",
+      "kind": "caller_obligation",
+      "statement": "The counters of ticks and session numbers are below 2^60. Both start at 0, and handling one datagram raises each by at most 1. A server that handles a billion datagrams a second would need more than 36 years to get there.",
+      "guarantor": "caller",
+      "guarantor_detail": "main, through the number of datagrams it handles",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(this_ + 8) < 0x1000000000000000 ∧ u64(this_ + 16) < 0x1000000000000000",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: StudioUdpServer, server_tick_ and next_session_num_",
+        "gameserver/src/udp_server.cpp: StudioUdpServer::on_state_tick and ensure_session"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer13on_state_tickERKN8nlohmann4jsonEjRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "70547238cd08b289bdf0dc17edac3410558cb3700236d1676af801c29737d9b8"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer14ensure_sessionERKN8nlohmann4jsonEjRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "5983aae12a3164c742516210dc1513059d73c42829783c1bf9d1763ed507bee1"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServerC2ENSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES6_@gameserver/src/udp_server.cpp",
+          "sha256": "45c0ef078385f5408185fbed420af7c05885010c78456cda371a1cc716634a74"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer13on_state_tickERKN8nlohmann4jsonEjRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "8ab15c1437104498bd5718c0449fc1a31f7a4dd0145c926342c74a31d9946962"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer14ensure_sessionERKN8nlohmann4jsonEjRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "1b446272155de4a014416943db4525c8272d4c21fb03ec24aa0ff244192a7874"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer14on_camera_syncERKN8nlohmann4jsonEjRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "ae061d845972824f6781ddb128235e660a61192b9ad6019d0bedb351ce62a5a4"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer14on_client_joinERKN8nlohmann4jsonEjRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "48d5370583f5dfa775b6e514d74f120a8fd726efa4bebecfcd3b6f04fe66ec6c"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer14on_ticket_joinERKN8nlohmann4jsonEjRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEPKc@gameserver/src/udp_server.cpp",
+          "sha256": "062c9b817f4bbc3c593657fd1ab0cb02a23106834a3c65fe0aca9de81e2d251a"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer15handle_datagramEPKhmRKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@gameserver/src/udp_server.cpp",
+          "sha256": "22f9627f8b8c90fb0d932aa64c1ab8930dcc922a633b3601452c112fdb962f53"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12_GLOBAL__N_115StudioUdpServer15on_diag_consoleERKN8nlohmann4jsonE@gameserver/src/udp_server.cpp",
+          "sha256": "15c0651de13dd7f4c1ccc62490c7865edb678d910169b727681a84c052709212"
+        }
+      ]
+    },
+    {
       "assumption_id": "request-memory",
       "kind": "environment",
       "statement": "Every request for memory during the call succeeds. The function copies texts of one datagram, which the server receives into 65535 bytes, texts of one session, each no longer than that, and a ticket key of at most 128 KiB. One call therefore needs a few megabytes at most. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and no deployment file sets a limit that would change this.",
@@ -4378,7 +4979,7 @@
     },
     {
       "subject": "the JSON library (nlohmann::json)",
-      "reason": "The handlers rely on parse(text, nullptr, false) to return a discarded value for malformed text instead of throwing, on the reading functions to leave a request unchanged and on the constructors to build a reply. In the analysed build this is the stand-in library, whose object layout the conditions use. Strings that its parser returns contain no zero byte, and the conditions do not use that, because the library of the deployed server does not have this limit."
+      "reason": "The handlers rely on parse(text, nullptr, false) to return a discarded value for malformed text instead of throwing, on the reading functions to leave a request unchanged and on the constructors to build a reply. In the analysed build this is the stand-in library, whose object layout the conditions use. Strings that its parser returns contain no zero byte. A proof does not use that, because the library of the deployed server does not have this limit. Only a confirmation has to respect it, because it runs in the analysed build."
     },
     {
       "subject": "memory for all sessions at once",
@@ -4412,17 +5013,39 @@
   "differences": [
     {
       "difference_id": "json-library",
-      "analysed": "A small replacement for nlohmann-json from third_party/studio_compat.",
-      "deployed": "gameserver/Dockerfile builds the server with the real nlohmann-json package.",
+      "analysed": "A small replacement for nlohmann-json from third_party/studio_compat. Its values have other sizes and another layout, and its strings end at the first zero byte.",
+      "deployed": "gameserver/Dockerfile builds the server with the nlohmann-json3-dev package of Ubuntu 20.04.",
+      "assumptions": [
+        "request-object",
+        "request-node",
+        "request-member",
+        "request-single",
+        "vector-row",
+        "vector-first",
+        "vector-second",
+        "vector-third",
+        "rig-object",
+        "rig-node",
+        "rig-member",
+        "rig-single",
+        "reply-storage",
+        "reply-apart",
+        "reply-peer-apart",
+        "reply-name-apart",
+        "request-apart",
+        "request-decoded-text",
+        "rig-decoded-text",
+        "sessions-decoded-text",
+        "settings-decoded-text"
+      ],
       "source_paths": [
         "third_party/studio_compat"
-      ],
-      "assumptions": []
+      ]
     },
     {
       "difference_id": "compiler",
-      "analysed": "Clang without optimization.",
-      "deployed": "gameserver/Dockerfile builds the server with GCC and -O2.",
+      "analysed": "Clang 18 without optimisation and the C++ library of GCC 13 on x86-64 Linux.",
+      "deployed": "gameserver/Dockerfile builds the server on Ubuntu 20.04 with the GCC and the C++ library of that system, the Release setting and -O2.",
       "assumptions": [],
       "source_paths": []
     }
