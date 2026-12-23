@@ -122,7 +122,8 @@ def rebind_contract(contract: ComponentContract, graph: CallGraph,
     functions, missing = [], []
     for item in contract.functions:
         matches = [found for found in by_name.get(item.linkage_name or "", ())
-                   if found.unit is None or found.source_path == item.source_path]
+                   if (found.unit == item.unit if item.unit
+                       else found.unit is None or found.source_path == item.source_path)]
         found = matches[0] if len(matches) == 1 else None
         if (found is not None and found.in_target and found.source_path is not None
                 and found.start_line is not None and found.end_line is not None):

@@ -117,18 +117,31 @@ class FollowedClaim:
     reason: str
 
 
-def _relocated(place: SourceLocation, before: FunctionFingerprint, after: FunctionFingerprint) -> SourceLocation:
-    """Shift the lines when the function's text is unchanged, otherwise name the whole function."""
-    path, last = after.source_path or place.path, _last_line(place)
-    if (place.start_line is not None and last is not None and before.source_text_sha256 is not None
-            and before.source_text_sha256 == after.source_text_sha256
-            and before.start_line is not None and before.end_line is not None and after.start_line is not None
-            and before.start_line <= place.start_line and last <= before.end_line):
-        shift = after.start_line - before.start_line
-        return replace(place, path=path, start_line=place.start_line + shift,
-                       end_line=None if place.end_line is None else place.end_line + shift,
-                       function=place.function if place.function is None else after.qualified_name)
-    return SourceLocation(path, function=after.qualified_name)
+def _shifted(place: SourceLocation, before: FunctionFingerprint, after: FunctionFingerprint) -> SourceLocation | None:
+    """The same lines in the new snapshot, when they are inside a function whose text is unchanged."""
+    last = _last_line(place)
+    if (place.start_line is None or last is None or before.source_text_sha256 is None
+            or before.source_text_sha256 != after.source_text_sha256
+            or before.start_line is None or before.end_line is None or after.start_line is None
+            or not before.start_line <= place.start_line <= last <= before.end_line):
+        return None
+    shift = after.start_line - before.start_line
+    return replace(place, path=after.source_path or place.path, start_line=place.start_line + shift,
+                   end_line=None if place.end_line is None else place.end_line + shift)
+
+
+def _relocated(place: SourceLocation,
+               pairs: list[tuple[FunctionFingerprint, FunctionFingerprint]]) -> list[SourceLocation]:
+    """Shift the lines when an unchanged function encloses them, otherwise name each whole function.
+
+    Lines can also touch functions inside the enclosing one, such as a lambda. Those move with it.
+    """
+    names = {before.qualified_name: after.qualified_name for before, after in pairs}
+    shifted = [found for before, after in pairs if (found := _shifted(place, before, after))]
+    if shifted:
+        return [replace(row, function=names.get(row.function, row.function) if row.function else None)
+                for row in shifted]
+    return [SourceLocation(after.source_path or place.path, function=after.qualified_name) for _, after in pairs]
 
 
 def follow_claim(claim: Claim, old: CallGraph, new: CallGraph) -> FollowedClaim:
@@ -156,9 +169,8 @@ def follow_claim(claim: Claim, old: CallGraph, new: CallGraph) -> FollowedClaim:
             removed.update(keys)
             continue
         moved = moved or any(trace.status is TraceStatus.MOVED for _, trace in traces)
-        for key, target in kept:
-            found.add(target)
-            places[_relocated(place, old.rows[key], new.rows[target])] = None
+        found.update(target for _, target in kept)
+        places.update(dict.fromkeys(_relocated(place, [(old.rows[key], new.rows[target]) for key, target in kept])))
     if removed and found:
         return unknown("only part of the claimed code still exists")
     if removed and any(may_be_generated(place, old) for place in claim.locations):

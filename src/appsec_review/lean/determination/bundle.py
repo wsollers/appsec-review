@@ -26,7 +26,7 @@ from .inventory import CallGraph, SnapshotInventory
 from .model import FunctionCorrespondence, ModelManifest, check_manifest
 from .proposition import FrozenProposition
 from .result import DeterminationResult, EarlierDecision
-from .reuse import check_basis
+from .reuse import check_basis, check_reversal
 from .rounds import MaintenanceRound, check_round
 from .statement_check import StatementCheck
 from .tracing import functions_at
@@ -287,6 +287,7 @@ def _follow_problems(current: RoundBundle, previous: RoundBundle | None) -> Iter
     yield from check_round(record, previous.results if previous else (), current.results)
     before = by_ref(previous.results, previous.kept_results) if previous else {}
     history = {row.claim_id: row for row in previous.history} if previous else {}
+    graph = CallGraph(current.inventory)
     for row in current.results:
         earlier = before.get(row.previous.result) if row.previous else None
         evidence = before.get(row.evidence_from.result) if row.evidence_from else None
@@ -298,6 +299,9 @@ def _follow_problems(current: RoundBundle, previous: RoundBundle | None) -> Iter
         kept = history.get(earlier.claim.id)
         if row.evidence_from not in (None, row.previous, kept.decision if kept else None):
             yield f"claim {row.claim.id} uses evidence that is not its own last decision"
+        last = before.get(kept.decision.result) if kept and kept.decision else None
+        for old in {item.ref: item for item in (earlier, last) if item}.values():
+            yield from (f"claim {row.claim.id}: {problem}" for problem in check_reversal(old, row, graph))
 
 
 def complete_bundle(current: RoundBundle, previous: RoundBundle | None) -> RoundBundle:

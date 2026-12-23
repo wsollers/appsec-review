@@ -229,6 +229,7 @@
             "assumption",
             "model",
             "function_closure",
+            "claimed_code",
             "direct_callers",
             "transitive_callers",
             "program",

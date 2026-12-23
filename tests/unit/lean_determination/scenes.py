@@ -48,7 +48,9 @@ class Scene:
             replace(row, preconditions=rows) if row.function_id == "parse" else row for row in contract.functions))
         changes = {"model_symbol": f"{model}.run", "result_type": result,
                    "parameters": tuple(ModelParameter(*row) for row in parameters), **changes}
-        manifest = replace(manifest, contract=contract.ref, modules=(LeanModule(model, "parse.lean", sha(model)),),
+        manifest = replace(manifest, contract=contract.ref, modules=(
+            LeanModule(model, "parse.lean", sha(model)),
+            *(row for row in manifest.modules if row.module != "Model.t.parse")),
                            functions=tuple(replace(row, **changes) if row.function_id == "parse" else row
                                            for row in manifest.functions))
         return cls(contract, manifest, graph)

@@ -222,8 +222,8 @@ def question(tmp: Path, *, role: FunctionRole = FunctionRole.INTERNAL, kind: K =
                               source_path=UNIT, start_line=start, end_line=end)
                       for name, start, end in (("item", 1, 3), ("last_item", 5, 8)))
     contract = replace(target.contract, functions=(
-        ContractFunction("item", role, "item", "item", UNIT, 1, 3, ()),
-        ContractFunction("last_item", FunctionRole.ENTRY, "last_item", "last_item", UNIT, 5, 8, ())))
+        ContractFunction("item", role, "item", "item", None, UNIT, 1, 3, ()),
+        ContractFunction("last_item", FunctionRole.ENTRY, "last_item", "last_item", None, UNIT, 5, 8, ())))
     entries = (Entry("last_item", (UNIT, "last_item"), replace(STATEMENT, module="Determination.L",
                                                                constant="Determination.L.statement")),) if entry else ()
     return Question(comparer(tmp, **settings), (UNIT, "item"), row, frozen, functions[:1], contract, entries)
@@ -377,10 +377,11 @@ def test_assumptions_are_contradictory_only_when_lean_proves_it(tmp_path: Path) 
 def test_assumptions_count_as_satisfied_only_when_every_situation_happens(tmp_path: Path) -> None:
     missed = search(question(tmp_path / "a", occurs="10"), FEW)
     assert missed.assumptions is Assumptions.SITUATION_NOT_REACHED
-    assert missed.satisfiability is not None and not missed.satisfiability.satisfiable
+    assert missed.satisfiability is not None
+    assert (missed.satisfiability.satisfiable, missed.satisfiability.exercised) == (True, False)
     assert set(missed.exercised) == {"normal return", "situation 0"}
     reached = search(question(tmp_path / "b", occurs="11"), FEW)
-    assert reached.satisfiability is not None and reached.satisfiability.satisfiable
+    assert reached.satisfiability is not None and reached.satisfiability.exercised
     assert set(reached.exercised) == {"normal return", "situation 0", "situation 1"}
     assert all([v.name for v in values] == ["row", "n", "case"] for values in reached.exercised.values())
 
@@ -415,7 +416,8 @@ def test_a_failure_of_an_internal_function_is_replayed_from_an_entry(tmp_path: P
     result = search(question(tmp_path, entry=True), FEW)
     example = result.counterexample
     assert example is not None and example.native is not None
-    assert (example.native.level, example.native.reproduced) == (ReproductionLevel.COMPONENT_ENTRY, True)
+    assert (example.native.level, example.native.started_at, example.native.reproduced) == (
+        ReproductionLevel.COMPONENT_ENTRY, "last_item", True)
     assert "Called from last_item with row = " in example.native.observation
     assert {example.log_sha256, example.native.log_sha256} <= {C._digest(file) for file in result.files}
 

@@ -123,8 +123,8 @@ def contract_function(row: FunctionFingerprint, role: FunctionRole) -> ContractF
     if row.outside is not None or row.source_path is None or row.start_line is None or row.end_line is None:
         raise ManifestError(f"{row.key} is not written in the target")
     return ContractFunction(
-        function_id(row), role, printable(row.qualified_name, 1000), row.linkage_name, row.source_path,
-        row.start_line, row.end_line, (),
+        function_id(row), role, printable(row.qualified_name, 1000), row.linkage_name, row.unit,
+        row.source_path, row.start_line, row.end_line, (),
     )  # fmt: skip
 
 
@@ -140,7 +140,7 @@ def draft_contract(
     """A contract without assumptions or preconditions, for a person to complete."""
     chosen = {key: FunctionRole.INTERNAL for key in internal} | {key: FunctionRole.ENTRY for key in entries}
     rows = [contract_function(graph.rows[key], role) for key, role in sorted(chosen.items())]
-    return ComponentContract(contract_id, title, snapshot, build_profile, tuple(rows), (), ())
+    return ComponentContract(contract_id, title, snapshot, build_profile, tuple(rows), (), (), ())
 
 
 def scoped_functions(contract: ComponentContract, graph: CallGraph) -> tuple[dict[str, str], dict[str, str]]:
@@ -157,7 +157,7 @@ def scoped_functions(contract: ComponentContract, graph: CallGraph) -> tuple[dic
             for row in graph.rows.values()
             if row.outside is None
             and row.linkage_name == item.linkage_name
-            and (row.unit is None or row.source_path == item.source_path)
+            and (row.unit == item.unit if item.unit else row.unit is None or row.source_path == item.source_path)
         ]
         if len(rows) == 1:
             found[item.function_id] = rows[0].key
@@ -191,7 +191,7 @@ def _assumption(
     )  # fmt: skip
 
 
-def base_assumptions(chain: Toolchain, graph: CallGraph) -> list[ExternalAssumption]:
+def base_assumptions(chain: Toolchain) -> list[ExternalAssumption]:
     """What every generated model leaves out, whatever function it is about."""
     support = support_tool()
     return [
@@ -203,14 +203,6 @@ def base_assumptions(chain: Toolchain, graph: CallGraph) -> list[ExternalAssumpt
             Guarantor.TOOLCHAIN,
             f"{chain.compiler.name} {chain.compiler.version}; the model is read from its output before any optimization.",
             [Dependency(DependencyKind.ENVIRONMENT, chain.compiler.name, chain.compiler.sha256)],
-        ),
-        _assumption(
-            "model:one-thread",
-            AssumptionKind.CONCURRENCY,
-            "While the function runs, no other thread or signal handler changes memory that it uses.",
-            Guarantor.COMPONENT_OWNER,
-            "The model runs one thread. A data race would be invisible in it.",
-            [Dependency(DependencyKind.PROGRAM, "program", graph.digest(DependencyKind.PROGRAM, "program"))],
         ),
         _assumption(
             "model:stack-depth",
@@ -244,6 +236,19 @@ def _zero_length() -> ExternalAssumption:
         Guarantor.TOOLCHAIN,
         "The compiled code defines this case and the model follows it. The C and C++ standards leave it undefined.",
         [Dependency(DependencyKind.SUPPORT_LIBRARY, support.name, support.sha256)],
+    )
+
+
+def one_thread(name: str, qualified_name: str, graph: CallGraph) -> ExternalAssumption:
+    """Asked for each function, because one that shares memory between threads says nothing about the others."""
+    return _assumption(
+        _external_id("model:one-thread", name),
+        AssumptionKind.CONCURRENCY,
+        f"While {qualified_name[:1000]} runs, including everything it calls, no other thread or signal handler "
+        "changes memory that it uses.",
+        Guarantor.COMPONENT_OWNER,
+        "The model runs one thread. A data race would be invisible in it.",
+        [Dependency(DependencyKind.PROGRAM, "program", graph.digest(DependencyKind.PROGRAM, "program"))],
     )
 
 
@@ -406,7 +411,7 @@ class _Builder:
     def __post_init__(self) -> None:
         self.translator, self.support = translator_tool(), support_tool()
         self.outside = _Outside(self.program, self.graph, self.chain, self.origins)
-        self.assumptions = {a.assumption_id: a for a in base_assumptions(self.chain, self.graph)}
+        self.assumptions = {a.assumption_id: a for a in base_assumptions(self.chain)}
         self.base = tuple(self.assumptions)
 
     def ids(self, keys: Iterable[str], scoped: Mapping[str, str]) -> dict[str, str]:

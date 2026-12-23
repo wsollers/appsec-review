@@ -7,12 +7,12 @@ from typing import Any, ClassVar
 
 from appsec_review.storage.atomic import canonical_json_sha256
 
-from ._fields import Document, Fields, plain
+from ._fields import Document, Fields, plain, read_lines
 from .claims import Claim
 from .component import ComponentContract
 from .identity import Agent, Dependency, DocumentRef, SnapshotRef, read_dependencies, read_ref, read_snapshot
 from .model import ModelManifest, assumption_index
-from .vocabulary import DependencyKind, FormalRole, ModelErrorKind, PropertyTemplate
+from .vocabulary import AssumptionKind, DependencyKind, FormalRole, ModelErrorKind, PropertyTemplate
 
 FROZEN_PROPOSITION_SCHEMA = "appsec-review/lean-frozen-proposition/1"
 
@@ -104,6 +104,9 @@ class FrozenProposition(Document):
 
     Every template is false when the model reports undefined behaviour or stops at a limit, so an
     earlier fault can never make a later property hold vacuously.
+
+    ``reading`` is the statement in words, worked out by code from its parts. The checking agent is
+    shown exactly this text.
     """
 
     SCHEMA: ClassVar[str] = FROZEN_PROPOSITION_SCHEMA
@@ -121,6 +124,7 @@ class FrozenProposition(Document):
     assumption_ids: tuple[str, ...]
     disputed_assumption_ids: tuple[str, ...]
     statement: LeanStatement
+    reading: tuple[str, ...]
     mapping: ClaimMapping
     depends_on: tuple[Dependency, ...]
 
@@ -137,6 +141,7 @@ class FrozenProposition(Document):
             read.scalars("precondition_ids", "identifier"), read.scalars("assumption_ids", "identifier"),
             read.scalars("disputed_assumption_ids", "identifier"),
             LeanStatement.from_mapping(read.take("statement"), "proposition.statement"),
+            read_lines(read, "reading", 1),
             ClaimMapping.from_mapping(read.take("mapping"), "proposition.mapping"),
             read_dependencies(read, "depends_on", 1),
         )
@@ -174,6 +179,7 @@ class FrozenProposition(Document):
         kinds = (DependencyKind.CONTRACT_FUNCTION, DependencyKind.FUNCTION_CLOSURE, DependencyKind.ASSUMPTION_TEXT)
         return canonical_json_sha256({
             "mapping_sha256": self.mapping_sha256,
+            "reading": list(self.reading),
             "code": [plain(row) for row in self.depends_on if row.kind in kinds],
         })
 
@@ -186,14 +192,17 @@ class FrozenProposition(Document):
 def used_assumptions(function_id: str, contract: ComponentContract, manifest: ModelManifest) -> tuple[str, ...]:
     """Every assumption a statement about this function relies on.
 
-    That is what its preconditions name, what its modeled call tree relies on, and every ambient
-    assumption of the component, because ambient assumptions have no formal use to look for.
+    That is what its preconditions name, what the functions it can run name, and every ambient
+    assumption of the contract, because those have no formal use to look for. A generated
+    assumption counts only for the functions that name it. One about other threads already covers
+    everything its function calls, so those of the callees are left out.
     """
     scoped = contract.function(function_id)
     used = {item for row in (scoped.preconditions if scoped else ()) for item in row.assumption_ids}
-    used |= {item for row in manifest.closure(function_id) for item in row.assumption_ids}
-    used |= {key for key, row in assumption_index(contract, manifest).items()
-             if row.formal_role is FormalRole.AMBIENT}
+    threads = {row.assumption_id for row in manifest.generated_assumptions if row.kind is AssumptionKind.CONCURRENCY}
+    used |= {item for row in manifest.closure(function_id) for item in row.assumption_ids
+             if row.function_id == function_id or item not in threads}
+    used |= {row.assumption_id for row in contract.assumptions if row.formal_role is FormalRole.AMBIENT}
     return tuple(sorted(used))
 
 

@@ -29,6 +29,7 @@ from .vocabulary import (
     FunctionModelStatus,
     ModelErrorKind,
     ModelGeneration,
+    ModelLimitKind,
     NotModeledReason,
     RepresentationKind,
 )
@@ -252,6 +253,20 @@ def check_manifest(manifest: ModelManifest, contract: ComponentContract) -> tupl
                     for row in contract.functions if row.function_id not in listed)
     problems.extend(f"contract function {row.function_id} is not target code" for row in manifest.functions
                     if not row.in_target and contract.function(row.function_id) is not None)
+    for scoped in contract.functions:
+        found = manifest.function(scoped.function_id)
+        if found is None or scoped.linkage_name is None:
+            continue
+        versions = sum(row.in_target and row.linkage_name == scoped.linkage_name for row in manifest.functions)
+        if scoped.unit is not None and scoped.unit != found.unit:
+            problems.append(f"contract function {scoped.function_id} names the version compiled in {scoped.unit}, "
+                            f"and the model is of {found.unit or 'the only one'}")
+        elif scoped.unit is None and versions > 1:
+            problems.append(f"contract function {scoped.function_id} has {versions} compiled versions, "
+                            "so its unit has to be named")
+    unused = {row.assumption_id for row in manifest.generated_assumptions} - {
+        item for row in manifest.functions for item in row.assumption_ids}
+    problems.extend(f"no function names the generated assumption {item}" for item in sorted(unused))
     known = assumption_index(contract, manifest)
     problems.extend(f"function {row.function_id} uses unknown assumption {item}"
                     for row in manifest.functions for item in row.assumption_ids if item not in known)
@@ -278,16 +293,40 @@ class Coverage:
 
 @dataclass(frozen=True, slots=True)
 class InconclusiveCases:
-    """Inputs where the model reports a fault that the native build has no way to show."""
+    """Inputs without a verdict: the model reports a fault that the native build cannot show, stops at a
+    limit, or gives nothing that could be compared. ``error_kind`` is null in the last case."""
 
-    error_kind: ModelErrorKind
+    error_kind: ModelErrorKind | ModelLimitKind | None
     cases: int
     reason: str
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> InconclusiveCases:
         read = Fields(raw, where)
-        result = cls(read.enum("error_kind", ModelErrorKind), read.integer("cases", 1), read.text("reason"))
+
+        def kind(name: str) -> ModelErrorKind | ModelLimitKind:
+            known = {row.value: row for row in (*ModelErrorKind, *ModelLimitKind)}
+            value = read.text(name)
+            if value not in known:
+                raise read.fail(name, f"must be one of {list(known)}")
+            return known[value]
+
+        result = cls(read.optional("error_kind", kind), read.integer("cases", 1), read.text("reason"))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class AgreedErrors:
+    """Inputs on which the native sanitizer and the model both report undefined behaviour of this kind."""
+
+    error_kind: ModelErrorKind
+    cases: int
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> AgreedErrors:
+        read = Fields(raw, where)
+        result = cls(read.enum("error_kind", ModelErrorKind), read.integer("cases", 1))
         read.done()
         return result
 
@@ -296,14 +335,16 @@ class InconclusiveCases:
 class TestedEvidence:
     """Native code and executable model run on the same generated inputs.
 
-    ``compared`` counts the inputs with a verdict: agreed or disagreed. ``failed`` and
-    ``inconclusive`` are counted apart from it, and ``coverage`` must be measured on agreed inputs
-    only. ``error_agreements`` counts agreed inputs where the native sanitizer and the model both
-    report undefined behaviour. Negative controls are deliberately wrong models the comparison
-    must catch.
+    ``compared`` counts the inputs with a verdict: agreed or disagreed. ``failed`` counts inputs
+    whose comparison broke. Any of those stops a function from being ``tested``.
 
-    Inconclusive inputs do not stop a function from being ``tested``. A refutation is unaffected by
-    them, because its proof must show that the model reports no fault at all.
+    ``inconclusive`` inputs were run and not judged. They are never agreement, and ``coverage`` is
+    measured on agreed inputs only. They do not stop a function from being ``tested``, because a
+    refutation still has to prove that the model never reports a fault or stops at a limit.
+
+    Negative controls are deliberately wrong models that behaved differently on some input. The
+    comparison must catch every one. ``unexercised_controls`` behaved the same on every input, so
+    they say nothing about the comparison and are not counted.
     """
 
     generator: str
@@ -312,11 +353,13 @@ class TestedEvidence:
     agreed: int
     disagreed: int
     failed: int
-    error_agreements: int
+    agreed_errors: tuple[AgreedErrors, ...]
     inconclusive: tuple[InconclusiveCases, ...]
     coverage: Coverage
     negative_controls: int
     negative_controls_detected: int
+    undetected_controls: tuple[str, ...]
+    unexercised_controls: tuple[str, ...]
     transcript_sha256: str
 
     @classmethod
@@ -324,17 +367,26 @@ class TestedEvidence:
         read = Fields(raw, where)
         result = cls(
             read.identifier("generator"), *(read.integer(name) for name in (
-                "seed", "compared", "agreed", "disagreed", "failed", "error_agreements")),
-            read.items("inconclusive", InconclusiveCases.from_mapping), Coverage.from_mapping(read.take("coverage"), f"{where}.coverage"),
+                "seed", "compared", "agreed", "disagreed", "failed")),
+            read.items("agreed_errors", AgreedErrors.from_mapping),
+            read.items("inconclusive", InconclusiveCases.from_mapping),
+            Coverage.from_mapping(read.take("coverage"), f"{where}.coverage"),
             read.integer("negative_controls"), read.integer("negative_controls_detected"),
+            read.scalars("undetected_controls", "text"), read.scalars("unexercised_controls", "text"),
             read.sha256("transcript_sha256"),
         )
         read.done()
-        unique_by(result.inconclusive, lambda row: f"{row.error_kind.value}: {row.reason}", f"{where}.inconclusive")
+        unique_by(result.agreed_errors, lambda row: row.error_kind.value, f"{where}.agreed_errors")
+        unique_by(result.inconclusive, lambda row: f"{row.error_kind or 'none'}: {row.reason}",
+                  f"{where}.inconclusive")
         if (result.agreed + result.disagreed != result.compared or result.error_agreements > result.agreed
-                or result.negative_controls_detected > result.negative_controls):
+                or result.negative_controls_detected + len(result.undetected_controls) != result.negative_controls):
             raise ValueError(f"{where} has counts that do not add up")
         return result
+
+    @property
+    def error_agreements(self) -> int:
+        return sum(row.cases for row in self.agreed_errors)
 
     @property
     def passed(self) -> bool:
@@ -404,7 +456,11 @@ class NativeBuild:
 
 @dataclass(frozen=True, slots=True)
 class FunctionCorrespondence(Document):
-    """The strongest passing evidence that one model function behaves like the native function."""
+    """The strongest passing evidence that one model function behaves like the native function.
+
+    ``unfinished`` means the comparison did not run to its end, for example because time ran out.
+    Such a record is never kept for a later round, although nothing it depends on has changed.
+    """
 
     SCHEMA: ClassVar[str] = FUNCTION_CORRESPONDENCE_SCHEMA
 
@@ -415,6 +471,7 @@ class FunctionCorrespondence(Document):
     model_sha256: str | None
     level: CorrespondenceLevel
     reason: str | None
+    unfinished: bool
     native_build: NativeBuild | None
     tested: TestedEvidence | None
     bounded: BoundedEvidence | None
@@ -433,13 +490,16 @@ class FunctionCorrespondence(Document):
         result = cls(
             read.identifier("correspondence_id"), read_snapshot(read), read_ref(read, "model"),
             read.identifier("function_id"), read.optional("model_sha256", read.sha256),
-            read.enum("level", CorrespondenceLevel), read.optional("reason", read.text),
+            read.enum("level", CorrespondenceLevel), read.optional("reason", read.text), read.boolean("unfinished"),
             part("native_build", NativeBuild), part("tested", TestedEvidence), part("bounded", BoundedEvidence),
             part("proven", ProvenEvidence), read_dependencies(read, "depends_on", 1), read_cost(read),
         )
         read.done()
         if (result.level is CorrespondenceLevel.NONE) != (result.reason is not None):
             raise ValueError("correspondence requires a reason exactly when its level is none")
+        if result.unfinished and (result.level is not CorrespondenceLevel.NONE
+                                  or any((result.tested, result.bounded, result.proven))):
+            raise ValueError("an unfinished correspondence has level none and no evidence")
         if result.level is not CorrespondenceLevel.NONE and result.model_sha256 is None:
             raise ValueError("correspondence above none requires model_sha256")
         if result.level is not result.supported_level:

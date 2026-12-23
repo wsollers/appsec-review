@@ -12,6 +12,7 @@
     "snapshot",
     "build_profile",
     "functions",
+    "interfaces",
     "assumptions",
     "exclusions"
   ],
@@ -42,6 +43,13 @@
       "maxItems": 1024,
       "items": {
         "$ref": "#/$defs/contract_function"
+      }
+    },
+    "interfaces": {
+      "type": "array",
+      "maxItems": 1024,
+      "items": {
+        "$ref": "#/$defs/outside_interface"
       }
     },
     "assumptions": {
@@ -118,6 +126,7 @@
             "assumption",
             "model",
             "function_closure",
+            "claimed_code",
             "direct_callers",
             "transitive_callers",
             "program",
@@ -326,6 +335,16 @@
           "maxLength": 4096,
           "pattern": "^[A-Za-z_$.?][A-Za-z0-9_$.@?]*$"
         },
+        "unit": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$",
+          "description": "The compiled unit, when a function has several compiled versions."
+        },
         "source_path": {
           "type": "string",
           "minLength": 1,
@@ -348,6 +367,37 @@
           "items": {
             "$ref": "#/$defs/precondition"
           }
+        }
+      }
+    },
+    "outside_interface": {
+      "type": "object",
+      "description": "A way into the target from outside its source. calls names the contract functions that something outside the source calls directly.",
+      "additionalProperties": false,
+      "required": [
+        "interface_id",
+        "description",
+        "calls"
+      ],
+      "properties": {
+        "interface_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "description": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000,
+          "pattern": "\\S"
+        },
+        "calls": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "uniqueItems": true
         }
       }
     },

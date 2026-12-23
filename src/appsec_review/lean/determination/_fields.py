@@ -189,3 +189,8 @@ class Document:
     @property
     def identity_sha256(self) -> str:
         return canonical_json_sha256(self.to_dict())
+
+
+def read_lines(read: Fields, name: str, minimum: int = 0) -> tuple[str, ...]:
+    """Lines of text, which may be long and may repeat."""
+    return read.items(name, lambda item, at: Fields({"line": item}, at).text("line", 10_000), minimum=minimum)

@@ -34,6 +34,7 @@ from appsec_review.lean.determination.component import (
     ComponentContract,
     ContractFunction,
     ExternalAssumption,
+    OutsideInterface,
     Precondition,
 )
 from appsec_review.lean.determination.dependencies import (
@@ -60,6 +61,7 @@ from appsec_review.lean.determination.inventory import (
     SnapshotInventory,
 )
 from appsec_review.lean.determination.model import (
+    AgreedErrors,
     Coverage,
     FunctionCorrespondence,
     LeanModule,
@@ -74,16 +76,17 @@ from appsec_review.lean.determination.model import (
 from appsec_review.lean.determination.proposition import (
     ClaimMapping,
     FrozenProposition,
-    LeanStatement,
     Property,
     used_assumptions,
 )
+from appsec_review.lean.determination.render import describe, read_question, render_statement
 from appsec_review.lean.determination.result import (
     Counterexample,
     DeterminationResult,
     EarlierDecision,
     NativeReproduction,
     ProofEvidence,
+    RunUse,
     SatisfiabilityCheck,
     SensitivityCheck,
 )
@@ -99,7 +102,9 @@ from appsec_review.lean.determination.statement_check import (
     HarnessReading,
     StatementCheck,
     assumption_task,
+    has_known_caller,
     index_checks,
+    input_limits_task,
     statement_task,
 )
 from appsec_review.lean.determination.tracing import follow_claim, removal_evidence
@@ -108,7 +113,7 @@ ROOT = Path(__file__).resolve().parents[3]
 PATH = "src/packet.cpp"
 D = TypeVar("D", bound=Document)
 YES = V.CheckAnswer.YES
-EXCERPT = Excerpt(PATH, 11, 20, "u16 parse(const u8 *buffer, size_t length);")
+EXCERPT = Excerpt(PATH, 11, 20, "u16 parse(const u8 *p, size_t n);")
 
 
 def sha(text: str) -> str:
@@ -160,6 +165,11 @@ class Target:
     earlier: Target | None = None
     scope: tuple[str, ...] = ("parse", "read_u16")
     kept: tuple[FunctionCorrespondence, ...] = ()
+    called: tuple[str, ...] = ("parse",)
+    translator: Tool = field(default_factory=lambda: tool("translator"))
+    support: Tool = field(default_factory=lambda: tool("support"))
+    rewritten: tuple[str, ...] = ()
+    generated: tuple[tuple[str, ExternalAssumption], ...] = ()
 
     def changed(self, name: str, *changed: FunctionFingerprint, removed: tuple[str, ...] = (),
                 **settings: Any) -> Target:
@@ -185,17 +195,19 @@ class Target:
                                   else "program"),)
         return ExternalAssumption("caller-length", V.AssumptionKind.CALLER_OBLIGATION,
                                  "Callers pass the real buffer length.", V.Guarantor.CALLER, "serve",
-                                 V.FormalRole.HYPOTHESIS, "length = buffer.size", V.AuthorKind.HUMAN, (), pins)
+                                 V.FormalRole.HYPOTHESIS, "plain(p, n.toNat)", V.AuthorKind.HUMAN, (), pins)
 
     @property
     def contract(self) -> ComponentContract:
-        needs = (Precondition("length", "length is the buffer size", "length = buffer.size", ("caller-length",)),)
+        needs = (Precondition("length", "n bytes can be read at p", "plain(p, n.toNat)", ("caller-length",)),)
         rows = {row.linkage_name: row for row in self.functions}
         return closed(ComponentContract(
             "packet", "Packet parsing", self.snapshot, "release",
-            tuple(ContractFunction(name, V.FunctionRole.INTERNAL if index else V.FunctionRole.ENTRY, name, name, PATH,
-                                   rows[name].start_line, rows[name].end_line, () if index else needs)
+            tuple(ContractFunction(name, V.FunctionRole.INTERNAL if index else V.FunctionRole.ENTRY, name, name, None,
+                                   PATH, rows[name].start_line, rows[name].end_line, () if index else needs)
                   for index, name in enumerate(self.scope) if name in rows),
+            (OutsideInterface("network", "A packet from any host on the network.",
+                              tuple(name for name in self.called if name in rows and name in self.scope)),),
             (self.assumption,), ()))
 
     @property
@@ -209,19 +221,24 @@ class Target:
                 key, row.linkage_name, None, row.qualified_name, row.source_path,
                 row.start_line, row.end_line, row.compiler_generated, row.outside,
                 V.FunctionModelStatus.MODELED if modeled else V.FunctionModelStatus.NOT_MODELED,
-                f"Model.{key}" if modeled else None,
-                sha(f"model {graph.digest(V.DependencyKind.FUNCTION_CLOSURE, row.key)}") if modeled else None,
-                (ModelParameter("buffer", "const uint8_t *", "Buffer"),), "Result UInt16" if modeled else None,
-                row.callees, (), (V.ModelErrorKind.OUT_OF_BOUNDS_READ,),
+                f"Model.t.{key}.run" if modeled else None,
+                sha(f"model {graph.digest(V.DependencyKind.FUNCTION_CLOSURE, row.key)}"
+                    + " rewritten" * (key in self.rewritten)) if modeled else None,
+                (ModelParameter("p", "const uint8_t *", "Ptr"), ModelParameter("n", "size_t", "BitVec 64")),
+                "BitVec 32" if modeled else None,
+                row.callees, tuple(item.assumption_id for name, item in self.generated if name == key),
+                (V.ModelErrorKind.OUT_OF_BOUNDS_READ,),
                 None if modeled else V.NotModeledReason.INLINE_ASSEMBLY, None if modeled else "asm at line 3",
-                model_dependencies(row.key, (), contract, graph, tool("translator"), tool("support"))))
+                model_dependencies(row.key, (), contract, graph, self.translator, self.support)))
         return closed(ModelManifest(
             f"model-{self.name}", self.snapshot, contract.ref, graph.inventory.ref, V.ModelGeneration.MECHANICAL,
             V.RepresentationKind.LLVM_IR,
             ModelBuild("release", tool("clang"), "x86_64-linux-gnu",
                        (TranslationUnit(PATH, ("-O0", ""), sha("unit")),)),
-            tool("translator"), tool("support"), tool("lean"),
-            (LeanModule("Model.Packet", "Model/Packet.lean", sha("module")),), tuple(rows), (), Cost(wall_ms=5)))
+            self.translator, self.support, tool("lean"),
+            tuple(LeanModule(f"Model.t.{row.function_id}", f"Model/t/{row.function_id}.lean",
+                             str(row.model_sha256)) for row in rows if row.modeled),
+            tuple(rows), tuple(item for _, item in self.generated), Cost(wall_ms=5)))
 
     @property
     def state(self) -> DecisionState:
@@ -234,28 +251,33 @@ class Target:
             row.depends_on, correspondence_dependencies(key, bare))}
         records |= {row.function_id: closed(FunctionCorrespondence(
             f"tested-{row.function_id}", self.snapshot, manifest.ref, row.function_id, row.model_sha256,
-            V.CorrespondenceLevel.TESTED, None,
+            V.CorrespondenceLevel.TESTED, None, False,
             NativeBuild(tool("clang"), ("-fsanitize=undefined",), "native-image", sha("binary")),
-            TestedEvidence("random", 7, 100, 100, 0, 0, 12, (), Coverage("branches", 9, 10, ("line 12",)), 3, 3,
-                           sha("transcript")),
+            TestedEvidence("random", 7, 100, 100, 0, 0, (AgreedErrors(V.ModelErrorKind.OUT_OF_BOUNDS_READ, 12),), (),
+                           Coverage("branches", 9, 10, ("line 12",)), 3, 3, (), (), sha("transcript")),
             None, None, correspondence_dependencies(row.function_id, bare), Cost(container_ms=50)))
             for row in manifest.functions if row.modeled and row.function_id not in records}
         return replace(bare, correspondences=records)
 
     def checks(self, row: Claim, proposition: FrozenProposition, statement: V.CheckAnswer = YES,
-               assumption: V.CheckAnswer = YES, *, checker: Agent = CHECKER) -> tuple[StatementCheck, ...]:
-        """The independent answers about a statement and about each assumption it uses."""
-        contract, manifest = self.contract, self.manifest
+               assumption: V.CheckAnswer = YES, limits: V.CheckAnswer = YES, *,
+               checker: Agent = CHECKER) -> tuple[StatementCheck, ...]:
+        """The answers about a statement, about each assumption it uses, and about the entry's input limits."""
+        contract, manifest, graph = self.contract, self.manifest, self.graph
         tasks = [(statement, statement_task(row, proposition, contract, manifest, (EXCERPT,)))]
-        tasks.extend((assumption, assumption_task(item, (EXCERPT,))) for item in contract.assumptions
+        tasks.extend((assumption, assumption_task(item, (EXCERPT,)))
+                     for item in (*contract.assumptions, *manifest.generated_assumptions)
                      if item.pinned and item.assumption_id in proposition.assumption_ids)
+        tasks.extend((limits, input_limits_task(item.function_id, contract, manifest, graph, (EXCERPT,)))
+                     for item in contract.functions if item.role is V.FunctionRole.ENTRY
+                     and has_known_caller(item.function_id, contract, manifest, graph))
         return tuple(closed(task.answered(checker, answer, "See the source.", response_sha256=sha(answer.value),
                                           cost=Cost(wall_ms=20, model_calls=1, input_tokens=900, output_tokens=60)))
                      for answer, task in tasks)
 
     def checked(self, row: Claim, proposition: FrozenProposition, statement: V.CheckAnswer = YES,
-                assumption: V.CheckAnswer = YES) -> DecisionState:
-        return replace(self.state, checks=index_checks(self.checks(row, proposition, statement, assumption)))
+                assumption: V.CheckAnswer = YES, limits: V.CheckAnswer = YES) -> DecisionState:
+        return replace(self.state, checks=index_checks(self.checks(row, proposition, statement, assumption, limits)))
 
 
 def claim(target: Target, **changes: Any) -> Claim:
@@ -281,27 +303,27 @@ def claim_set(target: Target, *rows: Claim) -> ClaimSet:
         for key, kind in sources.items()), rows, ()))
 
 
-def freeze(target: Target, row: Claim, *, function_id: str = "parse",
+def freeze(target: Target, row: Claim, *, function_id: str = "parse", disputed: tuple[str, ...] = (),
            **changes: Any) -> FrozenProposition:
-    state = target.state
-    contract, manifest = state.contract, state.manifest
-    scoped = contract.function(function_id)
-    assert scoped is not None
+    """The statement that ``function_id`` never goes out of bounds, even for a claim it does not answer."""
+    contract, manifest, graph = target.contract, target.manifest, target.graph
+    modeled = manifest.function(function_id)
+    assert modeled is not None
+    question = read_question(Property(V.PropertyTemplate.NO_UNDEFINED_BEHAVIOR), modeled, contract, manifest)
     result = FrozenProposition(
         f"proposition:{row.claim_id}", row.ref, target.snapshot, contract.ref, manifest.ref, function_id,
-        tuple(item.function_id for item in manifest.closure(function_id)),
-        Property(V.PropertyTemplate.NO_UNDEFINED_BEHAVIOR), (V.ModelErrorKind.OUT_OF_BOUNDS_READ,),
-        tuple(item.precondition_id for item in scoped.preconditions),
-        used_assumptions(function_id, contract, manifest), (),
-        LeanStatement("Frozen.V1", "Frozen.V1.statement", ("Model.Packet",), "def statement : Prop := True"),
+        tuple(item.function_id for item in manifest.closure(function_id)), question.property,
+        (V.ModelErrorKind.OUT_OF_BOUNDS_READ,), tuple(item.precondition_id for item, _ in question.preconditions),
+        used_assumptions(function_id, contract, manifest), disputed, render_statement(question), (),
         ClaimMapping(AUTHOR, "The claim is a read out of bounds in parse.",
-                     None if row.statement else "parse reads past the end of buffer"),
-        proposition_dependencies(row, function_id, contract, manifest, state.graph))
-    return closed(replace(result, **changes))
+                     None if row.statement else "parse reads past the end of p"),
+        proposition_dependencies(row, function_id, contract, manifest, graph))
+    return closed(replace(replace(result, reading=describe(result, row, contract, manifest).lines), **changes))
 
 
-def native(reproduced: bool = True) -> NativeReproduction:
-    return NativeReproduction(V.ReproductionLevel.FUNCTION_HARNESS, reproduced,
+def native(started_at: str = "parse", level: V.ReproductionLevel = V.ReproductionLevel.COMPONENT_ENTRY,
+           setup: tuple[str, ...] = (), reproduced: bool = True) -> NativeReproduction:
+    return NativeReproduction(level, started_at, setup, reproduced,
                               "AddressSanitizer: heap-buffer-overflow", sha("binary"), sha("native log"))
 
 
@@ -310,13 +332,14 @@ def _decided(target: Target, row: Claim, proposition: FrozenProposition, outcome
     state = state or target.checked(row, proposition)
     parts: dict[str, Any] = {"satisfiability": None, "proof": None, "sensitivity": None, "counterexample": None,
                              **evidence}
+    used = RunUse.of(parts["counterexample"].native if parts["counterexample"] else None)
     return DeterminationResult(
         result_id(row), row.ref, row.source_kind, row.snapshot, outcome, None, None, "See the evidence.",
         state.contract.ref, state.manifest.ref, proposition.ref, assumption_uses(proposition, state),
         tuple(correspondence_use(item, state) for item in sorted(proposition.model_functions)),
-        check_uses(proposition, state), parts["satisfiability"], parts["proof"], parts["sensitivity"],
+        check_uses(proposition, state, used), parts["satisfiability"], parts["proof"], parts["sensitivity"],
         parts["counterexample"], None,
-        decision_dependencies(row, proposition, state),
+        decision_dependencies(row, proposition, state, used),
         V.DecisionBasis.FRESH, "First decision.", None, None, Cost(wall_ms=90, container_ms=80, cost_microusd=0))
 
 
@@ -326,7 +349,7 @@ def refuted(target: Target, row: Claim, proposition: FrozenProposition, *, state
     frozen = proposition.ref.sha256
     return replace(_decided(
         target, row, proposition, V.Outcome.REFUTED, state,
-        satisfiability=SatisfiabilityCheck(frozen, True, (NamedValue("length", "4"),), sha("satisfiable")),
+        satisfiability=SatisfiabilityCheck(frozen, True, True, (NamedValue("n", "4"),), sha("satisfiable")),
         proof=ProofEvidence(frozen, "Proof.V1.holds", sha("proof source"), True, True, ("propext",), target.checker,
                             sha(f"proof log {target.name}")),
         sensitivity=SensitivityCheck(proposition.statement_sha256, V.VariantKind.SEEDED_FAULT, None,
@@ -335,18 +358,19 @@ def refuted(target: Target, row: Claim, proposition: FrozenProposition, *, state
 
 
 def confirmed(target: Target, row: Claim, proposition: FrozenProposition, *, state: DecisionState | None = None,
-              **changes: Any) -> DeterminationResult:
+              run: NativeReproduction | None = None, **changes: Any) -> DeterminationResult:
+    """A confirmation by a failure that ``run`` also shows, from the entry function unless given."""
     return replace(_decided(
         target, row, proposition, V.Outcome.CONFIRMED, state,
-        counterexample=Counterexample(proposition.ref.sha256, (NamedValue("length", "1"),), True,
+        counterexample=Counterexample(proposition.ref.sha256, (NamedValue("n", "1"),), True,
                                       V.ModelErrorKind.OUT_OF_BOUNDS_READ, CLAIM_PLACE, sha("counterexample"),
-                                      native())), **changes)
+                                      run or native())), **changes)
 
 
 def harness(row: Claim, **changes: Any) -> HarnessReading:
     return replace(HarnessReading("harness-1", V.HarnessEngine.CBMC, agent("harness-author"), row.ref, "parse",
                                   "Every buffer access is in bounds.", ("length is at most 64",),
-                                  ("buffer is not null",), "void harness(void) { parse(buffer, length); }",
+                                  ("buffer is not null",), (), "void harness(void) { parse(buffer, length); }",
                                   ("--unwind", "65"), sha("code")), **changes)
 
 

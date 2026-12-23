@@ -22,6 +22,7 @@ from .identity import Cost, Dependency, DocumentRef, SourceLocation
 from .inventory import CallGraph
 from .model import FunctionCorrespondence, assumption_index
 from .proposition import FrozenProposition, check_coverage, check_proposition
+from .render import describe
 from .result import (
     AssumptionUse,
     CheckUse,
@@ -29,7 +30,9 @@ from .result import (
     Counterexample,
     DeterminationResult,
     RemovalEvidence,
+    RunUse,
 )
+from .statement_check import has_known_caller, input_limits_sha256, start_problem
 from .tracing import follow_claim, functions_at, may_be_generated, removal_neighbours
 from .vocabulary import (
     CheckAnswer,
@@ -37,6 +40,7 @@ from .vocabulary import (
     CorrespondenceLevel,
     DecisionBasis,
     DependencyKind,
+    FunctionRole,
     ModelErrorKind,
     ModelGeneration,
     Outcome,
@@ -51,6 +55,7 @@ FIRST_DECISION = "This claim had no earlier decision."
 _REFUSED = {
     UndecidedReason.STATEMENT_NOT_ACCEPTED: CheckSubject.LEAN_STATEMENT,
     UndecidedReason.ASSUMPTION_NOT_SUPPORTED: CheckSubject.ASSUMPTION,
+    UndecidedReason.INPUT_LIMITS_NOT_ACCEPTED: CheckSubject.INPUT_LIMITS,
 }
 
 
@@ -105,15 +110,31 @@ def assumption_uses(proposition: FrozenProposition, state: DecisionState) -> tup
                  for item in sorted(proposition.assumption_ids) if item in known)
 
 
-def check_uses(proposition: FrozenProposition, state: DecisionState) -> tuple[CheckUse, ...]:
-    """What the independent check said about the statement, then about each assumption it uses."""
+def check_uses(proposition: FrozenProposition, state: DecisionState,
+               used: RunUse = RunUse()) -> tuple[CheckUse, ...]:
+    """What the independent check said about the statement, then about each assumption it uses.
+
+    A native run adds the assumptions it set up itself and the input limits of the function it
+    started at. A function that nothing is known to call has no limits to compare with, so its
+    answer is ``cannot_tell`` without asking.
+    """
     known = assumption_index(state.contract, state.manifest)
     asked = [(CheckSubject.LEAN_STATEMENT, "statement", proposition.reading_sha256)]
     asked.extend((CheckSubject.ASSUMPTION, item, known[item].content_sha256
-                  if item in known and known[item].pinned else None) for item in sorted(proposition.assumption_ids))
+                  if item in known and known[item].pinned else None)
+                 for item in (*sorted(proposition.assumption_ids),
+                              *(name for name in used.setup if name not in proposition.assumption_ids)))
+    unreached = used.entry is not None and not has_known_caller(
+        used.entry, state.contract, state.manifest, state.graph)
+    if used.entry is not None and not unreached:
+        asked.append((CheckSubject.INPUT_LIMITS, used.entry, input_limits_sha256(
+            used.entry, state.contract, state.manifest, state.graph)))
     found = [(subject, name, state.check(subject, digest)) for subject, name, digest in asked]
-    return tuple(CheckUse(subject, name, row.answer if row else None, row.ref if row else None)
-                 for subject, name, row in found)
+    uses = [CheckUse(subject, name, row.answer if row else None, row.ref if row else None)
+            for subject, name, row in found]
+    if used.entry is not None and unreached:
+        uses.append(CheckUse(CheckSubject.INPUT_LIMITS, used.entry, CheckAnswer.CANNOT_TELL, None))
+    return tuple(uses)
 
 
 def _not_accepted(result: DeterminationResult, *subjects: CheckSubject) -> tuple[str, ...]:
@@ -142,6 +163,8 @@ def _refutation_problems(result: DeterminationResult, claim: Claim, proposition:
         yield f"the proof uses axioms that are not allowed: {extra}"
     if satisfiable.proposition_sha256 != frozen or not satisfiable.satisfiable:
         yield "no input was shown to meet the assumptions"
+    elif not satisfiable.exercised:
+        yield "no allowed input was shown to reach the situation the statement is about"
     if sensitive.statement_sha256 != proposition.statement_sha256:
         yield "sensitivity was checked with a different statement"
     if not (sensitive.statement_fails and sensitive.native.reproduced
@@ -162,22 +185,60 @@ def _refutation_problems(result: DeterminationResult, claim: Claim, proposition:
             yield f"function {row.function_id} has no correspondence evidence"
 
 
-def _confirmation_problems(result: DeterminationResult, claim: Claim,
-                           proposition: FrozenProposition) -> Iterable[str]:
+def _confirmation_problems(result: DeterminationResult, claim: Claim, proposition: FrozenProposition,
+                           state: DecisionState) -> Iterable[str]:
     example = result.counterexample
     if example is None:
         yield "confirmation lacks a counterexample"
         return
-    # A failure reproduced in the native code stays real when an assumption turns out to be wrong.
-    yield from _not_accepted(result, CheckSubject.LEAN_STATEMENT)
+    # A failure reproduced in the native code stays real when an assumption turns out to be wrong. It
+    # is an issue only if the target can get there, so where the run started and what it set up count.
+    yield from _not_accepted(result, CheckSubject.LEAN_STATEMENT, CheckSubject.INPUT_LIMITS)
     if example.proposition_sha256 != proposition.ref.sha256:
         yield "the counterexample is for a different statement"
     if not example.satisfies_preconditions:
         yield "the counterexample breaks a precondition"
     if example.native is None or not example.native.reproduced:
         yield "the counterexample was not reproduced in the native code"
+    else:
+        if problem := start_problem(example.native, state.contract):
+            yield problem
+        supported = {row.subject_id for row in result.checks
+                     if row.subject is CheckSubject.ASSUMPTION and row.answer is CheckAnswer.YES}
+        for item in example.native.setup:
+            if state.contract.assumption(item) is None:
+                yield f"the run set up {item}, which the contract does not list"
+            elif item not in supported:
+                yield f"the run set up {item}, which the independent check did not support"
     if not counterexample_matches(claim, proposition, example):
         yield "the counterexample shows a different fault from the one claimed"
+
+
+def _undecided_problems(result: DeterminationResult, state: DecisionState) -> Iterable[str]:
+    """A reason that names evidence has to be true of that evidence."""
+    reason, example = result.undecided_reason, result.counterexample
+    if (refused := _REFUSED.get(reason) if reason else None) and not _not_accepted(result, refused):
+        yield f"the independent check accepted every {refused.value}"
+    if reason is UndecidedReason.INPUT_LIMITS_NOT_ACCEPTED:
+        entry = result.run_use.entry
+        scoped = state.contract.function(entry) if entry else None
+        if scoped is None or scoped.role is not FunctionRole.ENTRY or entry != result.undecided_subject:
+            yield "the result does not name the entry function whose input limits were not accepted"
+    if reason is UndecidedReason.COUNTEREXAMPLE_NOT_FROM_ENTRY and (
+            example is None or example.native is None or not example.native.reproduced
+            or start_problem(example.native, state.contract) is None):
+        yield "the result keeps no failure that was seen only below an entry function"
+
+
+def _reading_problems(proposition: FrozenProposition, claim: Claim, state: DecisionState) -> Iterable[str]:
+    """The Lean text and its reading must be what the proposition's other parts produce."""
+    try:
+        lines = describe(proposition, claim, state.contract, state.manifest).lines
+    except ValueError as error:
+        yield f"the statement does not follow from its parts: {error}"
+        return
+    if lines != proposition.reading:
+        yield "the checking agent was shown a different reading of the statement"
 
 
 def _claim_problems(result: DeterminationResult, claim: Claim) -> list[str]:
@@ -216,25 +277,24 @@ def check_determination(result: DeterminationResult, claim: Claim, proposition: 
             claim, proposition.function_id, state.contract, state.manifest, state.graph)):
         problems.append("something the proposition was frozen from is different or not recorded")
     if result.snapshot is not None and proposition.snapshot.same_source(result.snapshot):
-        problems.extend(check_proposition(proposition, claim, state.contract, state.manifest))
+        found = check_proposition(proposition, claim, state.contract, state.manifest)
+        problems.extend(found or _reading_problems(proposition, claim, state))
     else:
         problems.extend(check_coverage(proposition, state.contract, state.manifest))
-    if result.depends_on != decision_dependencies(claim, proposition, state):
+    if result.depends_on != decision_dependencies(claim, proposition, state, result.run_use):
         problems.append("result does not record its current dependencies")
     if result.assumptions != assumption_uses(proposition, state):
         problems.append("result does not list exactly the assumptions it uses")
     expected = tuple(correspondence_use(item, state) for item in sorted(proposition.model_functions))
     if tuple(sorted(result.correspondence, key=lambda row: row.function_id)) != expected:
         problems.append("result does not list the current correspondence of every model function")
-    if result.checks != check_uses(proposition, state):
+    if result.checks != check_uses(proposition, state, result.run_use):
         problems.append("result does not list the current independent checks")
-    refused = _REFUSED.get(result.undecided_reason) if result.undecided_reason else None
-    if refused is not None and not _not_accepted(result, refused):
-        problems.append(f"the independent check accepted every {refused.value}")
+    problems.extend(_undecided_problems(result, state))
     if result.outcome is Outcome.REFUTED:
         problems.extend(_refutation_problems(result, claim, proposition, state))
     elif result.outcome is Outcome.CONFIRMED:
-        problems.extend(_confirmation_problems(result, claim, proposition))
+        problems.extend(_confirmation_problems(result, claim, proposition, state))
     return tuple(problems)
 
 

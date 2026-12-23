@@ -12,6 +12,7 @@
     "model",
     "function_id",
     "level",
+    "unfinished",
     "depends_on",
     "cost"
   ],
@@ -57,6 +58,10 @@
       "minLength": 1,
       "maxLength": 2000,
       "pattern": "\\S"
+    },
+    "unfinished": {
+      "type": "boolean",
+      "description": "The comparison did not run to its end, so it is done again in the next round even when nothing changed."
     },
     "native_build": {
       "oneOf": [
@@ -188,6 +193,7 @@
             "assumption",
             "model",
             "function_closure",
+            "claimed_code",
             "direct_callers",
             "transitive_callers",
             "program",
@@ -352,12 +358,60 @@
     },
     "inconclusive": {
       "type": "object",
-      "description": "Inputs where the model reports a fault that the native build has no way to show. They count neither as compared nor as covered.",
+      "description": "Inputs that could not be judged: the model reports a fault the native build has no way to show, or stops at a limit. error_kind is null when no model result says why. They count neither as compared nor as covered.",
       "additionalProperties": false,
       "required": [
         "error_kind",
         "cases",
         "reason"
+      ],
+      "properties": {
+        "error_kind": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "enum": [
+            "out_of_bounds_read",
+            "out_of_bounds_write",
+            "null_dereference",
+            "dangling_pointer",
+            "invalid_free",
+            "uninitialized_read",
+            "misaligned_access",
+            "signed_overflow",
+            "division_by_zero",
+            "invalid_shift",
+            "invalid_conversion",
+            "invalid_pointer_arithmetic",
+            "unreachable_executed",
+            "callee_precondition",
+            "step_limit",
+            "unsupported_operation",
+            "resource_limit",
+            null
+          ]
+        },
+        "cases": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 9223372036854775807
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 2000,
+          "pattern": "\\S"
+        }
+      }
+    },
+    "agreed_errors": {
+      "type": "object",
+      "description": "Inputs on which both sides reported this fault.",
+      "additionalProperties": false,
+      "required": [
+        "error_kind",
+        "cases"
       ],
       "properties": {
         "error_kind": {
@@ -383,12 +437,6 @@
           "type": "integer",
           "minimum": 1,
           "maximum": 9223372036854775807
-        },
-        "reason": {
-          "type": "string",
-          "minLength": 1,
-          "maxLength": 2000,
-          "pattern": "\\S"
         }
       }
     },
@@ -402,11 +450,13 @@
         "agreed",
         "disagreed",
         "failed",
-        "error_agreements",
+        "agreed_errors",
         "inconclusive",
         "coverage",
         "negative_controls",
         "negative_controls_detected",
+        "undetected_controls",
+        "unexercised_controls",
         "transcript_sha256"
       ],
       "properties": {
@@ -439,10 +489,12 @@
           "minimum": 0,
           "maximum": 9223372036854775807
         },
-        "error_agreements": {
-          "type": "integer",
-          "minimum": 0,
-          "maximum": 9223372036854775807
+        "agreed_errors": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "$ref": "#/$defs/agreed_errors"
+          }
         },
         "inconclusive": {
           "type": "array",
@@ -463,6 +515,30 @@
           "type": "integer",
           "minimum": 0,
           "maximum": 9223372036854775807
+        },
+        "undetected_controls": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "pattern": "\\S"
+          },
+          "uniqueItems": true,
+          "description": "Deliberately wrong models that behaved differently from the right one and still passed."
+        },
+        "unexercised_controls": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "pattern": "\\S"
+          },
+          "uniqueItems": true,
+          "description": "Deliberately wrong models that no input told apart from the right one."
         },
         "transcript_sha256": {
           "type": "string",

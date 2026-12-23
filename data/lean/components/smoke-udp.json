@@ -105,6 +105,7 @@
       "role": "entry",
       "qualified_name": "studio_udp::pack_datagram",
       "linkage_name": "_ZN10studio_udp13pack_datagramEhjRKN8nlohmann4jsonE",
+      "unit": "gameserver/src/udp_protocol_test.cpp",
       "source_path": "gameserver/src/udp_protocol.hpp",
       "start_line": 61,
       "end_line": 73,
@@ -132,6 +133,7 @@
       "role": "entry",
       "qualified_name": "studio_udp::pack_datagram",
       "linkage_name": "_ZN10studio_udp13pack_datagramEhjRKN8nlohmann4jsonE",
+      "unit": "gameserver/src/udp_server.cpp",
       "source_path": "gameserver/src/udp_protocol.hpp",
       "start_line": 61,
       "end_line": 73,
@@ -256,6 +258,7 @@
       "role": "entry",
       "qualified_name": "studio_udp::verify_session_ticket",
       "linkage_name": "_ZN10studio_udp21verify_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_lRNS_19SessionTicketClaimsE",
+      "unit": "gameserver/src/udp_protocol_test.cpp",
       "source_path": "gameserver/src/udp_protocol.hpp",
       "start_line": 385,
       "end_line": 452,
@@ -291,6 +294,7 @@
       "role": "entry",
       "qualified_name": "studio_udp::verify_session_ticket",
       "linkage_name": "_ZN10studio_udp21verify_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_lRNS_19SessionTicketClaimsE",
+      "unit": "gameserver/src/udp_server.cpp",
       "source_path": "gameserver/src/udp_protocol.hpp",
       "start_line": 385,
       "end_line": 452,
@@ -519,6 +523,23 @@
           ]
         }
       ]
+    }
+  ],
+  "interfaces": [
+    {
+      "interface_id": "game-port",
+      "description": "One datagram on the UDP game port, which main receives and passes to handle_datagram. Any host that can reach the port chooses its bytes and its length.",
+      "calls": []
+    },
+    {
+      "interface_id": "ping-reply",
+      "description": "The answer that the program receives when it is started with --ping. The host it was told to ask chooses the bytes.",
+      "calls": []
+    },
+    {
+      "interface_id": "settings",
+      "description": "The command line and the environment variables the program is started with, which include the key for session tickets. Whoever starts the program chooses them.",
+      "calls": []
     }
   ],
   "assumptions": [
