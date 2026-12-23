@@ -122,6 +122,14 @@
           ]
         },
         {
+          "precondition_id": "window-sum",
+          "statement": "The sum is the sum of the samples in the window.",
+          "lean_expr": "total(i, 64, i32(this_ + 4 * i) if (i32(this_ + 260) ≤ i ∧ i < i32(this_ + 260) + i32(this_ + 264)) ∨ i + 64 < i32(this_ + 260) + i32(this_ + 264)) = i32(this_ + 268)",
+          "assumption_ids": [
+            "window-sum"
+          ]
+        },
+        {
           "precondition_id": "window-not-empty",
           "statement": "The window has at least one sample.",
           "lean_expr": "1 ≤ i32(this_ + 264)",
@@ -163,6 +171,14 @@
           "lean_expr": "every(i, 64, 0 ≤ i32(this_ + 4 * i) ∧ i32(this_ + 4 * i) ≤ 33554431)",
           "assumption_ids": [
             "window-samples"
+          ]
+        },
+        {
+          "precondition_id": "window-sum",
+          "statement": "The sum is the sum of the samples in the window.",
+          "lean_expr": "total(i, 64, i32(this_ + 4 * i) if (i32(this_ + 260) ≤ i ∧ i < i32(this_ + 260) + i32(this_ + 264)) ∨ i + 64 < i32(this_ + 260) + i32(this_ + 264)) = i32(this_ + 268)",
+          "assumption_ids": [
+            "window-sum"
           ]
         }
       ]
@@ -210,6 +226,14 @@
           ]
         },
         {
+          "precondition_id": "window-sum",
+          "statement": "The sum is the sum of the samples in the window.",
+          "lean_expr": "total(i, 64, i32(this_ + 4 * i) if (i32(this_ + 260) ≤ i ∧ i < i32(this_ + 260) + i32(this_ + 264)) ∨ i + 64 < i32(this_ + 260) + i32(this_ + 264)) = i32(this_ + 268)",
+          "assumption_ids": [
+            "window-sum"
+          ]
+        },
+        {
           "precondition_id": "sample-range",
           "statement": "sample is between 0 and 33554431.",
           "lean_expr": "0 ≤ sample.toInt ∧ sample.toInt ≤ 33554431",
@@ -243,6 +267,14 @@
           "lean_expr": "1 ≤ i32(this_ + 256) ∧ i32(this_ + 256) ≤ 64 ∧ 0 ≤ i32(this_ + 260) ∧ i32(this_ + 260) ≤ 63 ∧ 0 ≤ i32(this_ + 264) ∧ i32(this_ + 264) ≤ 64",
           "assumption_ids": [
             "window-range"
+          ]
+        },
+        {
+          "precondition_id": "window-sum",
+          "statement": "The sum is the sum of the samples in the window.",
+          "lean_expr": "total(i, 64, i32(this_ + 4 * i) if (i32(this_ + 260) ≤ i ∧ i < i32(this_ + 260) + i32(this_ + 264)) ∨ i + 64 < i32(this_ + 260) + i32(this_ + 264)) = i32(this_ + 268)",
+          "assumption_ids": [
+            "window-sum"
           ]
         }
       ]
@@ -327,6 +359,14 @@
           "lean_expr": "every(i, 64, 0 ≤ i32(window + 4 * i) ∧ i32(window + 4 * i) ≤ 33554431)",
           "assumption_ids": [
             "window-samples"
+          ]
+        },
+        {
+          "precondition_id": "window-sum",
+          "statement": "The sum is the sum of the samples in the window.",
+          "lean_expr": "total(i, 64, i32(window + 4 * i) if (i32(window + 260) ≤ i ∧ i < i32(window + 260) + i32(window + 264)) ∨ i + 64 < i32(window + 260) + i32(window + 264)) = i32(window + 268)",
+          "assumption_ids": [
+            "window-sum"
           ]
         }
       ]
@@ -758,6 +798,90 @@
       }
     },
     {
+      "assumption_id": "window-sum",
+      "kind": "data_invariant",
+      "statement": "The sum of a LevelWindow is the sum of the samples in the window. These are count_ numbers of the ring from start_ on, which go on at the beginning after the last one. The constructor and clear make an empty window with the sum 0. push and drop_oldest change the sum and the window one after the other. It holds until the object is gone.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The member functions of LevelWindow, whose fields are private, and push_sample, which calls push",
+      "formal_role": "hypothesis",
+      "lean_expr": "total(i, 64, i32(this_ + 4 * i) if (i32(this_ + 260) ≤ i ∧ i < i32(this_ + 260) + i32(this_ + 264)) ∨ i + 64 < i32(this_ + 260) + i32(this_ + 264)) = i32(this_ + 268)",
+      "origin": "model",
+      "source_refs": [
+        "src/meter.cpp class LevelWindow"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111LevelWindow11drop_oldestEv@src/meter.cpp",
+          "sha256": "a5bc49bbed4da0ab9493376d3baebde254f5a33057ec97994d9730d6abff344e"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111LevelWindow4pushEi@src/meter.cpp",
+          "sha256": "8551e119c4aa8213e7061c0341778a6cfa0cef86a50d62373cb44330f0199890"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111LevelWindow5clearEv@src/meter.cpp",
+          "sha256": "f9769b161ce53bbc12b7e24f70e32f50df2dcec7762add972da5b20718e5952f"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111LevelWindow6resizeEl@src/meter.cpp",
+          "sha256": "eb3e371c8245326c102bff321513dae2863bf6450e2198aad57607d81008a29c"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111LevelWindowC2Ev@src/meter.cpp",
+          "sha256": "ae2081f36658fabb209f526b55bcc76ec9bdd3f1d487cb243ec07231f37ebacc"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111push_sampleEPNS_11LevelWindowEl@src/meter.cpp",
+          "sha256": "3ee89e4cd7a5fd76990851854ec1d7e2053578e5b3cfe9a08933e44eae91f8ee"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_111LevelWindow4meanEv@src/meter.cpp",
+          "sha256": "2bf95db36bd9361c57f8e98a8ffdd23bbd6c83ad95843b3cc707120e6e2ce047"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_111LevelWindow5countEv@src/meter.cpp",
+          "sha256": "54877fb8e864c0333424d5f52ad12d2f7740cc5dce52880353f64e15ad87c30f"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::LevelWindow"
+        ],
+        "established_by": [
+          "anonymous-namespace-.LevelWindow.LevelWindow:66b57f807c",
+          "anonymous-namespace-.LevelWindow.clear:8a2fe36df1"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.LevelWindow.push:4f403923ed",
+          "anonymous-namespace-.LevelWindow.resize:53868c1bd4",
+          "anonymous-namespace-.LevelWindow.count:06b1d9cf48",
+          "anonymous-namespace-.LevelWindow.mean:c392553005",
+          "anonymous-namespace-.LevelWindow.drop_oldest:d9d53af67e",
+          "anonymous-namespace-.push_sample:3ce8b78ef2"
+        ],
+        "ended_by": [],
+        "wordings": [
+          {
+            "function_id": "anonymous-namespace-.push_sample:3ce8b78ef2",
+            "lean_expr": "total(i, 64, i32(window + 4 * i) if (i32(window + 260) ≤ i ∧ i < i32(window + 260) + i32(window + 264)) ∨ i + 64 < i32(window + 260) + i32(window + 264)) = i32(window + 268)"
+          }
+        ]
+      }
+    },
+    {
       "assumption_id": "window-not-empty",
       "kind": "caller_obligation",
       "statement": "The window has at least one sample. push calls drop_oldest only if the count equals the size, which is at least 1, and resize only while the count is above the new size.",
@@ -934,12 +1058,12 @@
   "libraries": [
     {
       "library_id": "glibc-2.39",
-      "sha256": "57697d57f84afa8a47c15eef8d7fcb4801bbe227b993026c9168f1cfaeb65ed7",
+      "sha256": "6927e334fdca4de0f835968884f90f480134dfd8217876fb855ac3978ee9a995",
       "sizes": []
     },
     {
       "library_id": "libstdcxx-14.2.0",
-      "sha256": "797dd2d8033b582935c0c345d3bf384f680bc74c4fe24190c48ecfdcb7b13d3b",
+      "sha256": "267548ee919ecb2c2a90f349561bc0784c2b4b4f24e76cf9101ca12e7eb04f40",
       "sizes": []
     }
   ]
