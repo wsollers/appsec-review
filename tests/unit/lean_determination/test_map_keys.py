@@ -1,7 +1,7 @@
-"""Which maps of an input a program can build, judged by the order of their keys."""
+"""Which maps of an input a program can build, judged by the order of their keys, and how the search builds them."""
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 import random
 from typing import Any
@@ -12,50 +12,56 @@ from appsec_review.lean.compare.inputs import NODE_LINKS, Buffer, Case
 from appsec_review.lean.determination import counterexample as C
 from appsec_review.lean.determination import stated
 from appsec_review.lean.determination.counterexample import Entry
-from appsec_review.lean.determination.map_keys import ascending
+from appsec_review.lean.determination.layout import Walk
+from appsec_review.lean.determination.map_keys import ascending, link_up, nodes, text_at, valid
 from appsec_review.lean.determination.repair import Attempt
 from tests.unit.lean_determination.scenes import NO_UB, Scene
 from tests.unit.lean_determination.test_counterexample import UNIT, comparer
-from tests.unit.lean_determination.test_repair import IR, PARAMETERS
+from tests.unit.lean_determination.test_repair import IR, PARAMETERS, V, cases, number
 
 STD = "!100"
 NUMBER, FLAG, MODE, TEXT = "!16", "!17", "!54", "!60"
-WIDE, TINY, PLACE = "!101", "!102", "!31"
-SIZES = {NUMBER: 4, FLAG: 1, MODE: 4, TEXT: 32, WIDE: 8, TINY: 1, PLACE: 8}
+WIDE, TINY, PLACE, LONG, DOUBLE = "!101", "!102", "!31", "!14", "!103"
+SIZES = {NUMBER: 4, FLAG: 1, MODE: 4, TEXT: 32, WIDE: 8, TINY: 1, PLACE: 8, LONG: 8, DOUBLE: 8}
 Word = int | bytes | None
 
 
 def typed(key: str = NUMBER, less: str = "less<key>", *, scope: str = STD, of: str = "_Select1st<item>",
-          compared: str = "") -> str:
-    """``item`` with a ``std::map`` from ``key`` to eight bytes in the place of its vector."""
+          compared: str = "", value: str = LONG) -> str:
+    """``item`` with a ``std::map`` from ``key`` to ``value`` in the place of its vector."""
+    # The generator of inputs skips a member whose class has no members of its own.
     return IR.replace('!60 = distinct !DICompositeType(', f'!60 = distinct !DICompositeType(scope: {STD}, ').replace(
+        "size: 256, elements: !61", "size: 256, elements: !128").replace(
         "!33 = !DIDerivedType(tag: DW_TAG_reference_type, baseType: !70", "!33 = !DIDerivedType(tag: DW_TAG_reference_type, baseType: !110") + f"""
 {STD} = !DINamespace(name: "std", scope: null)
 {WIDE} = !DIBasicType(name: "unsigned long", size: 64, encoding: DW_ATE_unsigned)
 {TINY} = !DIBasicType(name: "char8_t", size: 8, encoding: DW_ATE_UTF)
+{DOUBLE} = !DIBasicType(name: "double", size: 64, encoding: DW_ATE_float)
 !109 = !DINamespace(name: "detail", scope: null)
 !110 = distinct !DICompositeType(tag: DW_TAG_class_type, name: "map<key, item>", scope: {STD}, file: !1, line: 7, size: 384, elements: !111)
 !111 = !{{!112}}
 !112 = !DIDerivedType(tag: DW_TAG_member, name: "_M_t", scope: !110, file: !1, line: 7, baseType: !113, size: 384)
-!113 = distinct !DICompositeType(tag: DW_TAG_class_type, name: "_Rb_tree<key, item, first, less>", scope: {STD}, file: !1, line: 7, size: 384, elements: !61, templateParams: !114)
+!113 = distinct !DICompositeType(tag: DW_TAG_class_type, name: "_Rb_tree<key, item, first, less>", scope: {STD}, file: !1, line: 7, size: 384, elements: !128, templateParams: !114)
 !114 = !{{!115, !116, !117, !118}}
 !115 = !DITemplateTypeParameter(name: "_Key", type: {key})
 !116 = !DITemplateTypeParameter(name: "_Val", type: !120)
 !117 = !DITemplateTypeParameter(name: "_KeyOfValue", type: !121)
 !118 = !DITemplateTypeParameter(name: "_Compare", type: !122)
-!120 = distinct !DICompositeType(tag: DW_TAG_structure_type, name: "pair<const key, long>", scope: {STD}, file: !1, line: 7, size: {8 * entry(key)}, elements: !125)
+!120 = distinct !DICompositeType(tag: DW_TAG_structure_type, name: "pair<const key, long>", scope: {STD}, file: !1, line: 7, size: {8 * entry(key, value)}, elements: !125)
 !121 = distinct !DICompositeType(tag: DW_TAG_structure_type, name: "{of}", scope: {STD}, file: !1, line: 7, size: 8, elements: !61)
 !122 = distinct !DICompositeType(tag: DW_TAG_structure_type, name: "{less}", scope: {scope}, file: !1, line: 7, size: 8, elements: !61, templateParams: !123)
 !123 = !{{!124}}
 !124 = !DITemplateTypeParameter(name: "_Tp", type: {compared or key})
 !125 = !{{!126, !127}}
 !126 = !DIDerivedType(tag: DW_TAG_member, name: "first", scope: !120, file: !1, line: 7, baseType: {key}, size: {8 * SIZES[key]})
-!127 = !DIDerivedType(tag: DW_TAG_member, name: "second", scope: !120, file: !1, line: 7, baseType: !14, size: 64, offset: {8 * entry(key) - 64})
+!127 = !DIDerivedType(tag: DW_TAG_member, name: "second", scope: !120, file: !1, line: 7, baseType: {value}, size: {8 * SIZES[value]}, offset: {8 * (entry(key, value) - SIZES[value])})
+!128 = !{{!129}}
+!129 = !DIDerivedType(tag: DW_TAG_member, name: "_M_impl", scope: !113, file: !1, line: 7, baseType: {WIDE}, size: 64, offset: 64)
 """
 
 
-def entry(key: str) -> int:
-    return (SIZES[key] + 7) // 8 * 8 + 8
+def entry(key: str, value: str = LONG) -> int:
+    return (SIZES[key] + 7) // 8 * 8 + SIZES[value]
 
 
 def put(b: Buffer, at: int, n: int, size: int = 8) -> None:
@@ -197,3 +203,135 @@ def test_each_map_of_a_condition_is_found(tmp_path: Path, need: str, size: int, 
             list(said.maps[0].places(input_.value))
     else:
         assert {p for one in said.maps for p in one.places(input_.value)} == {(0, at) for at in places}
+
+
+# -- how the search builds them
+
+
+@pytest.mark.parametrize("count", [0, 1, 2, 3, 4, 6, 7, 8, 11, 15, 20])
+def test_nodes_are_linked_as_a_valid_map(count: int) -> None:
+    case = Case()
+    p = (with_map(case, NUMBER, [9] * 20), 0)
+    chosen = [n for n in range(p[0] + 1, p[0] + 21)][::-1][:count]
+    link_up(p, chosen, case.buffers.__getitem__)
+    assert valid(case, p, 16) == chosen
+
+
+@pytest.mark.parametrize("change", [
+    lambda b: put(b[0], 8, 1, 4), lambda b: put(b[2], 0, 0, 4), lambda b: put(b[1], 0, 0, 4), lambda b: put(b[3], 0, 2, 4),
+    lambda b: setattr(b[1], "kind", "m"), lambda b: setattr(b[1], "align", 32), lambda b: setattr(b[0], "align", 4),
+    broken(24, (0, 0)), lambda b: b[1].data.__setitem__(2, None)],
+    ids=["header", "red root", "one side", "color", "malloc", "alignment", "map alignment", "child", "unset color"])
+def test_a_map_with_one_wrong_part_is_not_valid(change: Any) -> None:
+    case = Case()
+    p = (with_map(case, NUMBER, [1, 2, 3]), 0)
+    link_up(p, range(p[0] + 1, p[0] + 4), case.buffers.__getitem__)
+    assert valid(case, p, 16) == [1, 2, 3] and valid(case, p, 24) is None
+    change(case.buffers)
+    assert valid(case, p, 16) is None
+
+
+def test_two_red_nodes_in_a_row_are_not_valid() -> None:
+    case = Case()
+    p = (with_map(case, NUMBER, [1, 2, 3, 4]), 0)
+    link_up(p, range(1, 5), case.buffers.__getitem__)
+    lowest = next(b for b in case.buffers[1:] if number_in(b, 0, 4) == 0)
+    above = case.buffers[lowest.links[8][0]]
+    sibling = [case.buffers[to[0]] for at in (16, 24) if (to := case.buffers[above.links[8][0]].links.get(at))]
+    for b in sibling:
+        put(b, 0, 0, 4)
+    assert valid(case, p, 16) is None
+
+
+def number_in(b: Buffer, at: int, size: int) -> int:
+    return int.from_bytes(bytes(b.data[at:at + size]), "little")  # type: ignore[arg-type]
+
+
+def entries(case: Case, size: int = 16) -> list[Buffer] | None:
+    """The nodes of ``v`` in order, if it is a valid map."""
+    kind, to, off = case.args[V]
+    found = valid(case, (to, off), size) if kind == "p" else None
+    return found and [case.buffers[b] for b in found]
+
+
+def each(rows: list[Buffer] | None, met: Callable[[Buffer], bool]) -> bool:
+    return len(rows or ()) > 1 and all(map(met, rows or ()))
+
+
+def texts(case: Case, *at: int) -> list[tuple[bytes | None, ...]]:
+    return [tuple(text_at(case, (b, NODE_LINKS + k)) for k in at) for b in nodes(case, case.args[V][1:], 64) or ()]
+
+
+COUNT = "u64(v + 40)"
+MAPS: tuple[tuple[str, dict[str, str], Callable[[Case], bool]], ...] = (
+    (f"map(v, 16) /\\ 5 <= {COUNT}", {}, lambda c: len(entries(c) or ()) >= 5),
+    (f"map(v, 16) /\\ {COUNT} = 40", {}, lambda c: len(entries(c) or ()) == 40),
+    (f"map(v, 16) /\\ {COUNT} = 0", {}, lambda c: entries(c) == []),
+    (f"map(v, 16) /\\ 1 <= {COUNT} /\\ {COUNT} < 3", {}, lambda c: len(entries(c) or ()) in (1, 2)),
+    (f"map(v, 16) /\\ 2 <= {COUNT} /\\ each(i, {COUNT}, 1 <= u64(entry(v, 16, i) + 8) /\\ u64(entry(v, 16, i) + 8) < 9)", {},
+     lambda c: each(entries(c), lambda b: 1 <= number_in(b, 40, 8) < 9)),
+    (f"map(v, 16) /\\ 2 <= {COUNT} /\\ !(each(i, {COUNT}, u64(entry(v, 16, i) + 8) != 77))", {},
+     lambda c: any(number_in(b, 40, 8) == 77 for b in entries(c) or ())),
+    (f"map(v, 16) /\\ 3 <= {COUNT} /\\ each(i, {COUNT}, each(j, {COUNT}, i != j -> u64(entry(v, 16, i) + 8) = u64(entry(v, 16, j) + 8)))",
+     {}, lambda c: each(rows := entries(c), lambda b: len(rows or ()) > 2 and b.data[40:48] == (rows or [])[0].data[40:48])),
+    (f"map(v, 16) /\\ 2 <= {COUNT} /\\ each(i, {COUNT}, ptr(entry(v, 16, i) + 8) != null /\\ u8(ptr(entry(v, 16, i) + 8)) = 65)",
+     {"value": PLACE},
+     lambda c: each(entries(c), lambda b: 40 in b.links and c.buffers[(to := b.links[40])[0]].data[to[1]:to[1] + 1] == [65])),
+    (f"map(v, 16) /\\ 2 <= {COUNT} /\\ each(i, {COUNT}, u64(entry(v, 16, i) + 8) < 0x7ff0000000000000)", {"value": DOUBLE},
+     lambda c: each(entries(c), lambda b: number_in(b, 40, 8) >> 52 < 0x7ff)),
+    (f"map(v, 64) /\\ 3 <= {COUNT} /\\ each(i, {COUNT}, text(entry(v, 64, i) + 32) = text(entry(v, 64, i)))",
+     {"key": TEXT, "value": TEXT}, lambda c: len(rows := texts(c, 0, 32)) > 2 and all(a is not None and a == b for a, b in rows)),
+    (f"map(v, 64) /\\ 3 <= {COUNT} /\\ each(i, {COUNT}, 1 <= u64(entry(v, 64, i) + 8) /\\ u64(entry(v, 64, i) + 40) < 4)",
+     {"key": TEXT, "value": TEXT}, lambda c: len(rows := texts(c, 0, 32)) > 2 and all(a and b is not None and len(b) < 4 for a, b in rows)),
+)
+
+
+@pytest.mark.parametrize("condition, types, met", MAPS, ids=[
+    "at least five", "many", "empty", "one or two", "limits", "one entry", "pairs", "pointers", "doubles", "equal texts", "lengths"])
+def test_changed_maps_meet_a_condition_and_stay_ordered(condition: str, types: dict[str, str], met: Callable[[Case], bool],
+                                                        tmp_path: Path) -> None:
+    changed, generated = cases(tmp_path, condition, ir=typed(**types))
+    before, after = (sum(map(met, found)) for found in (generated, changed))
+    assert 40 <= after >= before, (before, after)
+    size = entry(types.get("key", NUMBER), types.get("value", LONG))
+    keys = [[key_of_node(case, b, types.get("key", NUMBER)) for b in rows]
+            for case in (*changed, *generated) if (rows := nodes(case, case.args[V][1:], size))]
+    assert len(keys) > 20 and all(row == sorted(set(row)) for row in keys)
+
+
+def test_a_new_text_leaves_the_layout_that_a_new_walk_finds(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    recount, own = Attempt.recount, list[bool]()
+
+    def checked(self: Attempt, p: tuple[int, int], n: int) -> bool:
+        done = recount(self, p, n)
+        if done:
+            own.append(self.case.buffers[p[0]].links[p[1] - 8][0] == p[0])
+            assert self.layout == Walk(self.types, self.case, self.rows, self.variables).out
+        return done
+
+    monkeypatch.setattr(Attempt, "recount", checked)
+    cases(tmp_path, f"map(v, 64) /\\ 3 <= {COUNT} /\\ each(i, {COUNT}, text(entry(v, 64, i) + 32) = text(entry(v, 64, i)))",
+          count=16, ir=typed(TEXT, value=TEXT))
+    assert own.count(True) > 5 and own.count(False) > 5
+
+
+def key_of_node(case: Case, b: int, key: str) -> Any:
+    if key == TEXT:
+        return text_at(case, (b, NODE_LINKS))
+    return int.from_bytes(bytes(case.buffers[b].data[32:36]), "little", signed=True)  # type: ignore[arg-type]
+
+
+def test_a_map_with_an_unknown_order_often_has_one_entry(tmp_path: Path) -> None:
+    changed, generated = cases(tmp_path, "map(v, 16)", ir=typed(less="ci_less"))
+    counts = [len(entries(case) or ()) for case in (*changed, *generated)]
+    assert counts.count(1) > 40 and sum(n > 1 for n in counts) > 20
+
+
+def test_a_grown_map_owns_its_texts(tmp_path: Path) -> None:
+    changed, _ = cases(tmp_path, f"map(v, 64) /\\ {COUNT} = 12", ir=typed(TEXT, value=TEXT))
+    grown = [case for case in changed if number(case, V, 40) == 12]
+    assert len(grown) > 50
+    for case in grown:
+        found = nodes(case, case.args[V][1:], 64) or []
+        outside = [to for b in found for at in (32, 64) if (to := case.buffers[b].links[at][0]) != b]
+        assert len(outside) == len(set(outside)) and not set(outside) & set(found)

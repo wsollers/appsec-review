@@ -8,14 +8,16 @@ only makes the search weaker.
 A contract does not always say how the parts of a library object belong together, and an input that no
 program could have would make a failure look real. So the types decide what may change:
 
-* A number can take any value, a ``bool`` only 0 and 1, and an enumeration only its enumerators.
+* A number can take any value, a ``bool`` only 0 and 1, and an enumeration only its enumerators. A ``float`` or
+  ``double`` in memory changes byte by byte, as the statement reads it.
 * A pointer can only lead to an object of its own type that the input already has. One to a function
   can only become null. Pointers to virtual tables stay as generated, and so do ``std::function``
   objects.
 * A structure that arrives in a register changes member by member. Only its numbers do.
 * Only plain arrays of numbers grow. The characters of a ``std::string`` and the numbers in a
-  ``std::vector`` can change, and their count changes together with everything that records it. The other
-  links and counts of library objects stay as generated.
+  ``std::vector`` can change, and their count changes together with everything that records it.
+* A ``std::map`` can lose entries, and get copies of those that it has with other keys. Its nodes are linked again
+  each time, with the keys in order. The other links and counts of library objects stay as generated.
 * A variable of the program can change like an object of its type, but not its size, and no pointer is led to
   it. One without a debug type stays as generated.
 """
@@ -23,313 +25,43 @@ program could have would make a failure look real. So the types decide what may 
 from __future__ import annotations
 
 import random
-from collections.abc import Iterator, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from functools import cached_property
 from math import log2
 from typing import Any
 
-from ..compare.inputs import NODE_LINKS, Buffer, Case
+from ..compare.inputs import MAX_BUFFERS, NODE_LINKS, Buffer, Case
 from ..compare.variables import PREFIX, places
-from ..extract.debuginfo import NoTypeInfo, Parameter, sizeof, strip
-from ..extract.llir import Module
+from ..extract.debuginfo import NoTypeInfo, Parameter, strip
+from .layout import (
+    Cell,
+    FIXED,
+    Layout,
+    NULL,
+    NUMBER,
+    PADDING,
+    Pointer,
+    Types,
+    Walk,
+    number_at,
+    passed,
+    pointer,
+)
+from .map_keys import arrange, key_of, link_up, nodes, text_at, valid
 from .stated import CHAINS, Node, Stated
 
 #: The size up to which an array of an input can grow.
 LARGEST = 1 << 16
 #: How often a case is changed at most, and how many terms are evaluated for that.
 STEPS, WORK = 60, 20_000
-#: The most entries of a chain that are looked at.
+#: The most entries of a chain or a map, or indexes below a count, that are looked at.
 ENTRIES = 64
+#: The most buffers that a case can have for a map to get more entries.
+MOST_BUFFERS = 4 * MAX_BUFFERS
 
-#: A buffer and a place in it. A function or a constant has a number below that of a null pointer.
-Pointer = tuple[int, int]
-NULL: Pointer = (-1, 0)
-#: What a byte of an object belongs to: nothing, a number, or something that only changes as a whole.
-PADDING, NUMBER, FIXED = 0, 1, 2
 MIRRORED = {"=": "=", "≠": "≠", "<": ">", ">": "<", "≤": "≥", "≥": "≤"}
 OPPOSITE = {"=": "≠", "≠": "=", "<": "≥", "≥": "<", "≤": ">", ">": "≤"}
-LINKED = ("DW_TAG_pointer_type", "DW_TAG_reference_type", "DW_TAG_rvalue_reference_type")
-
-
-@dataclass(frozen=True)
-class Cell:
-    """A part of an object. ``type`` is what it points to or, for a library object, what it holds. ``of`` is the
-    type of a tree itself, which also says how its keys compare."""
-
-    at: int
-    size: int
-    kind: str  # number, bool, enum, pointer, string, count, vector, end, tree, node or fixed
-    type: int | None = None
-    values: tuple[int, ...] = ()
-    nullable: bool = False
-    of: int | None = None
-
-
-class Types:
-    """The parts of each debug type of a module, worked out once."""
-
-    def __init__(self, module: Module) -> None:
-        self.module = module
-        self.known: dict[int | None, tuple[Cell, ...]] = {}
-
-    def numbers(self, ref: int | None) -> bool:
-        """Whether a pointer to this type leads to plain numbers. ``void`` counts as bytes."""
-        _, d = strip(self.module, ref)
-        return d is None or d["tag_"] == "DIBasicType" and d.get("encoding") not in ("DW_ATE_boolean", "DW_ATE_float")
-
-    def size(self, ref: int | None) -> int:
-        """The size of a type, or 0 if it is not known."""
-        try:
-            return sizeof(self.module, ref)
-        except NoTypeInfo:
-            return 0
-
-    def cells(self, ref: int | None) -> tuple[Cell, ...]:
-        ref, d = strip(self.module, ref)
-        if ref not in self.known:
-            self.known[ref] = tuple(self._cells(ref, d)) if d is not None else ()
-        return self.known[ref]
-
-    def _cells(self, ref: int | None, d: dict[str, Any]) -> Iterator[Cell]:
-        m, tag, name, size = self.module, d.get("tag"), str(d.get("name", "")), self.size(ref)
-        members = [m.di(e) or {} for e in m.di_list(d.get("elements"))]
-        if d["tag_"] == "DIBasicType":
-            kinds = {"DW_ATE_boolean": "bool", "DW_ATE_float": "fixed"}
-            yield Cell(0, size, kinds.get(str(d.get("encoding")), "number"), values=(0, 1))
-        elif tag == "DW_TAG_enumeration_type":
-            yield Cell(0, size, "enum", values=tuple(int(e.get("value", 0)) % (1 << 8 * size) for e in members))
-        elif tag in LINKED:
-            yield Cell(0, size, "pointer", strip(m, d.get("baseType"))[0], nullable=tag == LINKED[0])
-        elif tag == "DW_TAG_array_type":
-            base = d.get("baseType")
-            each = self.size(base)
-            if self.numbers(base):
-                yield Cell(0, size, "number")
-            else:
-                for k in range(size // each if each else 0):
-                    yield from moved(self.cells(base), k * each)
-        elif tag == "DW_TAG_union_type":
-            first = next((e for e in members if e.get("tag") == "DW_TAG_member" and e.get("name") != "_M_empty"), {})
-            yield Cell(0, size, "fixed")
-            yield from self.cells(first.get("baseType"))
-        elif name.startswith("basic_string<char"):
-            yield Cell(0, size, "string")
-        elif name.startswith("vector<") and not name.startswith("vector<bool"):
-            yield Cell(0, size, "vector", self.held(d, 0))
-        elif name.startswith("_Rb_tree<"):
-            yield Cell(0, size, "tree", self.held(d, 1), of=ref)
-        elif name.startswith("_Rb_tree_node<"):
-            yield Cell(0, size, "node", self.held(d, 0))
-        elif d["tag_"] != "DICompositeType" or name.startswith("function<"):
-            yield Cell(0, size, "fixed")
-        else:
-            for e in members:
-                flags, at = str(e.get("flags", "")), int(e.get("offset", 0))
-                if e.get("tag") not in ("DW_TAG_member", "DW_TAG_inheritance") or "DIFlagStaticMember" in flags:
-                    continue
-                if str(e.get("name", "")).startswith("_vptr"):
-                    yield Cell(at // 8, 8, "fixed")
-                elif "DIFlagBitField" in flags:
-                    yield Cell(at // 8, (at % 8 + int(e["size"]) + 7) // 8, "fixed")
-                elif self.size(e.get("baseType")):
-                    yield from moved(self.cells(e.get("baseType")), at // 8)
-
-    def held(self, d: dict[str, Any], at: int) -> int | None:
-        """The element type of a library type, from its template arguments."""
-        every = [self.module.di(x) or {} for x in self.module.di_list(d.get("templateParams"))]
-        types = [x.get("type") for x in every if x.get("tag_") == "DITemplateTypeParameter"]
-        if at >= len(types):
-            return None
-        return strip(self.module, types[at])[0]
-
-
-def moved(cells: Sequence[Cell], by: int) -> Iterator[Cell]:
-    return (replace(c, at=c.at + by) for c in cells)
-
-
-def pointer(to: int | str, at: int) -> Pointer:
-    return (to if isinstance(to, int) else -2 - int.from_bytes(to.encode(), "little"), at)
-
-
-def number_at(b: Buffer, at: int, size: int) -> int | None:
-    """The number stored there, if all its bytes are there and plain."""
-    raw = b.data[at:at + size] if at >= 0 else []
-    if len(raw) != size or None in raw or any(at - 8 < k < at + size for k in b.links):
-        return None
-    return int.from_bytes(bytes(raw), "little")  # type: ignore[arg-type]
-
-
-@dataclass
-class Layout:
-    """What each byte of a case belongs to, and where a pointer to each type may lead.
-
-    A buffer that is missing from ``bytes`` never changes: nothing says what is in it, or two pointers
-    disagree about it. ``trees`` has the type of each ``std::map`` and ``std::set``.
-    """
-
-    bytes: dict[int, bytearray] = field(default_factory=dict)
-    cells: dict[Pointer, Cell] = field(default_factory=dict)
-    homes: dict[int | None, list[Pointer]] = field(default_factory=dict)
-    arrays: list[int] = field(default_factory=list)
-    library: set[int] = field(default_factory=set)
-    trees: dict[Pointer, int | None] = field(default_factory=dict)
-
-
-class _Walk:
-    """Follows the types from the parameters and the variables through a case."""
-
-    def __init__(self, types: Types, case: Case, rows: Sequence[Parameter | None], variables: Mapping[str, int]) -> None:
-        self.types, self.case, self.out = types, case, Layout()
-        stored = places(case)
-        self.unknown = {b for kind, b in stored.items() if kind not in variables}
-        self.claimed: dict[int, Any] = {}
-        self.torn: set[int] = set()
-        copies: set[int] = set()  # the callee's own objects, which no other pointer leads to
-        for row, (kind, to, _) in zip(rows, case.args, strict=False):
-            if kind != "p" or isinstance(to, str):
-                continue
-            if row is None:
-                self.follow(None, to)
-            elif row.role == "object":
-                self.follow(row.type, to)
-                self.out.library.add(to)
-                copies.add(to)
-            elif (cell := passed(types, row)) is not None and cell.kind == "pointer":
-                self.follow(cell.type, to)
-        for kind, b in stored.items():
-            if kind in variables:
-                self.follow(variables[kind], b)
-        for b in self.torn:
-            self.out.bytes.pop(b, None)
-        unusable = self.torn | copies | set(stored.values())
-        self.out.arrays = [b for b in self.out.arrays if b not in unusable]
-        self.out.homes = {t: [p for p in found if p[0] not in unusable] for t, found in self.out.homes.items()}
-        self.out.trees = {p: tree for p, tree in self.out.trees.items() if p[0] not in self.torn}
-
-    def claim(self, b: int, what: Any) -> bool:
-        """Whether this is the first time that something says what is in a buffer."""
-        if b in self.unknown:
-            return False
-        if b in self.claimed:
-            if self.claimed[b] != what:
-                self.torn.add(b)
-            return False
-        self.claimed[b] = what
-        self.out.bytes[b] = bytearray(len(self.case.buffers[b].data))
-        return True
-
-    def link(self, b: int, at: int) -> Pointer:
-        """Where the pointer that is stored there leads, or null if there is none."""
-        return pointer(*self.case.buffers[b].links.get(at, NULL))
-
-    def follow(self, ref: int | None, b: int | str, library: bool = False) -> None:
-        if isinstance(b, str) or b < 0:
-            return
-        ref, _ = strip(self.types.module, ref)
-        numbers = self.types.numbers(ref)
-        if not self.claim(b, "numbers" if numbers else ref):
-            return
-        if library:
-            self.out.library.add(b)
-        length = len(self.case.buffers[b].data)
-        if numbers:
-            self.mark(b, 0, length, NUMBER)
-            if not library:
-                self.out.arrays.append(b)
-            return
-        self.mark(b, 0, length, FIXED)
-        each = self.types.size(ref)
-        for at in range(0, length - each + 1, each) if each else ():
-            self.mark(b, at, each, PADDING)
-            self.place(ref, b, at, library)
-            if not library:
-                self.out.homes.setdefault(ref, []).append((b, at))
-
-    def mark(self, b: int, at: int, size: int, code: int) -> None:
-        self.out.bytes[b][at:at + size] = bytes([code]) * size
-
-    def place(self, ref: int | None, b: int, base: int, library: bool) -> None:
-        for c in moved(self.types.cells(ref), base):
-            if c.at + c.size > len(self.case.buffers[b].data):
-                continue
-            self.mark(b, c.at, c.size, NUMBER if c.kind == "number" else FIXED)
-            if c.kind in ("bool", "enum", "pointer"):
-                self.out.cells[b, c.at] = c
-            if c.kind == "pointer":
-                self.follow(c.type, self.link(b, c.at)[0], library)
-            elif c.kind == "string":
-                self.string(b, c)
-            elif c.kind == "vector":
-                self.vector(b, c)
-            elif c.kind == "tree":
-                self.out.trees[b, c.at] = c.of
-                self.node(self.link(b, c.at + 16)[0], c.type)
-            elif c.kind == "node":
-                self.inside(b, c.at, c.type)
-
-    def string(self, b: int, c: Cell) -> None:
-        count, link = number_at(self.case.buffers[b], c.at + 8, 8), self.link(b, c.at)
-        if count is None or link[0] < 0:
-            return
-        if link == (b, c.at + 16) and count < 16:
-            self.mark(b, c.at + 16, count, NUMBER)
-        elif link[1] == 0 and count < len(self.case.buffers[link[0]].data) and self.claim(link[0], (b, c.at)):
-            self.out.library.add(link[0])
-            self.mark(link[0], 0, len(self.case.buffers[link[0]].data), FIXED)
-            self.mark(link[0], 0, count, NUMBER)
-        else:
-            return
-        self.out.cells[b, c.at + 8] = replace(c, kind="count")
-
-    def vector(self, b: int, c: Cell) -> None:
-        each = self.types.size(c.type)
-        (to, start), (last, end), (spare, room) = (self.link(b, c.at + k) for k in (0, 8, 16))
-        if to < 0 or start or not to == last == spare or not each or not self.claim(to, (b, c.at)):
-            return
-        self.out.library.add(to)
-        self.mark(to, 0, room, FIXED)
-        if self.types.numbers(c.type):
-            self.mark(to, 0, end, NUMBER)
-            self.out.cells[b, c.at + 8] = replace(c, kind="end")
-            return
-        self.mark(to, 0, end, PADDING)
-        for at in range(0, end - each + 1, each):
-            self.place(c.type, to, at, True)
-
-    def node(self, b: int, item: int | None) -> None:
-        if b < 0:
-            return
-        if len(self.case.buffers[b].data) == NODE_LINKS + (self.types.size(item) + 7) // 8 * 8:
-            if self.claim(b, ("node", item)):
-                self.out.library.add(b)
-                self.inside(b, 0, item)
-        elif b not in self.unknown:
-            self.torn.add(b)
-
-    def inside(self, b: int, at: int, item: int | None) -> None:
-        self.mark(b, at, NODE_LINKS, FIXED)
-        self.mark(b, at + NODE_LINKS, (self.types.size(item) + 7) // 8 * 8, PADDING)
-        self.place(item, b, at + NODE_LINKS, True)
-        for k in (16, 24):
-            self.node(self.link(b, at + k)[0], item)
-
-
-def passed(types: Types, row: Parameter | None) -> Cell | None:
-    """What a parameter holds, if it is a single value that may change."""
-    if row is None:
-        return Cell(0, 8, "pointer")
-    if row.role not in ("value", "part"):
-        return None
-    cells = [c for c in types.cells(row.type) if c.at == row.offset]
-    if row.role == "part":
-        if row.llvm.ty[0] not in ("ptr", "int"):
-            return None
-        size = 8 if row.llvm.ty[0] == "ptr" else (row.llvm.ty[1] + 7) // 8
-        return next((c for c in cells if c.size == size), None)
-    _, d = strip(types.module, row.type)
-    structure = d is not None and d["tag_"] == "DICompositeType" and d.get("tag") != "DW_TAG_enumeration_type"
-    return cells[0] if len(cells) == 1 and not structure else None
 
 
 class Attempt:
@@ -341,6 +73,7 @@ class Attempt:
         self.variables, self.stored = variables or {}, places(case)
         self.case, self.own = Case(list(case.buffers), list(case.args)), set[int]()
         self.index = {name: n for n, name in enumerate(said.parameters)}
+        self.maps: dict[tuple[Pointer, int], list[int] | None] = {}
 
     def again(self) -> Attempt:
         other = Attempt(self.types, self.rows, self.said, self.case, self.known, self.rng, self.variables)
@@ -350,18 +83,26 @@ class Attempt:
 
     @cached_property
     def layout(self) -> Layout:
-        return _Walk(self.types, self.case, self.rows, self.variables).out
+        return Walk(self.types, self.case, self.rows, self.variables).out
 
     def reshaped(self) -> None:
         self.__dict__.pop("layout", None)
 
     def buffer(self, b: int) -> Buffer:
         """The buffer, to be changed."""
+        self.maps.clear()
         if b not in self.own:
             old = self.case.buffers[b]
             self.case.buffers[b] = replace(old, data=list(old.data), links=dict(old.links))
             self.own.add(b)
         return self.case.buffers[b]
+
+    def arranged(self) -> Attempt:
+        """The case with the keys of each map in order, as every program keeps them."""
+        if self.types.trees and self.layout.trees:
+            arrange(self.types, self.case, self.layout.trees, self.rng, self.buffer)
+            self.reshaped()
+        return self
 
     # -- what a term means
 
@@ -418,6 +159,9 @@ class Attempt:
             return p[0] >= 0 and p[1] == 0 and self.case.buffers[p[0]].kind == t.args[0].value
         if op in CHAINS:
             return self.walk(t)[1]
+        if op == "each":
+            n = self.value(t.args[0])
+            return n <= ENTRIES and all(self.value(t.value.at(i)[0]) for i in range(n))
         args = [self.value(a) for a in t.args]
         if op == "¬":
             return not args[0]
@@ -426,7 +170,7 @@ class Attempt:
         if op == "some":
             return args[0] is not None
         if op == "get":
-            return args[0] if args[0] is not None else NULL if t.args[0].op == "pointer" else 0
+            return args[0] if args[0] is not None else {"pointer": NULL, "text": b""}.get(t.args[0].op, 0)
         if op == "signed":
             low = args[0] % (1 << t.value)
             return low - (1 << t.value) if low >> (t.value - 1) else low
@@ -439,7 +183,20 @@ class Attempt:
         if op in ("+", "-", "*"):
             a, b = args
             return a + b if op == "+" else a - b if op == "-" else a * b
+        if op == "map":
+            return self.nodes(args[0], t.value)
+        if op in ("entry", "hasEntry"):
+            found = self.nodes(args[0], t.value) or []
+            if op == "hasEntry":
+                return 0 <= args[1] < len(found)
+            return (found[n], NODE_LINKS) if (n := max(args[1], 0)) < len(found) else NULL
         return self.fact(op, args)
+
+    def nodes(self, p: Pointer, size: int) -> list[int] | None:
+        """The nodes of a map in the order of its entries, or none if there is no valid map."""
+        if (p, size) not in self.maps:
+            self.maps[p, size] = valid(self.case, p, size)
+        return self.maps[p, size]
 
     def member(self, t: Node) -> bytes | None:
         """The bytes of a member of a structure in a register, or none if one of them has no value."""
@@ -469,6 +226,8 @@ class Attempt:
             return pointer(*b.links[p[1]]) if p[1] in b.links else NULL if number_at(b, p[1], 8) == 0 else None
         if op == "length":
             return self.length(p)
+        if op == "text":
+            return text_at(self.case, p)
         if op == "lacks":
             n = self.length(p)
             return n is not None and rest[0] not in self.raw(p, n)
@@ -519,6 +278,10 @@ class Attempt:
         if op in ("∧", "∨"):
             parts = (self.cost(a, want) for a in t.args)
             return sum(parts) if (op == "∧") is want else min(parts, default=1)
+        if op == "each":
+            n = self.value(t.args[0])
+            parts = (self.cost(t.value.at(i)[0], want) for i in range(min(n, ENTRIES)))
+            return sum(parts) + (n > ENTRIES) if want else min(parts, default=1)
         if bool(self.value(t)) is want:
             return 0
         gap = 0
@@ -550,6 +313,8 @@ class Attempt:
         cell = self.layout.cells.get(p)
         if cell is not None and cell.kind == "count" and size == 8:
             return self.recount(p, n)
+        if cell is not None and cell.kind == "entries" and size == 8:
+            return self.populate(p, n)
         if cell is not None and n in cell.values and size == cell.size:
             self.buffer(p[0]).data[p[1]:p[1] + size] = n.to_bytes(size, "little")
             return True
@@ -571,8 +336,62 @@ class Attempt:
             room = max(n, len(self.case.buffers[to].data) - 1)
             b.data[p[1] + 8:p[1] + 16] = room.to_bytes(8, "little")
             self.buffer(to).data[:] = [*text, 0, *[None] * (room - n)]
-        self.reshaped()
+        self.layout = self.layout.recounted(to, start, n, 16 if inside else room + 1)
         return True
+
+    def retext(self, p: Pointer, text: bytes) -> bool:
+        """Gives the ``std::string`` at ``p`` these characters."""
+        cell = self.layout.cells.get((p[0], p[1] + 8))
+        if cell is None or cell.kind != "count" or not self.recount((p[0], p[1] + 8), len(text)):
+            return False
+        return self.write(pointer(*self.case.buffers[p[0]].links[p[1]]), text)
+
+    def populate(self, p: Pointer, n: int) -> bool:
+        """Gives a map this many entries. ``p`` is where its count is."""
+        cell, at, rng = self.layout.cells[p], (p[0], p[1] - 40), self.rng
+        found = nodes(self.case, at, self.types.size(cell.type))
+        if not found or n > ENTRIES:
+            return False
+        if n < len(found):
+            link_up(at, sorted(rng.sample(found, n), key=found.index), self.buffer)
+            self.reshaped()
+            return True
+        _, tree = strip(self.types.module, cell.of)
+        key = key_of(self.types, tree) if tree is not None else None
+        if tree is None or key is None:
+            return False
+        new = [self.copied(rng.choice(found)) for _ in range(n - len(found))]
+        link_up(at, [*found, *(b for b in new if b is not None)], self.buffer)
+        self.reshaped()
+        known, size = {key(self.case, (b, NODE_LINKS)) for b in found}, self.types.size(self.types.held(tree, 0))
+        for b in new:
+            for _ in range(8 if b is not None else 0):
+                if (b, NODE_LINKS + 8) in self.layout.cells:
+                    self.retext((b, NODE_LINKS), bytes(rng.randrange(97, 123) for _ in range(rng.randint(1, 12))))
+                else:
+                    self.write((b, NODE_LINKS), rng.randbytes(size))
+                if key(self.case, (b, NODE_LINKS)) not in known:
+                    break
+            known.add(key(self.case, (b, NODE_LINKS)) if b is not None else None)
+        arrange(self.types, self.case, {at: cell.of}, rng, self.buffer)
+        self.reshaped()
+        return number_at(self.case.buffers[p[0]], p[1], 8) == n
+
+    def copied(self, node: int) -> int | None:
+        """A copy of a node and of everything that its entry owns, or none if that is too much."""
+        first, buffers, library = len(self.case.buffers), self.case.buffers, self.layout.library
+        new = {node: first}
+        for b in (todo := [node]):
+            for at, (to, _) in buffers[b].links.items():
+                if to in library and to not in new and (b != node or at >= NODE_LINKS):
+                    new[to] = first + len(new)  # type: ignore[index]
+                    todo.append(to)  # type: ignore[arg-type]
+        if first + len(new) > MOST_BUFFERS:
+            return None
+        buffers += [replace(buffers[b], data=list(buffers[b].data), links={
+            at: (new.get(to, to), off) for at, (to, off) in buffers[b].links.items()}) for b in todo]  # type: ignore[call-overload]
+        self.own.update(new.values())
+        return first
 
     def write_pointer(self, p: Pointer, to: Pointer) -> bool:
         if to[0] < NULL[0]:
@@ -728,6 +547,8 @@ class Attempt:
         if t.op == "member":
             return self.replaced(t, to)
         first = self.value(t.args[0])
+        if t.op == "text":
+            return self.retext(first, to)
         if t.op == "stored":
             size = self.value(t.args[1])
             return self.reach(t.args[0], size) and self.write_number(self.value(t.args[0]), size, to)
@@ -808,6 +629,14 @@ class Attempt:
             return want and self.replaced(t, None)
         if op in CHAINS:
             return self.chain(t) if want else self.put(args[0], self.value(args[0]) + rng.choice((-1, 1)))
+        if op == "each":
+            if (n := self.value(args[0])) > ENTRIES and not self.put(args[0], n := rng.randrange(ENTRIES)):
+                return False
+            if want:
+                return all([self.make(t.value.at(i)[0], True) for i in range(n)])
+            return n > 0 and self.make(t.value.at(rng.randrange(n))[0], False)
+        if op == "hasEntry":
+            return False  # what says how many entries there are changes that
         if not want:
             at = 1 if op == "owned" else 0
             return self.put(args[at], NULL)
@@ -844,6 +673,8 @@ class Attempt:
             if isinstance(other, int):
                 if self.put(args[n], self.beside(op if n == 0 else MIRRORED[op], other)):
                     return True
+            elif isinstance(other, bytes) and op == "≠":
+                return self.put(args[n], other + b"x")
             elif self.put(args[n], other) if op == "=" else self.aim(args[n]):
                 return True
         return False
@@ -874,6 +705,8 @@ class Attempt:
             read = Node("get", (t,))
             return self.reach(t.args[0], 8) and (self.aim(read) or self.write_pointer(self.value(t.args[0]), NULL))
         p = self.value(t.args[0])
+        if t.op in ("map", "text"):  # what the types lead to is one already
+            return p[0] < 0 and self.aim(t.args[0])
         if t.op == "length":
             if p[0] < 0 and not self.aim(t.args[0]):
                 return False
@@ -970,5 +803,5 @@ def repaired(case: Case, said: Stated, types: Types, rows: Sequence[Parameter | 
                 best, cost = trial, now
     except NoTypeInfo:
         return case
-    return best.case
+    return best.arranged().case
 

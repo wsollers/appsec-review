@@ -55,12 +55,13 @@ from .expressions import ERRNO, ERRNO_STORAGE
 from .facts import FactStatement
 from .failures import confirmed_by_result
 from .identity import NamedValue, SourceLocation, lines_sha256
+from .layout import Types
 from .library_module import about_contents
 from .map_keys import ascending
 from .model import ModelFunction
 from .proposition import FrozenProposition, LeanStatement
 from .repair import Attempt as Changing
-from .repair import Types, repaired
+from .repair import repaired
 from .result import Counterexample, NativeReproduction, SatisfiabilityCheck, SensitivityCheck, VersionEvidence
 from .statement_check import keys_problem, map_problem
 from .vocabulary import (
@@ -849,7 +850,10 @@ class Typed:
 
 
 def planned(comparer: Comparer, start: Entry, count: int, seed: int) -> Any:
-    """Generated cases for a function. Every other one is changed to meet the conditions of its statement."""
+    """Generated cases for a function. Every other one is changed to meet the conditions of its statement.
+
+    In all of them a map has its keys in order. No program can start with another one.
+    """
     plan = comparer.plan(start.key, count, seed, CONTROLS)
     if isinstance(plan, Comparison):
         return plan
@@ -863,6 +867,8 @@ def planned(comparer: Comparer, start: Entry, count: int, seed: int) -> Any:
             case = fitted(case, near, typed.types.module, given, rng)
         for _ in typed.rows[len(given):]:
             case = with_object(case, rng)
+        if typed.types.trees:
+            case = Changing(typed.types, typed.rows, said, case, (), rng, typed.held).arranged().case
         return repaired(case, said, typed.types, typed.rows, rng, typed.held) if n % 2 else case
 
     return replace(plan, cases=[aimed(case, n) for n, case in enumerate(plan.cases)])

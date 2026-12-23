@@ -30,6 +30,8 @@ MEMBERS = {"int": "member", "isSet": "isSet"}
 KINDS = {".malloc": "m", ".new": "n", ".newArray": "a"}
 #: What a statement says about a ``std::map``. Each has the memory, the size of an entry and the place of the map.
 MAPS = ("CxxMaps.map", "CxxMaps.entry", "CxxMaps.hasEntry")
+#: The characters of a ``std::string``.
+TEXT = "CxxObjects.stringText"
 COMPARISONS = ("=", "≠", "<", "≤", ">", "≥")
 #: The most terms one condition may have once it is written out for each index.
 MOST_TERMS = 4000
@@ -62,7 +64,10 @@ class Node:
     memory. ``signed`` reads the lowest ``value`` bits as a signed number. ``choice`` is a number that
     counts only on a condition. ``variable`` is the address of the program's variable ``value``. ``member`` is
     the number in a structure that arrives in a register, and ``isSet`` says that all its bytes have a value.
-    ``value`` has the parameter, the offset and the size of both. A chain has its end, the smallest size, and the size and condition of the first entry. ``value`` has those of the others.
+    ``value`` has the parameter, the offset and the size of both. A chain has its end, the smallest size, and
+    the size and condition of the first entry. ``value`` has those of the others. ``each`` has a count and the
+    condition for index 0, and ``value`` has it for the others. ``map``, ``entry`` and ``hasEntry`` are about a
+    ``std::map`` whose entries have ``value`` bytes: whether it is one, where entry i is, and whether it has it.
     """
 
     op: str
@@ -113,7 +118,7 @@ class Stated:
     """The parameters of one compiled version's definitions, and the conditions on them that could be read.
 
     ``parameters`` has the Lean type of each. ``limits`` are the conditions that only a confirmation
-    has to keep. ``unread`` has the conditions that were left out. ``about_unset_bytes`` says that after the
+    has to keep. ``unread`` has the conditions of which at least a part was left out. ``about_unset_bytes`` says that after the
     call the statement asks only which bytes are initialized, and for no value that a byte has to have.
     ``maps`` has every ``std::map`` that a condition names, also in a condition that was left out.
     """
@@ -155,8 +160,12 @@ def read(statement: LeanStatement, space: str) -> Stated:
                     maps.append(MapAt(parameters, 0, condition))  # no input can say where this is
             if condition.startswith("("):
                 try:
-                    found[m[1]].append(_condition(parameters, _nested(condition)))
+                    whole = _nested(condition)
+                    nodes, all_ = _parts(parameters, whole)
                 except (Unreadable, ValueError, IndexError):
+                    nodes, all_ = [], False
+                found[m[1]] += nodes
+                if not all_:
                     unread.append(condition)
     said = "".join(m[1] for m in _AFTERWARDS.finditer(text))
     # A value that is read from memory comes with the condition that it is there. ``same'`` needs one too.
@@ -182,6 +191,34 @@ def _maps(parameters: Mapping[str, str], row: list, inside: tuple[tuple[str, Any
         elif token in MAPS:
             size, place = row[n + 2:n + 4]
             yield MapAt(parameters, int(size), place, inside)
+
+
+def _parts(parameters: Mapping[str, str], row: list) -> tuple[list[Node], bool]:
+    """A condition, or else those of its parts that can be read. Also says whether that is all of it."""
+    try:
+        return [_condition(parameters, row)], True
+    except (Unreadable, ValueError, IndexError):
+        pieces = {repr(piece): piece for piece in _pieces(row)}
+    found = []
+    for piece in pieces.values() if len(pieces) > 1 else ():
+        try:
+            found.append(_condition(parameters, [piece]))
+        except (Unreadable, ValueError, IndexError):
+            pass
+    return found, len(found) == len(pieces)
+
+
+def _pieces(row: Any) -> list:
+    """The conditions that a term joins. Each keeps what the term says before it, such as ``∀ i'' …`` or ``A →``."""
+    row = _bare(row)
+    if isinstance(row, str):
+        return [row]
+    if "→" in row:
+        then = row.index("→") + 1
+        return [[*row[:then], piece] for piece in _pieces(row[then:])]
+    if "∧" in row and "∨" not in row:
+        return [piece for part in _split(row, ("∧",)) for piece in _pieces(part)]
+    return [row]
 
 
 def _condition(parameters: Mapping[str, str], row: list) -> Node:
@@ -231,16 +268,15 @@ def _split(row: list, signs: tuple[str, ...]) -> Iterator[list]:
 
 
 class Entries:
-    """The size of each entry of a chain and what holds for it, by where it starts. The statement does not say how
-    many there are, so each is read when the input has one there."""
+    """What a statement says about each entry of a chain, by where it starts, or for each index below a count. Only
+    the input says how many there are, so each is read when the input has one there."""
 
     def __init__(self, parameters: Mapping[str, str], first: int | None, known: Mapping[str, int], *rows: list) -> None:
         self.parameters, self.first, self.known, self.rows = parameters, first, known, rows
         self.at = lru_cache(maxsize=1024)(self._at)
 
-    def _at(self, start: int) -> tuple[Node, Node]:
-        size, each = (self.body(start, *row) for row in self.rows)
-        return size, each
+    def _at(self, start: int) -> tuple[Node, ...]:
+        return tuple(self.body(start, *row) for row in self.rows)
 
     def body(self, start: int, fun: str, name: str, _: str, *body: Any) -> Node:  # fun i'' => …
         if fun != "fun":
@@ -263,11 +299,16 @@ class _Reader:
             raise _TooLong
         if isinstance(row, str):
             return self.atom(row, known)
-        if row[0] == "∀":  # ∀ i'' : Nat, i'' < 4 → …
-            _, name, _, _, _, sign, count, _, *body = row
-            if sign != "<":
+        if row[0] == "∀":  # ∀ i'' : Nat, i'' < 4 → …, or i'' < Int.toNat (…) → …
+            then = row.index("→")
+            _, name, _, _, _, sign, first, *count = row[:then]
+            body = row[then + 1:]
+            if sign != "<" or count and first != "Int.toNat":
                 raise Unreadable(str(row))
-            return Node("∧", tuple(self.read(body, {**known, name: k}) for k in range(int(count))[:self.first]))
+            if count:
+                entries = Entries(self.parameters, self.first, known, ["fun", name, "=>", *body])
+                return Node("each", (self.read(count, known), *entries.at(0)), entries)
+            return Node("∧", tuple(self.read(body, {**known, name: k}) for k in range(int(first))[:self.first]))
         if row[0] == "if":
             then, other = row.index("then"), row.index("else")
             if row[other + 1:] != ["0"]:
@@ -321,6 +362,10 @@ class _Reader:
         if isinstance(head, str) and head[:-1] in CHAINS and len(rest) == 4:
             entries = Entries(self.parameters, self.first, known, rest[2], rest[3])
             return Node(head[:-1], (self.read(rest[0], known), self.read(rest[1], known), *entries.at(0)), entries)
+        if head in MAPS and len(rest) == (2 if head == MAPS[0] else 3):  # CxxMaps.entry mem' 16 p i
+            return Node(head.rpartition(".")[2], tuple(self.read(t, known) for t in rest[1:]), int(rest[0]))
+        if head == TEXT and len(rest) == 1:
+            return Node("text", (self.read(rest[0], known),))
         if isinstance(head, str) and HELPERS.get(head) == len(rest):
             return Node(RENAMED.get(head, head[:-1]), tuple(self.read(t, known) for t in rest))
         raise Unreadable(str(row))

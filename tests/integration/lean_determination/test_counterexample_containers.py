@@ -35,10 +35,11 @@ from appsec_review.lean.determination.counterexample import (
     version_evidence,
 )
 from appsec_review.lean.determination.facts import FactStatement
+from appsec_review.lean.determination.layout import Types
 from appsec_review.lean.determination.map_keys import ascending
 from appsec_review.lean.determination.model import ModelVariable, RegisterLayout, RegisterMember
 from appsec_review.lean.determination.proposition import Property
-from appsec_review.lean.determination.repair import Attempt, Types
+from appsec_review.lean.determination.repair import Attempt
 from appsec_review.lean.determination.statement_check import map_problem
 from appsec_review.lean.determination.vocabulary import FactPart, ModelErrorKind, ReproductionLevel, RunEnding
 from appsec_review.lean.extract.capture import CompileUnit, capture
@@ -204,7 +205,10 @@ def test_lean_and_the_search_read_a_condition_alike(tmp_path: Path) -> None:
 
 
 def test_inputs_are_searched_for_a_valid_string(tmp_path: Path) -> None:
-    """``s`` is a string in nearly every input, and ``f``, which starts with characters, in none."""
+    """``f``, which starts with characters, is a string in no input. ``s`` is one in every input that was repaired.
+
+    In the others the generator leaves a few bytes of some objects unset.
+    """
     comparer = compile_and_model(tmp_path, {"src/row.cpp": FRAME}, ("src/row.cpp", ("-std=c++17",)))
     key, half = ("src/row.cpp", "item"), 1 << 31
     statement = Scene.of(
@@ -214,9 +218,9 @@ def test_inputs_are_searched_for_a_valid_string(tmp_path: Path) -> None:
     start = Entry("item", key, statement)
     cases = {f"{n}": case for n, case in enumerate(planned(comparer, start, 200, 0).cases)}
     allowed = {cid for cid, answer in evaluate(comparer, start, cases).items() if answer.allowed}
-    asked = {cid for cid, case in cases.items() if case.args[5][1] < half}
-    # A few inputs leave a byte of the length or of the text unset, and then it is no string.
-    assert allowed <= asked < cases.keys() and len(allowed) > 0.9 * len(asked)
+    low = {cid for cid, case in cases.items() if case.args[5][1] < half}
+    assert {cid for cid in low if int(cid) % 2} <= allowed <= low
+    assert low < cases.keys() and len(allowed) > 0.9 * len(low)
 
 
 def test_a_fact_about_an_object_that_no_function_receives(item: Question) -> None:
@@ -270,13 +274,13 @@ struct mark item(struct mark mark, unsigned int n) {{
         assert "The memory build shows that the bytes 4, 5, 6, 7 of the result were never set" in example.native.observation
 
 
-def with_map(tmp_path: Path, key: str, when: str) -> Question:
+def with_map(tmp_path: Path, kind: str, when: str) -> Question:
     """``item(m, n)``, which reads ``row[n]`` out of bounds for some ``n`` if ``when`` is true of the map."""
     text = f"""#include <map>
 #include <string>
-std::map<{key}, int> whole_type() {{ return {{}}; }}
+std::map<{kind}> whole_type() {{ return {{}}; }}
 extern "C" const char row[4] = "abc";
-extern "C" char item(const std::map<{key}, int> &m, unsigned n) {{
+extern "C" char item(const std::map<{kind}> &m, unsigned n) {{
   if ({when}) return row[n];
   return 0;
 }}
@@ -289,29 +293,66 @@ extern "C" char item(const std::map<{key}, int> &m, unsigned n) {{
 
 
 MAP = (("m", "const std::map<int, int> &", "Ptr"), ("n", "unsigned int", "BitVec 32"))
+#: What an input with a ``std::map`` from ``std::string`` to ``std::string`` has to meet when ``n`` is the row.
+OF_TEXTS = (
+    "map(m, 64)", "map(m, 64) /\\ 5 <= u64(m + 40)", "map(m, 64) /\\ u64(m + 40) = 40", "map(m, 64) /\\ u64(m + 40) = 0",
+    "map(m, 64) /\\ 2 <= u64(m + 40) /\\ each(i, u64(m + 40), 1 <= u64(entry(m, 64, i) + 8) /\\ u64(entry(m, 64, i) + 40) < 4)",
+    "map(m, 64) /\\ 2 <= u64(m + 40) /\\ each(i, u64(m + 40), text(entry(m, 64, i) + 32) = text(entry(m, 64, i)))",
+    "map(m, 64) /\\ 2 <= u64(m + 40) /\\ each(i, u64(m + 40), each(j, u64(m + 40), i != j -> "
+    "u64(entry(m, 64, i) + 40) = u64(entry(m, 64, j) + 40)))",
+    "map(m, 56) \\/ u64(m + 40) = 1")
 
 
-@pytest.mark.parametrize("found, ascending", (("== 0", False), ("== 1", True)), ids=("swapped", "in order"))
-def test_a_failure_confirms_only_with_a_map_that_a_program_can_build(found: str, ascending: bool, tmp_path: Path) -> None:
-    """A lookup of a key that is in the map fails only when the keys are out of order, which no program can do."""
-    asked = about(with_map(tmp_path, "int", f"m.count(m.begin()->first) {found}"), "map(m, 8) /\\ 1 < u64(m + 40)",
-                  parameters=MAP)
+@pytest.mark.parametrize("less, found, ascending", (("std::less<int>", "== 0", False), ("std::less<int>", "== 1", True),
+                                                    ("std::greater<int>", "== 0", None)),
+                         ids=("swapped", "in order", "unknown order"))
+def test_a_failure_confirms_only_with_a_map_that_a_program_can_build(less: str, found: str, ascending: bool | None,
+                                                                     tmp_path: Path) -> None:
+    """A lookup of a key that is in the map fails only when the keys are out of order, which no program can do.
+
+    Where the order is known, the search has no such input that the contract allows. Where it is not, it finds one
+    that confirms nothing.
+    """
+    asked = about(with_map(tmp_path, f"int, int, {less}", f"m.count(m.begin()->first) {found}"),
+                  "map(m, 8) /\\ 1 < u64(m + 40)", parameters=MAP)
     result = search(asked, Budget(rounds=3, cases=300, edits=4))
     example = result.counterexample
-    assert not result.reason and not result.disagreements and result.as_claimed
+    assert result.allowed and not result.disagreements
+    if ascending is False:
+        assert not result.failing and not result.as_claimed
+        assert example is None or not example.satisfies_preconditions
+        return
+    assert not result.reason and result.as_claimed
     assert example is not None and example.native is not None and example.native.reproduced
     assert example.native.map_keys_ascending is ascending
-    assert (map_problem(example.native, asked.contract) is None) is ascending
+    assert (map_problem(example.native, asked.contract) is None) is bool(ascending)
 
 
-def test_the_order_of_string_keys_is_known(tmp_path: Path) -> None:
-    asked = about(with_map(tmp_path, "std::string", "n > 9"), "map(m, 40)", parameters=MAP)
-    entry = asked.start
-    plan = planned(asked.comparer, entry, 120, 1)
-    typed, said = Typed.of(asked.comparer, entry, plan.translated), stated.read(entry.statement, entry.space)
-    seen = Counter(ascending(Attempt(typed.types, typed.rows, said, case, (), random.Random(0), typed.held))
-                   for case in plan.cases)
-    assert not seen[None] and seen[True] and seen[False], seen
+def test_lean_and_the_search_read_a_map_with_string_keys_alike(tmp_path: Path) -> None:
+    """``n`` says which condition an input has to meet. The keys are in order whether it does or not."""
+    needs = [f"n.toNat = {k} -> ({need})" for k, need in enumerate(OF_TEXTS)]
+    asked = about(with_map(tmp_path, "std::string, std::string", "n > 99"), " /\\ ".join(f"({need})" for need in needs),
+                  parameters=MAP)
+    start = asked.start
+    plan = planned(asked.comparer, start, 400, 1)
+    typed, said = Typed.of(asked.comparer, start, plan.translated), stated.read(start.statement, start.space)
+    cases = {f"{n}": case for n, case in enumerate(plan.cases)}
+    answers = evaluate(asked.comparer, start, cases)
+    assert said.unread == () and answers.keys() == cases.keys()
+
+    def read_by(what: stated.Stated) -> dict[str, Attempt]:
+        return {cid: Attempt(typed.types, typed.rows, what, case, (), random.Random(0), typed.held) for cid, case in cases.items()}
+
+    states = read_by(said)
+    assert [cid for cid, state in states.items() if all(map(state.value, said.allowed)) != answers[cid].allowed] == []
+    # Of a few maps the generator leaves some bytes unset. The last condition names a size that the type does not have.
+    right = replace(said, maps=tuple(one for one in said.maps if one.size == 64))
+    known = Counter(map(ascending, read_by(right).values()))
+    assert known[False] == 0 and known[True] > 0.95 * len(cases)
+    rows = {cid: k for cid, case in cases.items() if (k := case.args[1][1]) < len(OF_TEXTS)}
+    assert set(rows.values()) == set(range(len(OF_TEXTS)))
+    changed, others = ([answers[cid].allowed for cid in rows if int(cid) % 2 == odd] for odd in (1, 0))
+    assert sum(changed) > 0.6 * len(changed) and sum(others) < 0.6 * len(others)
 
 
 def test_a_failure_that_needs_a_variable_is_confirmed(tmp_path: Path) -> None:
