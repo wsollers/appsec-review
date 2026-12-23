@@ -4,8 +4,10 @@ from __future__ import annotations
 import pytest
 
 from appsec_review.lean.determination.expressions import ExpressionError, say, show
+from appsec_review.lean.determination.frame import Code
 from appsec_review.lean.determination.library_calls import LibraryCall
 from appsec_review.lean.determination.library_module import library_module
+from appsec_review.lean.determination.model import ModelVariable
 from appsec_review.lean.determination.outside import Signature
 from appsec_review.lean.determination.vocabulary import ModelErrorKind as K
 
@@ -67,6 +69,31 @@ def test_what_an_exception_leaves_valid_can_depend_on_the_state_before() -> None
                        "thrown box(arg2) ∧ (old(count(arg1)) ≠ 0 → box(arg1))").thrown, False)
     assert "old(count(arg1)) ≠ 0 → box(arg1)" in thrown
     assert "old(count(arg1)) ≠ 0 → apart(box(arg1), box(arg2))" in thrown
+
+
+def test_call_may_change_variables_and_errno_like_every_other_call() -> None:
+    def call(text: str, code: Code = Code()) -> LibraryCall:
+        return LibraryCall.read("external:f", Signature.of("f", "void (ptr, ptr)"), ("caller",), text, WORDS,
+                                (ModelVariable("hits", "hits", "int", 4, False), ModelVariable("LIMIT", "LIMIT", "int const", 4, True)),
+                                code)
+
+    text = "returns; alters box(arg1)"
+    alone, row = read(text), call(text)
+    assert "varied'" not in "\n".join(alone.definitions(0)) and "variable" not in " ".join(alone.reading())
+    # Unless more is known, it may be any code of the project. A constant stays what it is.
+    lean = "\n".join(row.definitions(0))
+    assert lean.count('[("hits", 4)]') == 1 and "LIMIT" not in lean and "errnoFrom'" not in lean
+    assert "varied'" in row.helpers and "every variable of the program that is not constant" in " ".join(row.reading())
+    assert "errnoFrom'" in "\n".join(row.with_errno().definitions(0)) and "errnoFrom'" in row.with_errno().helpers
+    # An installed library cannot name a variable of the project, but it could call back.
+    lean = "\n".join(call(text, Code(library=True)).definitions(0))
+    assert "function' [arg1, arg2]" in lean
+    assert "function'" not in "\n".join(call(f"{text}; changes variables", Code(library=True)).definitions(0))
+    assert call(text, Code(written=())).definitions(0) == alone.definitions(0), "its code writes no variable"
+    stays = call(f"{text}; ensures unchanged(variable(hits), 4)")
+    assert stays.ensures is not None and "unchanged(variable(hits), 4)" in show(stays.ensures, False)
+    with pytest.raises(ExpressionError, match="misses"):
+        call(f"{text}; ensures unchanged(variable(misses), 4)")
 
 
 def _ways(text: str) -> dict[str, str]:

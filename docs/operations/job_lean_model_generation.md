@@ -15,8 +15,9 @@ that later jobs can prove or disprove statements about them. It also lists every
 models rest on, and says what changed since the previous round. It decides nothing about a finding.
 
 It is off by default and needs an accepted C or C++ build from `job_cpp_compiled_analysis`. It
-publishes `NOT_APPLICABLE` when no contract in `contracts_dir` is about the target. If the contracts are for a
-similar target name, it reports a gap instead, because the setting [`target`](#settings) is probably missing.
+publishes `NOT_APPLICABLE` when no contract in `contracts_dir` is about the target, or when the source has none
+of the files that the contracts name. If the contracts are for a similar target name, it reports a gap instead,
+because the setting [`target`](#settings) is probably missing.
 
 ## Process
 
@@ -26,8 +27,8 @@ One unit, `generate.component_models`, does all of the work:
 
 1. Take the target's name and commit from the run: from its acquisition record or, without one, from its source
    history. Then read the contracts about this target and the shared library descriptions.
-2. Find the C++ project of each contract. Components of the same build profile share one build, so they have
-   to be in the same project.
+2. Find the [C++ project of each contract](#which-c-project-a-contract-belongs-to). Components of the same build
+   profile share one build, so they have to be in the same project.
 3. For each build profile, compile every file of the project to unoptimized LLVM IR with the build's own
    flags. Nothing is linked or run. The inventory of its functions comes from this IR.
 4. For each component, translate the contract's functions and everything they call from that IR to Lean.
@@ -53,6 +54,20 @@ flowchart LR
   job --> tools["Tool records"]
   published --> later["Later Lean jobs"]
 ```
+
+## Which C++ project a contract belongs to
+
+A target can have several C++ projects, one inside the other or side by side. The job takes the project that has
+most of the contract's source files. If several have the same number, it takes the one whose folder contains the
+others, because its build usually includes theirs. If none contains the others, the component gets no model, and
+the gap names the projects.
+
+A contract can also name files that the source of this run does not have, for example because they were added in a
+later commit. If none of its files exist, the contract is not applicable. It is then listed in `not_applicable` in
+`summary.json` with the names of the files, and not in `components`. This is not a gap, and later jobs do not
+report the contract. It does not hide a build that failed: the job says that a file does not exist only if a
+project that was built has its folder and does not list the file. Otherwise the component has no model, and that
+is a gap.
 
 ## What a model covers
 
@@ -188,6 +203,22 @@ not compare a model that rests on an outside function.
 A long name is shortened in the ID. To get the ID of a function, take `assumption_id` from its entry in
 `blocked_by`, or name the function in the `boundary_functions` setting once and copy the ID from its row
 in the manifest.
+
+### Which variables such a function can change
+
+A call of a function that is not in the model can change variables of the program. For a compiled one the
+job finds out which. It reads the function's code and everything that code calls, and follows the addresses
+of variables that are passed on or stored.
+
+- `changed_variables` in its row of `boundary_functions` lists those of the model's variables that it can
+  write. A statement takes every other variable to stay the same.
+- If that cannot be told, `changed_variables` is null and `changed_reason` says why, for example because the
+  function calls through a pointer or a file did not compile. A statement then lets every variable change
+  that is not constant.
+
+A description that knows more says so in its formal text, for example
+`ensures unchanged(variable(<name>), 4)`. Only the job's own analysis can say that a variable stays without
+such a text.
 
 ### Functions that are said to end the program
 
@@ -418,6 +449,43 @@ code could be such a caller.
 A file that does not compile has the same effect on everything that rests on code, because the unread
 file could call or replace any of it.
 
+### What happened to each function
+
+The list `functions` in the same file has one row for each function of the target that the component has
+now or had in its previous round. The table above says which records still count. This list says what
+changed in the source:
+
+| `change` | Meaning |
+| --- | --- |
+| `unchanged` | Its code, the types it works on and everything it calls are the same. It may have moved to other lines. |
+| `changed` | One of these is different, or it cannot be told. `causes` and `reason` say what. |
+| `added` | The previous build does not have it. |
+| `removed` | The build does not have it any more. If another function may be its new name, `reason` says so. |
+| `newly_refused` | It had a model and has none now. `reason` starts with what the translator cannot model. |
+| `newly_modeled` | It is in the previous round without a model and has one now. |
+
+| Cause | What is different |
+| --- | --- |
+| `representation` | its own compiled code |
+| `types` | the layout of a type in its code |
+| `interface` | the type of a parameter, its result or a variable it uses, including members and enumeration values |
+| `build` | the compiler or its options |
+| `callee` | a function it calls, directly or through others. `changed_callees` names up to 10. |
+| `pointer_call` | the functions that a call through a pointer can reach |
+| `normalization` | how inventories describe code, so nothing can be compared |
+
+- **Calls through a pointer:** the inventory does not say which function such a call reaches, so any other
+  function whose address is taken puts the caller in doubt. It is `unchanged` only if it has the same model
+  as before, because the model covers the functions that the call can reach. Otherwise it is `changed`.
+  `summary.json` counts these functions apart, as `changed:pointer_call`.
+- **Copies of library functions:** the inventory can choose another compiled copy of a library function
+  when a file is added. If the copy has the same content, its callers are unchanged.
+- **Older rounds:** a round saved before inventories had `interface_sha256` does not say which types a
+  function used. All its functions count as changed once, with the cause `interface`.
+- **New code outside the components:** `new_functions_outside_components` in `summary.json` lists the
+  functions of the target that the previous rounds did not have and that no contract names. A gap names
+  the first 20.
+
 ## Settings
 
 | Setting | Meaning |
@@ -481,12 +549,15 @@ full error.
 | --- | --- | --- |
 | `input_unavailable` with `no usable contract is for target` | The run's target name begins with the target name of some contracts, but is not the same. No model is published. | Set [`target`](#settings) to the name in the contracts if it is the same target. |
 | `producer_reported_gap` | Functions have no model. | Read the reasons in the manifest. If a second gap names functions outside the contract, add those of the target to this contract or to another one. Describe only library code with an assumption. |
+| `producer_reported_gap` with `that the previous round did not have` | The target has new functions that no component names. | Read `new_functions_outside_components` in `summary.json`. Add those that matter to a contract. |
 | `producer_reported_gap` with `Contradiction:` | The contract relies on a function that never returns, but its compiled code can return. | Read `reasons` in the row of `boundary_functions`. Correct the declaration in the target, or take the assumption out so that the function is modeled. |
 | `producer_reported_gap` with `Nothing confirms` | The code of such a function has a loop, an exception, a jump or a call that nothing is known about. | Read `reasons`. Results about its callers rest on the assumption alone. |
 | `producer_reported_gap` with `leaves out exceptions` | The contract says that exceptions of a function end the program, but in one program something may handle them first. | Read the reason. Describe the function with `returns or throws` instead, or list only programs where it is true. |
 | `producer_reported_gap` with `no contract answers for` | Several contracts list a function, and not exactly one of them was written for the commit of this run. Claims about the function stay undecided. | See [Functions that several contracts list](#functions-that-several-contracts-list). Write one contract for this commit, or take the function out of the other contracts. |
 | `producer_reported_gap` with `have the same ID` | Several files in `contracts` have the same contract ID. | If the gap says that none is used, set the commit of one file to that of this run after checking its text, or give the files different IDs. |
 | `producer_failed` | A file did not compile, the build compiles it several times with different results, or its command has an option that can change the program. | Fix the build, or build that file without the option. Until then nothing that rests on code can be kept. |
+| `input_unavailable` with `no accepted C++ project` | No C++ project that was built contains the contract's files. | Look for a gap about a project that was not built, and fix that build. |
+| `input_unavailable` with `fits several C++ projects` | Several projects have the same number of the contract's files, and none contains the others. | Give each project its own contract. |
 | `input_unavailable` | A contract file, the C++ build output or the previous round cannot be used. Without the previous round the models are still published, but no round items. | Fix the named file or setting. |
 | `output_missing` | A component has no model, for example because Lean rejected the support library or two components of one build profile are in different C++ projects. | Read `failures/`. |
 
@@ -495,7 +566,7 @@ full error.
 Apply the [four walk checks](../processes/walk-charter.md#5-accepting-a-job-the-four-checks):
 
 - **A. Inputs:** the published contract and inventory name the source of this run. `summary.json` has a row for every
-  contract about the target, and `capture/` has the command of every file of the build.
+  contract about the target in `components` or `not_applicable`, and `capture/` has the command of every file of the build.
 - **B. Independent comparison:** take a few functions of the inventory, look them up in the source, and compare lines and
   callees. Read one short model next to its source. `job_lean_correspondence` later compares models with the
   compiled code by running both.
@@ -532,15 +603,16 @@ folder name.
 | `lean_model_manifest` | `<component>/model-manifest.json`: every function, its model or the reason there is none, and the generated assumptions |
 | `lean_model_package` | `<component>/**/*.lean`: the models and the `CxxModel` library they import |
 | `lean_model_source_map` | `<component>/model-source-map.json`: the source line of each check in a model |
-| `lean_model_round_items` | `<component>/model-round-items.json`: the table above |
+| `lean_model_round_items` | `<component>/model-round-items.json`: [what is kept from the previous round](#what-is-kept-from-an-earlier-round), and what happened to each function |
 | `lean_model_generation_tool_io` | `summary.json`, `<build profile>/capture/`, `<component>/lean/`, `failures/` and receipts |
 
 `capture/` has the IR and the exact command of every file. `lean/` has the compiled modules.
 `job_lean_correspondence` uses both, so that it tests the published model and not a new one.
-`summary.json` has one row for each component. Its `lines_not_updated` names contract functions that
+`summary.json` has one row for each component whose files the source has. Its `lines_not_updated` names contract functions that
 are gone, or that have no lines in the target any more. Its `several_versions` names those that the
 build contains more than once. The contract then has to say which `unit` it means. Its `not_modeled`
-lists the contract functions without a model, with the reason and `blocked_by`.
+lists the contract functions without a model, with the reason and `blocked_by`. Its `since_previous_round`
+counts the functions by what happened to them, and is null without a previous round.
 
 <!-- generated:begin job=job_lean_model_generation -->
 <!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
@@ -555,7 +627,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L530) |
+| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L578) |
 
 ### Accepted input declarations
 

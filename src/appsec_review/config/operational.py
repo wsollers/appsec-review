@@ -762,6 +762,8 @@ OPERATIONAL_SETTINGS = (
     OperationalSetting('job_lean_statement_check', ('settings', 'retry', 'retry_on_timeout'), category='coverage', value_type='boolean'),
     OperationalSetting('job_lean_statement_check', ('settings', 'retry', 'retry_on_provider_error'), category='coverage', value_type='boolean'),
     OperationalSetting('job_lean_statement_check', ('settings', 'retry', 'retry_on_invalid_output'), category='coverage', value_type='boolean'),
+    OperationalSetting('job_lean_fact_proof', ('settings', 'workers'), category='execution', value_type='positive_integer'),
+    OperationalSetting('job_lean_fact_proof', ('settings', 'total_seconds'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_lean_determination', ('settings', 'workers'), category='execution', value_type='positive_integer'),
     OperationalSetting('job_lean_determination', ('settings', 'tries_per_function'), category='coverage', value_type='positive_integer'),
     OperationalSetting('job_lean_determination', ('settings', 'proof_seconds'), category='coverage', value_type='positive_integer'),

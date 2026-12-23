@@ -74,13 +74,15 @@ class ModelAgent(Generic[T]):
     """One worker with its model. Its guidance is published once and identifies it in every record.
 
     ``read`` turns a raw answer into its value, or says what is wrong with its form. It gets the
-    question too.
+    question too. ``job_id`` is the running job, when a worker serves more than its own.
     """
 
     def __init__(self, repository_root: Path, run_root: Path, worker_id: str, name: str, *,
                  profile: LeanModelProfile, retry: LeanRetrySettings, infer: Infer,
-                 read: Callable[[Any, Mapping[str, Any]], tuple[T | None, tuple[str, ...]]]) -> None:
+                 read: Callable[[Any, Mapping[str, Any]], tuple[T | None, tuple[str, ...]]],
+                 job_id: str | None = None) -> None:
         self.worker, self.name, self.run_root = SPECIALIZED_WORKERS[worker_id], name, run_root
+        self.job_id = job_id or self.worker.job
         self.profile, self.retry, self.infer, self.read = profile, retry, infer, read
         self.guidance, self.guidance_sha256 = publish_worker_guidance(
             repository_root, run_root, worker_id,
@@ -91,7 +93,7 @@ class ModelAgent(Generic[T]):
         """Ask until an answer is usable, at most ``calls`` times. Only the last reply can have an answer."""
         event = {"schema": self.worker.response, "role": self.worker.role, "cell_id": subject,
                  "provider": self.profile.provider, "model": self.profile.model, "run_root": self.run_root,
-                 "job_id": self.worker.job}
+                 "job_id": self.job_id}
         replies: list[Reply[T]] = []
         errors: tuple[str, ...] = ()
         previous = cause = None

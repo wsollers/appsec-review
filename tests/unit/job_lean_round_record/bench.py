@@ -35,9 +35,9 @@ from tests.capture_fakes import build_capture_toml
 from tests.unit.job_lean_claim_intake.review import toml
 from tests.unit.lean_determination.examples import CHECKER, Target, claim_set, closed, part_checks, sha
 
-INTAKE, MODEL, COMPARE, FREEZE, CHECK, DECIDE = JOBS = (
+INTAKE, MODEL, COMPARE, FREEZE, CHECK, FACTS, DECIDE = JOBS = (
     A.LEAN_CLAIM_SET.job, A.LEAN_MODEL_MANIFEST.job, A.LEAN_FUNCTION_CORRESPONDENCE.job, A.LEAN_FROZEN_PROPOSITION.job,
-    A.LEAN_STATEMENT_CHECK.job, A.LEAN_DETERMINATION_RESULT.job)
+    A.LEAN_STATEMENT_CHECK.job, A.LEAN_FACT_PROOF.job, A.LEAN_DETERMINATION_RESULT.job)
 FREE = Cost(cost_microusd=0)
 PREPARED = Cost(wall_ms=1000, cost_microusd=0)
 WRITING = Cost(wall_ms=40, model_calls=1, cost_microusd=0)
@@ -128,11 +128,18 @@ def _determination(up: Upstream, run_id: str) -> D.DeterminationRoundItems:
             up.homes.get(row.claim.id, row.contract.id if row.contract else None), row.claim,
             D.Route.SETTLED if copied else D.Route.SEARCHED, row.outcome, row.undecided_reason,
             RoundItem.for_decision(row), FREE if copied else row.cost, D.LeanUse(), (), ()))
-    facts = tuple(D.FactRow(target.component, proof.statement, proof.ref, None, _fact_item(proof), D.LeanUse(), ())
-                  for target in up.facts_of for proof in target.fact_proofs)
-    return D.DeterminationRoundItems(
-        run_id, claim_set(up.target, *up.claims).ref, tuple(row.contract.ref for row in up.contracts),
-        tuple(row.manifest.ref for row in up.contracts), (), sha("settings"), PREPARED, D.LeanUse(), facts, tuple(claims))
+    return D.DeterminationRoundItems(*_round(up, run_id), PREPARED, D.LeanUse(), tuple(claims))
+
+
+def _facts(up: Upstream, run_id: str) -> D.FactRoundItems:
+    return D.FactRoundItems(*_round(up, run_id), FREE, D.LeanUse(), tuple(
+        D.FactRow(target.component, proof.statement, proof.ref, None, _fact_item(proof), D.LeanUse(), ())
+        for target in up.facts_of for proof in target.fact_proofs))
+
+
+def _round(up: Upstream, run_id: str) -> tuple[Any, ...]:
+    return (run_id, claim_set(up.target, *up.claims).ref, tuple(row.contract.ref for row in up.contracts),
+            tuple(row.manifest.ref for row in up.contracts), (), sha("settings"))
 
 
 def _fact_item(proof: FactProof) -> RoundItem:
@@ -203,6 +210,7 @@ def _documents(up: Upstream, run_id: str) -> dict[str, list[tuple[Artifact, str,
         found += [(A.LEAN_STATEMENT_CHECK, f"{item.ref.sha256}.json", _raw(item)) for item in _checked(up, row)]
     if up.contracts:
         found += [(A.LEAN_FREEZE_ROUND_ITEMS, "lean-freeze-round-items.json", _raw(_frozen(up, run_id))),
+                  (A.LEAN_FACT_ROUND_ITEMS, "lean-fact-round-items.json", _raw(_facts(up, run_id))),
                   (A.LEAN_DETERMINATION_ROUND_ITEMS, "lean-determination-round-items.json", _raw(_determination(up, run_id)))]
     for artifact, rows in ((A.LEAN_FROZEN_PROPOSITION, up.propositions), (A.LEAN_UNFROZEN_RESULT, up.unfrozen),
                            (A.LEAN_DETERMINATION_RESULT, up.results)):
@@ -210,7 +218,7 @@ def _documents(up: Upstream, run_id: str) -> dict[str, list[tuple[Artifact, str,
     for row in up.facts_of:
         found += [(A.LEAN_FACT_STATEMENT, f"{item.ref.sha256}.json", _raw(item)) for item in row.fact_statements]
         found += [(A.LEAN_FACT_PROOF, f"{item.ref.sha256}.json", _raw(item)) for item in row.fact_proofs]
-        found.append((A.LEAN_PROOF_SOURCE, f"{sha('fact source')}.lean", b"fact source"))
+        found.append((A.LEAN_FACT_PROOF_SOURCE, f"{sha('fact source')}.lean", b"fact source"))
     if any(row.proof for row in up.results):
         found.append((A.LEAN_PROOF_SOURCE, f"{sha('proof source')}.lean", b"proof source"))
     by_job: dict[str, list[tuple[Artifact, str, bytes]]] = {name: [] for name in JOBS}

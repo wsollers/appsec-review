@@ -669,9 +669,23 @@
         "tests/unit/job_lean_determination/test_contract.py",
         "tests/unit/job_lean_determination/test_facts.py",
         "tests/unit/job_lean_determination/test_job.py",
+        "tests/unit/job_lean_determination/test_measure.py",
+        "tests/unit/job_lean_determination/test_pieces.py",
         "tests/unit/job_lean_determination/test_proving.py",
         "tests/unit/job_lean_determination/test_rounds.py",
-        "tests/unit/job_lean_determination/test_shared_facts.py"
+        "tests/unit/job_lean_determination/test_shared_facts.py",
+        "tests/unit/job_lean_determination/test_two_jobs.py"
+      ],
+      "integration": [],
+      "acceptance": [],
+      "live": []
+    },
+    "job_lean_fact_proof": {
+      "unit": [
+        "tests/unit/job_lean_determination/test_contract.py",
+        "tests/unit/job_lean_determination/test_facts.py",
+        "tests/unit/job_lean_determination/test_shared_facts.py",
+        "tests/unit/job_lean_determination/test_two_jobs.py"
       ],
       "integration": [],
       "acceptance": [],

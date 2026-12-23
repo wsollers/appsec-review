@@ -136,14 +136,14 @@ def says(answer: str = "yes", reason: str = "src/packet.cpp:7 shows it.") -> Mod
 class Model:
     """Answers each question with what ``choose`` returns for the request, and remembers the requests."""
 
-    def __init__(self, choose: Callable[[Mapping[str, Any]], ModelResult | Exception]) -> None:
-        self._choose, self._lock = choose, threading.Lock()
+    def __init__(self, choose: Callable[[Mapping[str, Any]], ModelResult | Exception], about: str = "check") -> None:
+        self._choose, self._about, self._lock = choose, about, threading.Lock()
         self.requests: list[ModelRequest] = []
 
     def __call__(self, request: ModelRequest, *, timeout_seconds: int) -> ModelResult:
         with self._lock:
             self.requests.append(request)
-            said = self._choose(request.summary["check"])
+            said = self._choose(request.summary[self._about])
         if isinstance(said, Exception):
             raise said
         return said

@@ -300,6 +300,14 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "operations",
+      "path": "containers/tools/klee/README.md",
+      "reason": "Reusable KLEE tooling image: contents, build, isolation and limits. No job uses it.",
+      "subsystem": "images and deployment"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
       "path": "containers/tools/lean/README.md",
       "reason": "Offline tool-lean container recipe, pre-compiled Lean/Mathlib cache, and 2-CPU/4-GiB runtime limits.",
       "subsystem": "images and deployment"
@@ -2694,6 +2702,14 @@
       "kind": "operations",
       "path": "docs/operations/job_lean_determination.md",
       "reason": "Canonical operational job contract for job_lean_determination.",
+      "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
+      "path": "docs/operations/job_lean_fact_proof.md",
+      "reason": "Canonical operational job contract for job_lean_fact_proof.",
       "subsystem": "review inference and guidance"
     },
     {

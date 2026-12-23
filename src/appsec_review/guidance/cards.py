@@ -84,6 +84,8 @@ CITATIONS = {
                       "via disposition, never by inventing axioms or sorry.",
     "checked_source": "reason points at supplied excerpts as path:line. Source named in omitted was not "
                       "supplied and is evidence of nothing.",
+    "finding_text": "reason says what the supplied text reports. There is no source to cite, and nothing outside "
+                    "the text counts.",
     "modeled_function": "function_id names one supplied function, and assumptions answers every ID in that "
                         "function's answer_for. Expressions use only that function's parameters, its result and the supplied "
                         "memory facts. A finding that no supplied template answers is no_property.",
@@ -818,6 +820,8 @@ def request_card(request: Any) -> dict[str, Any]:
             excerpts = check.get("excerpts") if isinstance(check, Mapping) else None
             scope_ids("paths", request.allowed_paths)
             rows = [dataset("source_excerpts", available=bool(excerpts), authority="direct")]
+        elif citation == "finding_text":
+            rows = [dataset("finding_text", available=bool(task.get("finding")), authority="provisional")]
         elif citation == "modeled_function":
             shown = [row for row in task.get("source", ()) if isinstance(row, Mapping)]
             scope_ids("paths", [*request.allowed_paths, *(row.get("path") for row in shown)])

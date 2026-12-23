@@ -1,6 +1,7 @@
 """How the accepted C++ build becomes compile commands."""
 from __future__ import annotations
 
+from collections.abc import Mapping
 from dataclasses import replace
 import json
 from pathlib import Path
@@ -9,11 +10,13 @@ from typing import Any
 
 import pytest
 
+from appsec_review.jobs.cpp_index_scopes import IndexScope
 from appsec_review.jobs.job_cpp_compiled_analysis.job import normalize_compile_db
 from appsec_review.jobs.job_lean_model_generation.project import (
     choose_scope,
     compared,
     compile_project,
+    files_all_missing,
     open_project,
     without_optimization,
 )
@@ -134,17 +137,62 @@ def test_a_project_below_the_target_root_keeps_paths_relative_to_the_target(tmp_
     assert (project.source_root / "native" / "a.c").is_file()
 
 
-def test_a_contract_that_fits_no_project_or_two_equally_is_refused(tmp_path: Path) -> None:
-    files = {"a.c": "low and 1\n"}
-    contract = ComponentContract.from_mapping(contract_for(tmp_path, files, ("low",)))
-    right = project_in(tmp_path / "one", files)
-    other = replace(project_in(tmp_path / "two", {"z.c": "low and 1\n"}), scope_id="cpp-scope-other")
+def contract_in(folder: Path, *paths: str) -> ComponentContract:
+    """A contract with one function in each of the files ``paths``."""
+    names = [f"f{number}" for number, _ in enumerate(paths)]
+    return ComponentContract.from_mapping(contract_for(
+        folder / "contract", {path: f"{name} and 1\n" for path, name in zip(paths, names)}, names))
 
-    assert choose_scope([other, right], contract) is right
+
+def projects(folder: Path, files: Mapping[str, str]) -> dict[str, IndexScope]:
+    """Projects by their root, each with the files named for it."""
+    found = {}
+    for number, (root, names) in enumerate(files.items()):
+        case = folder / str(number)
+        for name in names.split():
+            path = case / "source" / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("", encoding="utf-8")
+        found[root] = scope_of(case, [], root, f"project-{number}")
+    return found
+
+
+@pytest.mark.parametrize("files, wanted, chosen", [
+    ({"native": "z.c", ".": "a.c"}, ["a.c"], "."),
+    ({"app/core": "a.c", "app": "core/a.c", ".": "app/core/a.c"}, ["app/core/a.c"], "."),
+    ({"app/core": "a.c", "app": "core/a.c"}, ["app/core/a.c"], "app"),
+    ({".": "app/a.c", "app": "a.c b.c"}, ["app/a.c", "app/b.c"], "app"),
+], ids=["only-one", "root", "outermost", "more-files-first"])
+def test_a_contract_goes_to_the_outermost_project_with_most_of_its_files(
+        tmp_path: Path, files: dict[str, str], wanted: list[str], chosen: str) -> None:
+    scopes, contract = projects(tmp_path, files), contract_in(tmp_path, *wanted)
+    for order in (list(scopes.values()), list(scopes.values())[::-1]):
+        assert choose_scope(order, contract) is scopes[chosen]
+
+
+def test_a_contract_that_fits_no_project_or_two_equally_is_refused(tmp_path: Path) -> None:
+    contract = contract_in(tmp_path, "app/a.c", "app2/b.c")
+    scopes = projects(tmp_path, {"app": "a.c", "app2": "b.c", "lib": "c.c"})
+    copy = replace(scopes["app"], scope_id="cpp-scope-copy")
+
     with pytest.raises(ValueError, match="no accepted C\\+\\+ project"):
-        choose_scope([other], contract)
+        choose_scope([scopes["lib"]], contract)
+    with pytest.raises(ValueError, match="none of them contains the others: cpp-scope-project-0 in app, .*-1 in app2"):
+        choose_scope(list(scopes.values()), contract)
     with pytest.raises(ValueError, match="fits several"):
-        choose_scope([right, replace(right, scope_id="cpp-scope-copy")], contract)
+        choose_scope([scopes["app"], copy], contract)
+
+
+@pytest.mark.parametrize("files, wanted, missing", [
+    ({".": "z.c"}, ["b.c", "app/a.c"], ("app/a.c", "b.c")),
+    ({".": "z.c b.c"}, ["b.c", "app/a.c"], ()),
+    ({"app": "z.c", "lib": "z.c"}, ["app/a.c", "lib/b.c"], ("app/a.c", "lib/b.c")),
+    ({"app": "z.c"}, ["app/a.c", "app2/b.c"], ()),
+    ({}, ["a.c"], ()),
+], ids=["none-there", "one-there", "two-projects", "outside-every-project", "nothing-built"])
+def test_files_are_missing_only_if_a_project_above_them_does_not_list_them(
+        tmp_path: Path, files: dict[str, str], wanted: list[str], missing: tuple[str, ...]) -> None:
+    assert files_all_missing(list(projects(tmp_path, files).values()), contract_in(tmp_path, *wanted)) == missing
 
 
 def test_what_the_build_has_and_the_replay_does_not_is_kept_with_the_command(tmp_path: Path) -> None:

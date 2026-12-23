@@ -21,6 +21,8 @@ from appsec_review.jobs.artifacts import (
     LEAN_DETERMINATION_RESULT,
     LEAN_DETERMINATION_ROUND_ITEMS,
     LEAN_FACT_PROOF,
+    LEAN_FACT_PROOF_SOURCE,
+    LEAN_FACT_ROUND_ITEMS,
     LEAN_FACT_STATEMENT,
     LEAN_FREEZE_ROUND_ITEMS,
     LEAN_FROZEN_PROPOSITION,
@@ -34,7 +36,7 @@ from appsec_review.jobs.artifacts import (
     LEAN_STATEMENT_CHECK_ROUND_ITEMS,
     LEAN_UNFROZEN_RESULT,
 )
-from appsec_review.jobs.job_lean_determination.records import DeterminationRoundItems
+from appsec_review.jobs.job_lean_determination.records import DeterminationRoundItems, FactRoundItems
 from appsec_review.jobs.job_lean_model_generation.previous import load_previous
 from appsec_review.jobs.job_lean_model_generation.settings import JOB_ID as MODEL_JOB, ModelGenerationSettings
 from appsec_review.jobs.job_lean_proposition_freeze.inputs import EarlierRound, load_claims, load_inventories
@@ -70,12 +72,13 @@ CONSUMES = (
     LEAN_FUNCTION_CORRESPONDENCE, LEAN_CORRESPONDENCE_ROUND_ITEMS,
     LEAN_FROZEN_PROPOSITION, LEAN_UNFROZEN_RESULT, LEAN_FREEZE_ROUND_ITEMS,
     LEAN_STATEMENT_CHECK, LEAN_STATEMENT_CHECK_ROUND_ITEMS,
-    LEAN_DETERMINATION_RESULT, LEAN_FACT_STATEMENT, LEAN_FACT_PROOF, LEAN_PROOF_SOURCE, LEAN_DETERMINATION_ROUND_ITEMS)
+    LEAN_FACT_STATEMENT, LEAN_FACT_PROOF, LEAN_FACT_PROOF_SOURCE, LEAN_FACT_ROUND_ITEMS,
+    LEAN_DETERMINATION_RESULT, LEAN_PROOF_SOURCE, LEAN_DETERMINATION_ROUND_ITEMS)
 FREE = Cost(cost_microusd=0)
 SUMMARY_NAME = "summary.json"
 # The documents in which each job says what it did.
 _ROUND_ITEMS = (LEAN_CLAIM_INTAKE, LEAN_MODEL_ROUND_ITEMS, LEAN_CORRESPONDENCE_ROUND_ITEMS, LEAN_FREEZE_ROUND_ITEMS,
-                LEAN_STATEMENT_CHECK_ROUND_ITEMS, LEAN_DETERMINATION_ROUND_ITEMS)
+                LEAN_STATEMENT_CHECK_ROUND_ITEMS, LEAN_FACT_ROUND_ITEMS, LEAN_DETERMINATION_ROUND_ITEMS)
 _Row = TypeVar("_Row")
 
 
@@ -104,6 +107,7 @@ class Published:
     freeze: FreezeRoundItems | None
     results: Mapping[str, DeterminationResult]
     determination: DeterminationRoundItems | None
+    facts: FactRoundItems | None
     fact_statements: Mapping[DocumentRef, FactStatement]
     fact_proofs: Mapping[DocumentRef, FactProof]
     sources: Mapping[str, bytes]
@@ -302,23 +306,26 @@ def load_published(context: JobContext, summary: Mapping[str, Any]) -> Published
         raise ValueError("no build of the target was measured, so a later run could not tell what changed since. "
                          "It can still start from the earlier run")
     freeze = _one(context, LEAN_FREEZE_ROUND_ITEMS, FreezeRoundItems.from_mapping)
+    facts = _one(context, LEAN_FACT_ROUND_ITEMS, FactRoundItems.from_mapping)
     determination = _one(context, LEAN_DETERMINATION_ROUND_ITEMS, DeterminationRoundItems.from_mapping)
     asked = _read(context, LEAN_STATEMENT_CHECK_ROUND_ITEMS, StatementCheckRoundItems.from_mapping)
-    _same_claims(claims, (*asked, *(row for row in (freeze, determination) if row is not None)))
+    _same_claims(claims, (*asked, *(row for row in (freeze, facts, determination) if row is not None)))
     results = _by_claim(_read(context, LEAN_DETERMINATION_RESULT, DeterminationResult.from_mapping), claims, "result")
     if results and determination is None:
         raise ValueError("results were published without saying what was done for them")
     components = _components(context, asked)
     earlier, previous_run = _earlier(context, claims)
-    sources = {hashlib.sha256(row.read_bytes()).hexdigest(): row.read_bytes() for row in context.inputs(LEAN_PROOF_SOURCE)}
+    sources = {hashlib.sha256(row.read_bytes()).hexdigest(): row.read_bytes()
+               for artifact in (LEAN_FACT_PROOF_SOURCE, LEAN_PROOF_SOURCE) for row in context.inputs(artifact)}
     return Published(
         claims, inventories, components, _without_round(context, summary, components),
         _read(context, LEAN_FROZEN_PROPOSITION, FrozenProposition.from_mapping),
         _by_claim(_read(context, LEAN_UNFROZEN_RESULT, DeterminationResult.from_mapping), claims, "unfrozen result"),
-        freeze, results, determination,
+        freeze, results, determination, facts,
         _by_ref(_read(context, LEAN_FACT_STATEMENT, FactStatement.from_mapping)),
         _by_ref(_read(context, LEAN_FACT_PROOF, FactProof.from_mapping)), sources, earlier, previous_run,
         _job_states(context, {
             LEAN_FREEZE_ROUND_ITEMS.job: freeze.preparation if freeze else FREE,
             LEAN_STATEMENT_CHECK_ROUND_ITEMS.job: _failed_questions(asked),
+            LEAN_FACT_ROUND_ITEMS.job: facts.preparation if facts else FREE,
             LEAN_DETERMINATION_ROUND_ITEMS.job: determination.preparation if determination else FREE}))
