@@ -10,7 +10,7 @@ from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.acceptance import check_determination
 from appsec_review.lean.determination.changes import diff_inventories, rebind_contract
 from appsec_review.lean.determination.identity import OutsideSource, SourceLocation
-from appsec_review.lean.determination.inventory import FunctionFingerprint
+from appsec_review.lean.determination.inventory import CallGraph, Dependency, FunctionFingerprint
 from appsec_review.lean.determination.model import (
     FunctionCorrespondence,
     InconclusiveCases,
@@ -26,6 +26,7 @@ from tests.unit.lean_determination.examples import (
     CLAIM_PLACE,
     FUNCTIONS,
     PATH,
+    RECV,
     Target,
     claim,
     closed,
@@ -82,6 +83,40 @@ def test_function_in_two_compiled_versions_is_reported_as_present() -> None:
     assert (moved.missing_functions, moved.several_versions) == ((), ("parse",))
     found = moved.contract.function("parse")
     assert found is not None and found.start_line == 12
+
+
+def test_a_library_function_compiled_into_the_program_is_measured_in_the_inventory() -> None:
+    at = function("vector_at", 12, "at", source_path=HEADER, outside=IMAGE)
+    old = Target(functions=(*FUNCTIONS, at))
+    now = old.graph.digest(V.DependencyKind.FUNCTION_CLOSURE, "vector_at")
+    entries = replace(RECV, assumption_id="vector-entries", ends_by_exception=False, describes=(
+        Dependency(V.DependencyKind.LIBRARY, "vector_at", now),))
+    contract = replace(old.contract, assumptions=(*old.contract.assumptions, entries))
+
+    def moved(graph: CallGraph) -> tuple[tuple[str, ...], str | None]:
+        got = rebind_contract(contract, graph, {})
+        row = got.contract.assumption("vector-entries")
+        assert row is not None
+        return tuple(item.assumption_id for item in got.changed_assumptions), row.describes[0].sha256
+
+    assert now is not None and moved(old.graph) == ((), now)
+    newer = old.changed("two", replace(at, representation_sha256=sha("newer header"))).graph
+    changed, digest = moved(newer)
+    assert changed == ("vector-entries",) and digest not in (None, now)
+    assert digest == newer.digest(V.DependencyKind.FUNCTION_CLOSURE, "vector_at")
+    assert moved(old.changed("three", removed=("vector_at",)).graph) == (("vector-entries",), None)
+
+
+def test_a_library_function_outside_the_program_needs_a_measured_digest() -> None:
+    target = Target()
+    contract = replace(target.contract, assumptions=(*target.contract.assumptions, RECV))
+    same = {("library", "recv"): sha("libnet")}
+    assert rebind_contract(contract, target.graph, same).contract.assumption(RECV.assumption_id) == RECV
+    for measured, digest in (({}, None), ({("library", "recv"): sha("libnet 2")}, sha("libnet 2"))):
+        got = rebind_contract(contract, target.graph, measured)
+        row = got.contract.assumption(RECV.assumption_id)
+        assert [item.assumption_id for item in got.changed_assumptions] == [RECV.assumption_id]
+        assert row is not None and row.describes[0].sha256 == digest
 
 
 def test_outside_code_cannot_be_in_a_contract() -> None:

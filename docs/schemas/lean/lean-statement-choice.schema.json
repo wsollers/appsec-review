@@ -79,6 +79,13 @@
         }
       }
     },
+    "failure_classes": {
+      "description": "Every kind of failure that the finding reports, from failure_classes.choose_from of the task. Only for a task that has it.",
+      "type": "array",
+      "maxItems": 32,
+      "uniqueItems": true,
+      "items": {"type": "string", "minLength": 1, "maxLength": 64}
+    },
     "assumptions": {
       "description": "Whether each condition in answer_for of the chosen function, and any other assumption for which it is true, excludes what the finding reports.",
       "type": "array",
