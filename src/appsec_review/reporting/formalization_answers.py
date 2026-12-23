@@ -240,16 +240,17 @@ def _rests_on(bundle: RoundBundle, result: DeterminationResult) -> dict[str, Any
     if result.outcome is not Outcome.REFUTED:
         return {}
     known, functions = assumption_index(bundle.contract, bundle.manifest), CallGraph(bundle.inventory).rows
-    left_out = {row.symbol for row in bundle.manifest.boundary_functions}
+    left_out = {row.key: row for row in bundle.manifest.boundary_functions}
     callers, threads, described = False, False, set[str]()
     for use in result.assumptions:
         item = known.get(use.assumption_id)
         if item is None or item.internal:
             continue
         subjects = {row.subject for row in item.describes}
-        for symbol in subjects & left_out:
-            bodies = [row for row in functions.values() if row.linkage_name == symbol]
-            described |= {_place(row) for row in bodies if row.in_target} if bodies else {f"{symbol} (source not known)"}
+        for name in subjects & left_out.keys():
+            bodies = ([functions[name]] if name in functions else []) if left_out[name].unit else [
+                row for row in functions.values() if row.linkage_name == name]
+            described |= {_place(row) for row in bodies if row.in_target} if bodies else {f"{name} (source not known)"}
         if use.support is not AssumptionSupport.JUDGED:
             continue
         if item.kind is AssumptionKind.CONCURRENCY:

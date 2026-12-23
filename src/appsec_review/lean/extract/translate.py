@@ -7,7 +7,7 @@ Nothing is approximated. A function that calls a refused function is refused too
 from __future__ import annotations
 
 import re
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -86,9 +86,10 @@ def exported(module: Module, name: str) -> bool:
 class Project:
     """Compiled translation units and the functions translated from them so far.
 
-    ``boundary`` holds linker names of functions that callers must treat as outside the model even
-    though the build compiles a body for them. A named assumption then describes each of them. A
-    function that only its own unit can call is never one of them, whatever it is named.
+    ``boundary`` names functions that callers must treat as outside the model even though the build
+    compiles a body for them. A named assumption then describes each of them. A linker name means the
+    function that every unit can call. One that only its own unit can call goes by its key in the
+    inventory, ``name@unit``, because other units can have functions of the same name.
     """
 
     def __init__(self, boundary: Iterable[str] = (), units: dict[str, Unit] | None = None) -> None:
@@ -97,8 +98,16 @@ class Project:
         self.statics = Statics(self.units)
         self.done: dict[tuple[str, str], Translated | Refused] = {}
         self._active: list[tuple[str, str]] = []
-        #: Whether a call from a unit could reach bodies that differ. Set when the whole build is known.
-        self.ambiguous: Callable[[str, str], bool] = lambda unit, symbol: False  # noqa: E731
+        self.know(lambda unit, symbol: False, {})
+
+    def know(self, ambiguous: Callable[[str, str], bool], local: Mapping[tuple[str, str], str]) -> None:
+        """Add what is only known about the whole build.
+
+        ``ambiguous`` tells whether a call from a unit could reach bodies that differ. ``local`` has the
+        inventory key of each body that only its own unit can call. Copies of one function share a key.
+        """
+        self.ambiguous, self.local = ambiguous, local
+        self.homes = {name: body for body, name in sorted(local.items(), reverse=True)}
 
     def add_unit(self, name: str, text: str) -> Unit:
         module = Module(text)
@@ -109,13 +118,21 @@ class Project:
     def find(self, unit: str, symbol: str) -> tuple[str, str] | None:
         """The body that a call to ``symbol`` in ``unit`` is modeled with, or None if it is outside the model."""
         found = self.body(unit, symbol)
-        if found is None:
+        if found is None or self.local.get(found) in self.boundary:
             return None
         module = self.units[found[0]].module
         return None if any(exported(module, name) for name in self.boundary.intersection((symbol, found[1]))) else found
 
+    def outside_name(self, unit: str, symbol: str) -> str:
+        """What the model calls a function outside it that ``unit`` calls ``symbol``."""
+        found = self.body(unit, symbol)
+        name = self.local.get(found) if found else None
+        return name if name in self.boundary else symbol
+
     def body(self, unit: str, symbol: str) -> tuple[str, str] | None:
         """The definition ``symbol`` refers to inside ``unit``: its own, else another unit's."""
+        if symbol in self.homes:
+            return self.homes[symbol]
         own = self.units[unit].module
         name = own.resolve(symbol)
         if name in own.defines:
@@ -925,8 +942,9 @@ class _Translator:
             raise Refuse("function-local static with dynamic initialization")
         args: list[E] = []
         target = self.p.find(self.u.name, name)
+        outside = self.p.outside_name(self.u.name, name)
         if target is None and self.ends_program(name, ins):
-            return self.ending(name, ins)
+            return self.ending(outside, ins)
         ret = self.result_type(ins.ty)
         if target is not None:
             if target[0] != self.u.name and self.p.ambiguous(self.u.name, name):
@@ -953,9 +971,9 @@ class _Translator:
             if "byval" in at:
                 raise Refuse("aggregate passed to an external function", detail=name)
             args.append(self.argument(v, at, ins.dbg))
-        called(self.out.externals, name, ins)
+        called(self.out.externals, outside, ins)
         op = {"p": "ext.ptr", "u": "ext.unit", "b": "ext.bool"}.get(ret, "ext.int")
-        return self.result(ins, S(op, None, ret, (raw(name), *args), ins.dbg))
+        return self.result(ins, S(op, None, ret, (raw(outside), *args), ins.dbg))
 
     def words(self, name: str, ins: Instr) -> set[str]:
         """The attributes of a called function, from its declaration, this call and its body."""
