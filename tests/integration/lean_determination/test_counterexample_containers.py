@@ -2,7 +2,7 @@
 
 The unit tests replace the containers. This checks the parts they cannot: the generated driver compiles
 next to a rendered statement, and the native build reports what the search looks for. ``LeanBuild`` takes
-the lock that keeps the machine to one Lean container.
+the lock that limits the Lean containers of the machine.
 """
 from __future__ import annotations
 

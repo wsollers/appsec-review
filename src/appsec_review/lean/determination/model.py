@@ -422,10 +422,11 @@ class Package:
 
 @dataclass(frozen=True, slots=True)
 class LinkedLibrary:
-    """The one library file in the build image that exports these outside functions.
+    """The library file in the build image that has these outside functions.
 
-    The code is compiled but not linked, so this is what a build in that image would link. A function that
-    several files export is in no row. ``package`` owns the file, or is null when no package does.
+    The code is compiled but not linked, so this is what a build in that image would link. The libraries that the
+    compiler links into every program come first. A function that none of them exports is in the one other file
+    that has it, or in no row if there are several. ``package`` owns the file, or is null when none is found.
     """
 
     file: str
@@ -516,7 +517,7 @@ class ProgramExceptions:
 class ModelManifest(Document):
     """What one translator run produced for one contract, snapshot and build.
 
-    ``linked_libraries`` were read from the build. The library of a function that is in none is unknown.
+    ``linked_libraries`` come from the build image. The library of a function that is in none is unknown.
     ``uncaught_exceptions`` has a row for each program of the contract.
     """
 

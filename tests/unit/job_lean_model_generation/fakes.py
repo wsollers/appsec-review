@@ -24,6 +24,7 @@ from appsec_review.jobs.job_lean_model_generation.project import (
 )
 from appsec_review.lean.determination.identity import OutsideSource, SnapshotRef, Tool
 from appsec_review.lean.determination.inventory import CallGraph
+from appsec_review.lean.determination.model import LinkedLibrary
 from appsec_review.lean.extract.capture import Capture, CapturedUnit, CaptureError, base_arguments
 from appsec_review.lean.extract.inventory import Program, build_inventory
 from appsec_review.lean.extract.manifest import draft_contract
@@ -118,7 +119,10 @@ def compiled_form(path: str, text: str) -> str:
 
 @dataclass
 class FakeNative:
+    """``files`` are the libraries of the image, or why they can't be read."""
+
     image: OutsideSource = IMAGE
+    files: tuple[LinkedLibrary, ...] | CaptureError = ()
 
     def capture(self, project: Project, work: Path) -> Capture:
         work.mkdir(parents=True, exist_ok=True)
@@ -144,6 +148,11 @@ class FakeNative:
 
     def regions(self, captured: Capture, work: Path) -> SourceRegions:
         return SourceRegions({}, tuple(sorted(path for path, unit in captured.units.items() if unit.error)))
+
+    def libraries(self, program: Program, work: Path) -> tuple[LinkedLibrary, ...]:
+        if isinstance(self.files, CaptureError):
+            raise self.files
+        return self.files
 
 
 @dataclass
