@@ -10,14 +10,14 @@ from typing import Any
 import pytest
 
 from appsec_review.jobs.job_lean_proposition_freeze.inputs import Component, earlier_rounds
-from appsec_review.lean.determination.claims import Claim
+from appsec_review.lean.determination.claims import Claim, SourceLocation
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.inventory import CallGraph
 from appsec_review.lean.determination.model import ModelManifest
 from appsec_review.lean.determination.rounds import RoundItem
 from appsec_review.lean.determination.upkeep import follow_claims, uncovered_cases
 from tests.unit.job_lean_claim_intake.review import PARSE, READ, SERVE, code
-from tests.unit.lean_determination.examples import claim, claim_set, finished, follows, refuted
+from tests.unit.lean_determination.examples import CLAIM_PLACE, claim, claim_set, finished, follows, refuted
 
 from .run import Bench, Lean, Model, Modeled, Outcome, answer
 
@@ -28,9 +28,10 @@ CHANGED = code("parse", "n = n + 1;", "return read_u16(p, n);")
 class Earlier:
     """A round in which the statements the job wrote were all proved."""
 
-    def __init__(self, repository: Bench, rows: int = 1, **changes: Any) -> None:
+    def __init__(self, repository: Bench, place: SourceLocation = CLAIM_PLACE, *, rows: int = 1, **changes: Any) -> None:
         self.repository, target = repository, repository.target(**changes)
-        self.claims = [claim(target, claim_id=f"V-{number}", source_finding_id=f"V-{number}", title=f"number {number}")
+        self.claims = [claim(target, claim_id=f"V-{number}", source_finding_id=f"V-{number}", title=f"number {number}",
+                             locations=(place,))
                        for number in range(1, rows + 1)]
         self.outcome = repository.freeze(target, self.claims, Model([answer()]))
         self.bundle = finished(target, tuple(self.claims), tuple(self.outcome.frozen.values()), tuple(
