@@ -105,7 +105,7 @@
       "items": {
         "$ref": "#/$defs/linked_library"
       },
-      "description": "A function that is in none of them is one whose library is unknown."
+      "description": "Library files of the build image that have the outside functions. A function that is in none of them is one whose library is unknown."
     },
     "uncaught_exceptions": {
       "type": "array",
