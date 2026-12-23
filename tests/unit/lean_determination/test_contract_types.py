@@ -2,16 +2,25 @@
 from __future__ import annotations
 
 from dataclasses import replace
+from typing import Any
 
 import pytest
 
 from appsec_review.lean.determination import vocabulary as V
-from appsec_review.lean.determination.component import ComponentContract, ExternalAssumption
+from appsec_review.lean.determination.component import (
+    BuildDifference,
+    ComponentContract,
+    ExternalAssumption,
+    FactWording,
+    Precondition,
+    constructed_class,
+    split_name,
+)
 from appsec_review.lean.determination.identity import Dependency
-from appsec_review.lean.determination.model import check_manifest
+from appsec_review.lean.determination.model import FunctionCorrespondence, check_manifest
 from appsec_review.lean.determination.proposition import used_assumptions
 from appsec_review.lean.determination.vocabulary import DependencyKind as K
-from tests.unit.lean_determination.examples import Target, sha
+from tests.unit.lean_determination.examples import FACT, HOLDS, Target, buffered, closed, sha
 
 
 def generated(name: str, kind: V.AssumptionKind = V.AssumptionKind.LIBRARY_BEHAVIOR) -> ExternalAssumption:
@@ -53,3 +62,114 @@ def test_an_interface_calls_only_functions_the_contract_lists() -> None:
     for wrong in (replace(network, calls=("serve",)), replace(network, interface_id="parse")):
         with pytest.raises(ValueError):
             ComponentContract.from_mapping(replace(contract, interfaces=(wrong,)).to_dict())
+
+
+def test_an_ordinary_condition_is_part_of_the_statement_and_one_for_confirmations_is_not() -> None:
+    order = ExternalAssumption("call-order", V.AssumptionKind.CALLER_OBLIGATION, "serve makes a buffer first.",
+                               V.Guarantor.CALLER, "serve", V.FormalRole.HYPOTHESIS, "ptr(p) ≠ null",
+                               V.AuthorKind.HUMAN, (), ())
+    only = Precondition("ready", "The buffer was made before.", "ptr(p) ≠ null", ("call-order",), True)
+    target = Target(facts=(order,), on_entry=(only,))
+    parse = target.contract.function("parse")
+    assert parse is not None
+    assert [row.precondition_id for row in parse.required] == ["length"]
+    assert parse.limits == (only,)
+    assert used_assumptions("parse", target.contract, target.manifest) == ("caller-length",)
+
+
+OTHER = replace(FACT, assumption_id="buffer-size", lean_expr="u32(p) ≤ 9")
+FREED = replace(HOLDS, precondition_id="freed", lean_expr="u32(p) ≤ 4")
+
+
+def fact(**changes: Any) -> dict[str, Any]:
+    return {"facts": (replace(FACT, **changes),)}
+
+
+def keepers(**changes: Any) -> dict[str, Any]:
+    assert FACT.keepers is not None
+    return fact(keepers=replace(FACT.keepers, **changes))
+
+
+@pytest.mark.parametrize("change, message", [
+    (fact(guarantor=V.Guarantor.CALLER), "is a data_invariant, which caller cannot guarantee"),
+    (fact(kind=V.AssumptionKind.CALLER_OBLIGATION), "is a caller_obligation, which component_owner cannot guarantee"),
+    (fact(keepers=None), "requires keepers exactly when it is a data_invariant"),
+    (fact(kind=V.AssumptionKind.CALLER_OBLIGATION, guarantor=V.Guarantor.CALLER),
+     "requires keepers exactly when it is a data_invariant"),
+    (fact(formal_role=V.FormalRole.AMBIENT, lean_expr=None), "so it needs a formal expression"),
+    (keepers(kept_by=("buffer_add", "session_touch", "parse")),
+     "session_touch.*A fact that another contract's functions keep cannot be stated here yet"),
+    (keepers(classes=("net::Other",)), "must list class net::Buffer, because buffer_new is its member"),
+    (keepers(ended_by=("buffer_free", "buffer_add")), "lists a function twice"),
+    (keepers(wordings=(FactWording("read_u16", "u32(p) ≤ 4"),)), "words the fact for .*read_u16.*does not list"),
+    (keepers(kept_by=("buffer_add",)), "needs buffer-count, so its keepers must list parse"),
+    ({"on_entry": (replace(HOLDS, lean_expr="u32(p) ≤ 5"),)}, "must have exactly the expression of the one"),
+    ({"on_entry": (replace(HOLDS, assumption_ids=("buffer-count", "caller-length")),)},
+     "must have exactly the expression of the one"),
+    ({"on_entry": (replace(HOLDS, confirms_only=True),)}, "so only the caller can be accountable for it"),
+    ({"on_entry": (HOLDS, Precondition("short", "n is small.", "n.toNat ≤ 9", ("caller-length",), True))},
+     "caller-length.*used by a confirms_only precondition and by another"),
+    ({"differences": (BuildDifference("threads", "One.", "Two.", ("no-such-assumption",), ()),)},
+     "difference threads names unknown assumptions .*no-such-assumption"),
+], ids=["wrong-guarantor", "wrong-kind", "no-keepers", "keepers-on-a-duty", "no-expression", "other-contract",
+        "class-missing", "listed-twice", "wording-not-listed", "user-not-listed", "other-expression", "two-reasons",
+        "limit-on-a-fact", "limit-and-condition", "difference"])
+def test_a_contract_that_contradicts_itself_is_refused(change: dict[str, Any], message: str) -> None:
+    made: dict[str, Any] = {"facts": (FACT,), "on_entry": (HOLDS,), **change}
+    target = replace(buffered(), **made)
+    with pytest.raises(ValueError, match=message):
+        target.contract
+
+
+def test_facts_must_not_need_each_other_to_be_established() -> None:
+    contract = replace(buffered(), facts=(FACT, OTHER)).contract
+    needy = {"buffer_new": replace(HOLDS, lean_expr="u32(p) ≤ 9", assumption_ids=("buffer-size",)),
+             "buffer_add": HOLDS}
+    circle = tuple(replace(row, keepers=replace(row.keepers, established_by=(first,), kept_by=(second, "parse")))
+                   if row.keepers else row for row, first, second in (
+                       (contract.assumptions[0], "", ""), (contract.assumptions[1], "buffer_new", "buffer_add"),
+                       (contract.assumptions[2], "buffer_add", "buffer_new")))
+    wrong = replace(contract, assumptions=circle, functions=tuple(
+        replace(row, preconditions=(needy[row.function_id],)) if row.function_id in needy else row
+        for row in contract.functions))
+    with pytest.raises(ValueError, match="are each needed to establish the other"):
+        ComponentContract.from_mapping(wrong.to_dict())
+
+
+@pytest.mark.parametrize("name, scope, last, owner", [
+    ("net::Ring<a::B>::~Ring", "net::Ring<a::B>", "~Ring", "net::Ring<a::B>"),
+    ("net::Ring<a::B>::Ring<int>", "net::Ring<a::B>", "Ring<int>", "net::Ring<a::B>"),
+    ("net::Ring::operator<", "net::Ring", "operator<", None),
+    ("app::(anonymous namespace)::Guard::Guard", "app::(anonymous namespace)::Guard", "Guard",
+     "app::(anonymous namespace)::Guard"),
+    ("net::parse", "net", "parse", None),
+    ("main", "", "main", None),
+])
+def test_the_class_of_a_compiled_function_is_read_from_its_name(name: str, scope: str, last: str,
+                                                              owner: str | None) -> None:
+    assert (split_name(name), constructed_class(name)) == ((scope, last), owner)
+
+
+def test_a_difference_applies_through_an_assumption_a_file_or_always() -> None:
+    def applies(assumptions: tuple[str, ...] = (), paths: tuple[str, ...] = ()) -> bool:
+        return BuildDifference("d", "One.", "Two.", assumptions, paths).affects(
+            ("caller-length", "model:one-thread:parse"), ("src/net/packet.cpp",))
+
+    assert applies()
+    assert applies(("caller-length",)) and applies(("model:one-thread",)) and applies(paths=("src/net",))
+    assert not applies(("model:one",)) and not applies(paths=("src/ne",)) and not applies(("other",), ("src/other",))
+
+
+@pytest.mark.parametrize("compared, inconclusive, level", [(51, 49, True), (50, 50, False), (1, 499, False)])
+def test_most_inputs_have_to_be_judged_before_a_model_counts_as_tested(compared: int, inconclusive: int,
+                                                                      level: bool) -> None:
+    record = Target().state.correspondences["parse"]
+    assert record.tested is not None
+    raw = record.to_dict()
+    raw["tested"] |= {"compared": compared, "agreed": compared, "agreed_errors": [],
+                      "inconclusive": [{"reason": "It compares pointers into two objects.", "cases": inconclusive}]}
+    if level:
+        assert closed(FunctionCorrespondence.from_mapping(raw)).level is V.CorrespondenceLevel.TESTED
+    else:
+        with pytest.raises(ValueError):
+            FunctionCorrespondence.from_mapping(raw)

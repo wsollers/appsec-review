@@ -465,10 +465,13 @@ def kinds_to_check(assumption_ids: Iterable[str], contract: ComponentContract) -
 
 
 def kind_sha256(assumption: ExternalAssumption, contract: ComponentContract) -> str:
-    """What an answer about an assumption's kind is for: its content, and the facts taken as given."""
+    """What an answer about an assumption's kind is for: its content, and the text of the facts taken as given.
+
+    Whether those facts are true is not asked, so a change to the code they describe ends no answer.
+    """
     return canonical_json_sha256({
         "subject": CheckSubject.ASSUMPTION_KIND.value, "assumption": assumption.content_sha256,
-        "given": {row.assumption_id: row.content_sha256 for row in _given(assumption, contract)}})
+        "given": {row.assumption_id: row.text_sha256 for row in _given(assumption, contract)}})
 
 
 def kind_task(assumption: ExternalAssumption, contract: ComponentContract, excerpts: Iterable[Excerpt],

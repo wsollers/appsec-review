@@ -138,7 +138,7 @@ class FactProof(Document):
 
     @property
     def ref(self) -> DocumentRef:
-        return DocumentRef.of(self.statement.document_id, self)
+        return DocumentRef.of(self.statement.id, self)
 
     def problem(self, checker: Tool) -> str | None:
         """Why this does not prove the statement, or None when it does."""

@@ -33,6 +33,7 @@ from appsec_review.lean.determination.component import (
     ComponentContract,
     ContractFunction,
     ExternalAssumption,
+    FactKeepers,
     OutsideInterface,
     Precondition,
 )
@@ -155,6 +156,14 @@ AUTHOR, CHECKER = agent("statement-author"), agent("statement-checker", "model-b
 FUNCTIONS = (function("read_u16", 1, "read"), function("parse", 11, "parse", ("read_u16",)),
              function("serve", 21, "serve", ("parse",)))
 CLAIM_PLACE = SourceLocation(PATH, 14, None, None, "parse", sha("line"))
+BUFFER = (function("buffer_new", 31, "new", qualified_name="net::Buffer::Buffer"),
+          function("buffer_add", 41, "add", qualified_name="net::Buffer::add"),
+          function("buffer_free", 51, "free", qualified_name="net::Buffer::~Buffer"))
+FACT = ExternalAssumption(
+    "buffer-count", V.AssumptionKind.DATA_INVARIANT, "A buffer never counts more than four packets.",
+    V.Guarantor.COMPONENT_OWNER, "net::Buffer", V.FormalRole.HYPOTHESIS, "u32(p) ≤ 4", V.AuthorKind.HUMAN, (), (),
+    FactKeepers(("net::Buffer",), ("buffer_new",), ("buffer_add", "parse"), ("buffer_free",)))
+HOLDS = Precondition("counted", "The buffer is one that its constructor made.", "u32(p) ≤ 4", ("buffer-count",))
 
 
 @dataclass(frozen=True)
@@ -210,13 +219,14 @@ class Target:
         rows = {row.linkage_name: row for row in self.functions}
         return closed(ComponentContract(
             "packet", "Packet parsing", self.snapshot, "release",
-            tuple(ContractFunction(name, V.FunctionRole.INTERNAL if index else V.FunctionRole.ENTRY, name, name, None,
-                                   PATH, rows[name].start_line, rows[name].end_line,
+            tuple(ContractFunction(name, V.FunctionRole.INTERNAL if index else V.FunctionRole.ENTRY,
+                                   rows[name].qualified_name, name, None, PATH, rows[name].start_line, rows[name].end_line,
                                    () if index else (*needs, *self.on_entry))
                   for index, name in enumerate(self.scope) if name in rows),
             (OutsideInterface("network", "A packet from any host on the network.",
                               tuple(name for name in self.called if name in rows and name in self.scope)),),
-            (self.assumption, *self.facts), (), self.differences))
+            (self.assumption, *(replace(row, describes=(self.graph.dependency(V.DependencyKind.PROGRAM, "program"),))
+                                for row in self.facts)), (), self.differences))
 
     @property
     def manifest(self) -> ModelManifest:
@@ -305,6 +315,16 @@ class Target:
                 kind: V.CheckAnswer = YES) -> DecisionState:
         return replace(self.state, checks=index_checks(
             self.checks(row, proposition, statement, assumption, limits, kind=kind)))
+
+
+def buffered(*functions: FunctionFingerprint, fact: ExternalAssumption = FACT, scope: tuple[str, ...] = (),
+             keepers: Mapping[str, Any] | None = None, **settings: Any) -> Target:
+    """A target in which ``parse`` reads a buffer object and relies on what the class says about it."""
+    rows = {row.linkage_name: row for row in (*FUNCTIONS, *BUFFER, *functions)}
+    assert fact.keepers is not None
+    fact = replace(fact, keepers=replace(fact.keepers, **(keepers or {})))
+    return Target(functions=tuple(rows.values()), facts=(fact,), **{"on_entry": (HOLDS,), **settings}, scope=(
+        "parse", "read_u16", *(row.linkage_name for row in BUFFER), *scope))
 
 
 def claim(target: Target, **changes: Any) -> Claim:
