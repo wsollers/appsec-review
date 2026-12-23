@@ -2,8 +2,8 @@
 
 Each line of a source file is one function of one argument: ``low and 1``, ``next call low``,
 ``print call puts``, or ``wait asm``. ``both call low puts`` calls one after the other, ``near alias low``
-is a second name for ``low``, and ``local`` in front keeps a function to its own file. A file whose first
-word is ``error`` does not compile.
+is a second name for ``low``. In front of a line, ``local`` keeps a function to its own file and ``image``
+says it comes from a header of the compiler image. A file whose first word is ``error`` does not compile.
 """
 from __future__ import annotations
 
@@ -20,7 +20,7 @@ from appsec_review.jobs.job_lean_model_generation.project import (
 )
 from appsec_review.lean.determination.identity import OutsideSource, SnapshotRef, Tool
 from appsec_review.lean.determination.inventory import CallGraph
-from appsec_review.lean.extract.capture import Capture, CapturedUnit
+from appsec_review.lean.extract.capture import Capture, CapturedUnit, base_arguments
 from appsec_review.lean.extract.inventory import Program, build_inventory
 from appsec_review.lean.extract.manifest import draft_contract
 from appsec_review.lean.extract.regions import SourceRegions
@@ -41,6 +41,7 @@ DEBUG = """!llvm.dbg.cu = !{{!0}}
 !3 = !DISubroutineType(types: !4)
 !4 = !{{!5, !5}}
 !5 = !DIBasicType(name: "unsigned int", size: 32, encoding: DW_ATE_unsigned)
+!6 = !DIFile(filename: "/usr/include/lib.h", directory: "/target")
 """
 
 
@@ -52,9 +53,10 @@ def calls(names: Sequence[str], place: int) -> str:
 
 def compiled_form(path: str, text: str) -> str:
     """The front-end IR of one source file."""
-    rows = [(line, *words.removeprefix("local ").split(maxsplit=2))
+    rows = [(line, *words.removeprefix("local ").removeprefix("image ").split(maxsplit=2))
             for line, words in enumerate(text.splitlines(), 1) if words.strip()]
-    local = {words.split()[1] for words in text.splitlines() if words.startswith("local ")}
+    local, image = ({words.split()[1] for words in text.splitlines() if words.startswith(start)}
+                    for start in ("local ", "image "))
     here = {name for _, name, *_ in rows}
     body, debug = [HEAD], [DEBUG.format(path=path)]
     for line, name, kind, *rest in rows:
@@ -70,7 +72,8 @@ def compiled_form(path: str, text: str) -> str:
         }
         body.append(f"define {'internal' if name in local else 'dso_local'} i32 @{name}(i32 noundef %x) !dbg !{scope} {{\nentry:\n{steps[kind]()}"
                     f"  ret i32 %r, !dbg !{place}\n}}\n")
-        debug.append(f'!{scope} = distinct !DISubprogram(name: "{name}", scope: !1, file: !1, line: {line}, type: !3, '
+        file = "!6" if name in image else "!1"
+        debug.append(f'!{scope} = distinct !DISubprogram(name: "{name}", scope: {file}, file: {file}, line: {line}, type: !3, '
                      f"scopeLine: {line}, spFlags: DISPFlagDefinition, unit: !0)\n"
                      f"!{place} = !DILocation(line: {line}, column: 1, scope: !{scope})\n")
     outside = sorted({called for _, _, kind, *rest in rows if kind == "call" for called in rest[0].split()} - here)
@@ -87,13 +90,17 @@ class FakeNative:
         units = {}
         for number, unit in enumerate(project.units):
             text = (project.source_root / unit.path).read_text("utf-8")
+            argv = base_arguments(unit, project.recorded)
+            for name, value in (a[2:].split("=") for a in argv if a.startswith("-D") and "=" in a):
+                text = text.replace(name, value)
             if text.startswith("error"):
-                units[unit.path] = CapturedUnit(unit.path, unit.argv, unit.directory, None, None, text.strip())
+                units[unit.path] = CapturedUnit(unit.path, argv, unit.directory, None, None, text.strip())
                 continue
+            work.mkdir(parents=True, exist_ok=True)
             ir = work / f"{number:04d}.ll"
             ir.write_text(compiled_form(unit.path, text), "utf-8")
             digest = hashlib.sha256(ir.read_bytes()).hexdigest()
-            units[unit.path] = CapturedUnit(unit.path, unit.argv, unit.directory, digest, ir, "")
+            units[unit.path] = CapturedUnit(unit.path, argv, unit.directory, digest, ir, "")
         return Capture(project.source_root, {"clang++-18": "clang version 18"}, units,
                        {str(host): target for host, target in project.mounts.items()})
 
