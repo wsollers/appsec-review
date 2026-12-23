@@ -1915,6 +1915,27 @@
       ]
     },
     {
+      "assumption_id": "external:_ZNSt13runtime_errorC2EPKc",
+      "kind": "library_behavior",
+      "statement": "This constructor of std::runtime_error makes the exception object in the 16 bytes at arg1 and copies the zero-terminated text at arg2 into new memory. It changes no other memory. It can throw std::bad_alloc instead. The text must not overlap the object. The constructor of camera::Problem calls it for its base class.",
+      "guarantor": "library",
+      "guarantor_detail": "The C++ library, as installed in image appsec-review/tool-native-cpp:1.0.0",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns or throws; requires writable(arg1, 16) ∧ aligned(arg1, 8) ∧ terminated(arg2) ∧ separate(arg1, 16, arg2, strlen(arg2) + 1); changes arg1, 16; creates",
+      "origin": "model",
+      "source_refs": [
+        "app/src/media.hpp: Problem",
+        "C++17 [runtime.error]: explicit runtime_error(const char* what_arg)"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "_ZNSt13runtime_errorC2EPKc",
+          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
+        }
+      ]
+    },
+    {
       "assumption_id": "external:_ZNKSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE7compareEmmPKc",
       "kind": "library_behavior",
       "statement": "std::string::compare compares a part of the string at arg1 with the zero-terminated text at arg4 and returns a number. It changes no memory. It is described only for a part that starts inside the string or at its end, and then it does not throw. Nothing is said about which number comes back.",
@@ -1932,27 +1953,6 @@
           "kind": "library",
           "subject": "_ZNKSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEE7compareEmmPKc",
           "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
-        }
-      ]
-    },
-    {
-      "assumption_id": "external:_ZN6camera7ProblemC2EiPKc",
-      "kind": "library_behavior",
-      "statement": "The constructor of camera::Problem makes the exception object in the 24 bytes at arg1. It copies the zero-terminated text at arg3 into new memory and stores the status arg2. It changes no other memory. It can throw std::bad_alloc instead. The text must not overlap the object.",
-      "guarantor": "library",
-      "guarantor_detail": "The constructor in app/src/media.hpp, as the analysed build compiles it",
-      "formal_role": "hypothesis",
-      "lean_expr": "returns or throws; requires writable(arg1, 24) ∧ aligned(arg1, 8) ∧ terminated(arg3) ∧ separate(arg1, 24, arg3, strlen(arg3) + 1); changes arg1, 24; creates",
-      "origin": "model",
-      "source_refs": [
-        "app/src/media.hpp: Problem",
-        "app/src/save_crash.cpp: the throw expressions"
-      ],
-      "describes": [
-        {
-          "kind": "library",
-          "subject": "_ZN6camera7ProblemC2EiPKc",
-          "sha256": "f8ef22ecc199dbb6db0255e1e54359d4aa475c882d6ebe3b36d3bb2d01dfdb04"
         }
       ]
     },
