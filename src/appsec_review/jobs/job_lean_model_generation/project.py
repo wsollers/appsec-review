@@ -20,6 +20,7 @@ from appsec_review.jobs.cpp_index_scopes import (
     project_prefix,
 )
 from appsec_review.lean.determination.component import ComponentContract
+from appsec_review.lean.determination.describing import expand, load_libraries
 from appsec_review.lean.determination.identity import OutsideSource, SnapshotRef
 from appsec_review.lean.determination.model import LinkedLibrary
 from appsec_review.lean.extract.capture import (
@@ -54,12 +55,16 @@ class Selection:
     problems: tuple[str, ...]
 
 
-def select_contracts(folder: Path, targets: Collection[str]) -> Selection:
+def select_contracts(folder: Path, targets: Collection[str], libraries_folder: Path) -> Selection:
+    """The contracts of this target, with the shared descriptions of the libraries that each one names."""
     contracts: dict[str, ComponentContract] = {}
-    others, problems = [], []
+    libraries, unusable = load_libraries(libraries_folder)
+    others, problems = [], [*unusable]
     for path in sorted(folder.glob("*.json")):
         try:
             contract = ComponentContract.from_mapping(json.loads(path.read_text(encoding="utf-8")))
+            if contract.snapshot.target in targets:
+                contract = expand(contract, libraries)
         except (OSError, ValueError) as error:
             problems.append(f"component contract {path.name} cannot be used: {error}")
             continue
@@ -72,9 +77,10 @@ def select_contracts(folder: Path, targets: Collection[str]) -> Selection:
     return Selection(tuple(contracts[key] for key in sorted(contracts)), tuple(others), tuple(problems))
 
 
-def folder_identity(folder: Path) -> str:
-    """A digest of the contract files, to be compared between runs of the job."""
-    rows = [(path.name, hashlib.sha256(path.read_bytes()).hexdigest()) for path in sorted(folder.glob("*.json"))]
+def folder_identity(*folders: Path) -> str:
+    """A digest of the JSON files in these folders, to be compared between runs of the job."""
+    rows = [(path.name, hashlib.sha256(path.read_bytes()).hexdigest())
+            for folder in folders for path in sorted(folder.glob("*.json"))]
     return hashlib.sha256(json.dumps(rows).encode()).hexdigest()
 
 

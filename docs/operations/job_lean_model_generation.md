@@ -168,6 +168,11 @@ if it handles only some types. If a contract uses `ends_by_exception` for a func
 reason than `not_called`, the job reports a gap for it. The models are still published. A contract
 without programs gets no answers.
 
+A contract can take descriptions of library functions from the shared files in `data/lean/libraries`,
+one per library version, by naming a file and its hash under `libraries`. The published contract has a
+copy of each description that a model uses. A component gets no model when its library file is missing,
+has changed, or gives another compiled type for a function than the build calls it with.
+
 Not covered: a library that is not part of the build and calls a function of the target by its name. The
 job knows this only for `malloc`, `operator new` and their relatives.
 
@@ -249,7 +254,9 @@ then `regenerated`.
 
 The environment variable `APPSEC_REVIEW_LEAN_CONTAINERS` limits how many Lean containers of these jobs
 and of the development sessions run at once on a host. The default is 2, and 1 allows one at a time. A
-second one starts only while at least 6 GB of memory is available. Each running container holds a lock on
+second one starts only while at least 6 GB of memory is available, both on the host and in the group
+`appsecreview-actions.slice` that the tool containers share, where file cache counts as free. If that group
+can't be read, only the host is checked. Each running container holds a lock on
 `/tmp/appsec-lean-container.lock` or `/tmp/appsec-lean-container-2.lock`, so a script can take part
 with `flock`. The Dagster containers have their own `/tmp`, so the stack counts separately from the host.
 
@@ -310,7 +317,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L444) |
+| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L448) |
 
 ### Accepted input declarations
 

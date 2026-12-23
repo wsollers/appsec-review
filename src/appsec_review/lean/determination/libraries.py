@@ -23,6 +23,7 @@ LIBRARY_DESCRIPTIONS_SCHEMA = "appsec-review/lean-library-descriptions/1"
 # What a question can be asked about besides the library's own types.
 PLAIN_PARAMETERS = frozenset({"text", "number", "pointer"})
 _WORD = re.compile(r"[A-Za-z_][A-Za-z0-9_'!?]*")
+_COMPILED = re.compile(r"[^()\s][^()]* \([^()]*\)")
 
 
 def outside_id(prefix: str, symbol: str) -> str:
@@ -103,11 +104,37 @@ class LibraryQuestion:
 
 
 @dataclass(frozen=True, slots=True)
+class LibrarySymbol:
+    """A compiled function and the type it is called with, as in ``i64 (ptr)``.
+
+    The type is what a generated assumption says after "compiled as". A function with variable arguments
+    has ``...`` in place of those, as in ``i32 (ptr, ...)``.
+    """
+
+    symbol: str
+    compiled: str
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> LibrarySymbol:
+        read = Fields(raw, where)
+        result = cls(read.symbol("symbol"), _compiled(read))
+        read.done()
+        return result
+
+
+def _compiled(read: Fields) -> str:
+    text = read.text("compiled", 500)
+    if not _COMPILED.fullmatch(text):
+        raise read.fail("compiled", "must be a result and its parameters, as in 'i64 (ptr)'")
+    return text
+
+
+@dataclass(frozen=True, slots=True)
 class LibraryFunction:
     """What the documentation says about one function, or about several that differ only in a type argument."""
 
     entry_id: str
-    symbols: tuple[str, ...]
+    symbols: tuple[LibrarySymbol, ...]
     statement: str
     lean_expr: str
     documentation: str
@@ -117,7 +144,7 @@ class LibraryFunction:
     def from_mapping(cls, raw: object, where: str) -> LibraryFunction:
         read = Fields(raw, where)
         result = cls(
-            read.identifier("entry_id"), read.scalars("symbols", "symbol", minimum=1), read.text("statement"),
+            read.identifier("entry_id"), read.items("symbols", LibrarySymbol.from_mapping, minimum=1), read.text("statement"),
             read.text("lean_expr"), read.text("documentation"),
             read.optional("ends_by_exception", read.boolean) or False)
         read.done()
@@ -187,7 +214,8 @@ class LibraryTerms:
                      ends_by_exception: bool) -> str:
         """What a judgement about one entry is for.
 
-        The functions it stands for are not part of it, and neither is anything that it does not use.
+        The functions it stands for and their compiled types are not part of it, and neither is anything
+        that it does not use.
         """
         return canonical_json_sha256({
             "library": self.name, "version": self.version, "entry_id": entry_id, "statement": statement,
@@ -199,8 +227,10 @@ class LibraryTerms:
 class LibraryDescriptions(Document):
     """What the documentation of one library version says about the functions that analysed code calls.
 
-    ``headers`` are the files that the descriptions were written from. No statement may rest on them
-    without ``stand_in``, because descriptions that contradict each other would prove anything.
+    ``headers`` are the files that the descriptions were written from. Questions relate one call to
+    another, so descriptions that use them could contradict each other, which would prove anything. No
+    statement may rest on such a file without ``stand_in``. Descriptions without questions are about one
+    call each, and one that no result can meet assumes nothing.
     """
 
     SCHEMA: ClassVar[str] = LIBRARY_DESCRIPTIONS_SCHEMA
@@ -223,7 +253,7 @@ class LibraryDescriptions(Document):
         read.done()
         unique_by(result.headers, lambda row: row.path, "library.headers")
         unique_by(result.functions, lambda row: row.entry_id, "library.functions")
-        symbols = [item for row in result.functions for item in row.symbols]
+        symbols = [item.symbol for row in result.functions for item in row.symbols]
         if repeated := sorted({item for item in symbols if symbols.count(item) > 1}):
             raise ValueError(f"library describes {repeated[:5]} more than once")
         return result
@@ -235,7 +265,12 @@ class LibraryDescriptions(Document):
 
 @dataclass(frozen=True, slots=True)
 class TypeSize:
-    """How many bytes of a type carry meaning in the analysed build, and where such a value may start."""
+    """How many bytes of a type carry meaning in the analysed build, and where such a value may start.
+
+    For a type of the form ``value``, ``bytes`` ends with its last member, without the padding after it:
+    a pointer and one byte are 9, not 16. Such a type with a gap between members cannot be described,
+    because the bytes in the gap have no value to compare.
+    """
 
     type: str
     bytes: int
@@ -289,16 +324,21 @@ class LibraryUse:
 
 @dataclass(frozen=True, slots=True)
 class LibrarySource:
-    """The entry of a library's descriptions that an assumption was copied from."""
+    """The entry of a library's descriptions that an assumption was copied from.
+
+    ``compiled`` is the type that the entry gives for this function.
+    """
 
     library_id: str
     entry_id: str
     sha256: str
+    compiled: str
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> LibrarySource:
         read = Fields(raw, where)
-        result = cls(read.identifier("library_id"), read.identifier("entry_id"), read.sha256("sha256"))
+        result = cls(read.identifier("library_id"), read.identifier("entry_id"), read.sha256("sha256"),
+                     _compiled(read))
         read.done()
         return result
 
