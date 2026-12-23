@@ -50,6 +50,12 @@ class Bench:
                        scopes or fakes.scopes(files), lambda *_: native or FakeNative(), lean or fakes.lean(), settings)
 
 
+    def resumed(self, outcome: Outcome) -> Any:
+        """What a resume of the run decides about the job."""
+        config = load_config(self.folder / "appsec-review.toml")
+        return ResumePlanner(config, outcome.out.parents[4], (job_module.build_job(),), "none").plan(emit_event=False)[0]
+
+
 @pytest.fixture
 def bench(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Bench:
     monkeypatch.setattr(library, "LOCK", tmp_path / "lean.lock")
@@ -241,6 +247,28 @@ def test_code_that_contradicts_the_contract_is_a_gap_of_its_own(bench: Bench, co
     assert functions_of(got)["next"].modeled, "the manifest says what cannot be relied on"
 
 
+@pytest.mark.parametrize("handles, says, expected", [
+    (False, True, ""),
+    (True, False, ""),
+    (True, True,
+     f"Component {NAME}: external:low leaves out exceptions because they end the program. In server one may not end it at "
+     "once: main has a handler for exceptions from its call of next. (main.c:1)"),
+], ids=["ends", "not-said", "caught"])
+def test_an_exception_that_the_contract_says_ends_the_program_is_checked(
+        bench: Bench, handles: bool, says: bool, expected: str) -> None:
+    catches = ("%r = invoke i32 @next(i32 %x) to label %on unwind label %bad ; on: ; ret i32 %r ; "
+               "bad: ; %p = landingpad { ptr, i32 } catch ptr null ; ret i32 1")
+    files = {"a.c": "low and 1\nnext call low\n", "main.c": f"main ir {catches}\n" if handles else "main call next\n"}
+    contract = fakes.describing(bench.contract(files, ("next",)), "low")
+    contract["assumptions"][-1].update(lean_expr="returns or ends", ends_by_exception=says)
+    contract["programs"] = [{"program_id": "server", "main_path": "main.c", "callers_checked": True, "function_ids": None}]
+    got = bench.run({NAME: contract}, files)
+
+    next_id, = (row.function_id for row in manifest_of(got).functions)
+    assert got.messages == expected
+    assert got.component(NAME)["exceptions_end_program"] == {"server": [] if handles else [next_id, "external:low"]}
+
+
 def test_a_contract_that_describes_its_own_function_is_refused(bench: Bench) -> None:
     got = bench.run({NAME: fakes.describing(bench.contract(), "low")})
     assert got.component(NAME)["status"] == "failed" and not got.has("lean_model_manifest")
@@ -262,16 +290,27 @@ def test_an_assumption_that_comes_or_goes_replaces_the_models_it_affects(
 
 def test_a_run_keeps_the_job_only_while_the_contracts_are_the_same(bench: Bench) -> None:
     contract = bench.contract()
-    run_root = bench.run({NAME: contract}).out.parents[4]
-    config = load_config(bench.folder / "appsec-review.toml")
+    got = bench.run({NAME: contract})
 
-    def planned() -> Any:
-        return ResumePlanner(config, run_root, (job_module.build_job(),), "none").plan(emit_event=False)[0]
-
-    assert planned().action == "REUSE"
+    assert bench.resumed(got).action == "REUSE"
     path = bench.folder / "data" / "lean" / "components" / f"{NAME}.json"
     path.write_text(json.dumps(fakes.describing(contract, "puts")), encoding="utf-8")
-    assert planned().action == "RUN" and "input identity changed" in planned().reasons
+    assert bench.resumed(got).action == "RUN" and "input identity changed" in bench.resumed(got).reasons
+
+
+@pytest.mark.parametrize("without_lean, files, generated, action", [
+    (("packets", "second"), FILES, [], "RUN"),
+    (("second",), FILES, ["packets"], "REUSE"),
+    ((), {name: "error no such header" for name in FILES}, [], "REUSE"),
+], ids=["no-image", "one-component", "nothing-compiles"])
+def test_only_a_job_that_a_tool_kept_from_any_model_runs_again_on_a_resume(
+        bench: Bench, without_lean: tuple[str, ...], files: dict[str, str], generated: list[str], action: str) -> None:
+    contracts = {NAME: bench.contract(), "second": bench.contract(entries=("other",), name="second")}
+    got = bench.run(contracts, files, lean=fakes.lean(fakes.FakeLean(without=without_lean)))
+
+    assert [name for name in contracts if got.component(name)["status"] == "generated"] == generated
+    assert len([gap for gap in got.result["gaps"] if gap["retryable"]]) == (action == "RUN")
+    assert bench.resumed(got).action == action
 
 
 def test_a_boundary_function_the_build_does_not_have_fails_the_component(bench: Bench) -> None:

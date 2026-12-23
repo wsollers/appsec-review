@@ -13,7 +13,7 @@ import pytest
 
 from appsec_review.container_runtime.catalog import load_catalog
 from appsec_review.container_runtime.executor import ContainerExecutor
-from appsec_review.lean.compare.judge import OTHER_PATH, Run, same_path
+from appsec_review.lean.compare.judge import OTHER_PATH, UNOBSERVED, Run, same_path
 from appsec_review.lean.compare.run import Comparer, Comparison
 from appsec_review.lean.contracts import LEAN_IMAGE_TAG_DEFAULT
 from appsec_review.lean.extract.capture import CompileUnit, capture
@@ -102,6 +102,10 @@ OPEN = ("freed_block", "block_end", "array_end", "two_texts", "two_tables", "is_
 #: Those that the memory build can answer with "yes", because it places blocks closer together and gives
 #: freed storage out again. It then ran other code than the rest, and the case proves nothing.
 PLACES = ("freed_block", "block_end", "array_end", "two_texts")
+#: C++ forbids a null text here. The library throws instead, so no build can confirm the error.
+NULL_TEXT = ("order_string", "refuse")
+#: The one reason for which a case of these functions may prove nothing.
+UNDECIDED = {**dict.fromkeys(PLACES, OTHER_PATH), **dict.fromkeys(NULL_TEXT, UNOBSERVED["libPrecondition"])}
 NAMES = ("by_malloc", "by_new", "too_much", "first_of_new", "far_read", "far_write", *SIGNS, *OPEN, "refuse", MIN,
          NEXT)
 IDS = ("malloc", "new", "refused", "access", "read", "write", *SIGNS, *OPEN, "refuse", "min", "inline")
@@ -163,7 +167,8 @@ def test_both_native_builds_answer_alike(native: dict[str, list[Run]], name: str
 def test_both_sides_agree(results: dict[str, Comparison], name: str) -> None:
     r = results[name]
     assert (r.reason, r.mismatches, dict(r.failed)) == ("", [], {})
-    assert r.agreed + (r.inconclusive[OTHER_PATH] if name in PLACES else 0) == 60
+    assert set(r.inconclusive) <= {UNDECIDED.get(name)}
+    assert r.agreed + sum(r.inconclusive.values()) == 60
 
 
 def test_an_access_to_an_empty_block_is_caught(results: dict[str, Comparison]) -> None:

@@ -157,6 +157,37 @@ published in both cases, but no decision may rest on a contradicted assumption.
 Not covered: a loop that has a way out counts as ending, even if the program never takes that way. The
 check also leaves out the traps that the job itself adds to find undefined behavior.
 
+### Functions whose exceptions end the program
+
+If nothing catches an exception, C++ ends the program where the exception is thrown. No other code of the
+program runs, not even destructors. The description of such a function can leave out the calls that throw:
+it says `returns or ends` and has `ends_by_exception`. Proofs about its callers are then much shorter.
+
+Whether this is true depends on the program and not only on the function. For each program that the
+contract lists, `uncaught_exceptions` in the manifest answers it for every function of the contract and for
+every function that an assumption describes. The job reads the compiled code of everything that can be on
+the call stack above the function, up to `main` or the start of the thread. `ends_at_once` is true if
+nothing there holds up an exception. Otherwise `reasons` has the closest reasons, at most five, with file
+and line:
+
+| `kind` | Meaning |
+| --- | --- |
+| `handler` | A function further up handles exceptions from this call. Library code in the build counts too: `std::map` catches an exception of a constructor, frees the node and throws it again. |
+| `ends_late` | The program ends, but destructors run first. This happens below a `noexcept` function, and most destructors are `noexcept`. |
+| `unknown_caller` | Its address is used, so something that the job cannot name may call it. Virtual functions and callbacks are examples. |
+| `not_called` | Nothing in this program calls it. |
+| `terminate_handler` | The program sets its own function with `std::set_terminate`. |
+| `unread` | A file, a function or assembly on the way cannot be read. |
+| `callers_not_checked` | The contract does not say that the callers of this program were checked, or the build has no such `main`. |
+
+Every reason counts as a no, including those that only say that something is unknown. A handler counts even
+if it handles only some types. If a contract uses `ends_by_exception` for a function that has another
+reason than `not_called`, the job reports a gap for it. The models are still published. A contract
+without programs gets no answers.
+
+Not covered: a library that is not part of the build and calls a function of the target by its name. The
+job knows this only for `malloc`, `operator new` and their relatives.
+
 ## What is kept from an earlier round
 
 `previous_rounds` names the saved round of each contract. `model-round-items.json` then has one row
@@ -245,11 +276,18 @@ lists the contract functions without a model, with the reason and `blocked_by`.
 Each failure loses only its component or build profile. The gap names it, and `failures/` keeps the
 full error.
 
+A resumed run repeats this job only if no component has a model and a tool or the host is the cause, for
+example a missing image. One extra gap with `retryable: true` says so. All other gaps are final for the run,
+because a repeat would make all models again and every later Lean job would run again too. To try again
+after a fix, start a new run or use a [targeted restart](recovery-repair.md#targeted-parent-re-execution)
+from this job.
+
 | Gap code | Cause | What to do |
 | --- | --- | --- |
 | `producer_reported_gap` | Functions have no model. | Read the reasons in the manifest. If a second gap names functions outside the contract, add those of the target to this contract or to another one. Describe only library code with an assumption. |
 | `producer_reported_gap` with `Contradiction:` | The contract relies on a function that never returns, but its compiled code can return. | Read `reasons` in the row of `boundary_functions`. Correct the declaration in the target, or take the assumption out so that the function is modeled. |
 | `producer_reported_gap` with `Nothing confirms` | The code of such a function has a loop, an exception, a jump or a call that nothing is known about. | Read `reasons`. Results about its callers rest on the assumption alone. |
+| `producer_reported_gap` with `leaves out exceptions` | The contract says that exceptions of a function end the program, but in one program something may handle them first. | Read the reason. Describe the function with `returns or throws` instead, or list only programs where it is true. |
 | `producer_failed` | A file did not compile, the build compiles it several times with different results, or its command has an option that can change the program. | Fix the build, or build that file without the option. Until then nothing that rests on code can be kept. |
 | `input_unavailable` | A contract file, the C++ build output or the previous round cannot be used. Without the previous round the models are still published, but no round items. | Fix the named file or setting. |
 | `output_missing` | A component has no model, for example because Lean rejected the support library or two components of one build profile are in different C++ projects. | Read `failures/`. |
@@ -267,7 +305,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L415) |
+| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L438) |
 
 ### Accepted input declarations
 

@@ -481,6 +481,7 @@ def _fill(ins: Instr, t: Tokens) -> None:
         ty = t.type()
         if ty[0] == "func":
             ins.info["vararg"] = ty[3]
+            ins.info["fixed"] = len(ty[2])
             ty = ty[1]
         ins.ty = ty
         ins.info["callee"] = t.value(PTR)
