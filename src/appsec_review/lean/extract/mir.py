@@ -2,7 +2,8 @@
 
 Expressions are pure. Everything that can be undefined, touch memory or leave the model is a
 statement with a source site. Types are strings: ``i8``..``i64``, ``b`` (Bool), ``p`` (pointer),
-``u`` (unit), ``Z`` (mathematical integer), or a tuple of those for small returned aggregates.
+``u`` (unit), ``Z`` (mathematical integer), ``h1``..``h8`` (a structure in a register of that many
+bytes, see ``held``), or a tuple of those for small returned aggregates.
 """
 
 from __future__ import annotations

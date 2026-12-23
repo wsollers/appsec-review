@@ -208,6 +208,9 @@ def leads_to(library: Library, name: str, target: _Target) -> Entry | None:
     t = library.translated(found)
     if isinstance(t, Refused):
         return Entry(name, why=f"which is not modeled ({t.reasons[0].construct.strip()})")
+    registers = library.project.registers(*found)
+    if registers.result or any(registers.params):
+        return Entry(name, why="which receives or returns a struct with unused bytes in a register")
     return Entry(name, key=library.canonical(found))
 
 
