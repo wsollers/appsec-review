@@ -40,6 +40,10 @@ class ModelMismatch(ValueError):
     """The comparison would test another model than the one the manifest names."""
 
 
+class ImageNotUsable(RuntimeError):
+    """A container image is missing or is not the one that has to be used. Every other cause has another type."""
+
+
 class Comparisons(Protocol):
     """Compares functions of one component."""
 
@@ -81,6 +85,8 @@ class ComponentRound:
     #: Functions the manifest and the comparison have different models of.
     mismatched: dict[str, str] = field(default_factory=dict)
     not_reached: tuple[str, ...] = ()
+    #: Functions not compared because an image could not be used, whether at the start or later, with the reason.
+    without_image: dict[str, str] = field(default_factory=dict)
     #: Why no comparison could start, although some function needed one.
     blocked: str = ""
     #: Every function with a record that says nothing because its comparison did not end.
@@ -174,20 +180,25 @@ class _Comparing:
         self.comparisons, self.budget, self.results = comparisons, budget, results
         self.spent: Counter[str] = Counter()
         self.why: dict[str, str] = {}
+        self.without_image: dict[str, str] = {}
         self.not_reached: list[str] = []
 
     def run(self, group: _Group) -> list[_Group]:
         """Compare one group. Returns what has to be tried again."""
         clock = self.budget.clock
-        start, failure = clock(), ""
+        start, failure, image = clock(), "", ""
         results: dict[str, Comparison] = {}
         try:
             results = {r.key[1]: r for r in self.comparisons.compare(group.unit, sorted(group.functions))}
         except Exception as e:  # noqa: BLE001 - whatever went wrong, the other groups must still run
             failure = f"{type(e).__name__}: {e}"
+            image = str(e) if isinstance(e, ImageNotUsable) else ""
         share = round((clock() - start) * 1000 / len(group.functions))
         again: dict[str, str] = {}
         for symbol, name in group.functions.items():
+            self.without_image.pop(name, None)
+            if image:
+                self.without_image[name] = image
             why = failure or "the comparison returned nothing for this function"
             if symbol in results:
                 try:
@@ -298,6 +309,8 @@ def update_component(state: DecisionState, harness: Harness, start: Callable[[],
         except Exception as e:  # noqa: BLE001 - kept records are still good
             out.blocked = f"no comparison could start: {type(e).__name__}: {e}"
             out.unfinished = tuple(sorted(row.function_id for row in todo if results.open(row.function_id, out.blocked)))
+            if isinstance(e, ImageNotUsable):
+                out.without_image = {row.function_id: str(e) for row in todo}
         else:
             found = []
             for row in todo:
@@ -309,7 +322,7 @@ def update_component(state: DecisionState, harness: Harness, start: Callable[[],
                         (out.mismatched if isinstance(e, ModelMismatch) else out.failed)[row.function_id] = why
             work = _Comparing(comparisons, budget, results)
             work.all(_groups(found, budget.group_size))
-            out.not_reached = tuple(sorted(work.not_reached))
+            out.not_reached, out.without_image = tuple(sorted(work.not_reached)), work.without_image
             out.unfinished = tuple(sorted({*out.failed, *out.mismatched, *out.not_reached}))
     out.items = _items(out, planned)
     # Read every record back, so that one that breaks the format stops here and not in a later job.
@@ -340,20 +353,27 @@ def _carry_over(results: _Results, saved: Mapping[str, DescriptionTests]) -> set
 def round_gaps(contract_id: str, out: ComponentRound, unit_id: str) -> list[dict[str, Any]]:
     """What the comparison left open. A disagreement or a contradicted description is a result and not a gap.
 
-    None is retryable: a retryable gap makes every resume repeat the whole job and all jobs after it."""
-    def gap(code: GapCode, reason: str, scope: str) -> dict[str, Any]:
-        return producer_gap(code, printable(reason, 2000), unit_id=unit_id, scope_id=scope)
+    Only an image that could not be used makes a gap retryable: a resume then repeats the whole job and all jobs
+    after it."""
+    def gap(code: GapCode, reason: str, scope: str, retryable: bool = False) -> dict[str, Any]:
+        return producer_gap(code, printable(reason, 2000), unit_id=unit_id, scope_id=scope, retryable=retryable)
 
-    gaps = [gap(GapCode.PRODUCER_FAILED, why, name) for name, why in sorted(out.failed.items())]
+    image = out.without_image
+    gaps = [gap(GapCode.PRODUCER_FAILED, why, name) for name, why in sorted(out.failed.items()) if name not in image]
     gaps += [gap(GapCode.PROVENANCE_UNAVAILABLE, why, name) for name, why in sorted(out.mismatched.items())]
+    unchecked = [name for name in out.unchecked if name not in image]
+    not_reached = [name for name in out.not_reached if name not in image]
     if out.blocked:
         gaps.append(gap(GapCode.PRODUCER_BLOCKED, f"{len(out.unfinished) + len(out.unchecked)} functions were not "
-                        f"compared: {out.blocked}", contract_id))
-    elif out.unchecked:
+                        f"compared: {out.blocked}", contract_id, bool(image)))
+    elif image:
+        gaps.append(gap(GapCode.PRODUCER_BLOCKED, f"{len(image)} functions were not compared, because an image could "
+                        f"not be used: {'; '.join(sorted(set(image.values())))}", contract_id, True))
+    if unchecked and not out.blocked:
         gaps.append(gap(GapCode.PRODUCER_REPORTED_GAP, "functions with a kept record whose calls were not checked against "
-                        f"the descriptions: {len(out.unchecked)}; each record of these tests says why", contract_id))
-    if out.not_reached:
-        gaps.append(gap(GapCode.TRUNCATED, f"{len(out.not_reached)} functions were not reached within the time limit",
+                        f"the descriptions: {len(unchecked)}; each record of these tests says why", contract_id))
+    if not_reached:
+        gaps.append(gap(GapCode.TRUNCATED, f"{len(not_reached)} functions were not reached within the time limit",
                         contract_id))
     refused = sum(r.level is CorrespondenceLevel.NONE and r.tested is None and name not in out.unfinished
                   for name, r in out.records.items())
