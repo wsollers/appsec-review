@@ -386,6 +386,27 @@ def group_counts(cases: Iterable[Case], methods: Sequence[str]) -> dict[str, dic
     return result
 
 
+def by_writer(cases: Iterable[Case], methods: Iterable[str]) -> dict[str, dict[str, Any]]:
+    """For each model that wrote harnesses, its findings and on how many of them each tool was then right."""
+    found: dict[str, list[Case]] = {}
+    for case in cases:
+        if case.label.scored:
+            for model in {row.harness_by for name in TOOLS if (row := case.answers.get(name)) and row.outcome != NOT_TESTED}:
+                found.setdefault(model or "not recorded", []).append(case)
+    return {model: {"findings": len(part), "right": {
+        method: sum(is_right(case, method, unasked=False) for case in part) for method in methods}}
+        for model, part in sorted(found.items())} if set(found) - {"not recorded"} else {}
+
+
+def writer_note(cases: Iterable[Case]) -> list[str]:
+    """Which models the best non-Lean check depends on."""
+    found = by_writer([case for case in cases if case.label.in_scope], (COMBINED,))
+    return ["The best non-Lean check depends on who wrote its harnesses and tests: " + "; ".join(
+        f"{model} for {row['findings']} findings, where the check was right on {row['right'][COMBINED]}"
+        for model, row in found.items()) + ". A weaker writer makes the check look worse than it could be."
+        ] if found else []
+
+
 def compare(cases: Iterable[Case], left: str, right: str, *, unasked_left: bool = False,
             unasked_right: bool = False) -> dict[str, int]:
     """How often each of two methods was right where the other was not, on the findings both tested."""
@@ -410,7 +431,8 @@ def cost_summary(item: FindingSet, method: str) -> dict[str, Any]:
     return {"total": asdict(total), "measured": bool(total.wall_ms or total.model_calls), "findings": len(given),
             "settled": settled, "median_wall_ms": median(row.cost.wall_ms for row in given) if given else None,
             "wall_ms_per_settled": total.wall_ms / settled if settled else None,
-            "build": asdict(source.build) if source and source.build else None}
+            "build": asdict(source.build) if source and source.build else None,
+            "refused": asdict(source.refused) if source and source.refused else None}
 
 
 def _wrong_among(cases: Iterable[Case], method: str) -> Callable[[Callable[[Answer], bool]], dict[str, Any]]:
@@ -822,7 +844,7 @@ def decide_harder(cases: Sequence[Case], counts: Mapping[str, Any], planted_wron
                  f"{sum(is_right(case, rival, unasked=False) for case in part)}.",
                  f"Real cases wrongly dismissed: {counts['real_wrongly_refuted']} by the pipeline, "
                  f"{sum(wrongly_dismissed(case, rival) for case in rows)} by {_RIVALS[rival]}.",
-                 *(readable_note(rows) if rival == COMBINED else [])]
+                 *([*writer_note(rows), *readable_note(rows)] if rival == COMBINED else [])]
         result[name] = {**found, "notes": notes if found["rule"] else [], "readings": [],
                         "caveat": _caveats(rows) if rival == COMBINED else None}
     return result
@@ -931,7 +953,9 @@ def _score_list(item: FindingSet) -> dict[str, Any]:
         "not_applicable": sum(case.label.label == NOT_APPLICABLE for case in item.cases),
         "views": views(item.cases, item.round, methods),
         "first_tries_only": {name: tally(scoped, name, first_try=True) for name in methods if name not in READINGS},
-        "readings": against_readings(scoped), "groups": group_counts(scoped, methods), "cost": {name: cost_summary(item, name) for name in given},
+        "readings": against_readings(scoped), "groups": group_counts(scoped, methods),
+        "writers": by_writer(scoped, [name for name in methods if name == COMBINED or name in TOOLS]),
+        "cost": {name: cost_summary(item, name) for name in given},
         "changes": round_summary(item) if item.round else None,
         "runs": list(item.methods[PIPELINE].runs) if PIPELINE in item.methods else [],
         "second_attempt": second_attempt(item),
@@ -963,7 +987,7 @@ def _verdicts(sets: Sequence[FindingSet], planted_wrong: int) -> dict[str, dict[
         readings = against_readings(certain)
         result[name] = {
             **main, "notes": verdict_notes(name, main, readings, not _missing(certain, TOOLS)) + (
-                [] if source == GITHUB else readable_note(certain)),
+                writer_note(certain) + ([] if source == GITHUB else readable_note(certain))),
             "with_judgment_calls": wider, "readings": readings, "caveat": _caveats(certain)}
     if harder_counts:
         rows = latest(item for item in sets if item.source == HARDER)

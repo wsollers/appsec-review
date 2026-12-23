@@ -117,15 +117,17 @@ def test_returned_data_is_set_if_the_property_says_so_of_every_member(text: str)
         assert scene().frozen(unset(), ensures(text)).claimed_error_kinds == (K.UNINITIALIZED_READ,)
 
 
-def refused(text: str | None, *parts: str, result: RegisterLayout = MAYBE) -> None:
-    found = scene(result=result).freeze(unset(), NO_UB if text is None else ensures(text))
+def refused(text: str, *parts: str, result: RegisterLayout = MAYBE) -> None:
+    found = scene(result=result).freeze(unset(), ensures(text))
     assert isinstance(found, DeterminationResult) and found.undecided_reason is R.UNSET_DATA_NOT_COVERED
     for part in parts:
         assert part in found.explanation
 
 
 def test_a_property_that_leaves_out_a_member_does_not_answer_the_finding() -> None:
-    refused(None, "through the result", "write is_set(result)")
+    used = scene().frozen(unset(), NO_UB)
+    line, = (row for row in used.reading if "DATA THAT WAS NEVER SET AND LEAVES THE CALL" in row)
+    assert "through the result." in line
     refused(GUARDED, "not that _M_payload._M_engaged is", "is_set(result) says so for each member")
     pair = RegisterLayout(None, 8, (replace(VALUE, variant=False), FLAG))
     refused("is_set(result._M_payload._M_engaged)", "not that _M_payload._M_value is", result=pair)

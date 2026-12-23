@@ -1,0 +1,251 @@
+{
+  "about": "Made-up findings and functions about members of an object and about data without a value. An agent wrote them that knew neither the instructions of lean-statement-choice nor the 40 indirect findings. `expected` was fixed before any model was asked. `not_dismissed_because` is the reason why a proof of the expected statement does not refute the finding, and null if it does. In M3 and M4 the model does not know where the member ends, because the access is in a helper that gets only an address and a length. In U1 the model reports the use, but not a copy that leaves through `out`. U2 can decide nothing if an agent also names `disclosure`, which no template covers.",
+  "findings": [
+    {
+      "finding_id": "M1",
+      "failure": "read past the end of an array member into the next member",
+      "title": "Zone number from the request is used on the 16-entry setpoint table without a limit",
+      "statement": "climate_zone_demand takes the zone number from the first request byte and uses it directly as the index into panel->setpoint, never comparing it with the 16 entries that array has. In struct climate_panel the one-byte array setpoint[16] is followed directly by the one-byte array weekly_plan[240]. An attacker who sends a zone number of 16 or more makes the function read a byte of the neighbouring member weekly_plan in the same structure and compare the measured temperature with it as if it were the target of a zone.",
+      "source": [
+        "uint32_t climate_zone_demand(const uint8_t *p, size_t n, uint8_t *out, size_t cap)",
+        "{",
+        "    const struct climate_panel *panel = &g_climate_panel;",
+        "    uint8_t zone;",
+        "    uint8_t measured;",
+        "    uint8_t target;",
+        "    if (n < 2 || cap < 1) {",
+        "        return 0;",
+        "    }",
+        "    zone = p[0];",
+        "    measured = p[1];",
+        "    target = panel->setpoint[zone];",
+        "    if (measured < target) {",
+        "        out[0] = 1;",
+        "    } else {",
+        "        out[0] = 0;",
+        "    }",
+        "    return 1;",
+        "}"
+      ],
+      "expected": {
+        "template": "no_undefined_behavior",
+        "error_kinds": [
+          "out_of_bounds_read"
+        ],
+        "failure_classes": [
+          "out_of_bounds"
+        ],
+        "ensures": null,
+        "not_dismissed_because": null
+      }
+    },
+    {
+      "finding_id": "M2",
+      "failure": "write past the end of an array member into the next member",
+      "title": "Channel number from a scene message lets a fader value be stored in the bus routing table",
+      "statement": "mixer_load_scene stores the second message byte in scene->fader[channel], where channel is the first message byte and is never compared with the 24 faders that exist. In struct mixer_scene the one-byte array fader[24] is followed directly by the one-byte array bus_route[232]. An attacker who sends a channel number of 24 or more makes the function write a byte of their choice into the neighbouring member bus_route of the same structure, replacing a routing entry instead of setting a fader.",
+      "source": [
+        "uint32_t mixer_load_scene(const uint8_t *p, size_t n, uint8_t *out, size_t cap)",
+        "{",
+        "    struct mixer_scene *scene;",
+        "    uint32_t sum = 0;",
+        "    uint8_t channel;",
+        "    size_t i;",
+        "    if (n < 2 || cap < 2) {",
+        "        return 0;",
+        "    }",
+        "    scene = calloc(1, sizeof(*scene));",
+        "    if (scene == NULL) {",
+        "        return 0;",
+        "    }",
+        "    channel = p[0];",
+        "    scene->fader[channel] = p[1];",
+        "    for (i = 0; i < 24; i++) {",
+        "        if (scene->bus_route[i] == 0)",
+        "            sum += scene->fader[i];",
+        "    }",
+        "    out[0] = (uint8_t)(sum >> 8);",
+        "    out[1] = (uint8_t)sum;",
+        "    free(scene);",
+        "    return 2;",
+        "}"
+      ],
+      "expected": {
+        "template": "no_undefined_behavior",
+        "error_kinds": [
+          "out_of_bounds_write"
+        ],
+        "failure_classes": [
+          "out_of_bounds"
+        ],
+        "ensures": null,
+        "not_dismissed_because": null
+      }
+    },
+    {
+      "finding_id": "M3",
+      "failure": "write through a copy helper that runs from one member into the next ones",
+      "title": "Title update of a print job can run on into the owner, copies and tray fields",
+      "statement": "print_job_patch_title copies len message bytes to job.title + off through copy_bytes, with both off and len taken from the message. struct print_job is 50 bytes of single-byte fields in the order title[32], owner[16], copies, tray, and len is only compared with the space left in the whole job, not with the space left in title. An attacker who sends offset 30 and length 20 fills the last two bytes of title and then replaces the neighbouring members owner, copies and tray of the same structure with message bytes.",
+      "source": [
+        "static void copy_bytes(void *to, const void *from, size_t n)",
+        "{",
+        "    memcpy(to, from, n);",
+        "}",
+        "",
+        "uint32_t print_job_patch_title(const uint8_t *p, size_t n, uint8_t *out, size_t cap)",
+        "{",
+        "    struct print_job job;",
+        "    size_t off;",
+        "    size_t len;",
+        "    if (n < 2 || cap < 2) {",
+        "        return 0;",
+        "    }",
+        "    memset(&job, 0, sizeof(job));",
+        "    job.copies = 1;",
+        "    job.tray = 2;",
+        "    off = p[0];",
+        "    len = p[1];",
+        "    if (off >= sizeof(job.title) || len > sizeof(job) - off || len > n - 2) {",
+        "        return 0;",
+        "    }",
+        "    copy_bytes(job.title + off, p + 2, len);",
+        "    out[0] = job.copies;",
+        "    out[1] = job.tray;",
+        "    return 2;",
+        "}"
+      ],
+      "expected": {
+        "template": "no_undefined_behavior",
+        "error_kinds": [
+          "out_of_bounds_write"
+        ],
+        "failure_classes": [
+          "out_of_bounds"
+        ],
+        "ensures": null,
+        "not_dismissed_because": "member_bounds_not_checked"
+      }
+    },
+    {
+      "finding_id": "M4",
+      "failure": "read through a copy helper that runs from a number member into the next ones",
+      "title": "Checksum over the item number of a scan takes its length from the message",
+      "statement": "stock_scan_note calls fetch_bytes with the address of scan.item_id, a 4-byte integer, and a length taken from the first message byte. struct stock_scan is 24 bytes in the order barcode (16 bytes), item_id (4 bytes), shelf (2 bytes), quantity (2 bytes), and the length is only compared with the 8 bytes from the start of item_id to the end of the structure. An attacker who sends a length from 5 to 8 makes the helper read on from item_id into the neighbouring members of the same structure, first shelf and from length 7 also quantity, so the checksum covers bytes that do not belong to the item number.",
+      "source": [
+        "static void fetch_bytes(void *to, const void *from, size_t n)",
+        "{",
+        "    memcpy(to, from, n);",
+        "}",
+        "",
+        "uint32_t stock_scan_note(const uint8_t *p, size_t n, uint8_t *out, size_t cap)",
+        "{",
+        "    struct stock_scan scan = {0};",
+        "    uint8_t tmp[sizeof(scan)];",
+        "    uint32_t sum = 0;",
+        "    size_t len;",
+        "    size_t i;",
+        "    if (n < 5 || cap < 1 || p[0] > sizeof(scan) - sizeof(scan.barcode)) {",
+        "        return 0;",
+        "    }",
+        "    len = p[0];",
+        "    scan.item_id = ((uint32_t)p[1] << 8) | p[2];",
+        "    scan.shelf = p[3];",
+        "    scan.quantity = p[4];",
+        "    fetch_bytes(tmp, &scan.item_id, len);",
+        "    for (i = 0; i < len; i++) {",
+        "        sum += tmp[i];",
+        "    }",
+        "    g_scan_debug_sum = sum;",
+        "    out[0] = p[4];",
+        "    return 1;",
+        "}"
+      ],
+      "expected": {
+        "template": "no_undefined_behavior",
+        "error_kinds": [
+          "out_of_bounds_read"
+        ],
+        "failure_classes": [
+          "out_of_bounds"
+        ],
+        "ensures": null,
+        "not_dismissed_because": "member_bounds_not_checked"
+      }
+    },
+    {
+      "finding_id": "U1",
+      "failure": "use of a member that has no value on one path",
+      "title": "Speed limit is compared without having been set for unknown signal aspects",
+      "statement": "signal_check_approach allocates a struct approach with the two 4-byte members speed and limit and sets app->limit only when the aspect code in the first message byte is 1 or 2. For every other code nothing is stored in app->limit, yet the function still compares app->speed with it to choose the number it returns. An attacker who sends an aspect code such as 7 makes that comparison depend on whatever the allocated memory held before.",
+      "source": [
+        "uint32_t signal_check_approach(const uint8_t *p, size_t n, uint8_t *out, size_t cap)",
+        "{",
+        "    struct approach *app;",
+        "    uint32_t verdict;",
+        "    if (n < 2 || cap < 1) {",
+        "        return 0;",
+        "    }",
+        "    app = malloc(sizeof(*app));",
+        "    if (app == NULL) {",
+        "        return 0;",
+        "    }",
+        "    app->speed = p[1];",
+        "    if (p[0] == 1) {",
+        "        app->limit = 40;",
+        "    } else if (p[0] == 2) {",
+        "        app->limit = 120;",
+        "    }",
+        "    verdict = (app->speed > app->limit) ? 2 : 1;",
+        "    out[0] = p[0];",
+        "    free(app);",
+        "    return verdict;",
+        "}"
+      ],
+      "expected": {
+        "template": "no_undefined_behavior",
+        "error_kinds": [
+          "uninitialized_read"
+        ],
+        "failure_classes": [
+          "unset_data"
+        ],
+        "ensures": null,
+        "not_dismissed_because": "unset_data_not_covered"
+      }
+    },
+    {
+      "finding_id": "U2",
+      "failure": "bytes without a value are copied to the output buffer",
+      "title": "Join notice is returned at full size although only the nickname part was filled in",
+      "statement": "chat_join_notice builds its reply in the local 32-byte array notice, storing a length byte and then len nickname bytes from the message. It then copies all 32 bytes of notice to the output buffer, although nothing was ever stored in the bytes behind the nickname. An attacker who sends a nickname shorter than 31 bytes gets a reply whose remaining bytes are whatever that part of the stack held before.",
+      "source": [
+        "uint32_t chat_join_notice(const uint8_t *p, size_t n, uint8_t *out, size_t cap)",
+        "{",
+        "    uint8_t notice[32];",
+        "    size_t len;",
+        "    if (n < 1 || cap < sizeof(notice)) {",
+        "        return 0;",
+        "    }",
+        "    len = p[0];",
+        "    if (len > n - 1 || len > sizeof(notice) - 1) {",
+        "        return 0;",
+        "    }",
+        "    notice[0] = (uint8_t)len;",
+        "    memcpy(notice + 1, p + 1, len);",
+        "    memcpy(out, notice, sizeof(notice));",
+        "    return (uint32_t)sizeof(notice);",
+        "}"
+      ],
+      "expected": {
+        "template": "postcondition",
+        "error_kinds": [],
+        "failure_classes": [
+          "unset_data"
+        ],
+        "ensures": "result.toNat ≠ 0 → initialized(out, result.toNat)",
+        "not_dismissed_because": null
+      }
+    }
+  ]
+}

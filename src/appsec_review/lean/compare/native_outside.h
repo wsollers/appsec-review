@@ -194,6 +194,7 @@ int lx_counts(int wrapper, const void *) {
     if (lx_outside[*row].wrapper == wrapper && lx_outside[*row].chosen) return *row;
   return -1;
 }
+void lx_ends(int, const void *) {}
 void lx_before(int, const uint64_t *) {}
 void lx_after(int, const uint64_t *) {}
 void lx_threw(int) {}
@@ -256,20 +257,27 @@ static uint64_t cut(uint64_t v, char type) {
   return bits == 64 ? v : v & ((uint64_t(1) << bits) - 1);
 }
 
-/// The table row for this call, or -1 if the model does not make it.
+/// Whether a call that returns to `from` is in code that the model of `f` covers.
+static bool modeled(const LxCaller &f, const void *from) {
+  uintptr_t at = reinterpret_cast<uintptr_t>(from) - 1;
+  for (int i = 0; i < g_ncode; i++)
+    if (at >= g_code[i].at && at < g_code[i].end)
+      for (const char *const *s = f.scope; *s; s++)
+        if (!strcmp(*s, g_code[i].symbol)) return true;
+  return false;
+}
+
+/// The table row for this call, or -1 if the model does not make it. If it has no answer, the case ends.
 int lx_counts(int wrapper, const void *from) {
   if (!g_active || g_inside) return -1;
   const LxCaller &f = lx_callers[g_function];
-  uintptr_t at = reinterpret_cast<uintptr_t>(from) - 1;
-  for (const int *row = f.outside; *row >= 0; row++) {
-    if (lx_outside[*row].wrapper != wrapper) continue;
-    for (int i = 0; i < g_ncode; i++)
-      if (at >= g_code[i].at && at < g_code[i].end)
-        for (const char *const *s = f.scope; *s; s++)
-          if (!strcmp(*s, g_code[i].symbol)) return *row;
-  }
+  for (const int *row = f.outside; *row >= 0; row++)
+    if (lx_outside[*row].wrapper == wrapper && modeled(f, from)) return *row;
+  for (const LxEnd *e = f.ends; e->name; e++)
+    if (e->wrapper == wrapper && modeled(f, from)) lx_refuse(e->name);
   return -1;
 }
+void lx_ends(int wrapper, const void *from) { lx_counts(wrapper, from); }
 
 static Shared *g_result;
 static int g_errno;

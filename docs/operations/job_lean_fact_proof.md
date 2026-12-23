@@ -113,6 +113,8 @@ The job ends with gaps that name each fact that a failure or a limit left open.
 - **A model call, a proof check or a container fails:** Only that fact is affected and the job goes on.
 - **`total_seconds` is over:** The job stops asking, keeps everything that is finished and publishes. The
   next run continues with the rest.
+- **A record of an earlier job is missing or can't be read:** The gap names it. What this job does then is
+  described on the [page of `job_lean_determination`](job_lean_determination.md#gaps), which reads the same records.
 - **The Lean image cannot be started at all:** The job fails.
 
 A fact that has a counterexample, or for which the writer found no proof, is not a gap. Its record says why.
@@ -154,7 +156,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `publish` | `publish.facts` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_determination/stage.py#L146) |
+| `publish` | `publish.facts` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_determination/stage.py#L158) |
 
 ### Accepted input declarations
 
