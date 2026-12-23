@@ -197,6 +197,7 @@
     "lean_model_round_items": "scanner_observations",
     "lean_model_source_map": "symbols_and_calls",
     "lean_next_run_settings": "review_products",
+    "lean_object_access": "symbols_and_calls",
     "lean_proof_source": "review_products",
     "lean_proposition_freeze_tool_io": "review_products",
     "lean_round_bundle": "review_products",

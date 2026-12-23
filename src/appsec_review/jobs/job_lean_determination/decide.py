@@ -17,6 +17,7 @@ from appsec_review.lean.determination.acceptance import (
     check_determination,
     check_removal,
     code_removed,
+    not_covered,
     refutation_obstacles,
 )
 from appsec_review.lean.determination.claims import Claim
@@ -228,7 +229,8 @@ class Decider:
         """Everything short of a proof. The case has no result afterwards only when a proof is wanted."""
         claim, statement, ground = case.claim, case.statement, case.ground
         case.obstacles = refutation_obstacles(claim, statement, ground.state)
-        if any(row.reason in _NO_ANSWER_POSSIBLE for row in case.obstacles):
+        if (not_covered(claim, statement, ground.state)
+                or any(row.reason in _NO_ANSWER_POSSIBLE for row in case.obstacles)):
             case.route = Route.STOPPED
             stop_at_obstacles(case)
             return
