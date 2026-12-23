@@ -86,6 +86,7 @@ LENGTHS = {
     "Libc.memcmp": {0: 2, 1: 2},
     "Libc.bcmp": {0: 2, 1: 2},
     "Libc.snprintf": {0: 1},
+    "Libc.strncat": {1: 2},
     "Zlib.crc32": {1: 2},
     "StdString.appendN": {1: 2},
     "StdString.assignN": {1: 2},
@@ -510,7 +511,7 @@ class _Reader:
         elif op == "Libc.strchr":
             left = self.t.member_limit(self.plain(a[0]))
             self.add("move", first, dst=result, path=(("move", 0, inf if left is None else left - 1),))
-        elif kind == "StdString" or op == "Libc.strcpy":
+        elif kind == "StdString" or op in ("Libc.strcpy", "Libc.strncat"):
             self.add("join", first, dst=result)
         else:
             self.add("give", UNKNOWN, dst=result)

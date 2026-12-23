@@ -226,6 +226,38 @@ def strcpy (d src : Ptr) (dlim slim : Option Nat) (s : Site) : M Ptr := do
     writeBytes d 1 bs s
     pure d
 
+/-- The first `n` characters of `bs`, or those before its NUL if that comes first. -/
+def atMost : Nat → List Byte → Except Mem.Fault (List (BitVec 8))
+  | 0, _ => .ok []
+  | _ + 1, [] => .error (.ub .oobRead)
+  | n + 1, .val v :: rest =>
+    if v == 0#8 then .ok []
+    else match atMost n rest with
+      | .ok r => .ok (v :: r)
+      | .error e => .error e
+  | _ + 1, .undef :: _ => .error (.ub .uninitRead)
+  | _ + 1, .frag _ _ :: _ => .error (.stuck "pointer representation read as text")
+  | _ + 1, .nan _ _ :: _ => .error (.stuck "bits of a NaN read as text")
+
+/-- `src` needs a NUL only if it has fewer than `n` characters. The NUL that is added does not count
+towards `n`. C forbids an overlap of the characters that are read with the bytes that are written.
+AddressSanitizer looks for it only if there is a character to add, and also reports a source inside the
+old text, about which the model says nothing. -/
+def strncat (d src : Ptr) (n : BitVec 64) (dlim slim : Option Nat) (s : Site) : M Ptr := do
+  nonnull d s
+  nonnull src s
+  let new ← liftFault (atMost n.toNat (← tail src s)) s
+  let used := min n.toNat (new.length + 1)
+  region src used slim false s
+  let old ← cstring d dlim s
+  region d (old.length + new.length + 1) dlim true s
+  let to ← ptrAdd d old.length s
+  if overlaps to src (new.length + 1) used && ((← M.getMem).strict || !new.isEmpty) then M.ub .overlap s
+  else if overlaps d src old.length used then M.stuck "strncat from the text that it extends" s
+  else
+    writeBytes to 1 (new.map .val ++ [.val 0#8]) s
+    pure d
+
 def strcmpList : List (BitVec 8) → List (BitVec 8) → Ordering
   | [], [] => .eq
   | [], _ => .lt

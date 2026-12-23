@@ -48,6 +48,7 @@ LIBC: dict[str, Contract] = {
     "strlen": _c("Libc.strlen", "d", "i64", "requires a NUL inside the allocation"),
     "strcmp": _c("Libc.strcmp", "dd", "i32", "requires both terminators in bounds; only the sign of the result is known"),
     "strcpy": _c("Libc.strcpy", "dd", "p", "copies through the NUL; regions must not overlap"),
+    "strncat": _c("Libc.strncat", "ddw", "p", "adds at most n characters and then a NUL; the source needs a NUL only if it is shorter, and must overlap neither the text before nor after"),
     "strchr": _c("Libc.strchr", "dw", "p", "requires a NUL inside the allocation"),
     "isdigit": _c("Libc.isdigit", "w", "i32", "argument must be EOF or an unsigned char; the result for a digit is any value but zero"),
     "malloc": _c("Libc.malloc", "w", "p", f"{_FRESH} with indeterminate content, or null"),
