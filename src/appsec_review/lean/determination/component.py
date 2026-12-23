@@ -11,7 +11,18 @@ from appsec_review.storage.atomic import canonical_json_sha256
 
 from ._fields import Document, Fields, optional_field, plain, unique_by
 from .identity import Dependency, DocumentRef, SnapshotRef, read_dependencies
-from .libraries import BundledLibrary, LibrarySource, LibraryUse, bundled_library, may_end
+from .libraries import (
+    LIMIT_PREFIX,
+    BundledLibrary,
+    LibraryLimit,
+    LibrarySource,
+    LibraryUse,
+    UnusedName,
+    bundled_library,
+    limit_assumption_id,
+    may_end,
+    read_unused,
+)
 from .vocabulary import (
     AssumptionKind,
     AuthorKind,
@@ -44,14 +55,19 @@ _GUARANTORS = {
         Guarantor.OPERATING_SYSTEM, Guarantor.DEPLOYMENT, Guarantor.TOOLCHAIN, Guarantor.LIBRARY}),
     AssumptionKind.MODEL_ABSTRACTION: frozenset({
         Guarantor.TRANSLATOR, Guarantor.TOOLCHAIN, Guarantor.DEPLOYMENT}),
+    AssumptionKind.PROGRAM_CODE: frozenset({Guarantor.COMPONENT_OWNER}),
 }
+
+# What a description of outside code can take for granted without saying it in its expression.
+_LIMITS = frozenset({AssumptionKind.PROGRAM_CODE, AssumptionKind.ENVIRONMENT})
 
 # What holds for these can differ between two programs that contain the same functions.
 _PER_PROGRAM = frozenset({
-    AssumptionKind.CALLER_OBLIGATION, AssumptionKind.CONCURRENCY, AssumptionKind.DATA_INVARIANT})
+    AssumptionKind.CALLER_OBLIGATION, AssumptionKind.CONCURRENCY, AssumptionKind.DATA_INVARIANT,
+    AssumptionKind.PROGRAM_CODE})
 
 # Assumptions the generator or the statement renderer adds. A contract may name them before they exist.
-_GENERATED = ("model", "library", "external", "arguments")
+_GENERATED = ("model", "library", "external", "arguments", "limit")
 _OPERATOR = re.compile(r"(?<![A-Za-z0-9_])operator(?![A-Za-z0-9_])")
 
 
@@ -179,6 +195,11 @@ class ExternalAssumption:
     ``library`` marks one that was copied from a library's shared descriptions.
     ``ends_by_exception`` says that the description leaves out calls which throw, because an exception
     that nothing catches ends the program. That is true only of a program that was compiled so.
+
+    ``limits`` names the assumptions that a description takes for granted without saying so in its
+    expression. They count for the decisions that use the description, not for every decision. A
+    ``program_code`` assumption says that no program of the contract uses the names in ``not_used``.
+    Code searches the programs for them, so no agent is asked, and it pins no code itself.
     """
 
     assumption_id: str
@@ -194,6 +215,8 @@ class ExternalAssumption:
     keepers: FactKeepers | None = None
     library: LibrarySource | None = optional_field(None)
     ends_by_exception: bool = optional_field(False)
+    limits: tuple[str, ...] = optional_field(())
+    not_used: tuple[UnusedName, ...] = optional_field(())
 
     @classmethod
     def from_mapping(cls, raw: object, where: str = "assumption") -> ExternalAssumption:
@@ -207,6 +230,8 @@ class ExternalAssumption:
             read.optional("keepers", lambda name: FactKeepers.from_mapping(read.take(name), f"{where}.{name}")),
             read.optional("library", lambda name: LibrarySource.from_mapping(read.take(name), f"{where}.{name}")),
             read.optional("ends_by_exception", read.boolean) or False,
+            read.optional("limits", lambda name: read.scalars(name, "identifier", limit=64)) or (),
+            read.optional("not_used", lambda name: read_unused(read, name)) or (),
         )
         read.done()
         if result.guarantor not in _GUARANTORS[result.kind]:
@@ -222,6 +247,13 @@ class ExternalAssumption:
                 result.kind is not AssumptionKind.LIBRARY_BEHAVIOR or result.lean_expr is None):
             raise ValueError(f"{where} {result.assumption_id} has library or ends_by_exception, so it must be a "
                              "library_behavior with a formal expression")
+        if result.limits and result.kind is not AssumptionKind.LIBRARY_BEHAVIOR:
+            raise ValueError(f"{where} {result.assumption_id} has limits, so it must be a library_behavior")
+        if result.searched != bool(result.not_used):
+            raise ValueError(f"{where} {result.assumption_id} requires not_used exactly when it is a program_code")
+        if result.searched and (result.formal_role is not FormalRole.AMBIENT or result.describes):
+            raise ValueError(f"{where} {result.assumption_id} is a program_code, so it must be ambient and describe "
+                             "nothing: every program is searched for it")
         if result.ends_by_exception and not may_end(result.lean_expr):
             raise ValueError(f"{where} {result.assumption_id} has ends_by_exception, so its expression must start with "
                              "returns or ends")
@@ -231,6 +263,11 @@ class ExternalAssumption:
     def internal(self) -> bool:
         """Whether the component's own code has to keep this true, so that it can be proved."""
         return self.kind is AssumptionKind.DATA_INVARIANT
+
+    @property
+    def searched(self) -> bool:
+        """Whether code finds out if this holds, by searching every program of the contract."""
+        return self.kind is AssumptionKind.PROGRAM_CODE
 
     @property
     def differs_by_program(self) -> bool:
@@ -261,6 +298,10 @@ class ExternalAssumption:
             text["library"] = plain(self.library)
         if self.ends_by_exception:
             text["ends_by_exception"] = True
+        if self.limits:
+            text["limits"] = plain(self.limits)
+        if self.not_used:
+            text["not_used"] = plain(self.not_used)
         return canonical_json_sha256(text)
 
     @property
@@ -466,6 +507,21 @@ def _check_facts(contract_id: str, functions: Mapping[str, ContractFunction],
         needs = {name: others for name, others in needs.items() if name not in ready}
 
 
+def limit_problems(known: Mapping[str, ExternalAssumption]) -> tuple[str, ...]:
+    """What a description takes for granted has to be an assumption that somebody or something decides about."""
+    problems = [
+        f"assumption {name} names the limit {item}, which must be an ambient program_code or environment assumption"
+        for name, row in known.items() for item in row.limits
+        if item not in known or known[item].kind not in _LIMITS or known[item].formal_role is not FormalRole.AMBIENT]
+    unnamed = {item for item in known if item.startswith(LIMIT_PREFIX)}.difference(*(row.limits for row in known.values()))
+    return (*problems, *(f"assumption {item} is a limit, and no description names it" for item in sorted(unnamed)))
+
+
+def with_limits(names: Collection[str], known: Mapping[str, ExternalAssumption]) -> frozenset[str]:
+    """These assumptions and what the descriptions among them take for granted."""
+    return frozenset(names).union(*(known[name].limits for name in names if name in known))
+
+
 def _check_duties(name: str, keepers: FactKeepers, functions: Mapping[str, ContractFunction],
                   assumptions: Mapping[str, ExternalAssumption]) -> None:
     """What a fact leaves to somebody outside the component is an assumption of its own, so it is judged."""
@@ -573,6 +629,8 @@ class ComponentContract(Document):
             if unknown:
                 raise ValueError(f"contract program {name} contains unknown functions {unknown}")
         _check_facts(result.contract_id, functions, assumptions)
+        if wrong := limit_problems(assumptions):
+            raise ValueError(f"contract {wrong[0]}")
         result._check_uses(assumptions)
         result._check_libraries()
         return result
@@ -604,8 +662,9 @@ class ComponentContract(Document):
             if terms is None or len(row.source_refs) != 1:
                 raise ValueError(f"contract assumption {row.assumption_id} is copied from {row.library.library_id}, so "
                                  "the contract needs that library with its terms, and one source_ref")
-            if row.library.sha256 != terms.entry_sha256(row.library.entry_id, row.statement, row.lean_expr or "",
-                                                        row.source_refs[0], row.ends_by_exception):
+            if row.library.sha256 != terms.entry_sha256(
+                    row.library.entry_id, row.statement, row.lean_expr or "", row.source_refs[0], row.ends_by_exception,
+                    self._limits_of(row.library.library_id, row.limits)):
                 raise ValueError(f"contract assumption {row.assumption_id} is not what {row.library.library_id} says")
         for row in self.bundled:
             if other := next((item.path for item in self.bundled if item is not row and (
@@ -616,9 +675,23 @@ class ComponentContract(Document):
                 raise ValueError(f"contract function {function.function_id} belongs to {found.title}, which is "
                                  "third-party code")
 
+    def _limits_of(self, library_id: str, names: Collection[str]) -> tuple[LibraryLimit, ...]:
+        """The limits as the library's file has them."""
+        rows = {name: self.assumption(name) for name in names}
+        return tuple(LibraryLimit(name.removeprefix(limit_assumption_id(library_id, "")), row.statement,
+                                  " ".join(row.source_refs), row.not_used)
+                     for name, row in rows.items() if row is not None)
+
     @property
     def ref(self) -> DocumentRef:
         return DocumentRef.of(self.contract_id, self)
+
+    @property
+    def always_used(self) -> frozenset[str]:
+        """The assumptions that every decision rests on, because nothing says which functions need them."""
+        named = {item for row in self.assumptions for item in row.limits}
+        return frozenset(row.assumption_id for row in self.assumptions
+                         if row.formal_role is FormalRole.AMBIENT and row.assumption_id not in named)
 
     def library(self, library_id: str) -> LibraryUse | None:
         return next((row for row in self.libraries if row.library_id == library_id), None)

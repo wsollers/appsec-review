@@ -22,7 +22,7 @@ from appsec_review.storage.atomic import canonical_json_sha256
 
 from ._fields import Document, Fields, plain, read_lines
 from .claims import Claim, FlowStep, read_flow
-from .component import ComponentContract, ContractFunction, ExternalAssumption, OutsideInterface
+from .component import ComponentContract, ContractFunction, ExternalAssumption, OutsideInterface, with_limits
 from .facts import Modeled
 from .identity import Agent, Cost, Dependency, DocumentRef, SourceLocation, read_cost, read_ref
 from .inventory import CallGraph
@@ -430,18 +430,34 @@ def _statements(fact: ExternalAssumption, contract: ComponentContract, others: M
     return found
 
 
+def _limits(assumption: ExternalAssumption, contract: ComponentContract,
+            manifest: ModelManifest | None) -> dict[str, ExternalAssumption]:
+    """What the description takes for granted. Those of a library are part of what its row says already."""
+    found = {name: contract.assumption(name) or next((
+        row for row in (manifest.generated_assumptions if manifest is not None else ()) if row.assumption_id == name), None)
+        for name in assumption.limits}
+    if missing := sorted(name for name, row in found.items() if row is None):
+        raise ValueError(f"asking about {assumption.assumption_id} requires {missing[0]}, which it takes for granted")
+    return {name: row for name, row in found.items() if row is not None}
+
+
 def assumption_sha256(assumption: ExternalAssumption, contract: ComponentContract,
-                      others: Mapping[str, Modeled] = {}) -> str:
+                      others: Mapping[str, Modeled] = {}, manifest: ModelManifest | None = None) -> str:
     """What an answer about an assumption is for: its content, and whatever else the question quotes.
 
-    That is more only for a fact about an object that names callers' duties or other contracts.
+    That is more only for a fact about an object that names callers' duties or other contracts, and for a
+    description outside the shared ones that takes something for granted.
     """
+    def texts(rows: Mapping[str, ExternalAssumption]) -> dict[str, str]:
+        return {name: row.text_sha256 for name, row in rows.items()}
+
+    if assumption.limits and assumption.library is None:
+        return canonical_json_sha256({
+            "subject": CheckSubject.ASSUMPTION.value, "assumption": assumption.content_sha256,
+            "limits": texts(_limits(assumption, contract, manifest))})
     duties = _duties(assumption, contract)
     if not duties and (assumption.keepers is None or not assumption.keepers.contracts):
         return assumption.content_sha256
-
-    def texts(rows: Mapping[str, ExternalAssumption]) -> dict[str, str]:
-        return {name: row.text_sha256 for name, row in rows.items()}
 
     return canonical_json_sha256({
         "subject": CheckSubject.ASSUMPTION.value, "assumption": assumption.content_sha256, "duties": texts(duties),
@@ -471,23 +487,32 @@ def assumption_task(assumption: ExternalAssumption, excerpts: Iterable[Excerpt],
 
     With the ``manifest``, an assumption about a function outside the model also gets a reading of its
     formal text, because its author's words may promise less than a statement takes from it. A fact that
-    names a caller's duty or other contracts needs its own ``contract``, and ``others`` with the rest.
+    names a caller's duty or other contracts needs its own ``contract``, and ``others`` with the rest. So
+    does a description that takes something for granted, which its reader must know is decided apart from it.
     """
     if not assumption.pinned:
         raise ValueError(f"assumption {assumption.assumption_id} does not name the code it is about")
     keepers = assumption.keepers
-    if contract is None and keepers is not None and (
-            keepers.contracts or keepers.starts_by or any(row.apart_by for row in keepers.wordings)):
+    if contract is None and (assumption.limits or keepers is not None and (
+            keepers.contracts or keepers.starts_by or any(row.apart_by for row in keepers.wordings))):
         raise ValueError(f"asking about {assumption.assumption_id} requires its contract, which states what it names")
     _require_contracts(assumption, others)
     return CheckTask(
         CheckSubject.ASSUMPTION, assumption.assumption_id,
-        assumption.content_sha256 if contract is None else assumption_sha256(assumption, contract, others), None,
+        assumption.content_sha256 if contract is None else assumption_sha256(assumption, contract, others, manifest), None,
         author or Agent(assumption.origin, "assumption-author"), StatementCheckRequest(
             CheckSubject.ASSUMPTION, _question(assumption), None, None, (),
             (*_keepers(assumption, manifest, contract, others),
+             *(_granted(row) for row in (_limits(assumption, contract, manifest) if contract is not None else {}).values()),
              *(describe_outside(assumption, manifest, contract) if manifest is not None else ())),
             (ConditionText.of(assumption),), tuple(excerpts), tuple(omitted)))
+
+
+def _granted(limit: ExternalAssumption) -> str:
+    """How a question names what the description takes for granted, so that nobody has to look for it there."""
+    how = ("a search of every program decides whether it holds" if limit.searched
+           else "a question of its own decides whether it holds")
+    return f"The description takes this for granted, and {how}: {limit.statement}"
 
 
 def _require_contracts(assumption: ExternalAssumption, others: Mapping[str, Modeled]) -> None:
@@ -544,11 +569,12 @@ def _given(assumption: ExternalAssumption, contract: ComponentContract) -> tuple
 def kinds_to_check(assumption_ids: Iterable[str], contract: ComponentContract) -> tuple[ExternalAssumption, ...]:
     """The assumptions whose kind decides whether a refutation may rest on them without a proof.
 
-    Not one that is already treated as a fact about an object, and not one that restates what a
-    function outside the target does: its formal text can say nothing else.
+    Not one that is already treated as a fact about an object, not one that restates what a function
+    outside the target does, because its formal text can say nothing else, and not one that a search
+    of the programs answers.
     """
     rows = (contract.assumption(item) for item in sorted(set(assumption_ids)))
-    return tuple(row for row in rows if row is not None and not row.internal
+    return tuple(row for row in rows if row is not None and not row.internal and not row.searched
                  and not row.assumption_id.startswith("external:"))
 
 
@@ -655,9 +681,9 @@ def _ways_in(function_id: str, contract: ComponentContract) -> tuple[OutsideInte
 
 def _listed(scoped: ContractFunction, contract: ComponentContract) -> tuple[ExternalAssumption, ...]:
     """What the contract says about the calls of this function, besides its preconditions."""
-    named = {item for row in scoped.preconditions for item in row.assumption_ids}
-    return tuple(row for row in contract.assumptions
-                 if row.assumption_id in named or row.formal_role is FormalRole.AMBIENT)
+    named = contract.always_used.union(*(row.assumption_ids for row in scoped.preconditions))
+    listed = with_limits(named, {row.assumption_id: row for row in contract.assumptions})
+    return tuple(row for row in contract.assumptions if row.assumption_id in listed)
 
 
 def input_limits_sha256(function_id: str, contract: ComponentContract, manifest: ModelManifest,
@@ -733,7 +759,7 @@ def reported_input_sha256(proposition: FrozenProposition, assumption: ExternalAs
     return canonical_json_sha256({
         "subject": CheckSubject.REPORTED_INPUT.value, "claim": proposition.claim.sha256,
         "failure": proposition.mapping.derived_failure,
-        "assumption": assumption_sha256(assumption, contract, others),
+        "assumption": assumption_sha256(assumption, contract, others, manifest),
         "interfaces": [plain(item) for item in contract.interfaces], "functions": functions,
     })
 

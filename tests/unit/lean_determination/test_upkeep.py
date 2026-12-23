@@ -20,6 +20,7 @@ from appsec_review.lean.determination.inventory import FunctionFingerprint, Inco
 from appsec_review.lean.determination.result import DeterminationResult, EarlierDecision, ProofPart
 from appsec_review.lean.determination.reuse import check_basis
 from appsec_review.lean.determination.rounds import RoundItem
+from appsec_review.lean.determination.searching import NameUse
 from appsec_review.lean.determination.upkeep import UpkeepAction as A
 from appsec_review.lean.determination.upkeep import UpkeepPlan, plan_correspondences, plan_upkeep
 from appsec_review.lean.determination.vocabulary import DependencyKind as K
@@ -41,6 +42,7 @@ from tests.unit.lean_determination.examples import (
     function,
     refuted,
     removed,
+    searching,
     sha,
     throwing,
     tool,
@@ -130,6 +132,21 @@ def test_a_handler_added_outside_the_contract_reopens_what_left_out_exceptions(n
     kinds = [item.kind for item in row.decision.changes]
     assert [kind for kind in kinds if kind is K.UNCAUGHT_EXCEPTIONS] == changes
     assert row.outcome is V.Outcome.UNDECIDED or not changes
+
+
+def test_a_use_added_outside_the_contract_reopens_what_took_for_granted_that_there_is_none() -> None:
+    def use(line: int, library: str | None = None) -> NameUse:
+        return NameUse("set_recv_hook", "libtls.so.1" if library else "serve", None if library else PATH,
+                       None if library else line, library)
+
+    one = Target(**searching(("server", ())))
+    first = decided(one)
+    main = replace(MAIN, representation_sha256=sha("main that sets a hook"))
+    rows = [planned(first, one.changed("two", main, **searching(("server", (found,))))).claims[0]
+            for found in (use(0, sha("libtls")), use(205))]
+    assert [(K.ASSUMPTION, "no-hook") in {(item.kind, item.subject) for item in row.decision.changes}
+            for row in rows] == [False, True]
+    assert rows[1].outcome is V.Outcome.UNDECIDED
 
 
 @pytest.mark.parametrize("make", [refuted, confirmed], ids=["refuted", "confirmed"])

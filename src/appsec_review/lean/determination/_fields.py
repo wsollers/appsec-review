@@ -169,21 +169,24 @@ def unique_by(rows: tuple[T, ...], key: Callable[[T], str], where: str) -> dict[
     return indexed
 
 
-def optional_field(default: Any) -> Any:
-    """A field that documents leave out while it has its default, so that adding it changes no hash."""
-    return field(default=default, metadata={"optional": True})
+def optional_field(default: Any, name: str | None = None) -> Any:
+    """A field that documents leave out while it has its default, so that adding it changes no hash.
+
+    ``name`` is what documents call it where Python reserves that word.
+    """
+    return field(default=default, metadata={"optional": True, "name": name})
 
 
-def _shown(value: Any) -> list[str]:
-    return [item.name for item in fields(value)
-            if not item.metadata.get("optional") or getattr(value, item.name) != item.default]
+def _shown(value: Any) -> dict[str, Any]:
+    return {item.metadata.get("name") or item.name: getattr(value, item.name) for item in fields(value)
+            if not item.metadata.get("optional") or getattr(value, item.name) != item.default}
 
 
 def plain(value: Any) -> Any:
     if isinstance(value, StrEnum):
         return value.value
     if is_dataclass(value) and not isinstance(value, type):
-        return {name: plain(getattr(value, name)) for name in _shown(value)}
+        return {name: plain(item) for name, item in _shown(value).items()}
     if isinstance(value, Mapping):
         return {str(key): plain(item) for key, item in value.items()}
     if isinstance(value, (tuple, list)):

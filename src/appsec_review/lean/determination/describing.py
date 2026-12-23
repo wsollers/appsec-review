@@ -8,7 +8,18 @@ from pathlib import Path
 import re
 
 from .component import ComponentContract, ExternalAssumption
-from .libraries import LibraryDescriptions, LibraryFunction, LibrarySource, LibrarySymbol, outside_id, without_type
+from .identity import Dependency
+from .libraries import (
+    LIMIT_PREFIX,
+    LibraryDescriptions,
+    LibraryFunction,
+    LibraryLimit,
+    LibrarySource,
+    LibrarySymbol,
+    limit_assumption_id,
+    outside_id,
+    without_type,
+)
 from .model import ModelManifest
 from .vocabulary import AssumptionKind, FormalRole, Guarantor
 
@@ -50,12 +61,22 @@ def compiled_type(statement: str) -> str | None:
 
 def description(library: LibraryDescriptions, entry: LibraryFunction, item: LibrarySymbol) -> ExternalAssumption:
     """The assumption about one function. Which copy of the code it is about is not known yet."""
-    digest = library.terms.entry_sha256(
-        entry.entry_id, entry.statement, entry.lean_expr, entry.documentation, entry.ends_by_exception)
     return ExternalAssumption(
         outside_id("external", item.symbol), AssumptionKind.LIBRARY_BEHAVIOR, entry.statement, Guarantor.LIBRARY,
         library.terms.title, FormalRole.HYPOTHESIS, entry.lean_expr, library.origin, (entry.documentation,), (),
-        library=LibrarySource(library.library_id, entry.entry_id, digest, item.compiled), ends_by_exception=entry.ends_by_exception)
+        library=LibrarySource(library.library_id, entry.entry_id, library.entry_sha256(entry), item.compiled),
+        ends_by_exception=entry.ends_by_exception,
+        limits=tuple(limit_assumption_id(library.library_id, name) for name in entry.limits))
+
+
+def limit_assumption(library: LibraryDescriptions, limit: LibraryLimit) -> ExternalAssumption:
+    """The assumption about what some descriptions of the library take for granted."""
+    kind, guarantor = ((AssumptionKind.PROGRAM_CODE, Guarantor.COMPONENT_OWNER) if limit.not_used
+                       else (AssumptionKind.ENVIRONMENT, Guarantor.DEPLOYMENT))
+    return ExternalAssumption(
+        limit_assumption_id(library.library_id, limit.limit_id), kind, limit.statement, guarantor,
+        f"for {library.terms.title}", FormalRole.AMBIENT, None, library.origin, (limit.documentation,), (),
+        not_used=limit.not_used)
 
 
 def expand(contract: ComponentContract, libraries: Mapping[str, LibraryDescriptions]) -> ComponentContract:
@@ -64,6 +85,8 @@ def expand(contract: ComponentContract, libraries: Mapping[str, LibraryDescripti
     Raises ``ValueError`` for a library that is missing or was changed after the contract was written.
     """
     taken = {without_type(row.assumption_id) for row in contract.assumptions}
+    if own := sorted(item for item in taken if item.startswith(LIMIT_PREFIX)):
+        raise ValueError(f"contract {contract.contract_id} has {own}, but such IDs are for the limits of libraries")
     uses, rows = [], []
     for use in contract.libraries:
         where = f"contract {contract.contract_id} uses library {use.library_id}"
@@ -74,6 +97,7 @@ def expand(contract: ComponentContract, libraries: Mapping[str, LibraryDescripti
             raise ValueError(f"{where} as {use.sha256[:12]}, but its file is now {library.identity_sha256[:12]}")
         use.check_sizes(library.terms)
         uses.append(replace(use, terms=library.terms))
+        rows += [limit_assumption(library, limit) for limit in library.limits]
         for entry in library.functions:
             for item in entry.symbols:
                 row = description(library, entry, item)
@@ -86,6 +110,8 @@ def expand(contract: ComponentContract, libraries: Mapping[str, LibraryDescripti
 
 def pin_descriptions(contract: ComponentContract, manifest: ModelManifest) -> ComponentContract:
     """Keep the copied descriptions that a model uses, each pinned to the code that the build calls.
+
+    A limit about the installation is about the same code as the descriptions that name it.
 
     Raises ``ValueError`` where the build calls a function with another type than the library file gives,
     because the description is about the arguments of that type.
@@ -103,4 +129,17 @@ def pin_descriptions(contract: ComponentContract, manifest: ModelManifest) -> Co
                 raise ValueError(f"library {row.library.library_id} describes {without_type(row.assumption_id)} as "
                                  f"{row.library.compiled}, but the build calls it as {actual or 'something unknown'}")
             rows.append(replace(row, assumption_id=item.assumption_id, describes=item.describes))
-    return replace(contract, assumptions=tuple(rows))
+    about: dict[str, dict[tuple[str, str], Dependency]] = {}
+    for row in rows:
+        for name in row.limits:
+            about.setdefault(name, {}).update({item.key: item for item in row.describes})
+    kept = []
+    for row in rows:
+        if row.assumption_id.startswith(LIMIT_PREFIX):
+            if row.assumption_id not in about:
+                continue
+            if not row.searched:
+                pins = about[row.assumption_id]
+                row = replace(row, describes=tuple(pins[key] for key in sorted(pins)))
+        kept.append(row)
+    return replace(contract, assumptions=tuple(kept))

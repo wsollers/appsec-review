@@ -4,6 +4,7 @@ The tools and the proof writer are scripted.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import threading
@@ -15,6 +16,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from appsec_review.config import JobConfig, StepConfig, TaskConfig
+from appsec_review.config.operational import operational_changes
 from appsec_review.inference import ModelRequest, ModelResult
 from appsec_review.jobs import artifacts as A
 from appsec_review.jobs import job_lean_determination, job_lean_fact_proof
@@ -68,6 +70,8 @@ from appsec_review.runtime.artifacts import (
     flip_current_symlink,
     write_instance_status,
 )
+from appsec_review.runtime.configuration import CONFIGURATION_SCHEMA, REVISION_SCHEMA
+from appsec_review.runtime.oom_guard import synthesize_degraded_job_artifacts
 from tests.unit.job_lean_statement_check import scene
 from tests.unit.job_lean_statement_check.scene import checker, reply, write_source
 from tests.unit.lean_determination import runs
@@ -574,11 +578,13 @@ class Ran:
 def run(root: Path, given: Given, writer: Writer | None = None, *, name: str = "run-1",
         previous: Iterable[RoundBundle] = (), previous_run: SavedRun | None = None, named: str = "",
         source: str = scene.SOURCE, without: Iterable[Artifact] = (),
-        settings: Mapping[str, Any] | None = None, facts: bool = True, **answers: Any) -> Ran:
+        settings: Mapping[str, Any] | None = None, revised: Mapping[str, Any] | None = None, facts: bool = True,
+        facts_failed: bool = False, **answers: Any) -> Ran:
     """Run both jobs with their validators. ``answers`` are the scripted answers of the ``Workbench``.
 
     ``named`` is the file in its folder that the configured path of each earlier round names, if any.
-    Without ``facts`` only the job for claims runs.
+    Without ``facts`` only the job for claims runs. With ``facts_failed`` it finds what the runtime leaves of a job
+    for facts that failed twice. ``revised`` are settings that were changed after the job for facts.
     """
     run_root, rounds = root / name, []
     _publish(run_root, {key: {} if key in set(without) else row for key, row in given.files.items()})
@@ -591,17 +597,15 @@ def run(root: Path, given: Given, writer: Writer | None = None, *, name: str = "
         folder = root / f"{name}-previous"
         shared["previous_run"] = {"path": str(folder.relative_to(ROOT)),
                                   "sha256": save_run(folder, previous_run, previous).sha256}
-    configuration = run_root / "data" / "configuration" / "resolved.json"
-    configuration.parent.mkdir(parents=True)
-    settings = {"enabled": True, **(settings or {})}
-    configuration.write_text(json.dumps({"jobs": {
-        "job_lean_model_generation": {"settings": shared},
-        "job_lean_determination": {"settings": settings},
-        "job_lean_statement_check": {"settings": {}}}}))
+    settings, configuration = {"enabled": True, **(settings or {})}, run_root / "data" / "configuration"
+    base = _configure(configuration, settings, shared)
+    changed = {**settings, **revised} if revised else settings
+    latest = _configure(configuration / "revisions", changed, shared, base) if revised else base
     writer, bench = writer or Writer(), Workbench(root / f"{name}-logs", given.target.checker, **answers)
     checkout = write_source(root / f"{name}-source", source)
 
-    def perform(module: Any, own: Mapping[str, Any]) -> tuple[JobContext, Mapping[str, Any]]:
+    def perform(module: Any, own: Mapping[str, Any], version: str, failed: bool = False,
+                ) -> tuple[JobContext, Mapping[str, Any]]:
         attempt = run_root / "jobs" / module.JOB_ID / "default" / "attempt_0001"
         attempt.mkdir(parents=True)
         job = module.build_job(infer=writer, open_toolbox=bench)
@@ -610,7 +614,11 @@ def run(root: Path, given: Given, writer: Writer | None = None, *, name: str = "
             name, "attempt_0001", "unit", ROOT, run_root, attempt, root / "metadata", {},
             JobConfig(module.JOB_ID, job.name, 1, None, own,
                       {step: StepConfig(step, 1, {}, {task: TaskConfig(task, 1, {})})}),
-            EventLog(attempt / "events.jsonl"), target_root=checkout, produces=module.PRODUCES, consumes=module.CONSUMES)
+            EventLog(attempt / "events.jsonl"), target_root=checkout, resolved_config_sha256=version,
+            produces=module.PRODUCES, consumes=module.CONSUMES)
+        if failed:
+            synthesize_degraded_job_artifacts(job, context, [{"reason": "the worker was killed twice"}])
+            return context, {}
         for validate in job.input_validators:
             validate(context, None)
         result = job.handler(context)
@@ -620,13 +628,32 @@ def run(root: Path, given: Given, writer: Writer | None = None, *, name: str = "
         return context, result
 
     before = None
-    if facts:
+    if facts or facts_failed:
         before = perform(job_lean_fact_proof, {name: value for name, value in settings.items()
-                                               if name in ("enabled", "workers", "total_seconds")})
+                                               if name in ("enabled", "workers", "total_seconds")}, base, facts_failed)
         _succeeded(before[0].attempt_root)
-    done = Ran(given, *perform(job_lean_determination, settings), before, bench, writer)
+    done = Ran(given, *perform(job_lean_determination, changed, latest), None if facts_failed else before, bench, writer)
     done.check_output()
     return done
+
+
+def _configure(folder: Path, settings: Mapping[str, Any], shared: Mapping[str, Any], base: str | None = None) -> str:
+    """Store one version of the run's configuration, as a change of ``base`` if there is one."""
+    document = {"jobs": {"job_lean_model_generation": {"settings": shared},
+                         "job_lean_determination": {"settings": settings},
+                         "job_lean_statement_check": {"settings": {}}}}
+    text = json.dumps(document)
+    digest = hashlib.sha256(text.encode()).hexdigest()
+    manifest = {"schema": CONFIGURATION_SCHEMA, "resolved_sha256": digest, "source_sha256": hashlib.sha256(b"").hexdigest()}
+    if base is not None:
+        before = json.loads((folder.parent / "resolved.json").read_text())
+        manifest |= {"schema": REVISION_SCHEMA, "base_resolved_sha256": base,
+                     "operational_changes": operational_changes(before, document)}
+        folder = folder / digest
+    folder.mkdir(parents=True)
+    for name, content in (("resolved.json", text), ("appsec-review.toml", ""), ("manifest.json", json.dumps(manifest))):
+        (folder / name).write_text(content)
+    return digest
 
 
 def _publish(run_root: Path, files: Mapping[Artifact, Mapping[str, Any]]) -> None:

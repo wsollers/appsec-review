@@ -64,6 +64,7 @@ from appsec_review.lean.determination.inventory import (
     IncompleteUnit,
     SnapshotInventory,
 )
+from appsec_review.lean.determination.libraries import InspectedUse, UnusedName
 from appsec_review.lean.determination.model import (
     AgreedErrors,
     Coverage,
@@ -109,6 +110,7 @@ from appsec_review.lean.determination.rounds import (
     count_items,
     total_cost,
 )
+from appsec_review.lean.determination.searching import NameUse, ProgramSearch
 from appsec_review.lean.determination.statement_check import (
     CheckTask,
     ConditionText,
@@ -184,6 +186,10 @@ RECV = ExternalAssumption(
     "external:recv", V.AssumptionKind.LIBRARY_BEHAVIOR, "recv returns, or it throws and that ends the program.",
     V.Guarantor.LIBRARY, "libnet 1.0", V.FormalRole.HYPOTHESIS, "returns or ends", V.AuthorKind.HUMAN, (),
     (Dependency(V.DependencyKind.LIBRARY, "recv", sha("libnet")),), ends_by_exception=True)
+NO_HOOK = ExternalAssumption(
+    "no-hook", V.AssumptionKind.PROGRAM_CODE, "The program sets no hook for recv.", V.Guarantor.COMPONENT_OWNER,
+    "for recv", V.FormalRole.AMBIENT, None, V.AuthorKind.HUMAN, (), (), not_used=(UnusedName(
+        "set_recv_hook", (InspectedUse("libtls.so.1", sha("libtls"), "It sets one for its own sockets only."),)),))
 HOLDS = Precondition("counted", "The buffer is one that its constructor made.", "u32(p) ≤ 4", ("buffer-count",))
 
 
@@ -212,6 +218,7 @@ class Target:
     beside: tuple[Target, ...] = ()
     limits: tuple[UncheckedLimit, ...] | None = ()
     uncaught: tuple[ProgramExceptions, ...] = ()
+    searches: tuple[ProgramSearch, ...] = ()
     #: The lemma library that is current, and that every proof used.
     library: str | None = None
 
@@ -255,7 +262,7 @@ class Target:
                   for index, name in enumerate(self.scope) if name in rows),
             (OutsideInterface("network", "A packet from any host on the network.",
                               tuple(name for name in self.called if name in rows and name in self.scope)),),
-            (self.assumption, *(replace(row, describes=(
+            (self.assumption, *(row if row.searched else replace(row, describes=(
                 *(item for item in row.describes if item.kind is V.DependencyKind.LIBRARY),
                 self.graph.dependency(V.DependencyKind.PROGRAM, "program"))) for row in self.facts)),
             (), self.differences, self.programs))
@@ -290,7 +297,7 @@ class Target:
             tuple(LeanModule(f"Model.t.{row.function_id}", f"Model/t/{row.function_id}.lean",
                              str(row.model_sha256)) for row in rows if row.modeled),
             tuple(rows), tuple(item for _, item in self.generated), Cost(wall_ms=5),
-            uncaught_exceptions=self.uncaught))
+            uncaught_exceptions=self.uncaught, searches=self.searches))
 
     @cached_property
     def state(self) -> DecisionState:
@@ -372,7 +379,8 @@ def reported_input(row: Claim, proposition: FrozenProposition, state: DecisionSt
 def _relied_tasks(ground: Grounds, state: DecisionState, assumption: V.CheckAnswer = YES,
                   kind: V.CheckAnswer = YES) -> list[tuple[V.CheckAnswer, CheckTask]]:
     contract, relied = state.contract, ground.assumption_ids
-    return [*((assumption, assumption_task(item, (EXCERPT,), contract=contract, others=state.others))
+    return [*((assumption, assumption_task(item, (EXCERPT,), contract=contract, others=state.others,
+                                           manifest=state.manifest if item.limits else None))
               for item in assumption_index(contract, state.manifest).values()
               if item.pinned and item.assumption_id in relied
               and (item.keepers is None or set(item.keepers.contracts) <= state.others.keys())),
@@ -429,6 +437,23 @@ def throwing(*answers: tuple[str, bool | None], caller: str = "parse", **setting
         "uncaught": tuple(ProgramExceptions(name, PATH, () if ends is None else (
             UncaughtException(None, (RECV.assumption_id,), ends, () if ends else (caught,)),))
             for name, ends in answers), **settings}
+
+
+def searching(*answers: tuple[str, tuple[NameUse, ...] | None], caller: str = "parse",
+              missing: tuple[str, ...] = (), names: tuple[str, ...] = ("set_recv_hook",), **settings: Any) -> dict[str, Any]:
+    """Settings for a target in which ``caller`` calls ``recv``, described for programs that set no hook.
+
+    There is a program for every answer, which has the uses of the hook in it. None is no search.
+    """
+    described = replace(RECV, statement="recv returns.", lean_expr="returns", ends_by_exception=False,
+                        limits=(NO_HOOK.assumption_id,))
+    unknown = replace(described, statement="recv, compiled as i32 (ptr), is not modeled.", lean_expr=None,
+                      formal_role=V.FormalRole.AMBIENT, origin=V.AuthorKind.DETERMINISTIC, limits=())
+    return {
+        "facts": (described, NO_HOOK), "generated": ((caller, unknown),),
+        "programs": tuple(Program(name, PATH, True, None) for name, _ in answers),
+        "searches": tuple(ProgramSearch(name, PATH, names, uses, missing) for name, uses in answers if uses is not None),
+        **settings}
 
 
 def claim(target: Target, **changes: Any) -> Claim:
