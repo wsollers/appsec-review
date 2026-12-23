@@ -466,7 +466,7 @@ def test_a_boundary_function_the_build_does_not_have_fails_the_component(bench: 
 def test_a_unit_that_does_not_compile_is_named_and_the_others_are_still_modeled(bench: Bench) -> None:
     got = bench.run({NAME: bench.contract()}, {**FILES, "b.c": "error no such header"})
 
-    assert "b.c did not compile" in got.messages and "no such header" in got.messages
+    assert "1 of 2 files did not compile" in got.messages and "b.c: error no such header" in got.messages
     assert got.component(NAME)["status"] == "generated"
     assert got.read("lean_source_regions", f"{fakes.PROFILE}/source-regions.json")["incomplete_units"] == ["b.c"]
 
@@ -479,7 +479,7 @@ def test_a_unit_whose_command_lost_an_option_is_named_and_the_others_are_still_m
 
     got = bench.run({NAME: bench.contract()}, scopes=scopes)
 
-    assert "b.c did not compile" in got.messages and "@flags.rsp" in got.messages
+    assert "1 of 2 files did not compile" in got.messages and "@flags.rsp" in got.messages
     assert got.result["terminal_status"] == "COMPLETED_WITH_GAPS"
     assert got.component(NAME)["status"] == "generated"
     assert got.read("lean_source_regions", f"{fakes.PROFILE}/source-regions.json")["incomplete_units"] == ["b.c"]
@@ -489,6 +489,10 @@ def test_a_build_without_any_compiled_unit_still_leaves_its_evidence(bench: Benc
     got = bench.run({NAME: bench.contract()}, {name: "error no such header" for name in FILES})
 
     assert got.component(NAME)["status"] == "failed" and "no compile unit could be compiled" in got.messages
+    [said] = [row["reason"] for row in got.result["gaps"] if "did not compile" in row["reason"]]
+    assert said.startswith("2 of 2 files did not compile") and "a.c: error no such header" in said
+    named = got.out / said.split("incomplete_units of ")[1]
+    assert [row["path"] for row in json.loads(named.read_text())["incomplete_units"]] == ["a.c", "b.c"]
     assert got.has("lean_snapshot_inventory") and got.has("lean_source_regions")
     saved = load_capture(got.out / "lean_model_generation_tool_io" / fakes.PROFILE / "capture", got.out.parents[4])
     assert all(unit.error for unit in saved.capture.units.values())

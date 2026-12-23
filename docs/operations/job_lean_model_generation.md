@@ -1001,7 +1001,7 @@ full error.
 | `producer_reported_gap` with `of the target also compiles its code` | Another project compiles the same files, and its code is different or could not be compared. No finding there can be refuted. | Read `other_builds` in the manifest. If a package is missing, set [`other_projects_tool_id`](#other-projects-that-compile-the-same-files) to an image that has it. A real difference stays. |
 | `producer_reported_gap` with `through a pointer stay undecided` | The contract names a function that the model cannot run. | Read the reason. Add the function to the contract, or describe it with the `external:` assumption in the gap. |
 | `producer_reported_gap` with `have the same ID` | Several files in `contracts` have the same contract ID. | If the gap says that none is used, set the commit of one file to that of this run after checking its text, or give the files different IDs. |
-| `producer_failed` | A file did not compile, the build compiles it several times with different results, or its command has an option that can change the program. | Fix the build, or build that file without the option. Until then nothing that rests on code can be kept. |
+| `producer_failed` with `files did not compile` | A file did not compile, the build compiles it several times with different results, or its command has an option that can change the program. There is one gap for each build profile, with the number of files and the first reason. `incomplete_units` in `snapshot-inventory.json` has all of them. | Fix the build, or build that file without the option. Until then nothing that rests on code can be kept. If most files are missing, look for one cause first, such as a header that only the build container has. |
 | `input_unavailable` with `no accepted C++ project` | No C++ project that was built contains the contract's files. | Look for a gap about a project that was not built, and fix that build. |
 | `input_unavailable` with `fits several C++ projects` | Several projects have the same number of the contract's files, and none contains the others. | Give each project its own contract. |
 | `input_unavailable` | A contract file, the C++ build output or the previous round cannot be used. Without the previous round the models are still published, but no round items. | Fix the named file or setting. |
@@ -1078,7 +1078,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L684) |
+| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L688) |
 
 ### Accepted input declarations
 

@@ -117,9 +117,13 @@ checks the record and all rounds against each other.
 
 ## Gaps
 
-`complete` in `run.json` is true only when every Lean job ended without a gap, every contract has a round, and
-no claim is undecided because a tool failed or a limit ended the work on it. Many useful runs are not complete, for example because one
+`complete` in `run.json` is true only when every Lean job ended without a gap, every contract has a round, most
+files of every build compiled, and no claim is undecided because a tool failed or a limit ended the work on it. Many useful runs are not complete, for example because one
 function could not be compared. `complete` says nothing about how many claims are decided.
+
+`builds` in `run.json` gives the number of files of each build profile and how many of them could not be read. If
+that is more than half, the build itself went wrong. The claims are then undecided for that reason, and the run
+should not be used to judge how well the process works.
 
 A run that is not complete is still saved if at least one contract has a round, and the job ends
 `COMPLETED_WITH_GAPS`. These gaps are listed but not retryable, so a resume does not save a second round over
@@ -143,6 +147,7 @@ If all files are readable, none is for this target and there is no earlier run, 
 | `INPUT_UNAVAILABLE` | A job | That job did not run, failed, or reported gaps of its own. | Read the gaps of that job. |
 | `INPUT_UNAVAILABLE` | `contracts` | No contract is for this target, and a contract file could not be used. | Fix that file and rerun `job_lean_model_generation` and the jobs after it. |
 | `INPUT_UNAVAILABLE` | `contracts` | An earlier run is configured, but no contract is for this target. | Check `target` and `contracts_dir`, or remove the earlier run from the settings. |
+| `INPUT_UNAVAILABLE` | A build profile | More than half of its files did not compile. | Read the gap of `job_lean_model_generation` with `files did not compile`, and fix the build. |
 | `INPUT_UNAVAILABLE` | A contract | It got no model, so it has no round. | Fix the reason that is given and rerun `job_lean_model_generation` and the jobs after it. |
 | `PRODUCER_REPORTED_GAP` | `claims` | Claims are undecided because a tool failed or the time ran out. | They are decided again in the next round. |
 
@@ -195,7 +200,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `publish` | `publish.round_record` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_round_record/job.py#L73) |
+| `publish` | `publish.round_record` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_round_record/job.py#L76) |
 
 ### Accepted input declarations
 

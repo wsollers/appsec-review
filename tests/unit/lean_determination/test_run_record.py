@@ -14,6 +14,7 @@ from appsec_review.lean.determination.acceptance import undecided
 from appsec_review.lean.determination.bundle import load_bundle, save_bundle
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.identity import Cost, SourceLocation
+from appsec_review.lean.determination.inventory import IncompleteUnit
 from appsec_review.lean.determination.result import DeterminationResult
 from appsec_review.lean.determination.rounds import RoundItem
 from appsec_review.lean.determination.run_record import (
@@ -151,6 +152,28 @@ def test_an_unfinished_job_makes_the_run_incomplete(state: JobState) -> None:
     assert run.problems() == () and not run.saved.record.complete
     claimed = replace(run.saved, record=replace(run.saved.record, complete=True))
     assert "the record does not say correctly whether the run is complete" in check_run(claimed, run.bundles)
+
+
+def unread(count: int) -> tuple[IncompleteUnit, ...]:
+    return tuple(IncompleteUnit(f"src/{index}.cpp", "no such header") for index in range(count))
+
+
+@pytest.mark.parametrize(("missing", "broken"), [(0, False), (2, False), (3, True), (4, True)])
+def test_a_run_says_when_most_of_a_build_could_not_be_read(missing: int, broken: bool) -> None:
+    target = replace(ONE, files=4, incomplete=unread(missing))
+    run = make_run(target, (FIRST,), (Decided(target, (open_question(target, FIRST),)),))
+    [build] = run.saved.record.builds
+    assert run.problems() == ()
+    assert (build.files, build.unread_files, build.mostly_unread) == (4, missing, broken)
+    assert run.saved.record.complete is not broken
+    hidden = replace(run.saved, record=replace(run.saved.record, builds=(), complete=True))
+    assert "the record miscounts the files of a build" in check_run(hidden, run.bundles)
+
+
+def test_a_record_from_before_files_were_counted_stays_valid() -> None:
+    run = make_run(ONE, (FIRST,), (Decided(ONE, (open_question(ONE, FIRST),)),))
+    assert run.problems() == () and "builds" not in run.saved.record.to_dict()
+    assert "unit_count" not in ONE.graph.inventory.to_dict()
 
 
 def test_a_tool_failure_in_a_result_makes_the_run_incomplete() -> None:

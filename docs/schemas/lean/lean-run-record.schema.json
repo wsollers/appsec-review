@@ -99,7 +99,14 @@
     },
     "complete": {
       "type": "boolean",
-      "description": "False when a job failed, left a gap or did not run, when a contract has no bundle, or when a claim is undecided because of a tool."
+      "description": "False when a job failed, left a gap or did not run, when a contract has no bundle, when most files of a build could not be read, or when a claim is undecided because of a tool."
+    },
+    "builds": {
+      "type": "array",
+      "description": "How many files of each build could be read. Absent in older records.",
+      "items": {
+        "$ref": "#/$defs/build_state"
+      }
     }
   },
   "$defs": {
@@ -827,6 +834,31 @@
         "shared_cost": {
           "$ref": "#/$defs/cost",
           "description": "Work of the job that no single round item has."
+        }
+      }
+    },
+    "build_state": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "build_profile",
+        "files",
+        "unread_files"
+      ],
+      "properties": {
+        "build_profile": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "files": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854775807
+        },
+        "unread_files": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854775807
         }
       }
     }
