@@ -18,6 +18,7 @@ from dataclasses import dataclass, replace
 from functools import cache
 from pathlib import Path
 
+from appsec_review.lean.determination._fields import LIST_LIMIT, MODEL_LIST_LIMIT
 from appsec_review.lean.determination.component import ComponentContract, ContractFunction, ExternalAssumption
 from appsec_review.lean.determination.dependencies import model_dependencies
 from appsec_review.lean.determination.frame import in_library
@@ -74,8 +75,6 @@ from .uncaught import Exceptions
 from .translate import Reason, Refused, Translated, _Translator, exported
 from .writing import Writing
 
-#: The shared format lists at most this many modules, assumptions and callees.
-LIMIT = 1024
 PLACE_LIMIT = 10_000
 DETAIL_LIMIT = 2000
 ADVICE_LIMIT = 1000
@@ -755,7 +754,7 @@ class _Builder:
             callees = tuple(sorted(ids[c] for c in place.callees if c in ids))
             reason, detail = failed
             return ModelFunction(
-                *common, FunctionModelStatus.NOT_MODELED, None, None, (), None, (), callees[:LIMIT], (), (), reason,
+                *common, FunctionModelStatus.NOT_MODELED, None, None, (), None, (), callees[:MODEL_LIST_LIMIT], (), (), reason,
                 detail, self.depends(key, ()),
             )  # fmt: skip
         module, table = self.library.entry(definition), self.library.table(definition)
@@ -925,9 +924,10 @@ def build_manifest(
     modeled = [row.key for row in rows if row.modeled]
     modules = {name: text for key in modeled for name, text in library.texts(program.by_key[key]).items()}
     used = {name for row in rows for name in row.assumption_ids}
-    for what, count in (("modules", len(modules)), ("assumptions", len(used)), ("named functions", len(named))):
-        if count > LIMIT:
-            raise ManifestError(f"the component needs {count} {what} and a manifest holds {LIMIT}; use smaller contracts")
+    for what, count, limit in (("modules", len(modules), MODEL_LIST_LIMIT), ("assumptions", len(used), MODEL_LIST_LIMIT),
+                               ("named functions", len(named), LIST_LIMIT)):
+        if count > limit:
+            raise ManifestError(f"the component needs {count} {what} and a manifest holds {limit}; use smaller contracts")
     units = sorted({program.by_key[key][0] for key in keys}) or sorted(program.digests)[:1]
     captured = program.capture.units
     build = ModelBuild(

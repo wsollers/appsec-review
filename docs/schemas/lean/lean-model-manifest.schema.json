@@ -68,7 +68,7 @@
     },
     "modules": {
       "type": "array",
-      "maxItems": 1024,
+      "maxItems": 32768,
       "items": {
         "$ref": "#/$defs/lean_module"
       }
@@ -83,7 +83,7 @@
     },
     "generated_assumptions": {
       "type": "array",
-      "maxItems": 1024,
+      "maxItems": 32768,
       "items": {
         "$ref": "#/$defs/external_assumption"
       }
@@ -1151,7 +1151,7 @@
         },
         "callees": {
           "type": "array",
-          "maxItems": 1024,
+          "maxItems": 32768,
           "items": {
             "type": "string",
             "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
@@ -1160,7 +1160,7 @@
         },
         "assumption_ids": {
           "type": "array",
-          "maxItems": 1024,
+          "maxItems": 32768,
           "items": {
             "type": "string",
             "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
