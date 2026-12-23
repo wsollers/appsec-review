@@ -203,7 +203,7 @@ def test_the_code_that_alone_stops_a_model_is_reported_with_its_file(bench: Benc
 
 @pytest.mark.parametrize("code, expected", [
     ("unreachable", f"Component {NAME}: Contradiction: external:stop says that stop never returns, "
-                    "but its compiled code can return. It runs off its end. (a.c:1)"),
+                    "but its compiled code can return. It gets to a point that the compiler only assumes is never reached. (a.c:1)"),
     ("br label %again ; again: ; br label %again", f"Component {NAME}: Nothing confirms that stop ends the program, as "
                                                    "external:stop says. It has a loop with no way out. (a.c:1)"),
     ("call void @abort() ; unreachable", ""),
