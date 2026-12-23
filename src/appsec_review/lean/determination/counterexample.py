@@ -1389,7 +1389,7 @@ def edited(question: Question, edit: Edit, folder: Path) -> Comparer:
                       folder / "capture", {TARGET.rstrip("/"): TARGET.rstrip("/")}, mounts)
         # What the contract keeps outside the model stays outside, so only the edit makes a difference.
         project = Project(library.project.boundary, dict(library.project.units))
-        project.ambiguous = library.project.ambiguous
+        project.know(library.project.ambiguous, library.project.local)
         for u in changed:
             project.add_unit(u.path, new.units[u.path].text())
     except (CaptureError, IRSyntaxError) as e:

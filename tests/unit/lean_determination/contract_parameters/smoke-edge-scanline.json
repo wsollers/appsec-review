@@ -1,0 +1,12 @@
+{
+  "sources": [
+    "src/codec.cpp"
+  ],
+  "parameters": {
+    "(anonymous namespace)::run_length": "row:Ptr len:64 at_:64",
+    "(anonymous namespace)::pack_scanline": "row:Ptr len:64 out:Ptr",
+    "unpack_scanline": "data:Ptr len:64 out:Ptr",
+    "pack_tile_row": "row:Ptr out:Ptr"
+  },
+  "outside": {}
+}
