@@ -65,8 +65,7 @@ extern "C" void *__wrap_malloc(size_t n) { return asked(__real_malloc(n), n); }
 extern "C" void *__wrap_calloc(size_t n, size_t each) { return asked(__real_calloc(n, each), n && each); }
 
 // A failed request must throw as the standard says, rather than end the process as ASan does. The
-// nothrow form keeps the allocation tagged as `operator new` for mismatch checks. MemorySanitizer
-// does not allow the operators to be replaced, so there such a case ends without an answer.
+// nothrow form keeps the allocation tagged as `operator new` for mismatch checks.
 void *operator new(size_t n) {
   void *p = ::operator new(n, std::nothrow);
   if (!p) throw std::bad_alloc();
@@ -77,6 +76,46 @@ void *operator new[](size_t n) {
   if (!p) throw std::bad_alloc();
   return asked(p, n);
 }
+#else
+// MemorySanitizer does not allow the operators to be replaced, so the build passes --wrap for them.
+extern "C" void *__wrap__Znwm(size_t n) {
+  void *p = ::operator new(n, std::nothrow);
+  if (!p) throw std::bad_alloc();
+  return p;
+}
+extern "C" void *__wrap__Znam(size_t n) {
+  void *p = ::operator new[](n, std::nothrow);
+  if (!p) throw std::bad_alloc();
+  return p;
+}
+#endif
+
+// ---- very long ranges
+//
+// A sanitizer looks at every byte of a range before it reports one, which takes minutes for a wrong
+// length of many gigabytes. No block is near this long, so the start of the range has the same fault.
+// ASan refuses the longest ones at once, and says so.
+static size_t judged(size_t n) {
+  static const size_t LONGEST = size_t(1) << 26;
+  return n > LONGEST && (LX_MEMORY || n < size_t(1) << 47) ? LONGEST : n;
+}
+#define LX_RANGE(result, name, other)                                     \
+  extern "C" result __real_##name(void *, other, size_t);                 \
+  extern "C" result __wrap_##name(void *to, other from, size_t n) {       \
+    result out = __real_##name(to, from, judged(n));                      \
+    if (judged(n) != n) lx_bad("a range of many gigabytes was readable"); \
+    return out;                                                           \
+  }
+LX_RANGE(int, memcmp, const void *)
+LX_RANGE(int, bcmp, const void *)
+#if LX_MEMORY
+LX_RANGE(void *, __msan_memcpy, const void *)
+LX_RANGE(void *, __msan_memmove, const void *)
+LX_RANGE(void *, __msan_memset, int)
+#else
+LX_RANGE(void *, __asan_memcpy, const void *)
+LX_RANGE(void *, __asan_memmove, const void *)
+LX_RANGE(void *, __asan_memset, int)
 #endif
 
 // ---- heap layout
@@ -458,7 +497,7 @@ int main(int argc, char **argv) {
       int null = open("/dev/null", O_RDWR);
       dup2(null, 0);
       dup2(null, 1);
-      rlimit cpu = {5, 5};
+      rlimit cpu = {5, 6};  // equal limits would end in SIGKILL
       setrlimit(RLIMIT_CPU, &cpu);
       alarm(10);
       run_case();

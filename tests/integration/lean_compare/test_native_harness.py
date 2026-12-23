@@ -24,18 +24,28 @@ ROOT = Path(__file__).resolve().parents[3]
 UNIT = "a.cpp"
 SOURCE = """#include <algorithm>
 #include <cstdlib>
+#include <cstring>
 #include <new>
 extern "C" char *by_malloc(unsigned char n) { return static_cast<char *>(malloc(n % 4)); }
 extern "C" char *by_new(unsigned char n) { return static_cast<char *>(::operator new(n % 4)); }
+extern "C" char *too_much(unsigned char n) { return static_cast<char *>(::operator new((1ul << 40) + n)); }
 extern "C" char first_of_new(unsigned char n) {
   char *p = static_cast<char *>(::operator new(n % 4));
   *p = 1;
   return *p;
 }
+static const unsigned long HUGE = 1ul << 37;
+extern "C" int far_read(const char *p, unsigned char n) { return memcmp(p, p, HUGE + n) == 0; }
+extern "C" void far_write(char *p, unsigned char n) { memset(p, 0, HUGE + n); }
+struct Box {
+  __attribute__((__always_inline__)) static unsigned long next(unsigned long x) { return x + 1; }
+};
+unsigned long after_next(unsigned long x) { return Box::next(x) + 1; }
 unsigned long smaller(unsigned long a, unsigned long b) { return std::min(a, b); }
 """
 MIN = "_ZSt3minImERKT_S2_S2_"
-NAMES = ("by_malloc", "by_new", "first_of_new", MIN)
+NEXT = "_ZN3Box4nextEm"
+NAMES = ("by_malloc", "by_new", "too_much", "first_of_new", "far_read", "far_write", MIN, NEXT)
 
 
 @pytest.fixture(scope="module")
@@ -53,7 +63,8 @@ def results(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Comparison]:
     source.mkdir()
     (source / UNIT).write_text(SOURCE)
     executor = ContainerExecutor(load_catalog(ROOT), folder)
-    captured = capture(executor, source, [CompileUnit(UNIT, str(source), ("clang-18", "-c", UNIT))], folder / "ir")
+    command = ("clang-18", "-c", str(source / UNIT))
+    captured = capture(executor, source, [CompileUnit(UNIT, str(source), command)], folder / "ir")
     project = Project()
     project.add_unit(UNIT, captured.units[UNIT].text())
     build = LeanBuild(LeanContainerRunner(repository_root=ROOT, run_root=folder), folder / "lean")
@@ -62,7 +73,7 @@ def results(tmp_path_factory: pytest.TempPathFactory) -> dict[str, Comparison]:
     return {r.key[1]: r for r in found}
 
 
-@pytest.mark.parametrize("name", NAMES, ids=["malloc", "new", "access", "min"])
+@pytest.mark.parametrize("name", NAMES, ids=["malloc", "new", "refused", "access", "read", "write", "min", "inline"])
 def test_both_sides_agree(results: dict[str, Comparison], name: str) -> None:
     r = results[name]
     assert (r.reason, r.mismatches, dict(r.failed)) == ("", [], {})
@@ -71,6 +82,15 @@ def test_both_sides_agree(results: dict[str, Comparison], name: str) -> None:
 
 def test_an_access_to_an_empty_block_is_caught(results: dict[str, Comparison]) -> None:
     assert results["first_of_new"].errors["oobWrite"] > 0
+
+
+def test_a_range_of_many_gigabytes_is_reported_in_time(results: dict[str, Comparison]) -> None:
+    assert results["far_read"].errors["oobRead"] > 0
+    assert results["far_write"].errors["oobWrite"] > 0
+
+
+def test_a_function_compiled_into_its_callers_only_is_compared(results: dict[str, Comparison]) -> None:
+    assert results[NEXT].covered > 0
 
 
 def test_a_library_template_is_compared_in_the_copy_of_the_target(results: dict[str, Comparison]) -> None:
