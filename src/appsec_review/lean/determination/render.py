@@ -61,6 +61,7 @@ from .expressions import (
     AFTER,
     BEFORE,
     BLOCK,
+    DOUBLE,
     ERRNO,
     KEYWORDS,
     MEM,
@@ -538,6 +539,8 @@ def _signature(function: ModelFunction,
         if any(len(value_types(kind)) != 1 for _, kind in parameters):
             raise ExpressionError("a parameter has no single value")
         value_types(function.result_type or "")
+        if DOUBLE in (*(kind for _, kind in parameters), *value_types(function.result_type or "")):
+            raise ExpressionError(f"values of type CxxModel.{DOUBLE} are not supported")
     except ExpressionError as error:
         raise broken(f"cannot be used: {error}") from error
     result = str(function.result_type).replace("CxxModel.", "").strip()

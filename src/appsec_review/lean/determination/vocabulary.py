@@ -132,9 +132,13 @@ class TypeForm(StrEnum):
 
 
 class AnswerKind(StrEnum):
+    """What a question about a library's object is answered with. A number has no upper limit."""
+
     TRUTH = "truth"
     NUMBER = "number"
     POINTER = "pointer"
+    BITS = "bits64"
+    DOUBLE = "double"
 
 
 class BoundarySource(StrEnum):
