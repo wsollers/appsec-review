@@ -34,19 +34,6 @@ def test_a_row_lists_what_the_function_and_its_callees_leave_unchecked(tmp_path:
     assert not rows["wait"].modeled and rows["wait"].unchecked_limits is None
 
 
-def test_a_row_names_the_parameters_that_its_list_relies_on(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    source, compiled = ((FOLDER / name).read_text("utf-8") for name in ("objects.cpp", "objects.ll"))
-    monkeypatch.setattr(fakes, "compiled_form", lambda path, text: compiled.replace('directory: "/w"', 'directory: "/target"'))
-    names = {"own_second": "_Z10own_secondP6MiddleP3Rowj", "part_one_of_two": "_Z15part_one_of_twoP6MiddleP3Rowj",
-             "not_the_last": "_Z12not_the_lastP6Middlej"}
-    code = Code(tmp_path, {"objects.cpp": source}, tuple(names.values()))
-    rows = {row.linkage_name: row for row in closed(code.manifest(code.contract())).functions}
-    found = {name: rows[symbol] for name, symbol in names.items()}
-
-    assert {name: (len(row.unchecked_limits or ()), row.own_objects) for name, row in found.items()} == {
-        "own_second": (0, (OwnObject("r", 12),)), "part_one_of_two": (1, (OwnObject("r", 12),)), "not_the_last": (1, ())}
-
-
 #: Reads a number through a pointer that a variable holds.
 FOLLOW = ("%b = alloca i32, align 4; store i32 %x, ptr %b, align 4; %s = alloca {i32, ptr}, align 8; "
           "%f = getelementptr inbounds {i32, ptr}, ptr %s, i64 0, i32 1; store ptr %b, ptr %f, align 8; "
@@ -60,3 +47,16 @@ def test_a_row_says_whether_the_function_or_a_callee_follows_a_pointer_from_memo
     assert {name: rows[name].uses_stored_pointers for name in ("low", "next", "high", "wait")} == {
         "low": True, "next": True, "high": False, "wait": None}
     assert rows["low"].unchecked_limits == ()
+
+
+def test_a_row_names_the_parameters_that_its_list_relies_on(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source, compiled = ((FOLDER / name).read_text("utf-8") for name in ("objects.cpp", "objects.ll"))
+    monkeypatch.setattr(fakes, "compiled_form", lambda path, text: compiled.replace('directory: "/w"', 'directory: "/target"'))
+    names = {"own_second": "_Z10own_secondP6MiddleP3Rowj", "part_one_of_two": "_Z15part_one_of_twoP6MiddleP3Rowj",
+             "not_the_last": "_Z12not_the_lastP6Middlej"}
+    code = Code(tmp_path, {"objects.cpp": source}, tuple(names.values()))
+    rows = {row.linkage_name: row for row in closed(code.manifest(code.contract())).functions}
+    found = {name: rows[symbol] for name, symbol in names.items()}
+
+    assert {name: (len(row.unchecked_limits or ()), row.own_objects) for name, row in found.items()} == {
+        "own_second": (0, (OwnObject("r", 12),)), "part_one_of_two": (1, (OwnObject("r", 12),)), "not_the_last": (1, ())}
