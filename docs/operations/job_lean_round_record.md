@@ -146,7 +146,7 @@ If all files are readable, none is for this target and there is no earlier run, 
 | `INPUT_UNAVAILABLE` | A contract | It got no model, so it has no round. | Fix the reason that is given and rerun `job_lean_model_generation` and the jobs after it. |
 | `PRODUCER_REPORTED_GAP` | `claims` | Claims are undecided because a tool failed or the time ran out. | They are decided again in the next round. |
 
-The job fails and saves nothing when a later run could not rely on the result:
+The job refuses and saves nothing when a later run could not rely on the result:
 
 | Message | What to do |
 | --- | --- |
@@ -155,6 +155,13 @@ The job fails and saves nothing when a later run could not rely on the result:
 | Anything about a document that is missing, was made for another version, or belongs to another claim set | The outputs of the Lean jobs do not belong together. Rerun them from the first one that is wrong. |
 
 A later run can still start from the earlier saved run in all of these cases.
+
+**Under Dagster a refusal does not end as `FAILED`.** The runtime tries the job a second time, as it does for
+every job, and then ends it `COMPLETED_WITH_GAPS`, so the rest of the review goes on. The message is in the
+one `PRODUCER_REPORTED_GAP` of the job. `lean_run_record` and `lean_round_bundle` are then empty folders, and
+`next-run.toml` holds a placeholder instead of settings, so it cannot be used. The reports say that nothing
+was saved. A resume repeats the job only if one of the jobs before it ran again. After a repair of this job
+alone, rerun it explicitly. A direct run with `appsec-review run` ends as `FAILED`.
 
 ## Acceptance
 
