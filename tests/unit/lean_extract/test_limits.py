@@ -217,6 +217,30 @@ def test_a_function_behind_a_pointer_counts_like_one_called_by_name(name: str, f
     assert accesses(BEHIND, name) == found
 
 
+GIVEN = ROW + """
+declare void @report(ptr noundef)
+declare void @count(i32 noundef)
+define dso_local ptr @use() {
+  ret ptr @report
+}
+define dso_local void @tell(ptr noundef %r, ptr noundef %f) {
+  %p = getelementptr inbounds %struct.Row, ptr %r, i32 0, i32 1
+  call void %f(ptr noundef %p)
+  ret void
+}
+"""
+
+
+@pytest.mark.parametrize(
+    ("named", "found"),
+    [((), []), (("count",), []), (("report",), ["outside_call"])],
+    ids=["none", "of-another-type", "of-this-type"],
+)
+def test_an_outside_function_that_a_condition_names_counts(named: tuple[str, ...], found: list[str]) -> None:
+    limits = Limits(Library(project(GIVEN), given=lambda key: named))
+    assert [place.access for place in limits.places(("0.cpp", "tell"))] == found
+
+
 DESTROY = """
 define dso_local void @_ZN4BaseD1Ev(ptr noundef %this) !dbg !90 {{
   %this.addr = alloca ptr, align 8
