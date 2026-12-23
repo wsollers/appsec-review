@@ -15,9 +15,10 @@ from appsec_review.jobs.artifacts import (
     LEAN_MODEL_PACKAGE,
     LEAN_SNAPSHOT_INVENTORY,
 )
+from appsec_review.jobs.job_lean_model_generation.previous import load_previous
 from appsec_review.jobs.job_lean_model_generation.rounds import outside_digests
-from appsec_review.jobs.job_lean_model_generation.settings import ModelGenerationSettings, PreviousRound
-from appsec_review.lean.determination.bundle import RoundBundle, load_bundle
+from appsec_review.jobs.job_lean_model_generation.settings import ModelGenerationSettings
+from appsec_review.lean.determination.bundle import RoundBundle, SavedPart
 from appsec_review.lean.determination.claims import Claim, ClaimSet
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.dependencies import DecisionState
@@ -27,8 +28,9 @@ from appsec_review.lean.determination.model import ModelManifest, check_manifest
 from appsec_review.lean.determination.proposition import FrozenProposition
 from appsec_review.lean.determination.result import EarlierDecision
 from appsec_review.lean.determination.reuse import earlier_claims
+from appsec_review.lean.determination.run_record import SavedRun
 from appsec_review.lean.determination.triage import ModeledComponent
-from appsec_review.lean.determination.upkeep import ClaimUpkeep, UpkeepPlan, plan_upkeep
+from appsec_review.lean.determination.upkeep import ClaimUpkeep, UpkeepPlan, plan_uncovered, plan_upkeep
 from appsec_review.lean.extract.library import support_digest
 from appsec_review.runtime import JobContext
 from appsec_review.runtime.artifacts import ResolvedInput
@@ -55,14 +57,23 @@ class Component:
 
 @dataclass(frozen=True, slots=True)
 class EarlierRound:
-    """A finished round. ``plan`` is null when this run has no model of its component.
+    """A finished round, or the claims of the previous run that no round had.
 
-    ``claims`` gives the earlier ID of each current claim that the round already had.
+    ``contract_id`` is null for those claims. ``plan`` is null when this run has no model of the
+    round's component. ``claims`` gives the earlier ID of each current claim that the round already had.
     """
 
-    bundle: RoundBundle
+    bundle: SavedPart
     plan: UpkeepPlan | None
     claims: Mapping[str, str]
+
+    @property
+    def contract_id(self) -> str | None:
+        return self.bundle.contract_id
+
+    @property
+    def round_id(self) -> str:
+        return self.bundle.round_id
 
     def upkeep(self, claim: Claim) -> ClaimUpkeep | None:
         return self.plan.claim(self.claims[claim.claim_id]) if self.plan and claim.claim_id in self.claims else None
@@ -76,7 +87,7 @@ class EarlierRound:
         if planned is not None:
             return planned.previous
         rows = [row for row in self.bundle.results if row.claim.id == earlier]
-        return EarlierDecision.of(rows[0], self.bundle.record.round_id) if rows else None
+        return EarlierDecision.of(rows[0], self.round_id) if rows else None
 
     def statement(self, claim: Claim) -> FrozenProposition | None:
         """The statement the round had for a claim."""
@@ -102,12 +113,6 @@ def resolved_configuration(run_root: Path) -> dict[str, Any]:
             if isinstance(document, dict):
                 return document
     return {}
-
-
-def previous_rounds(configuration: Mapping[str, Any]) -> tuple[PreviousRound, ...]:
-    """The rounds the model job continued from, so both jobs always use the same ones."""
-    job = configuration.get("jobs", {}).get(_MODEL_JOB)
-    return ModelGenerationSettings.from_mapping(job["settings"]).previous_rounds if job else ()
 
 
 def load_contracts(context: JobContext) -> tuple[ComponentContract, ...]:
@@ -140,11 +145,15 @@ def _modules(manifest: ModelManifest, package: Iterable[ResolvedInput]) -> dict[
     return {row.module: found[row.path, row.sha256] for row in manifest.modules}
 
 
+def load_inventories(context: JobContext) -> tuple[SnapshotInventory, ...]:
+    """The function inventory of each build profile."""
+    return tuple(SnapshotInventory.from_mapping(row.read_json()) for row in context.inputs(LEAN_SNAPSHOT_INVENTORY))
+
+
 def load_components(context: JobContext, contracts: tuple[ComponentContract, ...],
                     ) -> tuple[tuple[Component, ...], tuple[ComponentContract, ...]]:
     manifests = [ModelManifest.from_mapping(row.read_json()) for row in context.inputs(LEAN_MODEL_MANIFEST)]
-    inventories = {row.ref: row for row in (
-        SnapshotInventory.from_mapping(item.read_json()) for item in context.inputs(LEAN_SNAPSHOT_INVENTORY))}
+    inventories = {row.ref: row for row in load_inventories(context)}
     package = context.inputs(LEAN_MODEL_PACKAGE)
     strays = [row.manifest_id for row in manifests if row.contract not in {item.ref for item in contracts}]
     if strays:
@@ -167,19 +176,33 @@ def load_components(context: JobContext, contracts: tuple[ComponentContract, ...
     return tuple(components), tuple(unmodeled)
 
 
-def load_rounds(repository_root: Path, configured: Iterable[PreviousRound], claims: ClaimSet,
+def load_rounds(context: JobContext, repository_root: Path, claims: ClaimSet,
                 components: Iterable[Component]) -> tuple[EarlierRound, ...]:
-    """Every configured round. One that cannot be used fails the job, since its decisions would be lost."""
+    """The rounds the model job continued from, then the claims that none of them had.
+
+    One that cannot be used fails the job, since its decisions would be lost.
+    """
+    shared = resolved_configuration(context.run_root).get("jobs", {}).get(_MODEL_JOB)
+    if shared is None:
+        return ()
+    run, bundles = load_previous(ModelGenerationSettings.from_mapping(shared["settings"]),
+                                 lambda path: repository_root / path)
+    return earlier_rounds(run, bundles, claims, components, load_inventories(context) if run else ())
+
+
+def earlier_rounds(run: SavedRun | None, bundles: Iterable[RoundBundle], claims: ClaimSet,
+                   components: Iterable[Component], inventories: Iterable[SnapshotInventory] = (),
+                   ) -> tuple[EarlierRound, ...]:
+    """What this run may keep of each saved round. ``inventories`` are the current ones of every build."""
     modeled = {row.contract.contract_id: row for row in components}
     rounds = []
-    for row in configured:
-        bundle = load_bundle(repository_root / row.path, row.sha256)
-        if bundle.contract.contract_id != row.contract_id:
-            raise ValueError(f"the previous round configured for {row.contract_id} is about "
-                             f"{bundle.contract.contract_id}")
-        component = modeled.get(row.contract_id)
+    for bundle in bundles:
+        component = modeled.get(bundle.contract_id)
         plan = component and plan_upkeep(bundle, DecisionState(
             component.contract, component.manifest, component.graph, {}, _NO_CHECKER, "0" * 64, "0" * 64),
             outside_digests(component.manifest))
         rounds.append(EarlierRound(bundle, plan, earlier_claims(bundle.claims, claims)))
+    if run is not None:
+        plan = plan_uncovered(run.uncovered, [CallGraph(row) for row in inventories])
+        rounds.append(EarlierRound(run.uncovered, plan, earlier_claims(run.uncovered.claims, claims)))
     return tuple(rounds)

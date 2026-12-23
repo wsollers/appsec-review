@@ -28,10 +28,12 @@ from appsec_review.lean.determination.bundle import INDEX_NAME, RoundBundle, sav
 from appsec_review.lean.determination.claims import Claim, ClaimSet
 from appsec_review.lean.determination.identity import SnapshotRef, lines_sha256
 from appsec_review.lean.determination.inventory import FunctionFingerprint
+from appsec_review.lean.determination.run_record import save_run
 from appsec_review.runtime import Artifact, Job, JobContext, JobRunner, TargetAccess
 from appsec_review.runtime.artifacts import current_link_path
 from tests.capture_fakes import build_capture_toml
 from tests.unit.lean_determination.examples import PATH, Target, finished, function
+from tests.unit.lean_determination.runs import Run
 
 COMMIT = "c" * 40
 REPOSITORY = Path(__file__).resolve().parents[3]
@@ -138,13 +140,22 @@ class Review:
         return {"contract_id": bundle.contract.contract_id, "path": str(folder.relative_to(self.root)),
                 "sha256": sha256((folder / INDEX_NAME).read_bytes()).hexdigest()}
 
+    def save_run(self, run: Run) -> tuple[list[dict[str, str]], dict[str, str]]:
+        """Save a run with its rounds, and return the settings with which the next run continues from it."""
+        folder = self.root / f"rounds/{run.saved.record.run_id}"
+        folder.parent.mkdir(exist_ok=True)
+        ref = save_run(folder, run.saved, run.bundles)
+        return [self.save(row) for row in run.bundles], {
+            "path": str(folder.relative_to(self.root)), "sha256": ref.sha256}
+
     def decide(self, target: Checkout, claims: Sequence[Claim]) -> dict[str, str]:
         """Save a round in which none of the claims could be decided."""
         return self.save(undecided_round(target, claims))
 
     def run(self, target: Checkout, *, inventories: Sequence[Mapping[str, Any]] | None = None,
             record: Mapping[str, Any] | None = None, ledger: Sequence[Mapping[str, Any]] = (),
-            rounds: Sequence[Mapping[str, str]] = (), before: Any = None, **settings: Any) -> Intake:
+            rounds: Sequence[Mapping[str, str]] = (), before: Any = None,
+            previous_run: Mapping[str, str] | None = None, **settings: Any) -> Intake:
         intake = {"schema": REVIEW_INTAKE.schema, "fingerprint": {
             "algorithm": target.snapshot.content_algorithm, "sha256": target.snapshot.content_sha256,
             "acquisition": acquired(target) if record is None else record}}
@@ -162,7 +173,8 @@ class Review:
         for row in inputs:
             by_job.setdefault(row[0].job, []).append(row)
         own = {"enabled": True, "run_findings": bool(ledger), "run_states": [], "lists": [], "sarif": [], **settings}
-        shared = {"enabled": True, "target": "demo", "previous_rounds": list(rounds)}
+        shared = {"enabled": True, "target": "demo", "previous_rounds": list(rounds),
+                  **({"previous_run": previous_run} if previous_run else {})}
         settings_of = {JOB_ID: own, "job_lean_model_generation": shared}
         if ledger:
             settings_of[CLAIM_LEDGER.job] = tomllib.loads((REPOSITORY / "appsec-review.toml").read_text("utf-8"))[

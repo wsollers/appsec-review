@@ -75,12 +75,37 @@
           ]
         },
         {
-          "precondition_id": "session-fields",
-          "statement": "A session that is not null still holds what session_open wrote.",
-          "lean_expr": "session = null ∨ (u64(session) = 0x00746c7561666564 ∧ u32(session + 32) = 0 ∧ u8(session + 48) = 0 ∧ (ptr(session + 40) = null ∨ u8(ptr(session + 40)) = 0))",
+          "precondition_id": "session-hits",
+          "statement": "The number of hits is set.",
+          "lean_expr": "session = null ∨ initialized(session + 32, 4)",
           "assumption_ids": [
-            "session-fields"
+            "session-hits"
           ]
+        },
+        {
+          "precondition_id": "filter-session-name",
+          "statement": "The name of the session is \"default\".",
+          "lean_expr": "session = null ∨ (terminated(session) ∧ u64(session) = 0x00746c7561666564)",
+          "assumption_ids": [
+            "filter-session-name"
+          ]
+        },
+        {
+          "precondition_id": "session-tag",
+          "statement": "The audit tag is empty.",
+          "lean_expr": "session = null ∨ u8(session + 48) = 0",
+          "assumption_ids": [
+            "session-tag"
+          ]
+        },
+        {
+          "precondition_id": "request-session-unused",
+          "statement": "No command has used the session yet.",
+          "lean_expr": "session = null ∨ (u64(session) = 0x00746c7561666564 ∧ u32(session + 32) = 0 ∧ u8(session + 48) = 0 ∧ (ptr(session + 40) = null ∨ (from_malloc(ptr(session + 40)) ∧ writable(ptr(session + 40), 64) ∧ separate(session, 96, ptr(session + 40), 64) ∧ u8(ptr(session + 40)) = 0)))",
+          "assumption_ids": [
+            "request-session-unused"
+          ],
+          "confirms_only": true
         }
       ]
     },
@@ -367,7 +392,7 @@
     {
       "assumption_id": "request-session",
       "kind": "caller_obligation",
-      "statement": "session is null or the live malloc block of 96 bytes that session_open returned for this request. It is still open, and no command has used it. serve_once opens a session for each request, passes it on at once and closes it only after handle_request has returned. session is null only if there was no memory for it. line is a static array, so it overlaps neither the session nor its scratch block.",
+      "statement": "session is null or the live malloc block of 96 bytes that session_open returned for this request. It is still open. serve_once opens a session for each request, passes it on at once and closes it only after handle_request has returned. session is null only if there was no memory for it. line is a static array, so it overlaps neither the session nor its scratch block.",
       "guarantor": "caller",
       "guarantor_detail": "serve_once, which passes on the result of session_open",
       "formal_role": "hypothesis",
@@ -450,23 +475,161 @@
       }
     },
     {
-      "assumption_id": "session-fields",
+      "assumption_id": "session-hits",
       "kind": "data_invariant",
-      "statement": "A session that no command has used yet has the name \"default\", no hits, an empty audit tag and, if there is a scratch block, an empty text in it. session_open makes this true. No function has to keep it: session_touch changes the hits and the scratch text, session_set_tag the tag and session_rekey the scratch text. The rest of the name, of the tag and of the scratch block has never been written. In this build, only session_open writes Session.name.",
+      "statement": "The number of hits of an open session is always set. session_open writes it. session_touch adds one, and session_set_tag, session_rekey and emit_session_audit have to leave it set. session_close ends the session.",
       "guarantor": "component_owner",
       "guarantor_detail": "The functions of src/session.cpp; no other code writes a field of Session",
       "formal_role": "hypothesis",
-      "lean_expr": "session = null ∨ (u64(session) = 0x00746c7561666564 ∧ u32(session + 32) = 0 ∧ u8(session + 48) = 0 ∧ (ptr(session + 40) = null ∨ u8(ptr(session + 40)) = 0))",
+      "lean_expr": "session = null ∨ initialized(session + 32, 4)",
       "origin": "model",
       "source_refs": [
         "src/session.cpp session_open",
-        "src/request.cpp serve_once: session_open(\"default\")"
+        "src/session.cpp session_touch",
+        "src/cache.h struct Session"
       ],
       "describes": [
         {
           "kind": "function_closure",
           "subject": "_Z12session_openPKc",
           "sha256": "a1342b1839b55a4a0004a5729dee524ef024c6ca286322ebcd83bd9660a9598c"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_Z13session_rekeyP7SessionPKcm",
+          "sha256": "c205d4e7b4769ee79f656ab17645c647c4ff8a580a9f1a24243da29001a006f0"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_Z13session_touchP7SessionPKc",
+          "sha256": "216afa22437efaae6f28471c71a24df0579229cef0ce9057bbcfca7d253205ca"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_Z15session_set_tagP7SessionPKc",
+          "sha256": "1add9d0626b439d9dbce69d5b6c58c8cf6c2fec6eeae6ac7dabdfb89982bdd02"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_Z18emit_session_auditPK7SessioniPcm",
+          "sha256": "c6913b89640aa14d66f5b2f7dda9c4783d5e476df2af6aff06ab3f5c518f693f"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ],
+      "keepers": {
+        "classes": [],
+        "established_by": [],
+        "kept_by": [
+          "handle_request:8e5b4ac280"
+        ],
+        "ended_by": [],
+        "wordings": []
+      }
+    },
+    {
+      "assumption_id": "filter-session-name",
+      "kind": "data_invariant",
+      "statement": "The name of an open session is the zero-terminated text \"default\". session_open makes this true. session_touch, session_set_tag, session_rekey and emit_session_audit have to leave the name alone, and session_close ends it. In this build, only session_open writes Session.name. The literal that is passed when there is no session has the same text.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The functions of src/session.cpp; no other code writes a field of Session",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(candidate) ∧ u64(candidate) = 0x00746c7561666564",
+      "origin": "model",
+      "source_refs": [
+        "src/session.cpp session_open",
+        "src/request.cpp serve_once: session_open(\"default\")",
+        "src/request.cpp handle_request: FILTER branch"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z12session_openPKc",
+          "sha256": "a1342b1839b55a4a0004a5729dee524ef024c6ca286322ebcd83bd9660a9598c"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_Z13session_rekeyP7SessionPKcm",
+          "sha256": "c205d4e7b4769ee79f656ab17645c647c4ff8a580a9f1a24243da29001a006f0"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_Z13session_touchP7SessionPKc",
+          "sha256": "216afa22437efaae6f28471c71a24df0579229cef0ce9057bbcfca7d253205ca"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_Z15session_set_tagP7SessionPKc",
+          "sha256": "1add9d0626b439d9dbce69d5b6c58c8cf6c2fec6eeae6ac7dabdfb89982bdd02"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_Z18emit_session_auditPK7SessioniPcm",
+          "sha256": "c6913b89640aa14d66f5b2f7dda9c4783d5e476df2af6aff06ab3f5c518f693f"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ],
+      "keepers": {
+        "classes": [],
+        "established_by": [],
+        "kept_by": [
+          "handle_request:8e5b4ac280"
+        ],
+        "ended_by": [],
+        "wordings": [
+          {
+            "function_id": "handle_request:8e5b4ac280",
+            "lean_expr": "session = null ∨ (terminated(session) ∧ u64(session) = 0x00746c7561666564)"
+          }
+        ]
+      }
+    },
+    {
+      "assumption_id": "session-tag",
+      "kind": "data_invariant",
+      "statement": "The audit tag of an open session is empty until session_set_tag writes one. session_open makes this true. session_touch, session_rekey and emit_session_audit have to keep it. session_set_tag ends it, and session_close ends the session.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The functions of src/session.cpp; no other code writes a field of Session",
+      "formal_role": "hypothesis",
+      "lean_expr": "session = null ∨ u8(session + 48) = 0",
+      "origin": "model",
+      "source_refs": [
+        "src/session.cpp session_open",
+        "src/session.cpp session_set_tag",
+        "src/cache.h struct Session"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z12session_openPKc",
+          "sha256": "a1342b1839b55a4a0004a5729dee524ef024c6ca286322ebcd83bd9660a9598c"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_Z13session_rekeyP7SessionPKcm",
+          "sha256": "c205d4e7b4769ee79f656ab17645c647c4ff8a580a9f1a24243da29001a006f0"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_Z13session_touchP7SessionPKc",
+          "sha256": "216afa22437efaae6f28471c71a24df0579229cef0ce9057bbcfca7d253205ca"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_Z15session_set_tagP7SessionPKc",
+          "sha256": "1add9d0626b439d9dbce69d5b6c58c8cf6c2fec6eeae6ac7dabdfb89982bdd02"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_Z18emit_session_auditPK7SessioniPcm",
+          "sha256": "c6913b89640aa14d66f5b2f7dda9c4783d5e476df2af6aff06ab3f5c518f693f"
         },
         {
           "kind": "program",
@@ -483,6 +646,33 @@
         ],
         "wordings": []
       }
+    },
+    {
+      "assumption_id": "request-session-unused",
+      "kind": "caller_obligation",
+      "statement": "The session still holds what session_open wrote, because serve_once opens a new session for each request and passes it on at once. The name is \"default\", there are no hits, and the audit tag is empty. The scratch pointer is null or the start of a live malloc block of 64 bytes, apart from the session, with an empty text in it.",
+      "guarantor": "caller",
+      "guarantor_detail": "serve_once, which opens a session for each request and passes it on before anything else uses it",
+      "formal_role": "hypothesis",
+      "lean_expr": "session = null ∨ (u64(session) = 0x00746c7561666564 ∧ u32(session + 32) = 0 ∧ u8(session + 48) = 0 ∧ (ptr(session + 40) = null ∨ (from_malloc(ptr(session + 40)) ∧ writable(ptr(session + 40), 64) ∧ separate(session, 96, ptr(session + 40), 64) ∧ u8(ptr(session + 40)) = 0)))",
+      "origin": "model",
+      "source_refs": [
+        "src/request.cpp serve_once: session_open(\"default\"), handle_request",
+        "src/session.cpp session_open",
+        "src/cache.h struct Session"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z12session_openPKc",
+          "sha256": "a1342b1839b55a4a0004a5729dee524ef024c6ca286322ebcd83bd9660a9598c"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_Z14handle_requestPcmiP7Session",
+          "sha256": "ed76c63b53342f8b85fd6403dfefb9a143d1fe2db2b0d72fbf40a5cdd676787b"
+        }
+      ]
     },
     {
       "assumption_id": "external:printf",
