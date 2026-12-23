@@ -12,6 +12,7 @@ from appsec_review.lean.determination.statement_check import (
     CheckSubject,
     CheckTask,
     StatementCheck,
+    checking_agents,
     in_random_order,
     index_checks,
 )
@@ -89,7 +90,7 @@ def answer_all(checker: Checker, tasks: Iterable[CheckTask], earlier: Iterable[S
     ``on_reply`` runs as each reply arrives, so an interrupted round keeps what it already paid for.
     """
     rows = tuple(earlier)
-    standing = index_checks(rows, checker.agent)
+    standing = index_checks(rows, checking_agents(checker.agent))
     ordered = in_random_order(tasks, nonce)
 
     def one(task: CheckTask) -> Reply:

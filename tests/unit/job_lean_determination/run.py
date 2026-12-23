@@ -40,7 +40,8 @@ from appsec_review.lean.determination.counterexample import (
 )
 from appsec_review.lean.determination.dependencies import Grounds
 from appsec_review.lean.determination.facts import FactProof, FactStatement
-from appsec_review.lean.determination.identity import SourceLocation, Tool
+from appsec_review.lean.determination.finding_words import FindingWords
+from appsec_review.lean.determination.identity import Cost, SourceLocation, Tool
 from appsec_review.lean.determination.inventory import CallGraph, SnapshotInventory
 from appsec_review.lean.determination.model import ModelManifest
 from appsec_review.lean.determination.proposition import FrozenProposition
@@ -60,7 +61,7 @@ from appsec_review.lean.determination.rounds import (
     total_cost,
 )
 from appsec_review.lean.determination.run_record import SavedRun, UncoveredClaims, record_run, save_run
-from appsec_review.lean.determination.statement_check import StatementCheck
+from appsec_review.lean.determination.statement_check import StatementCheck, failure_check
 from appsec_review.lean.extract.library import IMPORT, support_digest
 from appsec_review.observability import EventLog
 from appsec_review.runtime import JobContext
@@ -73,7 +74,7 @@ from appsec_review.runtime.artifacts import (
 from appsec_review.runtime.configuration import CONFIGURATION_SCHEMA, REVISION_SCHEMA
 from appsec_review.runtime.oom_guard import synthesize_degraded_job_artifacts
 from tests.unit.job_lean_statement_check import scene
-from tests.unit.job_lean_statement_check.scene import checker, reply, write_source
+from tests.unit.job_lean_statement_check.scene import checker, failure_reader, reply, write_source
 from tests.unit.lean_determination import runs
 from tests.unit.lean_determination.examples import (
     CLAIM_PLACE,
@@ -408,6 +409,22 @@ class Given:
             *place.checks(row, statements[row.claim_id], checker=checker().agent, **answers),
             *_elsewhere(place, statements[row.claim_id]))}
         return cls(place, claims, tuple(statements.values()), tuple(checks.values()), settled)
+
+    @classmethod
+    def unnamed(cls, place: Target, freezes: Any = None) -> Given:
+        """A finding whose rule says nothing about the kind of failure, which its author read as out of bounds."""
+        def named(place: Target, row: Claim) -> FrozenProposition:
+            return freeze(place, row, mapping=replace(freeze(place, row).mapping, failure_classes=(
+                V.FailureClass.OUT_OF_BOUNDS,)))
+
+        return cls.of(place, finding(place, cwe=None, hint=None), freezes=freezes or named)
+
+    def read_as(self, *classes: V.FailureClass, said: str = "reply") -> Given:
+        """With an answer of the agent that names the failures in the finding."""
+        (row,) = self.claims
+        return replace(self, checks=(*self.checks, closed(failure_check(
+            FindingWords.of(row), failure_reader().agent, classes, "The text says so.", response_sha256=sha(said),
+            cost=Cost(model_calls=1)))))
 
     @property
     def places(self) -> tuple[Target, ...]:

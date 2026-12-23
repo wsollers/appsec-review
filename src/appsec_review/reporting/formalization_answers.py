@@ -20,7 +20,7 @@ from appsec_review.lean.determination.claims import Claim, ClaimSet
 from appsec_review.lean.determination.component import ExternalAssumption
 from appsec_review.lean.determination.dependencies import DecisionState
 from appsec_review.lean.determination.facts import NOT_ATTEMPTED, index_facts
-from appsec_review.lean.determination.identity import Cost, SnapshotRef, Tool
+from appsec_review.lean.determination.identity import Agent, Cost, SnapshotRef, Tool
 from appsec_review.lean.determination.inventory import CallGraph, FunctionFingerprint
 from appsec_review.lean.determination.model import assumption_index
 from appsec_review.lean.determination.proposition import FrozenProposition
@@ -34,7 +34,7 @@ from appsec_review.lean.determination.run_record import (
     previous_parts,
 )
 from appsec_review.lean.determination.shared import shared_problems
-from appsec_review.lean.determination.statement_check import StatementCheck, index_checks
+from appsec_review.lean.determination.statement_check import StatementCheck, index_checks, index_failures
 from appsec_review.lean.determination.vocabulary import (
     AssumptionKind,
     AssumptionSupport,
@@ -276,6 +276,7 @@ class _Run:
     bundles: Mapping[str, RoundBundle]
     graphs: Mapping[str, CallGraph]
     checks: Mapping[str, Mapping[str, StatementCheck]]
+    failures: Mapping[str, Mapping[str, tuple[StatementCheck, ...]]]
     problems: tuple[str, ...]
 
     @classmethod
@@ -283,12 +284,17 @@ class _Run:
         bundles = {part.contract.contract_id: part for part in parts if isinstance(part, RoundBundle)}
         named = {use.record for part in bundles.values() for row in part.results
                  for rows in (row, *row.shared) for use in rows.checks if use.record}
-        agents = {row.checker for part in bundles.values() for row in part.statement_checks if row.ref in named}
-        if len(agents) > 1:
-            raise ValueError(f"{parts[0].round_id} and its run mix the answers of {len(agents)} checking agents")
-        agent = next(iter(agents), None)
+        agents: dict[bool, set[Agent]] = {False: set(), True: set()}
+        for row in (row for part in bundles.values() for row in part.statement_checks if row.ref in named):
+            agents[row.subject is CheckSubject.FAILURE_CLASS].add(row.checker)
+        for found in agents.values():
+            if len(found) > 1:
+                raise ValueError(f"{parts[0].round_id} and its run mix the answers of {len(found)} checking agents")
+        checkers = {subject: agent for subject in CheckSubject for agent in agents[
+            subject is CheckSubject.FAILURE_CLASS]} or None
         return cls(tuple(parts), bundles, {name: CallGraph(part.inventory) for name, part in bundles.items()},
-                   {name: index_checks(part.statement_checks, agent) for name, part in bundles.items()},
+                   {name: index_checks(part.statement_checks, checkers) for name, part in bundles.items()},
+                   {name: index_failures(part.statement_checks, checkers) for name, part in bundles.items()},
                    shared_problems(bundles.values()))
 
     def state(self, contract_id: str, result: DeterminationResult) -> DecisionState:
@@ -313,7 +319,8 @@ class _Run:
         states = {name: DecisionState(
             part.contract, part.manifest, self.graphs[name], {row.function_id: row for row in part.correspondences},
             checker, digests.get(DependencyKind.SETTINGS, ""), digests.get(DependencyKind.ENVIRONMENT, ""),
-            self.checks[name], index_facts(part.fact_proofs, checker, library), proof_library_sha256=library)
+            self.checks[name], index_facts(part.fact_proofs, checker, library), proof_library_sha256=library,
+            failures=self.failures[name])
             for name, part in self.bundles.items()}
         return replace(states.pop(contract_id), others=states)
 
@@ -457,7 +464,7 @@ def _answer(run: _Run, part: SavedPart, result: DeterminationResult, proposition
             problems += tuple(row for row in run.problems if row.startswith(
                 f"{part.contract.contract_id}: result {result.result_id} "))
         stale = proposition is not None and state is not None and (
-            result.checks != check_uses(proposition, state, result.run_use))
+            result.checks != check_uses(claim, proposition, state, result.run_use))
     said = {subject: {row.subject_id: row.answer for row in result.checks if row.subject is subject}
             for subject in CheckSubject}
     relied = (CheckSubject.ASSUMPTION, *((CheckSubject.ASSUMPTION_KIND, CheckSubject.REPORTED_INPUT)
@@ -468,7 +475,7 @@ def _answer(run: _Run, part: SavedPart, result: DeterminationResult, proposition
     return Answer(
         result.claim.id, result.outcome.value,
         result.undecided_reason.value if result.undecided_reason else None, problems,
-        statement=_worst(said[CheckSubject.LEAN_STATEMENT].values(), None),
+        statement=_worst((*said[CheckSubject.LEAN_STATEMENT].values(), *said[CheckSubject.FAILURE_CLASS].values()), None),
         assumptions=_worst((row.answer for rows in (result, *result.shared) for row in rows.checks
                             if row.subject in relied), CheckAnswer.YES),
         started_at=_STARTED_AT[native.level] if native else None,
@@ -539,6 +546,22 @@ def answers_from_parts(list_id: str, runs: Iterable[Sequence[SavedPart]], lists:
                    add_costs((*(row.cost for row in rows.values()), *unshared)), add_costs(build))
 
 
+def who_answered(checks: Iterable[StatementCheck]) -> dict[str, Any]:
+    """Who wrote the statements and who checked them.
+
+    The agent that names the failures in a finding has instructions of its own, so it is not the checking agent.
+    """
+    rows = tuple(checks)
+    readers = {row.checker for row in rows if row.subject is CheckSubject.FAILURE_CLASS}
+    return {
+        "written_by": sorted({row.author.model for row in rows
+                              if row.subject is CheckSubject.LEAN_STATEMENT and row.author.model}),
+        "checked_by": [dict(zip(CHECKER, row, strict=True)) for row in sorted({
+            (row.checker.provider or "", row.checker.model or "", row.checker.prompt_sha256 or "")
+            for row in rows if row.subject is not CheckSubject.FAILURE_CLASS})],
+        "failures_read_by": sorted({row.model or "" for row in readers})}
+
+
 @dataclass(frozen=True, slots=True)
 class _Saved:
     """One saved round of a run, with the attempt that wrote it if it still lies in its run folder."""
@@ -558,12 +581,8 @@ class _Saved:
     def state(self) -> dict[str, Any]:
         """How the run went. It finished if every job ended, also if a job reported gaps or claims were cut off."""
         unfinished = [row.job_id for row in self.record.jobs if row.status not in ENDED]
-        checks = [row for part in self.parts for row in part.statement_checks]
         return {
-            "written_by": sorted({row.author.model for row in checks
-                                  if row.subject is CheckSubject.LEAN_STATEMENT and row.author.model}),
-            "checked_by": [dict(zip(CHECKER, row, strict=True)) for row in sorted({
-                (row.checker.provider or "", row.checker.model or "", row.checker.prompt_sha256 or "") for row in checks})],
+            **who_answered(row for part in self.parts for row in part.statement_checks),
             "run_id": self.record.run_id, "attempt": self.attempt.name if self.attempt else None,
             "follows": self.record.previous_run.id if self.record.previous_run else None,
             "finished": not unfinished, "unfinished_jobs": unfinished,

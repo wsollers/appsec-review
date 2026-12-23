@@ -10,9 +10,10 @@ import pytest
 
 from appsec_review.inference import ModelResult
 from appsec_review.jobs.job_lean_statement_check.asking import Checker
-from appsec_review.jobs.job_lean_statement_check.failure_classes import FindingWords, configured, name_failures
+from appsec_review.jobs.job_lean_statement_check.failure_classes import configured, name_failures
 from appsec_review.jobs.job_lean_statement_check.settings import StatementCheckSettings
 from appsec_review.lean.determination.claims import SourceLocation
+from appsec_review.lean.determination.finding_words import FindingWords
 from appsec_review.lean.determination.vocabulary import FailureClass
 
 from tests.unit.job_lean_statement_check.scene import ROOT, Model, checker, finding, reply
