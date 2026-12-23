@@ -5545,7 +5545,7 @@
     },
     {
       "subject": "the storage service (CAMERA_STORAGE_HOST and CAMERA_STORAGE_PORT)",
-      "reason": "The handlers send the user name in the header X-Subject and rely on the storage service to accept that header only from this server and to enforce balances, ownership and single use of receipts. Its status, headers and body are data from another program, can differ for identical requests and have no size limit. The host defaults to storage and the port to 8090. The description of atoi covers a port text of at most 9 characters, and no file of the project limits how long CAMERA_STORAGE_PORT may be."
+      "reason": "The handlers send the user name in the header X-Subject and rely on the storage service to accept that header only from this server and to enforce balances, ownership and single use of receipts. Its status, headers and body are data from another program, can differ for identical requests and have no size limit. The host defaults to storage and the port to 8090. C defines atoi only for a number that fits an int, and no file of the project limits what CAMERA_STORAGE_PORT may contain."
     },
     {
       "subject": "the keys (STUDIO_STORE_HMAC_KEY, STUDIO_TICKET_HMAC_KEY, STUDIO_WEBHOOK_SECRET)",
@@ -5651,6 +5651,11 @@
     {
       "library_id": "glibc-2.39",
       "sha256": "f1113f469a43ce43adeaf5ada115c967eacc46c07a29dbcde8d8aa7c6ad4f0e8",
+      "sizes": []
+    },
+    {
+      "library_id": "libstdcxx-14.2.0",
+      "sha256": "df6dab7eaecda3548d2bbe3f8659be7637fb61568c8ae10bb66382c16716e89b",
       "sizes": []
     }
   ]

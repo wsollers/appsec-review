@@ -1666,7 +1666,7 @@
     },
     {
       "subject": "the JSON library (nlohmann::json)",
-      "reason": "pack_datagram relies on dump() to return complete, correctly escaped text. unpack_datagram relies on parse(text, nullptr, false) to return a discarded value for malformed text instead of throwing. Clients choose the text. Identical calls give identical results. Nothing here describes the library, so the models of both functions contain its code as the analysed build compiles it. That code reads numbers with sscanf, strtoll, strtoull and strtod and reports errors with std::out_of_range. None of these has a description or a rule, so no question about pack_datagram or unpack_datagram can be answered yet. dump() also needs the whole tree below the value to be intact and of limited depth, and no condition can say that."
+      "reason": "pack_datagram relies on dump() to return complete, correctly escaped text. unpack_datagram relies on parse(text, nullptr, false) to return a discarded value for malformed text instead of throwing. Clients choose the text. Identical calls give identical results. Nothing here describes the library, so the models of both functions contain its code as the analysed build compiles it. That code reads numbers with sscanf, strtoll, strtoull and strtod. None of these has a description or a rule, so no question about pack_datagram or unpack_datagram can be answered yet. dump() also needs the whole tree below the value to be intact and of limited depth, and no condition can say that."
     },
     {
       "subject": "functions that the compiler writes",
@@ -1709,6 +1709,13 @@
       "main_path": "gameserver/src/udp_server.cpp",
       "callers_checked": true,
       "function_ids": null
+    }
+  ],
+  "libraries": [
+    {
+      "library_id": "glibc-2.39",
+      "sha256": "f1113f469a43ce43adeaf5ada115c967eacc46c07a29dbcde8d8aa7c6ad4f0e8",
+      "sizes": []
     }
   ]
 }

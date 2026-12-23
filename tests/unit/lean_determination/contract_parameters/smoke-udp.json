@@ -19,5 +19,7 @@
     "studio_udp.sha256:a89845ccaf": "agg_result:Ptr input:Ptr",
     "studio_udp::read_be32": "p:Ptr"
   },
-  "outside": {}
+  "outside": {
+    "__errno_location": "ptr ()"
+  }
 }
