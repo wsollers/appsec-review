@@ -75,7 +75,7 @@ def test_a_native_run_stopped_by_a_limit_says_nothing_about_the_model(code: int)
 def test_a_value_counts_only_if_the_search_for_indeterminate_reads_finished(line: str | None) -> None:
     run = parse("1.0 ok i 5")[1]
     model = parse("1.0.0 ok i 5")[1]
-    run.memory = parse("1.0 ok i 5")[1]
+    run.memory = parse("1.0 ok i 1")[1]
     assert judge(run, model, None, CASE).result == "value"
     report = {"tool": "asan", "message": line, "frames": []}
     run.memory = Run("report", report=report) if line else Run("harness", "memory build failed")
@@ -84,8 +84,8 @@ def test_a_value_counts_only_if_the_search_for_indeterminate_reads_finished(line
 
 @pytest.mark.parametrize(
     ("other", "result"),
-    [("ok i 7", "value"), ("ok i 0", "inconclusive"), ("threw St9bad_alloc", "inconclusive")],
-    ids=["free", "zero", "throws"],
+    [("ok i 1", "value"), ("ok i 0", "inconclusive"), ("threw std::bad_alloc", "inconclusive")],
+    ids=["same", "zero", "throws"],
 )
 def test_a_search_that_took_another_path_proves_nothing(other: str, result: str) -> None:
     # The memory build reuses freed storage, so an address can be equal there and nowhere else.
@@ -96,7 +96,7 @@ def test_a_search_that_took_another_path_proves_nothing(other: str, result: str)
 
 def test_a_program_that_ends_itself_ends_the_search_too() -> None:
     run = native()
-    run.memory = parse("1.0 ok i 5")[1]
+    run.memory = parse("1.0 ok i 1")[1]
     assert judge(run, parse(MODEL)[1], None, CASE).result == "inconclusive"
     run.memory = Run("report", report={"tool": "signal", "message": "", "code": 1006, "frames": []})
     assert judge(run, parse(MODEL)[1], None, CASE).result == "error"
