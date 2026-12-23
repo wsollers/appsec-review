@@ -52,7 +52,7 @@ from appsec_review.lean.determination.model import (
     UncheckedLimit,
     VariableStart,
 )
-from appsec_review.lean.determination.outside import ends_program
+from appsec_review.lean.determination.outside import always_throws, ends_program
 from appsec_review.lean.determination.searching import ProgramSearch, WantedNames
 from appsec_review.lean.determination.vocabulary import (
     AssumptionKind,
@@ -67,6 +67,7 @@ from appsec_review.lean.determination.vocabulary import (
     ModelGeneration,
     NotModeledReason,
     RepresentationKind,
+    ReturnKind,
 )
 
 from . import callbacks, contracts
@@ -717,6 +718,7 @@ class _Builder:
         about = self.about(used)
         bodies, local = boundary_names(self.program) if sources else {}, self.program.project.local
         code = Returning(self.program, self.graph, self.origins)
+        throwing = {row.assumption_id for row in self.contract.assumptions if always_throws(row.lean_expr)}
         mutable = {row.name: row for row in variables if not row.constant}
         shared = [name for name, row in mutable.items() if in_library(row) or outside_id("storage", name) in about]
         writing = Writing(self.program, mutable, shared, self.called)
@@ -724,10 +726,13 @@ class _Builder:
         for name, source in sources.items():
             ids = tuple(sorted(x for kind in ("external", "library") for x in about.get(outside_id(kind, name), ())))
             never, first = code.declared(bodies[name]), bodies[name][0]
-            ending = (x for x in ids if never or x in self.assumptions and ends_program(self.assumptions[x].statement))
+            compiled = code.bodies(bodies[name])
+            throws = all(row.exceptions and {why.kind for why in row.reasons} == {ReturnKind.THROWS} for row in compiled)
+            stops = {x for x in ids if x in self.assumptions and ends_program(self.assumptions[x].statement)}
+            ending = (x for x in ids if x in stops or never and not (throws and x in throwing))
             symbol, unit = (first[1], self.program.canonical(first)[0]) if first in local else (name, None)
             changed = writing.changed(bodies[name])
-            rows.append(BoundaryFunction.of(symbol, source, ids, code.bodies(bodies[name]), tuple(ending), unit,
+            rows.append(BoundaryFunction.of(symbol, source, ids, compiled, tuple(ending), unit,
                                             changed.names, changed.reason))
         return tuple(rows)
 

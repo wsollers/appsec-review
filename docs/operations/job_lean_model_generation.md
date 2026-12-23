@@ -373,7 +373,8 @@ Every row of `boundary_functions` has the result:
 - `never_returns` is true if every way through every compiled version stops at a call that ends the program.
   These are `llvm.trap`, `abort`, `_exit`, `_Exit`, `std::terminate`, and compiled functions that pass the
   same check. `exit` does not count, because it first runs functions that the program registered.
-- `said_to_end` lists the assumptions that say it never returns.
+- `said_to_end` lists the assumptions that say it never returns. A description that starts with `throws` isn't
+  one of them if an exception is the only way out that the code shows.
 - `contradicted` is true if `said_to_end` is not empty and the code can return.
 
 Each entry of `bodies` has the details:
