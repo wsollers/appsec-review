@@ -43,4 +43,29 @@ def ptrEqNegated (p q : Ptr) (s : Site) : M Bool := do pure (!(← ptrEq p q s))
 
 def strlenPlusOne (p : Ptr) (s : Site) : M (BitVec 64) := do pure ((← Libc.strlen p s) + 1)
 
+/-- The neighbour of a number that is nearer to zero, which a rounding mistake would give. -/
+def towardZero : Fp w → Fp w
+  | .bits b => if Fp.mag b = 0 ∨ Fp.infMag w ≤ Fp.mag b then .bits b else .bits (b - 1)
+  | .nan => .nan
+
+def fpMulSub (x y z : Fp w) (s : Site) : M (Fp w) := fpMulAdd x y z.neg s
+
+def fpToSignedPlusOne (n : Nat) (x : Fp w) (s : Site) : M (BitVec n) := do pure ((← fpToSigned n x s) + 1)
+def fpToUnsignedPlusOne (n : Nat) (x : Fp w) (s : Site) : M (BitVec n) := do pure ((← fpToUnsigned n x s) + 1)
+
+def fpToSignedWraps (n : Nat) (x : Fp w) (_ : Site) : M (BitVec n) := pure (BitVec.ofInt n (x.trunc.getD 0))
+def fpToUnsignedWraps (n : Nat) (x : Fp w) (_ : Site) : M (BitVec n) := pure (BitVec.ofInt n (x.trunc.getD 0))
+
+def storeFpNegated (n : Nat) (p : Ptr) (v : Fp (8 * n)) (al : Nat) (s : Site) : M Unit := storeFp n p v.neg al s
+def loadFpNegated (n : Nat) (p : Ptr) (al : Nat) (s : Site) : M (Fp (8 * n)) := do pure (← loadFp n p al s).neg
+
+def printLess (d : Ptr) (n : BitVec 64) (fs : List Libc.Fmt) (dlim : Option Nat) (s : Site) : M (BitVec 32) :=
+  Libc.snprintf d (n - 1) fs dlim s
+
+def printMore (d : Ptr) (fs : List Libc.Fmt) (dlim : Option Nat) (s : Site) : M (BitVec 32) :=
+  Libc.sprintf d (fs ++ [.lit [32#8]]) dlim s
+
+def toTextSpaced (t : Ptr) (n : BitVec 64) (fs : List Libc.Fmt) (s : Site) : M Unit :=
+  StdString.toText t n (.lit [32#8] :: fs) s
+
 end CxxModel.Wrong

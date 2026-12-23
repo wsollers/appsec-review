@@ -15,6 +15,8 @@ from typing import Any
 from appsec_review.lean.extract.debuginfo import NoTypeInfo, Parameter, parameters, pointee, sizeof, strip
 from appsec_review.lean.extract.llir import Function, Layout, Module
 
+from . import floats
+
 SIZES = (0, 1, 2, 3, 4, 5, 7, 8, 9, 12, 15, 16, 17, 20, 24, 31, 32, 33, 40, 48, 63, 64, 65, 80, 100)
 COUNT_WORDS = {"len", "length", "size", "n", "num", "count", "cnt", "cap", "capacity", "bytes", "max", "limit", "sz"}
 INDEX_WORDS = {"idx", "index", "pos", "offset", "off", "i", "j", "slot", "at", "start", "end"}
@@ -50,7 +52,10 @@ class Case:
                 out += [str(at), str(to), str(off)]
         out.append(str(len(self.args)))
         for kind, x, y in self.args:
-            out += ["n"] if kind == "n" else ["i", f"{x:x}"] if kind == "i" else ["p", str(x), str(y)]
+            if kind == "f":
+                out += ["f", str(y), f"{x:x}"]
+            else:
+                out += ["n"] if kind == "n" else ["i", f"{x:x}"] if kind == "i" else ["p", str(x), str(y)]
         return " ".join(out)
 
 
@@ -107,6 +112,7 @@ class Generator:
         self.words = sorted(found | {c + d for c in found for d in (-1, 1)})
         self.small = [w for w in self.words if 0 <= w <= 300]
         self.strings = sorted({s for f in (fn, *related) for s in string_constants(module, f)})
+        self.numbers = floats.constants((fn, *related))
         self.scalars = [p for p in self.params if p.role == "value" and self.is_integer(p.type)]
         self.case = Case()
         self.rng = random.Random(0)
@@ -114,7 +120,7 @@ class Generator:
 
     def is_integer(self, ref: int | None) -> bool:
         _, d = strip(self.m, ref)
-        return bool(d) and d["tag_"] == "DIBasicType"
+        return bool(d) and d["tag_"] == "DIBasicType" and d.get("encoding") != "DW_ATE_float"
 
     def generate(self, count: int) -> list[Case]:
         out = []
@@ -144,6 +150,9 @@ class Generator:
                 self.value(p.type, p.name, scope, lambda v, i=i: slots.__setitem__(i, v), 0)
         self.settle(scope)
         self.case.args = [s if s is not None else ("i", 0, 0) for s in slots]
+        for i, p in enumerate(self.params):
+            if p.llvm.ty in floats.TYPES:
+                self.case.args[i] = ("f", self.case.args[i][1], floats.TYPES[p.llvm.ty][1])
         if self.rng.random() < 0.04:
             self.scramble()
         return self.case
@@ -154,7 +163,8 @@ class Generator:
         if p.llvm.ty[0] == "ptr":
             to = b.links.get(p.offset)
             return ("p", *to) if to else ("n", 0, 0)
-        raw = b.data[p.offset : p.offset + (p.llvm.ty[1] + 7) // 8]
+        width = floats.TYPES[p.llvm.ty][1] if p.llvm.ty in floats.TYPES else p.llvm.ty[1]
+        raw = b.data[p.offset : p.offset + (width + 7) // 8]
         return "i", int.from_bytes(bytes(x or 0 for x in raw), "little"), 0
 
     def scramble(self) -> None:
@@ -267,7 +277,9 @@ class Generator:
         if encoding == "DW_ATE_boolean":
             return rng.randint(0, 1) if self.friendly or rng.random() < 0.9 else rng.choice((2, 255))
         if encoding == "DW_ATE_float":
-            raise NoGenerator("floating-point input")
+            if width not in floats.FORMAT:
+                raise NoGenerator("long double input")
+            return floats.value(rng, width, self.friendly, self.numbers)
         ws = words(name)
         if sizes and ws & (COUNT_WORDS | INDEX_WORDS) and rng.random() < (0.85 if self.friendly else 0.4):
             near = [n for w, n in sizes if (w & ws) - COUNT_WORDS - INDEX_WORDS] or [n for _, n in sizes]

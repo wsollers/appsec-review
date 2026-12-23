@@ -11,6 +11,8 @@ import re
 from collections.abc import Callable, Set
 from dataclasses import dataclass, field
 
+from . import floats
+
 #: Reports of an access outside every live block. A far-off address can hit anything.
 WILD = (
     *("-buffer-overflow", "negative-size-param", "insufficient space", "SEGV"),
@@ -61,6 +63,11 @@ UNOBSERVED = {
 
 UNWATCHED = "reads an indeterminate value inside the installed C++ library, which is built without that check"
 
+ATOMIC = "reads an indeterminate value in an atomic update, which the memory build takes as initialized"
+
+PRINTING = "reads an indeterminate value while printing, which the memory build does not check"
+PRINTED = "prints text that lies in its own output, which no check reports"
+
 UNREADABLE = "the program ended in a way that left no memory to read"
 
 #: Fill byte of native storage that a case leaves indeterminate.
@@ -97,13 +104,15 @@ class Run:
 class Case:
     """What is needed to judge one case besides the two runs. ``private`` buffers are not compared.
 
-    ``unwatched`` tells whether a site lies in code that the memory build does not check."""
+    ``unwatched`` tells why the memory build does not check a site; empty if it does. ``prints`` tells
+    whether a site is a call of the ``printf`` family."""
 
     buffers: int
     private: frozenset[int]
     contracts: Set[str]
     locate: Callable[[tuple[str, int]], tuple[str, int] | None]
-    unwatched: Callable[[tuple[str, int]], bool] = lambda site: False
+    unwatched: Callable[[tuple[str, int]], str] = lambda site: ""
+    prints: Callable[[tuple[str, int]], bool] = lambda site: False
 
 
 @dataclass(frozen=True)
@@ -156,6 +165,10 @@ def parse(line: str) -> tuple[str, Run]:
         if k == "i":
             run.values.append(("i", int(words[at + 1], 16)))
             at += 2
+        elif k == "f":
+            bits = None if words[at + 2] == "nan" else int(words[at + 2], 16)
+            run.values.append((k + words[at + 1], bits))
+            at += 3
         elif k == "p":
             run.values.append(("p", (words[at + 1], int(words[at + 2]))))
             at += 3
@@ -190,7 +203,12 @@ def same_memory(native: Run, model: Run, buffers: int, private: Set[int]) -> str
     if len(native.values) != len(model.values):
         return "different number of results"
     for (nk, nv), (mk, mv) in zip(native.values, model.values, strict=True):
-        if mk == "i" or nk == "i":
+        if mk == nk and mk in ("f32", "f64") and mv is None:
+            if not floats.is_nan(nv, int(mk[1:])):
+                return f"result is a NaN in the model, {nv:#x} in native"
+        elif mk[0] == "f" and (nk, nv) != (mk, mv):
+            return f"result {mk} {mv!r} in the model, {nk} {nv!r} in native"
+        elif mk == "i" or nk == "i":
             if (nk, nv) != (mk, mv):
                 return f"result {mv!r} in the model, {nv!r} in native"
         elif mk == "p":
@@ -225,7 +243,12 @@ def same_memory(native: Run, model: Run, buffers: int, private: Set[int]) -> str
                 if why:
                     return why
                 skip = k + 8
-            if k < skip or b == "pp":
+            if n_nan := floats.nan_bytes(m.data, k):
+                raw = bytes.fromhex(n.data[2 * k : 2 * (k + n_nan)])
+                if not floats.is_nan(int.from_bytes(raw, "little"), 8 * n_nan):
+                    return f"block {name} byte {k} starts a NaN in the model, but not in native"
+                skip = k + n_nan
+            if k < skip or b in ("pp", "nn", "n4", "n8"):
                 continue
             if b == "??":
                 b = FILL  # The native side fills indeterminate storage, so a missed write shows.
@@ -234,9 +257,9 @@ def same_memory(native: Run, model: Run, buffers: int, private: Set[int]) -> str
     return None
 
 
-def same_outcome(a: Run, b: Run) -> bool:
-    """Whether two model runs ended the same way. Module names differ between model variants."""
-    sa, sb = a.site and a.site[1], b.site and b.site[1]
+def same_outcome(a: Run, b: Run, locate: Callable[[tuple[str, int]], tuple[str, int] | None]) -> bool:
+    """Whether two model runs ended the same way. A native report names a line, so sites on one line are equal."""
+    sa, sb = a.site and locate(a.site), b.site and locate(b.site)
     return (a.status, a.detail, a.values, a.regions, a.kind, sa) == (b.status, b.detail, b.values, b.regions, b.kind, sb)
 
 
@@ -284,7 +307,7 @@ def report_location(report: dict, contracts: Set[str]) -> tuple[str, int] | None
     frames = report.get("frames", [])
     inner = max((i + 1 for i, f in enumerate(frames) if f[0] in contracts), default=0)
     for _, file, line in frames[inner:]:
-        if file and "compiler-rt" not in file and not file.endswith("native_runtime.cpp") and file != "??":
+        if file and line and "compiler-rt" not in file and not file.endswith("native_runtime.cpp") and file != "??":
             return file, line
     return None
 
@@ -348,12 +371,12 @@ def judge_load(model: Run, memory: Run | None, case: Case) -> Verdict:
         there = report_location(memory.report, case.contracts)
         if there == here:
             return Verdict("error", model.kind)
-        if case.unwatched(model.site):
-            return Verdict("inconclusive", UNWATCHED)
+        if why := case.unwatched(model.site):
+            return Verdict("inconclusive", why)
         return Verdict("mismatch", f"indeterminate value read at {here} in the model, at {there} in native")
     if memory is not None and memory.status in ("ok", "threw"):
-        if case.unwatched(model.site):
-            return Verdict("inconclusive", UNWATCHED)
+        if why := case.unwatched(model.site):
+            return Verdict("inconclusive", why)
         return Verdict("mismatch", f"model reads an indeterminate value at {here}, native does not")
     return Verdict("inconclusive", UNOBSERVED[model.kind])
 
@@ -392,5 +415,7 @@ def judge_error(native: Run, model: Run, relaxed: Run | None, case: Case) -> Ver
         # The model checks bounds first and the sanitizer checks overlap first; the call breaks both.
         if report_location(native.report, case.contracts) == case.locate(model.site):
             return Verdict("error", f"{kind}, reported as overlap")
+    if kind == "overlap" and case.prints(model.site):
+        return Verdict("inconclusive", PRINTED)
     said = _said(native.report) if native.status == "report" else "no error"
     return Verdict("mismatch", f"model reports {kind} at {case.locate(model.site)}, native reports {said!r}")

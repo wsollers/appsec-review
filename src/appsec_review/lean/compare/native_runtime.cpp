@@ -40,12 +40,14 @@
 union LxValue {
   uint64_t i;
   void *p;
+  double d;
+  float f;
 };
 
 struct LxFunction {
   const char *name;
   void (*call)(const LxValue *, LxValue *);
-  const char *result;  // one letter per returned register: 'i' integer, 'p' pointer
+  const char *result;  // one letter per returned register: 'i' integer, 'p' pointer, 'd' double, 'f' float
 };
 
 static void bad(const char *why);
@@ -340,7 +342,8 @@ static void run_case() {
   g_cur = arg_text;
   for (int i = 0; i < nargs; i++) {
     char kind = *word();
-    if (kind == 'i') args[i].i = number(16);
+    if (kind == 'f') number();
+    if (kind == 'i' || kind == 'f') args[i].i = number(16);
     else if (kind == 'p') {
       uint64_t b = number();
       args[i].p = reference(b, integer());
@@ -369,6 +372,7 @@ static void run_case() {
       int64_t off = 0;
       void *p = result[k].p;
       if (f.result[k] == 'i') put(" i %llx", static_cast<unsigned long long>(result[k].i));
+      else if (f.result[k] != 'p') put(" f %d %llx", f.result[k] == 'd' ? 64 : 32, static_cast<unsigned long long>(result[k].i));
       else if (!p) put(" n");
       else if (int r = region_of(reinterpret_cast<uintptr_t>(p), &off); r < 0) put(" x");
       else put(" p %d %lld", r, static_cast<long long>(off));

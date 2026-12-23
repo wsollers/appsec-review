@@ -85,8 +85,8 @@ def showPtr : Ptr → String
 def showVal : Val → String
   | .unit => "u"
   | .int _ v => "i " ++ String.ofList (Nat.toDigits 16 v.toNat)
-  | .fp _ (.bits b) => "f " ++ String.ofList (Nat.toDigits 16 b.toNat)
-  | .fp _ .nan => "f nan"
+  | .fp w (.bits b) => s!"f {w} " ++ String.ofList (Nat.toDigits 16 b.toNat)
+  | .fp w .nan => s!"f {w} nan"
   | .ptr p => showPtr p
 
 def showBlock (i : Nat) (b : Block) : String := Id.run do

@@ -9,9 +9,12 @@ from appsec_review.lean.extract.leanprint import LeanModule
 from appsec_review.lean.extract.llir import Function, Layout, Type
 from appsec_review.lean.extract.translate import Translated
 
+from . import floats
 from .inputs import NoGenerator
 
 REGISTER_ARGUMENTS = 6
+#: Types that fill a returned register, so that a plain structure of them is returned the same way.
+WHOLE = (("ptr",), ("int", 64), ("float", "double"))
 
 
 @dataclass(frozen=True)
@@ -25,9 +28,16 @@ class Entry:
 def c_type(ty: Type, signed: bool) -> str:
     if ty == ("ptr",):
         return "void *"
+    if ty in floats.TYPES:
+        return floats.TYPES[ty][0]
     if ty[0] == "int" and ty[1] in (1, 8, 16, 32, 64):
         return "bool" if ty[1] == 1 else f"{'' if signed else 'u'}int{ty[1]}_t"
     raise NoGenerator(f"argument or result of type {ty[0]}")
+
+
+def member(ty: Type) -> str:
+    """The member of ``LxValue`` that holds a value of this type, and its letter in the result."""
+    return "p" if ty == ("ptr",) else floats.TYPES[ty][2] if ty in floats.TYPES else "i"
 
 
 def results(ret: Type, module_expand: Callable[[Type], Type]) -> list[Type]:
@@ -36,8 +46,8 @@ def results(ret: Type, module_expand: Callable[[Type], Type]) -> list[Type]:
     if ty == ("void",):
         return []
     if ty[0] == "struct":
-        pieces = [module_expand(t) for t in ty[1]]
-        if not 1 <= len(pieces) <= 2 or any(p != ("ptr",) and p != ("int", 64) for p in pieces):
+        pieces = [module_expand(t) for t in ty[2]]
+        if not 1 <= len(pieces) <= 2 or any(p not in WHOLE for p in pieces):
             raise NoGenerator("result is returned in several registers of mixed size")
         return pieces
     return [ty]
@@ -57,12 +67,12 @@ def native_shim(n: int, fn: Function, layout: Layout) -> tuple[str, str]:
             params.append(f"struct Lx{n}_{i}")
             args.append(f"*static_cast<Lx{n}_{i} *>(a[{i}].p)")
             continue
-        integer_registers += 1
+        integer_registers += ty not in floats.TYPES
         if p.name and ".coerce" in p.name and integer_registers > REGISTER_ARGUMENTS:
             raise NoGenerator("structure passed partly on the stack")
         c = c_type(ty, "signext" in p.attrs)
         params.append(c)
-        args.append(f"a[{i}].p" if ty == ("ptr",) else f"(a[{i}].i & 1) != 0" if c == "bool" else f"{c}(a[{i}].i)")
+        args.append(f"a[{i}].{member(ty)}" if member(ty) != "i" else f"(a[{i}].i & 1) != 0" if c == "bool" else f"{c}(a[{i}].i)")
     out = results(fn.ret, expand)
     lines = [
         f"struct alignas({p.attrs.get('align', 8)}) Lx{n}_{i} {{ char bytes[{layout.size(p.attrs['byval'])}]; }};"
@@ -83,12 +93,12 @@ def native_shim(n: int, fn: Function, layout: Layout) -> tuple[str, str]:
     if not out:
         lines.append(f"  {call};")
     elif len(out) == 1:
-        lines.append(f"  r[0].{'p' if out[0] == ('ptr',) else 'i'} = {call};")
+        lines.append(f"  r[0].{member(out[0])} = {call};")
     else:
         lines.append(f"  LxR{n} v = {call};")
-        lines += [f"  r[{k}].{'p' if t == ('ptr',) else 'i'} = v.v{k};" for k, t in enumerate(out)]
+        lines += [f"  r[{k}].{member(t)} = v.v{k};" for k, t in enumerate(out)]
     lines.append("}")
-    shape = "".join("p" if t == ("ptr",) else "i" for t in out)
+    shape = "".join(map(member, out))
     return "\n".join(lines), f'{{"{symbol}", lx_c{n}, "{shape}"}}'
 
 
@@ -111,6 +121,9 @@ def lean_driver(entries: Sequence[Entry], imports: Sequence[str], fuel: int, lim
             if ty == "p":
                 names.append(f".ptr x{i}")
                 args.append(f"x{i}")
+            elif ty[0] == "f":
+                names.append(f".fp {ty[1:]} x{i}")
+                args.append(f"x{i}")
             else:
                 names.append(f".int _ x{i}")
                 args.append(f"(BitVec.getLsbD x{i} 0)" if ty == "b" else f"(BitVec.setWidth {ty[1:]} x{i})")
@@ -120,7 +133,7 @@ def lean_driver(entries: Sequence[Entry], imports: Sequence[str], fuel: int, lim
         shown = []
         for k, ty in enumerate(parts):
             v = "r" if len(parts) == 1 else f"r.{k + 1}"
-            shown.append(f".ptr {v}" if ty == "p" else f".int 1 (b2i 1 {v})" if ty == "b" else f".int {ty[1:]} {v}")
+            shown.append(f".ptr {v}" if ty == "p" else f".fp {ty[1:]} {v}" if ty[0] == "f" else f".int 1 (b2i 1 {v})" if ty == "b" else f".int {ty[1:]} {v}")
         out.append(f"  | {n}, [{', '.join(names)}] => do")
         out.append(f"    let {'r' if parts else '_'} ← {' '.join([head, *args])}")
         out.append(f"    pure [{', '.join(shown)}]")

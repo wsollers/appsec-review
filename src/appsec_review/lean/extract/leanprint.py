@@ -91,7 +91,8 @@ class Printer:
 class LeanModule:
     """``sites`` maps each site number to the debug location the statement came from.
 
-    ``inside_library`` holds the sites of calls into the installed C++ library."""
+    ``inside_library`` holds the sites of calls into the installed C++ library, and ``prints`` those of
+    calls of the ``printf`` family."""
 
     name: str
     text: str
@@ -99,6 +100,7 @@ class LeanModule:
     needs_fuel: bool
     needs_ext: bool
     inside_library: frozenset[int] = frozenset()
+    prints: frozenset[int] = frozenset()
 
 
 def lean_type(ty: Ty) -> str:
@@ -150,6 +152,7 @@ class _FunctionPrinter:
         self.sites: list[int | None] = []
         self.site_of: dict[int, int] = {}
         self.inside_library: set[int] = set()
+        self.prints: set[int] = set()
         self.joints = f.program.joints
         self.names: dict[str, str] = {}
         self.live: dict[str, list[tuple[str, Ty]]] = {}
@@ -295,6 +298,8 @@ class _FunctionPrinter:
             self.sites.append(s.dbg)
             if s.op.startswith("StdString."):
                 self.inside_library.add(k)
+            if s.op in ("Libc.sprintf", "Libc.snprintf"):
+                self.prints.add(k)
         return f"(site {k})"
 
     def action(self, s: S) -> str:
@@ -440,7 +445,7 @@ class _FunctionPrinter:
             data = ", ".join(str(b) for b in g.data)
             rows.append(f"  ({lean_string(g.name)}, Block.ofNats {g.align} [{data}])")
         lines += [",\n".join(rows) + "]" if rows else "]", "", f"end {self.module}", ""]
-        return LeanModule(self.module, "\n".join(lines), self.sites, fuel, ext, frozenset(self.inside_library))
+        return LeanModule(self.module, "\n".join(lines), self.sites, fuel, ext, frozenset(self.inside_library), frozenset(self.prints))
 
     def packed(self, j: Joint) -> str:
         tys = [lean_type(t) for _, t in j.params]
