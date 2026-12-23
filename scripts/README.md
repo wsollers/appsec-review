@@ -64,6 +64,13 @@ Platform: the review host runs Linux Docker in WSL. The stack and review twins t
 `-Distro`) to re-run the bash script inside WSL; without it they run `ops.py` with a local Python.
 `compile-codeql-queries.ps1` always delegates to WSL on Windows. `render-report.ps1` runs natively.
 
+## Lean model coverage
+
+`scripts/lean-blocked-functions.py` counts which C++ features stop a target's own functions from getting a
+Lean model, for one saved capture. A function that calls one without a model is counted under what stops
+the callee. `--list` takes a function list such as `data/lean/ddnet/udp-functions-20.2.1.json`; `--under`
+takes a source path instead. `--json` names the function that contains each blocker. It compiles nothing.
+
 ## Dagster stack
 
 Logic: `deploy/dagster/bin/ops.py`. Details:
