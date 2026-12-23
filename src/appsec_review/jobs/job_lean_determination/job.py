@@ -102,8 +102,7 @@ def _sources(rows: Iterable[DeterminationResult | FactProof], inputs: Inputs, se
     for earlier in inputs.rounds:
         known.update(getattr(earlier.bundle, "sources", {}))
     known.update(search.sources)
-    return {row.proof.proof_source_sha256: known[row.proof.proof_source_sha256]
-            for row in rows if row.proof is not None}
+    return {key: known[key] for row in rows if row.proof is not None for key in row.proof.source_sha256s}
 
 
 def _claim_row(case: Case) -> ClaimRow:
@@ -244,7 +243,8 @@ def _validate_output(context: JobContext, result: Mapping[str, Any] | None) -> N
         raise ValueError("the round items and the results do not match")
     if {row.proof for row in items.facts} != set(proofs) or {row.statement for row in items.facts} != set(statements):
         raise ValueError("the round items and the records about facts do not match")
-    named = {row.proof.proof_source_sha256 for row in (*results.values(), *proofs.values()) if row.proof is not None}
+    named = {key for row in (*results.values(), *proofs.values()) if row.proof is not None
+             for key in row.proof.source_sha256s}
     if named != {path.stem for path in context.output_dir(LEAN_PROOF_SOURCE).glob("*.lean")}:
         raise ValueError("the published proofs are not those that the records name")
 

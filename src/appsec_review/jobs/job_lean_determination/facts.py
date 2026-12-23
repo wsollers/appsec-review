@@ -29,7 +29,7 @@ from appsec_review.storage.shared import PublicationThreadPoolExecutor
 from .decide import Store, common_folder, not_modeled
 from .inputs import EarlierRound, Ground, Inputs, connected
 from .measure import Meter, Preparation
-from .proving import Attempt, KnownProof
+from .proving import Attempt, KnownProof, single_source
 from .records import FactRow, LeanUse, Step, StepKind, StepResult
 
 _NOTHING = Cost(cost_microusd=0)
@@ -88,7 +88,7 @@ class Fact:
                          () if self.kept or self.planned is None else self.planned.changes, None, None, previous,
                          self.record.ref, self.cost)
         return FactRow(self.ground.contract_id, self.statement.ref, self.record.ref,
-                       self.record.problem(self.ground.state.checker), item,
+                       self.record.problem(self.ground.state.checker, self.ground.state.proof_library_sha256), item,
                        sum((row.lean for row in self.steps), LeanUse()), tuple(self.steps))
 
 
@@ -221,7 +221,9 @@ def fact_folder(fact: Fact) -> str:
 
 
 def _with_facts(ground: Ground, records: Iterable[FactProof]) -> Ground:
-    return replace(ground, state=replace(ground.state, facts=index_facts(records, ground.state.checker)))
+    state = ground.state
+    return replace(ground, state=replace(
+        state, facts=index_facts(records, state.checker, state.proof_library_sha256)))
 
 
 def _look_back(fact: Fact, earlier: EarlierRound) -> None:
@@ -232,7 +234,7 @@ def _look_back(fact: Fact, earlier: EarlierRound) -> None:
     if fact.planned is None or fact.kept:
         return
     before = next((row for row in earlier.bundle.fact_proofs if row.ref == fact.planned.previous), None)
-    source = earlier.bundle.sources.get(before.proof.proof_source_sha256) if before and before.proof else None
+    source = single_source(before.proof, earlier.bundle.sources) if before and before.proof else None
     if source is not None:
         proved = next((row for row in earlier.bundle.fact_statements if row.ref == before.statement), None)
         fact.known = (KnownProof(before.proof.theorem, source, proved and proved.statement_sha256),)

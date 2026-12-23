@@ -719,7 +719,7 @@ def _lean_decisions(unit: UnitContext) -> dict[str, Any]:
 
 
 def _shown(report: Mapping[str, Any], assembled: Mapping[str, Any]) -> Mapping[str, Any]:
-    return with_decisions(report, assembled, "claim_id", ("findings", "verification_backlog"), ("withheld",))
+    return with_decisions(report, assembled, "claim_id", "state", ("findings", "verification_backlog"), ("withheld",))
 
 
 def _validate(context: Any, _result: Any) -> None:

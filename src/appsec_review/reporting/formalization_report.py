@@ -328,7 +328,7 @@ def render(result: Mapping[str, Any]) -> str:
         lines += [f"- {row['list_id']}, {row['run_id']}: {row['no_result']}" for row in result["no_result"]]
     if result.get("exposures"):
         lines += ["", "## Who saw a list before the pipeline ran", ""]
-        lines += [f"- {row['list_id']}, {row['date']}: {row['who']} {row['saw']}" for row in result["exposures"]]
+        lines += [f"- {'all lists' if row['list_id'] == 'all' else row['list_id']}, {row['date']}: {row['who']} {row['saw']}" for row in result["exposures"]]
     return "\n".join(lines).rstrip() + "\n"
 
 
