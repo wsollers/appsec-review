@@ -33,7 +33,7 @@ from .calls import Entry, lean_driver, native_shims, native_symbols
 from .controls import choose, counting_printer
 from .inputs import Case as Input
 from .inputs import Generator, NoGenerator
-from .judge import Case, Run, Verdict, judge, native_kind, parse, same_outcome
+from .judge import Case, Run, Verdict, judge, native_kind, parse, same_outcome, visible
 
 #: A constant or function in the text of a model. Names of other shapes are not compared by address.
 NAMED = re.compile(r'\.(glob|code) "([\w.$@%/+-]+)"')
@@ -542,7 +542,8 @@ class Comparer:
                 if v.result in ("value", "error") and (w == "mismatch" or endless):
                     detected[k] = verdict(k).why
                 elif other:
-                    (unseen if w == "inconclusive" else differs).add(k)
+                    shown = [visible(model.get(cid, missing), model.get(cid + "~")) for cid in (f"{n}.{i}.0", f"{n}.{i}.{k}")]
+                    (unseen if w == "inconclusive" or same_outcome(*shown) else differs).add(k)
         for k, (name, m) in enumerate(p.variants, 1):
             if m.name in rejected:
                 r.controls.append(ControlResult(name, False, True, "Lean rejected the wrong model"))
