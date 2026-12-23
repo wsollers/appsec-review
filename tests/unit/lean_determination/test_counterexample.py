@@ -319,6 +319,26 @@ def test_a_failure_the_native_code_does_not_show_is_not_as_claimed(tmp_path: Pat
     assert result.disagreements
 
 
+def test_a_read_no_build_can_check_is_not_counted_as_a_disagreement(tmp_path: Path) -> None:
+    def undefined(far: bool, room: int, n: int) -> tuple[bool, bool, str]:
+        allowed, holds, outcome = careful(far, room, n)
+        return allowed, holds and n > 0, outcome if n else "ub uninitRead {tag} {site}"
+
+    def quiet(symbol: str, room: int, n: int) -> Run:
+        return replace(native(symbol, room, n), memory=Run("ok"))
+
+    seen = []
+    for name, inside in (("target", False), ("library", True)):
+        asked = question(tmp_path / name, lean=undefined, native=quiet)
+        module = asked.comparer.library.module((UNIT, "item"))
+        if inside:
+            object.__setattr__(module, "inside_library", frozenset(range(len(module.sites))))
+        result = search(asked, FEW)
+        assert result.failing and not result.as_claimed
+        seen.append(bool(result.disagreements))
+    assert seen == [True, False]
+
+
 def stopped(*_: object) -> Run:
     raise RuntimeError("the native address build answered 3 of 60 cases.")
 
