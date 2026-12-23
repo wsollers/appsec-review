@@ -259,10 +259,10 @@ def test_a_step_in_a_tree_uses_whole_nodes(size: int, offset: int, listed: list[
 
 COMPARED = """
 %struct.Name = type {{ [8 x i8], [8 x i8] }}
-define dso_local i32 @f(ptr noundef %q) {{
+define dso_local i32 @f() {{
   %x = alloca %struct.Name, align 8
   %p = getelementptr inbounds %struct.Name, ptr %x, i32 0, i32 0
-  %r = call i32 @strncmp(ptr noundef %p, ptr noundef %q, i64 noundef {n})
+  %r = call i32 @strncmp(ptr noundef %p, ptr noundef %p, i64 noundef {n})
   ret i32 %r
 }}
 declare i32 @strncmp(ptr noundef, ptr noundef, i64 noundef)
