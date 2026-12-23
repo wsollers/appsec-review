@@ -512,3 +512,70 @@ def test_callee_that_leaves_the_model_counts_too() -> None:
                                                        for row in scene.manifest.functions))
     question = replace(scene, manifest=manifest).question(NO_UB)
     assert [(row.symbol, row.callers) for row in question.outside] == [("recv", ("read_u16",))]
+
+
+ADDRESS = "ptr to a copy of %struct.Address"
+
+
+def by_value(text: str, compiled: str = f"i32 (i32, {ADDRESS}, ptr)") -> Outside:
+    return described("connect_to", text, compiled)
+
+
+@pytest.mark.parametrize(("compiled", "kinds", "copies"), [
+    (f"i32 ({ADDRESS})", ["Ptr"], ("arg1",)),
+    (f"i32 (i32, {ADDRESS}, ptr)", ["BitVec 32", "Ptr", "Ptr"], ("arg2",)),
+    (f"void ({ADDRESS}, {ADDRESS})", ["Ptr", "Ptr"], ("arg1", "arg2")),
+    ("i32 (ptr to a copy of %class.std::pair<int, std::array<char, 8>>, i8)", ["Ptr", "BitVec 8"], ("arg1",)),
+    ("i32 (ptr to a copy of %struct.(anonymous namespace)::Address, i8)", ["Ptr", "BitVec 8"], ("arg1",)),
+    ("i32 (ptr, ptr)", ["Ptr", "Ptr"], ())])
+def test_a_structure_passed_by_value_is_the_address_of_a_copy(compiled: str, kinds: list[str],
+                                                             copies: tuple[str, ...]) -> None:
+    signature = Signature.of("connect_to", compiled)
+    assert [kind for _, kind in signature.parameters] == kinds and signature.copies == copies
+
+
+@pytest.mark.parametrize("compiled", [
+    "i32 (ptr to a copy of %struct.Less<(a<b)>, i32)", "i32 (ptr to a copy of %struct.Address, x86_fp80)",
+    "i32 (ptr to a copy of %class.anon<&T::operator->>, i32)", "i32 (ptr to a copy of {i32, i64})", "i32 ({ptr, i64})"])
+def test_types_that_cannot_be_told_apart_are_refused(compiled: str) -> None:
+    with pytest.raises(ExpressionError):
+        Signature.of("connect_to", compiled)
+
+
+def test_a_call_with_a_structure_has_to_pass_what_is_required_of_the_copy() -> None:
+    scene = calling("returns or ends; requires readable(arg1, 24) ∧ initialized(arg1, 20); creates; ensures result.toInt ≥ -1",
+                    f"i32 ({ADDRESS})", "connect_to")
+    source, row = scene.statement(NO_UB).source, claim(Target())
+    assert "readable' mem' arg1 (24 : Int)" in definition(source, "Covered0")
+    assert "[.ptr arg1]" in definition(source, "Outside0")
+    lines = "\n".join(scene.reading(row, scene.frozen(row)).lines)
+    assert "arg1 is the address of a structure passed by value: a copy that only this call has. It ends with the call" in lines
+
+
+@pytest.mark.parametrize("text", [
+    "returns; ensures u32(arg3) = old(u32(arg2 + 4))", "returns; changes arg3, u32(arg2)",
+    "returns; requires u32(arg2) = 1 → readable(arg3, 4)", "returns; releases ptr(arg2 + 8)"])
+def test_what_the_copy_held_when_the_call_was_made_can_be_named(text: str) -> None:
+    assert by_value(text).signature.copies == ("arg2",)
+
+
+@pytest.mark.parametrize(("word", "text"), [
+    ("ensures", "returns; ensures readable(arg2, 24)"), ("ensures", "returns; ensures ptr(arg3) = arg2"),
+    ("ensures", "returns; ensures ptr(arg3) = arg2 + 8"), ("ensures", "returns; ensures u32(arg2) = 0"),
+    ("ensures", "returns; ensures result.toInt = 0 ∨ distance(arg2, ptr(arg3)) = 8"),
+    ("changes", "returns; changes arg2, 24"), ("changes", "returns; changes arg2 + 8, 4 if arg1.toInt > 0"),
+    ("releases", "returns; releases arg2")])
+def test_nothing_can_say_that_the_copy_outlives_the_call(word: str, text: str) -> None:
+    with pytest.raises(ExpressionError, match=rf"{word}: arg2 is the address of a copy"):
+        by_value(text)
+
+
+def test_a_result_is_never_the_copy() -> None:
+    with pytest.raises(ExpressionError, match="ensures: arg1 is the address of a copy"):
+        by_value("returns; ensures result = arg1", f"ptr ({ADDRESS})")
+
+
+def test_no_format_prints_a_whole_structure() -> None:
+    with pytest.raises(ExpressionError, match="arg2 is a whole structure"):
+        described("printf", "returns; format arg1", f"i32 (ptr, {ADDRESS})", " It takes 1 fixed argument and then a variable "
+                  "number of others.")
