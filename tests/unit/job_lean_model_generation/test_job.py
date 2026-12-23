@@ -78,6 +78,18 @@ def test_first_round_publishes_every_document_and_the_build_the_models_came_from
     assert manifest_of(got).lean_toolchain == fakes.LEAN
 
 
+def test_nested_calls_are_named_and_need_enough_stack(bench: Bench) -> None:
+    files = {"a.c": "even call odd\nodd call even\nlow and 1\nstart call even\n"}
+    got = bench.run({NAME: bench.contract(files, ("start", "low"))}, files)
+
+    rows, said = functions_of(got), {a.assumption_id: a.statement for a in manifest_of(got).generated_assumptions}
+    asked = {name: [said[a] for a in row.assumption_ids if a.startswith("model:nested-calls:")] for name, row in rows.items()}
+    assert asked["low"] == [] and all(len(asked[name]) == 1 for name in ("start", "even", "odd"))
+    assert asked["start"][0].startswith("While start runs, the thread has enough stack") and "even, odd" in asked["start"][0]
+    assert [p.source_type for p in rows["start"].parameters if p.name == "fuel"] == [
+        "limit on loop iterations and on how deep calls nest"]
+
+
 def test_unchanged_code_keeps_every_record_of_the_previous_round(bench: Bench) -> None:
     contract = bench.contract()
     first = bench.run({NAME: contract})

@@ -124,6 +124,10 @@ class Library:
         visit(key)
         return order
 
+    def recursive(self, key: Key) -> list[Key]:
+        """The functions in its closure that can call themselves, directly or through others."""
+        return [k for k in self.closure(key) if self.cycle(k)]
+
     def externals(self, key: Key) -> dict[str, str]:
         """Functions without a body that the model can call only through a named assumption."""
         out: dict[str, str] = {}
