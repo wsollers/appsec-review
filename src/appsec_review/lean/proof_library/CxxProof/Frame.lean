@@ -18,7 +18,7 @@ open CxxModel
 
 /-! ## Definitions -/
 
-/-- The number of a block, or -1 for global storage. A new block gets `m.dyn.size`. -/
+/-- The number of a block, or -1 for global storage. Tells blocks apart. -/
 def rank : BlockId → Int
   | .dyn n => n
   | _ => -1
@@ -26,7 +26,7 @@ def rank : BlockId → Int
 /-- `m` has the block `b`. -/
 def Old (m : Mem) (b : BlockId) : Prop := m.block? b ≠ none
 
-/-- The byte at offset `i` of the block `b`, and `.undef` outside it. -/
+/-- The byte at offset `i` of the block `b`, `.undef` outside it. -/
 def byteAt (m : Mem) (b : BlockId) (i : Int) : Byte :=
   match m.block? b with
   | some bl => if i < 0 then .undef else bl.data.getD i.toNat .undef
@@ -54,8 +54,8 @@ structure Nums (m : Mem) (b : BlockId) (o : Int) (k : Nat) : Prop where
 @[reducible] def outside (b : BlockId) (o : Int) (k : Nat) : BlockId → Int → Prop :=
   fun b' i => b' ≠ b ∨ i < o ∨ o + k ≤ i
 
-/-- The blocks of `m` are still there in `m'`, and each byte `i` of a block `b` with `P b i` is the
-same. The other properties of `b` are the same if `P b i` holds for any `i`. -/
+/-- The bytes described by `P` are the same in both memories, as are kind, size, alignment and life of their
+blocks. It says nothing about blocks that `m` does not have. -/
 structure Same (P : BlockId → Int → Prop) (m m' : Mem) : Prop where
   block : ∀ b i bl, P b i → m.block? b = some bl → ∃ bl', m'.block? b = some bl' ∧
     { bl' with data := #[] } = { bl with data := #[] } ∧ bl'.data.size = bl.data.size
@@ -72,8 +72,8 @@ theorem length_ptrBytes : (ptrBytes p).length = 8 := by cases p <;> simp [ptrByt
 
 theorem ne_of_rank (h : rank b ≠ rank c) : b ≠ c := fun e => h (e ▸ rfl)
 
-/-- Closes the side conditions of the rules: ranges and alignment by `omega` or `cxx_num`, different
-blocks by a hypothesis `b ≠ c` or by their `rank`. -/
+/-- Closes side conditions: ranges and alignment by `omega` or `cxx_num`, different blocks by a hypothesis `b
+≠ c` or by `rank`. -/
 scoped syntax "cxx_side" : tactic
 macro_rules
   | `(tactic| cxx_side) => `(tactic| (
@@ -208,7 +208,7 @@ theorem Old.rank (h : Old m b) : rank b < m.dyn.size := by
   | glob g => simp only [CxxProof.rank]; omega
   | code g => simp [Old, Mem.block?] at h
 
-/-- A block that the claim describes: turns what is known about it into `Blk`. -/
+/-- Turns what a claim says about a block into `Blk`. -/
 theorem Blk.of {m : Mem} {bl : Block} (h : m.block? b = some bl) (hl : bl.live = true) :
     Blk m b bl.kind bl.align bl.data.size := ⟨bl, h, hl, rfl, rfl, rfl⟩
 
@@ -221,7 +221,7 @@ theorem size_push (m : Mem) (bl : Block) : m.dyn.size < (m.push bl).2.dyn.size :
 theorem Blk.old (h : Blk m b K A n) : Old m b := by obtain ⟨bl, h, _⟩ := h; exact old_of h
 theorem Local.old (h : Local m b A n) : Old m b := by obtain ⟨bl, h, _⟩ := h; exact old_of h
 
-/-- The number of a block that exists is below `m.dyn.size`. Put it into the context for `omega`. -/
+/-- Put this into the context for each block of a parameter: `cxx_side` uses it to tell blocks apart. -/
 theorem Blk.rank (h : Blk m b K A n) : rank b < m.dyn.size := h.old.rank
 @[inherit_doc Blk.rank]
 theorem Local.rank (h : Local m b A n) : CxxProof.rank b < m.dyn.size := h.old.rank
@@ -240,8 +240,7 @@ theorem Same.old (s : Same P m m') (hp : P b i) (h : Old m b) : Old m' b := by
   | none => exact absurd hb h
   | some bl => obtain ⟨bl', h', _⟩ := s.block b i bl hp hb; exact old_of h'
 
-/-- Two steps after another. What stays the same is `P`, which has to be left alone by both steps. A
-block that did not exist in `m` is no concern. -/
+/-- Two steps after another. `P` has to be left alone by both. -/
 theorem Same.trans {P P1 P2} {m m1 m2 : Mem} (s : Same P1 m m1) (s' : Same P2 m1 m2)
     (h1 : ∀ b i, rank b < m.dyn.size → P b i → P1 b i := by cxx_side)
     (h2 : ∀ b i, rank b < m.dyn.size → P b i → P2 b i := by cxx_side) : Same P m m2 := by
@@ -254,7 +253,7 @@ theorem Same.trans {P P1 P2} {m m1 m2 : Mem} (s : Same P1 m m1) (s' : Same P2 m1
   · have hr := ho.rank
     rw [s'.byte b i (h2 b i hr hp) (s.old (h1 b i hr hp) ho), s.byte b i (h1 b i hr hp) ho]
 
-/-- States less than is known. -/
+/- States less than is known. -/
 theorem Same.mono {P P1} {m m' : Mem} (s : Same P1 m m')
     (h : ∀ b i, rank b < m.dyn.size → P b i → P1 b i := by cxx_side) : Same P m m' :=
   s.trans (Same.refl P m') h fun _ _ _ hp => hp
@@ -270,14 +269,14 @@ theorem same_push (m : Mem) (bl : Block) : Quiet m (m.push bl).2 := by
     fun b _ _ hb => byteAt_congr (h b hb), ?_, rfl, rfl⟩
   simp [Mem.push]
 
-/-- For an operation that changes one block as a whole. -/
+/- For an operation that changes one block as a whole. -/
 theorem same_modify (m : Mem) (b : BlockId) (f : Block → Block) :
     Same (fun b' _ => b' ≠ b) m (m.modifyBlock b f) := by
   refine ⟨fun b' _ bl hb h => ⟨bl, by rw [block_modify, ite_eq_right hb, h], rfl, rfl⟩,
     fun b' _ hb _ => byteAt_congr (by rw [block_modify, ite_eq_right hb]), Nat.le_of_eq (size_modify ..).symm, ?_, ?_⟩ <;>
     cases b <;> rfl
 
-/-- A write leaves all bytes outside its range alone, also those of the same block. -/
+/- A write leaves all bytes outside its range alone, also those of the same block. -/
 theorem same_write (m : Mem) (b : BlockId) (o : Nat) (xs : List Byte) :
     Same (outside b o xs.length) m (m.write b o xs) := by
   refine ⟨fun b' i bl _ h => ?_, fun b' i hp _ => ?_, Nat.le_of_eq (size_modify ..).symm, ?_, ?_⟩
@@ -304,8 +303,7 @@ theorem Blk.same_at {P} (h : Blk m b K A n) (s : Same P m m') (hp : P b i) : Blk
   have a1 := congrArg Block.live e2; have a2 := congrArg Block.kind e2; have a3 := congrArg Block.align e2
   exact ⟨bl', e1, a1.trans h2, a2.trans h3, a3.trans h4, e3.trans h5⟩
 
-/-- Carries a fact about a block over a step. The step may change bytes of the block: the condition is
-about the offset -1, which no write touches. -/
+/-- Carries a fact over a step that leaves its bytes alone. `cxx_keep` does this for many facts. -/
 theorem Blk.same {P} (h : Blk m b K A n) (s : Same P m m') (hp : P b (-1) := by cxx_side) :
     Blk m' b K A n := h.same_at s hp
 
@@ -317,13 +315,13 @@ theorem Local.same {P} (h : Local m b A n) (s : Same P m m') (hp : P b (-1) := b
   have a2 := congrArg Block.kind e2; have a3 := congrArg Block.align e2
   exact ⟨bl', e1, a2.trans h3, a3.trans h4, e3.trans h5⟩
 
-/-- Carries known bytes over a step that does not write to them. -/
+@[inherit_doc Blk.same]
 theorem Has.same {P} (h : Has m b o xs) (s : Same P m m')
     (hp : ∀ i, o ≤ i → i < o + xs.length → P b i := by cxx_side) : Has m' b o xs :=
   ⟨fun hx => s.old (hp o (by omega) (by omega)) (h.old hx), fun i hi => by
     rw [s.byte b _ (hp _ (by omega) (by omega)) (h.old (by omega))]; exact h.byte i hi⟩
 
-/-- Carries initialized bytes over a step that does not write to them. -/
+@[inherit_doc Blk.same]
 theorem Nums.same {P} (h : Nums m b o k) (s : Same P m m')
     (hp : ∀ i, o ≤ i → i < o + k → P b i := by cxx_side) : Nums m' b o k :=
   ⟨fun hx => s.old (hp o (by omega) (by omega)) (h.old hx), fun i hi => by
@@ -331,10 +329,10 @@ theorem Nums.same {P} (h : Nums m b o k) (s : Same P m m')
 
 /-! ## Bytes -/
 
-/-- Writes the offset in another way. -/
+/-- Writes the offset or range in another way. -/
 theorem Has.at (h : Has m b o xs) (e : o' = o := by omega) : Has m b o' xs := e ▸ h
 
-/-- Writes the range in another way. -/
+@[inherit_doc Has.at]
 theorem Nums.at {k k' : Nat} (h : Nums m b o k) (e : o' = o := by omega) (e' : k' = k := by omega) : Nums m b o' k' :=
   e ▸ e' ▸ h
 
@@ -345,7 +343,7 @@ theorem Nums.sub {k k' : Nat} (h : Nums m b o k) (h0 : o ≤ o' := by omega) (h1
     have := h.byte (o' - o + i).toNat (by omega)
     rwa [show o + ((o' - o + i).toNat : Int) = o' + i by omega] at this⟩
 
-/-- Two initialized ranges, one after the other. -/
+/-- Two ranges in a row. -/
 theorem Nums.join (h : Nums m b o k) (h' : Nums m b o' k') (e : o' = o + k := by omega) : Nums m b o (k + k') :=
   ⟨fun hk => by by_cases h0 : 0 < k; exact h.old h0; exact h'.old (by omega), fun i hi => by
     by_cases hk : i < k
@@ -385,7 +383,7 @@ theorem leBytes_congr {v : BitVec w} {u : BitVec w'} (h : v.toNat = u.toNat) (n 
   apply BitVec.eq_of_toNat_eq
   simp [h]
 
-/-- Reading back a stored number. -/
+/- Reading back a stored number. -/
 theorem leNat_leBytes : ∀ (n : Nat) {w : Nat} (v : BitVec w), leNat (leBytes n v) = .ok (v.toNat % 2 ^ (8 * n)) := by
   intro n
   induction n with
@@ -433,7 +431,7 @@ theorem leBytes_of_bytes (f : Nat → Byte) (k : Nat) (h : ∀ i, i < k → ∃ 
   have := v.isLt
   rw [BitVec.toNat_setWidth, Nat.mod_eq_of_lt (Nat.lt_of_lt_of_eq this (by rw [hl]))]
 
-/-- Gives the number that initialized bytes hold a name. -/
+/-- Gives a name to the number that initialized bytes hold. -/
 theorem Nums.value (h : Nums m b o k) : ∃ v : BitVec (8 * k), Has m b o (leBytes k v) := by
   obtain ⟨v, hv⟩ := leBytes_of_bytes (fun i => byteAt m b (o + (i : Int))) k h.byte
   refine ⟨v, fun hx => h.old (by rwa [length_leBytes] at hx), fun i hi => ?_⟩
@@ -469,7 +467,7 @@ theorem Has.bound (h : Has m b o xs) (hb : Blk m b K A n) (hx : ∀ x ∈ xs, x 
   have := a 0 hl; have := a (xs.length - 1) (by omega)
   omega
 
-/-- Initialized bytes lie inside their block. -/
+@[inherit_doc Has.bound]
 theorem Nums.bound (h : Nums m b o k) (hb : Blk m b K A n) (hk : 0 < k := by omega) : 0 ≤ o ∧ o + k ≤ n := by
   obtain ⟨v, hv⟩ := h.value
   have := hv.bound hb (fun x hx => by obtain ⟨u, rfl⟩ := leBytes_val x hx; nofun) (by rwa [length_leBytes])
@@ -484,7 +482,7 @@ theorem Nums.write {k k' : Nat} (h : Nums m b o k) (s : Same (outside b o' k') m
       rwa [show o' + ((o + i - o').toNat : Int) = o + i by omega] at this
     · rw [s.byte b _ (.inr (by omega)) (h.old (by omega))]; exact h.byte i hi⟩
 
-/-- The bytes that were written. -/
+/- The bytes that were written. -/
 theorem has_write {m : Mem} {o : Nat} (h : Blk m b K A n) (hn : o + xs.length ≤ n) : Has (m.write b o xs) b o xs := by
   obtain ⟨bl, hb, _, _, _, rfl⟩ := h
   have hb' : (m.write b o xs).block? b = some { bl with data := Mem.writeAt bl.data o xs } := by
@@ -559,24 +557,24 @@ theorem pop_isOld {m : Mem} {base : Nat} : Old (m.popFrame base) b ↔ Old m b :
   | glob g => rfl
   | code g => rfl
 
-/-- What a function body leaves as it was, the function leaves as it was. -/
+/-- After a function with a frame has been left. Its end is often `exact (q.trans s).pop`. -/
 theorem Same.pop {P} (s : Same P m m') : Same P m (m'.popFrame m.dyn.size) := by
   refine ⟨fun b i bl hp hb => ?_, fun b i hp ho => (pop_byte ..).trans (s.byte b i hp ho), ?_, s.oom, s.strict⟩
   · rw [pop_block (.inl (old_of hb).rank)]; exact s.block b i bl hp hb
   · rw [pop_size]; exact s.size
 
-/-- A block after its function has been left: one of the caller, or one that is not on the stack. -/
+/-- A block of the caller, or one that is not on the stack, after the function has been left. -/
 theorem Blk.pop {base : Nat} (h : Blk m b K A n)
     (hk : CxxProof.rank b < base ∨ K ≠ .stack := by first | (apply Or.inl; omega) | (apply Or.inr; first | assumption | nofun)) :
     Blk (m.popFrame base) b K A n := by
   obtain ⟨bl, h1, h2, h3, h4⟩ := h
   exact ⟨bl, by rw [pop_block (hk.imp id fun hk => ⟨bl, h1, by rw [h3]; exact hk⟩), h1], h2, h3, h4⟩
 
-/-- Known bytes after a function has been left. -/
+@[inherit_doc Same.pop]
 theorem Has.pop {base : Nat} (h : Has m b o xs) : Has (m.popFrame base) b o xs :=
   ⟨fun hx => pop_isOld.mpr (h.old hx), fun i hi => (pop_byte ..).trans (h.byte i hi)⟩
 
-/-- Initialized bytes after a function has been left. -/
+@[inherit_doc Same.pop]
 theorem Nums.pop {base : Nat} (h : Nums m b o k) : Nums (m.popFrame base) b o k :=
   ⟨fun hx => pop_isOld.mpr (h.old hx), fun i hi => by rw [pop_byte]; exact h.byte i hi⟩
 

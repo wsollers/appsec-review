@@ -22,7 +22,7 @@ structure Text (m : Mem) (b : BlockId) (o : Int) (r : List (BitVec 8)) : Prop wh
 
 theorem length_text {r : List (BitVec 8)} : (r.map Byte.val ++ [Byte.val 0#8]).length = r.length + 1 := by simp
 
-/-- A text is unchanged if its bytes are. -/
+@[inherit_doc Blk.same]
 theorem Text.same {P r} (h : Text m b o r) (s : Same P m m')
     (hp : ∀ i, o ≤ i → i < o + (r.length + 1 : Nat) → P b i := by cxx_side) : Text m' b o r :=
   ⟨h.has.same s (by rwa [length_text]), h.nonzero⟩
@@ -117,7 +117,7 @@ theorem wp_cstring {r} {sl : Option Nat} {Q} (hb : Blk m b K A n) (h : Text m b 
   rw [wp_bind]
   exact wp_of_ok hg q
 
-/-- `strlen`. The text has to fit in the member that holds it, if the model knows that member. -/
+/-- `strlen`. -/
 theorem wp_strlen {r} {sl : Option Nat} {Q : BitVec 64 → Mem → Prop} (hb : Blk m b K A n) (h : Text m b o r)
     (q : ∀ v : BitVec 64, (r.length < 2 ^ 64 → v.toNat = r.length) → Q v m)
     (hl : ∀ l, sl = some l → r.length + 1 ≤ l := by first | exact nofun | (rintro _ ⟨⟩; cxx_side)) :
@@ -132,7 +132,7 @@ structure Str (m : Mem) (b : BlockId) (o : Int) (p : Ptr) (N : BitVec 64) : Prop
   data : Has m b o (ptrBytes p)
   size : Has m b (o + 8) (leBytes 8 (N : BitVec (8 * 8)))
 
-/-- A string object is unchanged if its first 16 bytes are. Its characters may still have changed. -/
+@[inherit_doc Blk.same]
 theorem Str.same {P p N} (h : Str m b o p N) (s : Same P m m')
     (hp : ∀ i, o ≤ i → i < o + 16 → P b i := by cxx_side) : Str m' b o p N :=
   ⟨h.data.same s (by rw [length_ptrBytes]; intros; apply hp <;> omega),
@@ -147,7 +147,7 @@ theorem Str.bound {p N} (h : Str m b o p N) (hb : Blk m b K A n) : 0 ≤ o ∧ o
 
 variable {p : Ptr} {N : BitVec 64}
 
-/-- `size()` of a `std::string`. -/
+/-- `size()`, `empty()`, `data()`, `c_str()`, `begin()` of a `std::string`. -/
 theorem wp_string_size {Q : BitVec 64 → Mem → Prop} (hb : Blk m b K A n) (h : Str m b o p N) (q : Q N m)
     (ha : A % 8 = 0 ∧ o % 8 = 0 := by cxx_side) : wp (StdString.size (.loc b o) s) Q E m := by
   have hr := h.bound hb
@@ -155,34 +155,24 @@ theorem wp_string_size {Q : BitVec 64 → Mem → Prop} (hb : Blk m b K A n) (h 
   refine wp_ptrAdd hb ?_ (by omega)
   exact wp_loadInt (k := 8) hb h.size q rfl (.inr (by omega))
 
-/-- `empty()` of a `std::string`. -/
+@[inherit_doc wp_string_size]
 theorem wp_string_empty {Q : Bool → Mem → Prop} (hb : Blk m b K A n) (h : Str m b o p N) (q : Q (N == 0#64) m)
     (ha : A % 8 = 0 ∧ o % 8 = 0 := by cxx_side) : wp (StdString.empty (.loc b o) s) Q E m := by
   rw [StdString.empty, wp_bind]
   exact wp_string_size hb h q ha
 
-/-- `data()` and `c_str()` of a `std::string`. -/
+@[inherit_doc wp_string_size]
 theorem wp_string_data {Q : Ptr → Mem → Prop} (hb : Blk m b K A n) (h : Str m b o p N) (q : Q p m)
     (ha : A % 8 = 0 ∧ o % 8 = 0 := by cxx_side) : wp (StdString.data (.loc b o) s) Q E m := by
   rw [StdString.data, wp_bind]
   exact wp_checkRef (wp_loadPtr hb h.data q rfl (.inr ha))
 
-/-- `begin()` of a `std::string`. -/
+@[inherit_doc wp_string_size]
 theorem wp_string_begin {Q : Ptr → Mem → Prop} (hb : Blk m b K A n) (h : Str m b o p N) (q : Q p m)
     (ha : A % 8 = 0 ∧ o % 8 = 0 := by cxx_side) : wp (StdString.begin_ (.loc b o) s) Q E m :=
   wp_string_data hb h q ha
 
-/-- `end()` of a `std::string` whose characters are in the block `c`. -/
-theorem wp_string_end {Q : Ptr → Mem → Prop} (hb : Blk m b K A n) (h : Str m b o (.loc c i) N)
-    (hc : Blk m c K' A' n') (q : Q (.loc c (i + N.toNat)) m)
-    (hi : 0 ≤ i ∧ i + N.toNat ≤ n' := by cxx_side) (ha : A % 8 = 0 ∧ o % 8 = 0 := by cxx_side) :
-    wp (StdString.end_ (.loc b o) s) Q E m := by
-  rw [StdString.end_, wp_bind]
-  refine wp_string_size hb h ?_ ha
-  rw [wp_bind]
-  exact wp_string_data hb h (wp_ptrAdd hc q (by omega)) ha
-
-/-- `operator[]` of a `std::string`. The position may be the size, which names the zero at the end. -/
+/-- `operator[]` and `end()` of a `std::string`. The position may be the size. -/
 theorem wp_string_index {x : BitVec 64} {Q : Ptr → Mem → Prop} (hb : Blk m b K A n) (h : Str m b o (.loc c i) N)
     (hc : Blk m c K' A' n') (q : Q (.loc c (i + x.toNat)) m) (hx : x.toNat ≤ N.toNat := by cxx_side)
     (hi : 0 ≤ i ∧ i + N.toNat ≤ n' ∧ N.toNat < 2 ^ 63 := by cxx_side) (ha : A % 8 = 0 ∧ o % 8 = 0 := by cxx_side) :
@@ -198,7 +188,17 @@ theorem wp_string_index {x : BitVec 64} {Q : Ptr → Mem → Prop} (hb : Blk m b
   simp only [this, Bool.false_eq_true, ite_false, e]
   exact wp_ptrAdd hc q (by omega)
 
-/-- Whether the characters are inside the `std::string` object. Such a text has at most 15 of them. -/
+@[inherit_doc wp_string_index]
+theorem wp_string_end {Q : Ptr → Mem → Prop} (hb : Blk m b K A n) (h : Str m b o (.loc c i) N)
+    (hc : Blk m c K' A' n') (q : Q (.loc c (i + N.toNat)) m)
+    (hi : 0 ≤ i ∧ i + N.toNat ≤ n' := by cxx_side) (ha : A % 8 = 0 ∧ o % 8 = 0 := by cxx_side) :
+    wp (StdString.end_ (.loc b o) s) Q E m := by
+  rw [StdString.end_, wp_bind]
+  refine wp_string_size hb h ?_ ha
+  rw [wp_bind]
+  exact wp_string_data hb h (wp_ptrAdd hc q (by omega)) ha
+
+/-- Whether the characters are inside the object. Then there are at most 15. -/
 theorem wp_string_isLocal {Q : Bool → Mem → Prop} (hb : Blk m b K A n) (h : Str m b o p N)
     (y : p = .loc b (o + 16) → Q true m) (f : p ≠ .loc b (o + 16) → Q false m)
     (hN : p = .loc b (o + 16) → N.toNat ≤ 15 := by cxx_side) (ha : A % 8 = 0 ∧ o % 8 = 0 := by cxx_side) :
@@ -221,16 +221,8 @@ theorem wp_string_isLocal {Q : Bool → Mem → Prop} (hb : Blk m b K A n) (h : 
       simp only [this, Bool.false_eq_true, ite_false]
       exact f fun h => by cases h; exact e ⟨rfl, rfl⟩
 
-/-- The destructor of a `std::string` whose characters are inside the object. -/
-theorem wp_string_dtor_local {Q : Unit → Mem → Prop} (hb : Blk m b K A n) (h : Str m b o (.loc b (o + 16)) N)
-    (q : Q () m) (hN : N.toNat ≤ 15 := by cxx_side) (ha : A % 8 = 0 ∧ o % 8 = 0 := by cxx_side) :
-    wp (StdString.dtor (.loc b o) s) Q E m := by
-  rw [StdString.dtor, wp_bind]
-  refine wp_string_data hb h ?_ ha
-  rw [wp_bind]
-  exact wp_string_isLocal hb h (fun _ => q) (fun e => absurd rfl e) (fun _ => hN) ha
-
-/-- The destructor of a `std::string` whose characters are on the heap. The capacity `C` is at offset 16. -/
+/-- The destructor, with the characters on the heap and the capacity `C`, or for `_local` inside the object.
+-/
 theorem wp_string_dtor_heap {C : BitVec 64} {Q : Unit → Mem → Prop} (hb : Blk m b K A n) (h : Str m b o (.loc c i) N)
     (hC : Has m b (o + 16) (leBytes 8 (C : BitVec (8 * 8)))) (hc : Blk m c .new A' n')
     (q : ∀ m', Same (fun b' _ => b' ≠ c) m m' → Q () m') (ne : c ≠ b := by cxx_side) (hi : i = 0 := by cxx_side)
@@ -251,5 +243,14 @@ theorem wp_string_dtor_heap {C : BitVec 64} {Q : Unit → Mem → Prop} (hb : Bl
   refine wp_ptrAdd hb ?_ (by omega)
   refine wp_loadInt (k := 8) hb hC ?_ rfl (.inr (by omega))
   exact wp_release hc (.inr (.inl rfl)) (fun j e => by cases e; exact hn) q
+
+@[inherit_doc wp_string_dtor_heap]
+theorem wp_string_dtor_local {Q : Unit → Mem → Prop} (hb : Blk m b K A n) (h : Str m b o (.loc b (o + 16)) N)
+    (q : Q () m) (hN : N.toNat ≤ 15 := by cxx_side) (ha : A % 8 = 0 ∧ o % 8 = 0 := by cxx_side) :
+    wp (StdString.dtor (.loc b o) s) Q E m := by
+  rw [StdString.dtor, wp_bind]
+  refine wp_string_data hb h ?_ ha
+  rw [wp_bind]
+  exact wp_string_isLocal hb h (fun _ => q) (fun e => absurd rfl e) (fun _ => hN) ha
 
 end CxxProof

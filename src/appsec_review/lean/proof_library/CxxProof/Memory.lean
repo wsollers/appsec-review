@@ -9,9 +9,8 @@ on their own when `omega` can do it. If not, give them as last arguments.
 namespace CxxProof
 open CxxModel
 
-/-- Moves facts to the memory after a step: `cxx_keep s at h1 h2` is `replace h1 := h1.same s` and so
-on. Works for `Blk`, `Local`, `Has` and `Nums`. Also tells `omega` that the number of blocks did not
-get smaller, which `cxx_side` needs to tell new blocks apart. -/
+/-- Moves facts over a step: `cxx_keep s at h1 h2` is `replace h1 := h1.same s` and so on, for `Blk`, `Local`,
+`Has` and `Nums`. Use it after every step that changes memory. -/
 scoped syntax "cxx_keep " ident " at" (ppSpace colGt ident)+ : tactic
 macro_rules
   | `(tactic| cxx_keep $s at $h) => `(tactic| (have := Same.size $s; replace $h := ($h).same $s))
@@ -39,7 +38,7 @@ theorem readBytes_ok (hb : Blk m b K A n) (h : Has m b o xs) (hr : 0 ≤ o ∧ o
   obtain ⟨bl, h1, _⟩ := hb
   rw [h.bytes h1 hr.1]
 
-/-- Reads bytes as they are. -/
+/- Reads bytes as they are. -/
 theorem wp_readBytes {Q} (hb : Blk m b K A n) (h : Has m b o' xs) (q : Q xs m)
     (e : o' = o ∧ xs.length = k := by cxx_side) (hr : 0 ≤ o ∧ o + k ≤ n := by cxx_side)
     (ha : al ≤ 1 ∨ A % al = 0 ∧ o % al = 0 := by cxx_side) : wp (readBytes (.loc b o) k al s) Q E m := by
@@ -58,7 +57,7 @@ theorem wp_writeBytes_ok {Q} (hb : Blk m b K A n)
   rw [eo] at h1 h2
   exact wp_of_ok e (q _ h1 h2)
 
-/-- Writes bytes as they are. -/
+/- Writes bytes as they are. -/
 theorem wp_writeBytes {Q} (hb : Blk m b K A n)
     (q : ∀ m', Has m' b o xs → Same (outside b o xs.length) m m' → Q () m')
     (hr : 0 ≤ o ∧ o + xs.length ≤ n := by cxx_side) (ha : al ≤ 1 ∨ A % al = 0 ∧ o % al = 0 := by cxx_side)
@@ -79,8 +78,7 @@ theorem wp_loadInt {v : BitVec (8 * k)} {Q} (hb : Blk m b K A n)
   show Q (BitVec.ofNat _ v.toNat) m
   rwa [BitVec.ofNat_toNat, BitVec.setWidth_eq]
 
-/-- Reads a number of which only is known that it is initialized. The value gets a name and a fact, so
-that a second read gives the same. -/
+/-- Reads a number of which only is known that it is initialized, and gives it a name. -/
 theorem wp_loadNum {k' : Nat} {Q} (hb : Blk m b K A n) (h : Nums m b o' k')
     (q : ∀ v : BitVec (8 * k), Has m b o (leBytes k v) → Q v m) (e : o' ≤ o ∧ o + k ≤ o' + k' := by cxx_side)
     (ha : al ≤ 1 ∨ A % al = 0 ∧ o % al = 0 := by cxx_side) (hk : 0 < k := by omega) :
@@ -88,7 +86,7 @@ theorem wp_loadNum {k' : Nat} {Q} (hb : Blk m b K A n) (h : Nums m b o' k')
   obtain ⟨v, hv⟩ := (h.sub e.1 e.2).value
   exact wp_loadInt hb hv (q v hv) rfl ha hk
 
-/-- Reads a stored pointer. -/
+@[inherit_doc wp_loadInt]
 theorem wp_loadPtr {Q} (hb : Blk m b K A n) (h : Has m b o' (ptrBytes p)) (q : Q p m)
     (e : o' = o := by cxx_side) (ha : al ≤ 1 ∨ A % al = 0 ∧ o % al = 0 := by cxx_side) :
     wp (loadPtr (.loc b o) al s) Q E m := by
@@ -107,7 +105,7 @@ theorem wp_storeInt {v : BitVec (8 * k)} {Q} (hb : Blk m b K A n)
     wp (storeInt k (.loc b o) v al s) Q E m :=
   wp_writeBytes_ok hb (fun m' h1 h2 => q m' h1 (by rwa [length_leBytes] at h2)) (by rwa [length_leBytes]) ha hw
 
-/-- Stores a pointer. -/
+@[inherit_doc wp_storeInt]
 theorem wp_storePtr {Q} (hb : Blk m b K A n)
     (q : ∀ m', Has m' b o (ptrBytes p) → Same (outside b o 8) m m' → Q () m')
     (hr : 0 ≤ o ∧ o + 8 ≤ n := by cxx_side) (ha : al ≤ 1 ∨ A % al = 0 ∧ o % al = 0 := by cxx_side)
@@ -117,7 +115,7 @@ theorem wp_storePtr {Q} (hb : Blk m b K A n)
 
 /-! ## Local variables -/
 
-/-- A new local variable. It is alive, and nothing is known about its bytes. -/
+/-- A new local variable, alive and with indeterminate bytes. -/
 theorem wp_alloca {Q : Ptr → Mem → Prop}
     (q : ∀ b m', (rank b = m.dyn.size ∧ m.dyn.size < m'.dyn.size) → Blk m' b .stack al n →
       Quiet m m' → Q (.loc b 0) m') : wp (alloca n al) Q E m := by
@@ -125,14 +123,14 @@ theorem wp_alloca {Q : Ptr → Mem → Prop}
   rw [show (Array.replicate n Byte.undef).size = n from Array.size_replicate] at h
   exact q (.dyn m.dyn.size) _ ⟨rfl, size_push ..⟩ h (same_push ..)
 
-/-- The lifetime of a local variable begins. Its bytes are indeterminate afterwards. -/
+/-- The lifetime of a local variable begins or ends. After the end only `Local` is left of `Blk`. -/
 theorem wp_lifetimeStart {Q} (h : Local m b A n)
     (q : ∀ m', Blk m' b .stack A n → Same (fun b' _ => b' ≠ b) m m' → Q () m') :
     wp (lifetimeStart (.loc b o) s) Q E m := by
   obtain ⟨bl, h1, h2, h3, h4⟩ := h
   exact q _ ⟨_, block_modify_self h1 _, rfl, h2, h3, by simp [h4]⟩ (same_modify ..)
 
-/-- The lifetime of a local variable ends. -/
+@[inherit_doc wp_lifetimeStart]
 theorem wp_lifetimeEnd {Q} (h : Local m b A n)
     (q : ∀ m', Local m' b A n → Same (fun b' _ => b' ≠ b) m m' → Q () m') :
     wp (lifetimeEnd (.loc b o) s) Q E m := by
@@ -141,7 +139,8 @@ theorem wp_lifetimeEnd {Q} (h : Local m b A n)
 
 /-! ## Pointers -/
 
-/-- A pointer that stays in its object or right behind it. -/
+/-- Moves a pointer inside its object. `wp_ptrIndex` has no side condition: the access that follows checks the
+range. -/
 theorem wp_ptrAdd {Q} (hb : Blk m b K A n) (q : Q (.loc b (o + d)) m)
     (h : 0 ≤ o + d ∧ o + d ≤ n := by cxx_side) : wp (ptrAdd (.loc b o) d s) Q E m := by
   obtain ⟨bl, h1, _, _, _, rfl⟩ := hb
@@ -150,34 +149,34 @@ theorem wp_ptrAdd {Q} (hb : Blk m b K A n) (q : Q (.loc b (o + d)) m)
     cases m.strict <;> simp; omega
   simp only [ptrAdd, h1, this]; rfl
 
-/-- The address of an element. The access that follows checks the range. -/
+@[inherit_doc wp_ptrAdd]
 theorem wp_ptrIndex {Q} (q : Q (.loc b (o + d)) m) : wp (ptrIndex (.loc b o) d s) Q E m := q
 
 theorem wp_ptrAddRaw {Q} (q : Q (.loc b (o + d)) m) : wp (ptrAddRaw (.loc b o) d s) Q E m := q
 
-/-- The address of a member. -/
+@[inherit_doc wp_ptrAdd]
 theorem wp_ptrField {d : Nat} {Q} (q : Q (.loc b (o + d)) m) (h : 0 ≤ o := by cxx_side) :
     wp (ptrField (.loc b o) d s) Q E m := by
   rw [ptrField, wp_ite, ite_eq_right (by omega)]; exact q
 
-/-- An index into an array object. -/
+/-- Checks of an index, a reference and a stored `bool`. -/
 theorem wp_checkIndex {i : Int} {Q} (q : Q () m) (h : 0 ≤ i ∧ i < n := by cxx_side) :
     wp (checkIndex i n false s) Q E m := by
   refine wp_of_ok ?_ q
   have : (m.strict && (decide (i < 0) || decide (i ≥ n))) = false := by cases m.strict <;> simp; omega
   simp only [checkIndex, Bool.false_eq_true, ite_false, this]
 
-/-- An index into an array object that may also be the one behind the last element. -/
+@[inherit_doc wp_checkIndex]
 theorem wp_checkIndexEnd {i : Int} {Q} (q : Q () m) (h : 0 ≤ i ∧ i ≤ n := by cxx_side) :
     wp (checkIndex i n true s) Q E m := by
   refine wp_of_ok ?_ q
   have : (m.strict && (decide (i < 0) || decide (i > n))) = false := by cases m.strict <;> simp; omega
   simp only [checkIndex, ite_true, this, Bool.false_eq_true, ite_false]
 
-/-- A reference that is not null. -/
+@[inherit_doc wp_checkIndex]
 theorem wp_checkRef {Q} (q : Q () m) : wp (checkRef (.loc b o) s) Q E m := q
 
-/-- A stored `bool`. -/
+@[inherit_doc wp_checkIndex]
 theorem wp_checkBool {v : BitVec 8} (q : Q () m) (h : v.toNat < 2 := by cxx_side) : wp (checkBool v s) Q E m :=
   wp_guardUB (by simp; omega) q
 
@@ -189,18 +188,18 @@ theorem wp_ptrDiff {Q} (q : ∀ r, r = BitVec.ofInt 64 (i - j) →
   refine q _ rfl fun h => ?_
   rw [BitVec.toInt_ofInt]; exact Int.bmod_eq_of_le (by omega) (by omega)
 
-/-- An order comparison of two pointers into one object. -/
-theorem wp_ptrRel {Q} (q : Q (r i j) m) : wp (ptrRel r (.loc b i) (.loc b j) s) Q E m := by
-  simp only [ptrRel, BEq.rfl, ite_true]; exact q
-
-/-- Equality of two pointers into one object. -/
+/-- Compares two pointers into one object, or one with null. -/
 theorem wp_ptrEq {Q} (q : Q (i == j) m) : wp (ptrEq (.loc b i) (.loc b j) s) Q E m :=
   wp_of_ok (by simp only [CxxModel.ptrEq, BEq.rfl, ite_true]) q
 
-/-- Equality of a pointer with null. -/
+@[inherit_doc wp_ptrEq]
+theorem wp_ptrRel {Q} (q : Q (r i j) m) : wp (ptrRel r (.loc b i) (.loc b j) s) Q E m := by
+  simp only [ptrRel, BEq.rfl, ite_true]; exact q
+
+@[inherit_doc wp_ptrEq]
 theorem wp_ptrEq_null {Q} (q : Q p.isNull m) : wp (ptrEq p .null s) Q E m := by cases p <;> exact q
 
-@[inherit_doc wp_ptrEq_null]
+@[inherit_doc wp_ptrEq]
 theorem wp_null_ptrEq {Q} (q : Q p.isNull m) : wp (ptrEq .null p s) Q E m := by cases p <;> exact q
 
 end CxxProof

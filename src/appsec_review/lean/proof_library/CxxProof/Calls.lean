@@ -30,8 +30,8 @@ theorem wp_alloc {Q : Option Ptr → Mem → Prop}
     simp only [h, Bool.false_eq_true, ite_false]
     exact q _ _ ⟨rfl, size_push ..⟩ hb (s.trans (same_push ..))
 
-/-- `operator new` and `operator new[]`: a new heap object, or `std::bad_alloc`. The second case is
-impossible (`absurd rfl`) if the statement assumes that every allocation succeeds. -/
+/-- `operator new`: a new heap object, or `std::bad_alloc`. The second case is impossible (`absurd rfl`) if
+the statement assumes that every allocation succeeds. -/
 theorem wp_opNew {N : BitVec 64} {Q : Ptr → Mem → Prop}
     (q : ∀ b m', (rank b = m.dyn.size ∧ m.dyn.size < m'.dyn.size) → Blk m' b K 16 N.toNat →
       Quiet m m' → Q (.loc b 0) m')
@@ -41,8 +41,7 @@ theorem wp_opNew {N : BitVec 64} {Q : Ptr → Mem → Prop}
   refine wp_alloc q fun m' h s => ?_
   exact t h _ _ (s.trans (same_push ..))
 
-/-- `malloc`: a new heap object, or null. The second case is impossible (`absurd rfl`) if the statement
-assumes that every allocation succeeds. -/
+@[inherit_doc wp_opNew]
 theorem wp_malloc {N : BitVec 64} {Q : Ptr → Mem → Prop}
     (q : ∀ b m', (rank b = m.dyn.size ∧ m.dyn.size < m'.dyn.size) → Blk m' b .malloc 16 N.toNat →
       Quiet m m' → Q (.loc b 0) m')
@@ -63,20 +62,20 @@ theorem wp_release {k : Kind} {z : Option Nat} {Q : Unit → Mem → Prop} (hb :
   rcases hk with hk | hk | hk <;>
     simp only [Libc.release, h1, hk, h2, h3, bne_self_eq_false, Bool.not_true, Bool.false_eq_true, ite_false]
 
-/-- `operator delete` and `operator delete[]`. Only facts about other blocks remain. -/
+/-- Releases a heap object. Only facts about other blocks remain. -/
 theorem wp_opDelete {Q : Unit → Mem → Prop} (hb : Blk m b K A n)
     (q : ∀ m', Same (fun b' _ => b' ≠ b) m m' → Q () m') (e : o = 0 := by cxx_side)
     (hk : K = .malloc ∨ K = .new ∨ K = .newArray := by simp) :
     wp (Libc.opDelete K (.loc b o) s) Q E m := by subst e; exact wp_release hb hk nofun q
 
-/-- `operator delete` that is told the size. -/
+@[inherit_doc wp_opDelete]
 theorem wp_opDeleteSized {N : BitVec 64} {Q : Unit → Mem → Prop} (hb : Blk m b K A n)
     (q : ∀ m', Same (fun b' _ => b' ≠ b) m m' → Q () m') (e : o = 0 := by cxx_side)
     (hn : N.toNat = n := by cxx_side) (hk : K = .malloc ∨ K = .new ∨ K = .newArray := by simp) :
     wp (Libc.opDeleteSized K (.loc b o) N s) Q E m := by
   subst e; exact wp_release hb hk (fun i h => by cases h; exact hn) q
 
-/-- `free`. -/
+@[inherit_doc wp_opDelete]
 theorem wp_free {Q : Unit → Mem → Prop} (hb : Blk m b .malloc A n)
     (q : ∀ m', Same (fun b' _ => b' ≠ b) m m' → Q () m') (e : o = 0 := by cxx_side) :
     wp (Libc.free (.loc b o) s) Q E m := by subst e; exact wp_release hb (.inl rfl) nofun q
@@ -99,7 +98,7 @@ theorem wp_throwStd {Q : α → Mem → Prop} (t : ∀ b m', (rank b = m.dyn.siz
     wp (Libc.throwStd ty s : M α) Q E m :=
   t _ _ ⟨rfl, size_push ..⟩ (blk_push m (bl := { kind := .exn ty, data := #[] }) rfl) (same_push ..)
 
-/-- The program ends here. Also for `Libc.abort`, `Libc.terminate` and `Libc.noreturn`. -/
+/-- The program ends here. Also for `Libc.abort`, `Libc.terminate`, `Libc.noreturn`. -/
 theorem wp_aborted {Q : α → Mem → Prop} (a : E.aborted w m) : wp (M.aborted w : M α) Q E m := a
 
 /-! ## Functions that are not in the model -/
@@ -122,8 +121,8 @@ theorem wp_ext {e : Ext} {R : Outcome Val → Prop} {Q : Val → Mem → Prop} (
   · exact k _ _ h
   · exact o h
 
-/-- A call to an outside function that returns a number. `h` is what the statement assumes about the
-call: `hext m … covered`. `R` then says how the call may end, and `q`, `t` and `a` get it for each end. -/
+/-- A call to an outside function. `h` is what the statement assumes about it: `hext m … covered`. `R` says
+how the call may end, and `q`, `t` and `a` get it for each end. -/
 theorem wp_ext_int {e : Ext} {R : Outcome Val → Prop} {Q : BitVec w → Mem → Prop} (h : R (e f args m))
     (q : ∀ v m', R (.ok (.int w v) m') → Q v { m' with calls := m.calls + 1 })
     (t : ∀ p m', R (.threw p m') → E.threw p { m' with calls := m.calls + 1 } := by exact fun _ _ h => False.elim h)
@@ -137,7 +136,7 @@ theorem wp_ext_int {e : Ext} {R : Outcome Val → Prop} {Q : BitVec w → Mem �
   simp only [dite_true]
   exact q x m' hv
 
-/-- A call to an outside function that returns a pointer. See `wp_ext_int`. -/
+@[inherit_doc wp_ext_int]
 theorem wp_ext_ptr {e : Ext} {R : Outcome Val → Prop} {Q : Ptr → Mem → Prop} (h : R (e f args m))
     (q : ∀ p m', R (.ok (.ptr p) m') → Q p { m' with calls := m.calls + 1 })
     (t : ∀ p m', R (.threw p m') → E.threw p { m' with calls := m.calls + 1 } := by exact fun _ _ h => False.elim h)
@@ -150,7 +149,7 @@ theorem wp_ext_ptr {e : Ext} {R : Outcome Val → Prop} {Q : Ptr → Mem → Pro
   obtain ⟨x, rfl⟩ := i v m' hv
   exact q x m' hv
 
-/-- A call to an outside function that returns a `bool`. See `wp_ext_int`. -/
+@[inherit_doc wp_ext_int]
 theorem wp_ext_bool {e : Ext} {R : Outcome Val → Prop} {Q : Bool → Mem → Prop} (h : R (e f args m))
     (q : ∀ v m', R (.ok (.int 1 v) m') → Q (v == 1#1) { m' with calls := m.calls + 1 })
     (t : ∀ p m', R (.threw p m') → E.threw p { m' with calls := m.calls + 1 } := by exact fun _ _ h => False.elim h)
@@ -161,7 +160,7 @@ theorem wp_ext_bool {e : Ext} {R : Outcome Val → Prop} {Q : Bool → Mem → P
   rw [Ext.bool, wp_bind]
   exact wp_ext_int h q t a i u k o
 
-/-- A call to an outside function that returns nothing. See `wp_ext_int`. -/
+@[inherit_doc wp_ext_int]
 theorem wp_ext_unit {e : Ext} {R : Outcome Val → Prop} {Q : Unit → Mem → Prop} (h : R (e f args m))
     (q : ∀ v m', R (.ok v m') → Q () { m' with calls := m.calls + 1 })
     (t : ∀ p m', R (.threw p m') → E.threw p { m' with calls := m.calls + 1 } := by exact fun _ _ h => False.elim h)

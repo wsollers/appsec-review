@@ -15,18 +15,18 @@ structure Moved (m : Mem) (c : BlockId) (p : Int) (m' : Mem) (b : BlockId) (o : 
   old : 0 < k → Old m' b
   byte : ∀ i : Nat, i < k → byteAt m' b (o + i) = byteAt m c (p + i)
 
-/-- The copy holds the bytes of the original. -/
-theorem Moved.has {p' : Int} (h : Moved m c p m' b o k) (hx : Has m c p' xs)
-    (e : p ≤ p' ∧ p' + xs.length ≤ p + k := by cxx_side) : Has m' b (o + (p' - p)) xs :=
+/-- The copy is initialized where the original is, and holds the same bytes. -/
+theorem Moved.nums {p' : Int} {k' : Nat} (h : Moved m c p m' b o k) (hx : Nums m c p' k')
+    (e : p ≤ p' ∧ p' + k' ≤ p + k := by cxx_side) : Nums m' b (o + (p' - p)) k' :=
   ⟨fun hl => h.old (by omega), fun i hi => by
     have := h.byte (p' - p + i).toNat (by omega)
     rw [show o + ((p' - p + i).toNat : Int) = o + (p' - p) + i by omega,
       show p + ((p' - p + i).toNat : Int) = p' + i by omega] at this
     rw [this]; exact hx.byte i hi⟩
 
-/-- The copy is initialized where the original is. -/
-theorem Moved.nums {p' : Int} {k' : Nat} (h : Moved m c p m' b o k) (hx : Nums m c p' k')
-    (e : p ≤ p' ∧ p' + k' ≤ p + k := by cxx_side) : Nums m' b (o + (p' - p)) k' :=
+@[inherit_doc Moved.nums]
+theorem Moved.has {p' : Int} (h : Moved m c p m' b o k) (hx : Has m c p' xs)
+    (e : p ≤ p' ∧ p' + xs.length ≤ p + k := by cxx_side) : Has m' b (o + (p' - p)) xs :=
   ⟨fun hl => h.old (by omega), fun i hi => by
     have := h.byte (p' - p + i).toNat (by omega)
     rw [show o + ((p' - p + i).toNat : Int) = o + (p' - p) + i by omega,
@@ -70,7 +70,7 @@ theorem Has.zero {o' : Int} {k' w : Nat} (h : Has m b o (List.replicate k (.val 
   rw [hz] at h'
   exact h'.at (by omega)
 
-/-- Zeroed bytes hold a null pointer. -/
+@[inherit_doc Has.zero]
 theorem Has.null {o' : Int} (h : Has m b o (List.replicate k (.val 0#8)))
     (e : o ≤ o' ∧ o' + 8 ≤ o + k := by cxx_side) : Has m b o' (ptrBytes .null) := by
   have h' := h.part (o' - o).toNat 8
@@ -105,7 +105,7 @@ theorem wp_transfer {Q} (hd : Blk m b K A n) (hs : Blk m c K' A' n')
 
 theorem moved_none (hd : Old m b) (hk : k = 0) : Moved m c p m b o k := ⟨fun _ => hd, fun i hi => by omega⟩
 
-/-- `memcpy` between ranges that do not overlap. -/
+/-- `memcpy` and `memmove`. Only `memcpy` needs `hn`: the ranges do not overlap. -/
 theorem wp_memcpy {N : BitVec 64} {dl sl : Option Nat} {Q} (hd : Blk m b K A n) (hs : Blk m c K' A' n')
     (q : ∀ m', Moved m c p m' b o N.toNat → Same (outside b o N.toNat) m m' → Q () m')
     (hr : 0 ≤ o ∧ o + N.toNat ≤ n := by cxx_side) (hr' : 0 ≤ p ∧ p + N.toNat ≤ n' := by cxx_side)
@@ -128,7 +128,7 @@ theorem wp_memcpy {N : BitVec 64} {dl sl : Option Nat} {Q} (hd : Blk m b K A n) 
     rw [hv]
     exact wp_transfer hd hs q hr hr' hw
 
-/-- `memmove`. The ranges may overlap. -/
+@[inherit_doc wp_memcpy]
 theorem wp_memmove {N : BitVec 64} {dl sl : Option Nat} {Q} (hd : Blk m b K A n) (hs : Blk m c K' A' n')
     (q : ∀ m', Moved m c p m' b o N.toNat → Same (outside b o N.toNat) m m' → Q () m')
     (hr : 0 ≤ o ∧ o + N.toNat ≤ n := by cxx_side) (hr' : 0 ≤ p ∧ p + N.toNat ≤ n' := by cxx_side)
