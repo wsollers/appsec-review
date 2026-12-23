@@ -25,11 +25,13 @@ from appsec_review.lean.determination.checker import (
     Refusal,
     UnusableQuestion,
 )
-from appsec_review.lean.determination.identity import Tool
+from appsec_review.lean.determination.dependencies import proposition_dependencies
+from appsec_review.lean.determination.identity import Cost, Tool
 from appsec_review.lean.determination.model import LeanModule
 from appsec_review.lean.determination.proposition import LeanStatement
+from appsec_review.lean.determination.result import SatisfiabilityCheck
 from appsec_review.lean.extract.library import support_digest
-from tests.unit.lean_determination.examples import ROOT, Target, claim, freeze
+from tests.unit.lean_determination.examples import FACT, ROOT, Target, buffered, claim, freeze, function, sha
 from tests.unit.lean_determination.scenes import Scene
 
 
@@ -210,17 +212,27 @@ class Asked:
         return self.checker.check(question or self.false, THEOREM, source)
 
 
-def ask(checker: ProofChecker, model: CompiledModel, source: str) -> Question:
-    target = Target()
-    return checker.prepare(model, freeze(target, claim(target), statement=LeanStatement(
-        "Frozen.V1", STATEMENT, ("Model.Packet",), source)))
+#: ``again`` is another compiled version of ``parse``. In ``MODEL`` it is what ``parse`` calls.
+TARGET = replace(Target(scope=("parse", "read_u16", "again")),
+                 functions=(*Target().functions, function("again", 11, "again")))
+SYMBOLS = {"parse": "Model.Packet.parse", "again": "Model.Packet.read"}
+
+
+def ask(checker: ProofChecker, model: CompiledModel, source: str, *versions: str) -> Question:
+    row = claim(TARGET)
+    needs = proposition_dependencies(row, "parse", TARGET.contract, TARGET.manifest, TARGET.graph, versions)
+    return checker.prepare(model, freeze(
+        TARGET, row, statement=LeanStatement("Frozen.V1", STATEMENT, ("Model.Packet",), source),
+        other_versions=versions, depends_on=needs, model_functions=("parse", "read_u16", *versions)))
 
 
 @pytest.fixture(scope="module")
 def asked(tmp_path_factory: pytest.TempPathFactory) -> Asked:
     root = tmp_path_factory.mktemp("checker")
     checker = ProofChecker(ROOT, root / "run")
-    model = checker.compile_model(replace(Target().manifest, modules=listed(root, {"Model.Packet": MODEL})), root)
+    manifest = replace(TARGET.manifest, modules=listed(root, {"Model.Packet": MODEL}), functions=tuple(
+        replace(row, model_symbol=SYMBOLS.get(row.function_id, row.model_symbol)) for row in TARGET.manifest.functions))
+    model = checker.compile_model(manifest, root)
     return Asked(checker, model, ask(checker, model, TRUE), ask(checker, model, FALSE))
 
 
@@ -294,3 +306,59 @@ theorem {THEOREM} : {statement.constant} := by
 """)
     assert done.evidence is not None, done.detail
     assert done.evidence.proposition_sha256 == frozen.ref.sha256
+
+
+def test_a_statement_about_several_compiled_versions_needs_a_proof_of_all(asked: Asked) -> None:
+    first = "(∀ b : List UInt8, (Model.Packet.parse b b.length).isSome = true)"
+    second = "(∀ b : List UInt8, 0 < b.length → (Model.Packet.read b 0).isSome = true)"
+    defect = "(∀ (b : List UInt8) (n : Nat), (Model.Packet.read b n).isSome = true)"
+    with pytest.raises(UnusableQuestion, match="says nothing about Model.Packet.read"):
+        ask(asked.checker, asked.model, TRUE, "again")
+    good, bad = (ask(asked.checker, asked.model, f"def {STATEMENT} : Prop := {first} ∧ {other}", "again")
+                 for other in (second, defect))
+    proof = f"theorem half : {first} := by\n{HONEST}\ntheorem {THEOREM} : "
+    rest = "by intro b h; simpa [Model.Packet.read] using h"
+    done = asked.check(FROZEN + proof + f"{STATEMENT} := ⟨half, {rest}⟩\n", good)
+    assert done.evidence is not None, done.detail
+    for source, refusal in ((f"{STATEMENT} := half\n", Refusal.DOES_NOT_COMPILE),
+                            (f"{first} := half\n", Refusal.DIFFERENT_STATEMENT),
+                            (f"{STATEMENT} := ⟨half, sorry⟩\n", Refusal.AXIOM_NOT_ALLOWED),
+                            (f"{STATEMENT} := ⟨half, {rest}⟩\n", Refusal.DOES_NOT_COMPILE)):
+        done = asked.check(FROZEN + proof + source, bad)
+        assert (done.evidence, done.refusal) == (None, refusal), done.detail
+
+
+def test_a_proof_of_a_fact_is_not_one_for_another_function_or_another_fact(tmp_path: Path) -> None:
+    """``buffer_new`` does not establish the fact here, so a proof about ``buffer_add`` must not count for it."""
+    target = buffered(support=Tool("CxxModel", "1", support_digest()))
+    target = replace(target, facts=(*target.facts, replace(
+        FACT, assumption_id="buffer-size", statement="A buffer's size is at most nine.", lean_expr="u32(p) ≤ 9")))
+    names = [f"Model.t.{name}" for name in ("buffer_new", "buffer_add")]
+    checker = ProofChecker(ROOT, tmp_path / "run")
+    model = checker.compile_model(replace(target.manifest, modules=listed(tmp_path, {name: f"""\
+import CxxModel
+open CxxModel
+def {name}.globals : List (String × Block) := []
+def {name}.run (_p : Ptr) (_n : BitVec 64) : M (BitVec 32) := pure 0#32
+""" for name in names})), tmp_path)
+    facts = {(row.fact, row.function_id): row for row in target.fact_statements}
+    questions = {key: checker.prepare(model, facts[key]) for key in (
+        ("buffer-count", "buffer_add"), ("buffer-count", "buffer_new"), ("buffer-size", "buffer_add"))}
+    (asked, about), *others = questions.items()
+    mine = facts[asked].statement
+    proof = f"theorem {THEOREM} : {mine.constant} := fun _ _ _ allowed => ⟨0, allowed.2.2⟩\n"
+    done = checker.check(about, THEOREM, f"import {mine.module}\n{proof}")
+    assert done.evidence is not None, done.detail
+    allowed = SatisfiabilityCheck(facts[asked].ref.sha256, True, False, (), sha("not checked here"))
+    record = checker.fact_proof(facts[asked], done, allowed, sha("settings"), Cost())
+    assert (record.fact, record.function_id, record.problem(checker.tool)) == (*asked, None)
+    for key, other in others:
+        theirs = facts[key].statement
+        for source, refusal in (
+                (f"import {mine.module}\n{proof}", Refusal.DOES_NOT_COMPILE),
+                (mine.source + proof, Refusal.DIFFERENT_STATEMENT),
+                ((mine.source + proof).replace(mine.module, theirs.module), Refusal.REDEFINED_CONSTANT)):
+            refused = checker.check(other, THEOREM, source)
+            assert (refused.evidence, refused.refusal) == (None, refusal), (key, refused.detail)
+        with pytest.raises(ValueError, match="not of the frozen statement"):
+            checker.fact_proof(facts[key], done, None, sha("settings"), Cost())

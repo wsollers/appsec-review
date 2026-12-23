@@ -30,9 +30,101 @@ An optimized build gets `-O0` after its own flags. The compiler follows the last
 arguments in the manifest show both levels. The assumption `model:front-end-ir` states that the
 shipped program does what the unoptimized code does.
 
+A build can compile one file more than once, for example for a server and for its test program. The job
+runs every such command. If they all give the same code, the file counts once, and the inventory is the
+same whichever command is kept. Otherwise the file counts as not compiled, and the gap names the options
+that differ.
+
 A function that cannot be translated stays in the manifest with its reason and does not fail the job.
 A model of a function that calls code outside the model takes `ext : Ext` as its first argument, then
 `fuel`. The manifest lists the parameters of each model.
+
+`fuel` is a limit that the shipped program does not have. It bounds how often a loop repeats and how
+deep functions that call themselves, directly or through each other, may nest. A model that reaches
+the limit ends with `outOfFuel`, which is neither a return nor an error of the program, so a limit that
+is too low never proves a statement. Functions that call each other in a circle share one Lean module.
+If one of them cannot be translated, none of them has a model.
+
+The model has no stack, so it never says that nested calls fit in the stack of the shipped program.
+Every model that can reach such a function rests on the assumption `model:nested-calls:<function>`,
+which says exactly that. A finding about running out of stack cannot be refuted with a model.
+
+## Compiled functions without a model
+
+Some library functions cannot be translated, and then neither can the functions that call them. The
+contract can describe such a function instead: if it has an assumption `external:<linker name>` and the
+build compiles that function, the function is left out of the model. So is everything that only it calls.
+Models of its callers rest on the assumption.
+
+For example, `inflate_frame_block` in `smoke-edge-codec` has a model because the contract has the
+assumption `external:uncompress`, which says what `uncompress` of zlib does.
+
+This is meant for bundled libraries and for thin wrappers around the operating system. For the project's own
+code it is a weaker result, because the assumption then stands in for code that could have been checked.
+Every decision that rests on such an assumption has to carry a label that says so.
+
+- `boundary_functions` in the manifest and in `summary.json` lists these functions. `source` is `contract`,
+  or `setting` for a function that only the setting of that name adds. `assumption_ids` are the assumptions
+  about it.
+- `bodies` in the same row has one entry for each compiled version of the function: its `key` in the
+  inventory, its file as `source_path`, and `outside`. `outside` is null when the file is in the target.
+  The job does not guess whether that file is the project's own or a bundled library. The path shows it.
+- An assumption cannot replace a function of the contract itself. The component then fails, and the gap
+  names the function.
+- Sometimes a function has no model only because of functions outside the contract. Its reason then names
+  them with their files and says where they belong. For `main` in `smoke-edge-main` that is `serve_once`,
+  which is part of the target and so belongs in this contract or in another one. `blocked_by` in
+  `summary.json` lists the same functions with their `bodies`.
+- A function without a compiled body never stops a model. The job writes an assumption about it.
+- A function that only its own file can call is never left out. A name that the build does not define has
+  no body to leave out. It stays an ordinary outside function.
+
+A long linker name is shortened in the ID. To get that ID, name the function in the `boundary_functions`
+setting once and copy the ID from its row in the manifest.
+
+### Functions that are said to end the program
+
+A model stops at the call of a function that never returns, such as DDNet's `dbg_assert_imp`, so nothing
+after that call is checked. If the function can return after all, the model misses real behavior. The job
+therefore reads the function's compiled code and everything it calls, and compares the result with the
+assumption.
+
+An assumption says that a function never returns if the function is declared `noreturn`. The job does not
+interpret free text in a contract. A function that is not declared `noreturn` returns in every model,
+whatever the text says.
+
+Every row of `boundary_functions` has the result:
+
+- `never_returns` is true if every way through every compiled version stops at a call that ends the program.
+  These are `llvm.trap`, `abort`, `_exit`, `_Exit`, `std::terminate`, and compiled functions that pass the
+  same check. `exit` does not count, because it first runs functions that the program registered.
+- `said_to_end` lists the assumptions that say it never returns.
+- `contradicted` is true if `said_to_end` is not empty and the code can return.
+
+Each entry of `bodies` has the details:
+
+- `never_returns` is the result for this compiled version. `reasons` says with file and line what speaks
+  against it:
+
+  | `kind` | Meaning |
+  | --- | --- |
+  | `returns` | It returns to its caller. |
+  | `runs_off_end` | It gets to a point that the compiler only assumes is never reached. |
+  | `endless_loop` | It has a loop or a recursion with no way out. The program goes on. |
+  | `throws` | A way through it ends with an exception. |
+  | `jumps` | The program goes on elsewhere, for example after `longjmp`. |
+  | `unknown` | It calls a function that nothing is known about, or the code cannot be read here. |
+
+- `exceptions` lists the calls through which an exception could leave the function. This is separate from
+  `never_returns`: an assertion can end the program and still let an exception of its handler through. An
+  empty list means that none was found, not that the function cannot throw.
+
+If the assumption is contradicted, the job reports a gap that starts with `Contradiction:`. If the code can
+do neither (a loop, an exception, something unknown), the gap starts with `Nothing confirms`. The models are
+published in both cases, but no decision may rest on a contradicted assumption.
+
+Not covered: a loop that has a way out counts as ending, even if the program never takes that way. The
+check also leaves out the traps that the job itself adds to find undefined behavior.
 
 ## What is kept from an earlier round
 
@@ -66,24 +158,33 @@ file could call or replace any of it.
 | `contracts_dir` | Folder of component contracts, inside the repository. |
 | `target` | Target name the contracts use, when it differs from the run's own target name. |
 | `previous_rounds` | One entry for each contract with an earlier round: `contract_id`, `path` and the SHA-256 of its `bundle.json`. |
-| `boundary_functions` | Compiled functions that an assumption describes instead of a model: `contract_id` and `functions`, a list of linker names. |
+| `previous_run` | The record of the run those rounds are from: `path` and the SHA-256 of its `run.json`. Not set by default. It has the claims that no contract covers. |
+| `boundary_functions` | For experiments: more compiled functions to leave out of the model, without changing the contract. One entry for each contract: `contract_id` and `functions`, a list of linker names. |
 | `tool_id`, `memory`, `memory_swap`, `lean_*` | Lean container and its limits, the same as `job_lean_formalization`. |
 
-Use `boundary_functions` for a library function that cannot be translated but that contract functions
-call. Its callers can then be modeled, and the assumption `external:<linker name>` records what they
-rely on. For example, `nlohmann::json::dump` in Smoke C++ calls itself, which the translator does not
-support, and `pack_datagram` calls it. A name that the build does not have, or that is a contract
-function, fails the component.
+Set both settings from the same earlier run. A saved run comes with a file `next-run.toml` that has them
+ready to copy. The other Lean jobs read them here too, and refuse rounds that leave out some claims of
+their run.
 
-`smoke-edge-codec` describes `uncompress` of zlib. Without this setting, `inflate_frame_block` has no
-model.
+```toml
+previous_run = { path = "runs/?/out/lean_run_record", sha256 = "?" }
+previous_rounds = [
+  { contract_id = "smoke-udp", path = "runs/?/out/lean_round_bundle/smoke-udp", sha256 = "?" },
+]
+```
+
+Leave `boundary_functions` empty in normal runs, because the contract decides. The setting shows what a
+model would look like before anyone writes the assumption. A name that the build does not have, or that is
+a contract function, fails the component.
 
 ```toml
 boundary_functions = [
   { contract_id = "smoke-udp", functions = ["_ZNK8nlohmann4json4dumpB5cxx11Ev"] },
-  { contract_id = "smoke-edge-codec", functions = ["uncompress"] },
 ]
 ```
+
+When a contract file changes, a resumed run makes the models again. Only models that the change affects are
+then `regenerated`.
 
 ## Published files
 
@@ -105,7 +206,8 @@ folder name.
 `job_lean_correspondence` uses both, so that it tests the published model and not a new one.
 `summary.json` has one row for each component. Its `lines_not_updated` names contract functions that
 are gone, or that have no lines in the target any more. Its `several_versions` names those that the
-build contains more than once. The contract then has to say which `unit` it means.
+build contains more than once. The contract then has to say which `unit` it means. Its `not_modeled`
+lists the contract functions without a model, with the reason and `blocked_by`.
 
 ## When something fails
 
@@ -114,8 +216,10 @@ full error.
 
 | Gap code | Cause | What to do |
 | --- | --- | --- |
-| `producer_reported_gap` | Functions have no model. | Read the reasons in the manifest. A boundary function can help their callers. |
-| `producer_failed` | A file did not compile, or was compiled several times with different arguments. | Fix the build. Until then nothing that rests on code can be kept. |
+| `producer_reported_gap` | Functions have no model. | Read the reasons in the manifest. If a second gap names functions outside the contract, add those of the target to this contract or to another one. Describe only library code with an assumption. |
+| `producer_reported_gap` with `Contradiction:` | The contract relies on a function that never returns, but its compiled code can return. | Read `reasons` in the row of `boundary_functions`. Correct the declaration in the target, or take the assumption out so that the function is modeled. |
+| `producer_reported_gap` with `Nothing confirms` | The code of such a function has a loop, an exception, a jump or a call that nothing is known about. | Read `reasons`. Results about its callers rest on the assumption alone. |
+| `producer_failed` | A file did not compile, or the build compiles it several times with different results. | Fix the build. Until then nothing that rests on code can be kept. |
 | `input_unavailable` | A contract file, the C++ build output or the previous round cannot be used. Without the previous round the models are still published, but no round items. | Fix the named file or setting. |
 | `output_missing` | A component has no model, for example because Lean rejected the support library or two components of one build profile are in different C++ projects. | Read `failures/`. |
 
@@ -132,7 +236,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L397) |
+| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L415) |
 
 ### Accepted input declarations
 
@@ -168,7 +272,7 @@ No job-level model declaration; absence of a task binding remains [T-147](../TOD
 | acceptance | None declared |
 | integration | None declared |
 | live | None declared |
-| unit | `tests/unit/job_lean_model_generation/test_contract.py`<br>`tests/unit/job_lean_model_generation/test_job.py`<br>`tests/unit/job_lean_model_generation/test_project.py` |
+| unit | `tests/unit/job_lean_model_generation/test_boundary.py`<br>`tests/unit/job_lean_model_generation/test_contract.py`<br>`tests/unit/job_lean_model_generation/test_job.py`<br>`tests/unit/job_lean_model_generation/test_project.py` |
 
 ### Dagster placement
 

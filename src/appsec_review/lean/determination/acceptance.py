@@ -16,11 +16,18 @@ from .component import ExternalAssumption
 from .dependencies import (
     DecisionState,
     Grounds,
+    Part,
+    Question,
+    callers_unseen,
     compare_dependencies,
+    containing_programs,
     correspondence_dependencies,
     decision_dependencies,
+    differences_touching,
+    ground_questions,
     proposition_dependencies,
     questions,
+    rests_on_callers,
 )
 from .facts import entry_problems, misfiled_state
 from .identity import Cost, Dependency, DocumentRef, SourceLocation
@@ -37,6 +44,7 @@ from .result import (
     DeterminationResult,
     RemovalEvidence,
     RunUse,
+    SharedPart,
 )
 from .statement_check import has_known_caller, input_limits_sha256, start_problem
 from .tracing import follow_claim, functions_at, may_be_generated, removal_neighbours
@@ -138,8 +146,7 @@ def _support(assumption: ExternalAssumption, ground: Grounds,
     judged, name = AssumptionSupport.JUDGED, assumption.assumption_id
     kinds, graph = {row.kind for row in assumption.describes}, state.graph
     if assumption.internal:
-        proved = name not in ground.unproved and any(row.fact == name for row in ground.needs)
-        return AssumptionSupport.PROVED if proved else judged, ()
+        return AssumptionSupport.PROVED if name in ground.proved else judged, ()
     if assumption.kind is AssumptionKind.CALLER_OBLIGATION or not kinds.isdisjoint(_CALLERS):
         callers = _callers(assumption, ground, state)
         if callers or DependencyKind.PROGRAM in kinds or graph.inventory.incomplete_units:
@@ -151,19 +158,39 @@ def _support(assumption: ExternalAssumption, ground: Grounds,
     return AssumptionSupport.ASSUMED, ()
 
 
-def assumption_uses(proposition: FrozenProposition, state: DecisionState) -> tuple[AssumptionUse, ...]:
-    """Every assumption the decision relies on, also those that only the proof of a fact needs."""
-    known, ground = assumption_index(state.contract, state.manifest), Grounds.of(proposition, state)
+def _assumption_uses(ground: Grounds, state: DecisionState) -> tuple[AssumptionUse, ...]:
+    known = assumption_index(state.contract, state.manifest)
     return tuple(AssumptionUse(item, known[item].content_sha256, *_support(known[item], ground, state))
                  for item in ground.assumption_ids if item in known)
 
 
-def build_use(proposition: FrozenProposition, state: DecisionState) -> BuildUse:
-    """The build the decision is about, and which stated differences touch what it rests on."""
-    ground, differences = Grounds.of(proposition, state), state.contract.differences
-    paths = {row.source_path for item in ground.functions if (row := state.manifest.function(item))}
-    return BuildUse(state.manifest.build.profile, differences, tuple(
-        row.difference_id for row in differences if row.affects(ground.assumption_ids, paths)))
+def assumption_uses(proposition: FrozenProposition, state: DecisionState) -> tuple[AssumptionUse, ...]:
+    """Every assumption the decision relies on, also those that only the proof of a fact needs."""
+    return _assumption_uses(Grounds.of(proposition, state), state)
+
+
+def _check_uses(asked: Iterable[Question], state: DecisionState) -> tuple[CheckUse, ...]:
+    found = [(subject, name, state.check(subject, digest)) for subject, name, digest in asked]
+    return tuple(CheckUse(subject, name, row.answer if row else None, row.ref if row else None)
+                 for subject, name, row in found)
+
+
+def shared_part(part: Part) -> SharedPart:
+    """What a decision rests on in another contract, with everything the proofs there rely on."""
+    ground, state = part.ground, part.state
+    return SharedPart(
+        state.contract.ref, state.manifest.ref, ground.facts, _assumption_uses(ground, state),
+        tuple(correspondence_use(item, state) for item in ground.functions),
+        _check_uses(ground_questions(ground, state), state),
+        tuple(row.difference_id for row in differences_touching(ground, state)))
+
+
+def build_use(claim: Claim, proposition: FrozenProposition, state: DecisionState) -> BuildUse:
+    """The build and programs the decision is about, and which stated differences touch what it rests on."""
+    return BuildUse(
+        state.manifest.build.profile, state.contract.differences,
+        tuple(row.difference_id for row in differences_touching(Grounds.of(proposition, state), state)),
+        tuple(row.program_id for row in containing_programs(claim, proposition, state)))
 
 
 def remaining_effects(proposition: FrozenProposition) -> tuple[RemainingEffect, ...]:
@@ -186,24 +213,24 @@ def check_uses(proposition: FrozenProposition, state: DecisionState,
     if used.entry is not None and not unreached:
         asked.append((CheckSubject.INPUT_LIMITS, used.entry, input_limits_sha256(
             used.entry, state.contract, state.manifest, state.graph)))
-    found = [(subject, name, state.check(subject, digest)) for subject, name, digest in asked]
-    uses = [CheckUse(subject, name, row.answer if row else None, row.ref if row else None)
-            for subject, name, row in found]
+    uses = _check_uses(asked, state)
     if used.entry is not None and unreached:
-        uses.append(CheckUse(CheckSubject.INPUT_LIMITS, used.entry, CheckAnswer.CANNOT_TELL, None))
-    return tuple(uses)
+        return (*uses, CheckUse(CheckSubject.INPUT_LIMITS, used.entry, CheckAnswer.CANNOT_TELL, None))
+    return uses
 
 
 def derived(claim: Claim, proposition: FrozenProposition, state: DecisionState, outcome: Outcome,
             used: RunUse = RunUse()) -> dict[str, Any]:
     """The parts of a result that follow from the state, so that no job has to work them out itself."""
+    ground = Grounds.of(proposition, state)
     return {
         "depends_on": decision_dependencies(claim, proposition, state, used),
-        "assumptions": assumption_uses(proposition, state),
-        "correspondence": tuple(correspondence_use(item, state) for item in Grounds.of(proposition, state).functions),
+        "assumptions": _assumption_uses(ground, state),
+        "correspondence": tuple(correspondence_use(item, state) for item in ground.functions),
         "checks": check_uses(proposition, state, used),
-        "facts": Grounds.of(proposition, state).facts,
-        "build": build_use(proposition, state),
+        "facts": ground.facts,
+        "shared": tuple(map(shared_part, ground.parts)),
+        "build": build_use(claim, proposition, state),
         "remaining_effects": remaining_effects(proposition) if outcome is Outcome.REFUTED else (),
     }
 
@@ -214,7 +241,8 @@ _DERIVED = {
     "correspondence": "result does not list the current correspondence of every model function",
     "checks": "result does not list the current independent checks",
     "facts": "result does not list what is proved about the objects it relies on",
-    "build": "result does not say which build it is about and how the deployed program differs",
+    "shared": "result does not list what it rests on in the other contracts that keep the same facts",
+    "build": "result does not say which build and programs it is about and how the deployed program differs",
     "remaining_effects": "result does not say what may still happen",
 }
 
@@ -256,12 +284,13 @@ def refutation_obstacles(claim: Claim, proposition: FrozenProposition, state: De
                  for item in proposition.disputed_assumption_ids)
     found.extend(Obstacle(R.OBJECT_STATE_ASSUMED, name, f"{name} is filed as somebody's duty: {text}")
                  for name, text in misfiled_state(ground.stated, state.contract, state.manifest))
-    found.extend(Obstacle(R.INTERNAL_FACT_NOT_PROVED, row.fact, f"{row.fact} is not proved"
-                          + (f" for {row.function_id}" if row.function_id else "") + f": {row.problem}")
-                 for row in ground.facts if row.problem is not None)
+    found.extend(Obstacle(R.INTERNAL_FACT_NOT_PROVED, name, text) for name, text in _unproved(ground))
     found.extend(Obstacle(R.INTERNAL_FACT_NOT_PROVED, name, text) for name, text in entry_problems(
         proposition.stated_functions, proposition.property.template, proposition.assumption_ids,
-        state.contract, state.manifest, state.graph))
+        state.contract, state.manifest, state.graph, state.others))
+    for part in ground.parts:
+        found.extend(_shared_obstacles(part))
+    found.extend(_unseen_callers(claim, proposition, ground, state))
     if not claim.locations:
         found.append(Obstacle(R.CODE_NOT_TRACEABLE, None,
                               "the claim names no location, so nothing shows the proof covers it"))
@@ -276,6 +305,44 @@ def refutation_obstacles(claim: Claim, proposition: FrozenProposition, state: De
                 R.CORRESPONDENCE_DISAGREES if record is not None and record.disagrees
                 else R.CORRESPONDENCE_MISSING, item, f"function {item} has no correspondence evidence"))
     return tuple(found)
+
+
+def _unproved(ground: Grounds) -> list[tuple[str, str]]:
+    return [(row.fact, f"{row.fact} is not proved" + (f" for {row.function_id}" if row.function_id else "")
+             + f": {row.problem}") for row in ground.facts if row.problem is not None]
+
+
+def _shared_obstacles(part: Part) -> Iterable[Obstacle]:
+    """Why another contract does not establish the facts it shares.
+
+    The reason is always that a fact is not proved, because the statement itself rests on nothing else there.
+    """
+    ground, state, reason = part.ground, part.state, UndecidedReason.INTERNAL_FACT_NOT_PROVED
+    where = f"contract {state.contract.contract_id}"
+    for name, text in _unproved(ground):
+        yield Obstacle(reason, name, f"{where}: {text}")
+    texts = [] if state.manifest.generation is ModelGeneration.MECHANICAL else ["its model was not generated mechanically"]
+    texts += [text for row in _check_uses(ground_questions(ground, state), state) if (text := _refused(row))]
+    texts += [f"{name} is filed as somebody's duty: {text}"
+              for name, text in misfiled_state(ground.stated, state.contract, state.manifest)]
+    texts += [f"function {item} has no correspondence evidence" for item in ground.functions
+              if correspondence_use(item, state).level is CorrespondenceLevel.NONE]
+    for text in texts:
+        yield Obstacle(reason, part.facts[0], f"{where}, whose functions keep {', '.join(part.facts)}: {text}")
+
+
+def _unseen_callers(claim: Claim, proposition: FrozenProposition, ground: Grounds,
+                    state: DecisionState) -> Iterable[Obstacle]:
+    """What a caller has to do was looked at only in the programs whose callers were checked."""
+    if not rests_on_callers(ground, state):
+        return
+    programs, reason = containing_programs(claim, proposition, state), UndecidedReason.CALLERS_NOT_COVERED
+    if not programs:
+        yield Obstacle(reason, None, "the contract does not say which programs contain this code and whether "
+                       "their callers were checked")
+    for row in programs:
+        if problem := callers_unseen(row, state.graph):
+            yield Obstacle(reason, row.program_id, f"program {row.program_id} contains this code, but {problem}")
 
 
 def _why_uncovered(place: SourceLocation, proposition: FrozenProposition,
@@ -361,7 +428,8 @@ def _undecided_problems(result: DeterminationResult, claim: Claim, proposition: 
                         state: DecisionState) -> Iterable[str]:
     """A reason that names evidence has to be true of that evidence."""
     reason, example = result.undecided_reason, result.counterexample
-    if reason in (UndecidedReason.OBJECT_STATE_ASSUMED, UndecidedReason.INTERNAL_FACT_NOT_PROVED) and not any(
+    if reason in (UndecidedReason.OBJECT_STATE_ASSUMED, UndecidedReason.INTERNAL_FACT_NOT_PROVED,
+                  UndecidedReason.CALLERS_NOT_COVERED) and not any(
             (row.reason, row.subject) == (reason, result.undecided_subject)
             for row in refutation_obstacles(claim, proposition, state)):
         yield f"nothing shows that {result.undecided_subject} is {reason.value}"

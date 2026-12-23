@@ -8,11 +8,11 @@ import pytest
 
 from appsec_review.lean.determination import vocabulary as V
 from appsec_review.lean.determination.proposition import FrozenProposition
-from appsec_review.lean.determination.render import NotRendered
+from appsec_review.lean.determination.render import NotRendered, fact_question
 from appsec_review.lean.determination.result import DeterminationResult
 from appsec_review.lean.determination.statement_check import assumption_task
-from tests.unit.lean_determination.examples import FUNCTIONS, Target, claim
-from tests.unit.lean_determination.scenes import NO_UB, Scene, ensures, left_open
+from tests.unit.lean_determination.examples import FACT, FUNCTIONS, Target, claim
+from tests.unit.lean_determination.scenes import COPY, NO_UB, Scene, ensures, left_open
 
 R = V.UndecidedReason
 RECV_TYPE = "i64 (i32, ptr, i64, i32)"
@@ -63,19 +63,33 @@ def test_only_what_is_named_may_change() -> None:
         " with calls := after'.calls }")
     assert kept("returns; creates; releases arg2; changes arg2, 1") == (
         "{ (grown' (released' (taken' mem' after' arg2 (1 : Int)) arg2) after') with calls := after'.calls }")
+    assert kept("returns; changes arg2, 8 if arg2 ≠ null; changes arg2, 1") == (
+        "{ (taken' (takenIf' mem' after' (decide ((arg2 ≠ CxxModel.Ptr.null))) arg2 (8 : Int)) after' arg2 (1 : Int))"
+        " with calls := after'.calls }")
 
 
-@pytest.mark.parametrize(("text", "accepted"), [("returns", False), ("returns or throws", True)])
-def test_exception_may_only_leave_a_function_that_is_said_to_throw(text: str, accepted: bool) -> None:
+@pytest.mark.parametrize(("text", "other"), [
+    ("returns", None), ("returns or throws", ".threw _ after' => after' = "),
+    ("returns or ends", ".aborted place' after' => place' = \"recv\" ∧ after' = ")])
+def test_call_may_only_end_in_the_ways_that_are_named(text: str, other: str | None) -> None:
     answer = definition(calling(text).statement(NO_UB).source, "Answer0")
-    assert (".threw _ after' =>" in answer) is accepted
-    assert answer.endswith("| _ => False")
+    ways = [line for line in answer.splitlines() if line.startswith("  | ")]
+    assert ways[0].startswith("  | .ok ") and ways[-1] == "  | _ => False"
+    assert len(ways) == (2 if other is None else 3) and (other is None or ways[1].startswith(f"  | {other}"))
 
 
 def test_range_that_may_change_has_to_be_writable() -> None:
     covered = definition(calling("returns; requires arg3.toNat < 9; changes arg2, arg3.toNat").statement(NO_UB).source,
                          "Covered0")
     assert "writable' mem' arg2 (BitVec.toNat arg3 : Int)" in covered and "< (9 : Int)" in covered
+
+
+def test_range_that_may_change_under_a_condition_has_to_be_writable_only_then() -> None:
+    row, scene = claim(Target()), calling("returns; changes arg2, 8 if arg2 ≠ null")
+    covered = definition(scene.statement(NO_UB).source, "Covered0")
+    assert covered.endswith("((arg2 ≠ CxxModel.Ptr.null) → (writable' mem' arg2 (8 : Int) = true))")
+    text = "\n".join(scene.reading(row, scene.frozen(row)).lines)
+    assert "It may change the 8 bytes at arg2 (only if arg2 is different from null when it is called), to anything" in text
 
 
 def test_long_conditions_about_a_call_are_decided_part_by_part() -> None:
@@ -120,11 +134,19 @@ def test_nothing_is_assumed_where_no_return_could_be_as_described() -> None:
     ("returns; ensures arg3.toNat > 2", "mentions neither the result nor memory after the call"),
     ("returns; changes arg2, 0 - 1", "changes: 0 - 1 is never more than 0 bytes"),
     ("returns; changes arg2", "changes: "),
+    ("returns; changes arg2, 8 if", "changes: "),
+    ("returns; changes arg2, 8 if arg3.toNat", "changes: 'arg3.toNat' is a number, not a condition"),
+    ("returns; changes arg2, 8 if arg3.toNat ≥ 0", "always true, so it is no condition"),
+    ("returns; changes arg2, 8 if result.toInt > 0", "changes: "),
+    ("returns; changes arg2, 8 if arg2 ≠ null ∧ writable(arg2, 8)", "it belongs in 'requires'"),
     ("returns; releases", "'releases' is not a clause"),
     ("returns; releases arg3.toNat", "releases: 'arg3.toNat' is a number, not a pointer"),
     ("returns; ensures result.toInt = 0 → created(arg2)", "created(...) needs the clause 'creates'"),
     ("returns; requires created(arg2)", "requires: created(...) describes the call"),
     ("returns; releases arg2; releases arg2", "releases is given twice; two pointers could name the same object"),
+    ("returns or throws or ends", "has to start with 'returns' or 'returns or throws' or 'returns or ends'"),
+    ("ends", "has to start with 'returns'"),
+    ("returns or ends; releases arg2", "releases: the program may end before the call releases anything"),
     ("returns; requires n.toNat > 0", "requires: "),
     ("returns; requires result.toInt > 0", "requires: "),
 ], ids=lambda row: re.sub(r"\W+", "-", row)[:40])
@@ -187,6 +209,54 @@ def test_accepted_stop_is_no_answer_of_a_function_outside_the_model() -> None:
     assert ".aborted" not in answers and "| _ => False" in answers
 
 
+EXEC = "returns or ends; requires terminated(arg1); ensures result.toInt = -1"
+MAY_STOP = replace(NO_UB, may_abort=True)
+
+
+def starting(**others: tuple[str, str | None]) -> Scene:
+    return Scene.of("writable(out, cap.toNat)", outside={"execv": ("i32 (ptr, ptr)", EXEC), **others})
+
+
+def test_program_may_only_end_in_a_call_that_is_said_to_end_it() -> None:
+    source = starting(clock=("i64 ()", "returns")).statement(MAY_STOP).source
+    assert "by' = \"execv\"" in source and "by' = \"clock\"" not in source
+    assert "| .aborted w a => s w a" not in starting().statement(NO_UB).source
+    both = starting().ending("assert_failed").statement(MAY_STOP).source
+    assert "by' = \"assert_failed\"" in both and "by' = \"execv\"" in both
+    with pytest.raises(NotRendered, match="may_abort: nothing that .* can reach ends the program"):
+        calling("returns or throws").statement(MAY_STOP)
+
+
+def test_fact_about_an_object_need_not_hold_after_a_call_that_ended_the_program() -> None:
+    scene = starting()
+    function, fact = scene.manifest.function("parse"), replace(FACT, lean_expr="u32(p) ≤ 4")
+    assert function is not None
+    assert fact_question(fact, function, scene.contract, scene.manifest).stops == (("execv", ("parse",)),)
+
+
+@pytest.mark.parametrize("forks", [False, True], ids=["alone", "forks"])
+def test_reading_says_what_it_means_that_a_call_ends_the_program(forks: bool) -> None:
+    row = claim(Target())
+    scene = starting(**({"fork": ("i32 ()", "returns")} if forks else {}))
+    plain = "\n".join(scene.reading(row, scene.frozen(row)).lines)
+    reading = scene.reading(row, scene.frozen(row, MAY_STOP))
+    text, warnings = "\n".join(reading.lines), "\n".join(reading.warnings)
+    for lines in (plain, text):
+        assert "A covered call to execv returns or ends the program there, without undefined behaviour." in lines
+        assert "If execv ends the program, or another program takes its place, no code after the call runs." in lines
+        assert "Otherwise such an end makes it false." in lines
+    assert "THE PROGRAM MAY STOP" in text and "THE PROGRAM MAY STOP" not in plain
+    assert "is assumed about calls to execv and as a place where the program may stop" in text
+    assert "What takes the place of the program in execv, if anything, and what that does." in text
+    assert "What takes the place" not in plain
+    assert ("After fork, two copies of the program run" in text) is forks and "two copies" not in plain
+    assert "That a call to execv which does not return ends the program is what the contract says." in warnings
+    assert "The code only says that a call there never returns" not in warnings
+    mixed = scene.ending("assert_failed")
+    assert "That the whole program ends in assert_failed is assumed. The code only says that a call there never" in (
+        "\n".join(mixed.reading(row, mixed.frozen(row, MAY_STOP)).warnings))
+
+
 def test_reading_says_what_is_assumed_about_each_function() -> None:
     row = claim(Target())
     scene = Scene.of("writable(out, cap.toNat)", outside={
@@ -228,6 +298,12 @@ def test_reading_says_what_a_function_releases(needs: str, warned: bool) -> None
     assert "false, and so does this call if the pointer is null, was already released or is not the start of" in text
     assert "It creates no new objects and releases none." in text
     assert any("where the object that close releases comes from" in line for line in reading.warnings) is warned
+    # Said even when the source is required, because what is left out has to be seen without knowing the finding.
+    assert "an object that close releases came from the function that belongs to this one is not checked" in text
+
+
+def test_reading_says_nothing_about_releases_when_nothing_is_released() -> None:
+    assert "belongs to this one" not in "\n".join(calling(RECV).frozen(claim(Target())).reading)
 
 
 def test_reading_does_not_list_functions_that_cannot_be_called() -> None:
@@ -273,7 +349,8 @@ def test_reading_warns_about_an_answer_that_never_varies(text: str, warned: bool
     ("CWE-415", "returns; requires writable(arg2, 1)", False),
 ])
 def test_fault_can_be_a_call_that_the_assumption_does_not_cover(rule: str, text: str, possible: bool) -> None:
-    result = calling(text).freeze(claim(Target(), cwe=rule, hint=None))
+    scene = Scene.of(parameters=COPY[:2], outside={"recv": (RECV_TYPE, text)})
+    result = scene.freeze(claim(Target(), cwe=rule, hint=None))
     assert isinstance(result, FrozenProposition) is possible
     if isinstance(result, DeterminationResult):
         assert result.undecided_reason is R.PROPERTY_NOT_EXPRESSIBLE

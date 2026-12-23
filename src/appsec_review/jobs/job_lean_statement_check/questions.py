@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from functools import partial
 
 from appsec_review.lean.determination.claims import Claim
+from appsec_review.lean.determination.facts import fact_needs, relied_assumptions
 from appsec_review.lean.determination.model import assumption_index
 from appsec_review.lean.determination.proposition import FrozenProposition
 from appsec_review.lean.determination.statement_check import (
@@ -21,6 +22,8 @@ from appsec_review.lean.determination.statement_check import (
     harness_tasks,
     has_known_caller,
     input_limits_task,
+    kind_task,
+    kinds_to_check,
     statement_task,
 )
 from appsec_review.lean.determination.vocabulary import FunctionRole
@@ -60,7 +63,18 @@ def about_assumption(code: Code, assumption_id: str) -> tuple[CheckTask, ...]:
     assumption = assumption_index(code.contract, code.manifest).get(assumption_id)
     if assumption is None:
         raise ValueError(f"assumption {assumption_id} is not in the contract or the manifest")
-    return _checked((assumption_task(assumption, *for_assumption(code, assumption), manifest=code.manifest),))
+    return _checked((assumption_task(assumption, *for_assumption(code, assumption), manifest=code.manifest,
+                                     contract=code.contract),))
+
+
+def about_kind(code: Code, assumption_id: str) -> tuple[CheckTask, ...]:
+    """Whether somebody really sees to this, or the component's own code does and it has to be proved."""
+    assumption = code.contract.assumption(assumption_id)
+    if assumption is None:
+        raise ValueError(f"assumption {assumption_id} is not in the contract")
+    if not assumption.pinned:
+        raise ValueError(f"assumption {assumption_id} does not name the code it is about")
+    return _checked((kind_task(assumption, code.contract, *for_assumption(code, assumption)),))
 
 
 def about_input_limits(code: Code, function_id: str) -> tuple[CheckTask, ...]:
@@ -87,11 +101,13 @@ def _entries(code: Code, function_ids: Iterable[str]) -> tuple[str, ...]:
 
 def questions_about(code: Code, claims: Mapping[str, Claim], propositions: Iterable[FrozenProposition],
                     readings: Iterable[HarnessReading] = ()) -> Questions:
-    """One question about each statement, each assumption that any of them uses, and each entry
-    function a failure could start from.
+    """One question about each statement, two about each assumption that a decision about it would rest
+    on, and one about each entry function a failure could start from.
 
-    A harness gets one question, one about limits it leaves out, and one more for each limit,
-    assumption and chosen state.
+    The proofs of the facts that a statement uses rest on assumptions of their own, so those are asked
+    about too. A fact about an object is not asked about twice, because it has to be proved anyway. A
+    harness gets one question, one about limits it leaves out, and one more for each limit, assumption
+    and chosen state.
     """
     tasks: list[CheckTask] = []
     unasked: list[Unasked] = []
@@ -115,8 +131,11 @@ def questions_about(code: Code, claims: Mapping[str, Claim], propositions: Itera
                  partial(about_statement, code, claim, proposition)):
             needed.update(dict.fromkeys(proposition.assumption_ids))
             reached[proposition.function_id] = None
-    for assumption_id in sorted(needed):
+    relied = relied_assumptions(needed, fact_needs(needed, code.contract, code.manifest, code.graph), code.contract)
+    for assumption_id in relied:
         add(CheckSubject.ASSUMPTION, assumption_id, partial(about_assumption, code, assumption_id))
+    for assumption in kinds_to_check(relied, code.contract):
+        add(CheckSubject.ASSUMPTION_KIND, assumption.assumption_id, partial(about_kind, code, assumption.assumption_id))
     for function_id in _entries(code, reached):
         add(CheckSubject.INPUT_LIMITS, function_id, partial(about_input_limits, code, function_id))
     for reading in readings:

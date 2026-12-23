@@ -10,7 +10,7 @@ import time
 import traceback
 from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -41,11 +41,12 @@ from appsec_review.lean.determination.inventory import CallGraph
 from appsec_review.lean.determination.model import ModelManifest, check_manifest
 from appsec_review.lean.determination.rounds import RoundItem
 from appsec_review.lean.determination.upkeep import plan_upkeep
+from appsec_review.lean.extract.boundary import blocking_functions, bounded_program
 from appsec_review.lean.extract.capture import Capture, CaptureError
 from appsec_review.lean.extract.inventory import Origins, Program, build_inventory
 from appsec_review.lean.extract.library import LeanBuild, LeanBuildError, Library, support_modules
-from appsec_review.lean.extract.manifest import ModelPackage, Toolchain, build_manifest
-from appsec_review.lean.extract.translate import Project
+from appsec_review.lean.extract.manifest import BlockingFunction, ModelPackage, Toolchain, build_manifest
+from appsec_review.lean.extract.returning import doubt
 from appsec_review.lean.fault_barrier import record_lean_gap, wrap_non_halting_unit
 from appsec_review.lean.images import lean_toolchain
 from appsec_review.lean.runner import LeanContainerRunner
@@ -53,12 +54,14 @@ from appsec_review.lean.saved_capture import save_capture
 from appsec_review.observability.findings.target_identity import ResolvedTargetIdentity, resolve_target_identity
 from appsec_review.runtime import Job, JobContext, TargetAccess, Unit, UnitContext, UnitExecutor
 from appsec_review.runtime.artifacts import sanitize_instance_slug
+from appsec_review.runtime.configuration import configuration_snapshot
 
 from .project import (
     ContainerTools,
     NativeTools,
     choose_scope,
     compile_project,
+    folder_identity,
     open_project,
     origins_of,
     select_contracts,
@@ -120,7 +123,6 @@ def container_lean(repository_root: Path, run_root: Path, settings: ModelGenerat
 class _Profile:
     """One compiled build profile, ready for its components."""
 
-    captured: Capture
     program: Program
     graph: CallGraph
     origins: Origins
@@ -195,7 +197,8 @@ class _Generation:
     def generate(self, contracts: Sequence[ComponentContract]) -> None:
         for contract in contracts:
             self.components[contract.contract_id] = {
-                "contract_id": contract.contract_id, "build_profile": contract.build_profile, "status": "not_started"}
+                "contract_id": contract.contract_id, "configured_contract": plain(contract.ref),
+                "build_profile": contract.build_profile, "status": "not_started"}
         try:
             _, scopes, unavailable = self.scope_loader(self.run_root)
         except (OSError, ValueError) as error:
@@ -249,7 +252,7 @@ class _Generation:
             raise ValueError("no compile unit could be compiled")
         if self.lean is None:
             self.lean = self.lean_factory(self.repository, self.run_root, self.settings, self.tool_io / "lean-version")
-        ready = _Profile(captured, program, CallGraph(inventory), origins, Toolchain(compiler, self.lean.tool, native.image))
+        ready = _Profile(program, CallGraph(inventory), origins, Toolchain(compiler, self.lean.tool, native.image))
         for contract in contracts:
             self.attempt(f"component {contract.contract_id}", [contract], partial(self.component, contract, ready))
 
@@ -258,10 +261,10 @@ class _Generation:
     def component(self, contract: ComponentContract, profile: _Profile) -> None:
         started = time.monotonic()
         name, folder = contract.contract_id, self.folder("component", contract.contract_id)
-        boundary = next((row.functions for row in self.settings.boundary_functions if row.contract_id == name), ())
-        if boundary:
-            profile = replace(profile, program=Program(profile.captured, Project(boundary)))
-        package, rebound = self.model(name, folder, contract, profile)
+        extra = next((row.functions for row in self.settings.boundary_functions if row.contract_id == name), ())
+        program = bounded_program(contract, profile.program, extra)
+        blocking = blocking_functions(contract, program, profile.graph)
+        package, rebound = self.model(name, folder, contract, program, profile, blocking)
         manifest = package.manifest
         if problems := check_manifest(manifest, rebound.contract):
             raise ValueError("; ".join(problems))
@@ -281,27 +284,35 @@ class _Generation:
         if unmodeled:
             self.gap(f"{len(unmodeled)} of {len(manifest.functions)} functions of component {name} have no model; "
                      f"the manifest gives each reason: {', '.join(row.function_id for row in unmodeled)}", name)
+        if blocking:
+            named = sorted({str(row) for rows in blocking.values() for row in rows})
+            self.gap(f"{len(blocking)} functions of component {name} have no model only because they need compiled "
+                     f"functions outside its contract: {', '.join(named)}", name)
+        for row in manifest.boundary_functions:
+            if text := doubt(row):
+                self.gap(f"Component {name}: {text}", name)
         self.components[name].update(
             status="generated", contract=plain(rebound.contract.ref), manifest=plain(manifest.ref),
-            boundary_functions=list(boundary), functions=len(manifest.functions), seconds=round(time.monotonic() - started, 1),
+            boundary_functions=plain(manifest.boundary_functions),
+            functions=len(manifest.functions), seconds=round(time.monotonic() - started, 1),
             not_modeled=[{"function_id": row.function_id, "reason": plain(row.not_modeled_reason),
-                          "detail": row.not_modeled_detail} for row in unmodeled],
+                          "detail": row.not_modeled_detail,
+                          "blocked_by": plain(tuple(blocking.get(row.function_id, ())))} for row in unmodeled],
             lines_not_updated=list(rebound.missing_functions),
             several_versions=list(rebound.several_versions),
             changed_assumptions=[row.assumption_id for row in rebound.changed_assumptions],
             round=dict(sorted(Counter(f"{row['kind']}:{row['disposition']}"
                                       for row in (items or {}).get("items", ())).items())))
 
-    def model(self, name: str, folder: str, contract: ComponentContract,
-              profile: _Profile) -> tuple[ModelPackage, ReboundContract]:
+    def model(self, name: str, folder: str, contract: ComponentContract, program: Program, profile: _Profile,
+              blocking: Mapping[str, Sequence[BlockingFunction]]) -> tuple[ModelPackage, ReboundContract]:
         """Generate the models and compile them. A function Lean rejects is listed as not modeled."""
         assert self.lean is not None
-        program = profile.program
         library = Library(program.project, program.canonical)
 
         def make(moved: ComponentContract, **rejected: Mapping[str, str]) -> ModelPackage:
             return build_manifest(program, profile.graph, moved, profile.chain, profile.origins, f"manifest:{name}",
-                                  library=library, **rejected)
+                                  library=library, blocking=blocking, **rejected)
 
         rebound = rebind_contract(contract, profile.graph, {})
         package = make(rebound.contract)
@@ -360,6 +371,13 @@ def _validate_input(context: JobContext, _result: Mapping[str, Any] | None) -> N
         raise ValueError(f"{JOB_ID} task configuration mismatch")
 
 
+def contracts_identity(_target: Path | None, run_root: Path, repository_root: Path) -> str:
+    """The contract files, so that a run does not keep models made from an earlier version of a contract."""
+    jobs = configuration_snapshot(run_root).document["jobs"]
+    settings = ModelGenerationSettings.from_mapping(jobs[JOB_ID]["settings"])
+    return folder_identity(repository_root / settings.contracts_dir)
+
+
 def _generate(unit: UnitContext, native_factory: NativeFactory, lean_factory: LeanFactory,
               scope_loader: ScopeLoader) -> Mapping[str, Any]:
     settings = ModelGenerationSettings.from_mapping(unit.job.config.settings)
@@ -402,4 +420,5 @@ def build_job(*, native_factory: NativeFactory = ContainerTools, lean_factory: L
         JOB_ID, "lean_model_generation", UnitExecutor(units).execute, units=units,
         produces=PRODUCES, consumes=CONSUMES, target_access=TargetAccess.ACCEPTED_EVIDENCE,
         input_validators=(_validate_input,), schema_identity=LEAN_MODEL_ROUND_ITEMS.schema,
+        external_input_identity=contracts_identity,
     )

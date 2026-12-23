@@ -1,6 +1,7 @@
 """Statements about models that call outside code, in the Lean container: what they prove and what breaks them."""
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 from tests.integration.lean_determination.test_statements_compile import STOPS, THROWS, compiled
@@ -51,6 +52,15 @@ def Model.t.shut.run (ext : Ext) (mode : BitVec 32) : M (BitVec 32) := do
     if mode == 4#32 then Libc.free made (site 5)
     pure 1#32
 """, "[]"),
+    # Starts another program in place of this one, which only comes back if that failed.
+    "launch": ("""
+def Model.t.launch.run (ext : Ext) (p : Ptr) : M (BitVec 32) := do
+  let failed ← ext.int 32 "execv" [.ptr p] (site 0)
+  pure (failed + 1#32)
+""", "[]"),
+    "scan": ("""
+def Model.t.scan.run (ext : Ext) (p q : Ptr) : M (BitVec 64) := ext.int 64 "strtol" [.ptr p, .ptr q, .int 32 10#32] (site 0)
+""", "[]"),
     "passes": ("""
 def Model.t.passes.run (ext : Ext) (p : Ptr) : M Unit := ext.unit "drop" [.ptr p] (site 0)
 """, "[]"),
@@ -74,6 +84,8 @@ def shutting(*needs: str) -> Scene:
         "drop": ("void (ptr)", "returns; releases arg1")})
 
 
+LAUNCHING = Scene.of(parameters=(("p", "char *", "Ptr"),), result="BitVec 32", model="Model.t.launch", outside={
+    "execv": ("i32 (ptr)", "returns or ends; ensures result.toInt = -1")})
 STATEMENTS = {
     "TAKEN": taking("writable(out, cap.toNat)").statement(NO_UB),
     "WILD": taking().statement(NO_UB),
@@ -87,8 +99,14 @@ STATEMENTS = {
         "log": ("void (ptr)", "returns"), "log/2": ("void (ptr, i32)", "returns")}).statement(NO_UB),
     "SHUT": shutting("mode.toInt = 0").statement(NO_UB),
     "REUSED": shutting().statement(NO_UB),
+    "ENDED": LAUNCHING.statement(STOPS),
+    "LANDED": LAUNCHING.statement(replace(ensures("result.toInt = 0"), may_abort=True)),
+    "STRICT": LAUNCHING.statement(NO_UB),
     "PASSED": Scene.of("from_heap(p)", parameters=(("p", "void *", "Ptr"),), result="Unit", model="Model.t.passes",
                        outside={"drop": ("void (ptr)", "returns; releases arg1")}).statement(NO_UB),
+    "SCANNED": Scene.of("q = null ∨ writable(q, 8)", parameters=(("p", "char *", "Ptr"), ("q", "char **", "Ptr")),
+                        result="BitVec 64", model="Model.t.scan", outside={
+        "strtol": ("i64 (ptr, ptr, i32)", "returns; changes arg2, 8 if arg2 ≠ null")}).statement(NO_UB),
     "MIXED": Scene.of(parameters=(("loud", "bool", "Bool"),), result="Bool", model="Model.t.mixed", outside={
         "make": ("ptr (i64)", "returns; creates; ensures result = null ∨ writable(result, arg1.toNat)"),
         "note": ("void (ptr, i1)", "returns or throws; requires arg2 → writable(arg1, 4)"),
@@ -107,6 +125,24 @@ example : HALTED.Holds halt 0 {} := by decide
 example : ¬ HALTED.Outside halt := by
   intro h
   exact h {} trivial
+
+-- A range that changes only under a condition has to be writable only then, and stays as it was otherwise.
+example : SCANNED.statement := by
+  intro e he m p q ha
+  have h := he m p q 10#32 fun hq => ha.2.2.resolve_left hq
+  refine ⟨0, ?_⟩
+  simp only [SCANNED.Holds, SCANNED.outcome, Model.t.scan.run, Ext.int, M.bind_apply, Ext.call]
+  revert h
+  cases e "strtol" [.ptr p, .ptr q, .int 32 10#32] m <;> intro h <;> try exact h.elim
+  obtain ⟨_, r, rfl, _⟩ := h
+  trivial
+example : SCANNED.Covered0 room P .null 10#32 := by decide
+example : SCANNED.Covered0 { dyn := #[block .malloc (List.replicate 8 .undef)] } .null P 10#32 := by decide
+example : ¬ SCANNED.Covered0 room .null P 10#32 := by decide
+example (m a : Mem) (p : Ptr) (b : BitVec 32) (v : Val) (h : SCANNED.Answer0 m p .null b (.ok v a)) :
+    a = { m with calls := a.calls } := h.1
+example (m a : Mem) (p : Ptr) (b : BitVec 32) (v : Val) (h : SCANNED.Answer0 m p P b (.ok v a)) :
+    a = { SCANNED.taken' m a P 8 with calls := a.calls } := h.1
 
 -- Each list of arguments has its own assumption, and the statement needs both.
 example : TWICE.statement := by
@@ -420,6 +456,47 @@ example : ¬ SHUT.Outside (opening (fun m _ => m) .malloc) := by
   intro h
   have h := (h.1 (Mem.push {} (block .malloc [.undef])).2 P (by decide)).1
   exact absurd (congrArg (fun m => (m.dyn[0]?).map (·.live)) h) (by decide)
+
+-- A call that comes back only if it failed. Its other end is a stop, which the statement has to accept.
+def ending (place : String) (a : Mem → Mem) : Ext := fun _ _ m => .aborted place (a m)
+def failing : Ext := fun _ _ m => .ok (.int 32 (-1#32)) m
+theorem minus_one : BitVec.toInt (-1#32) = -1 := by decide
+theorem ending_outside : ENDED.Outside (ending "execv" id) := fun _ _ _ _ => ⟨rfl, rfl⟩
+theorem failing_outside : ENDED.Outside failing := fun _ _ _ _ => ⟨rfl, _, rfl, minus_one⟩
+example : ENDED.statement := by
+  intro e he m p _
+  refine ⟨0, ?_⟩
+  have h := he m p trivial ⟨.int 32 (-1#32), m, rfl, _, rfl, minus_one⟩
+  simp only [ENDED.Holds, ENDED.outcome, Model.t.launch.run, Ext.int, M.bind_apply, Ext.call]
+  revert h
+  cases e "execv" [.ptr p] m <;> intro h <;> try exact h.elim
+  · obtain ⟨_, r, rfl, _⟩ := h
+    trivial
+  · exact ⟨h.1, trivial⟩
+example : LANDED.statement := by
+  intro e he m p _
+  refine ⟨0, ?_⟩
+  have h := he m p trivial ⟨.int 32 (-1#32), m, rfl, _, rfl, minus_one⟩
+  simp only [LANDED.Holds, LANDED.outcome, Model.t.launch.run, Ext.int, M.bind_apply, Ext.call]
+  revert h
+  cases e "execv" [.ptr p] m <;> intro h <;> try exact h.elim
+  · obtain ⟨_, r, rfl, hr⟩ := h
+    obtain rfl : r = -1#32 := BitVec.eq_of_toInt_eq hr
+    show BitVec.toInt (-1#32 + 1#32) = 0
+    decide
+  · exact ⟨h.1, trivial⟩
+example : LANDED.exercised := by
+  intro which hw
+  exact ⟨failing, 0, {}, .null, failing_outside, by decide, Nat.lt_one_iff.mp hw, by decide⟩
+example : ¬ STRICT.statement := by
+  intro h
+  obtain ⟨f, h⟩ := h (ending "execv" id) ending_outside {} .null (by decide)
+  exact h
+-- A stop under another name, or one that changes memory first, is not what the assumption describes.
+example : ¬ ENDED.Outside (ending "abort" id) := fun h =>
+  absurd (h {} .null trivial ⟨.int 32 (-1#32), {}, rfl, _, rfl, minus_one⟩).1 (by decide)
+example : ¬ ENDED.Outside (ending "execv" fun _ => {}) := fun h =>
+  absurd (congrArg (·.dyn.size) (h room .null trivial ⟨.int 32 (-1#32), room, rfl, _, rfl, minus_one⟩).2) (by decide)
 
 -- A pointer that was released before, or that points inside an object, is not covered.
 example : PASSED.statement := by

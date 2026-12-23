@@ -13,7 +13,7 @@ import inspect
 import json
 import posixpath
 import re
-from collections.abc import Callable, Iterable, Mapping
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import cache
 from pathlib import Path
@@ -23,6 +23,8 @@ from appsec_review.lean.determination.dependencies import model_dependencies
 from appsec_review.lean.determination.identity import Cost, Dependency, OutsideSource, SnapshotRef, Tool
 from appsec_review.lean.determination.inventory import CallGraph, FunctionFingerprint
 from appsec_review.lean.determination.model import (
+    BoundaryFunction,
+    CompiledBody,
     LeanModule,
     ModelBuild,
     ModelFunction,
@@ -30,9 +32,11 @@ from appsec_review.lean.determination.model import (
     ModelParameter,
     TranslationUnit,
 )
+from appsec_review.lean.determination.outside import ends_program
 from appsec_review.lean.determination.vocabulary import (
     AssumptionKind,
     AuthorKind,
+    BoundarySource,
     DependencyKind,
     FormalRole,
     FunctionModelStatus,
@@ -50,11 +54,13 @@ from .inventory import Origins, Places, Program, digest, printable, tool
 from .leanprint import lean_type
 from .library import Key, Library, support_digest
 from .outcomes import error_kinds, model_errors, plain, refusal_reason, short_name
-from .translate import Reason, Refused, Translated, _Translator
+from .returning import Returning
+from .translate import Reason, Refused, Translated, _Translator, exported
 
 #: The shared format lists at most this many modules, assumptions and callees.
 LIMIT = 1024
 DETAIL_LIMIT = 2000
+ADVICE_LIMIT = 1000
 
 
 class ManifestError(ValueError):
@@ -97,7 +103,7 @@ def function_id(row: FunctionFingerprint) -> str:
 def translator_tool() -> Tool:
     """Everything that decides the Lean text of a model. Code that only describes models is left out."""
     here = Path(__file__).resolve().parent
-    names = ("capture", "contracts", "leanprint", "library", "llir", "mir", "ssa", "statics", "translate")
+    names = ("capture", "contracts", "leanprint", "library", "llir", "mir", "recursion", "ssa", "statics", "translate")
     return tool("lean-extract", "1", [here / f"{name}.py" for name in names])
 
 
@@ -140,7 +146,7 @@ def draft_contract(
     """A contract without assumptions or preconditions, for a person to complete."""
     chosen = {key: FunctionRole.INTERNAL for key in internal} | {key: FunctionRole.ENTRY for key in entries}
     rows = [contract_function(graph.rows[key], role) for key, role in sorted(chosen.items())]
-    return ComponentContract(contract_id, title, snapshot, build_profile, tuple(rows), (), (), (), ())
+    return ComponentContract(contract_id, title, snapshot, build_profile, tuple(rows), (), (), (), (), ())
 
 
 def scoped_functions(contract: ComponentContract, graph: CallGraph) -> tuple[dict[str, str], dict[str, str]]:
@@ -253,10 +259,112 @@ def one_thread(name: str, qualified_name: str, graph: CallGraph) -> ExternalAssu
     )
 
 
+def nested_calls(name: str, qualified_name: str, nested: list[str], code: Dependency) -> ExternalAssumption:
+    """Asked for each function, because here the stack that is needed can grow with the input."""
+    more = f" and {len(nested) - 5} more" if len(nested) > 5 else ""
+    shown = ", ".join(n[:200] for n in nested[:5])
+    return _assumption(
+        _external_id("model:nested-calls", name),
+        AssumptionKind.MODEL_ABSTRACTION,
+        f"While {qualified_name[:1000]} runs, the thread has enough stack for every nested call of functions that can "
+        f"call themselves: {shown}{more}.",
+        Guarantor.DEPLOYMENT,
+        "How deep these calls nest can depend on the input. The model has no stack limit, so it never reports a stack "
+        "overflow.",
+        [code],
+    )
+
+
 def _external_id(prefix: str, symbol: str) -> str:
     if len(symbol) > 150 or re.search(r"[^A-Za-z0-9._:@/+-]", symbol):
         symbol = f"{re.sub(r'[^A-Za-z0-9_]+', '-', symbol)[:120]}-{hashlib.sha256(symbol.encode()).hexdigest()[:10]}"
     return f"{prefix}:{symbol}"
+
+
+def compiled_bodies(program: Program, graph: CallGraph, bodies: Iterable[Key]) -> tuple[CompiledBody, ...]:
+    """Where ``bodies`` come from. Copies of one inline function count once."""
+    keys = sorted({program.keys[body] for body in bodies})
+    return tuple(CompiledBody(key, graph.rows[key].source_path, graph.rows[key].outside) for key in keys)
+
+
+@dataclass(frozen=True)
+class BlockingFunction:
+    """A compiled function outside a contract that alone keeps a function of the contract from a model."""
+
+    symbol: str
+    name: str
+    bodies: tuple[CompiledBody, ...]
+
+    @property
+    def in_target(self) -> bool:
+        return any(body.outside is None for body in self.bodies)
+
+    def __str__(self) -> str:
+        """The name and where the code is."""
+        places = sorted({
+            body.source_path + (f" in {body.outside.name}" if body.outside else "")
+            for body in self.bodies
+            if body.source_path
+        })
+        more = [f"{len(places) - 3} more files"] * (len(places) > 3)
+        name = self.name if len(self.name) <= 200 else self.name[:197] + "..."
+        return name + (f" ({', '.join([*places[:3], *more])})" if places else "")
+
+
+def _stem(assumption_id: str) -> str:
+    """The ID without the ending that tells two types of one symbol apart."""
+    return re.sub(r"/[0-9a-f]{10}$", "", assumption_id)
+
+
+def _described_ids(contract: ComponentContract) -> set[str]:
+    return {_stem(row.assumption_id) for row in contract.assumptions}
+
+
+def exports(program: Program) -> dict[str, list[tuple[str, str]]]:
+    """The names that every unit can call, each with the bodies it can refer to."""
+    result: dict[str, list[tuple[str, str]]] = {}
+    for path, unit in program.digests.items():
+        for name in (*unit.m.defines, *unit.m.aliases):
+            if (target := unit.m.resolve(name)) in unit.m.defines and exported(unit.m, name):
+                result.setdefault(name, []).append((path, target))
+    return result
+
+
+def described_functions(contract: ComponentContract, program: Program) -> frozenset[str]:
+    """The compiled functions that the contract describes with an assumption ``external:<symbol>``."""
+    ids = _described_ids(contract)
+    return frozenset(symbol for symbol in exports(program) if _external_id("external", symbol) in ids)
+
+
+def boundary_sources(
+    contract: ComponentContract, program: Program, scoped: Mapping[str, str]
+) -> dict[str, BoundarySource]:
+    """The functions ``program`` leaves to assumptions, and what asks for each.
+
+    Raises ``ManifestError`` if the contract does not allow it.
+    """
+    chosen, ids, bodies = program.project.boundary, _described_ids(contract), exports(program)
+    for item in contract.functions:
+        own = {item.linkage_name} if item.linkage_name else set()
+        if item.function_id in scoped:
+            own.add(program.by_key[scoped[item.function_id]][1])
+        named = {symbol for symbol in own if symbol in chosen or _external_id("external", symbol) in ids}
+        named |= {symbol for symbol in chosen if own.intersection(name for _, name in bodies.get(symbol, ()))}
+        if named:
+            raise ManifestError(
+                f"{item.function_id} is a function of the contract, so no assumption can replace its code; "
+                f"remove {_external_id('external', min(named))} or the boundary function of that name"
+            )
+    if unknown := sorted(chosen - {*bodies, *(s for unit in program.digests.values() for s in unit.m.declares)}):
+        raise ManifestError(f"the build has no such functions that other files can call: {', '.join(unknown[:10])}")
+    described = {symbol for symbol in bodies if _external_id("external", symbol) in ids}
+    if modeled := sorted(described - chosen):
+        raise ManifestError(f"the contract describes these functions, but they are modeled: {', '.join(modeled[:10])}")
+    return {
+        symbol: BoundarySource.CONTRACT if symbol in described else BoundarySource.SETTING
+        for symbol in sorted(chosen)
+        if symbol in bodies
+    }
 
 
 @dataclass
@@ -308,7 +416,8 @@ class _Outside:
         return _assumption(
             _external_id("external", symbol),
             AssumptionKind.LIBRARY_BEHAVIOR,
-            f"{symbol}, compiled as {signature}, ends the program. It never returns and never throws.",
+            f"{symbol}, compiled as {signature}, ends the program. It never returns and never throws."
+            + contracts.AT_EXIT.get(symbol, ""),
             Guarantor.LIBRARY,
             f"The code declares it as a function that does not return. {detail}",
             rows,
@@ -330,17 +439,27 @@ class _Outside:
 # -- the manifest ------------------------------------------------------------------
 
 
+def _listed(rows: Sequence[BlockingFunction]) -> str:
+    """A list for a sentence, cut to half of ``ADVICE_LIMIT``."""
+    names = [str(row) for row in rows]
+    shown = [name for n, name in enumerate(names) if not n or sum(map(len, names[: n + 1])) <= ADVICE_LIMIT // 2]
+    if len(shown) < len(names):
+        shown.append(f"{len(names) - len(shown)} more")
+    return " and ".join(filter(None, (", ".join(shown[:-1]), shown[-1])))
+
+
 def refusal_detail(
     refused: Refused,
     done: Mapping[Key, Translated | Refused],
     name_of: Callable[[Key], str],
     readable: Callable[[str], str],
     origins: Origins,
+    advice: str = "",
 ) -> tuple[NotModeledReason, str]:
     """The reason code, and a sentence for each thing that stopped the translation.
 
     What the function does itself comes before what the functions it calls do. A call is followed
-    down to the first function that is refused for something of its own.
+    down to the first function that is refused for something of its own. ``advice`` comes last.
     """
 
     def place(r: Reason) -> str:
@@ -391,10 +510,12 @@ def refusal_detail(
     shown: list[str] = []
     for i, line in enumerate(lines):
         line = line if len(line) <= 600 else line[:597] + "..."
-        if sum(len(x) + 1 for x in shown) + len(line) > DETAIL_LIMIT - 40:
+        if sum(len(x) + 1 for x in shown) + len(line) + len(advice) > DETAIL_LIMIT - 40:
             shown.append(f"And {len(lines) - i} more reasons.")
             break
         shown.append(line)
+    if advice:
+        shown.append(advice)
     own_reasons = [r for r in refused.reasons if r.callee is None] or refused.reasons
     return refusal_reason(own_reasons[0].construct), printable("\n".join(shown), DETAIL_LIMIT)
 
@@ -408,6 +529,7 @@ class _Builder:
     chain: Toolchain
     origins: Origins
     rejected: Mapping[str, str]
+    blocking: Mapping[str, Sequence[BlockingFunction]]
 
     def __post_init__(self) -> None:
         self.translator, self.support = translator_tool(), support_tool()
@@ -434,6 +556,21 @@ class _Builder:
             )
         return item.assumption_id
 
+    def boundary(self, sources: Mapping[str, BoundarySource], used: Iterable[str]) -> tuple[BoundaryFunction, ...]:
+        """The functions left to assumptions. ``used`` are the generated assumptions that the manifest has."""
+        about: dict[str, set[str]] = {}
+        for name in {*used, *(row.assumption_id for row in self.contract.assumptions)}:
+            about.setdefault(_stem(name), set()).add(name)
+        bodies = exports(self.program) if sources else {}
+        code = Returning(self.program, self.graph, self.origins)
+        rows = []
+        for symbol, source in sources.items():
+            ids = tuple(sorted(x for kind in ("external", "library") for x in about.get(_external_id(kind, symbol), ())))
+            never = code.declared(bodies[symbol])
+            ending = (x for x in ids if never or x in self.assumptions and ends_program(self.assumptions[x].statement))
+            rows.append(BoundaryFunction.of(symbol, source, ids, code.bodies(bodies[symbol]), tuple(ending)))
+        return tuple(rows)
+
     def assumption_ids(self, key: str, name: str, t: Translated) -> tuple[str, ...]:
         used = {*self.base, self.note(one_thread(name, self.graph.rows[key].qualified_name, self.graph))}
         used |= {self.note(self.outside.library(t.unit, s)) for s in t.contracts}
@@ -444,11 +581,16 @@ class _Builder:
                 used.add(self.note(self.outside.unread(t.unit, s, self.graph.dependency(DependencyKind.FUNCTION_CLOSURE, key))))
         if contracts.BLOCK.intersection(t.contracts):
             used.add(self.note(_zero_length()))
+        if nested := self.library.recursive(self.program.by_key[key]):
+            code = self.graph.dependency(DependencyKind.FUNCTION_CLOSURE, key)
+            names = sorted({self.called(k) for k in nested})
+            used.add(self.note(nested_calls(name, self.graph.rows[key].qualified_name, names, code)))
         return tuple(sorted(used))
 
-    def parameters(self, t: Translated, needs_ext: bool, needs_fuel: bool) -> tuple[ModelParameter, ...]:
+    def parameters(self, t: Translated, needs_ext: bool, needs_fuel: bool, nested: bool) -> tuple[ModelParameter, ...]:
         rows = [ModelParameter("ext", "behavior of functions that are not modeled", "Ext")] * needs_ext
-        rows += [ModelParameter("fuel", "limit on loop iterations", "Nat")] * needs_fuel
+        limit = "limit on loop iterations and on how deep calls nest" if nested else "limit on loop iterations"
+        rows += [ModelParameter("fuel", limit, "Nat")] * needs_fuel
         unit = self.program.project.units[t.unit]
         shown = parameter_types(unit.module, unit.layout, t.function, self.program.places[t.unit].scope)
         for (name, ty), text in zip(t.program.params, shown, strict=True):
@@ -463,7 +605,7 @@ class _Builder:
             ids[key], place.linkage_name, place.unit, place.qualified_name, place.source_path, place.start_line,
             place.end_line, place.compiler_generated, place.outside,
         )  # fmt: skip
-        failed = self.not_modeled(t, definition)
+        failed = self.not_modeled(t, definition, self.advice(ids[key]))
         if failed is not None or isinstance(t, Refused):
             assert failed is not None
             callees = tuple(sorted(ids[c] for c in place.callees if c in ids))
@@ -482,13 +624,14 @@ class _Builder:
         return ModelFunction(
             *common, FunctionModelStatus.MODELED, f"{module.name}.run",
             model_digest(self.library, definition, self.support.sha256),
-            self.parameters(t, module.needs_ext, module.needs_fuel), lean_type(t.program.ret), callees, names,
+            self.parameters(t, module.needs_ext, module.needs_fuel, bool(self.library.recursive(definition))),
+            lean_type(t.program.ret), callees, names,
             error_kinds(errors), None, None, self.depends(key, names),
         )  # fmt: skip
 
-    def not_modeled(self, t: Translated | Refused, key: Key) -> tuple[NotModeledReason, str] | None:
+    def not_modeled(self, t: Translated | Refused, key: Key, advice: str) -> tuple[NotModeledReason, str] | None:
         if isinstance(t, Refused):
-            return refusal_detail(t, self.program.project.done, self.called, self.readable(t), self.origins)
+            return refusal_detail(t, self.program.project.done, self.called, self.readable(t), self.origins, advice)
         own = self.library.module(key).name
         for name in [own, *(self.library.module(k).name for k in self.library.closure(key))]:
             if name in self.rejected:
@@ -496,6 +639,19 @@ class _Builder:
                 code = NotModeledReason.TRANSLATOR_FAILURE if name == own else NotModeledReason.DEPENDS_ON_UNMODELED
                 return code, printable(f"Lean rejected the generated module {name}: {first}"[:DETAIL_LIMIT])
         return None
+
+    def advice(self, name: str) -> str:
+        """Where the code belongs that stops a function which nothing else stops."""
+        rows = self.blocking.get(name, ())
+        target, library = [row for row in rows if row.in_target], [row for row in rows if not row.in_target]
+        text = ["Only functions outside this contract stop it."] if rows else []
+        if len(target) == 1:
+            text.append(f"{target[0]} is compiled from the target, so it belongs in this contract or in another one.")
+        elif target:
+            text.append(f"{_listed(target)} are compiled from the target, so they belong in this contract or in others.")
+        if library:
+            text.append(f"{_listed(library)} {'is' if len(library) == 1 else 'are'} not part of the target.")
+        return " ".join(text)
 
     def called(self, key: Key) -> str:
         found = self.program.keys.get(key)
@@ -549,6 +705,7 @@ def build_manifest(
     also: Iterable[str] = (),
     library: Library | None = None,
     rejected: Mapping[str, str] | None = None,
+    blocking: Mapping[str, Sequence[BlockingFunction]] | None = None,
     cost: Cost = Cost(),
 ) -> ModelPackage:
     """Model the functions of a contract and everything the modeled ones call.
@@ -556,20 +713,17 @@ def build_manifest(
     ``graph`` must come from the inventory of ``program``. ``also`` names further inventory keys to
     report on. ``rejected`` is what ``LeanBuild.compile`` returned for the modules of this library: a
     function that needs one of them is reported as not modeled. Without it, nothing here shows that
-    Lean accepts the text.
+    Lean accepts the text. ``blocking`` is what ``blocking_functions`` in ``boundary`` returned, and
+    adds to the reasons of the functions it names.
     """
     if graph.inventory.build_profile != contract.build_profile:
         raise ManifestError("the inventory and the contract name different build profiles")
     if not graph.inventory.snapshot.same_source(contract.snapshot):
         raise ManifestError("the inventory and the contract describe different source")
-    named = {s for unit in program.digests.values() for s in (*unit.m.defines, *unit.m.declares, *unit.m.aliases)}
-    if unknown := sorted(program.project.boundary - named):
-        raise ManifestError(f"no compiled code names these boundary functions: {', '.join(unknown[:10])}")
-    if inside := sorted(program.project.boundary.intersection(f.linkage_name for f in contract.functions)):
-        raise ManifestError(f"the contract also asks for models of these boundary functions: {', '.join(inside[:10])}")
-    library = library or Library(program.project, program.canonical)
-    make = _Builder(program, library, graph, contract, chain, origins, rejected or {})
     scoped, missing = scoped_functions(contract, graph)
+    boundary = boundary_sources(contract, program, scoped)
+    library = library or Library(program.project, program.canonical)
+    make = _Builder(program, library, graph, contract, chain, origins, rejected or {}, blocking or {})
     wanted = set(scoped.values()) | set(also)
     keys = set(wanted)
     for key in wanted:
@@ -611,5 +765,6 @@ def build_manifest(
         functions=tuple(sorted(rows, key=lambda row: row.function_id)),
         generated_assumptions=tuple(a for name, a in sorted(make.assumptions.items()) if name in used),
         cost=cost,
+        boundary_functions=make.boundary(boundary, used),
     )
     return ModelPackage(manifest, dict(sorted(modules.items())), {ids[key]: make.sites(key) for key in sorted(modeled)})

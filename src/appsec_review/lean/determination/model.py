@@ -24,7 +24,9 @@ from .identity import (
     read_tool,
     symbol_key,
 )
+from .outside import ends_program
 from .vocabulary import (
+    BoundarySource,
     CorrespondenceLevel,
     FunctionModelStatus,
     ModelErrorKind,
@@ -32,6 +34,7 @@ from .vocabulary import (
     ModelLimitKind,
     NotModeledReason,
     RepresentationKind,
+    ReturnKind,
 )
 
 MODEL_MANIFEST_SCHEMA = "appsec-review/lean-model-manifest/1"
@@ -166,8 +169,154 @@ class ModelFunction:
 
 
 @dataclass(frozen=True, slots=True)
+class CompiledBody:
+    """One compiled version of a function: its key in the inventory, and the file it was written in.
+
+    ``outside`` is null when the file is part of the target, whoever wrote it. ``source_path`` is
+    null only when the compiler made the function up and names no file.
+    """
+
+    key: str
+    source_path: str | None
+    outside: OutsideSource | None
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> CompiledBody:
+        read = Fields(raw, where)
+        result = cls(*_place(read, where))
+        read.done()
+        return result
+
+
+def _place(read: Fields, where: str) -> tuple[str, str | None, OutsideSource | None]:
+    key, path = read.text("key", 5000), read.optional("source_path", read.path)
+    outside = read.optional("outside", lambda name: OutsideSource.from_mapping(read.take(name), f"{where}.{name}"))
+    if path is None and outside is not None:
+        raise read.fail("source_path", "is required with outside")
+    return key, path, outside
+
+
+@dataclass(frozen=True, slots=True)
+class ReturnReason:
+    """One way through compiled code that is not known to end the program."""
+
+    kind: ReturnKind
+    detail: str
+    source_path: str | None
+    line: int | None
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> ReturnReason:
+        read = Fields(raw, where)
+        result = cls(read.enum("kind", ReturnKind), read.text("detail", 2000),
+                     read.optional("source_path", read.path), read.optional("line", lambda name: read.integer(name, 1)))
+        read.done()
+        return result
+
+    @property
+    def can_return(self) -> bool:
+        return self.kind in (ReturnKind.RETURNS, ReturnKind.RUNS_OFF_END)
+
+
+@dataclass(frozen=True, slots=True)
+class ExceptionExit:
+    """A call through which an exception could leave a function."""
+
+    callee: str
+    source_path: str | None
+    line: int | None
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> ExceptionExit:
+        read = Fields(raw, where)
+        result = cls(read.text("callee", 2000), read.optional("source_path", read.path),
+                     read.optional("line", lambda name: read.integer(name, 1)))
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class BoundaryBody(CompiledBody):
+    """A compiled version that an assumption replaces, and what its code shows about leaving it.
+
+    ``never_returns`` is true only if every way through the code ends the program. Otherwise
+    ``reasons`` has each way that is not known to. ``exceptions`` are the calls through which an
+    exception could leave. That there are none does not prove that it cannot throw.
+    """
+
+    never_returns: bool
+    reasons: tuple[ReturnReason, ...]
+    exceptions: tuple[ExceptionExit, ...]
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> BoundaryBody:
+        read = Fields(raw, where)
+        result = cls(*_place(read, where), read.boolean("never_returns"),
+                     read.items("reasons", ReturnReason.from_mapping, limit=10_000),
+                     read.items("exceptions", ExceptionExit.from_mapping, limit=10_000))
+        if result.never_returns == bool(result.reasons):
+            raise read.fail("reasons", "has to say why the function may return, and only then")
+        read.done()
+        return result
+
+    @property
+    def can_return(self) -> bool:
+        return any(row.can_return for row in self.reasons)
+
+
+@dataclass(frozen=True, slots=True)
+class BoundaryFunction:
+    """A function the build compiles and the models leave to an assumption.
+
+    ``assumption_ids`` are all assumptions about what it does, in the contract or generated. There are
+    none only when the setting names a function that no model calls. ``bodies`` shows whose code they
+    replace. ``said_to_end`` are those of the assumptions that include that it never returns, because
+    the code declares it so or the models stop at its calls. ``contradicted`` says that a compiled
+    version can return all the same, so nothing may rest on them.
+    """
+
+    symbol: str
+    source: BoundarySource
+    assumption_ids: tuple[str, ...]
+    bodies: tuple[BoundaryBody, ...]
+    never_returns: bool
+    said_to_end: tuple[str, ...]
+    contradicted: bool
+
+    @classmethod
+    def of(cls, symbol: str, source: BoundarySource, assumption_ids: tuple[str, ...],
+           bodies: tuple[BoundaryBody, ...], said_to_end: tuple[str, ...] = ()) -> BoundaryFunction:
+        """With the answers that follow from the compiled versions."""
+        return cls(symbol, source, assumption_ids, bodies, bool(bodies) and all(row.never_returns for row in bodies),
+                   said_to_end, bool(said_to_end) and any(row.can_return for row in bodies))
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> BoundaryFunction:
+        read = Fields(raw, where)
+        result = cls(read.symbol("symbol"), read.enum("source", BoundarySource),
+                     read.scalars("assumption_ids", "identifier"),
+                     read.items("bodies", BoundaryBody.from_mapping, minimum=1), read.boolean("never_returns"),
+                     read.scalars("said_to_end", "identifier"), read.boolean("contradicted"))
+        read.done()
+        unique_by(result.bodies, lambda row: row.key, f"{where}.bodies")
+        if not set(result.said_to_end) <= set(result.assumption_ids):
+            raise read.fail("said_to_end", "names an assumption that is not one of assumption_ids")
+        if result != cls.of(result.symbol, result.source, result.assumption_ids, result.bodies, result.said_to_end):
+            raise read.fail("never_returns", "or contradicted does not follow from the bodies")
+        return result
+
+    @property
+    def in_target(self) -> bool:
+        """Whether the assumption replaces code of the target itself."""
+        return any(body.outside is None for body in self.bodies)
+
+
+@dataclass(frozen=True, slots=True)
 class ModelManifest(Document):
-    """What one translator run produced for one contract, snapshot and build."""
+    """What one translator run produced for one contract, snapshot and build.
+
+    ``boundary_functions`` is left out of the document when there are none.
+    """
 
     SCHEMA: ClassVar[str] = MODEL_MANIFEST_SCHEMA
 
@@ -185,6 +334,7 @@ class ModelManifest(Document):
     functions: tuple[ModelFunction, ...]
     generated_assumptions: tuple[ExternalAssumption, ...]
     cost: Cost
+    boundary_functions: tuple[BoundaryFunction, ...] = ()
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> ModelManifest:
@@ -199,12 +349,14 @@ class ModelManifest(Document):
             read.items("modules", LeanModule.from_mapping),
             read.items("functions", ModelFunction.from_mapping, limit=100_000, minimum=1),
             read.items("generated_assumptions", ExternalAssumption.from_mapping), read_cost(read),
+            read.optional("boundary_functions", lambda name: read.items(name, BoundaryFunction.from_mapping)) or (),
         )
         read.done()
         unique_by(result.modules, lambda row: row.module, "manifest.modules")
         unique_by(result.functions, lambda row: row.key, "manifest.functions")
         functions = unique_by(result.functions, lambda row: row.function_id, "manifest.functions")
         unique_by(result.generated_assumptions, lambda row: row.assumption_id, "manifest.generated_assumptions")
+        unique_by(result.boundary_functions, lambda row: row.symbol, "manifest.boundary_functions")
         for row in result.functions:
             for callee in row.callees:
                 if callee not in functions:
@@ -212,6 +364,12 @@ class ModelManifest(Document):
                 if row.modeled and not functions[callee].modeled:
                     raise ValueError(f"manifest function {row.function_id} is modeled but calls "
                                      f"{callee}, which is not")
+        return result
+
+    def to_dict(self) -> dict[str, Any]:
+        result = Document.to_dict(self)
+        if not self.boundary_functions:
+            del result["boundary_functions"]
         return result
 
     @property
@@ -264,12 +422,21 @@ def check_manifest(manifest: ModelManifest, contract: ComponentContract) -> tupl
         elif scoped.unit is None and versions > 1:
             problems.append(f"contract function {scoped.function_id} has {versions} compiled versions, "
                             "so its unit has to be named")
+    boundary = {row.symbol for row in manifest.boundary_functions}
+    problems.extend(f"contract function {row.function_id} is left to an assumption instead of a model"
+                    for row in contract.functions if row.linkage_name in boundary)
     unused = {row.assumption_id for row in manifest.generated_assumptions} - {
         item for row in manifest.functions for item in row.assumption_ids}
     problems.extend(f"no function names the generated assumption {item}" for item in sorted(unused))
     known = assumption_index(contract, manifest)
     problems.extend(f"function {row.function_id} uses unknown assumption {item}"
                     for row in manifest.functions for item in row.assumption_ids if item not in known)
+    ending = {row.assumption_id for row in manifest.generated_assumptions if ends_program(row.statement)}
+    problems.extend(f"boundary function {row.symbol} does not list that {item} says it ends the program"
+                    for row in manifest.boundary_functions
+                    for item in row.assumption_ids if item in ending.difference(row.said_to_end))
+    problems.extend(f"boundary function {row.symbol} names unknown assumption {item}"
+                    for row in manifest.boundary_functions for item in row.assumption_ids if item not in known)
     return tuple(problems)
 
 

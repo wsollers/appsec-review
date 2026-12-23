@@ -1,14 +1,14 @@
 """The vulnerability-list input and the normalized claims every intake format becomes."""
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from typing import Any, ClassVar
 
 from appsec_review.storage.atomic import canonical_json_sha256
 
 from ._fields import Document, Fields, plain, unique_by
-from .identity import DocumentRef, NamedValue, SnapshotRef, SourceLocation
+from .identity import DocumentRef, NamedValue, SnapshotRef, SourceLocation, read_ref
 from .vocabulary import (
     ClaimGap,
     ClaimSourceKind,
@@ -312,7 +312,11 @@ class ClaimSource:
 
 @dataclass(frozen=True, slots=True)
 class ClaimSet(Document):
-    """Every record of every source, either as a claim or as a listed exclusion."""
+    """Every record of every source, either as a claim or as a listed exclusion.
+
+    A set with ``part_of`` has only some claims of the set it names, which has the exclusions. Its
+    sources are those of the whole set and count the records they had there.
+    """
 
     SCHEMA: ClassVar[str] = CLAIM_SET_SCHEMA
 
@@ -321,6 +325,7 @@ class ClaimSet(Document):
     sources: tuple[ClaimSource, ...]
     claims: tuple[Claim, ...]
     excluded: tuple[ExcludedRecord, ...]
+    part_of: DocumentRef | None = None
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> ClaimSet:
@@ -329,8 +334,11 @@ class ClaimSet(Document):
         result = cls(read.identifier("claim_set_id"), read.identifier("target"),
                      read.items("sources", ClaimSource.from_mapping, minimum=1),
                      read.items("claims", Claim.from_mapping, limit=CLAIM_LIMIT),
-                     read.items("excluded", ExcludedRecord.from_mapping, limit=CLAIM_LIMIT))
+                     read.items("excluded", ExcludedRecord.from_mapping, limit=CLAIM_LIMIT),
+                     read.optional("part_of", lambda name: read_ref(read, name)))
         read.done()
+        if result.part_of is not None and result.excluded:
+            raise ValueError("claims.excluded belongs to the whole set and not to a part of it")
         sources = unique_by(result.sources, lambda row: row.source_id, "claims.sources")
         unique_by(result.claims, lambda row: row.claim_id, "claims.claims")
         counts = dict.fromkeys(sources, 0)
@@ -341,7 +349,8 @@ class ClaimSet(Document):
                 raise ValueError(f"claim {row.claim_id} and its source name different source kinds")
             counts[row.source_id] += 1
         for source in result.sources:
-            if counts[source.source_id] != source.records:
+            if counts[source.source_id] > source.records or (
+                    result.part_of is None and counts[source.source_id] != source.records):
                 raise ValueError(f"claims source {source.source_id} read {source.records} records but "
                                  f"accounts for {counts[source.source_id]}")
         if any(row.snapshot is not None and row.snapshot.target != result.target for row in result.claims):
@@ -351,3 +360,18 @@ class ClaimSet(Document):
     @property
     def ref(self) -> DocumentRef:
         return DocumentRef.of(self.claim_set_id, self)
+
+    @property
+    def whole(self) -> DocumentRef:
+        """The set that has every claim: this one, unless it is a part."""
+        return self.part_of or self.ref
+
+    def part(self, claim_set_id: str, claim_ids: Iterable[str]) -> ClaimSet:
+        """The named claims, which may be none, unchanged and in the same order."""
+        chosen = set(claim_ids)
+        if self.part_of is not None:
+            raise ValueError("a part of a claim set cannot be divided again")
+        if missing := chosen - {row.claim_id for row in self.claims}:
+            raise ValueError(f"the claim set has no claim {min(missing)}")
+        return replace(self, claim_set_id=claim_set_id, excluded=(), part_of=self.ref,
+                       claims=tuple(row for row in self.claims if row.claim_id in chosen))

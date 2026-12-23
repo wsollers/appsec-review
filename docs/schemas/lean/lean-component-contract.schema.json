@@ -15,7 +15,8 @@
     "interfaces",
     "assumptions",
     "exclusions",
-    "differences"
+    "differences",
+    "programs"
   ],
   "properties": {
     "schema": {
@@ -73,6 +74,14 @@
       "items": {
         "$ref": "#/$defs/build_difference"
       }
+    },
+    "programs": {
+      "type": "array",
+      "maxItems": 1024,
+      "items": {
+        "$ref": "#/$defs/program"
+      },
+      "description": "Every program of the default build that contains functions of the component. A refutation that relies on callers needs each of them to be checked, so with an empty list there is none."
     }
   },
   "$defs": {
@@ -147,6 +156,8 @@
             "statement",
             "statement_check",
             "fact_proof",
+            "caller_coverage",
+            "shared_facts",
             "checker",
             "settings"
           ]
@@ -520,9 +531,46 @@
                 "minLength": 1,
                 "maxLength": 2000,
                 "pattern": "\\S"
+              },
+              "object": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^[A-Za-z_][A-Za-z0-9_'!?]*$",
+                "description": "What lean_expr calls the object, for a function that does not receive it. Set together with apart_by."
+              },
+              "apart_by": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$",
+                "description": "The caller_obligation that says the function's own memory is not part of the object."
               }
             }
           }
+        },
+        "contracts": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "maxItems": 64,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "uniqueItems": true,
+          "description": "The other contracts whose functions keep the same fact. Each states it with the same ID, words, expression and classes."
+        },
+        "starts_by": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$",
+          "description": "The caller_obligation that says who outside every contract creates the object with the fact already true."
         }
       }
     },
@@ -573,6 +621,48 @@
             "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
           },
           "uniqueItems": true
+        }
+      }
+    },
+    "program": {
+      "type": "object",
+      "description": "A program built from the target that contains functions of the component. Test programs are left out.",
+      "additionalProperties": false,
+      "required": [
+        "program_id",
+        "main_path",
+        "callers_checked",
+        "function_ids"
+      ],
+      "properties": {
+        "program_id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+        },
+        "main_path": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$",
+          "description": "The file with its main function."
+        },
+        "callers_checked": {
+          "type": "boolean",
+          "description": "Whether every C and C++ source file of the program is in the analysed build, so that nothing in it calls the component unseen."
+        },
+        "function_ids": {
+          "type": [
+            "array",
+            "null"
+          ],
+          "minItems": 1,
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "uniqueItems": true,
+          "description": "The functions of the contract whose compiled code is linked into the program, called or not. Null stands for all of them."
         }
       }
     }

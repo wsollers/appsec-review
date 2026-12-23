@@ -46,6 +46,17 @@
       "items": {
         "$ref": "#/$defs/excluded_record"
       }
+    },
+    "part_of": {
+      "description": "The full claim set this is a part of, or null when it is the full set. A part names every claim source of the full set.",
+      "oneOf": [
+        {
+          "$ref": "#/$defs/reference"
+        },
+        {
+          "type": "null"
+        }
+      ]
     }
   },
   "$defs": {

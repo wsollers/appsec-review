@@ -78,6 +78,7 @@
         "function_not_modeled",
         "property_not_expressible",
         "stop_not_accepted",
+        "unset_data_not_covered",
         "disputed_assumption",
         "assumptions_not_satisfiable",
         "correspondence_missing",
@@ -89,6 +90,7 @@
         "assumption_not_supported",
         "object_state_assumed",
         "internal_fact_not_proved",
+        "callers_not_covered",
         "waiting_for_recheck",
         "axiom_not_allowed",
         "sensitivity_not_shown",
@@ -301,6 +303,14 @@
       "items": {
         "$ref": "#/$defs/version_evidence"
       }
+    },
+    "shared": {
+      "type": "array",
+      "maxItems": 64,
+      "items": {
+        "$ref": "#/$defs/shared_part"
+      },
+      "description": "What the decision rests on in other contracts, whose functions keep the same facts."
     }
   },
   "$defs": {
@@ -450,6 +460,8 @@
             "statement",
             "statement_check",
             "fact_proof",
+            "caller_coverage",
+            "shared_facts",
             "checker",
             "settings"
           ]
@@ -1253,7 +1265,8 @@
       "required": [
         "build_profile",
         "differences",
-        "rests_on"
+        "rests_on",
+        "programs"
       ],
       "properties": {
         "build_profile": {
@@ -1276,6 +1289,16 @@
           },
           "uniqueItems": true,
           "description": "The differences that touch what this decision uses. A refutation with any does not carry over to the deployed program."
+        },
+        "programs": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "uniqueItems": true,
+          "description": "The programs listed in the contract that contain the claimed code."
         }
       }
     },
@@ -1310,6 +1333,65 @@
               "type": "null"
             }
           ]
+        }
+      }
+    },
+    "shared_part": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "contract",
+        "model",
+        "facts",
+        "assumptions",
+        "correspondence",
+        "checks",
+        "rests_on"
+      ],
+      "properties": {
+        "contract": {
+          "$ref": "#/$defs/reference"
+        },
+        "model": {
+          "$ref": "#/$defs/reference"
+        },
+        "facts": {
+          "type": "array",
+          "maxItems": 10000,
+          "items": {
+            "$ref": "#/$defs/fact_use"
+          }
+        },
+        "assumptions": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "$ref": "#/$defs/assumption_use"
+          }
+        },
+        "correspondence": {
+          "type": "array",
+          "maxItems": 100000,
+          "items": {
+            "$ref": "#/$defs/correspondence_use"
+          }
+        },
+        "checks": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "$ref": "#/$defs/check_use"
+          }
+        },
+        "rests_on": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "uniqueItems": true,
+          "description": "The differences to the deployed program that touch any of this."
         }
       }
     }

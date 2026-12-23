@@ -155,6 +155,8 @@
             "statement",
             "statement_check",
             "fact_proof",
+            "caller_coverage",
+            "shared_facts",
             "checker",
             "settings"
           ]

@@ -10,13 +10,16 @@ from typing import Any
 
 import pytest
 
+from appsec_review.config import load_config
 from appsec_review.jobs.job_lean_model_generation import job as job_module
 from appsec_review.jobs.job_lean_model_generation.rounds import outside_digests
+from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.identity import OutsideSource
 from appsec_review.lean.determination.model import ModelManifest
 from appsec_review.lean.extract import library
 from appsec_review.lean.saved_capture import load_capture
+from appsec_review.runtime.resume import ResumePlanner
 from tests.unit.job_lean_model_generation import fakes
 from tests.unit.job_lean_model_generation.fakes import FakeLean, FakeNative
 from tests.unit.job_lean_model_generation.harness import Outcome, identity_of, run_job, save_round
@@ -24,6 +27,7 @@ from tests.unit.job_lean_model_generation.harness import Outcome, identity_of, r
 NAME = "packets"
 A = "low and 1\nnext call low\nprint call puts\n"
 FILES = {"a.c": A, "b.c": "other and 7\n"}
+CALLS = {"a.c": "low and 1\nnext call low\n", "b.c": "other and 7\nlast call other\n"}
 ENTRIES = ("low", "next", "print")
 CHANGED_IMAGE = OutsideSource("build-image:2", hashlib.sha256(b"another image").hexdigest())
 
@@ -76,6 +80,18 @@ def test_first_round_publishes_every_document_and_the_build_the_models_came_from
     saved = load_capture(tool_io / fakes.PROFILE / "capture", got.out.parents[4])
     assert set(saved.capture.units) == set(FILES) and saved.image == fakes.IMAGE
     assert manifest_of(got).lean_toolchain == fakes.LEAN
+
+
+def test_nested_calls_are_named_and_need_enough_stack(bench: Bench) -> None:
+    files = {"a.c": "even call odd\nodd call even\nlow and 1\nstart call even\n"}
+    got = bench.run({NAME: bench.contract(files, ("start", "low"))}, files)
+
+    rows, said = functions_of(got), {a.assumption_id: a.statement for a in manifest_of(got).generated_assumptions}
+    asked = {name: [said[a] for a in row.assumption_ids if a.startswith("model:nested-calls:")] for name, row in rows.items()}
+    assert asked["low"] == [] and all(len(asked[name]) == 1 for name in ("start", "even", "odd"))
+    assert asked["start"][0].startswith("While start runs, the thread has enough stack") and "even, odd" in asked["start"][0]
+    assert [p.source_type for p in rows["start"].parameters if p.name == "fuel"] == [
+        "limit on loop iterations and on how deep calls nest"]
 
 
 def test_unchanged_code_keeps_every_record_of_the_previous_round(bench: Bench) -> None:
@@ -172,14 +188,79 @@ def test_a_broken_support_library_fails_the_component(bench: Bench) -> None:
     assert not got.has("lean_model_manifest") and got.has("lean_snapshot_inventory")
 
 
-def test_boundary_functions_get_an_assumption_instead_of_a_model(bench: Bench) -> None:
-    contract = bench.contract(entries=("next",))
-    settings = f'boundary_functions = [{{ contract_id = "{NAME}", functions = ["low"] }}]'
-    got = bench.run({NAME: contract}, settings=settings)
+def test_the_contract_and_the_setting_name_the_functions_left_to_an_assumption(bench: Bench) -> None:
+    contract = fakes.describing(bench.contract(entries=("next", "last"), files=CALLS), "low")
+    settings = f'boundary_functions = [{{ contract_id = "{NAME}", functions = ["other"] }}]'
+    got = bench.run({NAME: contract}, CALLS, settings)
 
-    assert set(functions_of(got)) == {"next"} and got.component(NAME)["boundary_functions"] == ["low"]
-    assert "external:low" in {row.assumption_id for row in manifest_of(got).generated_assumptions}
-    assert "low" in functions_of(bench.run({NAME: contract}))
+    assert set(functions_of(got)) == {"next", "last"} and got.messages == ""
+    rows = got.component(NAME)["boundary_functions"]
+    assert [(row["symbol"], row["source"], row["assumption_ids"], row["contradicted"]) for row in rows] == [
+        ("low", "contract", ["external:low"], False), ("other", "setting", ["external:other"], False)]
+    assert [(body["key"], body["source_path"], body["outside"]) for row in rows for body in row["bodies"]] == [
+        ("low", "a.c", None), ("other", "b.c", None)]
+    assert {row.symbol for row in manifest_of(got).boundary_functions} == {"low", "other"}
+    assert set(functions_of(bench.run({NAME: contract}, CALLS))) == {"next", "last", "other"}
+
+
+def test_the_code_that_alone_stops_a_model_is_reported_with_its_file(bench: Bench) -> None:
+    files = {"a.c": "low asm\nnext call low\nwait asm\n"}
+    got = bench.run({NAME: bench.contract(files, ("next", "wait"))}, files)
+
+    rows = {row["function_id"].split(":")[0]: row for row in got.component(NAME)["not_modeled"]}
+    assert rows["next"]["blocked_by"] == [
+        {"symbol": "low", "name": "low", "bodies": [{"key": "low", "source_path": "a.c", "outside": None}]}]
+    assert "low (a.c) is compiled from the target" in rows["next"]["detail"]
+    assert rows["wait"]["blocked_by"] == [] and "outside its contract: low (a.c)" in got.messages
+
+
+@pytest.mark.parametrize("code, expected", [
+    ("unreachable", f"Component {NAME}: Contradiction: external:stop says that stop never returns, "
+                    "but its compiled code can return. It gets to a point that the compiler only assumes is never reached. (a.c:1)"),
+    ("br label %again ; again: ; br label %again", f"Component {NAME}: Nothing confirms that stop ends the program, as "
+                                                   "external:stop says. It has a loop with no way out. (a.c:1)"),
+    ("call void @abort() ; unreachable", ""),
+], ids=["contradicted", "unconfirmed", "confirmed"])
+def test_code_that_contradicts_the_contract_is_a_gap_of_its_own(bench: Bench, code: str, expected: str) -> None:
+    files = {"a.c": f"never stop ir {code}\nnext ir %r = call i32 @stop(i32 %x) ; unreachable\n"}
+    got = bench.run({NAME: fakes.describing(bench.contract(files, ("next",)), "stop")}, files)
+
+    row, = got.component(NAME)["boundary_functions"]
+    assert got.messages == expected and row["contradicted"] is expected.startswith(f"Component {NAME}: Contra")
+    assert functions_of(got)["next"].modeled, "the manifest says what cannot be relied on"
+
+
+def test_a_contract_that_describes_its_own_function_is_refused(bench: Bench) -> None:
+    got = bench.run({NAME: fakes.describing(bench.contract(), "low")})
+    assert got.component(NAME)["status"] == "failed" and not got.has("lean_model_manifest")
+    assert "low:" in got.messages and "is a function of the contract" in got.messages
+
+
+@pytest.mark.parametrize("before, after, expected", [
+    ((), ("low",), {"low": "retired", "next": "regenerated", "last": "reused", "other": "reused"}),
+    (("low",), (), {"low": "generated", "next": "regenerated", "last": "reused", "other": "reused"}),
+], ids=["added", "removed"])
+def test_an_assumption_that_comes_or_goes_replaces_the_models_it_affects(
+        bench: Bench, before: tuple[str, ...], after: tuple[str, ...], expected: dict[str, str]) -> None:
+    contract = bench.contract(CALLS, ("next", "last"))
+    first = bench.run({NAME: fakes.describing(contract, *before)}, CALLS)
+    got = bench.run({NAME: fakes.describing(contract, *after)}, CALLS, save_round(first, NAME, bench.folder))
+
+    assert by_name(got.dispositions(NAME)) == expected
+
+
+def test_a_run_keeps_the_job_only_while_the_contracts_are_the_same(bench: Bench) -> None:
+    contract = bench.contract()
+    run_root = bench.run({NAME: contract}).out.parents[4]
+    config = load_config(bench.folder / "appsec-review.toml")
+
+    def planned() -> Any:
+        return ResumePlanner(config, run_root, (job_module.build_job(),), "none").plan(emit_event=False)[0]
+
+    assert planned().action == "REUSE"
+    path = bench.folder / "data" / "lean" / "components" / f"{NAME}.json"
+    path.write_text(json.dumps(fakes.describing(contract, "puts")), encoding="utf-8")
+    assert planned().action == "RUN" and "input identity changed" in planned().reasons
 
 
 def test_a_boundary_function_the_build_does_not_have_fails_the_component(bench: Bench) -> None:
@@ -243,6 +324,8 @@ def test_a_failing_component_leaves_the_others(bench: Bench) -> None:
     got = bench.run(contracts, files, settings)
 
     assert got.component(NAME)["status"] == "failed" and got.component("second")["status"] == "generated"
+    assert {name: got.component(name)["configured_contract"] for name in contracts} == {
+        name: plain(ComponentContract.from_mapping(row).ref) for name, row in contracts.items()}
     assert set(functions_of(got, "second")) == {"other", "last"}
 
 

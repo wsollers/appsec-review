@@ -99,6 +99,24 @@ class FunctionRole(StrEnum):
     INTERNAL = "internal"
 
 
+class BoundarySource(StrEnum):
+    """What says that an assumption describes a compiled function instead of a model."""
+
+    CONTRACT = "contract"
+    SETTING = "setting"
+
+
+class ReturnKind(StrEnum):
+    """Why the compiled code of a function is not known to end the program. Only the first two say that it can return."""
+
+    RETURNS = "returns"
+    RUNS_OFF_END = "runs_off_end"
+    ENDLESS_LOOP = "endless_loop"
+    THROWS = "throws"
+    JUMPS = "jumps"
+    UNKNOWN = "unknown"
+
+
 class ModelGeneration(StrEnum):
     MECHANICAL = "mechanical"
     AUTHORED = "authored"
@@ -232,6 +250,7 @@ class UndecidedReason(StrEnum):
     FUNCTION_NOT_MODELED = "function_not_modeled"
     PROPERTY_NOT_EXPRESSIBLE = "property_not_expressible"
     STOP_NOT_ACCEPTED = "stop_not_accepted"
+    UNSET_DATA_NOT_COVERED = "unset_data_not_covered"
     DISPUTED_ASSUMPTION = "disputed_assumption"
     ASSUMPTIONS_NOT_SATISFIABLE = "assumptions_not_satisfiable"
     CORRESPONDENCE_MISSING = "correspondence_missing"
@@ -243,6 +262,7 @@ class UndecidedReason(StrEnum):
     ASSUMPTION_NOT_SUPPORTED = "assumption_not_supported"
     OBJECT_STATE_ASSUMED = "object_state_assumed"
     INTERNAL_FACT_NOT_PROVED = "internal_fact_not_proved"
+    CALLERS_NOT_COVERED = "callers_not_covered"
     OUTSIDE_ANSWER_NOT_SUPPORTED = "outside_answer_not_supported"
     WAITING_FOR_RECHECK = "waiting_for_recheck"
     AXIOM_NOT_ALLOWED = "axiom_not_allowed"
@@ -277,6 +297,8 @@ class DependencyKind(StrEnum):
     STATEMENT = "statement"
     STATEMENT_CHECK = "statement_check"
     FACT_PROOF = "fact_proof"
+    CALLER_COVERAGE = "caller_coverage"
+    SHARED_FACTS = "shared_facts"
     CHECKER = "checker"
     SETTINGS = "settings"
 
@@ -343,6 +365,15 @@ class ClaimEndReason(StrEnum):
 
     WITHDRAWN_BY_SOURCE = "withdrawn_by_source"
     MERGED = "merged"
+
+
+class MoveReason(StrEnum):
+    """Why a claim is with another component contract than in the previous run, or with none."""
+
+    CONTRACT_ADDED = "contract_added"
+    CONTRACT_REMOVED = "contract_removed"
+    NO_MODEL = "no_model"
+    COVERAGE_CHANGED = "coverage_changed"
 
 
 class ClaimSourceKind(StrEnum):
