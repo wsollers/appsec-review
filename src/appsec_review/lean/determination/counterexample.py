@@ -61,6 +61,7 @@ from .repair import Types, repaired
 from .result import Counterexample, NativeReproduction, SatisfiabilityCheck, SensitivityCheck, VersionEvidence
 from .vocabulary import (
     AssumptionKind,
+    DisagreementKind,
     FailureClass,
     FunctionRole,
     ModelErrorKind,
@@ -88,6 +89,8 @@ TIME_USED = 1024
 LARGEST = 70_000
 #: Deliberately wrong models are for judging a comparison. None is used here; the planner needs one.
 CONTROLS = 1
+#: Differences of each kind that are kept with their input. The log has all of them.
+KEPT_DIFFERENCES = 5
 
 K = ModelErrorKind
 ACCESS = frozenset({K.OUT_OF_BOUNDS_READ, K.OUT_OF_BOUNDS_WRITE})
@@ -675,6 +678,20 @@ class Assumptions(StrEnum):
 
 
 @dataclass(frozen=True)
+class Difference:
+    """An allowed input on which the native build did what no tried run of the model did.
+
+    ``line`` is the input as the native test program reads it. ``seen`` says what differed.
+    """
+
+    kind: DisagreementKind
+    function_id: str
+    line: str
+    seen: str
+    log_sha256: str
+
+
+@dataclass(frozen=True)
 class SearchResult:
     """What a search found. ``reason`` is set when the model or the native build could not be run.
 
@@ -687,6 +704,11 @@ class SearchResult:
     on a proof about the model. ``unmatched`` lists the allowed inputs whose result depends on a value
     that the language leaves open and on which the native build did something else than every tried run.
     The model may be wrong there, or the native code settled the value in a way that was not tried.
+    ``differences`` has the smallest inputs of both kinds, so that another comparison can run them again.
+    ``compared`` counts the inputs for which the native build and the model could be compared, and
+    ``not_compared`` has the reasons for the others that were run natively. An input for which the model
+    had no answer is in ``unanswered`` instead. ``compared`` is 0 if one version had none, and null if the
+    search did not get that far.
     ``unset`` describes an allowed input on which the statement is false only because it reads bytes that
     the input leaves unset. That is no failure of the code, but the statement cannot be proved.
     ``files`` are the logs and binaries whose digests the result records.
@@ -713,6 +735,9 @@ class SearchResult:
     reason: str = ""
     files: tuple[Path, ...] = ()
     versions: Mapping[str, SearchResult] = field(default_factory=dict)
+    compared: int | None = None
+    not_compared: Mapping[str, int] = field(default_factory=dict)
+    differences: tuple[Difference, ...] = ()
 
 
 def numbers(start: Entry) -> tuple[tuple[int, ...], ...]:
@@ -1017,26 +1042,39 @@ class _Runs(_Asked):
                  if (found := m.resolve(name)) in m.defines or found in m.declares]
         return bool(known) and all("noreturn" in m.function_attributes(name) for m in known)
 
-    def differences(self) -> tuple[list[str], list[str]]:
-        """The inputs on which the native run differs from the only run of the model, and from each of several.
+    def differences(self) -> _Compared:
+        """The inputs on which the native run differs from the only run of the model, or from each of several.
 
-        An input is in neither list if one of its runs has no answer or could not be compared.
+        If one run of an input has no answer, another one may be what the native build did.
         """
-        disagreements, unmatched = [], []
+        found = _Compared()
         runs: dict[str, list[str]] = {}
         for cid in self.answers:
             runs.setdefault(input_of(cid), []).append(cid)
         for given, tried in runs.items():
             whys = {cid: judge(self.native[cid], self.answers[cid].run, self.answers[cid].relaxed, self.context(cid))
                     for cid in tried if cid in self.native}
-            if len(whys) < len(tried) or any(v.result not in ("mismatch", "failed") for v in whys.values()):
+            if any(v.result in ("value", "error") for v in whys.values()):
+                found.compared += 1
+            elif len(whys) < len(tried):
                 continue
-            if len(tried) == 1:
-                disagreements.append(f"case {given}: {whys[given].why}")
+            elif unclear := next((v.why for v in whys.values() if v.result == "inconclusive"), None):
+                found.not_compared[unclear] += 1
+            elif len(tried) == 1:
+                found.compared += 1
+                found.disagreements[given] = f"case {given}: {whys[given].why}"
             else:
+                found.compared += 1
                 each = "; ".join(f"{cid}: {v.why}" for cid, v in whys.items())
-                unmatched.append(f"case {given}: native matches none of {len(tried)} tried runs ({each})")
-        return disagreements, unmatched
+                found.unmatched[given] = f"case {given}: native matches none of {len(tried)} tried runs ({each})"
+        return found
+
+    def smallest(self, found: _Compared, log_sha256: str) -> tuple[Difference, ...]:
+        """The differences that are worth keeping, the smallest inputs first."""
+        return tuple(Difference(kind, self.start.function_id, self.cases[given].line("case", 0), rows[given], log_sha256)
+                     for kind, rows in ((DisagreementKind.DIFFERS, found.disagreements),
+                                        (DisagreementKind.NO_MATCHING_RUN, found.unmatched))
+                     for given in sorted(rows, key=self.size)[:KEPT_DIFFERENCES])
 
     def looks_claimed(self, answer: Answer) -> bool:
         """The model alone suggests the claimed failure. This picks inputs and decides nothing."""
@@ -1102,6 +1140,16 @@ class _Runs(_Asked):
         return native_files(self.folder) if self.folder else ()
 
 
+@dataclass
+class _Compared:
+    """What comparing the replayed inputs said, by input."""
+
+    compared: int = 0
+    not_compared: Counter[str] = field(default_factory=Counter)
+    disagreements: dict[str, str] = field(default_factory=dict)
+    unmatched: dict[str, str] = field(default_factory=dict)
+
+
 def _plain(run: Run) -> dict:
     fields = {"status": run.status, "detail": run.detail, "kind": run.kind, "site": run.site, "report": run.report,
               "values": run.values}
@@ -1133,6 +1181,7 @@ def search(question: Question, budget: Budget = Budget()) -> SearchResult:  # no
             break
     own = tried[question.proposition.function_id]
     best = min((r for r in tried.values() if r.counterexample is not None), key=_shortfall, default=own)
+    compared = [r.compared for r in tried.values() if r.compared is not None]
     return SearchResult(
         best.counterexample, best.as_claimed, own.satisfiability, own.exercised,
         max((r.assumptions for r in tried.values()), key=list(Assumptions).index),
@@ -1144,7 +1193,10 @@ def search(question: Question, budget: Budget = Budget()) -> SearchResult:  # no
         next((f"{name}: {r.unset}" for name, r in tried.items() if r.unset), ""), best.entry_notes,
         "" if best.as_claimed else "; ".join(f"{name}: {r.reason}" for name, r in tried.items() if r.reason),
         tuple(file for r in tried.values() for file in r.files),
-        {name: r for name, r in tried.items() if r is not own})
+        {name: r for name, r in tried.items() if r is not own},
+        None if not compared else sum(compared) if all(compared) else 0,
+        dict(sum((Counter(r.not_compared) for r in tried.values()), Counter())),
+        tuple(row for r in tried.values() for row in r.differences))
 
 
 @dataclass(frozen=True)
@@ -1243,7 +1295,7 @@ def _search(question: Question, budget: Budget, work: Path) -> SearchResult:
         example = _outside(runs, log_sha256)
     elif as_claimed and question.level(question.start) is ReproductionLevel.FUNCTION_HARNESS:
         example, notes, more = _from_entry(question, budget, example, work / "entry")
-    disagreements, unmatched = runs.differences()
+    differences = runs.differences()
     unset = min((cid for cid, a in allowed.items() if a.false and a.unset), key=runs.size, default=None)
     return SearchResult(
         example, as_claimed, SatisfiabilityCheck(frozen, bool(allowed), assumptions is Assumptions.SATISFIED, witnesses, log_sha256),
@@ -1251,8 +1303,9 @@ def _search(question: Question, budget: Budget, work: Path) -> SearchResult:
         len(inputs_of(runs.answers)), len(inputs_of(allowed)), len(inputs_of(failures)),
         dict(Counter(status for _, status in {(input_of(cid), a.run.status) for cid, a in allowed.items()}
                      if status not in ANSWERED)),
-        tuple(disagreements), tuple(unmatched), _breaks(runs, unset) if unset else "", notes, "",
-        (log, *runs.files, *more))
+        tuple(differences.disagreements.values()), tuple(differences.unmatched.values()),
+        _breaks(runs, unset) if unset else "", notes, "", (log, *runs.files, *more), {},
+        differences.compared, dict(differences.not_compared), runs.smallest(differences, log_sha256))
 
 
 def _best(runs: _Runs, failures: Mapping[str, Failure], log_sha256: str) -> tuple[Counterexample | None, bool]:

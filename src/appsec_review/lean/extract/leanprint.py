@@ -7,7 +7,7 @@ library. The comparison tests replace entries to check that a wrong mapping is c
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field, replace
 from itertools import groupby
 
@@ -188,6 +188,9 @@ def lean_int(n: int) -> str:
 
 #: Module names become file names, and template and lambda names can be longer than a file name may be.
 NAME_LIMIT = 96
+#: How much data one definition may hold: its numbers, and 4 for each constant. With more, Lean can reach its
+#: recursion limit. One constant always fits, because ``statics.GLOBAL_LIMIT`` bounds it.
+DEFINITION_DATA = 6000
 
 
 def _bounded(name: str, full: str) -> str:
@@ -610,33 +613,32 @@ def header(symbols: Iterable[str], imports: Iterable[str]) -> list[str]:
     return [*lines, "set_option linter.unusedVariables false", "set_option maxRecDepth 4096", ""]
 
 
-#: Lean gives up on a list literal with some hundred structures ("maximum recursion depth").
-LIST_PART = 64
+def constants(data: Iterable[GlobalData], before: str = "") -> list[str]:
+    """The definition of the list ``globals``, with ``before`` in front of it. Data that is too much for
+    one definition gets several."""
+    parts: list[list[str]] = [[]]
+    held = 0
+    for g in sorted(data, key=lambda g: g.name):
+        row = f"  ({lean_string(g.name)}, {block_text(g)})"
+        size = row.count(",") + 4
+        if parts[-1] and held + size > DEFINITION_DATA:
+            parts.append([])
+            held = 0
+        parts[-1].append(row)
+        held += size
+    type_ = "List (String × Block)"
+    if len(parts) == 1:
+        return [f"def globals : {type_} := {before}[", ",\n".join(parts[0]) + "]"]
+    lines = []
+    for n, part in enumerate(parts):
+        lines += [f"def globals{n} : {type_} := [", ",\n".join(part) + "]", ""]
+    return [*lines, f"def globals : {type_} := {before}{' ++ '.join(f'globals{n}' for n in range(len(parts)))}"]
 
 
-def listed(name: str, ty: str, rows: Sequence[str], first: Sequence[str] = ()) -> list[str]:
-    """The definition of the list of ``rows``, after the lists that ``first`` names. A long one is joined from parts."""
-    ahead = "".join(f"{f} ++ " for f in first)
-    if len(rows) <= LIST_PART:
-        return [f"def {name} : {ty} := {ahead}[", ",\n".join(rows) + "]"]
-    lines, parts = [], []
-    for at in range(0, len(rows), LIST_PART):
-        parts.append(f"{name}'{len(parts)}")
-        lines += [f"def {parts[-1]} : {ty} := [", ",\n".join(rows[at : at + LIST_PART]) + "]", ""]
-    return [*lines, f"def {name} : {ty} := {ahead}{' ++ '.join(parts)}"]
-
-
-def constants(data: Iterable[GlobalData], first: Sequence[str] = ()) -> list[str]:
-    rows = [f"  ({lean_string(g.name)}, {block_text(g)})" for g in sorted(data, key=lambda g: g.name)]
-    return listed("globals", "List (String × Block)", rows, first)
-
-
-def variables(data: Iterable[Storage], first: Sequence[str] = ()) -> list[str]:
+def variables(data: Iterable[Storage]) -> list[str]:
     """The storage that a caller has to supply, or nothing if the code uses none."""
     rows = [f"  {storage_text(s)}" for s in sorted(data, key=lambda s: s.name)]
-    if rows:
-        return [*listed("state", "List Storage", rows, first), ""]
-    return [f"def state : List Storage := {' ++ '.join(first)}", ""] if first else []
+    return ["def state : List Storage := [", ",\n".join(rows) + "]", ""] if rows else []
 
 
 def print_function(

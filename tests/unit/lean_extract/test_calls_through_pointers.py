@@ -7,11 +7,11 @@ from collections.abc import Callable, Iterable
 import pytest
 
 from appsec_review.lean.extract.indirect import Table
-from appsec_review.lean.extract.leanprint import LIST_PART
+from appsec_review.lean.extract.leanprint import DEFINITION_DATA
 from appsec_review.lean.extract.library import Library
 from appsec_review.lean.extract.manifest import model_digest
 
-from .programs import project, refusals
+from .programs import many_texts, project, refusals
 
 PROGRAM = """
 @table = dso_local constant { ptr, ptr, ptr } { ptr @twice, ptr @halt, ptr @outer }, align 8
@@ -364,33 +364,20 @@ def test_a_given_variable_is_part_of_the_state() -> None:
     assert "def state" not in library(VARIABLES).entry(key).text
 
 
-def many(n: int) -> Library:
-    """A call that can lead to functions which read ``n`` texts and ``n`` variables in total, 20 of each per function."""
-    data = "".join(
-        f"""@text{i} = dso_local constant [80 x i8] c"{i:03d}{'x' * 76}\\00", align 16
-@seen{i} = dso_local global i32 0, align 4
-""" for i in range(n))
-    code, names = "", []
-    for at in range(0, n, 20):
-        names.append(f"say{at}")
-        code += f"define dso_local void @say{at}(ptr noundef %to) {{\n"
-        for i in range(at, min(at + 20, n)):
-            code += f"""  %v{i} = load i32, ptr @seen{i}, align 4
-  %c{i} = load i8, ptr @text{i}, align 16
-  store i32 %v{i}, ptr %to, align 4
-  store i8 %c{i}, ptr %to, align 4
-"""
-        code += "  ret void\n}\n"
-    code += "define dso_local void @one(ptr noundef %f, ptr noundef %to) {\n  call void %f(ptr noundef %to)\n  ret void\n}\n"
-    return library(data + code, given=names)
+@pytest.mark.parametrize(("symbol", "before"), [("text", ""), ("call", "Model.x0_cpp.call.globals ++ ")])
+def test_data_that_is_too_much_for_one_definition_gets_several(symbol: str, before: str) -> None:
+    count = 2 * DEFINITION_DATA // 24
+    text = library(many_texts(count)).entry(("0.cpp", symbol)).text
+    *parts, last = [part.split("\n\n", 1)[0] for part in text.split("def globals")[1:]]
+    assert last == f" : List (String × Block) := {before}{' ++ '.join(f'globals{n}' for n in range(len(parts)))}"
+    assert len(parts) == 3
+    rows = [part.splitlines()[1:] for part in parts]
+    assert all(sum(row.count(",") + 3 for row in part) <= DEFINITION_DATA for part in rows)
+    names = [row.split('"')[1] for part in rows for row in part]
+    assert len(names) == len(set(names)) == count + 1
+    assert names == sorted(names)
 
 
-def test_a_long_list_is_joined_from_parts() -> None:
-    """Lean rejects a list literal with hundreds of constants. A short list stays one literal."""
-    short, long = (many(n).entry(("0.cpp", "one")).text for n in (LIST_PART, LIST_PART + 1))
-    assert "def globals : List (String × Block) := Model.x0_cpp.one.globals ++ [\n" in short
-    assert "def state : List Storage := [\n" in short and "'0" not in short
-    assert "def globals : List (String × Block) := Model.x0_cpp.one.globals ++ globals'0 ++ globals'1\n" in long
-    assert "def state : List Storage := state'0 ++ state'1\n" in long
-    for i in range(LIST_PART + 1):
-        assert long.count(f'("text{i}", ') == long.count(f'{{ name := "seen{i}", ') == 1
+def test_data_that_fits_one_definition_is_not_split() -> None:
+    for symbol in ("text", "call"):
+        assert "def globals0" not in library(many_texts(DEFINITION_DATA // 30)).entry(("0.cpp", symbol)).text
