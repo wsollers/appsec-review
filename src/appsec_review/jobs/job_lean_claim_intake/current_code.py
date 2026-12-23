@@ -17,6 +17,7 @@ from appsec_review.lean.determination.identity import DocumentRef, SnapshotRef, 
 from appsec_review.lean.determination.intake import SourceTree
 from appsec_review.lean.determination.inventory import SnapshotInventory
 from appsec_review.lean.determination.source_search import SourceSearch, find_definitions, source_name
+from appsec_review.lean.determination.upkeep import ClaimCase
 from appsec_review.lean.determination.vocabulary import TraceStatus
 
 _ACQUISITION_SCHEMA = "appsec-review/target-acquisition/1"
@@ -132,17 +133,22 @@ def search_removed(rows: Iterable[JoinedClaim], rounds: Sequence[FollowedRound],
             if row.followed is not None and row.followed.status is TraceStatus.REMOVED}
     remaining: dict[str, int | None] = {}
     searches = []
-    for earlier, inventory in ((row, item) for row in rounds
-                               for item in (row.bundle.inventory, *row.bundle.kept_inventories)):
-        by_key = {row.key: row for row in inventory.functions}
-        names = {claim_id: {source_name(by_key[key]) for key in functions} for claim_id, functions in lost.items()
-                 if claim_id in earlier.claims and functions and by_key.keys() >= set(functions)}
-        if not names:
-            continue
-        found = find_definitions((name for row in names.values() for name in row if name is not None), files,
-                                 before=inventory, after=earlier.graph.inventory)
-        searches.append(RemovalSearch(inventory.ref, found, files.links))
-        for claim_id, wanted in names.items():
-            remaining[claim_id] = found.remaining(wanted)
-            del lost[claim_id]
+    for earlier in rounds:
+        compared: dict[int, list[ClaimCase]] = {}
+        for claim_id, functions in lost.items():
+            case = earlier.cases.get(claim_id)
+            if case is not None and case.before is not None and functions and case.followed.functions == functions:
+                compared.setdefault(id(case.before), []).append(case)
+        for cases in compared.values():
+            before, after = cases[0].before, cases[0].after
+            assert before is not None and after is not None
+            by_key = {row.key: row for row in before.functions}
+            names = {row.followed.claim.claim_id: {source_name(by_key[key]) for key in row.followed.functions}
+                     for row in cases}
+            found = find_definitions((name for row in names.values() for name in row if name is not None), files,
+                                     before=before, after=after)
+            searches.append(RemovalSearch(before.ref, found, files.links))
+            for claim_id, wanted in names.items():
+                remaining[claim_id] = found.remaining(wanted)
+                del lost[claim_id]
     return tuple(searches), remaining | dict.fromkeys(lost)

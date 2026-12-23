@@ -179,7 +179,8 @@ def test_each_component_is_compared_with_the_boundary_its_models_were_made_with(
     monkeypatch.setattr(correspondence_job, "start_comparisons", start)
     outputs = {**published(target, "a", "another"), **published(target, "p")}
     outputs[LEAN_MODEL_MANIFEST, "p/model-manifest.json"]["boundary_functions"] = [
-        {"symbol": "_Z4dumpv", "source": "contract"}]
+        {"symbol": "_Z4dumpv", "source": "contract", "assumption_ids": [],
+         "bodies": [{"key": "_Z4dumpv", "source_path": "src/packet.cpp", "outside": None}]}]
 
     execute(context(tmp_path / "run", outputs, target.graph.inventory,
                     {"boundary_functions": [{"contract_id": "another", "functions": ["_Z4lateri"]}]}))

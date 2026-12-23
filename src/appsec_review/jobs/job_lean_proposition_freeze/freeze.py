@@ -8,6 +8,7 @@ from typing import Any
 from appsec_review.inference.errors import ExecutionContractError
 from appsec_review.lean.asking import printable
 from appsec_review.lean.determination.acceptance import undecided
+from appsec_review.lean.determination.bundle import RoundBundle
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.dependencies import DependencyChange
 from appsec_review.lean.determination.identity import Cost, DocumentRef
@@ -177,8 +178,8 @@ class Freezer:
             if (planned is None or planned.statement is None or not planned.statement.kept or statement is None
                     or statement.claim != claim.ref or statement.ref != planned.statement.previous):
                 continue
-            component = next(item for item in self.inputs.components
-                             if item.contract.contract_id == row.bundle.contract.contract_id)
+            component = next(item for item in self.inputs.components if item.contract.contract_id == row.contract_id)
+            assert isinstance(row.bundle, RoundBundle)
             contract, manifest, before = component.contract, component.manifest, row.bundle.manifest
             if (check_proposition(statement, planned.followed.claim, contract, manifest)
                     if statement.snapshot.same_source(manifest.snapshot)
@@ -405,7 +406,7 @@ class Freezer:
     def _earlier(self, claim: Claim, contract_id: str | None) -> EarlierRound | None:
         """The round whose decision this run continues, when several components had the claim."""
         known = [row for row in self.inputs.rounds if row.decision(claim) is not None]
-        return min(known, key=lambda row: (row.bundle.contract.contract_id != contract_id,
+        return min(known, key=lambda row: (row.contract_id != contract_id,
                                            row.statement(claim) is None), default=None)
 
     def _not_frozen(self, work: Open, reason: UndecidedReason, explanation: str,
