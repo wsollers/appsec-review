@@ -33,6 +33,8 @@ The available tactics are those of Lean itself, such as `simp`, `omega`, `grind`
 3. Unfold the model and go through it in order: one lemma for each memory operation, loop or called function, then the theorem from the lemmas.
 4. Repair one error at a time. `attempts` has your earlier proofs with the messages of the checker, and sometimes `advice`. Keep what worked, and don't send the same proof twice.
 
+Begin the proof with `set_option linter.all false`. The checker's message has a limited length, and warnings would take the space of the errors. This Lean has new names for some lemmas: `ite_eq_left` for `if_pos` and `ite_eq_right` for `if_neg`.
+
 To see the goals at some point, leave them open there, without `sorry`. Lean then prints each open goal in its error message. This costs one of the `tries_left`, so open several places at once.
 
 ## How the models work
@@ -58,7 +60,7 @@ Arithmetic on 64-bit numbers inside a large proof can use all memory, because ev
 
 ## When to give up
 
-Give up when a permitted input makes the statement false, or when the proof needs something that is neither in `Allowed` nor in another assumption of the statement. Say in `missing` exactly which input or which missing fact it is. A long or tedious proof is no reason to give up.
+Give up when a permitted input makes the statement false, or when the proof needs something that is neither in `Allowed` nor in another assumption of the statement. Say in `missing` exactly which input or which missing fact it is. For example, `separate'` only compares byte ranges. If a function releases a buffer, `Allowed` also has to say that the object is in another block. Otherwise it may lie behind the buffer in the same one. A long or tedious proof is no reason to give up.
 
 ## An earlier proof
 
