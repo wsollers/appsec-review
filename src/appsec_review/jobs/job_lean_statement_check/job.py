@@ -62,7 +62,7 @@ from appsec_review.storage.atomic import canonical_json_sha256
 from .answers import Answers, Kept, Written, answer_all, check_file, reply_files
 from .asking import RESPONSE_SCHEMA, Checker, Reply
 from .questions import Component as Asked, Questions, questions_for
-from .records import QuestionResult, QuestionRow, StatementCheckRoundItems
+from .records import QuestionResult, QuestionRow, StatementCheckRoundItems, item_name
 from .settings import JOB_ID, StatementCheckSettings
 from .sources import Code, SourceFiles
 
@@ -174,16 +174,11 @@ def _why_asked(task: CheckTask, last: StatementCheck | None) -> str:
     return "the earlier answer came from another agent, model or prompt"
 
 
-def _item_name(subject: CheckSubject, subject_id: str) -> str:
-    """Round items and gaps go by name, and two questions can be about the same assumption."""
-    return f"{subject.value}:{subject_id}" if subject is CheckSubject.ASSUMPTION_KIND else subject_id
-
-
 def _entry(task: CheckTask, found: Kept | Reply, last: StatementCheck | None,
            counted_under: str | None) -> tuple[RoundItem | None, QuestionRow]:
     def item(disposition: Disposition, reason: str, previous: DocumentRef | None, current: DocumentRef | None,
              cost: Cost) -> RoundItem:
-        return RoundItem(ItemKind.STATEMENT_CHECK, _item_name(task.subject, task.subject_id), disposition, reason,
+        return RoundItem(ItemKind.STATEMENT_CHECK, item_name(task.subject, task.subject_id, task.subject_sha256), disposition, reason,
                          (), None, None, previous, current, cost)
 
     if isinstance(found, Kept):
@@ -282,11 +277,11 @@ def _unit(repository_root: Path, infer: Infer) -> Callable[[UnitContext], Mappin
             GapCode.PRODUCER_REPORTED_GAP, f"no answer about {name}: {row.problem}"[:480],
             unit_id=unit.unit_id, scope_id=name, retryable=row.category in _MAY_WORK_LATER)
             for row in answers.replies if row.check is None
-            for name in (_item_name(row.task.subject, row.task.subject_id),)]
+            for name in (item_name(row.task.subject, row.task.subject_id, row.task.subject_sha256),)]
         gaps += [producer_gap(
             GapCode.PRODUCER_REPORTED_GAP, f"could not ask about {name}: {row.reason}"[:480],
             unit_id=unit.unit_id, scope_id=name) for part in checked for row in part.questions.unasked
-            for name in (_item_name(row.kind, row.subject),)]
+            for name in (item_name(row.kind, row.subject, None),)]
         return {
             "terminal_status": (ProducerStatus.COMPLETED_WITH_GAPS if gaps else ProducerStatus.SUCCEEDED).value,
             "sha256": _items_digest(documents), "asked": len(answers.replies), "kept": len(answers.kept),

@@ -14,6 +14,12 @@ class AssumptionKind(StrEnum):
     MODEL_ABSTRACTION = "model_abstraction"
 
 
+# What callers pass, what the component stores and what a library does can be read. The order of threads,
+# the environment and the compiler can always do what a finding says.
+SHOWN_BY_SOURCE = frozenset({
+    AssumptionKind.CALLER_OBLIGATION, AssumptionKind.DATA_INVARIANT, AssumptionKind.LIBRARY_BEHAVIOR})
+
+
 class Guarantor(StrEnum):
     CALLER = "caller"
     COMPONENT_OWNER = "component_owner"
@@ -37,6 +43,7 @@ class CheckSubject(StrEnum):
     LEAN_STATEMENT = "lean_statement"
     ASSUMPTION = "assumption"
     ASSUMPTION_KIND = "assumption_kind"
+    REPORTED_INPUT = "reported_input"
     HARNESS = "harness"
     HARNESS_CONDITION = "harness_condition"
     INPUT_LIMITS = "input_limits"
@@ -266,6 +273,7 @@ class UndecidedReason(StrEnum):
     UNSET_DATA_NOT_COVERED = "unset_data_not_covered"
     STACK_USE_NOT_MODELED = "stack_use_not_modeled"
     DISPUTED_ASSUMPTION = "disputed_assumption"
+    INPUT_NOT_RULED_OUT = "input_not_ruled_out"
     ASSUMPTIONS_NOT_SATISFIABLE = "assumptions_not_satisfiable"
     CORRESPONDENCE_MISSING = "correspondence_missing"
     CORRESPONDENCE_DISAGREES = "correspondence_disagrees"
