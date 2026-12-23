@@ -201,43 +201,152 @@ def _is_cmake_nonstructural_include(args: Sequence[str]) -> bool:
     return True
 
 
-def _cmake_calls(document: Mapping[str, Any]):
-    """Read literal calls and deterministic Linux platform conditionals; dynamic semantics remain unresolved."""
+_CMAKE_COMMAND = re.compile(r"([A-Za-z_][A-Za-z_0-9]*)[ \t\r\n]*\(")
+_CMAKE_BLANK = re.compile(r"\s+")
+_CMAKE_BRACKET = re.compile(r"\[(=*)\[")
+_CMAKE_UNQUOTED = re.compile(r"""(?:[^\s()#"\\]|\\.)+""", re.DOTALL)
+_CMAKE_ESCAPES = {"n": "\n", "r": "\r", "t": "\t", "\n": ""}
+
+
+def _cmake_unescape(text: str) -> str:
+    return re.sub(r"\\(.)", lambda match: _CMAKE_ESCAPES.get(match[1], match[1]), text, flags=re.DOTALL)
+
+
+def _skip_cmake_trivia(text: str, offset: int) -> tuple[int, bool]:
+    """Skip blanks and comments. False marks a bracket comment that never closes."""
+    while offset < len(text):
+        if blank := _CMAKE_BLANK.match(text, offset):
+            offset = blank.end()
+        elif text[offset] != "#":
+            break
+        elif bracket := _CMAKE_BRACKET.match(text, offset + 1):
+            closing = f"]{bracket[1]}]"
+            end = text.find(closing, bracket.end())
+            if end < 0:
+                return offset, False
+            offset = end + len(closing)
+        else:
+            end = text.find("\n", offset)
+            offset = len(text) if end < 0 else end + 1
+    return offset, True
+
+
+def _cmake_arguments(text: str, offset: int) -> tuple[list[str], bool, int] | None:
+    """Read one argument list up to its own closing parenthesis.
+
+    Returns the arguments, whether any of them needs evaluation, and the end offset. Nested
+    condition parentheses are arguments of their own. Returns None for text that is not a
+    complete CMake argument list.
+    """
+    tokens: list[str] = []
+    depth, dynamic, joined = 1, False, False
+    while True:
+        start = offset
+        offset, closed = _skip_cmake_trivia(text, offset)
+        if not closed or offset >= len(text):
+            return None
+        joined = joined and offset == start
+        character = text[offset]
+        if character in "()":
+            depth += 1 if character == "(" else -1
+            offset += 1
+            if depth == 0:
+                return tokens, dynamic, offset
+            tokens.append(character)
+            joined = False
+            continue
+        if character == '"':
+            end = offset + 1
+            while end < len(text) and text[end] != '"':
+                end += 2 if text[end] == "\\" else 1
+            if end >= len(text):
+                return None
+            raw, offset = text[offset + 1:end], end + 1
+            value = _cmake_unescape(raw)
+        elif bracket := _CMAKE_BRACKET.match(text, offset):
+            closing = f"]{bracket[1]}]"
+            end = text.find(closing, bracket.end())
+            if end < 0:
+                return None
+            raw, offset = text[bracket.end():end], end + len(closing)
+            value = raw[1:] if raw.startswith("\n") else raw
+        else:
+            unquoted = _CMAKE_UNQUOTED.match(text, offset)
+            if unquoted is None:
+                return None
+            raw, offset = unquoted[0], unquoted.end()
+            value = _cmake_unescape(raw)
+        dynamic = dynamic or "$" in raw or ";" in raw
+        if joined:
+            tokens[-1] += value
+        else:
+            tokens.append(value)
+        joined = True
+
+
+def _cmake_path() -> dict[str, Any]:
+    """One way through a file: ``open`` while the next command certainly runs on it."""
+    return {"projects": {}, "open": True, "stopped": False}
+
+
+def _close_cmake_branches(frame: Mapping[str, Any], parent: dict[str, Any]) -> None:
+    """Carry a project() to the enclosing path only when every way through the block declares it."""
+    if not parent["open"]:
+        return
+    continuing = [path for path in frame["paths"] if not path["stopped"]]
+    if any(not path["open"] for path in continuing):
+        parent["open"] = False
+    if frame["seen"] is not True:
+        return
+    if not continuing:
+        parent.update(open=False, stopped=True)
+        return
+    names = {name for path in continuing for name in path["projects"]}
+    if len(names) == 1 and None not in names and all(path["projects"] for path in continuing):
+        name = next(iter(names))
+        parent["projects"].setdefault(name, []).extend(
+            evidence for path in continuing for evidence in path["projects"][name])
+
+
+def _read_cmake(document: Mapping[str, Any]) -> tuple[list[tuple[str, list[str], bool, dict[str, Any]]],
+                                                      list[dict[str, Any]]]:
+    """Read literal calls and deterministic Linux platform conditionals; dynamic semantics remain unresolved.
+
+    Also returns the project() declarations that hold on every way through the file: one literal
+    project name, with branches that stop at message(FATAL_ERROR) left out. Text that is not a
+    complete CMake command ends the reading and stays visible as an ``unparsed`` call.
+    """
     text = str(document["content"])
+    calls: list[tuple[str, list[str], bool, dict[str, Any]]] = []
     frames: list[dict[str, Any]] = []
+    top = _cmake_path()
     ctest_included = False
     unmatched_control = False
-    pattern = re.compile(r"([A-Za-z_][A-Za-z_0-9]*)[ \t\r\n]*\(([^()]*)\)")
-    offset = 0
+    offset, line, counted = 0, 1, 0
 
     def active_state() -> bool | None:
         if unmatched_control:
             return None
         return frames[-1]["branch"] if frames else True
 
-    while offset < len(text):
-        trivia = re.match(r"(?:\s+|#[^\n]*(?:\n|$))*", text[offset:])
-        if trivia is not None:
-            consumed = trivia.group(0)
-            if re.search(r"#\[(=*)\[", consumed):
-                yield "unparsed", [], False, _evidence(
-                    document, "unparsed", text.count("\n", 0, offset) + 1, consumed.strip())
-                return
-            offset += len(consumed)
-        if offset == len(text):
-            return
-        match = pattern.match(text, offset)
-        if match is None or re.search(r"\[(=*)\[", match.group(0)):
-            yield "unparsed", [], False, _evidence(
-                document, "unparsed", text.count("\n", 0, offset) + 1, text[offset:].strip())
-            return
-        name, body = match.group(1).lower(), match.group(2)
-        ev = _evidence(document, name, text.count("\n", 0, match.start()) + 1, match.group(0).strip())
-        try:
-            tokens = shlex.split(body, comments=True, posix=True)
-        except ValueError:
-            tokens = []
-        has_dynamic = bool(re.search(r"[$;]|#\[\[", body))
+    def close_branch(frame: dict[str, Any]) -> None:
+        if frame["branch"] is not False:
+            frame["paths"].append(frame["path"])
+        frame["path"] = _cmake_path()
+
+    while True:
+        begin, closed = _skip_cmake_trivia(text, offset)
+        if begin == len(text):
+            break
+        match = _CMAKE_COMMAND.match(text, begin) if closed else None
+        arguments = _cmake_arguments(text, match.end()) if match is not None else None
+        line, counted = line + text.count("\n", counted, begin), begin
+        if match is None or arguments is None:
+            calls.append(("unparsed", [], False, _evidence(document, "unparsed", line, text[begin:].strip())))
+            break
+        name = match.group(1).lower()
+        tokens, has_dynamic, offset = arguments
+        ev = _evidence(document, name, line, text[begin:offset])
         if name == "if":
             parent = active_state()
             cond = None if has_dynamic else _eval_cmake_condition(tokens, ctest_included=ctest_included)
@@ -246,26 +355,30 @@ def _cmake_calls(document: Mapping[str, Any]):
                 "parent": parent,
                 "branch": _kleene_and(parent, cond),
                 "seen": cond,
+                "path": _cmake_path(),
+                "paths": [],
             })
             if parent is not False:
-                yield name, tokens, False, ev
+                calls.append((name, tokens, False, ev))
         elif name == "elseif":
             if not frames or frames[-1]["kind"] != "if":
                 unmatched_control = True
-                yield name, tokens, False, ev
+                calls.append((name, tokens, False, ev))
             else:
                 frame = frames[-1]
+                close_branch(frame)
                 cond = None if has_dynamic else _eval_cmake_condition(tokens, ctest_included=ctest_included)
                 frame["branch"] = _kleene_and(frame["parent"], _kleene_and(_kleene_not(frame["seen"]), cond))
                 frame["seen"] = _kleene_or(frame["seen"], cond)
                 if frame["parent"] is not False:
-                    yield name, tokens, False, ev
+                    calls.append((name, tokens, False, ev))
         elif name == "else":
             if not frames or frames[-1]["kind"] != "if":
                 unmatched_control = True
-                yield name, tokens, False, ev
+                calls.append((name, tokens, False, ev))
             else:
                 frame = frames[-1]
+                close_branch(frame)
                 valid_else = not tokens and not has_dynamic
                 if valid_else:
                     frame["branch"] = _kleene_and(frame["parent"], _kleene_not(frame["seen"]))
@@ -274,41 +387,63 @@ def _cmake_calls(document: Mapping[str, Any]):
                     frame["branch"] = False if (frame["parent"] is False or frame["seen"] is True) else None
                     frame["seen"] = _kleene_or(frame["seen"], None)
                 if frame["parent"] is not False:
-                    yield name, tokens, False, ev
+                    calls.append((name, tokens, False, ev))
         elif name == "endif":
             if not frames or frames[-1]["kind"] != "if":
                 unmatched_control = True
-                yield name, tokens, False, ev
+                calls.append((name, tokens, False, ev))
             else:
                 frame = frames.pop()
+                close_branch(frame)
+                _close_cmake_branches(frame, frames[-1]["path"] if frames else top)
                 if frame["parent"] is not False:
-                    yield name, tokens, False, ev
+                    calls.append((name, tokens, False, ev))
         elif name in {"foreach", "while", "function", "macro", "block"}:
             parent = active_state()
+            # The body has its own path: a definition or loop body proves nothing about its caller.
             frames.append({
                 "kind": name,
                 "parent": parent,
                 "branch": False if parent is False else None,
+                "path": _cmake_path(),
             })
             if parent is not False:
-                yield name, tokens, False, ev
+                calls.append((name, tokens, False, ev))
         elif name in {"endforeach", "endwhile", "endfunction", "endmacro", "endblock"}:
             expected = name[3:]
             if not frames or frames[-1]["kind"] != expected:
                 unmatched_control = True
-                yield name, tokens, False, ev
+                calls.append((name, tokens, False, ev))
             else:
                 frame = frames.pop()
+                enclosing = frames[-1]["path"] if frames else top
+                if name != "endfunction" and not frame["path"]["open"] and not frame["path"]["stopped"]:
+                    enclosing["open"] = False
                 if frame["parent"] is not False:
-                    yield name, tokens, False, ev
+                    calls.append((name, tokens, False, ev))
         else:
             state = active_state()
             if state is not False:
                 literal = bool(tokens) and not has_dynamic and state is True
                 if name == "include" and literal and tokens[0] == "CTest" and _is_cmake_nonstructural_include(tokens):
                     ctest_included = True
-                yield name, tokens, literal, ev
-        offset = match.end()
+                path = frames[-1]["path"] if frames else top
+                if path["open"]:
+                    if name == "project":
+                        declared = tokens[0] if tokens and not re.search(r"[$;]", tokens[0]) else None
+                        path["projects"].setdefault(declared, []).append(ev)
+                    elif name == "message" and tokens[:1] == ["FATAL_ERROR"]:
+                        path.update(open=False, stopped=True)
+                    elif name == "return":
+                        path["open"] = False
+                calls.append((name, tokens, literal, ev))
+    projects = top["projects"]
+    established = (not unmatched_control and len(projects) == 1 and None not in projects)
+    return calls, next(iter(projects.values())) if established else []
+
+
+def _cmake_calls(document: Mapping[str, Any]) -> list[tuple[str, list[str], bool, dict[str, Any]]]:
+    return _read_cmake(document)[0]
 
 
 _CMAKE_LINK_VISIBILITY_KEYWORDS = frozenset({
@@ -366,7 +501,9 @@ def compile_build_topology(units: Sequence[Mapping[str, Any]], *, source_fingerp
             accepted.append(document)
         own = [item for item in accepted if PurePosixPath(str(item["path"])).parent.as_posix() == unit["root"]
                   and PurePosixPath(str(item["path"])).name == "CMakeLists.txt"]
-        calls[uid] = [call for document in own for call in _cmake_calls(document)]
+        readings = [_read_cmake(document) for document in own]
+        calls[uid] = [call for document_calls, _projects in readings for call in document_calls]
+        projects = [evidence for _calls, declared in readings for evidence in declared]
         if unit["build_system"] == "make":
             resolved = make_default_build_commands({
                 **unit, "descriptor_package": {**package, "documents": accepted}})
@@ -386,6 +523,9 @@ def compile_build_topology(units: Sequence[Mapping[str, Any]], *, source_fingerp
             gap("unsupported_build_unit", [uid], capability_gap)
         elif any(name == "project" and literal for name, _args, literal, _ev in calls[uid]):
             node.update(disposition="independent", owner_build_unit_id=uid)
+        elif projects:
+            node.update(disposition="independent", owner_build_unit_id=uid)
+            node["evidence"] = _ordered([*node["evidence"], *projects])
         elif unit["build_system"] not in {"cmake", "make", "autotools", "msbuild", "vcbuild"}:
             # Packaging/project markers identify drivers, not their complete dependency topology.
             node.update(disposition="independent", owner_build_unit_id=uid)

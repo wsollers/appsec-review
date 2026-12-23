@@ -1466,3 +1466,76 @@ def test_cmake_same_tree_ambiguity_and_unknown_conditionals_remain_fail_closed(t
     assert "unresolved_declaration" in {gap["code"] for gap in unknown_if_graph["coverage_gaps"]}
     unknown_refinement = _refinement(unknown_if_graph, unknown_if_units)
     assert "active_coverage_gap:unresolved_declaration" in unknown_refinement["units"][0]["blockers"]
+
+
+def _cmake_root(tmp_path: Path, text: str):
+    graph = compile_build_topology(
+        _units(tmp_path, {"CMakeLists.txt": text, "child/CMakeLists.txt": "add_library(A STATIC a.c)\n"}),
+        source_fingerprint="snapshot")
+    nodes = {node["root"]: node for node in graph["nodes"]}
+    return graph, nodes["."], nodes["child"]
+
+
+@pytest.mark.parametrize("text,lines", [
+    pytest.param('if(PATCH STREQUAL "0")\nproject(app VERSION ${MAJOR})\nelse()\n'
+                 "project(app VERSION ${MAJOR}.${PATCH})\nendif()\n", [2, 4], id="every-branch"),
+    pytest.param("if(A)\nproject(app)\nelseif(B)\nproject(app)\nelse()\n"
+                 'message(FATAL_ERROR "unsupported (B)")\nendif()\n', [2, 4], id="other-branch-stops"),
+    pytest.param("if(A)\nif(B)\nproject(app)\nelse()\nproject(app)\nendif()\nelse()\nproject(app)\nendif()\n",
+                 [3, 5, 8], id="nested"),
+    pytest.param("if(A)\nmessage(FATAL_ERROR no)\nendif()\nproject(app VERSION ${MAJOR})\n", [4],
+                 id="variable-version"),
+])
+def test_cmake_project_declared_on_every_path_establishes_ownership(tmp_path: Path, text, lines):
+    graph, root, _child = _cmake_root(tmp_path, text)
+    assert root["disposition"] == "independent"
+    assert sorted(item["line"] for item in root["evidence"] if item["relationship"] == "project") == lines
+    assert not [gap for gap in graph["coverage_gaps"]
+                if gap["code"] == "unresolved_ownership" and root["build_unit_id"] in gap["build_unit_ids"]]
+
+
+@pytest.mark.parametrize("text", [
+    pytest.param("if(A)\nproject(app)\nelse()\nmessage(WARNING none)\nendif()\n", id="one-branch"),
+    pytest.param("if(A)\nproject(app)\nelseif(B)\nproject(app)\nendif()\n", id="no-else"),
+    pytest.param("if(A)\nproject(app)\nelse()\nproject(other)\nendif()\n", id="different-names"),
+    pytest.param("function(declare)\nproject(app)\nendfunction()\n", id="function"),
+    pytest.param("macro(declare)\nproject(app)\nendmacro()\n", id="macro"),
+    pytest.param("if(A)\nproject(${NAME})\nelse()\nproject(${NAME})\nendif()\n", id="unresolvable-name"),
+    pytest.param("if(A)\nif(B)\nreturn()\nendif()\nproject(app)\nelse()\nproject(app)\nendif()\n",
+                 id="early-return"),
+    pytest.param("if(UNIX AND (A OR B))\nproject(app)\nendif()\n", id="nested-condition"),
+])
+def test_cmake_project_missing_on_some_path_never_establishes_ownership(tmp_path: Path, text):
+    graph, root, _child = _cmake_root(tmp_path, text)
+    assert root["disposition"] == "unresolved"
+    assert any(gap["code"] == "unresolved_ownership" and gap["blocking"]
+               and root["build_unit_id"] in gap["build_unit_ids"] for gap in graph["coverage_gaps"])
+
+
+@pytest.mark.parametrize("argument", [
+    r'if(LINE MATCHES "([0-9]+)\\.([0-9]+)")' + "\nendif()",
+    "if((A AND B) OR (NOT C))\nendif()",
+    'message("escaped \\" quote ) project(fake)")',
+    "set(TEXT [=[ ) ]] project(fake) \" ]=])",
+    "set(TEXT a # comment ) \" (\n b)",
+    "#[=[ ) ]] project(fake) \" ]=]",
+])
+def test_cmake_reader_continues_past_parentheses_inside_arguments(tmp_path: Path, argument):
+    graph, root, child = _cmake_root(tmp_path, f"project(app)\n{argument}\nadd_subdirectory(child)\n")
+    assert (child["disposition"], child["owner_build_unit_id"]) == ("contained", root["build_unit_id"])
+    owned, = [item for item in child["evidence"] if item["relationship"] == "add_subdirectory"]
+    assert owned["line"] == 3 + argument.count("\n")
+    assert "unresolved_declaration" not in {gap["code"] for gap in graph["coverage_gaps"]}
+
+
+@pytest.mark.parametrize("text", [
+    "add_subdirectory(child\n", 'message("open)\nadd_subdirectory(child)\n',
+    "set(X [[open)\nadd_subdirectory(child)\n", "#[[open\nadd_subdirectory(child)\n",
+    "stray text\nadd_subdirectory(child)\n", ")\nadd_subdirectory(child)\n",
+])
+def test_cmake_text_the_reader_cannot_parse_stays_a_blocking_gap(tmp_path: Path, text):
+    graph, _root, child = _cmake_root(tmp_path, "project(app)\n" + text)
+    assert child["disposition"] == "unresolved"
+    gap, = [gap for gap in graph["coverage_gaps"] if gap["code"] == "unresolved_declaration"]
+    assert gap["blocking"] and gap["reason"].startswith("unparsed:")
+    assert gap["evidence"][0]["line"] == 2
