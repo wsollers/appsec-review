@@ -17,6 +17,7 @@ import re
 from appsec_review.jobs.job_lean_statement_check.signatures import Signatures
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.component import ComponentContract, ExternalAssumption, FactKeepers, split_name
+from appsec_review.lean.determination.expressions import function_names
 from appsec_review.lean.determination.identity import SourceLocation, lines_sha256
 from appsec_review.lean.determination.intake import SourceTree
 from appsec_review.lean.determination.inventory import CODE_DEPENDENCIES, CallGraph, FunctionFingerprint
@@ -473,6 +474,7 @@ def for_statement(code: Code, claim: Claim, proposition: FrozenProposition) -> S
     shown.declarations()
     shown.functions(_nearest_first(stated, code.called_in_model), "which the checked function calls")
     _versions(code, shown, stated)
+    _symbols(code, shown, (name for name in code.manifest.function_names if f'"{name}"' in proposition.statement.source))
     for flow in claim.alert.data_flows if claim.alert else ():
         for step in flow:
             if step.location is not None:
@@ -505,6 +507,39 @@ def _versions(code: Code, shown: _Shown, stated: list[str]) -> None:
                    + (f" It is called by: {'; '.join(callers[:_CALLERS_NAMED])}{more}." if callers else ""))
 
 
+def _symbols(code: Code, shown: _Shown, names: Iterable[str], others: Iterable[Code] = ()) -> None:
+    """What the functions are called in the source that a condition names by their symbols, and where they are."""
+    keys = {row.name: row.keys for where in (*others, code) for row in where.manifest.named_functions}
+    said = False
+    for name in dict.fromkeys(names):
+        if name not in keys:
+            shown.note(f'The model does not say which function "{name}" is.')
+            continue
+        found = [code.graph.rows[key] for key in keys[name]]
+        versions = "; or ".join(_place_of(row) + _behind(code, row) for row in found[:_CALLERS_NAMED])
+        more = f"; or {len(found) - _CALLERS_NAMED} more" if len(found) > _CALLERS_NAMED else ""
+        shown.note(f'The function "{name}" ' + (
+            f"is {versions}{more}." if found else "is defined outside the compiled program."))
+        said = True
+    if said:
+        shown.note("is_function(p, ...) is false as soon as p is null or the address of a function that it does not name.")
+
+
+def _place_of(row: FunctionFingerprint) -> str:
+    return _name(row)[:300] + (f" ({row.source_path}:{row.start_line})" if row.in_target and row.source_path else "")
+
+
+def _behind(code: Code, row: FunctionFingerprint) -> str:
+    """The target's functions that library code calls directly, such as the lambda in a std::function."""
+    if row.in_target and not row.compiler_generated:
+        return ""
+    rows, known = code.graph.rows, {row.key}
+    found = [rows[key] for key in _nearest_first((row.key,), lambda key: () if key not in known and rows[key].in_target
+                                                 and not rows[key].compiler_generated else rows[key].callees)
+             if rows[key].in_target and not rows[key].compiler_generated]
+    return f", which runs {', '.join(map(_place_of, found[:_CALLERS_NAMED]))}" if found else ""
+
+
 def _relying(code: Code, assumption_id: str) -> tuple[str, ...]:
     stated = {row.function_id for row in code.contract.functions
               for condition in row.preconditions if assumption_id in condition.assumption_ids}
@@ -534,6 +569,7 @@ def for_assumption(code: Code, assumption: ExternalAssumption, others: Mapping[s
     keepers = assumption.keepers
     listed = _listed(code, assumption, others)
     shown.functions(listed, "which the contract lists for this")
+    _symbols(code, shown, _names_in(code, assumption, others), others.values())
     if not named:
         shown.functions(relying, "which relies on this")
     shown.declarations()
@@ -566,6 +602,20 @@ def for_assumption(code: Code, assumption: ExternalAssumption, others: Mapping[s
     shown.functions(relying, "which relies on this")
     shown.declarations()
     return shown.result(*groups)
+
+
+def _names_in(code: Code, assumption: ExternalAssumption, others: Mapping[str, Code]) -> Iterator[str]:
+    """The functions that an assumption, or a condition resting on it, names for a pointer."""
+    contracts = assumption.keepers.contracts if assumption.keepers else ()
+    for where in (code, *(others[name] for name in contracts if name in others)):
+        said = assumption if where is code else where.contract.assumption(assumption.assumption_id)
+        texts = [said.lean_expr] if said is not None else []
+        if said is not None and said.keepers is not None:
+            texts += [row.lean_expr for row in said.keepers.wordings]
+        texts += [need.lean_expr for row in where.contract.functions for need in row.preconditions
+                  if assumption.assumption_id in need.assumption_ids]
+        for text in filter(None, texts):
+            yield from function_names(text)
 
 
 def _having(code: Code, shown: _Shown, keepers: FactKeepers, listed: list[str]) -> set[str]:
