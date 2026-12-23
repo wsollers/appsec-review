@@ -1,6 +1,9 @@
 """Clang ``debug.DumpCFG`` text parser (docs/architecture/seeded-neighborhoods.md section 6)."""
 from __future__ import annotations
 
+import pytest
+
+from appsec_review.jobs.job_cpp_compiled_analysis import clang_cfg
 from appsec_review.jobs.job_cpp_compiled_analysis.clang_cfg import NO_BLOCK_LINES_GAP, parse_cfgs
 from tests import seeded_clang_support as sc
 
@@ -45,6 +48,40 @@ def test_loops_short_circuits_and_ternaries_keep_their_terminators() -> None:
     (cfg,) = parse_cfgs(text).functions
     kinds = {block.block_id: (block.terminator, block.condition) for block in cfg.blocks}
     assert kinds["B2"] == ("while", "a > 0") and kinds["B1"] == ("&&", "b")
+
+
+# Clang prints a cast's whole type: 40 commas, and a ")" before its end when it is a function pointer.
+_NESTED = "pair<" * 40 + "int" + ", int>" * 40
+
+
+@pytest.mark.parametrize(("text", "is_cast"), [
+    ("[B1.1] (ImplicitCastExpr, LValueToRValue, int)", True),
+    ("[B1.1] (ImplicitCastExpr, FunctionToPointerDecay, void (*)(int, int))", True),
+    (f"[B1.1] (ImplicitCastExpr, FunctionToPointerDecay, {_NESTED} (*)(int))", True),
+    ("[B12.34] (CStyleCastExpr, NoOp, int)", True),
+    (f"[B1.1] (CXXStaticCastExpr, NoOp, {_NESTED})", True),
+    ("[B1.1] (CXXFunctionalCastExpr)", True),
+    ("[B1.1] (CStyleCastExpr, BitCast, void (*)(int, int))", False),
+    (f"[B1.1] (CStyleCastExpr, BitCast, {_NESTED} (*)(int))", False),
+    (f"[B1.1] (ImplicitCastExpr, FunctionToPointerDecay, {_NESTED} (*)(int)) + 1", False),
+    ("[B1.1] (ImplicitCastExpr, LValueToRValue, int) + 1", False),
+    ("[B1.1] (CXXConstructExpr, int)", False),
+    ("[B1.1] (CStyleCastExpr,int)", False),
+    ("(int)[B1.1] (CStyleCastExpr, NoOp, int)", False),
+], ids=["implicit", "implicit-pointer", "implicit-nested", "c-style", "static-nested", "bare", "c-style-pointer",
+        "c-style-nested", "nested-operand", "operand", "construct", "no-space", "prefix"])
+def test_cast_elements_are_told_apart_without_trying_every_comma(text: str, is_cast: bool) -> None:
+    assert bool(clang_cfg._CAST.match(text)) is is_cast
+
+
+def test_a_call_through_a_cast_to_a_nested_template_type_is_rendered() -> None:
+    text = "\n".join([
+        "int g(int a)", " [B2 (ENTRY)]", "   Succs (1): B1", "",
+        " [B1]", "   1: convert", f"   2: [B1.1] (ImplicitCastExpr, FunctionToPointerDecay, {_NESTED} (*)(int))",
+        "   3: a", "   4: [B1.2]([B1.3])", "   Preds (1): B2", "   Succs (1): B0", "",
+        " [B0 (EXIT)]", "   Preds (1): B1", ""])
+    (cfg,) = parse_cfgs(text).functions
+    assert next(block.calls for block in cfg.blocks if block.block_id == "B1") == ("convert(a)",)
 
 
 def test_malformed_input_is_a_gap_never_an_exception() -> None:

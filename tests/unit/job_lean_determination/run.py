@@ -21,6 +21,7 @@ from appsec_review.inference import ModelRequest, ModelResult
 from appsec_review.jobs import artifacts as A
 from appsec_review.jobs import job_lean_determination, job_lean_fact_proof
 from appsec_review.jobs.job_lean_determination.job import UNIT_ID
+from appsec_review.jobs.job_lean_determination.pieces import CONTENTS
 from appsec_review.jobs.job_lean_determination.records import (
     ClaimRow,
     DeterminationRoundItems,
@@ -328,7 +329,7 @@ class Workbench:
     def compile_module(self, question: Any, proof: Sequence[ProofModule]) -> Compiled:
         self._run("compile", proof[-1].name)
         used = {name for row in _reached(proof) for name in IMPORT.findall(row.text)}
-        assert question is not None or not used & self.statements, "without a statement none can be imported"
+        assert question is not None or not used & {*self.statements, *CONTENTS}, "a statement brings them"
         refusal, said = self._verdict(proof[-1])
         return Compiled(refusal, proof[-1].name if refusal else None, said, self._log("compile.json"), sha("log"))
 

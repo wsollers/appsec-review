@@ -16,17 +16,22 @@ from appsec_review.jobs import artifacts as A
 from appsec_review.jobs.job_lean_statement_check import CONSUMES, JOB_ID, PRODUCES, build_job
 from appsec_review.jobs.job_lean_statement_check.job import UNIT_ID
 from appsec_review.jobs.job_lean_statement_check.records import QuestionResult, StatementCheckRoundItems
+from appsec_review.lean.determination.acceptance import refutation_obstacles
 from appsec_review.lean.determination.bundle import RoundBundle, save_bundle
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.proposition import FrozenProposition, Property
-from appsec_review.lean.determination.statement_check import StatementCheck
-from appsec_review.lean.determination.vocabulary import CheckAnswer, CheckSubject, Disposition, PropertyTemplate
+from appsec_review.lean.determination.statement_check import StatementCheck, index_checks
+from appsec_review.lean.determination.vocabulary import (
+    CheckAnswer, CheckSubject, DependencyKind, Disposition, PropertyTemplate,
+)
 from appsec_review.lean.statement_check_cli import add_parser, check_statements
 from appsec_review.observability import EventLog, PipelineLog
 from appsec_review.runtime import JobContext
 from appsec_review.runtime.artifacts import Artifact, artifact_output_dir, flip_current_symlink, write_instance_status
-from tests.unit.job_lean_statement_check.scene import SOURCE, Model, configuration, finding, says, target, write_source
-from tests.unit.lean_determination.examples import ROOT, claim_set, finished, freeze, refuted
+from tests.unit.job_lean_statement_check.scene import (
+    BUFFER_SOURCE, SOURCE, Model, buffer_target, configuration, finding, functions_in, says, target, write_source,
+)
+from tests.unit.lean_determination.examples import ROOT, Target, claim_set, finished, freeze, refuted
 
 FINDINGS = (finding(1), finding(2, statement="parse reads two bytes from a one byte packet."))
 Published = Mapping[Artifact, Mapping[str, Any]]
@@ -49,8 +54,8 @@ def publish(run_root: Path, files: Published) -> None:
 
 
 def inputs(statements: Iterable[FrozenProposition] | None = None,
-           claims: tuple[Claim, ...] = FINDINGS) -> dict[Artifact, dict[str, Any]]:
-    scene = target()
+           claims: tuple[Claim, ...] = FINDINGS, scene: Target | None = None) -> dict[Artifact, dict[str, Any]]:
+    scene = scene or target()
     frozen = [freeze(scene, row) for row in claims] if statements is None else list(statements)
     return {
         A.LEAN_CLAIM_SET: {"lean-claim-set.json": claim_set(scene, *claims).to_dict()},
@@ -135,6 +140,30 @@ def test_an_answer_other_than_yes_is_published_and_the_job_succeeds(tmp_path: Pa
     assert sorted((row.subject_id, row.answer.value) for row in done.checks) == [
         ("caller-length", "yes"), ("caller-length", "yes"),
         ("proposition:FINDING-1", answer), ("proposition:FINDING-2", answer)]
+
+
+LONG = "    // " + "x" * 3000 + "\n"
+
+
+@pytest.mark.parametrize(("scene", "source", "more", "calls"), [
+    (replace(target(("parse",)), describes=DependencyKind.TRANSITIVE_CALLERS), SOURCE,
+     "int outer(const uint8_t *packet) {\n" + LONG + "    return serve(packet, 4);\n}\n",
+     {"outer": ("serve",)}),
+    (buffer_target(scope=("buffer_drop",), keepers={"kept_by": ("buffer_add", "buffer_drop", "parse")}), BUFFER_SOURCE,
+     "void wipe(net::Buffer *buffer) {\n" + LONG + "    buffer->count = 5;\n}\n",
+     {"wipe": ()}),
+], ids=["caller", "may-change-the-object"])
+def test_no_refutation_rests_on_a_yes_when_a_function_that_rules_it_out_was_not_shown(
+        tmp_path: Path, scene: Target, source: str, more: str, calls: dict[str, tuple[str, ...]]) -> None:
+    scene = replace(scene, functions=(*scene.functions, *functions_in(source + more, calls)))
+    claim = FINDINGS[0]
+    frozen = freeze(scene, claim)
+    state, stopped = scene.checked(claim, frozen), {}
+    for limit in (60_000, 1_500):
+        done = run(tmp_path, inputs([frozen], (claim,), scene), name=f"run-{limit}", source=source + more,
+                   max_source_characters=limit)
+        stopped[limit] = bool(refutation_obstacles(claim, frozen, replace(state, checks=index_checks(done.checks))))
+    assert stopped == {60_000: False, 1_500: True}
 
 
 def test_an_assumption_of_two_findings_is_asked_about_once(tmp_path: Path) -> None:

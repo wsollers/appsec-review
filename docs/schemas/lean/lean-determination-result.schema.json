@@ -833,6 +833,15 @@
               "type": "null"
             }
           ]
+        },
+        "missing": {
+          "type": "array",
+          "description": "What the agent was not shown, with only the lists that lacked something. Left out when nothing was missing.",
+          "minItems": 1,
+          "maxItems": 6,
+          "items": {
+            "$ref": "#/$defs/source_list"
+          }
         }
       }
     },
@@ -1584,6 +1593,50 @@
           },
           "uniqueItems": true,
           "description": "The differences to the deployed program that touch any of this."
+        }
+      }
+    },
+    "source_list": {
+      "type": "object",
+      "description": "One list of source that a question had. missing names the parts that were not shown, nearest first, and count is their number. settled: code worked the whole list out by following every pointer.",
+      "additionalProperties": false,
+      "required": [
+        "kind",
+        "settled",
+        "count",
+        "missing"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "may_change",
+            "can_call",
+            "is_called",
+            "calls_caller",
+            "other_writes",
+            "other_threads",
+            "other"
+          ]
+        },
+        "settled": {
+          "type": "boolean"
+        },
+        "count": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854775807
+        },
+        "missing": {
+          "type": "array",
+          "maxItems": 50,
+          "uniqueItems": true,
+          "items": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 2000,
+            "pattern": "\\S"
+          }
         }
       }
     }
