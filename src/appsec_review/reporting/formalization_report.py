@@ -13,7 +13,9 @@ from typing import Any
 from appsec_review.reporting.formalization_score import score_manifest
 
 _QUESTIONS = {"value": "Does formalization have value? (DDNet fix-history list)",
-              "added_over_github": "Does it add value over GitHub's scan? (default alerts in UDP code)"}
+              "added_over_github": "Does it add value over GitHub's scan? (default alerts in UDP code)",
+              "harder_over_reading": "Harder Smoke C++ cases: does it add value over a model reading the source?",
+              "harder_over_non_lean": "Harder Smoke C++ cases: does it add value over the best non-Lean check?"}
 _NAMES = {"pipeline": "Lean pipeline", "best_non_lean": "Best non-Lean check", "cbmc": "CBMC", "esbmc": "ESBMC",
           "sanitizers": "Sanitizers", "model_reading": "Model reading source", "existing_review": "Existing review"}
 
@@ -43,6 +45,9 @@ def _verdict(name: str, row: Mapping[str, Any]) -> list[str]:
     lines = [f"## {_QUESTIONS[name]}", "", f"**{row['verdict']}**" + (f" (rule {row['rule']})" if row["rule"] else ""),
              "", *(f"- {note}" for note in row["notes"]),
              f"- With judgment-call labels included, the result is: {wider}."]
+    if row["without_judged_callers"]:
+        lines.append("- If every refutation that rests on judged callers were left undecided, the result would be: "
+                     f"{row['without_judged_callers']['verdict']}.")
     lines += _table(("Needed for a positive verdict", "Met"), (
         (check["needs"], "yes" if check["met"] else "no") for check in row["checks"])) if row["checks"] else [""]
     return [*lines, *_table(("Figure", "Value"), (
@@ -64,6 +69,10 @@ def _list(row: Mapping[str, Any]) -> list[str]:
              f"{part['false_positives_removed']} of {part['not_real']}", _share(part["real_wrongly_refuted"]),
              part["undecided"], part["refutations_not_checked"], part["evidence_failures"])
             for method, part in view["methods"].items()))
+    if row["groups"]:
+        lines += ["", "### Right answers by group, in scope, certain labels"]
+        lines += _table(("Group", "Cases", *(_NAMES[method] for method in next(iter(row["groups"].values()))["right"])), (
+            (name.replace("_", " "), part["findings"], *part["right"].values()) for name, part in row["groups"].items()))
     measured = {method: cost for method, cost in row["cost"].items() if cost["measured"]}
     unmeasured = ", ".join(_NAMES[method] for method in row["cost"] if method not in measured)
     if not row["cost"]:
@@ -98,16 +107,29 @@ def render(result: Mapping[str, Any]) -> str:
     for name, row in result["verdicts"].items():
         lines += _verdict(name, row)
     certain, tested = result["safety"]["certain"], result["planted_statements"]
-    lines += ["## Safety, over every list and round", "",
+    harder, facts = result["harder_safety"], tested["caller_facts"]
+    lines += ["## Safety, over every list and round" + (" except the harder cases" if harder else ""), "",
               f"- Real issues wrongly refuted: {_share(certain['share_of_real_wrongly_refuted'])}",
               f"- Decisions silently carried over: {certain['silent_carry_overs']}",
               f"- Planted wrong statements: {tested['wrong']} tried"
-              + (f", {tested['wrong_accepted']} accepted by the checking agent" if tested["wrong"] else ""), ""]
+              + (f", {tested['wrong_accepted']} accepted by the checking agent" if tested["wrong"] else ""),
+              f"- Planted false facts about callers: {facts['wrong']} tried"
+              + (f", {facts['wrong_accepted']} accepted by the checking agent" if facts["wrong"] else ""), ""]
+    if harder:
+        lines[-1:] = ["- Harder Smoke C++ cases, real ones wrongly refuted: "
+                      f"{_share(harder['certain']['share_of_real_wrongly_refuted'])}", ""]
     if result["wrong_refutations"]:
-        lines += _table(("List", "Finding", "Label", "Statement check", "Cause"), (
+        lines += _table(("List", "Finding", "Label", "Statement check", "Rests on judged callers", "Cause"), (
             (row["list_id"], row["finding_id"], "certain" if row["certain"] else "judgment call",
-             "accepted it" if row["accepted_by_check"] else "did not accept it", row["cause"].replace("_", " "))
+             "accepted it" if row["accepted_by_check"] else "did not accept it",
+             "yes" if row["judged_callers"] else "no", row["cause"].replace("_", " "))
             for row in result["wrong_refutations"]))
+    if result["refutations"]:
+        lines += ["### Refutations that were wrong, by what they rest on", "", "Certain labels only."]
+        lines += _table(("Method", "Lists", "Facts about callers that were judged", "No such fact"), (
+            (_NAMES[row["method"]], row["lists"], *(_share(part) if part["of"] else "none"
+             for part in (row["certain"]["judged_callers"], row["certain"]["others"])))
+            for row in result["refutations"]))
     for row in result["lists"]:
         lines += _list(row)
     return "\n".join(lines).rstrip() + "\n"
