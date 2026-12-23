@@ -1,7 +1,8 @@
 // Runs generated cases against sanitizer-built target functions, one forked child per case.
 //
-// The generated file "shims.inc" supplies `lx_functions`, `lx_symbols` and `lx_variables`. judge.py reads the result lines. Nothing here is
-// instrumented for coverage, so the guard table holds target code only.
+// The generated file "native_calls.cpp" supplies `lx_functions`, `lx_symbols` and `lx_variables`. judge.py
+// reads the result lines. Nothing here is instrumented for coverage, so the guard table holds target code
+// only. Nothing here uses a standard template either: the linker would take this file's copy of one the target does not define.
 //
 // It is built twice. The address build finds bad accesses and reports the resulting memory. The
 // memory build only answers whether the function loads an indeterminate value, and where.
@@ -24,60 +25,97 @@
 #include <cstdlib>
 #include <cstring>
 #include <cxxabi.h>
-#include <dlfcn.h>
 #include <fcntl.h>
-#include <map>
-#include <vector>
 #include <new>
-#include <string>
 #include <sys/mman.h>
 #include <sys/resource.h>
 #include <sys/wait.h>
 #include <typeinfo>
 #include <unistd.h>
 
+#include "native_case.h"
+
 #define RAW __attribute__((no_sanitize("address", "undefined", "memory")))
 
-union LxValue {
-  uint64_t i;
-  void *p;
-};
+static void forbid(void *p, size_t n) {
+#if !LX_MEMORY
+  __asan_poison_memory_region(p, n);
+#endif
+}
 
-struct LxFunction {
-  const char *name;
-  void (*call)(const LxValue *, LxValue *);
-  const char *result;  // one letter per returned register: 'i' integer, 'p' pointer
-};
+// ---- allocation
 
-/// A constant or function that a model names. The table ends with a null name.
-struct LxSymbol {
-  const char *name;
-  const void *at;
-};
+#if !LX_MEMORY
+// ASan turns a request for no bytes into one for a readable byte. Take that byte back, and remember the
+// block so its size is reported as asked. The build passes --wrap for the two C functions.
+static const int MAX_EMPTY = 256;
+static void *g_empty[MAX_EMPTY];
+static int g_nempty;  // may exceed MAX_EMPTY, and the case then has no answer
 
-/// A variable that cases set. The table ends with a null name.
-struct LxVariable {
-  const char *name;
-  void *(*at)();
-};
-
-static void bad(const char *why);
-#include "shims.inc"
+static void *asked(void *p, size_t n) {
+  if (p && !n) {
+    forbid(p, 1);
+    if (g_nempty++ < MAX_EMPTY) g_empty[g_nempty - 1] = p;
+  }
+  return p;
+}
+extern "C" void *__real_malloc(size_t);
+extern "C" void *__real_calloc(size_t, size_t);
+extern "C" void *__wrap_malloc(size_t n) { return asked(__real_malloc(n), n); }
+extern "C" void *__wrap_calloc(size_t n, size_t each) { return asked(__real_calloc(n, each), n && each); }
 
 // A failed request must throw as the standard says, rather than end the process as ASan does. The
-// nothrow form keeps the allocation tagged as `operator new` for mismatch checks. MemorySanitizer
-// does not allow the operators to be replaced, so there such a case ends without an answer.
-#if !LX_MEMORY
+// nothrow form keeps the allocation tagged as `operator new` for mismatch checks.
 void *operator new(size_t n) {
   void *p = ::operator new(n, std::nothrow);
   if (!p) throw std::bad_alloc();
-  return p;
+  return asked(p, n);
 }
 void *operator new[](size_t n) {
   void *p = ::operator new[](n, std::nothrow);
   if (!p) throw std::bad_alloc();
+  return asked(p, n);
+}
+#else
+// MemorySanitizer does not allow the operators to be replaced, so the build passes --wrap for them.
+extern "C" void *__wrap__Znwm(size_t n) {
+  void *p = ::operator new(n, std::nothrow);
+  if (!p) throw std::bad_alloc();
   return p;
 }
+extern "C" void *__wrap__Znam(size_t n) {
+  void *p = ::operator new[](n, std::nothrow);
+  if (!p) throw std::bad_alloc();
+  return p;
+}
+#endif
+
+// ---- very long ranges
+//
+// A sanitizer looks at every byte of a range before it reports one, which takes minutes for a wrong
+// length of many gigabytes. No block is near this long, so the start of the range has the same fault.
+// ASan refuses the longest ones at once, and says so.
+static size_t judged(size_t n) {
+  static const size_t LONGEST = size_t(1) << 26;
+  return n > LONGEST && (LX_MEMORY || n < size_t(1) << 47) ? LONGEST : n;
+}
+#define LX_RANGE(result, name, other)                                     \
+  extern "C" result __real_##name(void *, other, size_t);                 \
+  extern "C" result __wrap_##name(void *to, other from, size_t n) {       \
+    result out = __real_##name(to, from, judged(n));                      \
+    if (judged(n) != n) lx_bad("a range of many gigabytes was readable"); \
+    return out;                                                           \
+  }
+LX_RANGE(int, memcmp, const void *)
+LX_RANGE(int, bcmp, const void *)
+#if LX_MEMORY
+LX_RANGE(void *, __msan_memcpy, const void *)
+LX_RANGE(void *, __msan_memmove, const void *)
+LX_RANGE(void *, __msan_memset, int)
+#else
+LX_RANGE(void *, __asan_memcpy, const void *)
+LX_RANGE(void *, __asan_memmove, const void *)
+LX_RANGE(void *, __asan_memset, int)
 #endif
 
 // ---- heap layout
@@ -87,17 +125,12 @@ void *operator new[](size_t n) {
 
 static bool g_spacing;
 
-static void forbid(void *p, size_t n) {
-#if !LX_MEMORY
-  __asan_poison_memory_region(p, n);
-#endif
-}
 static void space_after(size_t size) {
   if (LX_MEMORY) return;
   if (!g_spacing || size > (1 << 16)) return;
   g_spacing = false;
   for (int i = 0; i < 8; i++)
-    if (void *p = malloc(size)) forbid(p, size ? size : 1);
+    if (void *p = malloc(size ? size : 1)) forbid(p, size ? size : 1);
   g_spacing = true;
 }
 extern "C" void __sanitizer_malloc_hook(const volatile void *, size_t size) { space_after(size); }
@@ -213,10 +246,11 @@ static int64_t integer() { return strtoll(word(), nullptr, 10); }
   _exit(code);
 }
 
-static void bad(const char *why) {
+[[noreturn]] void lx_bad(const char *why) {
   put("harness %s", why);
   finish(3);
 }
+static void bad(const char *why) { lx_bad(why); }
 
 static void *allocate(char kind, size_t align, size_t n) {
   space_after(n);
@@ -274,6 +308,11 @@ RAW static int region_of(uintptr_t v, int64_t *off) {
     g_out->overflow = true;
     return -1;
   }
+#if !LX_MEMORY
+  if (g_nempty > MAX_EMPTY) g_out->overflow = true;
+  for (int i = 0; i < g_nempty && i < MAX_EMPTY; i++)
+    if (g_empty[i] == base) size = 0;
+#endif
   g_region[g_nregion] = {static_cast<uint8_t *>(base), size, kind};
   return g_nregion++;
 }
@@ -326,7 +365,7 @@ static uint8_t *variable(const char *name, size_t size) {
 
 static void run_case() {
   int fn = int(number());
-  if (fn < 0 || fn >= int(sizeof lx_functions / sizeof *lx_functions)) bad("unknown function");
+  if (fn < 0 || fn >= lx_function_count) bad("unknown function");
   g_nbuf = int(number());
   if (g_nbuf > MAX_BUFFERS) bad("too many buffers");
   struct Link {
@@ -463,7 +502,8 @@ int main(int argc, char **argv) {
   char *line = nullptr;
   size_t cap = 0;
   static char report[16384];
-  std::vector<std::vector<uint8_t>> paths;
+  static uint8_t *paths[1 << 17];
+  size_t npaths = 0;
   while (getline(&line, &cap, in) > 0) {
     memset(g_hits, 0, g_guards);
     g_cur = line;
@@ -479,7 +519,7 @@ int main(int argc, char **argv) {
       int null = open("/dev/null", O_RDWR);
       dup2(null, 0);
       dup2(null, 1);
-      rlimit cpu = {5, 5};
+      rlimit cpu = {5, 6};  // equal limits would end in SIGKILL
       setrlimit(RLIMIT_CPU, &cpu);
       alarm(10);
       run_case();
@@ -504,11 +544,13 @@ int main(int argc, char **argv) {
       fputc('\n', out);
     }
     // Cases that took the same blocks share one path line.
-    std::vector<uint8_t> path(g_hits, g_hits + g_guards);
     size_t at = 0;
-    while (at < paths.size() && paths[at] != path) at++;
-    if (at == paths.size()) {
-      paths.push_back(path);
+    while (at < npaths && memcmp(paths[at], g_hits, g_guards)) at++;
+    if (at == npaths) {
+      if (npaths == sizeof paths / sizeof *paths) return 2;
+      uint8_t *path = paths[npaths++] = static_cast<uint8_t *>(malloc(g_guards + 1));
+      if (!path) return 2;
+      memcpy(path, g_hits, g_guards);
       fprintf(cov, "path");
       for (size_t i = 0; i < g_guards; i++)
         if (g_hits[i]) fprintf(cov, " %zu", i);
