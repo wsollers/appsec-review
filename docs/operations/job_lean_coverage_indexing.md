@@ -204,7 +204,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `index` | `index.lean_coverage` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L130) |
+| `index` | `index.lean_coverage` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L131) |
 
 ### Accepted input declarations
 
@@ -225,9 +225,10 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_lean_statement_check` | `lean_statement_check` | `appsec-review/lean-statement-check/1` | current_out | optional | gap |
 | `job_lean_determination` | `lean_determination_result` | `appsec-review/lean-determination-result/1` | current_out | optional | gap |
 | `job_lean_determination` | `lean_determination_round_items` | `appsec-review/lean-determination-round-items/1` | current_out | optional | gap |
-| `job_lean_determination` | `lean_fact_statement` | `appsec-review/lean-fact-statement/1` | current_out | optional | gap |
-| `job_lean_determination` | `lean_fact_proof` | `appsec-review/lean-fact-proof/1` | current_out | optional | gap |
 | `job_lean_finding_verification` | `lean_finding_results` | `appsec-review/lean-finding-result/1` | current_out | optional | gap |
+| `job_lean_fact_proof` | `lean_fact_round_items` | `appsec-review/lean-fact-round-items/1` | current_out | optional | gap |
+| `job_lean_fact_proof` | `lean_fact_statement` | `appsec-review/lean-fact-statement/1` | current_out | optional | gap |
+| `job_lean_fact_proof` | `lean_fact_proof` | `appsec-review/lean-fact-proof/1` | current_out | optional | gap |
 | `job_lean_round_record` | `lean_run_record` | `appsec-review/lean-run-record/1` | current_out | optional | gap |
 | `job_lean_round_record` | `lean_maintenance_round` | `appsec-review/lean-maintenance-round/1` | current_out | optional | gap |
 | `job_debug_symbol_indexing` | `normalized_symbols` | `appsec-review/retrieval-index/2` | current_out | required | reject |
@@ -347,71 +348,76 @@ flowchart LR
   input_schema14["appsec-review/lean-determination-round-items/1"]
   producer14 --> input14 --> job
   input14 -. schema .-> input_schema14
-  producer15["job_lean_determination"]
-  input15["lean_fact_statement"]
-  input_schema15["appsec-review/lean-fact-statement/1"]
+  producer15["job_lean_finding_verification"]
+  input15["lean_finding_results"]
+  input_schema15["appsec-review/lean-finding-result/1"]
   producer15 --> input15 --> job
   input15 -. schema .-> input_schema15
-  producer16["job_lean_determination"]
-  input16["lean_fact_proof"]
-  input_schema16["appsec-review/lean-fact-proof/1"]
+  producer16["job_lean_fact_proof"]
+  input16["lean_fact_round_items"]
+  input_schema16["appsec-review/lean-fact-round-items/1"]
   producer16 --> input16 --> job
   input16 -. schema .-> input_schema16
-  producer17["job_lean_finding_verification"]
-  input17["lean_finding_results"]
-  input_schema17["appsec-review/lean-finding-result/1"]
+  producer17["job_lean_fact_proof"]
+  input17["lean_fact_statement"]
+  input_schema17["appsec-review/lean-fact-statement/1"]
   producer17 --> input17 --> job
   input17 -. schema .-> input_schema17
-  producer18["job_lean_round_record"]
-  input18["lean_run_record"]
-  input_schema18["appsec-review/lean-run-record/1"]
+  producer18["job_lean_fact_proof"]
+  input18["lean_fact_proof"]
+  input_schema18["appsec-review/lean-fact-proof/1"]
   producer18 --> input18 --> job
   input18 -. schema .-> input_schema18
   producer19["job_lean_round_record"]
-  input19["lean_maintenance_round"]
-  input_schema19["appsec-review/lean-maintenance-round/1"]
+  input19["lean_run_record"]
+  input_schema19["appsec-review/lean-run-record/1"]
   producer19 --> input19 --> job
   input19 -. schema .-> input_schema19
-  producer20["job_debug_symbol_indexing"]
-  input20["normalized_symbols"]
-  input_schema20["appsec-review/retrieval-index/2"]
+  producer20["job_lean_round_record"]
+  input20["lean_maintenance_round"]
+  input_schema20["appsec-review/lean-maintenance-round/1"]
   producer20 --> input20 --> job
   input20 -. schema .-> input_schema20
   producer21["job_debug_symbol_indexing"]
-  input21["debug_symbol_summary"]
-  input_schema21["appsec-review/debug-symbol-indexing/1"]
+  input21["normalized_symbols"]
+  input_schema21["appsec-review/retrieval-index/2"]
   producer21 --> input21 --> job
   input21 -. schema .-> input_schema21
   producer22["job_debug_symbol_indexing"]
-  input22["raw_artifact_refs"]
-  input_schema22["appsec-review/debug-symbol-inputs/1"]
+  input22["debug_symbol_summary"]
+  input_schema22["appsec-review/debug-symbol-indexing/1"]
   producer22 --> input22 --> job
   input22 -. schema .-> input_schema22
   producer23["job_debug_symbol_indexing"]
-  input23["symbol_coverage"]
-  input_schema23["appsec-review/debug-symbol-coverage/1"]
+  input23["raw_artifact_refs"]
+  input_schema23["appsec-review/debug-symbol-inputs/1"]
   producer23 --> input23 --> job
   input23 -. schema .-> input_schema23
-  producer24["job_post_build_security_assessment"]
-  input24["build_security"]
-  input_schema24["appsec-review/retrieval-index/2"]
+  producer24["job_debug_symbol_indexing"]
+  input24["symbol_coverage"]
+  input_schema24["appsec-review/debug-symbol-coverage/1"]
   producer24 --> input24 --> job
   input24 -. schema .-> input_schema24
-  producer25["job_cpp_compiled_analysis"]
-  input25["binary_symbols"]
+  producer25["job_post_build_security_assessment"]
+  input25["build_security"]
   input_schema25["appsec-review/retrieval-index/2"]
   producer25 --> input25 --> job
   input25 -. schema .-> input_schema25
-  producer26["job_target_catalog"]
-  input26["source_files"]
+  producer26["job_cpp_compiled_analysis"]
+  input26["binary_symbols"]
   input_schema26["appsec-review/retrieval-index/2"]
   producer26 --> input26 --> job
   input26 -. schema .-> input_schema26
   producer27["job_target_catalog"]
-  input27["declaration_symbols"]
+  input27["source_files"]
   input_schema27["appsec-review/retrieval-index/2"]
   producer27 --> input27 --> job
   input27 -. schema .-> input_schema27
+  producer28["job_target_catalog"]
+  input28["declaration_symbols"]
+  input_schema28["appsec-review/retrieval-index/2"]
+  producer28 --> input28 --> job
+  input28 -. schema .-> input_schema28
   output0["lean_coverage_index"]
   output_schema0["appsec-review/artifact-file/1"]
   job --> output0

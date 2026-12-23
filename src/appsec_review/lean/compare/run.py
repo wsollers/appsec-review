@@ -33,7 +33,7 @@ from appsec_review.lean.left_files import UnusableFile, is_regular, left_file_sh
 from . import variables
 from .calls import Entry, lean_driver, native_shims, native_symbols
 from .controls import choose, counting_printer
-from .descriptions import CallChecks, Description, applying, check_calls, lean_module, module_name
+from .descriptions import CallChecks, Description, applying, check_calls, lean_module, module_name, without_place
 from .inputs import Case as Input
 from .inputs import Generator, NoGenerator
 from .judge import ATOMIC, PRINTING, Case, Run, Verdict, judge, native_kind, parse, same_outcome, visible
@@ -292,7 +292,8 @@ class Comparer:
         """The calls of a function that real functions answer, and in ``result`` what assumptions say about
         them. None if one that it needs has no answer."""
         rows = [self.descriptions[n] for n in applying(self.descriptions, library.externals(result.key))]
-        result.described = {d.assumption_id: CallChecks(d.symbol) for d in rows}
+        state = library.state(result.key)
+        result.described = {d.assumption_id: CallChecks(d.symbol, not_run=without_place(d, state)) for d in rows}
         try:
             return outside_calls(library, result.key)
         except NotRecorded as e:
@@ -554,7 +555,8 @@ class Comparer:
                 fn = len(entries)
                 entries.append(Entry(p.translated, m, fuel, p.module if k else None, registers))
                 lines += [c.line(f"{n}.{i}.{k}", fn) for i, c in enumerate(p.cases)]
-        used = [n for n, d in enumerate(self.descriptions) if any(d.assumption_id in p.result.described for p in plans)]
+        checked = {name for p in plans for name, checks in p.result.described.items() if not checks.not_run}
+        used = [n for n, d in enumerate(self.descriptions) if d.assumption_id in checked]
         modules |= {module_name(n): lean_module(
             n, self.descriptions[n], self.descriptions[n].assumption_id in self.leaving_out_throws) for n in used}
         self.build.add(modules)
@@ -715,6 +717,8 @@ class Comparer:
             row = {"case": case.line(str(i), 0), "result": v.result, "why": v.why, "kinds": list(kinds)}
             fits = [(self.descriptions[d].assumption_id, *rest) for d, *rest in check_calls(there, here, context)]
             for assumption, call, result, clause, seen in fits:
+                if r.described[assumption].not_run:
+                    continue  # Checked for another function.
                 r.described[assumption].add(case.line(str(i), 0), call, result, clause, seen)
             row["calls"] = [list(x) for x in fits]
             transcript.append({k: x for k, x in row.items() if x and x != ["", ""]})

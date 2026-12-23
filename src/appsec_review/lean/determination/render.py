@@ -61,6 +61,7 @@ from .expressions import (
     AFTER,
     BEFORE,
     BLOCK,
+    ERRNO,
     KEYWORDS,
     MEM,
     POINTER,
@@ -91,15 +92,18 @@ from .expressions import (
     situations,
     truth,
     value_types,
+    variables_of,
     without_result,
 )
+from .frame import Code
 from .identity import SourceLocation
 from .inventory import FunctionFingerprint
+from .libraries import outside_id, without_type
 from .library_calls import LibraryCall
 from .library_module import LibraryModule, described_libraries, lean_modules, scope_with
 from .library_words import shared_glossary
 from .member_bounds import TEXT_TYPE, only_past_the_end, promises_bytes, unseen, why_out_of_bounds
-from .model import ModelFunction, ModelManifest, ModelParameter, assumption_index
+from .model import ModelFunction, ModelManifest, ModelParameter, ModelVariable, assumption_index
 from .outside import EXAMPLE, EXT, PREFIX, TERMINATE, Outside, Signature, ends_program, stop_name
 from .proposition import FrozenProposition, LeanStatement, Property, used_assumptions
 from .unmodeled import never_ends
@@ -246,11 +250,19 @@ class Question:
     def ways_out(self) -> tuple[tuple[str, str], ...]:
         """The names through which memory can reach the caller, each with the words for a reader.
 
-        A number is none, because the model reports data that was not set when it makes a number from it.
+        A number is none, because the model reports data that was not set when it makes a number from it. Nor is
+        the guard of a variable that is set up on first use, because only the compiled code itself can read it.
         """
         rows = [(name, f"{name} ({row.source_type})") for (name, kind), row in zip(self.parameters, self.inputs)
                 if kind == "Ptr" and not _INPUT_ONLY.fullmatch(row.source_type)]
-        return (*rows, *(() if _NUMBERS.fullmatch(self.result) else (("result", "the result"),)))
+        stored = [(f"variable({row.name})", f"the variable {row.qualified_name}") for row in self.function.variables
+                  if not row.constant and not row.name.startswith("_ZGV")]
+        return (*rows, *(() if _NUMBERS.fullmatch(self.result) else (("result", "the result"),)), *stored)
+
+    @property
+    def errno(self) -> bool:
+        """Whether anything the statement is made of names ``errno``."""
+        return any(ERRNO in variables_of(row) for row in _conditions(self))
 
     @property
     def allowed(self) -> tuple[Term, ...]:
@@ -431,7 +443,7 @@ def read_question(chosen: Property, function: ModelFunction, contract: Component
     ``named`` is a pointer that the function does not receive. Only the property and ``given`` can use it.
     """
     module, parameters, takes_ext, takes_fuel, result = _signature(function, manifest)
-    known = parameters
+    known, variables = parameters, tuple(row.name for row in function.variables)
     if named is not None:
         if named in dict(parameters) or named in KEYWORDS or _NAME.fullmatch(named) is None:
             raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
@@ -440,7 +452,8 @@ def read_question(chosen: Property, function: ModelFunction, contract: Component
         known = (*parameters, (named, "Ptr"))
     try:
         libraries = described_libraries(contract.libraries)
-        own, before, after = (scope_with(libraries, *row) for row in ((parameters,), (known,), (known, result)))
+        own, before, after = (scope_with(libraries, *row, variables=variables)
+                              for row in ((parameters,), (known,), (known, result)))
     except ExpressionError as error:
         raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE, str(error)) from error
     scoped = contract.function(function.function_id)
@@ -479,6 +492,8 @@ def read_question(chosen: Property, function: ModelFunction, contract: Component
     question = Question(function, module, parameters, takes_fuel, result, preconditions, chosen.template,
                         chosen.may_throw, tuple(terms), outside,
                         _stops(function, manifest, outside) if chosen.may_abort else (), limits, keeps, named, libraries)
+    if question.errno:
+        question = replace(question, outside=tuple(row.with_errno() for row in outside))
     if not question.only_returns and not keeps:
         _check_unreturned(question)
     if question.claimed is not None:
@@ -549,7 +564,7 @@ def _outside(function: ModelFunction, contract: ComponentContract, manifest: Mod
             f"contract as a hypothesis, with formal text such as '{EXAMPLE}'", silent[0])
     for item in reached:
         try:
-            rows.append(_outside_function(known[item], generated[item], covered, libraries))
+            rows.append(_outside_function(known[item], generated[item], covered, function.variables, manifest, libraries))
         except ExpressionError as error:
             raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE, f"assumption {item}: {error}", item) from error
     first: dict[tuple[str, tuple[str, ...]], Called] = {}
@@ -563,21 +578,40 @@ def _outside(function: ModelFunction, contract: ComponentContract, manifest: Mod
     return tuple(rows)
 
 
-def _outside_function(assumption: ExternalAssumption, generated: ExternalAssumption,
-                      functions: Iterable[ModelFunction], libraries: tuple[LibraryModule, ...]) -> Called:
+def _outside_function(assumption: ExternalAssumption, generated: ExternalAssumption, functions: Iterable[ModelFunction],
+                      variables: Iterable[ModelVariable], manifest: ModelManifest,
+                      libraries: tuple[LibraryModule, ...]) -> Called:
     callers = tuple(sorted({row.qualified_name for row in functions if generated.assumption_id in row.assumption_ids}))
     signature, text = Signature.read(generated.statement), str(assumption.lean_expr)
+    variables = tuple(variables)
+    code = code_behind(generated, variables, manifest)
     for row in libraries:
         if assumption.library is not None and row.words.library_id == assumption.library.library_id:
-            return LibraryCall.read(assumption.assumption_id, signature, callers, text, row.words)
-    return Outside.read(assumption.assumption_id, signature, callers, text)
+            return LibraryCall.read(assumption.assumption_id, signature, callers, text, row.words, variables, code)
+    return Outside.read(assumption.assumption_id, signature, callers, text, variables, code)
+
+
+def code_behind(generated: ExternalAssumption, variables: Iterable[ModelVariable], manifest: ModelManifest) -> Code:
+    """What the build shows about the code behind the calls that this assumption is about.
+
+    A program that was not linked completely can have any code there, and then no digest is recorded.
+    """
+    for row in manifest.boundary_functions:
+        if generated.assumption_id in row.assumption_ids:
+            return Code(written=row.changed_variables, reason=row.changed_reason)
+    if not generated.describes or any(row.kind is not DependencyKind.LIBRARY or row.sha256 is None
+                                      for row in generated.describes):
+        return Code()
+    defined = {row.assumption_id for row in manifest.generated_assumptions}
+    return Code(library=True, outer=tuple(row.name for row in variables if outside_id("storage", row.name) in defined))
 
 
 def describe_outside(assumption: ExternalAssumption, manifest: ModelManifest,
                      contract: ComponentContract | None = None) -> tuple[str, ...]:
     """What a statement takes from this assumption about a function outside the model, in words.
 
-    Empty for every other assumption. Raises ``NotRendered`` if its formal text has no exact meaning. One that was
+    No single statement is meant, so this is for one that uses every variable of the model and ``errno``. Empty
+    for every other assumption. Raises ``NotRendered`` if its formal text has no exact meaning. One that was
     copied from a library's descriptions needs the contract, which has the words of that library.
     """
     generated = next((row for row in manifest.generated_assumptions if row.assumption_id == assumption.assumption_id
@@ -587,8 +621,10 @@ def describe_outside(assumption: ExternalAssumption, manifest: ModelManifest,
     if assumption.library is not None and contract is None:
         raise ValueError(f"assumption {assumption.assumption_id} is from a library, so its contract is needed to read it")
     try:
+        variables = {row.name: row for function in manifest.functions for row in function.variables}
         libraries = described_libraries(contract.libraries) if contract is not None else ()
-        found = _outside_function(assumption, generated, manifest.functions, libraries)
+        found = _outside_function(assumption, generated, manifest.functions, variables.values(), manifest,
+                                  libraries).with_errno()
     except ExpressionError as error:
         raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
                           f"assumption {assumption.assumption_id}: {error}", assumption.assumption_id) from error
@@ -670,6 +706,15 @@ _COPIES = frozenset({"fork", "vfork", "_Fork"})
 
 # With more parts than this in all its conditions, a statement helps Lean to see that they are decidable.
 _LONG = 200
+_LATER = frozenset({"library:__cxa_atexit", "library:__cxa_thread_atexit"})
+# Functions with a rule in the model whose real code leaves errno alone. glibc's free restores it.
+_LEAVES_ERRNO = frozenset({
+    "memcpy", "memmove", "memset", "memcmp", "bcmp", "strlen", "strcmp", "strcpy", "strchr", "isdigit", "crc32", "free",
+    "_ZdlPv", "_ZdaPv", "_ZdlPvm", "_ZdaPvm", "abort", "_ZSt9terminatev", "__clang_call_terminate", "__cxa_guard_acquire",
+    "__cxa_guard_release", "__cxa_guard_abort", "__cxa_free_exception",
+})
+_NEW = {"_Znwm": "operator new", "_Znam": "operator new[]"}
+_STRING = re.compile(r"_ZNK?St7__cxx1112basic_string|_ZN9__gnu_cxx12__to_xstring")
 
 
 def render_statement(question: Question, *others: Question) -> LeanStatement:
@@ -701,8 +746,13 @@ def _imports(questions: tuple[Question, ...]) -> tuple[str, ...]:
 
 def _terms(question: Question) -> tuple[Term, ...]:
     """Every condition in the Lean text about this version."""
+    return (*_conditions(question), *question.situations)
+
+
+def _conditions(question: Question) -> tuple[Term, ...]:
+    """The same without the situations that have to happen, which are made of these."""
     return (*question.allowed, *(term for _, term in question.limits),
-            *((question.claimed,) if question.claimed is not None else ()), *question.situations,
+            *((question.claimed,) if question.claimed is not None else ()),
             *(term for row in question.outside for term in row.terms))
 
 
@@ -716,7 +766,8 @@ def _source(questions: tuple[Question, ...], name: str) -> str:
         f"deriving instance DecidableEq for {BLOCK}",
     ]
     shared = helpers((term for row in questions for term in _terms(row)),
-                     (item for row in questions for outside in row.outside for item in outside.helpers))
+                     (*(item for row in questions for outside in row.outside for item in outside.helpers),
+                      *(("hasErrno'",) if any(row.errno for row in questions) else ())))
     if len(questions) == 1:
         blocks = [*head, _constants(questions[0]), *shared, *_definitions(questions[0], name)]
     else:
@@ -779,6 +830,7 @@ def _definitions(question: Question, name: str) -> tuple[str, ...]:
     long = sum(1 for term in terms for _ in term.walk()) > _LONG
     needs = list(map(lean_condition, question.allowed))
     allowed = [_STRICT, f"constants' {BEFORE} = true", *([f"variables' {BEFORE} = true"] if variables else []),
+               *([f"hasErrno' {BEFORE} = true"] if question.errno else []),
                *([f"{use(f'Allowed{number}')}{on}" for number, _ in enumerate(needs)] if long else needs)]
     assumed = " ∧ ".join((
         *(f"{row.name}.Lawful {row.words.variable}" for row in question.libraries),
@@ -946,7 +998,7 @@ def describe(proposition: FrozenProposition, claim: Claim, contract: ComponentCo
          f"At least one input is allowed{fitting}. In the Lean text: satisfiable.", *each(_must_occur)),
         (*_not_covered(versions), *each(lambda row: _unseen_accesses(row, leaves_array, past_end)),
          *each(lambda row: _left_out(row, proposition, claim, contract, manifest))),
-        each(lambda row: _warnings(row, proposition, unset, leaves_array)),
+        each(lambda row: _warnings(row, proposition, unset, leaves_array, manifest)),
         each(lambda row: _gaps(row, proposition, contract, manifest)),
         (*glossary(terms), *(line for row in libraries for line in row.glossary(terms)), *shared_glossary(terms)))
 
@@ -1145,6 +1197,9 @@ def _assumed(question: Question, proposition: FrozenProposition, contract: Compo
                           for row in question.function.variables)
         yield ("The code uses storage that exists for the whole run. It may hold anything, also undefined bytes, "
                f"wherever no precondition rules it out: {shown}.")
+    if question.errno:
+        yield ("errno is 4 bytes that hold some number and are separate from every variable and constant. Every function "
+               "outside the model may change it. No function that the model has a rule for changes it there.")
     for library in question.libraries:
         yield library.reading()
     for outside in question.outside:
@@ -1201,6 +1256,17 @@ def _left_out(question: Question, proposition: FrozenProposition, claim: Claim, 
     if releasing := dict.fromkeys(row.symbol for row in question.outside if row.releases is not None):
         yield (f"Whether an object that {_and(releasing)} releases came from the function that belongs to this one is not "
                "checked. The statement does not answer a finding about that, whatever words the finding uses for it.")
+    late = [row for row in function.variables if not row.constant and row.declared_const is not False]
+    if known := [row.qualified_name for row in late if row.declared_const]:
+        yield (f"Whether something writes to {_and(known)} after {'it was' if len(known) == 1 else 'they were'} set up. C++ "
+               "declares that const, and the program sets it up while it runs, so the model takes it for an ordinary variable "
+               "and does not report such a write. The statement does not answer a finding about that.")
+    if other := [row.qualified_name for row in late if row.declared_const is None]:
+        yield (f"Whether {_and(other)} {'is' if len(other) == 1 else 'are'} declared const. The build does not record it, and "
+               "the model does not report a write to such a variable.")
+    if not {item for row in manifest.closure(function.function_id) for item in row.assumption_ids}.isdisjoint(_LATER):
+        yield ("What this code registers to run when the program or a thread ends, such as the destructors of static "
+               "objects. The model leaves all of that out, so the statement does not answer a finding about it.")
     yield from _handed_on(question)
     yield "Other threads, signals, timing, and undefined behaviour that the model does not check for."
     yield ("Whether memory, files, connections and other objects are released again, also after an error or an exception. "
@@ -1259,7 +1325,16 @@ _UNSIGNED = re.compile(r"\b(unsigned|size_t|uint\w*_t|uintptr_t|u?char8_t|u8|u16
 _SIGNED = re.compile(r"\b(signed|int|short|long|ssize_t|ptrdiff_t|int\w*_t|i8|i16|i32|i64)\b")
 
 
-def _warnings(question: Question, proposition: FrozenProposition, unset: bool, leaves_array: bool) -> Iterator[str]:
+def _sets_errno(function_id: str, manifest: ModelManifest) -> list[str]:
+    """The functions with a rule in the model that may set ``errno`` when they run, although no rule does."""
+    ids = {without_type(item) for row in manifest.closure(function_id) for item in row.assumption_ids}
+    found = sorted(item.removeprefix("library:") for item in ids if item.startswith("library:"))
+    return [*dict.fromkeys("functions of std::string" if _STRING.match(name) else _NEW.get(name, name)
+                           for name in found if name not in _LEAVES_ERRNO)]
+
+
+def _warnings(question: Question, proposition: FrozenProposition, unset: bool, leaves_array: bool,
+              manifest: ModelManifest) -> Iterator[str]:
     claimed = question.claimed
     sources = {row.name: row.source_type for row in question.inputs}
     terms = [*question.allowed, *(term for _, term in question.terms)]
@@ -1279,7 +1354,7 @@ def _warnings(question: Question, proposition: FrozenProposition, unset: bool, l
     for term in question.allowed:
         for row in conclusions(term):
             if row.op == "=" and any(side.op == "number" for side in row.args) and any(
-                    item.op == "parameter" for item in row.walk()):
+                    item.op in ("parameter", "variable") for item in row.walk()):
                 yield f"A precondition allows only one value: {show(row)}.{_each(row)}"
     if leaves_array and promises_bytes(question):
         yield ("Where a condition says how many bytes a pointer leads to, they have to end where the array, member or object "
@@ -1287,6 +1362,10 @@ def _warnings(question: Question, proposition: FrozenProposition, unset: bool, l
                "access there, and the statement could be true although the finding is.")
     for outside in question.outside:
         yield from outside.warnings(unset)
+    if question.errno and (setting := _sets_errno(question.function.function_id, manifest)):
+        yield (f"The model takes it that {_and(setting)} never set{'s' * (len(setting) == 1)} errno. The real code can, for "
+               "example when there is no memory left. If errno is read after such a call, the statement could be true although "
+               "the finding is.")
     if question.allocations_succeed:
         yield "Failures that need memory to run out are assumed away."
     if question.may_throw:

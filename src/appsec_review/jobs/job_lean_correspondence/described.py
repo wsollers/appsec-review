@@ -24,6 +24,7 @@ from appsec_review.lean.determination.model import (
     assumption_index,
 )
 from appsec_review.lean.determination.outside import PREFIX, Outside, Signature, ends_program
+from appsec_review.lean.determination.render import code_behind
 from appsec_review.lean.extract.inventory import digest, printable
 
 #: How the reason begins when another round can still check the calls.
@@ -49,6 +50,7 @@ def descriptions(state: DecisionState) -> dict[str, Described]:
     """Every assumption that says in Lean what a function outside the model does, by ID."""
     known = assumption_index(state.contract, state.manifest)
     libraries = {row.words.library_id for row in described_libraries(state.contract.libraries)}
+    variables = tuple({row.name: row for function in state.manifest.functions for row in function.variables}.values())
     out = {}
     for generated in state.manifest.generated_assumptions:
         name = generated.assumption_id
@@ -60,11 +62,12 @@ def descriptions(state: DecisionState) -> dict[str, Described]:
             continue
         callers = tuple(sorted({row.qualified_name for row in state.manifest.functions if name in row.assumption_ids}))
         try:
-            outside = Outside.read(name, Signature.read(generated.statement), callers, str(fact.lean_expr))
+            outside = Outside.read(name, Signature.read(generated.statement), callers, str(fact.lean_expr), variables,
+                                   code_behind(generated, variables, state.manifest))
         except ExpressionError as e:
             out[name] = Described(fact, None, f"it can't be read: {e}")
         else:
-            out[name] = Described(fact, outside)
+            out[name] = Described(fact, outside.with_errno())
     return out
 
 

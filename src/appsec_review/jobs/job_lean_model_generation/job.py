@@ -40,8 +40,8 @@ from appsec_review.lean.determination.changes import ReboundContract, rebind_con
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.dependencies import DecisionState
 from appsec_review.lean.determination.describing import LIBRARIES_DIR, pin_descriptions
-from appsec_review.lean.determination.identity import DocumentRef, Tool
-from appsec_review.lean.determination.inventory import CallGraph
+from appsec_review.lean.determination.identity import DocumentRef, Tool, symbol_key
+from appsec_review.lean.determination.inventory import CallGraph, SnapshotInventory
 from appsec_review.lean.determination.library_sizes import check_sizes
 from appsec_review.lean.determination.model import LinkedLibrary, ModelManifest, check_manifest
 from appsec_review.lean.determination.rounds import RoundItem
@@ -70,12 +70,14 @@ from appsec_review.runtime import Job, JobContext, TargetAccess, Unit, UnitConte
 from appsec_review.runtime.artifacts import sanitize_instance_slug
 from appsec_review.runtime.configuration import configuration_snapshot
 
+from .functions import Comparison, FunctionRow, counted, function_rows, new_elsewhere
 from .project import (
     ContainerTools,
     NativeTools,
     beginnings,
     choose_scope,
     compile_project,
+    files_all_missing,
     folder_identity,
     library_files,
     open_project,
@@ -149,6 +151,16 @@ class _Profile:
     exceptions: Exceptions
     libraries: tuple[LinkedLibrary, ...]
     comparison: BuildComparison
+    #: What the previous rounds of the components are compared with, by the digest of their inventory.
+    earlier: dict[str, Comparison] = field(default_factory=dict)
+    #: The functions that the components have models of or reasons for.
+    covered: set[str] = field(default_factory=set)
+
+    def since(self, inventory: SnapshotInventory) -> Comparison:
+        digest = inventory.ref.sha256
+        if digest not in self.earlier:
+            self.earlier[digest] = Comparison(CallGraph(inventory), self.graph)
+        return self.earlier[digest]
 
 
 @dataclass
@@ -160,10 +172,12 @@ class _Generation:
     lean_factory: LeanFactory
     scope_loader: ScopeLoader
     components: dict[str, dict[str, Any]] = field(default_factory=dict)
+    not_applicable: list[dict[str, Any]] = field(default_factory=list)
     gaps: list[dict[str, Any]] = field(default_factory=list)
     folders: dict[tuple[str, str], str] = field(default_factory=dict)
     lean: LeanTools | None = None
     host_failures: list[str] = field(default_factory=list)
+    new_functions: dict[str, list[dict[str, Any]]] = field(default_factory=dict)
 
     @property
     def job(self) -> JobContext:
@@ -215,6 +229,13 @@ class _Generation:
         self.components[contract.contract_id].update(status="failed", reason=reason[:4000])
         self.gap(f"component {contract.contract_id} has no model: {reason}", contract.contract_id, code)
 
+    def leave_out(self, contract: ComponentContract, missing: Sequence[str]) -> None:
+        """Later jobs report every component without a model, so a contract about other code is not one."""
+        del self.components[contract.contract_id]
+        self.not_applicable.append({
+            "contract_id": contract.contract_id, "configured_contract": plain(contract.ref),
+            "reason": f"the source of this run has none of its files: {', '.join(missing)}"[:4000]})
+
     def blame(self, error: Exception, what: str) -> None:
         if isinstance(error, FIXED_BY_OPERATOR):
             self.host_failures.append(what)
@@ -255,10 +276,15 @@ class _Generation:
             self.gap(f"C++ project {case} was not built: {reason}", case, GapCode.INPUT_UNAVAILABLE)
         profiles: dict[str, list[tuple[IndexScope, ComponentContract]]] = defaultdict(list)
         for contract in contracts:
+            if missing := files_all_missing(scopes, contract):
+                self.leave_out(contract, missing)
+                continue
             try:
-                profiles[contract.build_profile].append((choose_scope(scopes, contract), contract))
+                scope = choose_scope(scopes, contract)
             except ValueError as error:
                 self.lose(contract, str(error), GapCode.INPUT_UNAVAILABLE)
+                continue
+            profiles[contract.build_profile].append((scope, contract))
         for name, rows in sorted(profiles.items()):
             scope = rows[0][0]
             for other, contract in rows:
@@ -307,7 +333,21 @@ class _Generation:
                          BuildComparison(project.commands, project.recorded,
                                          lambda commands: native.front_end(project, commands, work / "as-built")))
         for contract in contracts:
+            ready.covered.update(symbol_key(row.linkage_name, row.unit) for row in contract.functions)
             self.attempt(f"component {contract.contract_id}", [contract], partial(self.component, contract, ready))
+        if ready.earlier:
+            self.report_new_functions(name, ready)
+
+    def report_new_functions(self, name: str, profile: _Profile) -> None:
+        """New code of the target that nobody would notice, because no contract has it."""
+        new = new_elsewhere(profile.graph, profile.earlier.values(), profile.covered)
+        self.new_functions[name] = new
+        if new:
+            shown = ", ".join(f"{row['name']} ({row['source_path']}:{row['start_line']})" for row in new[:20])
+            more = f" and {len(new) - 20} more" * (len(new) > 20)
+            count = f"{len(new)} functions" if len(new) > 1 else "a function"
+            self.gap(f"build profile {name} has {count} that the previous round did not have and that no component "
+                     f"names, so nothing is known about {'them' if len(new) > 1 else 'it'}: {shown}{more}")
 
     # Components
 
@@ -323,7 +363,7 @@ class _Generation:
             raise ValueError("; ".join(problems))
         document = manifest.to_dict()
         ModelManifest.from_mapping(document)  # Later jobs read it like this, so an error has to show here.
-        items = self.compare(rebound.contract, manifest, profile.graph)
+        items, functions = self.compare(rebound.contract, manifest, profile)
 
         job = self.job
         for module, text in sorted({**support_modules(), **package.modules}.items()):
@@ -362,7 +402,9 @@ class _Generation:
             several_versions=list(rebound.several_versions),
             changed_assumptions=[row.assumption_id for row in rebound.changed_assumptions],
             round=dict(sorted(Counter(f"{row['kind']}:{row['disposition']}"
-                                      for row in (items or {}).get("items", ())).items())))
+                                      for row in (items or {}).get("items", ())).items())),
+            since_previous_round=None if functions is None else counted(functions))
+        profile.covered.update(row.key for row in manifest.functions)
 
     def model(self, name: str, folder: str, contract: ComponentContract, program: Program, profile: _Profile,
               blocking: Mapping[str, Sequence[BlockingFunction]]) -> tuple[ModelPackage, ReboundContract]:
@@ -423,33 +465,37 @@ class _Generation:
         return unlisted
 
     def compare(self, contract: ComponentContract, manifest: ModelManifest,
-                graph: CallGraph) -> dict[str, Any] | None:
-        """The items of this round, or None when the previous round cannot be used."""
+                profile: _Profile) -> tuple[dict[str, Any] | None, tuple[FunctionRow, ...] | None]:
+        """The items of this round, or None when the previous round cannot be used, and what happened to each function."""
         configured = next((row for row in self.settings.previous_rounds if row.contract_id == contract.contract_id), None)
         previous: RoundBundle | None = None
+        functions: tuple[FunctionRow, ...] | None = None
         plan: tuple = ()
         if configured is not None:
             assert self.lean is not None
             try:
                 previous = load_bundle(self.repository / configured.path, configured.sha256)
                 plan = tuple(plan_upkeep(previous, DecisionState(
-                    contract, manifest, graph, {}, self.lean.tool, NOT_A_DECISION, NOT_A_DECISION),
+                    contract, manifest, profile.graph, {}, self.lean.tool, NOT_A_DECISION, NOT_A_DECISION),
                     outside_digests(manifest)).items)
+                functions = function_rows(profile.since(previous.inventory), previous.manifest, manifest)
             except (OSError, ValueError) as error:
                 self.gap(f"the previous round of component {contract.contract_id} cannot be used, so there is no "
                          f"record of what changed: {error}", contract.contract_id, GapCode.INPUT_UNAVAILABLE)
-                return None
-        return items_document(contract, manifest, previous, round_items(contract, manifest, previous, plan))
+                return None, None
+        items = round_items(contract, manifest, previous, plan)
+        return items_document(contract, manifest, previous, items, functions), functions
 
 
 def items_document(contract: ComponentContract, manifest: ModelManifest, previous: RoundBundle | None,
-                   items: Sequence[RoundItem]) -> dict[str, Any]:
+                   items: Sequence[RoundItem], functions: Sequence[FunctionRow] | None) -> dict[str, Any]:
     rows = [plain(row) for row in items]
     for row in rows:
         RoundItem.from_mapping(row, "item")
     earlier: DocumentRef | None = previous.ref if previous else None
     return {"schema": LEAN_MODEL_ROUND_ITEMS.schema, "contract": plain(contract.ref), "manifest": plain(manifest.ref),
-            "previous_round": plain(earlier), "items": rows}
+            "previous_round": plain(earlier), "items": rows,
+            "functions": None if functions is None else [plain(row) for row in functions]}
 
 
 def _compiler(captured: Capture, native: NativeTools) -> Tool:
@@ -499,20 +545,22 @@ def _generate(unit: UnitContext, native_factory: NativeFactory, lean_factory: Le
             run.gap(f"no usable contract is for target {' or '.join(names)}, but there are contracts for {' and '.join(close)}. "
                     f"If this is the same target, set `target = \"{close[-1]}\"` for this job",
                     code=GapCode.INPUT_UNAVAILABLE)
-    status = (ProducerStatus.COMPLETED_WITH_GAPS if run.gaps else ProducerStatus.COMPLETED if selection.contracts
+    status = (ProducerStatus.COMPLETED_WITH_GAPS if run.gaps else ProducerStatus.COMPLETED if run.components
               else ProducerStatus.NOT_APPLICABLE)
-    known = {contract.contract_id for contract in selection.contracts}
     result = {
         "terminal_status": status.value,
         "run_target_names": list(names),
         "contract_target_names": contract_targets,
         "no_contract": no_contract,
         "components": [run.components[key] for key in sorted(run.components)],
+        "not_applicable": run.not_applicable,
         "contracts_for_other_targets": [{"contract_id": key, "target": target} for key, target in selection.others],
-        "unused_previous_rounds": [row.contract_id for row in settings.previous_rounds if row.contract_id not in known],
+        "unused_previous_rounds": [row.contract_id for row in settings.previous_rounds
+                                   if row.contract_id not in run.components],
         "unused_boundary_functions": [row.contract_id for row in settings.boundary_functions
-                                      if row.contract_id not in known],
+                                      if row.contract_id not in run.components],
         "contract_choice": None if choice is None else choice.to_dict(),
+        "new_functions_outside_components": run.new_functions,
         "gaps": run.gaps,
     }
     unit.job.write_json(LEAN_MODEL_GENERATION_TOOL_IO, "summary.json", result)
@@ -521,8 +569,8 @@ def _generate(unit: UnitContext, native_factory: NativeFactory, lean_factory: Le
 
 def _lost(_unit: UnitContext, _reason: str) -> Mapping[str, Any]:
     return {"run_target_names": [], "contract_target_names": [], "no_contract": None,
-            "components": [], "contracts_for_other_targets": [], "unused_previous_rounds": [],
-            "unused_boundary_functions": [], "contract_choice": None}
+            "components": [], "not_applicable": [], "contracts_for_other_targets": [], "unused_previous_rounds": [],
+            "unused_boundary_functions": [], "contract_choice": None, "new_functions_outside_components": {}}
 
 
 def build_job(*, native_factory: NativeFactory = ContainerTools, lean_factory: LeanFactory = container_lean,

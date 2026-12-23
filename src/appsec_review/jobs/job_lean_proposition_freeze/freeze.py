@@ -7,6 +7,7 @@ from typing import Any
 
 from appsec_review.inference.errors import ExecutionContractError
 from appsec_review.lean.asking import printable
+from appsec_review.lean.determination import failures as failure_classes
 from appsec_review.lean.determination.acceptance import undecided
 from appsec_review.lean.determination.answering import ContractChoice
 from appsec_review.lean.determination.bundle import RoundBundle
@@ -30,13 +31,14 @@ from appsec_review.lean.determination.triage import ReadyClaim, triage
 from appsec_review.lean.determination.vocabulary import (
     DecisionBasis,
     Disposition,
+    FailureClass,
     ItemKind,
     Outcome,
     PropertyTemplate,
     UndecidedReason,
 )
 
-from .author import Answer, Author, Reply, describe_question
+from .author import Answer, Author, Reply, describe_question, named_classes
 from .compiler import Compiled, Compiler, Failure
 from .inputs import Component, EarlierRound, Inputs
 from .records import ClaimRow, Route, StatementTry, TryResult
@@ -102,11 +104,25 @@ class _Verdict:
 
 @dataclass(slots=True)
 class _Session:
-    """The tries for one claim. ``fixed`` holds what a later try may not change."""
+    """The tries for one claim. ``fixed`` holds what a later try may not change.
+
+    ``classes`` holds every kind of failure that any answer named, so a later one can add to them but never
+    drop one to get a statement.
+    """
 
     tries: list[StatementTry] = field(default_factory=list)
     fixed: dict[str, Any] = field(default_factory=dict)
     rejected: list[dict[str, Any]] = field(default_factory=list)
+    classes: frozenset[FailureClass] = frozenset()
+
+    @property
+    def failure_classes(self) -> tuple[FailureClass, ...]:
+        return tuple(row for row in FailureClass if row in self.classes)
+
+    def name(self, classes: frozenset[FailureClass]) -> None:
+        if classes - self.classes:
+            self.classes |= classes
+            self.fixed["failure_classes"] = [row.value for row in self.failure_classes]
 
 
 def model_module(function: ModelFunction) -> str:
@@ -382,6 +398,8 @@ class Freezer:
                      **({"rejected_answers": list(session.rejected)} if session.rejected else {})}
             replies = author.choose(asked, work.claim, retry.max_attempts - unusable)
             for reply in replies:
+                if "failure_classes" in base:
+                    session.name(named_classes(reply.answered))
                 if reply.answer is None:
                     unusable += 1
                     self._note(claim, session, reply, _Verdict(TryResult(reply.fault or TryResult.MODEL_FAILED),
@@ -403,6 +421,15 @@ class Freezer:
     def _examine(self, work: Open, usable: Mapping[str, tuple[str, ...]], answer: Answer, reply: Reply,
                  session: _Session) -> _Verdict:
         """Freeze and compile one answer, and settle what the next one may not change."""
+        try:
+            failure_classes.check_classes(work.claim, session.failure_classes)
+        except NotRendered as error:
+            return _Verdict(TryResult.REFUSED if answer.property else TryResult.NO_PROPERTY,
+                            printable(error.explanation), error.reason, error.subject)
+        if failure_classes.needs_classes(work.claim) and not session.failure_classes:
+            return _Verdict(TryResult.REFUSED if answer.property else TryResult.NO_PROPERTY,
+                            printable(f"the author finds no failure in the text of the finding: {answer.rationale}"),
+                            R.NO_CLAIMED_FAILURE)
         if answer.property is None or answer.function_id is None:
             return _Verdict(TryResult.NO_PROPERTY, printable(f"no template fits the finding: {answer.rationale}"),
                             R.PROPERTY_NOT_EXPRESSIBLE)
@@ -437,7 +464,7 @@ class Freezer:
         assert answer.property is not None and answer.function_id is not None
         found = freeze(work.claim, Choice(answer.function_id, answer.property, answer.rationale, reply.agent,
                                           answer.error_kinds, answer.claimed_failure,
-                                          answer.disputed_assumption_ids),
+                                          answer.disputed_assumption_ids, failure_classes=session.failure_classes),
                        component.contract, component.manifest, component.graph)
         if isinstance(found, DeterminationResult):
             assert found.undecided_reason is not None

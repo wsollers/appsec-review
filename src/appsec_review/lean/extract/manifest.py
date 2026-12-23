@@ -20,6 +20,7 @@ from pathlib import Path
 
 from appsec_review.lean.determination.component import ComponentContract, ContractFunction, ExternalAssumption
 from appsec_review.lean.determination.dependencies import model_dependencies
+from appsec_review.lean.determination.frame import in_library
 from appsec_review.lean.determination.identity import Cost, Dependency, OutsideSource, SnapshotRef, Tool, symbol_key
 from appsec_review.lean.determination.inventory import CallGraph, FunctionFingerprint
 from appsec_review.lean.determination.libraries import outside_id, without_type
@@ -58,7 +59,7 @@ from appsec_review.lean.determination.vocabulary import (
 
 from . import contracts
 from .capture import CAPTURE_FLAGS
-from .debuginfo import parameter_types, source_type, variable_text
+from .debuginfo import declared_const, parameter_types, source_type, variable_text
 from .indirect import Table
 from .inventory import Origins, Places, Program, digest, printable, tool
 from .leanprint import lean_type
@@ -69,6 +70,7 @@ from .returning import Returning
 from .statics import Storage
 from .uncaught import Exceptions
 from .translate import Reason, Refused, Translated, _Translator, exported
+from .writing import Writing
 
 #: The shared format lists at most this many modules, assumptions and callees.
 LIMIT = 1024
@@ -633,18 +635,24 @@ class _Builder:
             )
         return item.assumption_id
 
-    def boundary(self, sources: Mapping[str, BoundarySource], used: Iterable[str]) -> tuple[BoundaryFunction, ...]:
-        """The functions left to assumptions. ``used`` are the generated assumptions that the manifest has."""
+    def boundary(self, sources: Mapping[str, BoundarySource], used: Iterable[str],
+                 variables: Iterable[ModelVariable]) -> tuple[BoundaryFunction, ...]:
+        """The functions left to assumptions. ``used`` and ``variables`` are what the models of the manifest have."""
         about = self.about(used)
         bodies, local = boundary_names(self.program) if sources else {}, self.program.project.local
         code = Returning(self.program, self.graph, self.origins)
+        mutable = {row.name: row for row in variables if not row.constant}
+        shared = [name for name, row in mutable.items() if in_library(row) or outside_id("storage", name) in about]
+        writing = Writing(self.program, mutable, shared, self.called)
         rows = []
         for name, source in sources.items():
             ids = tuple(sorted(x for kind in ("external", "library") for x in about.get(outside_id(kind, name), ())))
             never, first = code.declared(bodies[name]), bodies[name][0]
             ending = (x for x in ids if never or x in self.assumptions and ends_program(self.assumptions[x].statement))
             symbol, unit = (first[1], self.program.canonical(first)[0]) if first in local else (name, None)
-            rows.append(BoundaryFunction.of(symbol, source, ids, code.bodies(bodies[name]), tuple(ending), unit))
+            changed = writing.changed(bodies[name])
+            rows.append(BoundaryFunction.of(symbol, source, ids, code.bodies(bodies[name]), tuple(ending), unit,
+                                            changed.names, changed.reason))
         return tuple(rows)
 
     def linked(self, libraries: Iterable[LinkedLibrary], used: Iterable[str]) -> tuple[LinkedLibrary, ...]:
@@ -717,7 +725,9 @@ class _Builder:
         for _, s in sorted(self.library.state(key).items()):
             module, scope = self.program.project.units[s.unit].module, self.program.places[s.unit].scope
             name, text = variable_text(module, s.symbol, scope)
-            rows.append(ModelVariable(s.name, printable(name, 5000), printable(text, 5000), s.size, s.constant))
+            guard = s.symbol.startswith("_ZGV")  # made by the compiler, without debug information
+            rows.append(ModelVariable(s.name, printable(name, 5000), printable(text, 5000), s.size, s.constant,
+                                      False if guard else declared_const(module, s.symbol)))
         return tuple(rows)
 
     def row(self, key: str, ids: Mapping[str, str]) -> ModelFunction:
@@ -923,7 +933,7 @@ def build_manifest(
         functions=tuple(sorted(rows, key=lambda row: row.function_id)),
         generated_assumptions=tuple(a for name, a in sorted(make.assumptions.items()) if name in used),
         cost=cost,
-        boundary_functions=make.boundary(boundary, used),
+        boundary_functions=make.boundary(boundary, used, (variable for row in rows for variable in row.variables)),
         linked_libraries=make.linked(libraries, used),
         uncaught_exceptions=make.uncaught(exceptions or Exceptions(program, graph, origins), rows, used),
     )

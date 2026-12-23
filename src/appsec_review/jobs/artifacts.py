@@ -3817,7 +3817,105 @@ LEAN_STATEMENT_CHECK_ROUND_ITEMS = Artifact(
     description='What happened to each question of one modeled component in this round, with its model use.',
 )
 
-# 43f. job_lean_determination
+# 43f. job_lean_fact_proof
+LEAN_FACT_STATEMENT = Artifact(
+    job='job_lean_fact_proof',
+    name='lean_fact_statement',
+    pattern='*.json',
+    kind='json',
+    optional=True,
+    schema='appsec-review/lean-fact-statement/1',
+    step='publish',
+    family='formal_verification',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='Statements about how objects are kept that claims of this round rest on, named after their content.',
+)
+LEAN_FACT_PROOF = Artifact(
+    job='job_lean_fact_proof',
+    name='lean_fact_proof',
+    pattern='*.json',
+    kind='json',
+    optional=True,
+    schema='appsec-review/lean-fact-proof/1',
+    step='publish',
+    family='formal_verification',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='The record that stands for each fact statement, proved or not, named after its content.',
+)
+LEAN_FACT_PROOF_SOURCE = Artifact(
+    job='job_lean_fact_proof',
+    name='lean_fact_proof_source',
+    pattern='*.lean',
+    kind='file',
+    optional=True,
+    schema='appsec-review/lean-proof-source/1',
+    step='publish',
+    family='formal_verification',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='Lean source of every module of a proof that a fact proof of this round names, named after its SHA-256.',
+)
+LEAN_FACT_LEMMAS = Artifact(
+    job='job_lean_fact_proof',
+    name='lean_fact_lemmas',
+    pattern='*.json',
+    kind='json',
+    optional=True,
+    schema='appsec-review/lean-fact-lemmas/1',
+    step='publish',
+    family='formal_verification',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='Compiled lemmas about the functions of one modeled component, for later proofs. They are no evidence.',
+)
+LEAN_FACT_ROUND_ITEMS = Artifact(
+    job='job_lean_fact_proof',
+    name='lean_fact_round_items',
+    pattern='lean-fact-round-items.json',
+    kind='json',
+    optional=True,
+    schema='appsec-review/lean-fact-round-items/1',
+    step='publish',
+    family='formal_verification',
+    disposition='artifact_only',
+    authority='producer_evidence',
+    sensitivity='internal',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='What happened to each fact in this round, with every step, its time and its model use.',
+)
+LEAN_FACT_TOOL_IO = Artifact(
+    job='job_lean_fact_proof',
+    name='lean_fact_tool_io',
+    pattern='**/*',
+    kind='file',
+    optional=True,
+    schema='appsec-review/container-execution/1',
+    step='state',
+    family='formal_verification',
+    disposition='protected',
+    authority='producer_evidence',
+    sensitivity='sensitive',
+    store='retrieval',
+    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
+    description='Model requests and answers, refused proofs, checker and native output, and container receipts.',
+)
+
+# 43g. job_lean_determination
 LEAN_DETERMINATION_RESULT = Artifact(
     job='job_lean_determination',
     name='lean_determination_result',
@@ -3834,38 +3932,6 @@ LEAN_DETERMINATION_RESULT = Artifact(
     query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
     description='Whether each claim is refuted, confirmed, removed or undecided. One file for each claim, named after its content.',
 )
-LEAN_FACT_STATEMENT = Artifact(
-    job='job_lean_determination',
-    name='lean_fact_statement',
-    pattern='*.json',
-    kind='json',
-    optional=True,
-    schema='appsec-review/lean-fact-statement/1',
-    step='publish',
-    family='formal_verification',
-    disposition='artifact_only',
-    authority='producer_evidence',
-    sensitivity='internal',
-    store='retrieval',
-    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
-    description='Statements about how objects are kept that claims of this round rest on, named after their content.',
-)
-LEAN_FACT_PROOF = Artifact(
-    job='job_lean_determination',
-    name='lean_fact_proof',
-    pattern='*.json',
-    kind='json',
-    optional=True,
-    schema='appsec-review/lean-fact-proof/1',
-    step='publish',
-    family='formal_verification',
-    disposition='artifact_only',
-    authority='producer_evidence',
-    sensitivity='internal',
-    store='retrieval',
-    query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
-    description='The record that stands for each fact statement, proved or not, named after its content.',
-)
 LEAN_PROOF_SOURCE = Artifact(
     job='job_lean_determination',
     name='lean_proof_source',
@@ -3880,7 +3946,7 @@ LEAN_PROOF_SOURCE = Artifact(
     sensitivity='internal',
     store='retrieval',
     query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
-    description='Lean source of every module of a proof that a result or fact proof of this round names, named after its SHA-256.',
+    description='Lean source of every module of a proof that a result of this round names, named after its SHA-256.',
 )
 LEAN_DETERMINATION_ROUND_ITEMS = Artifact(
     job='job_lean_determination',
@@ -3896,7 +3962,7 @@ LEAN_DETERMINATION_ROUND_ITEMS = Artifact(
     sensitivity='internal',
     store='retrieval',
     query_route='query_dataset_inventory (sanitized identity, hash, status and coverage only)',
-    description='What happened to each fact and claim in this round, with every step, its time and its model use.',
+    description='What happened to each claim in this round, with every step, its time and its model use.',
 )
 LEAN_DETERMINATION_TOOL_IO = Artifact(
     job='job_lean_determination',
@@ -3915,7 +3981,7 @@ LEAN_DETERMINATION_TOOL_IO = Artifact(
     description='Model requests and answers, refused proofs, checker and native output, and container receipts.',
 )
 
-# 43g. job_lean_round_record
+# 43h. job_lean_round_record
 LEAN_RUN_RECORD = Artifact(
     job='job_lean_round_record',
     name='lean_run_record',
@@ -4670,10 +4736,16 @@ ARTIFACTS_BY_JOB: Mapping[str, tuple[Artifact, ...]] = MappingProxyType({
         LEAN_CLAIM_SET,
         LEAN_CLAIM_INTAKE,
     ),
-    "job_lean_determination": (
-        LEAN_DETERMINATION_RESULT,
+    "job_lean_fact_proof": (
         LEAN_FACT_STATEMENT,
         LEAN_FACT_PROOF,
+        LEAN_FACT_PROOF_SOURCE,
+        LEAN_FACT_LEMMAS,
+        LEAN_FACT_ROUND_ITEMS,
+        LEAN_FACT_TOOL_IO,
+    ),
+    "job_lean_determination": (
+        LEAN_DETERMINATION_RESULT,
         LEAN_PROOF_SOURCE,
         LEAN_DETERMINATION_ROUND_ITEMS,
         LEAN_DETERMINATION_TOOL_IO,

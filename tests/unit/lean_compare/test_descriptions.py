@@ -6,9 +6,10 @@ from pathlib import Path
 
 import pytest
 
-from appsec_review.lean.compare.descriptions import KEPT, CallChecks, applying, check_calls, lean_module
+from appsec_review.lean.compare.descriptions import KEPT, CallChecks, applying, check_calls, lean_module, without_place
 from appsec_review.lean.compare.judge import Case, Run, parse
 from appsec_review.lean.compare.run import read_runs
+from appsec_review.lean.determination.model import ModelVariable
 from appsec_review.lean.determination.outside import Outside, Signature
 
 CASE = Case(1, frozenset(), frozenset(), lambda site: site)
@@ -29,6 +30,22 @@ def described(compiled: str, text: str) -> Outside:
     return Outside.read(
         "external:fill", Signature.read(f"fill, compiled as {compiled}, is not modeled."), (), text
     )
+
+
+@pytest.mark.parametrize(
+    ("text", "missing"),
+    [
+        ("returns; ensures plain(variable(count), 4)", "count"),
+        ("returns; changes variable(count), 4", "count"),
+        ("returns; ensures plain(errno, 4)", "(errno)"),
+        ("returns; changes variables", ""),
+    ],
+)
+def test_a_description_names_a_variable_that_the_model_does_not_use(text: str, missing: str) -> None:
+    count = ModelVariable("count", "count", "int", 4, False)
+    d = Outside.read("external:log", Signature.read("log, compiled as void (), is not modeled."), (), text, [count])
+    assert without_place(d, {"count", "(errno)"}) == ""
+    assert without_place(d, {"other"}) == (missing and f"it names {missing}, which the model of the function does not use")
 
 
 @pytest.mark.parametrize(

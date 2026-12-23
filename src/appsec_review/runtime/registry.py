@@ -89,6 +89,7 @@ def builtin_registry(*, validate: bool = False) -> JobRegistry:
     from appsec_review.jobs.job_lean_coverage_indexing import build_job as build_lean_coverage_indexing
     from appsec_review.jobs.job_lean_proposition_freeze import build_job as build_lean_proposition_freeze
     from appsec_review.jobs.job_lean_statement_check import build_job as build_lean_statement_check
+    from appsec_review.jobs.job_lean_fact_proof import build_job as build_lean_fact_proof
     from appsec_review.jobs.job_lean_determination import build_job as build_lean_determination
     from appsec_review.jobs.job_lean_round_record import build_job as build_lean_round_record
     from appsec_review.jobs.job_lean_finding_verification import build_job as build_lean_finding_verification
@@ -211,6 +212,7 @@ def builtin_registry(*, validate: bool = False) -> JobRegistry:
     registry.register("job_lean_claim_intake", build_lean_claim_intake)
     registry.register("job_lean_proposition_freeze", lambda: build_lean_proposition_freeze(infer=infer))
     registry.register("job_lean_statement_check", lambda: build_lean_statement_check(infer=infer))
+    registry.register("job_lean_fact_proof", lambda: build_lean_fact_proof(infer=infer))
     registry.register("job_lean_determination", lambda: build_lean_determination(infer=infer))
     registry.register("job_lean_round_record", build_lean_round_record)
     registry.register("job_final_publication_gate", build_final_publication_gate)

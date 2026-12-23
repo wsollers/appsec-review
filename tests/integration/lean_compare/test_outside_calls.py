@@ -18,6 +18,8 @@ from appsec_review.lean.compare.answers import At, read_answers
 from appsec_review.lean.compare.judge import Run
 from appsec_review.lean.compare.run import Comparer, Comparison, recorded
 from appsec_review.lean.contracts import LEAN_IMAGE_TAG_DEFAULT
+from appsec_review.lean.determination.frame import Code
+from appsec_review.lean.determination.model import ModelVariable
 from appsec_review.lean.determination.outside import Outside, Signature
 from appsec_review.lean.extract.capture import CompileUnit, capture
 from appsec_review.lean.extract.library import LeanBuild, Library
@@ -136,6 +138,8 @@ DESCRIBED = {
         " ∨ result.1 = arg1 ∧ result.2.toNat = 1",
         ("returns; requires readable(arg1, 4); ensures result.1 = arg1", "ensures"),
     ),
+    # The wrong one says the same, but about code that can't write the variable.
+    "note": ("void (i32)", "returns", ("returns", "changes")),
     "atoi": ("i32 (ptr)", "returns; requires terminated(arg1)", None),
     "getenv": (
         "ptr (ptr)",
@@ -145,6 +149,9 @@ DESCRIBED = {
 }
 
 
+SEEN = ModelVariable("seen", "seen", "int", 4, False)
+
+
 def descriptions() -> list[Outside]:
     out = []
     for symbol, (compiled, right, wrong) in DESCRIBED.items():
@@ -152,7 +159,10 @@ def descriptions() -> list[Outside]:
         texts = {"right": right, **({"wrong": wrong[0]} if wrong else {})}
         if symbol == "refuse":
             texts["silent"] = "returns or ends; ensures result.toNat = arg1.toNat"
-        out += [Outside.read(f"{kind}:{symbol}", signature, (), text) for kind, text in texts.items()]
+        out += [
+            Outside.read(f"{kind}:{symbol}", signature, (), text, [SEEN], Code(written=() if kind == "wrong" else ("seen",)))
+            for kind, text in texts.items()
+        ]
     return out
 
 

@@ -7,10 +7,10 @@ on the memory that both sides had at the call and on what the real function then
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Container, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 
-from appsec_review.lean.determination.expressions import helpers, value_types
+from appsec_review.lean.determination.expressions import helpers, value_types, variables_of
 from appsec_review.lean.determination.outside import Outside as Description
 
 from .judge import (
@@ -61,7 +61,7 @@ class CallChecks:
     undecided: Counter[str] = field(default_factory=Counter)
     contradicted: int = 0
     contradictions: list[Contradiction] = field(default_factory=list)
-    #: Why the real function was not called at all.
+    #: Why its calls say nothing about the description. Then every number is 0.
     not_run: str = ""
 
     def add(self, case: str, call: int, result: str, clause: str, seen: str) -> None:
@@ -87,6 +87,14 @@ def applying(descriptions: Sequence[Description], externals: Mapping[str, Sequen
             except NotRecorded:
                 continue
     return [n for n, d in enumerate(descriptions) if (d.symbol, _arguments(d)) in found]
+
+
+def without_place(d: Description, known: Container[str]) -> str:
+    """Why the calls of a function can't be checked against ``d``, if its model only has the variables ``known``.
+
+    A clause about any other variable would look broken in every call."""
+    strange = sorted({name for term in d.terms for name in variables_of(term) if name not in known})
+    return f"it names {', '.join(strange)}, which the model of the function does not use" if strange else ""
 
 
 def _arguments(d: Description) -> str:

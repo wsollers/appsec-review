@@ -12,7 +12,14 @@ from appsec_review.jobs.job_lean_correspondence.correspond import ComponentRound
 from appsec_review.jobs.job_lean_correspondence.described import LATER, descriptions, readable
 from appsec_review.lean.compare.descriptions import CallChecks, Contradiction
 from appsec_review.lean.determination.bundle import CorrespondencePart
-from appsec_review.lean.determination.model import DescriptionTests
+from appsec_review.lean.determination import vocabulary as V
+from appsec_review.lean.determination.model import (
+    BoundaryBody,
+    BoundaryFunction,
+    DescriptionTests,
+    ModelVariable,
+    ReturnReason,
+)
 from appsec_review.lean.determination.vocabulary import Disposition
 from tests.unit.job_lean_correspondence.fakes import DISAGREED, UNNOTICED, Fake, run, saved, state_of
 from tests.unit.lean_determination.examples import RECV, Target, function, throwing
@@ -49,6 +56,23 @@ def gaps(done: ComponentRound) -> list[str]:
     rows = round_gaps("packet", done, "compare.x")
     assert not any(row["retryable"] for row in rows)
     return [row["reason"] for row in rows]
+
+
+@pytest.mark.parametrize("written, left", [
+    (("count@src/a.cpp",), """(errnoFrom' (varied' mem' after' [("count@src/a.cpp", 4)]) after')"""),
+    ((), "(errnoFrom' mem' after')"),
+], ids=["can-write", "can-not-write"])
+def test_a_described_call_may_change_the_variables_that_its_code_can_write(written: tuple[str, ...], left: str) -> None:
+    state = state_of(target("returns"))
+    count = ModelVariable("count@src/a.cpp", "net::count", "int", 4, False)
+    body = BoundaryBody("recv", "src/recv.cpp", None, False,
+                        (ReturnReason(V.ReturnKind.RETURNS, "It returns.", None, None),), ())
+    row = BoundaryFunction.of("recv", V.BoundarySource.CONTRACT, (RECV.assumption_id,), (body,), changed=written)
+    functions = tuple(replace(f, variables=(count,)) if f.function_id == "parse" else f for f in state.manifest.functions)
+    state = replace(state, manifest=replace(state.manifest, functions=functions, boundary_functions=(row,)))
+
+    outside = descriptions(state)[RECV.assumption_id].outside
+    assert outside is not None and outside.kept() == left
 
 
 def test_each_function_that_can_make_the_call_gets_one_document() -> None:
