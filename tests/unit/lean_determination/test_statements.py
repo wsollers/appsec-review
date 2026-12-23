@@ -176,6 +176,15 @@ def test_each_condition_of_a_long_statement_has_its_own_definition() -> None:
     assert "≤ (20 : Int)" in long.split("def Allowed1 (")[1].split("instance")[0]
 
 
+def test_a_repeated_condition_is_long_sooner() -> None:
+    """Lean gives up on 150 parts for each index, but not on as many that are said once."""
+    body = " ∧ ".join(f"i32(p + 64 * i + {4 * number}) ≤ {number}" for number in range(13))
+    once, every = (Scene.of(row).statement(NO_UB).source for row in (
+        body.replace("i32(p + 64 * i", "i32(p + 64 * 3"), f"every(i, 8, {body})"))
+    assert "instDecidableAnd" not in once
+    assert "Nat.decidableBallLT" in every and "def Allowed0 (" in every
+
+
 def test_a_string_that_does_not_end_neither_has_nor_lacks_a_byte() -> None:
     allowed = definition(Scene.of("¬lacks(p, 0x25)").statement(NO_UB).source, "Allowed")
     assert "¬(lacks' mem' p (37 : Int) = true)" in allowed and "((length' mem' p).isSome = true)" in allowed
