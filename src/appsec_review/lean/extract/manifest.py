@@ -32,6 +32,7 @@ from appsec_review.lean.determination.model import (
     ModelParameter,
     TranslationUnit,
 )
+from appsec_review.lean.determination.outside import ends_program
 from appsec_review.lean.determination.vocabulary import (
     AssumptionKind,
     AuthorKind,
@@ -54,6 +55,7 @@ from .inventory import Origins, Places, Program, digest, printable, tool
 from .leanprint import lean_type
 from .library import Key, Library, support_digest
 from .outcomes import error_kinds, model_errors, plain, refusal_reason, short_name
+from .returning import Returning
 from .translate import Reason, Refused, Translated, _Translator, exported
 
 #: The shared format lists at most this many modules, assumptions and callees.
@@ -398,7 +400,8 @@ class _Outside:
         return _assumption(
             _external_id("external", symbol),
             AssumptionKind.LIBRARY_BEHAVIOR,
-            f"{symbol}, compiled as {signature}, ends the program. It never returns and never throws.",
+            f"{symbol}, compiled as {signature}, ends the program. It never returns and never throws."
+            + contracts.AT_EXIT.get(symbol, ""),
             Guarantor.LIBRARY,
             f"The code declares it as a function that does not return. {detail}",
             rows,
@@ -536,6 +539,21 @@ class _Builder:
                 old.assumption_id, old.kind, old.statement, old.guarantor, old.guarantor_detail, merged.values()
             )
         return item.assumption_id
+
+    def boundary(self, sources: Mapping[str, BoundarySource], used: Iterable[str]) -> tuple[BoundaryFunction, ...]:
+        """The functions left to assumptions. ``used`` are the generated assumptions that the manifest has."""
+        about: dict[str, set[str]] = {}
+        for name in {*used, *(row.assumption_id for row in self.contract.assumptions)}:
+            about.setdefault(_stem(name), set()).add(name)
+        bodies = exports(self.program) if sources else {}
+        code = Returning(self.program, self.graph, self.origins)
+        rows = []
+        for symbol, source in sources.items():
+            ids = tuple(sorted(x for kind in ("external", "library") for x in about.get(_external_id(kind, symbol), ())))
+            never = code.declared(bodies[symbol])
+            ending = (x for x in ids if never or x in self.assumptions and ends_program(self.assumptions[x].statement))
+            rows.append(BoundaryFunction.of(symbol, source, ids, code.bodies(bodies[symbol]), tuple(ending)))
+        return tuple(rows)
 
     def assumption_ids(self, key: str, name: str, t: Translated) -> tuple[str, ...]:
         used = {*self.base, self.note(one_thread(name, self.graph.rows[key].qualified_name, self.graph))}
@@ -704,10 +722,6 @@ def build_manifest(
     for what, count in (("modules", len(modules)), ("assumptions", len(used))):
         if count > LIMIT:
             raise ManifestError(f"the component needs {count} {what} and a manifest holds {LIMIT}; use smaller contracts")
-    about: dict[str, set[str]] = {}
-    for name in {*used, *(row.assumption_id for row in contract.assumptions)}:
-        about.setdefault(_stem(name), set()).add(name)
-    bodies = exports(program)
     units = sorted({program.by_key[key][0] for key in keys}) or sorted(program.digests)[:1]
     captured = program.capture.units
     build = ModelBuild(
@@ -734,14 +748,6 @@ def build_manifest(
         functions=tuple(sorted(rows, key=lambda row: row.function_id)),
         generated_assumptions=tuple(a for name, a in sorted(make.assumptions.items()) if name in used),
         cost=cost,
-        boundary_functions=tuple(
-            BoundaryFunction(
-                symbol,
-                source,
-                tuple(sorted(set().union(*(about.get(_external_id(k, symbol), ()) for k in ("external", "library"))))),
-                compiled_bodies(program, graph, bodies[symbol]),
-            )
-            for symbol, source in boundary.items()
-        ),
+        boundary_functions=make.boundary(boundary, used),
     )
     return ModelPackage(manifest, dict(sorted(modules.items())), {ids[key]: make.sites(key) for key in sorted(modeled)})

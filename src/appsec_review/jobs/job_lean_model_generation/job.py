@@ -46,6 +46,7 @@ from appsec_review.lean.extract.capture import Capture, CaptureError
 from appsec_review.lean.extract.inventory import Origins, Program, build_inventory
 from appsec_review.lean.extract.library import LeanBuild, LeanBuildError, Library, support_modules
 from appsec_review.lean.extract.manifest import BlockingFunction, ModelPackage, Toolchain, build_manifest
+from appsec_review.lean.extract.returning import doubt
 from appsec_review.lean.fault_barrier import record_lean_gap, wrap_non_halting_unit
 from appsec_review.lean.images import lean_toolchain
 from appsec_review.lean.runner import LeanContainerRunner
@@ -286,6 +287,9 @@ class _Generation:
             named = sorted({str(row) for rows in blocking.values() for row in rows})
             self.gap(f"{len(blocking)} functions of component {name} have no model only because they need compiled "
                      f"functions outside its contract: {', '.join(named)}", name)
+        for row in manifest.boundary_functions:
+            if text := doubt(row):
+                self.gap(f"Component {name}: {text}", name)
         self.components[name].update(
             status="generated", contract=plain(rebound.contract.ref), manifest=plain(manifest.ref),
             boundary_functions=plain(manifest.boundary_functions),

@@ -64,7 +64,7 @@ OPS: dict[str, str] = {
 
 REL = {"ult": "(fun i j => decide (i < j))", "ule": "(fun i j => decide (i ≤ j))"}
 REL |= {"ugt": "(fun i j => decide (j < i))", "uge": "(fun i j => decide (j ≤ i))"}
-NO_SITE = {"alloca"}
+NO_SITE = {"alloca", "openAnswer"}
 
 
 @dataclass(frozen=True)

@@ -17,9 +17,11 @@ def crcBytes : BitVec 32 → List Byte → Except Mem.Fault (BitVec 32)
   | _, .frag _ _ :: _ => .error (.stuck "checksum of a pointer representation")
 
 /-- A null buffer yields the initial value. -/
-def crc32 (crc : BitVec 64) (p : Ptr) (n : BitVec 32) (s : Site) : M (BitVec 64) := do
+def crc32 (crc : BitVec 64) (p : Ptr) (n : BitVec 32) (lim : Option Nat) (s : Site) : M (BitVec 64) := do
   if p.isNull then pure 0#64
+  else if n == 0#32 then pure ((crc.setWidth 32).setWidth 64)
   else
+    Libc.region p n.toNat lim false s
     let bs ← readBytes p n.toNat 1 s
     let c ← liftFault (crcBytes (~~~ (crc.setWidth 32)) bs) s
     pure ((~~~ c).setWidth 64)

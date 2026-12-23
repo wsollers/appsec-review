@@ -69,6 +69,7 @@ def throughShifted (e : Ext) (α : Type) [Word α] (p : Ptr) (args : List Val) (
 
 def ptrEqNegated (p q : Ptr) (s : Site) : M Bool := do pure (!(← ptrEq p q s))
 
-def strlenPlusOne (p : Ptr) (s : Site) : M (BitVec 64) := do pure ((← Libc.strlen p s) + 1)
+def strlenPlusOne (p : Ptr) (lim : Option Nat) (s : Site) : M (BitVec 64) := do
+  pure ((← Libc.strlen p lim s) + 1)
 
 end CxxModel.Wrong

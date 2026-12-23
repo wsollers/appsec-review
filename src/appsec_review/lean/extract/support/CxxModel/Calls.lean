@@ -59,12 +59,25 @@ instance [Word α] [Callable β] : Callable (α → β) where
       | none => otherType
     | [] => otherType
 
-/-- Library rules have no site of their own when they are reached through a pointer, so what they
-report happens at the call. -/
+/-- One call through a pointer. Library rules and outside functions have no site of their own, so what
+they report happens at the call. A function of the model names its own line.
+
+The number of outside calls grows by at least one, and by as many as the function itself makes, so no
+two outside calls see the same number. -/
 def atCall (s : Site) (x : M α) : M α := fun m =>
   match x m with
+  | .ok v m' => .ok v { m' with calls := max m'.calls (m.calls + 1) }
+  | .threw p m' => .threw p { m' with calls := max m'.calls (m.calls + 1) }
+  | .aborted w m' => .aborted w { m' with calls := max m'.calls (m.calls + 1) }
   | .ub k t => .ub k (if t.fn = "" then s else t)
   | .stuck w t => .stuck w (if t.fn = "" then s else t)
+  | .outOfFuel => .outOfFuel
+
+/-- What an outside function does. A site that it names is dropped, because no reader could look it up. -/
+def outside (x : M α) : M α := fun m =>
+  match x m with
+  | .ub k _ => .ub k default
+  | .stuck w _ => .stuck w default
   | other => other
 
 /-- A call through `p` of a function that returns an `α`. A pointer to anything but the start of a
@@ -73,7 +86,7 @@ def Ext.through (e : Ext) (α : Type) [Word α] (p : Ptr) (args : List Val) (s :
   match p with
   | .null => M.ub .nullDeref s
   | .loc (.code f) 0 => do
-    match Word.dec (← atCall s (e.call f args)) with
+    match Word.dec (← atCall s (e f args)) with
     | .some a => pure a
     | .none => M.stuck ("result type of " ++ f) s
   | _ => M.stuck "call through a pointer that is not the address of a function" s
@@ -88,7 +101,7 @@ def Ext.table (fs : Ext → List (String × (List Val → M Val))) (ext : Ext) :
   | depth + 1 => fun f args =>
     match (fs (Ext.table fs ext depth)).lookup f with
     | .some g => g args
-    | .none => ext f args
+    | .none => outside (ext f args)
 
 /-! ## Equations for proofs -/
 
@@ -97,7 +110,7 @@ def Ext.table (fs : Ext → List (String × (List Val → M Val))) (ext : Ext) :
 
 theorem Ext.through_code (e : Ext) (α : Type) [Word α] (f : String) (args : List Val) (s : Site) :
     e.through α (.loc (.code f) 0) args s = (do
-      match Word.dec (← atCall s (e.call f args)) with
+      match Word.dec (← atCall s (e f args)) with
       | .some a => pure a
       | .none => M.stuck ("result type of " ++ f) s) := rfl
 
@@ -108,7 +121,7 @@ theorem Ext.table_succ (fs : Ext → List (String × (List Val → M Val))) (ext
     (args : List Val) : Ext.table fs ext (depth + 1) f args =
       match (fs (Ext.table fs ext depth)).lookup f with
       | .some g => g args
-      | .none => ext f args := rfl
+      | .none => outside (ext f args) := rfl
 
 @[simp] theorem dec_enc_int (v : BitVec w) : (Word.dec (Word.enc v) : Option (BitVec w)) = some v := by
   simp [Word.enc, Word.dec]

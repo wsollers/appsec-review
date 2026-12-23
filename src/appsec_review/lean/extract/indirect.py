@@ -194,7 +194,7 @@ def leads_to(library: Library, name: str, target: _Target) -> Entry | None:
         return Entry(name, why="which can leave in a way that the model does not cover")
     if any("byval" in p.attrs for p in f.params):
         return Entry(name, why="which receives a struct on the stack")
-    if contracts.lookup(target.symbol) is not None:
+    if library.project.rule(target.unit, target.symbol) is not None:
         text = contract_text(target.symbol, f)
         return Entry(name, contract=(target.unit, target.symbol)) if text else Entry(name, why="whose library rule needs a direct call")
     found = library.project.find(target.unit, target.symbol)
