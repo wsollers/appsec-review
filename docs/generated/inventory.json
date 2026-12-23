@@ -52423,7 +52423,7 @@
     "src/appsec_review/lean/extract/limits.py": "6f7b56a9858e4255a0c230c6d7f0a79cd637d5686136c556257da968617162ea",
     "src/appsec_review/lean/extract/linked.py": "f5244ad38602bedcfa92ad0a1f591ba6a8e25b8d5ca20081b7725b746cfd3ca0",
     "src/appsec_review/lean/extract/llir.py": "5b51b549e4c1417a8a0fcb07e29826ad4e65764e1aaa102c9136f90b99f76232",
-    "src/appsec_review/lean/extract/manifest.py": "a2a825927e07f590ec54a443e59aac6fa75e3d2a26297b8021e0e64a5c56d3a8",
+    "src/appsec_review/lean/extract/manifest.py": "4fbf3fb147f9e15ad462b603c74ede9d8c2ea567ebbe35d03990757abbb4654e",
     "src/appsec_review/lean/extract/mir.py": "bb61ec41eca0bddff23dd4dd5cecd627ccf8474a8eaecfc5c7329641efc63bee",
     "src/appsec_review/lean/extract/outcomes.py": "d3efecb6ffd95c1b8861c45a5eca14cdf655fd540305dbdc35d7ba92f0fab6b4",
     "src/appsec_review/lean/extract/pointees.py": "8a269d35df9b49473e976f07762ac1ee50062ee1959a827b477021e2a3c7417d",
