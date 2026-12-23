@@ -7,7 +7,7 @@ search is weaker there and no result changes.
 from __future__ import annotations
 
 import re
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, field
 from functools import cached_property, lru_cache
 from typing import Any
@@ -28,9 +28,13 @@ RENAMED = {"number'": "stored", "exact'": "initialized"}
 #: What a condition can say about a member of a structure in a register, by the name in Lean.
 MEMBERS = {"int": "member", "isSet": "isSet"}
 KINDS = {".malloc": "m", ".new": "n", ".newArray": "a"}
+#: What a statement says about a ``std::map``. Each has the memory, the size of an entry and the place of the map.
+MAPS = ("CxxMaps.map", "CxxMaps.entry", "CxxMaps.hasEntry")
 COMPARISONS = ("=", "≠", "<", "≤", ">", "≥")
 #: The most terms one condition may have once it is written out for each index.
 MOST_TERMS = 4000
+#: The most places of maps that are worked out for one input.
+MOST_PLACES = 4096
 #: How many of the first indexes of each ``every`` a longer condition is read for, from the first that fits. It
 #: mostly says something of each element of a vector, and an input has few elements.
 FIRST_INDEXES = (8, 4, 2)
@@ -71,12 +75,47 @@ class Node:
 
 
 @dataclass(frozen=True)
+class MapAt:
+    """A ``std::map`` that a statement names. ``size`` is the size of an entry and ``place`` the term for its address.
+
+    ``inside`` has each index that the term can use, with the term for how many there are, or none if the
+    statement does not say it.
+    """
+
+    parameters: Mapping[str, str]
+    size: int
+    place: Any
+    inside: tuple[tuple[str, Any], ...] = ()
+
+    def places(self, value: Callable[[Node], Any]) -> Iterator[Any]:
+        """Every address that the term stands for in one input. ``value`` works out a term there."""
+        left = MOST_PLACES
+
+        def each(inside: tuple[tuple[str, Any], ...], known: dict[str, int]) -> Iterator[Any]:
+            nonlocal left
+            left -= 1
+            if left < 0:
+                raise Unreadable("too many places")
+            if not inside:
+                yield value(_Reader(self.parameters).read(self.place, known))
+                return
+            (name, count), *rest = inside
+            if count is None:
+                raise Unreadable(f"nothing says how many {name} there are")
+            for k in range(value(_Reader(self.parameters).read(count, known))):
+                yield from each(tuple(rest), {**known, name: k})
+
+        return each(self.inside, {})
+
+
+@dataclass(frozen=True)
 class Stated:
     """The parameters of one compiled version's definitions, and the conditions on them that could be read.
 
     ``parameters`` has the Lean type of each. ``limits`` are the conditions that only a confirmation
     has to keep. ``unread`` has the conditions that were left out. ``about_unset_bytes`` says that after the
     call the statement asks only which bytes are initialized, and for no value that a byte has to have.
+    ``maps`` has every ``std::map`` that a condition names, also in a condition that was left out.
     """
 
     parameters: Mapping[str, str] = field(default_factory=dict)
@@ -84,6 +123,7 @@ class Stated:
     limits: tuple[Node, ...] = ()
     unread: tuple[str, ...] = ()
     about_unset_bytes: bool = False
+    maps: tuple[MapAt, ...] = ()
 
 
 def text_of(statement: LeanStatement, space: str) -> str:
@@ -102,12 +142,17 @@ def read(statement: LeanStatement, space: str) -> Stated:
     text = text_of(statement, space)
     parameters: dict[str, str] = {}
     found: dict[str, list[Node]] = {"Allowed": [], "Limits": []}
-    unread = []
+    unread, maps = [], []
     for m in _DEFINITION.finditer(text):
         parameters = dict(_BINDER.findall(m[3]))
         # The first lines of ``Allowed`` are about the model, and a long one refers to its parts.
         for line in m[4].rstrip("\n").split("\n"):
             condition = line.strip().removesuffix(" ∧")
+            if any(word in condition for word in MAPS):
+                try:
+                    maps += _maps(parameters, _nested(condition), ())
+                except (Unreadable, ValueError, IndexError):
+                    maps.append(MapAt(parameters, 0, condition))  # no input can say where this is
             if condition.startswith("("):
                 try:
                     found[m[1]].append(_condition(parameters, _nested(condition)))
@@ -116,7 +161,27 @@ def read(statement: LeanStatement, space: str) -> Stated:
     said = "".join(m[1] for m in _AFTERWARDS.finditer(text))
     # A value that is read from memory comes with the condition that it is there. ``same'`` needs one too.
     about = re.search(r"initialized'|exact'|plain'|\.isSet", said) and not re.search(r"\.isSome|same'", said)
-    return Stated(parameters, tuple(found["Allowed"]), tuple(found["Limits"]), tuple(unread), bool(about))
+    return Stated(parameters, tuple(found["Allowed"]), tuple(found["Limits"]), tuple(unread), bool(about),
+                  tuple({repr((one.size, one.place, one.inside)): one for one in maps}.values()))
+
+
+def _maps(parameters: Mapping[str, str], row: list, inside: tuple[tuple[str, Any], ...]) -> Iterator[MapAt]:
+    """The maps in a term, with every index that is known where each of them stands."""
+    if row and row[0] == "∀":  # ∀ i'' : Nat, i'' < Int.toNat (…) → …
+        then = row.index("→")
+        count = row[6:then]
+        yield from _maps(parameters, count, inside)
+        inside, row = (*inside, (row[1], count[1:] if count[0] == "Int.toNat" else count)), row[then + 1:]
+    for n, token in enumerate(row):
+        if isinstance(token, list):
+            yield from _maps(parameters, token, inside)
+        elif token == "fun":  # total' 4 fun i'' => …, or the entries of a chain
+            count = [row[n - 1]] if n > 1 and row[n - 2] == "total'" else None
+            yield from _maps(parameters, row[n + 3:], (*inside, (row[n + 1], count)))
+            return
+        elif token in MAPS:
+            size, place = row[n + 2:n + 4]
+            yield MapAt(parameters, int(size), place, inside)
 
 
 def _condition(parameters: Mapping[str, str], row: list) -> Node:

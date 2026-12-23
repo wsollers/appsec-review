@@ -54,7 +54,8 @@ LINKED = ("DW_TAG_pointer_type", "DW_TAG_reference_type", "DW_TAG_rvalue_referen
 
 @dataclass(frozen=True)
 class Cell:
-    """A part of an object. ``type`` is what it points to or, for a library object, what it holds."""
+    """A part of an object. ``type`` is what it points to or, for a library object, what it holds. ``of`` is the
+    type of a tree itself, which also says how its keys compare."""
 
     at: int
     size: int
@@ -62,6 +63,7 @@ class Cell:
     type: int | None = None
     values: tuple[int, ...] = ()
     nullable: bool = False
+    of: int | None = None
 
 
 class Types:
@@ -116,7 +118,7 @@ class Types:
         elif name.startswith("vector<") and not name.startswith("vector<bool"):
             yield Cell(0, size, "vector", self.held(d, 0))
         elif name.startswith("_Rb_tree<"):
-            yield Cell(0, size, "tree", self.held(d, 1))
+            yield Cell(0, size, "tree", self.held(d, 1), of=ref)
         elif name.startswith("_Rb_tree_node<"):
             yield Cell(0, size, "node", self.held(d, 0))
         elif d["tag_"] != "DICompositeType" or name.startswith("function<"):
@@ -163,7 +165,7 @@ class Layout:
     """What each byte of a case belongs to, and where a pointer to each type may lead.
 
     A buffer that is missing from ``bytes`` never changes: nothing says what is in it, or two pointers
-    disagree about it.
+    disagree about it. ``trees`` has the type of each ``std::map`` and ``std::set``.
     """
 
     bytes: dict[int, bytearray] = field(default_factory=dict)
@@ -171,6 +173,7 @@ class Layout:
     homes: dict[int | None, list[Pointer]] = field(default_factory=dict)
     arrays: list[int] = field(default_factory=list)
     library: set[int] = field(default_factory=set)
+    trees: dict[Pointer, int | None] = field(default_factory=dict)
 
 
 class _Walk:
@@ -202,6 +205,7 @@ class _Walk:
         unusable = self.torn | copies | set(stored.values())
         self.out.arrays = [b for b in self.out.arrays if b not in unusable]
         self.out.homes = {t: [p for p in found if p[0] not in unusable] for t, found in self.out.homes.items()}
+        self.out.trees = {p: tree for p, tree in self.out.trees.items() if p[0] not in self.torn}
 
     def claim(self, b: int, what: Any) -> bool:
         """Whether this is the first time that something says what is in a buffer."""
@@ -259,6 +263,7 @@ class _Walk:
             elif c.kind == "vector":
                 self.vector(b, c)
             elif c.kind == "tree":
+                self.out.trees[b, c.at] = c.of
                 self.node(self.link(b, c.at + 16)[0], c.type)
             elif c.kind == "node":
                 self.inside(b, c.at, c.type)

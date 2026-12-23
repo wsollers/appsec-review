@@ -6,6 +6,7 @@ the lock that limits the Lean containers of the machine.
 """
 from __future__ import annotations
 
+from collections import Counter
 from dataclasses import replace
 from pathlib import Path
 import random
@@ -25,6 +26,7 @@ from appsec_review.lean.determination.counterexample import (
     Budget,
     Entry,
     Question,
+    Typed,
     allowed_input,
     evaluate,
     planned,
@@ -33,9 +35,11 @@ from appsec_review.lean.determination.counterexample import (
     version_evidence,
 )
 from appsec_review.lean.determination.facts import FactStatement
+from appsec_review.lean.determination.map_keys import ascending
 from appsec_review.lean.determination.model import ModelVariable, RegisterLayout, RegisterMember
 from appsec_review.lean.determination.proposition import Property
 from appsec_review.lean.determination.repair import Attempt, Types
+from appsec_review.lean.determination.statement_check import map_problem
 from appsec_review.lean.determination.vocabulary import FactPart, ModelErrorKind, ReproductionLevel, RunEnding
 from appsec_review.lean.extract.capture import CompileUnit, capture
 from appsec_review.lean.extract.debuginfo import parameters
@@ -264,6 +268,50 @@ struct mark item(struct mark mark, unsigned int n) {{
         example = result.counterexample
         assert example is not None and example.native is not None and example.model_error is None
         assert "The memory build shows that the bytes 4, 5, 6, 7 of the result were never set" in example.native.observation
+
+
+def with_map(tmp_path: Path, key: str, when: str) -> Question:
+    """``item(m, n)``, which reads ``row[n]`` out of bounds for some ``n`` if ``when`` is true of the map."""
+    text = f"""#include <map>
+#include <string>
+std::map<{key}, int> whole_type() {{ return {{}}; }}
+extern "C" const char row[4] = "abc";
+extern "C" char item(const std::map<{key}, int> &m, unsigned n) {{
+  if ({when}) return row[n];
+  return 0;
+}}
+"""
+    unit = "src/row.cpp"
+    asked = replace(question(tmp_path / "records", line=6), comparer=compile_and_model(tmp_path, {unit: text}, (unit, ())),
+                    key=(unit, "item"))
+    return replace(asked, functions=tuple(replace(row, unit=unit, source_path=unit) for row in asked.functions),
+                   claim=replace(asked.claim, locations=tuple(replace(row, path=unit) for row in asked.claim.locations)))
+
+
+MAP = (("m", "const std::map<int, int> &", "Ptr"), ("n", "unsigned int", "BitVec 32"))
+
+
+@pytest.mark.parametrize("found, ascending", (("== 0", False), ("== 1", True)), ids=("swapped", "in order"))
+def test_a_failure_confirms_only_with_a_map_that_a_program_can_build(found: str, ascending: bool, tmp_path: Path) -> None:
+    """A lookup of a key that is in the map fails only when the keys are out of order, which no program can do."""
+    asked = about(with_map(tmp_path, "int", f"m.count(m.begin()->first) {found}"), "map(m, 8) /\\ 1 < u64(m + 40)",
+                  parameters=MAP)
+    result = search(asked, Budget(rounds=3, cases=300, edits=4))
+    example = result.counterexample
+    assert not result.reason and not result.disagreements and result.as_claimed
+    assert example is not None and example.native is not None and example.native.reproduced
+    assert example.native.map_keys_ascending is ascending
+    assert (map_problem(example.native, asked.contract) is None) is ascending
+
+
+def test_the_order_of_string_keys_is_known(tmp_path: Path) -> None:
+    asked = about(with_map(tmp_path, "std::string", "n > 9"), "map(m, 40)", parameters=MAP)
+    entry = asked.start
+    plan = planned(asked.comparer, entry, 120, 1)
+    typed, said = Typed.of(asked.comparer, entry, plan.translated), stated.read(entry.statement, entry.space)
+    seen = Counter(ascending(Attempt(typed.types, typed.rows, said, case, (), random.Random(0), typed.held))
+                   for case in plan.cases)
+    assert not seen[None] and seen[True] and seen[False], seen
 
 
 def test_a_failure_that_needs_a_variable_is_confirmed(tmp_path: Path) -> None:
