@@ -19,6 +19,7 @@ from tests.unit.job_lean_determination.run import (
     edited,
     finding,
     gives_up,
+    is_about,
     proves,
     run,
     satisfiable,
@@ -61,7 +62,7 @@ def test_each_fact_is_proved_once_and_before_any_claim(tmp_path: Path) -> None:
 
 
 def test_a_fact_without_a_proof_leaves_its_claims_open(tmp_path: Path) -> None:
-    done = decide(tmp_path, writer=Writer(lambda task: gives_up() if "drop" in str(task) else proves()))
+    done = decide(tmp_path, writer=Writer(lambda task: gives_up() if is_about(task, "Buffer::drop") else proves()))
     assert done.decided == {"V-1": UNPROVED}
     missing = [row for row in done.fact_proofs if row.proof is None]
     assert missing and all("Nothing bounds n." in row.detail and not row.unfinished for row in missing)

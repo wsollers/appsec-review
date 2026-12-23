@@ -49,9 +49,12 @@ def assumptions(p: Project) -> tuple[str, ...]:
 
     builder = SimpleNamespace(
         base=(),
-        library=SimpleNamespace(recursive=lambda _: []),
+        library=SimpleNamespace(recursive=lambda _: [], table=lambda _: None, state=lambda _: result.state),
         program=SimpleNamespace(by_key={"key": ("0.cpp", "f")}),
-        outside=SimpleNamespace(library=lambda _, symbol: SimpleNamespace(assumption_id=f"library:{symbol}")),
+        outside=SimpleNamespace(
+            library=lambda _, symbol: SimpleNamespace(assumption_id=f"library:{symbol}"),
+            storage=lambda s: SimpleNamespace(assumption_id=f"storage:{s.name}"),
+        ),
         note=note,
         graph=SimpleNamespace(rows={"key": SimpleNamespace(qualified_name="f")}, digest=lambda *_: "0" * 64),
     )

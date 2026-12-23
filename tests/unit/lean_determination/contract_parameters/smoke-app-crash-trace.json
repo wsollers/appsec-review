@@ -1,0 +1,32 @@
+{
+  "sources": [
+    "app/src/crash_trace.cpp"
+  ],
+  "parameters": {
+    "(anonymous namespace)::ScopeFrame::ScopeFrame": "this_:Ptr",
+    "(anonymous namespace)::ScopeFrame::~ScopeFrame": "this_:Ptr",
+    "(anonymous namespace)::CrumbWriter::walk": "this_:Ptr crumbs:Ptr depth:32",
+    "(anonymous namespace)::CrumbWriter::enter": "this_:Ptr depth:32 position:32",
+    "(anonymous namespace)::CrumbWriter::write": "agg_result:Ptr this_:Ptr crumbs:Ptr",
+    "(anonymous namespace)::CrumbWriter::CrumbWriter": "this_:Ptr",
+    "(anonymous namespace)::CrumbWriter::~CrumbWriter": "this_:Ptr",
+    "(anonymous namespace)::ScopeTracker::close_current": "this_:Ptr",
+    "(anonymous namespace)::ScopeTracker::enter": "this_:Ptr name:Ptr",
+    "(anonymous namespace)::ScopeTracker::leave": "this_:Ptr name:Ptr",
+    "(anonymous namespace)::ScopeTracker::reset": "this_:Ptr",
+    "(anonymous namespace)::ScopeTracker::retitle": "this_:Ptr name:Ptr",
+    "(anonymous namespace)::ScopeTracker::unwind_to": "this_:Ptr name:Ptr",
+    "(anonymous namespace)::ScopeTracker::ScopeTracker": "this_:Ptr",
+    "(anonymous namespace)::ScopeTracker::~ScopeTracker": "this_:Ptr",
+    "(anonymous namespace)::within_depth": "crumbs:Ptr depth:32",
+    "(anonymous namespace)::replay_scopes": "agg_result:Ptr events:Ptr",
+    "camera::build_crash_trace": "agg_result:Ptr body:Ptr",
+    "(anonymous namespace)::CrumbWriter::path_text": "agg_result:Ptr this_:Ptr depth:32",
+    "(anonymous namespace)::ScopeTracker::open_count": "this_:Ptr name:Ptr",
+    "(anonymous namespace)::ScopeTracker::frames": "agg_result:Ptr this_:Ptr"
+  },
+  "outside": {
+    "_ZNSt12out_of_rangeC1EPKc": "void (ptr, ptr)",
+    "_ZNSt12out_of_rangeC1ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE": "void (ptr, ptr)"
+  }
+}

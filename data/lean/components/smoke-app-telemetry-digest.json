@@ -1,0 +1,2871 @@
+{
+  "schema": "appsec-review/lean-component-contract/1",
+  "contract_id": "smoke-app-telemetry-digest",
+  "title": "Smoke C++ telemetry digest (app/src/telemetry_digest.cpp)",
+  "snapshot": {
+    "target": "appsec-review-smoke-cpp",
+    "snapshot_id": "944563fb01bcb4861e6f8dd0e39fb18a4af96bb6",
+    "content_algorithm": null,
+    "content_sha256": null,
+    "git_sha": "944563fb01bcb4861e6f8dd0e39fb18a4af96bb6"
+  },
+  "build_profile": "debug-o0",
+  "functions": [
+    {
+      "function_id": "anonymous-namespace-.CaptureLog.add:11a3c926fb",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::CaptureLog::add",
+      "linkage_name": "_ZN12_GLOBAL__N_110CaptureLog3addEi",
+      "unit": "app/src/telemetry_digest.cpp",
+      "source_path": "app/src/telemetry_digest.cpp",
+      "start_line": 95,
+      "end_line": 100,
+      "preconditions": [
+        {
+          "precondition_id": "log-storage",
+          "statement": "this_ is live storage for one CaptureLog.",
+          "lean_expr": "writable(this_, 40) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "log-storage"
+          ]
+        },
+        {
+          "precondition_id": "log-list",
+          "statement": "The log is new, or it has 1 to 32 captures of which latest_ is the last.",
+          "lean_expr": "initialized(this_, 33) ∧ u8(this_ + 32) ≤ 1 ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∧ ptr(this_ + 24) = null ∧ u8(this_ + 32) = 0) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 8 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ separate(this_, 40, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ 256 ∧ ptr(ptr(this_ + 8) - 8) = ptr(this_ + 24)))",
+          "assumption_ids": [
+            "log-list"
+          ]
+        },
+        {
+          "precondition_id": "captures-live",
+          "statement": "Every capture in the log is a live object with a live label.",
+          "lean_expr": "ptr(this_) = null ∨ every(i, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → from_new(ptr(ptr(this_) + 8 * i)) ∧ writable(ptr(ptr(this_) + 8 * i), 72) ∧ aligned(ptr(ptr(this_) + 8 * i), 8) ∧ u64(ptr(ptr(this_) + 8 * i) + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(ptr(this_) + 8 * i)), u64(ptr(ptr(this_) + 8 * i) + 8) + 1) ∧ (ptr(ptr(ptr(this_) + 8 * i)) = ptr(ptr(this_) + 8 * i) + 16 ∨ from_new(ptr(ptr(ptr(this_) + 8 * i)))) ∧ initialized(ptr(ptr(this_) + 8 * i) + 32, 40))",
+          "assumption_ids": [
+            "captures-live"
+          ]
+        },
+        {
+          "precondition_id": "captures-notes",
+          "statement": "Every capture in the log has a sound list of notes.",
+          "lean_expr": "ptr(this_) = null ∨ every(i, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → ((ptr(ptr(ptr(this_) + 8 * i) + 32) = null ∧ ptr(ptr(ptr(this_) + 8 * i) + 32 + 8) = null ∧ ptr(ptr(ptr(this_) + 8 * i) + 32 + 16) = null) ∨ (from_new(ptr(ptr(ptr(this_) + 8 * i) + 32)) ∧ aligned(ptr(ptr(ptr(this_) + 8 * i) + 32), 8) ∧ aligned(ptr(ptr(ptr(this_) + 8 * i) + 32 + 8), 8) ∧ 0 ≤ distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 32 + 8)) ∧ distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 32 + 8)) ≤ distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 32 + 16)))))",
+          "assumption_ids": [
+            "captures-notes"
+          ]
+        },
+        {
+          "precondition_id": "captures-apart",
+          "statement": "No two captures in the log share memory.",
+          "lean_expr": "ptr(this_) = null ∨ every(i, 32, every(j, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) ∧ 8 * j < distance(ptr(this_), ptr(this_ + 8)) → (i = j ∨ (ptr(ptr(this_) + 8 * i) ≠ ptr(ptr(this_) + 8 * j) ∧ ptr(ptr(ptr(this_) + 8 * i)) ≠ ptr(ptr(ptr(this_) + 8 * j)) ∧ (ptr(ptr(ptr(this_) + 8 * i) + 32) = null ∨ ptr(ptr(ptr(this_) + 8 * i) + 32) ≠ ptr(ptr(ptr(this_) + 8 * j) + 32)))) ∧ ptr(ptr(ptr(this_) + 8 * i)) ≠ ptr(ptr(this_) + 8 * j) ∧ ptr(ptr(ptr(this_) + 8 * i) + 32) ≠ ptr(ptr(this_) + 8 * j) ∧ ptr(ptr(ptr(this_) + 8 * i)) ≠ ptr(ptr(ptr(this_) + 8 * j) + 32) ∧ ptr(ptr(this_) + 8 * i) ≠ ptr(this_) ∧ ptr(ptr(ptr(this_) + 8 * i)) ≠ ptr(this_) ∧ ptr(ptr(ptr(this_) + 8 * i) + 32) ≠ ptr(this_)))",
+          "assumption_ids": [
+            "captures-apart"
+          ]
+        },
+        {
+          "precondition_id": "captures-outside",
+          "statement": "No capture in the log lies in the log itself.",
+          "lean_expr": "ptr(this_) = null ∨ every(i, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → separate(this_, 40, ptr(ptr(this_) + 8 * i), 72) ∧ separate(this_, 40, ptr(ptr(ptr(this_) + 8 * i)), u64(ptr(ptr(this_) + 8 * i) + 8) + 1) ∧ (ptr(ptr(ptr(this_) + 8 * i) + 32) = null ∨ separate(this_, 40, ptr(ptr(ptr(this_) + 8 * i) + 32), distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 48)))))",
+          "assumption_ids": [
+            "captures-outside"
+          ]
+        },
+        {
+          "precondition_id": "operations-so-far",
+          "statement": "At most 255 operations came before this one.",
+          "lean_expr": "ptr(this_) = null ∨ every(i, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → 0 ≤ i64(ptr(ptr(this_) + 8 * i) + 64) ∧ i64(ptr(ptr(this_) + 8 * i) + 64) ≤ 255 ∧ 0 ≤ i64(ptr(ptr(this_) + 8 * i) + 56) ∧ i64(ptr(ptr(this_) + 8 * i) + 56) ≤ 1000 * i64(ptr(ptr(this_) + 8 * i) + 64) ∧ (ptr(ptr(ptr(this_) + 8 * i) + 32) = null ∨ distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 40)) ≤ 8160))",
+          "assumption_ids": [
+            "operations-so-far"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "capture-value",
+          "statement": "value is from 0 to 1000.",
+          "lean_expr": "0 ≤ value.toInt ∧ value.toInt ≤ 1000",
+          "assumption_ids": [
+            "capture-value"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.CaptureLog.begin:9a0da3a891",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::CaptureLog::begin",
+      "linkage_name": "_ZN12_GLOBAL__N_110CaptureLog5beginERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+      "unit": "app/src/telemetry_digest.cpp",
+      "source_path": "app/src/telemetry_digest.cpp",
+      "start_line": 86,
+      "end_line": 93,
+      "preconditions": [
+        {
+          "precondition_id": "log-storage",
+          "statement": "this_ is live storage for one CaptureLog.",
+          "lean_expr": "writable(this_, 40) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "log-storage"
+          ]
+        },
+        {
+          "precondition_id": "log-list",
+          "statement": "The log is new, or it has 1 to 32 captures of which latest_ is the last.",
+          "lean_expr": "initialized(this_, 33) ∧ u8(this_ + 32) ≤ 1 ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∧ ptr(this_ + 24) = null ∧ u8(this_ + 32) = 0) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 8 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ separate(this_, 40, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ 256 ∧ ptr(ptr(this_ + 8) - 8) = ptr(this_ + 24)))",
+          "assumption_ids": [
+            "log-list"
+          ]
+        },
+        {
+          "precondition_id": "captures-live",
+          "statement": "Every capture in the log is a live object with a live label.",
+          "lean_expr": "ptr(this_) = null ∨ every(i, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → from_new(ptr(ptr(this_) + 8 * i)) ∧ writable(ptr(ptr(this_) + 8 * i), 72) ∧ aligned(ptr(ptr(this_) + 8 * i), 8) ∧ u64(ptr(ptr(this_) + 8 * i) + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(ptr(this_) + 8 * i)), u64(ptr(ptr(this_) + 8 * i) + 8) + 1) ∧ (ptr(ptr(ptr(this_) + 8 * i)) = ptr(ptr(this_) + 8 * i) + 16 ∨ from_new(ptr(ptr(ptr(this_) + 8 * i)))) ∧ initialized(ptr(ptr(this_) + 8 * i) + 32, 40))",
+          "assumption_ids": [
+            "captures-live"
+          ]
+        },
+        {
+          "precondition_id": "captures-notes",
+          "statement": "Every capture in the log has a sound list of notes.",
+          "lean_expr": "ptr(this_) = null ∨ every(i, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → ((ptr(ptr(ptr(this_) + 8 * i) + 32) = null ∧ ptr(ptr(ptr(this_) + 8 * i) + 32 + 8) = null ∧ ptr(ptr(ptr(this_) + 8 * i) + 32 + 16) = null) ∨ (from_new(ptr(ptr(ptr(this_) + 8 * i) + 32)) ∧ aligned(ptr(ptr(ptr(this_) + 8 * i) + 32), 8) ∧ aligned(ptr(ptr(ptr(this_) + 8 * i) + 32 + 8), 8) ∧ 0 ≤ distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 32 + 8)) ∧ distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 32 + 8)) ≤ distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 32 + 16)))))",
+          "assumption_ids": [
+            "captures-notes"
+          ]
+        },
+        {
+          "precondition_id": "captures-apart",
+          "statement": "No two captures in the log share memory.",
+          "lean_expr": "ptr(this_) = null ∨ every(i, 32, every(j, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) ∧ 8 * j < distance(ptr(this_), ptr(this_ + 8)) → (i = j ∨ (ptr(ptr(this_) + 8 * i) ≠ ptr(ptr(this_) + 8 * j) ∧ ptr(ptr(ptr(this_) + 8 * i)) ≠ ptr(ptr(ptr(this_) + 8 * j)) ∧ (ptr(ptr(ptr(this_) + 8 * i) + 32) = null ∨ ptr(ptr(ptr(this_) + 8 * i) + 32) ≠ ptr(ptr(ptr(this_) + 8 * j) + 32)))) ∧ ptr(ptr(ptr(this_) + 8 * i)) ≠ ptr(ptr(this_) + 8 * j) ∧ ptr(ptr(ptr(this_) + 8 * i) + 32) ≠ ptr(ptr(this_) + 8 * j) ∧ ptr(ptr(ptr(this_) + 8 * i)) ≠ ptr(ptr(ptr(this_) + 8 * j) + 32) ∧ ptr(ptr(this_) + 8 * i) ≠ ptr(this_) ∧ ptr(ptr(ptr(this_) + 8 * i)) ≠ ptr(this_) ∧ ptr(ptr(ptr(this_) + 8 * i) + 32) ≠ ptr(this_)))",
+          "assumption_ids": [
+            "captures-apart"
+          ]
+        },
+        {
+          "precondition_id": "captures-outside",
+          "statement": "No capture in the log lies in the log itself.",
+          "lean_expr": "ptr(this_) = null ∨ every(i, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → separate(this_, 40, ptr(ptr(this_) + 8 * i), 72) ∧ separate(this_, 40, ptr(ptr(ptr(this_) + 8 * i)), u64(ptr(ptr(this_) + 8 * i) + 8) + 1) ∧ (ptr(ptr(ptr(this_) + 8 * i) + 32) = null ∨ separate(this_, 40, ptr(ptr(ptr(this_) + 8 * i) + 32), distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 48)))))",
+          "assumption_ids": [
+            "captures-outside"
+          ]
+        },
+        {
+          "precondition_id": "operations-so-far",
+          "statement": "At most 255 operations came before this one.",
+          "lean_expr": "ptr(this_) = null ∨ every(i, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → 0 ≤ i64(ptr(ptr(this_) + 8 * i) + 64) ∧ i64(ptr(ptr(this_) + 8 * i) + 64) ≤ 255 ∧ 0 ≤ i64(ptr(ptr(this_) + 8 * i) + 56) ∧ i64(ptr(ptr(this_) + 8 * i) + 56) ≤ 1000 * i64(ptr(ptr(this_) + 8 * i) + 64) ∧ (ptr(ptr(ptr(this_) + 8 * i) + 32) = null ∨ distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 40)) ≤ 8160))",
+          "assumption_ids": [
+            "operations-so-far"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "capture-label",
+          "statement": "label is a live std::string of at most 3 MiB, apart from the log.",
+          "lean_expr": "aligned(label, 8) ∧ u64(label + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(label), u64(label + 8) + 1) ∧ u64(label + 8) ≤ 0x300000 ∧ separate(this_, 40, label, 32) ∧ separate(this_, 40, ptr(label), u64(label + 8) + 1)",
+          "assumption_ids": [
+            "capture-label"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "request-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.CaptureLog.purge:e2328fb527",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::CaptureLog::purge",
+      "linkage_name": "_ZN12_GLOBAL__N_110CaptureLog5purgeEm",
+      "unit": "app/src/telemetry_digest.cpp",
+      "source_path": "app/src/telemetry_digest.cpp",
+      "start_line": 114,
+      "end_line": 119,
+      "preconditions": [
+        {
+          "precondition_id": "log-storage",
+          "statement": "this_ is live storage for one CaptureLog.",
+          "lean_expr": "writable(this_, 40) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "log-storage"
+          ]
+        },
+        {
+          "precondition_id": "log-list",
+          "statement": "The log is new, or it has 1 to 32 captures of which latest_ is the last.",
+          "lean_expr": "initialized(this_, 33) ∧ u8(this_ + 32) ≤ 1 ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∧ ptr(this_ + 24) = null ∧ u8(this_ + 32) = 0) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 8 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ separate(this_, 40, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ 256 ∧ ptr(ptr(this_ + 8) - 8) = ptr(this_ + 24)))",
+          "assumption_ids": [
+            "log-list"
+          ]
+        },
+        {
+          "precondition_id": "captures-live",
+          "statement": "Every capture in the log is a live object with a live label.",
+          "lean_expr": "ptr(this_) = null ∨ every(i, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → from_new(ptr(ptr(this_) + 8 * i)) ∧ writable(ptr(ptr(this_) + 8 * i), 72) ∧ aligned(ptr(ptr(this_) + 8 * i), 8) ∧ u64(ptr(ptr(this_) + 8 * i) + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(ptr(this_) + 8 * i)), u64(ptr(ptr(this_) + 8 * i) + 8) + 1) ∧ (ptr(ptr(ptr(this_) + 8 * i)) = ptr(ptr(this_) + 8 * i) + 16 ∨ from_new(ptr(ptr(ptr(this_) + 8 * i)))) ∧ initialized(ptr(ptr(this_) + 8 * i) + 32, 40))",
+          "assumption_ids": [
+            "captures-live"
+          ]
+        },
+        {
+          "precondition_id": "captures-notes",
+          "statement": "Every capture in the log has a sound list of notes.",
+          "lean_expr": "ptr(this_) = null ∨ every(i, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → ((ptr(ptr(ptr(this_) + 8 * i) + 32) = null ∧ ptr(ptr(ptr(this_) + 8 * i) + 32 + 8) = null ∧ ptr(ptr(ptr(this_) + 8 * i) + 32 + 16) = null) ∨ (from_new(ptr(ptr(ptr(this_) + 8 * i) + 32)) ∧ aligned(ptr(ptr(ptr(this_) + 8 * i) + 32), 8) ∧ aligned(ptr(ptr(ptr(this_) + 8 * i) + 32 + 8), 8) ∧ 0 ≤ distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 32 + 8)) ∧ distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 32 + 8)) ≤ distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 32 + 16)))))",
+          "assumption_ids": [
+            "captures-notes"
+          ]
+        },
+        {
+          "precondition_id": "captures-apart",
+          "statement": "No two captures in the log share memory.",
+          "lean_expr": "ptr(this_) = null ∨ every(i, 32, every(j, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) ∧ 8 * j < distance(ptr(this_), ptr(this_ + 8)) → (i = j ∨ (ptr(ptr(this_) + 8 * i) ≠ ptr(ptr(this_) + 8 * j) ∧ ptr(ptr(ptr(this_) + 8 * i)) ≠ ptr(ptr(ptr(this_) + 8 * j)) ∧ (ptr(ptr(ptr(this_) + 8 * i) + 32) = null ∨ ptr(ptr(ptr(this_) + 8 * i) + 32) ≠ ptr(ptr(ptr(this_) + 8 * j) + 32)))) ∧ ptr(ptr(ptr(this_) + 8 * i)) ≠ ptr(ptr(this_) + 8 * j) ∧ ptr(ptr(ptr(this_) + 8 * i) + 32) ≠ ptr(ptr(this_) + 8 * j) ∧ ptr(ptr(ptr(this_) + 8 * i)) ≠ ptr(ptr(ptr(this_) + 8 * j) + 32) ∧ ptr(ptr(this_) + 8 * i) ≠ ptr(this_) ∧ ptr(ptr(ptr(this_) + 8 * i)) ≠ ptr(this_) ∧ ptr(ptr(ptr(this_) + 8 * i) + 32) ≠ ptr(this_)))",
+          "assumption_ids": [
+            "captures-apart"
+          ]
+        },
+        {
+          "precondition_id": "captures-outside",
+          "statement": "No capture in the log lies in the log itself.",
+          "lean_expr": "ptr(this_) = null ∨ every(i, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → separate(this_, 40, ptr(ptr(this_) + 8 * i), 72) ∧ separate(this_, 40, ptr(ptr(ptr(this_) + 8 * i)), u64(ptr(ptr(this_) + 8 * i) + 8) + 1) ∧ (ptr(ptr(ptr(this_) + 8 * i) + 32) = null ∨ separate(this_, 40, ptr(ptr(ptr(this_) + 8 * i) + 32), distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 48)))))",
+          "assumption_ids": [
+            "captures-outside"
+          ]
+        },
+        {
+          "precondition_id": "operations-so-far",
+          "statement": "At most 255 operations came before this one.",
+          "lean_expr": "ptr(this_) = null ∨ every(i, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → 0 ≤ i64(ptr(ptr(this_) + 8 * i) + 64) ∧ i64(ptr(ptr(this_) + 8 * i) + 64) ≤ 255 ∧ 0 ≤ i64(ptr(ptr(this_) + 8 * i) + 56) ∧ i64(ptr(ptr(this_) + 8 * i) + 56) ≤ 1000 * i64(ptr(ptr(this_) + 8 * i) + 64) ∧ (ptr(ptr(ptr(this_) + 8 * i) + 32) = null ∨ distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 40)) ≤ 8160))",
+          "assumption_ids": [
+            "operations-so-far"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "captures-to-keep",
+          "statement": "keep is at most 64.",
+          "lean_expr": "0 ≤ keep.toNat ∧ keep.toNat ≤ 64",
+          "assumption_ids": [
+            "captures-to-keep"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.CaptureLog.finish:48a76a9adb",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::CaptureLog::finish",
+      "linkage_name": "_ZN12_GLOBAL__N_110CaptureLog6finishEv",
+      "unit": "app/src/telemetry_digest.cpp",
+      "source_path": "app/src/telemetry_digest.cpp",
+      "start_line": 102,
+      "end_line": 106,
+      "preconditions": [
+        {
+          "precondition_id": "log-storage",
+          "statement": "this_ is live storage for one CaptureLog.",
+          "lean_expr": "writable(this_, 40) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "log-storage"
+          ]
+        },
+        {
+          "precondition_id": "log-list",
+          "statement": "The log is new, or it has 1 to 32 captures of which latest_ is the last.",
+          "lean_expr": "initialized(this_, 33) ∧ u8(this_ + 32) ≤ 1 ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∧ ptr(this_ + 24) = null ∧ u8(this_ + 32) = 0) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 8 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ separate(this_, 40, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ 256 ∧ ptr(ptr(this_ + 8) - 8) = ptr(this_ + 24)))",
+          "assumption_ids": [
+            "log-list"
+          ]
+        },
+        {
+          "precondition_id": "captures-live",
+          "statement": "Every capture in the log is a live object with a live label.",
+          "lean_expr": "ptr(this_) = null ∨ every(i, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → from_new(ptr(ptr(this_) + 8 * i)) ∧ writable(ptr(ptr(this_) + 8 * i), 72) ∧ aligned(ptr(ptr(this_) + 8 * i), 8) ∧ u64(ptr(ptr(this_) + 8 * i) + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(ptr(this_) + 8 * i)), u64(ptr(ptr(this_) + 8 * i) + 8) + 1) ∧ (ptr(ptr(ptr(this_) + 8 * i)) = ptr(ptr(this_) + 8 * i) + 16 ∨ from_new(ptr(ptr(ptr(this_) + 8 * i)))) ∧ initialized(ptr(ptr(this_) + 8 * i) + 32, 40))",
+          "assumption_ids": [
+            "captures-live"
+          ]
+        },
+        {
+          "precondition_id": "captures-notes",
+          "statement": "Every capture in the log has a sound list of notes.",
+          "lean_expr": "ptr(this_) = null ∨ every(i, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → ((ptr(ptr(ptr(this_) + 8 * i) + 32) = null ∧ ptr(ptr(ptr(this_) + 8 * i) + 32 + 8) = null ∧ ptr(ptr(ptr(this_) + 8 * i) + 32 + 16) = null) ∨ (from_new(ptr(ptr(ptr(this_) + 8 * i) + 32)) ∧ aligned(ptr(ptr(ptr(this_) + 8 * i) + 32), 8) ∧ aligned(ptr(ptr(ptr(this_) + 8 * i) + 32 + 8), 8) ∧ 0 ≤ distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 32 + 8)) ∧ distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 32 + 8)) ≤ distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 32 + 16)))))",
+          "assumption_ids": [
+            "captures-notes"
+          ]
+        },
+        {
+          "precondition_id": "captures-apart",
+          "statement": "No two captures in the log share memory.",
+          "lean_expr": "ptr(this_) = null ∨ every(i, 32, every(j, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) ∧ 8 * j < distance(ptr(this_), ptr(this_ + 8)) → (i = j ∨ (ptr(ptr(this_) + 8 * i) ≠ ptr(ptr(this_) + 8 * j) ∧ ptr(ptr(ptr(this_) + 8 * i)) ≠ ptr(ptr(ptr(this_) + 8 * j)) ∧ (ptr(ptr(ptr(this_) + 8 * i) + 32) = null ∨ ptr(ptr(ptr(this_) + 8 * i) + 32) ≠ ptr(ptr(ptr(this_) + 8 * j) + 32)))) ∧ ptr(ptr(ptr(this_) + 8 * i)) ≠ ptr(ptr(this_) + 8 * j) ∧ ptr(ptr(ptr(this_) + 8 * i) + 32) ≠ ptr(ptr(this_) + 8 * j) ∧ ptr(ptr(ptr(this_) + 8 * i)) ≠ ptr(ptr(ptr(this_) + 8 * j) + 32) ∧ ptr(ptr(this_) + 8 * i) ≠ ptr(this_) ∧ ptr(ptr(ptr(this_) + 8 * i)) ≠ ptr(this_) ∧ ptr(ptr(ptr(this_) + 8 * i) + 32) ≠ ptr(this_)))",
+          "assumption_ids": [
+            "captures-apart"
+          ]
+        },
+        {
+          "precondition_id": "captures-outside",
+          "statement": "No capture in the log lies in the log itself.",
+          "lean_expr": "ptr(this_) = null ∨ every(i, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → separate(this_, 40, ptr(ptr(this_) + 8 * i), 72) ∧ separate(this_, 40, ptr(ptr(ptr(this_) + 8 * i)), u64(ptr(ptr(this_) + 8 * i) + 8) + 1) ∧ (ptr(ptr(ptr(this_) + 8 * i) + 32) = null ∨ separate(this_, 40, ptr(ptr(ptr(this_) + 8 * i) + 32), distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 48)))))",
+          "assumption_ids": [
+            "captures-outside"
+          ]
+        },
+        {
+          "precondition_id": "operations-so-far",
+          "statement": "At most 255 operations came before this one.",
+          "lean_expr": "ptr(this_) = null ∨ every(i, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → 0 ≤ i64(ptr(ptr(this_) + 8 * i) + 64) ∧ i64(ptr(ptr(this_) + 8 * i) + 64) ≤ 255 ∧ 0 ≤ i64(ptr(ptr(this_) + 8 * i) + 56) ∧ i64(ptr(ptr(this_) + 8 * i) + 56) ≤ 1000 * i64(ptr(ptr(this_) + 8 * i) + 64) ∧ (ptr(ptr(ptr(this_) + 8 * i) + 32) = null ∨ distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 40)) ≤ 8160))",
+          "assumption_ids": [
+            "operations-so-far"
+          ],
+          "confirms_only": true
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.CaptureLog.annotate:436128e834",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::CaptureLog::annotate",
+      "linkage_name": "_ZN12_GLOBAL__N_110CaptureLog8annotateERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+      "unit": "app/src/telemetry_digest.cpp",
+      "source_path": "app/src/telemetry_digest.cpp",
+      "start_line": 108,
+      "end_line": 112,
+      "preconditions": [
+        {
+          "precondition_id": "log-storage",
+          "statement": "this_ is live storage for one CaptureLog.",
+          "lean_expr": "writable(this_, 40) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "log-storage"
+          ]
+        },
+        {
+          "precondition_id": "log-list",
+          "statement": "The log is new, or it has 1 to 32 captures of which latest_ is the last.",
+          "lean_expr": "initialized(this_, 33) ∧ u8(this_ + 32) ≤ 1 ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∧ ptr(this_ + 24) = null ∧ u8(this_ + 32) = 0) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 8 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ separate(this_, 40, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ 256 ∧ ptr(ptr(this_ + 8) - 8) = ptr(this_ + 24)))",
+          "assumption_ids": [
+            "log-list"
+          ]
+        },
+        {
+          "precondition_id": "captures-live",
+          "statement": "Every capture in the log is a live object with a live label.",
+          "lean_expr": "ptr(this_) = null ∨ every(i, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → from_new(ptr(ptr(this_) + 8 * i)) ∧ writable(ptr(ptr(this_) + 8 * i), 72) ∧ aligned(ptr(ptr(this_) + 8 * i), 8) ∧ u64(ptr(ptr(this_) + 8 * i) + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(ptr(this_) + 8 * i)), u64(ptr(ptr(this_) + 8 * i) + 8) + 1) ∧ (ptr(ptr(ptr(this_) + 8 * i)) = ptr(ptr(this_) + 8 * i) + 16 ∨ from_new(ptr(ptr(ptr(this_) + 8 * i)))) ∧ initialized(ptr(ptr(this_) + 8 * i) + 32, 40))",
+          "assumption_ids": [
+            "captures-live"
+          ]
+        },
+        {
+          "precondition_id": "captures-notes",
+          "statement": "Every capture in the log has a sound list of notes.",
+          "lean_expr": "ptr(this_) = null ∨ every(i, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → ((ptr(ptr(ptr(this_) + 8 * i) + 32) = null ∧ ptr(ptr(ptr(this_) + 8 * i) + 32 + 8) = null ∧ ptr(ptr(ptr(this_) + 8 * i) + 32 + 16) = null) ∨ (from_new(ptr(ptr(ptr(this_) + 8 * i) + 32)) ∧ aligned(ptr(ptr(ptr(this_) + 8 * i) + 32), 8) ∧ aligned(ptr(ptr(ptr(this_) + 8 * i) + 32 + 8), 8) ∧ 0 ≤ distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 32 + 8)) ∧ distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 32 + 8)) ≤ distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 32 + 16)))))",
+          "assumption_ids": [
+            "captures-notes"
+          ]
+        },
+        {
+          "precondition_id": "captures-apart",
+          "statement": "No two captures in the log share memory.",
+          "lean_expr": "ptr(this_) = null ∨ every(i, 32, every(j, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) ∧ 8 * j < distance(ptr(this_), ptr(this_ + 8)) → (i = j ∨ (ptr(ptr(this_) + 8 * i) ≠ ptr(ptr(this_) + 8 * j) ∧ ptr(ptr(ptr(this_) + 8 * i)) ≠ ptr(ptr(ptr(this_) + 8 * j)) ∧ (ptr(ptr(ptr(this_) + 8 * i) + 32) = null ∨ ptr(ptr(ptr(this_) + 8 * i) + 32) ≠ ptr(ptr(ptr(this_) + 8 * j) + 32)))) ∧ ptr(ptr(ptr(this_) + 8 * i)) ≠ ptr(ptr(this_) + 8 * j) ∧ ptr(ptr(ptr(this_) + 8 * i) + 32) ≠ ptr(ptr(this_) + 8 * j) ∧ ptr(ptr(ptr(this_) + 8 * i)) ≠ ptr(ptr(ptr(this_) + 8 * j) + 32) ∧ ptr(ptr(this_) + 8 * i) ≠ ptr(this_) ∧ ptr(ptr(ptr(this_) + 8 * i)) ≠ ptr(this_) ∧ ptr(ptr(ptr(this_) + 8 * i) + 32) ≠ ptr(this_)))",
+          "assumption_ids": [
+            "captures-apart"
+          ]
+        },
+        {
+          "precondition_id": "captures-outside",
+          "statement": "No capture in the log lies in the log itself.",
+          "lean_expr": "ptr(this_) = null ∨ every(i, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → separate(this_, 40, ptr(ptr(this_) + 8 * i), 72) ∧ separate(this_, 40, ptr(ptr(ptr(this_) + 8 * i)), u64(ptr(ptr(this_) + 8 * i) + 8) + 1) ∧ (ptr(ptr(ptr(this_) + 8 * i) + 32) = null ∨ separate(this_, 40, ptr(ptr(ptr(this_) + 8 * i) + 32), distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 48)))))",
+          "assumption_ids": [
+            "captures-outside"
+          ]
+        },
+        {
+          "precondition_id": "operations-so-far",
+          "statement": "At most 255 operations came before this one.",
+          "lean_expr": "ptr(this_) = null ∨ every(i, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → 0 ≤ i64(ptr(ptr(this_) + 8 * i) + 64) ∧ i64(ptr(ptr(this_) + 8 * i) + 64) ≤ 255 ∧ 0 ≤ i64(ptr(ptr(this_) + 8 * i) + 56) ∧ i64(ptr(ptr(this_) + 8 * i) + 56) ≤ 1000 * i64(ptr(ptr(this_) + 8 * i) + 64) ∧ (ptr(ptr(ptr(this_) + 8 * i) + 32) = null ∨ distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 40)) ≤ 8160))",
+          "assumption_ids": [
+            "operations-so-far"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "capture-note",
+          "statement": "text is a live std::string of at most 3 MiB, apart from the log.",
+          "lean_expr": "aligned(text, 8) ∧ u64(text + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(text), u64(text + 8) + 1) ∧ u64(text + 8) ≤ 0x300000 ∧ separate(this_, 40, text, 32) ∧ separate(this_, 40, ptr(text), u64(text + 8) + 1)",
+          "assumption_ids": [
+            "capture-note"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "request-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.CaptureLog.CaptureLog:af8a7c3854",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::CaptureLog::CaptureLog",
+      "linkage_name": "_ZN12_GLOBAL__N_110CaptureLogC2Ev",
+      "unit": "app/src/telemetry_digest.cpp",
+      "source_path": "app/src/telemetry_digest.cpp",
+      "start_line": 84,
+      "end_line": 137,
+      "preconditions": [
+        {
+          "precondition_id": "log-storage",
+          "statement": "this_ is live storage for one CaptureLog.",
+          "lean_expr": "writable(this_, 40) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "log-storage"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.CaptureLog.-CaptureLog:4c1f61f016",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::CaptureLog::~CaptureLog",
+      "linkage_name": "_ZN12_GLOBAL__N_110CaptureLogD2Ev",
+      "unit": "app/src/telemetry_digest.cpp",
+      "source_path": "app/src/telemetry_digest.cpp",
+      "start_line": 84,
+      "end_line": 84,
+      "preconditions": [
+        {
+          "precondition_id": "log-storage",
+          "statement": "this_ is live storage for one CaptureLog.",
+          "lean_expr": "writable(this_, 40) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "log-storage"
+          ]
+        },
+        {
+          "precondition_id": "log-list",
+          "statement": "The log is new, or it has 1 to 32 captures of which latest_ is the last.",
+          "lean_expr": "initialized(this_, 33) ∧ u8(this_ + 32) ≤ 1 ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∧ ptr(this_ + 24) = null ∧ u8(this_ + 32) = 0) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 8 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ separate(this_, 40, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ 256 ∧ ptr(ptr(this_ + 8) - 8) = ptr(this_ + 24)))",
+          "assumption_ids": [
+            "log-list"
+          ]
+        },
+        {
+          "precondition_id": "captures-live",
+          "statement": "Every capture in the log is a live object with a live label.",
+          "lean_expr": "ptr(this_) = null ∨ every(i, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → from_new(ptr(ptr(this_) + 8 * i)) ∧ writable(ptr(ptr(this_) + 8 * i), 72) ∧ aligned(ptr(ptr(this_) + 8 * i), 8) ∧ u64(ptr(ptr(this_) + 8 * i) + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(ptr(this_) + 8 * i)), u64(ptr(ptr(this_) + 8 * i) + 8) + 1) ∧ (ptr(ptr(ptr(this_) + 8 * i)) = ptr(ptr(this_) + 8 * i) + 16 ∨ from_new(ptr(ptr(ptr(this_) + 8 * i)))) ∧ initialized(ptr(ptr(this_) + 8 * i) + 32, 40))",
+          "assumption_ids": [
+            "captures-live"
+          ]
+        },
+        {
+          "precondition_id": "captures-notes",
+          "statement": "Every capture in the log has a sound list of notes.",
+          "lean_expr": "ptr(this_) = null ∨ every(i, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → ((ptr(ptr(ptr(this_) + 8 * i) + 32) = null ∧ ptr(ptr(ptr(this_) + 8 * i) + 32 + 8) = null ∧ ptr(ptr(ptr(this_) + 8 * i) + 32 + 16) = null) ∨ (from_new(ptr(ptr(ptr(this_) + 8 * i) + 32)) ∧ aligned(ptr(ptr(ptr(this_) + 8 * i) + 32), 8) ∧ aligned(ptr(ptr(ptr(this_) + 8 * i) + 32 + 8), 8) ∧ 0 ≤ distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 32 + 8)) ∧ distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 32 + 8)) ≤ distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 32 + 16)))))",
+          "assumption_ids": [
+            "captures-notes"
+          ]
+        },
+        {
+          "precondition_id": "captures-apart",
+          "statement": "No two captures in the log share memory.",
+          "lean_expr": "ptr(this_) = null ∨ every(i, 32, every(j, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) ∧ 8 * j < distance(ptr(this_), ptr(this_ + 8)) → (i = j ∨ (ptr(ptr(this_) + 8 * i) ≠ ptr(ptr(this_) + 8 * j) ∧ ptr(ptr(ptr(this_) + 8 * i)) ≠ ptr(ptr(ptr(this_) + 8 * j)) ∧ (ptr(ptr(ptr(this_) + 8 * i) + 32) = null ∨ ptr(ptr(ptr(this_) + 8 * i) + 32) ≠ ptr(ptr(ptr(this_) + 8 * j) + 32)))) ∧ ptr(ptr(ptr(this_) + 8 * i)) ≠ ptr(ptr(this_) + 8 * j) ∧ ptr(ptr(ptr(this_) + 8 * i) + 32) ≠ ptr(ptr(this_) + 8 * j) ∧ ptr(ptr(ptr(this_) + 8 * i)) ≠ ptr(ptr(ptr(this_) + 8 * j) + 32) ∧ ptr(ptr(this_) + 8 * i) ≠ ptr(this_) ∧ ptr(ptr(ptr(this_) + 8 * i)) ≠ ptr(this_) ∧ ptr(ptr(ptr(this_) + 8 * i) + 32) ≠ ptr(this_)))",
+          "assumption_ids": [
+            "captures-apart"
+          ]
+        },
+        {
+          "precondition_id": "captures-outside",
+          "statement": "No capture in the log lies in the log itself.",
+          "lean_expr": "ptr(this_) = null ∨ every(i, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → separate(this_, 40, ptr(ptr(this_) + 8 * i), 72) ∧ separate(this_, 40, ptr(ptr(ptr(this_) + 8 * i)), u64(ptr(ptr(this_) + 8 * i) + 8) + 1) ∧ (ptr(ptr(ptr(this_) + 8 * i) + 32) = null ∨ separate(this_, 40, ptr(ptr(ptr(this_) + 8 * i) + 32), distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 48)))))",
+          "assumption_ids": [
+            "captures-outside"
+          ]
+        },
+        {
+          "precondition_id": "operations-done",
+          "statement": "At most 256 operations came before.",
+          "lean_expr": "ptr(this_) = null ∨ every(i, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → 0 ≤ i64(ptr(ptr(this_) + 8 * i) + 64) ∧ i64(ptr(ptr(this_) + 8 * i) + 64) ≤ 256 ∧ 0 ≤ i64(ptr(ptr(this_) + 8 * i) + 56) ∧ i64(ptr(ptr(this_) + 8 * i) + 56) ≤ 1000 * i64(ptr(ptr(this_) + 8 * i) + 64) ∧ (ptr(ptr(ptr(this_) + 8 * i) + 32) = null ∨ distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 40)) ≤ 8192))",
+          "assumption_ids": [
+            "operations-done"
+          ],
+          "confirms_only": true
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.bucket_for:d7016c3047",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::bucket_for",
+      "linkage_name": "_ZN12_GLOBAL__N_110bucket_forEi",
+      "unit": "app/src/telemetry_digest.cpp",
+      "source_path": "app/src/telemetry_digest.cpp",
+      "start_line": 28,
+      "end_line": 32,
+      "preconditions": [
+        {
+          "precondition_id": "frame-time",
+          "statement": "frame_ms is from 0 to 1000.",
+          "lean_expr": "0 ≤ frame_ms.toInt ∧ frame_ms.toInt ≤ 1000",
+          "assumption_ids": [
+            "frame-time"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.mark_ticks:064d9ae5fe",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::mark_ticks",
+      "linkage_name": "_ZN12_GLOBAL__N_110mark_ticksEii",
+      "unit": "app/src/telemetry_digest.cpp",
+      "source_path": "app/src/telemetry_digest.cpp",
+      "start_line": 60,
+      "end_line": 61,
+      "preconditions": [
+        {
+          "precondition_id": "mark-micros",
+          "statement": "micros is from 0 to 999999.",
+          "lean_expr": "0 ≤ micros.toInt ∧ micros.toInt ≤ 999999",
+          "assumption_ids": [
+            "mark-micros"
+          ]
+        },
+        {
+          "precondition_id": "mark-seconds",
+          "statement": "seconds is from 0 to 65535.",
+          "lean_expr": "0 ≤ seconds.toInt ∧ seconds.toInt ≤ 65535",
+          "assumption_ids": [
+            "mark-seconds"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.place_marks:e4a3d7d941",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::place_marks",
+      "linkage_name": "_ZN12_GLOBAL__N_111place_marksERKN8nlohmann4jsonE",
+      "unit": "app/src/telemetry_digest.cpp",
+      "source_path": "app/src/telemetry_digest.cpp",
+      "start_line": 153,
+      "end_line": 168,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one JSON value.",
+          "lean_expr": "writable(agg_result, 136) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "json-result"
+          ]
+        },
+        {
+          "precondition_id": "mark-list",
+          "statement": "marks is a live JSON array of 1 to 128 entries.",
+          "lean_expr": "readable(marks, 136) ∧ aligned(marks, 8) ∧ initialized(marks, 4) ∧ initialized(marks + 8, 24) ∧ u32(marks) = 2 ∧ 136 ≤ distance(ptr(marks + 64), ptr(marks + 72)) ∧ distance(ptr(marks + 64), ptr(marks + 72)) ≤ 17408 ∧ every(i, 128, 136 * i < distance(ptr(marks + 64), ptr(marks + 72)) → readable(ptr(marks + 64) + 136 * i, 136) ∧ aligned(ptr(marks + 64) + 136 * i, 8) ∧ initialized(ptr(marks + 64) + 136 * i, 4) ∧ initialized(ptr(marks + 64) + 136 * i + 8, 24) ∧ u32(ptr(marks + 64) + 136 * i) ≤ 7)",
+          "assumption_ids": [
+            "mark-list"
+          ]
+        },
+        {
+          "precondition_id": "marks-result",
+          "statement": "marks does not overlap the result.",
+          "lean_expr": "separate(agg_result, 136, marks, 136)",
+          "assumption_ids": [
+            "marks-result"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.read_frames:26d78fc9d5",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::read_frames",
+      "linkage_name": "_ZN12_GLOBAL__N_111read_framesERKN8nlohmann4jsonE",
+      "unit": "app/src/telemetry_digest.cpp",
+      "source_path": "app/src/telemetry_digest.cpp",
+      "start_line": 140,
+      "end_line": 151,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one std::vector<int>.",
+          "lean_expr": "writable(agg_result, 24) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "list-result"
+          ]
+        },
+        {
+          "precondition_id": "frames-body",
+          "statement": "body is a live JSON object.",
+          "lean_expr": "readable(body, 136) ∧ aligned(body, 8) ∧ initialized(body, 4) ∧ initialized(body + 8, 24) ∧ u32(body) = 1",
+          "assumption_ids": [
+            "frames-body"
+          ]
+        },
+        {
+          "precondition_id": "frames-body-apart",
+          "statement": "body does not overlap the result.",
+          "lean_expr": "separate(agg_result, 24, body, 136)",
+          "assumption_ids": [
+            "frames-body-apart"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.bucket_upper:3b4c526535",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::bucket_upper",
+      "linkage_name": "_ZN12_GLOBAL__N_112bucket_upperEm",
+      "unit": "app/src/telemetry_digest.cpp",
+      "source_path": "app/src/telemetry_digest.cpp",
+      "start_line": 43,
+      "end_line": 44,
+      "preconditions": [
+        {
+          "precondition_id": "counted-bucket",
+          "statement": "bucket is from 0 to 12.",
+          "lean_expr": "0 ≤ bucket.toNat ∧ bucket.toNat ≤ 12",
+          "assumption_ids": [
+            "counted-bucket"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.count_frames:cfa5c45a6e",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::count_frames",
+      "linkage_name": "_ZN12_GLOBAL__N_112count_framesERKSt6vectorIiSaIiEE",
+      "unit": "app/src/telemetry_digest.cpp",
+      "source_path": "app/src/telemetry_digest.cpp",
+      "start_line": 34,
+      "end_line": 40,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one FrameHistogram.",
+          "lean_expr": "writable(agg_result, 112) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "histogram-result"
+          ]
+        },
+        {
+          "precondition_id": "frame-list",
+          "statement": "frames is empty or has at most 1024 entries from 0 to 1000.",
+          "lean_expr": "(readable(frames, 24) ∧ aligned(frames, 8) ∧ initialized(frames, 24) ∧ ptr(frames) = null ∧ ptr(frames + 8) = null ∧ ptr(frames + 16) = null) ∨ (readable(frames, 24) ∧ aligned(frames, 8) ∧ initialized(frames, 24) ∧ aligned(ptr(frames), 4) ∧ aligned(ptr(frames + 8), 4) ∧ 4 ≤ distance(ptr(frames), ptr(frames + 8)) ∧ distance(ptr(frames), ptr(frames + 8)) ≤ 4096 ∧ plain(ptr(frames), distance(ptr(frames), ptr(frames + 8))) ∧ every(i, 1024, 4 * i < distance(ptr(frames), ptr(frames + 8)) → 0 ≤ i32(ptr(frames) + 4 * i) ∧ i32(ptr(frames) + 4 * i) ≤ 1000))",
+          "assumption_ids": [
+            "frame-list"
+          ]
+        },
+        {
+          "precondition_id": "frames-histogram-apart",
+          "statement": "frames and its entries do not overlap the result.",
+          "lean_expr": "separate(agg_result, 112, frames, 24) ∧ (ptr(frames) = null ∨ separate(agg_result, 112, ptr(frames), distance(ptr(frames), ptr(frames + 8))))",
+          "assumption_ids": [
+            "frames-histogram-apart"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.source_index:1dcc98c2df",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::source_index",
+      "linkage_name": "_ZN12_GLOBAL__N_112source_indexEmmm",
+      "unit": "app/src/telemetry_digest.cpp",
+      "source_path": "app/src/telemetry_digest.cpp",
+      "start_line": 64,
+      "end_line": 65,
+      "preconditions": [
+        {
+          "precondition_id": "line-position",
+          "statement": "column is below columns, columns is at most 128 and count is from 1 to 1024.",
+          "lean_expr": "column.toNat < columns.toNat ∧ 1 ≤ columns.toNat ∧ columns.toNat ≤ 128 ∧ 1 ≤ count.toNat ∧ count.toNat ≤ 1024",
+          "assumption_ids": [
+            "line-position"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.tick_fraction:9ae2031341",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::tick_fraction",
+      "linkage_name": "_ZN12_GLOBAL__N_113tick_fractionEi",
+      "unit": "app/src/telemetry_digest.cpp",
+      "source_path": "app/src/telemetry_digest.cpp",
+      "start_line": 56,
+      "end_line": 57,
+      "preconditions": [
+        {
+          "precondition_id": "mark-micros",
+          "statement": "micros is from 0 to 999999.",
+          "lean_expr": "0 ≤ micros.toInt ∧ micros.toInt ≤ 999999",
+          "assumption_ids": [
+            "mark-micros"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.FrameHistogram.FrameHistogram:8371bab9dc",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::FrameHistogram::FrameHistogram",
+      "linkage_name": "_ZN12_GLOBAL__N_114FrameHistogramC2Ev",
+      "unit": "app/src/telemetry_digest.cpp",
+      "source_path": "app/src/telemetry_digest.cpp",
+      "start_line": 23,
+      "end_line": 25,
+      "preconditions": [
+        {
+          "precondition_id": "new-histogram",
+          "statement": "this_ has aligned storage for one FrameHistogram.",
+          "lean_expr": "writable(this_, 112) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "new-histogram"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.replay_captures:ed2b8b7852",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::replay_captures",
+      "linkage_name": "_ZN12_GLOBAL__N_115replay_capturesERKN8nlohmann4jsonE",
+      "unit": "app/src/telemetry_digest.cpp",
+      "source_path": "app/src/telemetry_digest.cpp",
+      "start_line": 170,
+      "end_line": 185,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one JSON value.",
+          "lean_expr": "writable(agg_result, 136) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "json-result"
+          ]
+        },
+        {
+          "precondition_id": "capture-list",
+          "statement": "ops is a live JSON array of 1 to 256 entries.",
+          "lean_expr": "readable(ops, 136) ∧ aligned(ops, 8) ∧ initialized(ops, 4) ∧ initialized(ops + 8, 24) ∧ u32(ops) = 2 ∧ 136 ≤ distance(ptr(ops + 64), ptr(ops + 72)) ∧ distance(ptr(ops + 64), ptr(ops + 72)) ≤ 34816 ∧ every(i, 256, 136 * i < distance(ptr(ops + 64), ptr(ops + 72)) → readable(ptr(ops + 64) + 136 * i, 136) ∧ aligned(ptr(ops + 64) + 136 * i, 8) ∧ initialized(ptr(ops + 64) + 136 * i, 4) ∧ initialized(ptr(ops + 64) + 136 * i + 8, 24) ∧ u32(ptr(ops + 64) + 136 * i) ≤ 7)",
+          "assumption_ids": [
+            "capture-list"
+          ]
+        },
+        {
+          "precondition_id": "ops-result",
+          "statement": "ops does not overlap the result.",
+          "lean_expr": "separate(agg_result, 136, ops, 136)",
+          "assumption_ids": [
+            "ops-result"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.frame_percentile:2f939ef721",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::frame_percentile",
+      "linkage_name": "_ZN12_GLOBAL__N_116frame_percentileERKNS_14FrameHistogramEm",
+      "unit": "app/src/telemetry_digest.cpp",
+      "source_path": "app/src/telemetry_digest.cpp",
+      "start_line": 47,
+      "end_line": 54,
+      "preconditions": [
+        {
+          "precondition_id": "counted-frames",
+          "statement": "The 13 counts add up to the total, which is at most 1024.",
+          "lean_expr": "readable(histogram, 112) ∧ aligned(histogram, 8) ∧ plain(histogram, 112) ∧ u64(histogram) + u64(histogram + 8) + u64(histogram + 16) + u64(histogram + 24) + u64(histogram + 32) + u64(histogram + 40) + u64(histogram + 48) + u64(histogram + 56) + u64(histogram + 64) + u64(histogram + 72) + u64(histogram + 80) + u64(histogram + 88) + u64(histogram + 96) = u64(histogram + 104) ∧ u64(histogram + 104) ≤ 1024",
+          "assumption_ids": [
+            "counted-frames"
+          ]
+        },
+        {
+          "precondition_id": "wanted-percent",
+          "statement": "percent is 50, 95 or 99.",
+          "lean_expr": "percent.toNat = 50 ∨ percent.toNat = 95 ∨ percent.toNat = 99",
+          "assumption_ids": [
+            "wanted-percent"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.Capture.Capture:1590c79253",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::Capture::Capture",
+      "linkage_name": "_ZN12_GLOBAL__N_17CaptureC2Ev",
+      "unit": "app/src/telemetry_digest.cpp",
+      "source_path": "app/src/telemetry_digest.cpp",
+      "start_line": 77,
+      "end_line": 81,
+      "preconditions": [
+        {
+          "precondition_id": "new-capture",
+          "statement": "this_ has aligned storage for one Capture.",
+          "lean_expr": "writable(this_, 72) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "new-capture"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.Capture.-Capture:18d607e75c",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::Capture::~Capture",
+      "linkage_name": "_ZN12_GLOBAL__N_17CaptureD2Ev",
+      "unit": "app/src/telemetry_digest.cpp",
+      "source_path": "app/src/telemetry_digest.cpp",
+      "start_line": 77,
+      "end_line": 77,
+      "preconditions": [
+        {
+          "precondition_id": "ended-capture",
+          "statement": "this_ is live storage for one Capture.",
+          "lean_expr": "writable(this_, 72) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "ended-capture"
+          ]
+        },
+        {
+          "precondition_id": "capture-content",
+          "statement": "The label and the list of notes are sound.",
+          "lean_expr": "u64(this_ + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(this_), u64(this_ + 8) + 1) ∧ (ptr(this_) = this_ + 16 ∨ from_new(ptr(this_))) ∧ u64(this_ + 8) ≤ 0x300000 ∧ initialized(this_ + 32, 40) ∧ ((ptr(this_ + 32) = null ∧ ptr(this_ + 32 + 8) = null ∧ ptr(this_ + 32 + 16) = null) ∨ (from_new(ptr(this_ + 32)) ∧ aligned(ptr(this_ + 32), 8) ∧ aligned(ptr(this_ + 32 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 32), ptr(this_ + 32 + 8)) ∧ distance(ptr(this_ + 32), ptr(this_ + 32 + 8)) ≤ distance(ptr(this_ + 32), ptr(this_ + 32 + 16)))) ∧ (ptr(this_ + 32) = null ∨ (distance(ptr(this_ + 32), ptr(this_ + 40)) ≤ 8192 ∧ every(i, 256, 32 * i < distance(ptr(this_ + 32), ptr(this_ + 40)) → u64(ptr(this_ + 32) + 32 * i + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(this_ + 32) + 32 * i), u64(ptr(this_ + 32) + 32 * i + 8) + 1))))",
+          "assumption_ids": [
+            "capture-content"
+          ],
+          "confirms_only": true
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.sparkline:22d76482f0",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::sparkline",
+      "linkage_name": "_ZN12_GLOBAL__N_19sparklineERKSt6vectorIiSaIiEEm",
+      "unit": "app/src/telemetry_digest.cpp",
+      "source_path": "app/src/telemetry_digest.cpp",
+      "start_line": 68,
+      "end_line": 75,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one std::vector<int>.",
+          "lean_expr": "writable(agg_result, 24) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "list-result"
+          ]
+        },
+        {
+          "precondition_id": "frames-to-draw",
+          "statement": "frames has 1 to 1024 entries from 0 to 1000.",
+          "lean_expr": "readable(frames, 24) ∧ aligned(frames, 8) ∧ initialized(frames, 24) ∧ aligned(ptr(frames), 4) ∧ aligned(ptr(frames + 8), 4) ∧ 4 ≤ distance(ptr(frames), ptr(frames + 8)) ∧ distance(ptr(frames), ptr(frames + 8)) ≤ 4096 ∧ plain(ptr(frames), distance(ptr(frames), ptr(frames + 8))) ∧ every(i, 1024, 4 * i < distance(ptr(frames), ptr(frames + 8)) → 0 ≤ i32(ptr(frames) + 4 * i) ∧ i32(ptr(frames) + 4 * i) ≤ 1000)",
+          "assumption_ids": [
+            "frames-to-draw"
+          ]
+        },
+        {
+          "precondition_id": "frames-line-apart",
+          "statement": "frames and its entries do not overlap the result.",
+          "lean_expr": "separate(agg_result, 24, frames, 24) ∧ separate(agg_result, 24, ptr(frames), distance(ptr(frames), ptr(frames + 8)))",
+          "assumption_ids": [
+            "frames-line-apart"
+          ]
+        },
+        {
+          "precondition_id": "line-width",
+          "statement": "columns is from 1 to 128.",
+          "lean_expr": "1 ≤ columns.toNat ∧ columns.toNat ≤ 128",
+          "assumption_ids": [
+            "line-width"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "request-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.digest_telemetry:e164134cba",
+      "role": "entry",
+      "qualified_name": "camera::digest_telemetry",
+      "linkage_name": "_ZN6camera16digest_telemetryERKN8nlohmann4jsonE",
+      "source_path": "app/src/telemetry_digest.cpp",
+      "start_line": 191,
+      "end_line": 211,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one JSON value.",
+          "lean_expr": "writable(agg_result, 136) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "json-result"
+          ]
+        },
+        {
+          "precondition_id": "body-object",
+          "statement": "body is a live JSON object apart from the result.",
+          "lean_expr": "readable(body, 136) ∧ aligned(body, 8) ∧ initialized(body, 4) ∧ initialized(body + 8, 24) ∧ u32(body) = 1 ∧ separate(agg_result, 136, body, 136)",
+          "assumption_ids": [
+            "digest-body"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.CaptureLog.summary:a973186144",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::CaptureLog::summary",
+      "linkage_name": "_ZNK12_GLOBAL__N_110CaptureLog7summaryEv",
+      "unit": "app/src/telemetry_digest.cpp",
+      "source_path": "app/src/telemetry_digest.cpp",
+      "start_line": 121,
+      "end_line": 132,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one JSON value.",
+          "lean_expr": "writable(agg_result, 136) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "json-result"
+          ]
+        },
+        {
+          "precondition_id": "log-storage",
+          "statement": "this_ is live storage for one CaptureLog.",
+          "lean_expr": "writable(this_, 40) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "log-storage"
+          ]
+        },
+        {
+          "precondition_id": "log-list",
+          "statement": "The log is new, or it has 1 to 32 captures of which latest_ is the last.",
+          "lean_expr": "initialized(this_, 33) ∧ u8(this_ + 32) ≤ 1 ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∧ ptr(this_ + 24) = null ∧ u8(this_ + 32) = 0) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 8 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ separate(this_, 40, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ 256 ∧ ptr(ptr(this_ + 8) - 8) = ptr(this_ + 24)))",
+          "assumption_ids": [
+            "log-list"
+          ]
+        },
+        {
+          "precondition_id": "captures-live",
+          "statement": "Every capture in the log is a live object with a live label.",
+          "lean_expr": "ptr(this_) = null ∨ every(i, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → from_new(ptr(ptr(this_) + 8 * i)) ∧ writable(ptr(ptr(this_) + 8 * i), 72) ∧ aligned(ptr(ptr(this_) + 8 * i), 8) ∧ u64(ptr(ptr(this_) + 8 * i) + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(ptr(this_) + 8 * i)), u64(ptr(ptr(this_) + 8 * i) + 8) + 1) ∧ (ptr(ptr(ptr(this_) + 8 * i)) = ptr(ptr(this_) + 8 * i) + 16 ∨ from_new(ptr(ptr(ptr(this_) + 8 * i)))) ∧ initialized(ptr(ptr(this_) + 8 * i) + 32, 40))",
+          "assumption_ids": [
+            "captures-live"
+          ]
+        },
+        {
+          "precondition_id": "captures-notes",
+          "statement": "Every capture in the log has a sound list of notes.",
+          "lean_expr": "ptr(this_) = null ∨ every(i, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → ((ptr(ptr(ptr(this_) + 8 * i) + 32) = null ∧ ptr(ptr(ptr(this_) + 8 * i) + 32 + 8) = null ∧ ptr(ptr(ptr(this_) + 8 * i) + 32 + 16) = null) ∨ (from_new(ptr(ptr(ptr(this_) + 8 * i) + 32)) ∧ aligned(ptr(ptr(ptr(this_) + 8 * i) + 32), 8) ∧ aligned(ptr(ptr(ptr(this_) + 8 * i) + 32 + 8), 8) ∧ 0 ≤ distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 32 + 8)) ∧ distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 32 + 8)) ≤ distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 32 + 16)))))",
+          "assumption_ids": [
+            "captures-notes"
+          ]
+        },
+        {
+          "precondition_id": "captures-apart",
+          "statement": "No two captures in the log share memory.",
+          "lean_expr": "ptr(this_) = null ∨ every(i, 32, every(j, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) ∧ 8 * j < distance(ptr(this_), ptr(this_ + 8)) → (i = j ∨ (ptr(ptr(this_) + 8 * i) ≠ ptr(ptr(this_) + 8 * j) ∧ ptr(ptr(ptr(this_) + 8 * i)) ≠ ptr(ptr(ptr(this_) + 8 * j)) ∧ (ptr(ptr(ptr(this_) + 8 * i) + 32) = null ∨ ptr(ptr(ptr(this_) + 8 * i) + 32) ≠ ptr(ptr(ptr(this_) + 8 * j) + 32)))) ∧ ptr(ptr(ptr(this_) + 8 * i)) ≠ ptr(ptr(this_) + 8 * j) ∧ ptr(ptr(ptr(this_) + 8 * i) + 32) ≠ ptr(ptr(this_) + 8 * j) ∧ ptr(ptr(ptr(this_) + 8 * i)) ≠ ptr(ptr(ptr(this_) + 8 * j) + 32) ∧ ptr(ptr(this_) + 8 * i) ≠ ptr(this_) ∧ ptr(ptr(ptr(this_) + 8 * i)) ≠ ptr(this_) ∧ ptr(ptr(ptr(this_) + 8 * i) + 32) ≠ ptr(this_)))",
+          "assumption_ids": [
+            "captures-apart"
+          ]
+        },
+        {
+          "precondition_id": "captures-outside",
+          "statement": "No capture in the log lies in the log itself.",
+          "lean_expr": "ptr(this_) = null ∨ every(i, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → separate(this_, 40, ptr(ptr(this_) + 8 * i), 72) ∧ separate(this_, 40, ptr(ptr(ptr(this_) + 8 * i)), u64(ptr(ptr(this_) + 8 * i) + 8) + 1) ∧ (ptr(ptr(ptr(this_) + 8 * i) + 32) = null ∨ separate(this_, 40, ptr(ptr(ptr(this_) + 8 * i) + 32), distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 48)))))",
+          "assumption_ids": [
+            "captures-outside"
+          ]
+        },
+        {
+          "precondition_id": "operations-done",
+          "statement": "At most 256 operations came before.",
+          "lean_expr": "ptr(this_) = null ∨ every(i, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → 0 ≤ i64(ptr(ptr(this_) + 8 * i) + 64) ∧ i64(ptr(ptr(this_) + 8 * i) + 64) ≤ 256 ∧ 0 ≤ i64(ptr(ptr(this_) + 8 * i) + 56) ∧ i64(ptr(ptr(this_) + 8 * i) + 56) ≤ 1000 * i64(ptr(ptr(this_) + 8 * i) + 64) ∧ (ptr(ptr(ptr(this_) + 8 * i) + 32) = null ∨ distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 40)) ≤ 8192))",
+          "assumption_ids": [
+            "operations-done"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "log-result",
+          "statement": "this_ does not overlap the result.",
+          "lean_expr": "separate(agg_result, 136, this_, 40)",
+          "assumption_ids": [
+            "log-result"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.place_marks.-unnamed-.operator-std.pair-int-std.__cxx11.basic_string-char-std.char_traits-char-std:2cfa498f10",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::place_marks::(unnamed)::operator()<std::pair<int, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > >, std::pair<int, std::__cxx11::basic_string<char, std::char_traits<char>, std::allocator<char> > > >",
+      "linkage_name": "_ZZN12_GLOBAL__N_111place_marksERKN8nlohmann4jsonEENK3$_0clISt4pairIiNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEESD_EEDaRKT_RKT0_",
+      "unit": "app/src/telemetry_digest.cpp",
+      "source_path": "app/src/telemetry_digest.cpp",
+      "start_line": 160,
+      "end_line": 160,
+      "preconditions": [
+        {
+          "precondition_id": "compared-marks",
+          "statement": "a and b are live pairs with a tick count that is not negative.",
+          "lean_expr": "readable(this_, 1) ∧ readable(a, 40) ∧ aligned(a, 8) ∧ initialized(a, 4) ∧ 0 ≤ i32(a) ∧ readable(b, 40) ∧ aligned(b, 8) ∧ initialized(b, 4) ∧ 0 ≤ i32(b)",
+          "assumption_ids": [
+            "compared-marks"
+          ]
+        }
+      ]
+    }
+  ],
+  "interfaces": [
+    {
+      "interface_id": "telemetry-digest-request",
+      "description": "A request to POST /api/telemetry/digest on the server's HTTPS port 8443. Its handler in app/src/studio_routes.cpp parses the body as a JSON object and passes it to digest_telemetry. The client chooses the body. No login is needed.",
+      "calls": []
+    }
+  ],
+  "assumptions": [
+    {
+      "assumption_id": "json-result",
+      "kind": "caller_obligation",
+      "statement": "The returned JSON value of 136 bytes is built in live, aligned storage that the compiler reserves in the caller for this one result.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(agg_result, 136) ∧ aligned(agg_result, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/telemetry_digest.cpp: the callers of CaptureLog::summary, camera::digest_telemetry, place_marks, replay_captures"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111place_marksERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
+          "sha256": "44dc09c0d97bd76681d1463ca106de7af8b6d2209d639f0b25d869b77674e858"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_115replay_capturesERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
+          "sha256": "7c83abb92f7e5e2d9d894392672c0ab2bf61d15665d100cabf002287d7142c1b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera16digest_telemetryERKN8nlohmann4jsonE",
+          "sha256": "144642e19114aef56cc65d953a2f548f7f466bb6c8465542501d240a5d798c95"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_110CaptureLog7summaryEv@app/src/telemetry_digest.cpp",
+          "sha256": "eab064cccb21f4d562134dc8aef8a7146836a5c794c8ba629376b9594d20915e"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111place_marksERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
+          "sha256": "871c9e6aff0bdd1b73bdbdc0fb33eeeb659d21e3795321ff5acbbaef3ab95e36"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115replay_capturesERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
+          "sha256": "b47349cfbb7e93d158a66b4759e3709bcb521a01699dd929f52397454c1a6935"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera16digest_telemetryERKN8nlohmann4jsonE",
+          "sha256": "e814e147ba324f3e7ce4947e61b2537b5c579dad9be1a9d13a81512f37d141f9"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_110CaptureLog7summaryEv@app/src/telemetry_digest.cpp",
+          "sha256": "0cbab11027ab5cbad6490f7ce7697a2de334e52179a59c5d275a775cd7bcca7f"
+        }
+      ]
+    },
+    {
+      "assumption_id": "list-result",
+      "kind": "caller_obligation",
+      "statement": "The returned std::vector<int> of 24 bytes is built in live, aligned storage that the compiler reserves in the caller for this one result.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(agg_result, 24) ∧ aligned(agg_result, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/telemetry_digest.cpp: the callers of read_frames, sparkline"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111read_framesERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
+          "sha256": "d95e44e30230c509355d0bb46f591225538769f30805b8ff65571d8a05491610"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19sparklineERKSt6vectorIiSaIiEEm@app/src/telemetry_digest.cpp",
+          "sha256": "b958cad45765f85a3a4927843f93c41c01f7b3b0cc1e95b7a74b18397e1a5dff"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111read_framesERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
+          "sha256": "a7cc580c4d3d9cf3a50ceb54c7d3b608e008204ca3dd3343b3a28b4ef4221a3e"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19sparklineERKSt6vectorIiSaIiEEm@app/src/telemetry_digest.cpp",
+          "sha256": "52e7af952e199c9c5010489c2e378eaca4321ec2c4be3e5c26336305ebe227e8"
+        }
+      ]
+    },
+    {
+      "assumption_id": "histogram-result",
+      "kind": "caller_obligation",
+      "statement": "The returned FrameHistogram of 112 bytes is built in live, aligned storage that the compiler reserves in the caller for this one result.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(agg_result, 112) ∧ aligned(agg_result, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/telemetry_digest.cpp: the callers of count_frames"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112count_framesERKSt6vectorIiSaIiEE@app/src/telemetry_digest.cpp",
+          "sha256": "e7be9a5125d326d08ff0290abd7482035d92d2343487811f2fc86ddda883b56d"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112count_framesERKSt6vectorIiSaIiEE@app/src/telemetry_digest.cpp",
+          "sha256": "522039e200e346803c60037291a3ac85aec397d4a9fb5c20e5ed6d7ecadd3936"
+        }
+      ]
+    },
+    {
+      "assumption_id": "digest-body",
+      "kind": "caller_obligation",
+      "statement": "body is a live JSON object that does not overlap the result. The analysed build keeps a JSON value in 136 bytes, starting with its type, where 1 is an object and 2 an array. The handler passes the value that parse_json_object made from the request body, which throws for anything but an object. The client chooses all of its members, their types and their values. The test program passes constant objects. The value is valid inside as well, which no expression can say.",
+      "guarantor": "caller",
+      "guarantor_detail": "The telemetry digest handler and the test program",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(body, 136) ∧ aligned(body, 8) ∧ initialized(body, 4) ∧ initialized(body + 8, 24) ∧ u32(body) = 1 ∧ separate(agg_result, 136, body, 136)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/studio_routes.cpp: register_studio_routes, parse_json_object",
+        "app/src/camera_tools_test.cpp: main",
+        "third_party/studio_compat/nlohmann/json.hpp: class json"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera16digest_telemetryERKN8nlohmann4jsonE",
+          "sha256": "144642e19114aef56cc65d953a2f548f7f466bb6c8465542501d240a5d798c95"
+        }
+      ]
+    },
+    {
+      "assumption_id": "frames-body",
+      "kind": "caller_obligation",
+      "statement": "body is the live JSON object that digest_telemetry was given. The analysed build keeps a JSON value in 136 bytes, starting with its type, where 1 is an object and 2 an array. The value is valid inside as well, which no expression can say.",
+      "guarantor": "caller",
+      "guarantor_detail": "digest_telemetry",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(body, 136) ∧ aligned(body, 8) ∧ initialized(body, 4) ∧ initialized(body + 8, 24) ∧ u32(body) = 1",
+      "origin": "model",
+      "source_refs": [
+        "app/src/telemetry_digest.cpp: digest_telemetry",
+        "app/src/studio_routes.cpp: parse_json_object",
+        "third_party/studio_compat/nlohmann/json.hpp: class json"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111read_framesERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
+          "sha256": "d95e44e30230c509355d0bb46f591225538769f30805b8ff65571d8a05491610"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera16digest_telemetryERKN8nlohmann4jsonE",
+          "sha256": "144642e19114aef56cc65d953a2f548f7f466bb6c8465542501d240a5d798c95"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111read_framesERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
+          "sha256": "a7cc580c4d3d9cf3a50ceb54c7d3b608e008204ca3dd3343b3a28b4ef4221a3e"
+        }
+      ]
+    },
+    {
+      "assumption_id": "frames-body-apart",
+      "kind": "caller_obligation",
+      "statement": "body does not overlap the storage for the returned list, which the compiler reserves for this one call.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "separate(agg_result, 24, body, 136)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/telemetry_digest.cpp: digest_telemetry"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111read_framesERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
+          "sha256": "d95e44e30230c509355d0bb46f591225538769f30805b8ff65571d8a05491610"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111read_framesERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
+          "sha256": "a7cc580c4d3d9cf3a50ceb54c7d3b608e008204ca3dd3343b3a28b4ef4221a3e"
+        }
+      ]
+    },
+    {
+      "assumption_id": "frame-time",
+      "kind": "caller_obligation",
+      "statement": "frame_ms is from 0 to 1000. read_frames limits every number of the client's list to that range, and count_frames passes them on.",
+      "guarantor": "caller",
+      "guarantor_detail": "digest_telemetry, read_frames and count_frames",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ frame_ms.toInt ∧ frame_ms.toInt ≤ 1000",
+      "origin": "model",
+      "source_refs": [
+        "app/src/telemetry_digest.cpp: read_frames, digest_telemetry, count_frames",
+        "app/src/telemetry_digest.hpp: kMaxFrameMs",
+        "app/src/json_fields.hpp: clamped_item"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110bucket_forEi@app/src/telemetry_digest.cpp",
+          "sha256": "b9f5587051a73c482534d63aeea9ee87e04c8d2ece936914616ccdfb70e8b199"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112count_framesERKSt6vectorIiSaIiEE@app/src/telemetry_digest.cpp",
+          "sha256": "e7be9a5125d326d08ff0290abd7482035d92d2343487811f2fc86ddda883b56d"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111read_framesERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
+          "sha256": "a7cc580c4d3d9cf3a50ceb54c7d3b608e008204ca3dd3343b3a28b4ef4221a3e"
+        }
+      ]
+    },
+    {
+      "assumption_id": "frame-list",
+      "kind": "caller_obligation",
+      "statement": "frames is the live std::vector<int> of digest_telemetry. It has no memory, or it has 1 to 1024 entries. read_frames returns at most 1024 entries and limits each to 0 to 1000.",
+      "guarantor": "caller",
+      "guarantor_detail": "digest_telemetry, with the result of read_frames",
+      "formal_role": "hypothesis",
+      "lean_expr": "(readable(frames, 24) ∧ aligned(frames, 8) ∧ initialized(frames, 24) ∧ ptr(frames) = null ∧ ptr(frames + 8) = null ∧ ptr(frames + 16) = null) ∨ (readable(frames, 24) ∧ aligned(frames, 8) ∧ initialized(frames, 24) ∧ aligned(ptr(frames), 4) ∧ aligned(ptr(frames + 8), 4) ∧ 4 ≤ distance(ptr(frames), ptr(frames + 8)) ∧ distance(ptr(frames), ptr(frames + 8)) ≤ 4096 ∧ plain(ptr(frames), distance(ptr(frames), ptr(frames + 8))) ∧ every(i, 1024, 4 * i < distance(ptr(frames), ptr(frames + 8)) → 0 ≤ i32(ptr(frames) + 4 * i) ∧ i32(ptr(frames) + 4 * i) ≤ 1000))",
+      "origin": "model",
+      "source_refs": [
+        "app/src/telemetry_digest.cpp: digest_telemetry, read_frames",
+        "app/src/telemetry_digest.hpp: kMaxFrames"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112count_framesERKSt6vectorIiSaIiEE@app/src/telemetry_digest.cpp",
+          "sha256": "e7be9a5125d326d08ff0290abd7482035d92d2343487811f2fc86ddda883b56d"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111read_framesERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
+          "sha256": "a7cc580c4d3d9cf3a50ceb54c7d3b608e008204ca3dd3343b3a28b4ef4221a3e"
+        }
+      ]
+    },
+    {
+      "assumption_id": "frames-to-draw",
+      "kind": "caller_obligation",
+      "statement": "frames is the live std::vector<int> of digest_telemetry, with 1 to 1024 entries. digest_telemetry draws no line for an empty list. read_frames returns at most 1024 entries and limits each to 0 to 1000.",
+      "guarantor": "caller",
+      "guarantor_detail": "digest_telemetry, with the result of read_frames",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(frames, 24) ∧ aligned(frames, 8) ∧ initialized(frames, 24) ∧ aligned(ptr(frames), 4) ∧ aligned(ptr(frames + 8), 4) ∧ 4 ≤ distance(ptr(frames), ptr(frames + 8)) ∧ distance(ptr(frames), ptr(frames + 8)) ≤ 4096 ∧ plain(ptr(frames), distance(ptr(frames), ptr(frames + 8))) ∧ every(i, 1024, 4 * i < distance(ptr(frames), ptr(frames + 8)) → 0 ≤ i32(ptr(frames) + 4 * i) ∧ i32(ptr(frames) + 4 * i) ≤ 1000)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/telemetry_digest.cpp: digest_telemetry, read_frames",
+        "app/src/telemetry_digest.hpp: kMaxFrames"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19sparklineERKSt6vectorIiSaIiEEm@app/src/telemetry_digest.cpp",
+          "sha256": "b958cad45765f85a3a4927843f93c41c01f7b3b0cc1e95b7a74b18397e1a5dff"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111read_framesERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
+          "sha256": "a7cc580c4d3d9cf3a50ceb54c7d3b608e008204ca3dd3343b3a28b4ef4221a3e"
+        }
+      ]
+    },
+    {
+      "assumption_id": "frames-histogram-apart",
+      "kind": "caller_obligation",
+      "statement": "frames and its entries do not overlap the storage for the returned histogram, which the compiler reserves for this one call.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "separate(agg_result, 112, frames, 24) ∧ (ptr(frames) = null ∨ separate(agg_result, 112, ptr(frames), distance(ptr(frames), ptr(frames + 8))))",
+      "origin": "model",
+      "source_refs": [
+        "app/src/telemetry_digest.cpp: digest_telemetry"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112count_framesERKSt6vectorIiSaIiEE@app/src/telemetry_digest.cpp",
+          "sha256": "e7be9a5125d326d08ff0290abd7482035d92d2343487811f2fc86ddda883b56d"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112count_framesERKSt6vectorIiSaIiEE@app/src/telemetry_digest.cpp",
+          "sha256": "522039e200e346803c60037291a3ac85aec397d4a9fb5c20e5ed6d7ecadd3936"
+        }
+      ]
+    },
+    {
+      "assumption_id": "frames-line-apart",
+      "kind": "caller_obligation",
+      "statement": "frames and its entries do not overlap the storage for the returned list, which the compiler reserves for this one call.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "separate(agg_result, 24, frames, 24) ∧ separate(agg_result, 24, ptr(frames), distance(ptr(frames), ptr(frames + 8)))",
+      "origin": "model",
+      "source_refs": [
+        "app/src/telemetry_digest.cpp: digest_telemetry"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19sparklineERKSt6vectorIiSaIiEEm@app/src/telemetry_digest.cpp",
+          "sha256": "b958cad45765f85a3a4927843f93c41c01f7b3b0cc1e95b7a74b18397e1a5dff"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19sparklineERKSt6vectorIiSaIiEEm@app/src/telemetry_digest.cpp",
+          "sha256": "52e7af952e199c9c5010489c2e378eaca4321ec2c4be3e5c26336305ebe227e8"
+        }
+      ]
+    },
+    {
+      "assumption_id": "line-width",
+      "kind": "caller_obligation",
+      "statement": "columns is from 1 to 128. digest_telemetry limits the client's number to that range.",
+      "guarantor": "caller",
+      "guarantor_detail": "digest_telemetry",
+      "formal_role": "hypothesis",
+      "lean_expr": "1 ≤ columns.toNat ∧ columns.toNat ≤ 128",
+      "origin": "model",
+      "source_refs": [
+        "app/src/telemetry_digest.cpp: digest_telemetry, kMaxSparklineColumns",
+        "app/src/json_fields.hpp: clamped_field"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19sparklineERKSt6vectorIiSaIiEEm@app/src/telemetry_digest.cpp",
+          "sha256": "b958cad45765f85a3a4927843f93c41c01f7b3b0cc1e95b7a74b18397e1a5dff"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19sparklineERKSt6vectorIiSaIiEEm@app/src/telemetry_digest.cpp",
+          "sha256": "52e7af952e199c9c5010489c2e378eaca4321ec2c4be3e5c26336305ebe227e8"
+        }
+      ]
+    },
+    {
+      "assumption_id": "line-position",
+      "kind": "caller_obligation",
+      "statement": "columns is from 1 to 128, column is below columns, and count is the number of frames, from 1 to 1024.",
+      "guarantor": "caller",
+      "guarantor_detail": "sparkline and digest_telemetry",
+      "formal_role": "hypothesis",
+      "lean_expr": "column.toNat < columns.toNat ∧ 1 ≤ columns.toNat ∧ columns.toNat ≤ 128 ∧ 1 ≤ count.toNat ∧ count.toNat ≤ 1024",
+      "origin": "model",
+      "source_refs": [
+        "app/src/telemetry_digest.cpp: sparkline, digest_telemetry, read_frames"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112source_indexEmmm@app/src/telemetry_digest.cpp",
+          "sha256": "a19bf3fee26421b59c426fc5d22edec6c18630f351cfdc1980837362e67eb2e7"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19sparklineERKSt6vectorIiSaIiEEm@app/src/telemetry_digest.cpp",
+          "sha256": "b958cad45765f85a3a4927843f93c41c01f7b3b0cc1e95b7a74b18397e1a5dff"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111read_framesERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
+          "sha256": "a7cc580c4d3d9cf3a50ceb54c7d3b608e008204ca3dd3343b3a28b4ef4221a3e"
+        }
+      ]
+    },
+    {
+      "assumption_id": "counted-bucket",
+      "kind": "caller_obligation",
+      "statement": "bucket is from 0 to 12, the place of one of the 13 counts. frame_percentile adds up the counts until it has seen the wanted number of frames, and all 13 together are the total.",
+      "guarantor": "caller",
+      "guarantor_detail": "frame_percentile, for a histogram of count_frames",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ bucket.toNat ∧ bucket.toNat ≤ 12",
+      "origin": "model",
+      "source_refs": [
+        "app/src/telemetry_digest.cpp: frame_percentile, count_frames, bucket_for"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112bucket_upperEm@app/src/telemetry_digest.cpp",
+          "sha256": "2e6069919c048bed9f61b78db42702d017c144b966d96ca8572cc988c3d6df91"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_116frame_percentileERKNS_14FrameHistogramEm@app/src/telemetry_digest.cpp",
+          "sha256": "fe7dc6669f5808216c218aa6304f4306bc1cbdec9964b56ade83794d1f0334ba"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112count_framesERKSt6vectorIiSaIiEE@app/src/telemetry_digest.cpp",
+          "sha256": "522039e200e346803c60037291a3ac85aec397d4a9fb5c20e5ed6d7ecadd3936"
+        }
+      ]
+    },
+    {
+      "assumption_id": "counted-frames",
+      "kind": "caller_obligation",
+      "statement": "histogram is the local FrameHistogram that digest_telemetry has just filled with count_frames, 112 bytes. count_frames adds one to a count and one to the total for each frame, so the 13 counts together are the total. There are at most 1024 frames.",
+      "guarantor": "caller",
+      "guarantor_detail": "digest_telemetry, with the result of count_frames",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(histogram, 112) ∧ aligned(histogram, 8) ∧ plain(histogram, 112) ∧ u64(histogram) + u64(histogram + 8) + u64(histogram + 16) + u64(histogram + 24) + u64(histogram + 32) + u64(histogram + 40) + u64(histogram + 48) + u64(histogram + 56) + u64(histogram + 64) + u64(histogram + 72) + u64(histogram + 80) + u64(histogram + 88) + u64(histogram + 96) = u64(histogram + 104) ∧ u64(histogram + 104) ≤ 1024",
+      "origin": "model",
+      "source_refs": [
+        "app/src/telemetry_digest.cpp: digest_telemetry, count_frames, read_frames",
+        "app/src/telemetry_digest.hpp: kMaxFrames"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_116frame_percentileERKNS_14FrameHistogramEm@app/src/telemetry_digest.cpp",
+          "sha256": "fe7dc6669f5808216c218aa6304f4306bc1cbdec9964b56ade83794d1f0334ba"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111read_framesERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
+          "sha256": "a7cc580c4d3d9cf3a50ceb54c7d3b608e008204ca3dd3343b3a28b4ef4221a3e"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112count_framesERKSt6vectorIiSaIiEE@app/src/telemetry_digest.cpp",
+          "sha256": "522039e200e346803c60037291a3ac85aec397d4a9fb5c20e5ed6d7ecadd3936"
+        }
+      ]
+    },
+    {
+      "assumption_id": "wanted-percent",
+      "kind": "caller_obligation",
+      "statement": "percent is 50, 95 or 99, the constants that digest_telemetry passes.",
+      "guarantor": "caller",
+      "guarantor_detail": "digest_telemetry",
+      "formal_role": "hypothesis",
+      "lean_expr": "percent.toNat = 50 ∨ percent.toNat = 95 ∨ percent.toNat = 99",
+      "origin": "model",
+      "source_refs": [
+        "app/src/telemetry_digest.cpp: digest_telemetry"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_116frame_percentileERKNS_14FrameHistogramEm@app/src/telemetry_digest.cpp",
+          "sha256": "fe7dc6669f5808216c218aa6304f4306bc1cbdec9964b56ade83794d1f0334ba"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_116frame_percentileERKNS_14FrameHistogramEm@app/src/telemetry_digest.cpp",
+          "sha256": "672e70228e085a5ed4386ae1292be7c80bc3ac442010dbfe0238e92febe59db8"
+        }
+      ]
+    },
+    {
+      "assumption_id": "new-histogram",
+      "kind": "caller_obligation",
+      "statement": "this_ is the storage of one FrameHistogram, 112 bytes, in the result of count_frames. The compiler reserves it before it calls the constructor.",
+      "guarantor": "caller",
+      "guarantor_detail": "the result of count_frames",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 112) ∧ aligned(this_, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/telemetry_digest.cpp: FrameHistogram"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_114FrameHistogramC2Ev@app/src/telemetry_digest.cpp",
+          "sha256": "f4be3ddf397a36a5a98015e71ae3e1705faa9433f100ed81c5d60b6d170dca97"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_114FrameHistogramC2Ev@app/src/telemetry_digest.cpp",
+          "sha256": "7f5fa9cd28d93a101f1f4e13a3a76903255dc13d19d2a29af765404ff8eec713"
+        }
+      ]
+    },
+    {
+      "assumption_id": "mark-micros",
+      "kind": "caller_obligation",
+      "statement": "micros is from 0 to 999999. place_marks limits the client's number to that range, and mark_ticks passes it on.",
+      "guarantor": "caller",
+      "guarantor_detail": "place_marks",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ micros.toInt ∧ micros.toInt ≤ 999999",
+      "origin": "model",
+      "source_refs": [
+        "app/src/telemetry_digest.cpp: place_marks, mark_ticks, kMaxMarkMicros",
+        "app/src/json_fields.hpp: clamped_field"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110mark_ticksEii@app/src/telemetry_digest.cpp",
+          "sha256": "40fe490f108349ea31effdc9d9fb8279956e5454f61cb82d90b41b6864911c16"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111place_marksERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
+          "sha256": "44dc09c0d97bd76681d1463ca106de7af8b6d2209d639f0b25d869b77674e858"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_113tick_fractionEi@app/src/telemetry_digest.cpp",
+          "sha256": "bbc0ea13fe7c7764927b1f268bc394756604c6991e42c70290c6521aa34a4266"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111place_marksERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
+          "sha256": "871c9e6aff0bdd1b73bdbdc0fb33eeeb659d21e3795321ff5acbbaef3ab95e36"
+        }
+      ]
+    },
+    {
+      "assumption_id": "mark-seconds",
+      "kind": "caller_obligation",
+      "statement": "seconds is from 0 to 65535. place_marks limits the client's number to that range.",
+      "guarantor": "caller",
+      "guarantor_detail": "place_marks",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ seconds.toInt ∧ seconds.toInt ≤ 65535",
+      "origin": "model",
+      "source_refs": [
+        "app/src/telemetry_digest.cpp: place_marks, kMaxMarkSeconds",
+        "app/src/json_fields.hpp: clamped_field"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110mark_ticksEii@app/src/telemetry_digest.cpp",
+          "sha256": "40fe490f108349ea31effdc9d9fb8279956e5454f61cb82d90b41b6864911c16"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111place_marksERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
+          "sha256": "871c9e6aff0bdd1b73bdbdc0fb33eeeb659d21e3795321ff5acbbaef3ab95e36"
+        }
+      ]
+    },
+    {
+      "assumption_id": "mark-list",
+      "kind": "caller_obligation",
+      "statement": "marks is a live JSON array of 1 to 128 entries. The analysed build keeps a JSON value in 136 bytes, starting with its type, where 1 is an object and 2 an array. digest_telemetry passes the member marks of the body after it has checked that it is an array and how long it is. Every entry is a live JSON value. The client chooses the type and the value of every entry. The value is valid inside as well, which no expression can say.",
+      "guarantor": "caller",
+      "guarantor_detail": "digest_telemetry",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(marks, 136) ∧ aligned(marks, 8) ∧ initialized(marks, 4) ∧ initialized(marks + 8, 24) ∧ u32(marks) = 2 ∧ 136 ≤ distance(ptr(marks + 64), ptr(marks + 72)) ∧ distance(ptr(marks + 64), ptr(marks + 72)) ≤ 17408 ∧ every(i, 128, 136 * i < distance(ptr(marks + 64), ptr(marks + 72)) → readable(ptr(marks + 64) + 136 * i, 136) ∧ aligned(ptr(marks + 64) + 136 * i, 8) ∧ initialized(ptr(marks + 64) + 136 * i, 4) ∧ initialized(ptr(marks + 64) + 136 * i + 8, 24) ∧ u32(ptr(marks + 64) + 136 * i) ≤ 7)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/telemetry_digest.cpp: digest_telemetry",
+        "app/src/json_fields.hpp: list_length",
+        "app/src/telemetry_digest.hpp: kMaxMarks",
+        "third_party/studio_compat/nlohmann/json.hpp: class json"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111place_marksERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
+          "sha256": "44dc09c0d97bd76681d1463ca106de7af8b6d2209d639f0b25d869b77674e858"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111place_marksERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
+          "sha256": "871c9e6aff0bdd1b73bdbdc0fb33eeeb659d21e3795321ff5acbbaef3ab95e36"
+        }
+      ]
+    },
+    {
+      "assumption_id": "marks-result",
+      "kind": "caller_obligation",
+      "statement": "marks does not overlap the storage for the result, which the compiler reserves for this one call.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "separate(agg_result, 136, marks, 136)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/telemetry_digest.cpp: the callers of place_marks"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111place_marksERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
+          "sha256": "44dc09c0d97bd76681d1463ca106de7af8b6d2209d639f0b25d869b77674e858"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111place_marksERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
+          "sha256": "871c9e6aff0bdd1b73bdbdc0fb33eeeb659d21e3795321ff5acbbaef3ab95e36"
+        }
+      ]
+    },
+    {
+      "assumption_id": "compared-marks",
+      "kind": "caller_obligation",
+      "statement": "a and b are live pairs of a tick count and a name, 40 bytes each, from the list that place_marks sorts or from the buffer of std::stable_sort. Moving a pair leaves its tick count as it was. Tick counts come from mark_ticks for at most 65535 seconds and 999999 microseconds, so they are not negative. this_ is the comparison object, which has no data.",
+      "guarantor": "caller",
+      "guarantor_detail": "std::stable_sort, for the list of place_marks",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(this_, 1) ∧ readable(a, 40) ∧ aligned(a, 8) ∧ initialized(a, 4) ∧ 0 ≤ i32(a) ∧ readable(b, 40) ∧ aligned(b, 8) ∧ initialized(b, 4) ∧ 0 ≤ i32(b)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/telemetry_digest.cpp: place_marks, mark_ticks",
+        "C++17 [stable.sort], [pairs.pair]"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN12_GLOBAL__N_111place_marksERKN8nlohmann4jsonEENK3$_0clISt4pairIiNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEESD_EEDaRKT_RKT0_@app/src/telemetry_digest.cpp",
+          "sha256": "a8beb8cca7430491385850bb11e00270fcea51af167d986959fba5043b763e33"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111place_marksERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
+          "sha256": "871c9e6aff0bdd1b73bdbdc0fb33eeeb659d21e3795321ff5acbbaef3ab95e36"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN12_GLOBAL__N_111place_marksERKN8nlohmann4jsonEENK3$_0clISt4pairIiNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEESD_EEDaRKT_RKT0_@app/src/telemetry_digest.cpp",
+          "sha256": "4d6900def379f6a07e0fc7988aea31860ded247d6418fbb96b7a0621e1be933c"
+        }
+      ]
+    },
+    {
+      "assumption_id": "capture-list",
+      "kind": "caller_obligation",
+      "statement": "ops is a live JSON array of 1 to 256 entries. The analysed build keeps a JSON value in 136 bytes, starting with its type, where 1 is an object and 2 an array. digest_telemetry passes the member captures of the body after it has checked that it is an array and how long it is. Every entry is a live JSON value. The client chooses the type and the value of every entry. The value is valid inside as well, which no expression can say.",
+      "guarantor": "caller",
+      "guarantor_detail": "digest_telemetry",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(ops, 136) ∧ aligned(ops, 8) ∧ initialized(ops, 4) ∧ initialized(ops + 8, 24) ∧ u32(ops) = 2 ∧ 136 ≤ distance(ptr(ops + 64), ptr(ops + 72)) ∧ distance(ptr(ops + 64), ptr(ops + 72)) ≤ 34816 ∧ every(i, 256, 136 * i < distance(ptr(ops + 64), ptr(ops + 72)) → readable(ptr(ops + 64) + 136 * i, 136) ∧ aligned(ptr(ops + 64) + 136 * i, 8) ∧ initialized(ptr(ops + 64) + 136 * i, 4) ∧ initialized(ptr(ops + 64) + 136 * i + 8, 24) ∧ u32(ptr(ops + 64) + 136 * i) ≤ 7)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/telemetry_digest.cpp: digest_telemetry",
+        "app/src/json_fields.hpp: list_length",
+        "app/src/telemetry_digest.hpp: kMaxCaptureOps",
+        "third_party/studio_compat/nlohmann/json.hpp: class json"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_115replay_capturesERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
+          "sha256": "7c83abb92f7e5e2d9d894392672c0ab2bf61d15665d100cabf002287d7142c1b"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115replay_capturesERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
+          "sha256": "b47349cfbb7e93d158a66b4759e3709bcb521a01699dd929f52397454c1a6935"
+        }
+      ]
+    },
+    {
+      "assumption_id": "ops-result",
+      "kind": "caller_obligation",
+      "statement": "ops does not overlap the storage for the result, which the compiler reserves for this one call.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "separate(agg_result, 136, ops, 136)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/telemetry_digest.cpp: the callers of replay_captures"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_115replay_capturesERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
+          "sha256": "7c83abb92f7e5e2d9d894392672c0ab2bf61d15665d100cabf002287d7142c1b"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115replay_capturesERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
+          "sha256": "b47349cfbb7e93d158a66b4759e3709bcb521a01699dd929f52397454c1a6935"
+        }
+      ]
+    },
+    {
+      "assumption_id": "log-storage",
+      "kind": "caller_obligation",
+      "statement": "this_ is the storage of the local CaptureLog of replay_captures, 40 bytes, live during the call.",
+      "guarantor": "caller",
+      "guarantor_detail": "replay_captures",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 40) ∧ aligned(this_, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/telemetry_digest.cpp: replay_captures, CaptureLog"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog3addEi@app/src/telemetry_digest.cpp",
+          "sha256": "075f88d6dfbb68f2d5e950b77f5144d6597b6ca3c50e6dfa78d3a3574cec29b6"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog5beginERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
+          "sha256": "a2f31221fa5c57535aaab359768471ee24af5aaa5d410bd655917c6f06f4cb6d"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog5purgeEm@app/src/telemetry_digest.cpp",
+          "sha256": "548c314bd22eff7d0f39adb7af6ac476686b7ab4c114cbad37bede3f816e9b37"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog6finishEv@app/src/telemetry_digest.cpp",
+          "sha256": "2d39e4180ede650ae71dbac2f6a34b3234db4844c45f74544e52c26a0f83de33"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog8annotateERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
+          "sha256": "df8e4bdfbbbeaae4bc8059cab897e88947a8bfa87f0072eeb6f05fca0b37d36b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLogC2Ev@app/src/telemetry_digest.cpp",
+          "sha256": "233542b8659af6ab76c97bb0274af2d0224cb8d646e625892ccc379bf738a2e5"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLogD2Ev@app/src/telemetry_digest.cpp",
+          "sha256": "d02c21a13877c9f067429aa660aa1e73c8d64ac607c746feb92cac277828194b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_110CaptureLog7summaryEv@app/src/telemetry_digest.cpp",
+          "sha256": "eab064cccb21f4d562134dc8aef8a7146836a5c794c8ba629376b9594d20915e"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLogC2Ev@app/src/telemetry_digest.cpp",
+          "sha256": "4885db3fbc28247f6ca004e5adbce4772868bd69abba2e61a2e590391624ad11"
+        }
+      ]
+    },
+    {
+      "assumption_id": "log-list",
+      "kind": "data_invariant",
+      "statement": "Every CaptureLog either has never had a capture, and then latest_ is null and it is not recording, or it has 1 to 32 captures and latest_ is the last of them. The list is a block of its own from new. begin adds no more than 32 captures, and purge keeps at least the last one.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The member functions of CaptureLog. Its data is private",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_, 33) ∧ u8(this_ + 32) ≤ 1 ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∧ ptr(this_ + 24) = null ∧ u8(this_ + 32) = 0) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 8 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ separate(this_, 40, ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ 256 ∧ ptr(ptr(this_ + 8) - 8) = ptr(this_ + 24)))",
+      "origin": "model",
+      "source_refs": [
+        "app/src/telemetry_digest.cpp: CaptureLog, Capture, kMaxCaptures"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog3addEi@app/src/telemetry_digest.cpp",
+          "sha256": "075f88d6dfbb68f2d5e950b77f5144d6597b6ca3c50e6dfa78d3a3574cec29b6"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog5beginERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
+          "sha256": "a2f31221fa5c57535aaab359768471ee24af5aaa5d410bd655917c6f06f4cb6d"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog5purgeEm@app/src/telemetry_digest.cpp",
+          "sha256": "548c314bd22eff7d0f39adb7af6ac476686b7ab4c114cbad37bede3f816e9b37"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog6finishEv@app/src/telemetry_digest.cpp",
+          "sha256": "2d39e4180ede650ae71dbac2f6a34b3234db4844c45f74544e52c26a0f83de33"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog8annotateERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
+          "sha256": "df8e4bdfbbbeaae4bc8059cab897e88947a8bfa87f0072eeb6f05fca0b37d36b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLogC2Ev@app/src/telemetry_digest.cpp",
+          "sha256": "233542b8659af6ab76c97bb0274af2d0224cb8d646e625892ccc379bf738a2e5"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLogD2Ev@app/src/telemetry_digest.cpp",
+          "sha256": "d02c21a13877c9f067429aa660aa1e73c8d64ac607c746feb92cac277828194b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_110CaptureLog7summaryEv@app/src/telemetry_digest.cpp",
+          "sha256": "eab064cccb21f4d562134dc8aef8a7146836a5c794c8ba629376b9594d20915e"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog3addEi@app/src/telemetry_digest.cpp",
+          "sha256": "70188123b22217dd936ad5f9139a5f9d5155d0677685a44ac314ed5bb464d9e9"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog5beginERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
+          "sha256": "2d70eb8a72836573c90ffc55056bff0f413df3946474aaa3b4dafa7b0350c6ac"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog5purgeEm@app/src/telemetry_digest.cpp",
+          "sha256": "5ceca42da38e367c8a3f00ac23699a47e4e87a12481092116f15c9ddcc6faafb"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog6finishEv@app/src/telemetry_digest.cpp",
+          "sha256": "dbc2cdb52e4417119c8326f46daeb07625024f52e749d6060189fef5892a6f25"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog8annotateERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
+          "sha256": "f6803017d93b671ba5ffd0149cc8bd278a90d6a165a16c80bdf029629910551f"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLogC2Ev@app/src/telemetry_digest.cpp",
+          "sha256": "4885db3fbc28247f6ca004e5adbce4772868bd69abba2e61a2e590391624ad11"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLogD2Ev@app/src/telemetry_digest.cpp",
+          "sha256": "4d81fa9ef8d5e07e996f720c4e80bbbf5cadf9901586f24ca892aef902d5f9c6"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_110CaptureLog7summaryEv@app/src/telemetry_digest.cpp",
+          "sha256": "0cbab11027ab5cbad6490f7ce7697a2de334e52179a59c5d275a775cd7bcca7f"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::CaptureLog"
+        ],
+        "established_by": [
+          "anonymous-namespace-.CaptureLog.CaptureLog:af8a7c3854"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.CaptureLog.begin:9a0da3a891",
+          "anonymous-namespace-.CaptureLog.add:11a3c926fb",
+          "anonymous-namespace-.CaptureLog.finish:48a76a9adb",
+          "anonymous-namespace-.CaptureLog.annotate:436128e834",
+          "anonymous-namespace-.CaptureLog.purge:e2328fb527",
+          "anonymous-namespace-.CaptureLog.summary:a973186144"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.CaptureLog.-CaptureLog:4c1f61f016"
+        ],
+        "wordings": [],
+        "contracts": [],
+        "starts_by": null
+      }
+    },
+    {
+      "assumption_id": "captures-live",
+      "kind": "data_invariant",
+      "statement": "Every capture in a CaptureLog is an object of its own from new, 72 bytes, with a live label. The label is inside the object or in a block from new. The list of notes, the sum and the number of samples are set. A log has at most 32 captures.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The member functions of CaptureLog. Its data is private",
+      "formal_role": "hypothesis",
+      "lean_expr": "ptr(this_) = null ∨ every(i, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → from_new(ptr(ptr(this_) + 8 * i)) ∧ writable(ptr(ptr(this_) + 8 * i), 72) ∧ aligned(ptr(ptr(this_) + 8 * i), 8) ∧ u64(ptr(ptr(this_) + 8 * i) + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(ptr(this_) + 8 * i)), u64(ptr(ptr(this_) + 8 * i) + 8) + 1) ∧ (ptr(ptr(ptr(this_) + 8 * i)) = ptr(ptr(this_) + 8 * i) + 16 ∨ from_new(ptr(ptr(ptr(this_) + 8 * i)))) ∧ initialized(ptr(ptr(this_) + 8 * i) + 32, 40))",
+      "origin": "model",
+      "source_refs": [
+        "app/src/telemetry_digest.cpp: CaptureLog, Capture, kMaxCaptures"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog3addEi@app/src/telemetry_digest.cpp",
+          "sha256": "075f88d6dfbb68f2d5e950b77f5144d6597b6ca3c50e6dfa78d3a3574cec29b6"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog5beginERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
+          "sha256": "a2f31221fa5c57535aaab359768471ee24af5aaa5d410bd655917c6f06f4cb6d"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog5purgeEm@app/src/telemetry_digest.cpp",
+          "sha256": "548c314bd22eff7d0f39adb7af6ac476686b7ab4c114cbad37bede3f816e9b37"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog6finishEv@app/src/telemetry_digest.cpp",
+          "sha256": "2d39e4180ede650ae71dbac2f6a34b3234db4844c45f74544e52c26a0f83de33"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog8annotateERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
+          "sha256": "df8e4bdfbbbeaae4bc8059cab897e88947a8bfa87f0072eeb6f05fca0b37d36b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLogC2Ev@app/src/telemetry_digest.cpp",
+          "sha256": "233542b8659af6ab76c97bb0274af2d0224cb8d646e625892ccc379bf738a2e5"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLogD2Ev@app/src/telemetry_digest.cpp",
+          "sha256": "d02c21a13877c9f067429aa660aa1e73c8d64ac607c746feb92cac277828194b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_110CaptureLog7summaryEv@app/src/telemetry_digest.cpp",
+          "sha256": "eab064cccb21f4d562134dc8aef8a7146836a5c794c8ba629376b9594d20915e"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog3addEi@app/src/telemetry_digest.cpp",
+          "sha256": "70188123b22217dd936ad5f9139a5f9d5155d0677685a44ac314ed5bb464d9e9"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog5beginERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
+          "sha256": "2d70eb8a72836573c90ffc55056bff0f413df3946474aaa3b4dafa7b0350c6ac"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog5purgeEm@app/src/telemetry_digest.cpp",
+          "sha256": "5ceca42da38e367c8a3f00ac23699a47e4e87a12481092116f15c9ddcc6faafb"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog6finishEv@app/src/telemetry_digest.cpp",
+          "sha256": "dbc2cdb52e4417119c8326f46daeb07625024f52e749d6060189fef5892a6f25"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog8annotateERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
+          "sha256": "f6803017d93b671ba5ffd0149cc8bd278a90d6a165a16c80bdf029629910551f"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLogC2Ev@app/src/telemetry_digest.cpp",
+          "sha256": "4885db3fbc28247f6ca004e5adbce4772868bd69abba2e61a2e590391624ad11"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLogD2Ev@app/src/telemetry_digest.cpp",
+          "sha256": "4d81fa9ef8d5e07e996f720c4e80bbbf5cadf9901586f24ca892aef902d5f9c6"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_110CaptureLog7summaryEv@app/src/telemetry_digest.cpp",
+          "sha256": "0cbab11027ab5cbad6490f7ce7697a2de334e52179a59c5d275a775cd7bcca7f"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::CaptureLog"
+        ],
+        "established_by": [
+          "anonymous-namespace-.CaptureLog.CaptureLog:af8a7c3854"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.CaptureLog.begin:9a0da3a891",
+          "anonymous-namespace-.CaptureLog.add:11a3c926fb",
+          "anonymous-namespace-.CaptureLog.finish:48a76a9adb",
+          "anonymous-namespace-.CaptureLog.annotate:436128e834",
+          "anonymous-namespace-.CaptureLog.purge:e2328fb527",
+          "anonymous-namespace-.CaptureLog.summary:a973186144"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.CaptureLog.-CaptureLog:4c1f61f016"
+        ],
+        "wordings": [],
+        "contracts": [],
+        "starts_by": null
+      }
+    },
+    {
+      "assumption_id": "captures-notes",
+      "kind": "data_invariant",
+      "statement": "Every capture in a CaptureLog has a list of notes that has no memory or a block of its own from new. A log has at most 32 captures.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The member functions of CaptureLog. Its data is private",
+      "formal_role": "hypothesis",
+      "lean_expr": "ptr(this_) = null ∨ every(i, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → ((ptr(ptr(ptr(this_) + 8 * i) + 32) = null ∧ ptr(ptr(ptr(this_) + 8 * i) + 32 + 8) = null ∧ ptr(ptr(ptr(this_) + 8 * i) + 32 + 16) = null) ∨ (from_new(ptr(ptr(ptr(this_) + 8 * i) + 32)) ∧ aligned(ptr(ptr(ptr(this_) + 8 * i) + 32), 8) ∧ aligned(ptr(ptr(ptr(this_) + 8 * i) + 32 + 8), 8) ∧ 0 ≤ distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 32 + 8)) ∧ distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 32 + 8)) ≤ distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 32 + 16)))))",
+      "origin": "model",
+      "source_refs": [
+        "app/src/telemetry_digest.cpp: CaptureLog::annotate, Capture, kMaxCaptures"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog3addEi@app/src/telemetry_digest.cpp",
+          "sha256": "075f88d6dfbb68f2d5e950b77f5144d6597b6ca3c50e6dfa78d3a3574cec29b6"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog5beginERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
+          "sha256": "a2f31221fa5c57535aaab359768471ee24af5aaa5d410bd655917c6f06f4cb6d"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog5purgeEm@app/src/telemetry_digest.cpp",
+          "sha256": "548c314bd22eff7d0f39adb7af6ac476686b7ab4c114cbad37bede3f816e9b37"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog6finishEv@app/src/telemetry_digest.cpp",
+          "sha256": "2d39e4180ede650ae71dbac2f6a34b3234db4844c45f74544e52c26a0f83de33"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog8annotateERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
+          "sha256": "df8e4bdfbbbeaae4bc8059cab897e88947a8bfa87f0072eeb6f05fca0b37d36b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLogC2Ev@app/src/telemetry_digest.cpp",
+          "sha256": "233542b8659af6ab76c97bb0274af2d0224cb8d646e625892ccc379bf738a2e5"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLogD2Ev@app/src/telemetry_digest.cpp",
+          "sha256": "d02c21a13877c9f067429aa660aa1e73c8d64ac607c746feb92cac277828194b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_110CaptureLog7summaryEv@app/src/telemetry_digest.cpp",
+          "sha256": "eab064cccb21f4d562134dc8aef8a7146836a5c794c8ba629376b9594d20915e"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog3addEi@app/src/telemetry_digest.cpp",
+          "sha256": "70188123b22217dd936ad5f9139a5f9d5155d0677685a44ac314ed5bb464d9e9"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog5beginERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
+          "sha256": "2d70eb8a72836573c90ffc55056bff0f413df3946474aaa3b4dafa7b0350c6ac"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog5purgeEm@app/src/telemetry_digest.cpp",
+          "sha256": "5ceca42da38e367c8a3f00ac23699a47e4e87a12481092116f15c9ddcc6faafb"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog6finishEv@app/src/telemetry_digest.cpp",
+          "sha256": "dbc2cdb52e4417119c8326f46daeb07625024f52e749d6060189fef5892a6f25"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog8annotateERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
+          "sha256": "f6803017d93b671ba5ffd0149cc8bd278a90d6a165a16c80bdf029629910551f"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLogC2Ev@app/src/telemetry_digest.cpp",
+          "sha256": "4885db3fbc28247f6ca004e5adbce4772868bd69abba2e61a2e590391624ad11"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLogD2Ev@app/src/telemetry_digest.cpp",
+          "sha256": "4d81fa9ef8d5e07e996f720c4e80bbbf5cadf9901586f24ca892aef902d5f9c6"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_110CaptureLog7summaryEv@app/src/telemetry_digest.cpp",
+          "sha256": "0cbab11027ab5cbad6490f7ce7697a2de334e52179a59c5d275a775cd7bcca7f"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::CaptureLog"
+        ],
+        "established_by": [
+          "anonymous-namespace-.CaptureLog.CaptureLog:af8a7c3854"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.CaptureLog.begin:9a0da3a891",
+          "anonymous-namespace-.CaptureLog.add:11a3c926fb",
+          "anonymous-namespace-.CaptureLog.finish:48a76a9adb",
+          "anonymous-namespace-.CaptureLog.annotate:436128e834",
+          "anonymous-namespace-.CaptureLog.purge:e2328fb527",
+          "anonymous-namespace-.CaptureLog.summary:a973186144"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.CaptureLog.-CaptureLog:4c1f61f016"
+        ],
+        "wordings": [],
+        "contracts": [],
+        "starts_by": null
+      }
+    },
+    {
+      "assumption_id": "captures-apart",
+      "kind": "data_invariant",
+      "statement": "No two captures in a CaptureLog share an object, a label or a list of notes, and none of these shares a block with another kind or with the list of captures. begin makes each capture with std::make_unique, and strings and vectors own their memory.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The member functions of CaptureLog. Its data is private",
+      "formal_role": "hypothesis",
+      "lean_expr": "ptr(this_) = null ∨ every(i, 32, every(j, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) ∧ 8 * j < distance(ptr(this_), ptr(this_ + 8)) → (i = j ∨ (ptr(ptr(this_) + 8 * i) ≠ ptr(ptr(this_) + 8 * j) ∧ ptr(ptr(ptr(this_) + 8 * i)) ≠ ptr(ptr(ptr(this_) + 8 * j)) ∧ (ptr(ptr(ptr(this_) + 8 * i) + 32) = null ∨ ptr(ptr(ptr(this_) + 8 * i) + 32) ≠ ptr(ptr(ptr(this_) + 8 * j) + 32)))) ∧ ptr(ptr(ptr(this_) + 8 * i)) ≠ ptr(ptr(this_) + 8 * j) ∧ ptr(ptr(ptr(this_) + 8 * i) + 32) ≠ ptr(ptr(this_) + 8 * j) ∧ ptr(ptr(ptr(this_) + 8 * i)) ≠ ptr(ptr(ptr(this_) + 8 * j) + 32) ∧ ptr(ptr(this_) + 8 * i) ≠ ptr(this_) ∧ ptr(ptr(ptr(this_) + 8 * i)) ≠ ptr(this_) ∧ ptr(ptr(ptr(this_) + 8 * i) + 32) ≠ ptr(this_)))",
+      "origin": "model",
+      "source_refs": [
+        "app/src/telemetry_digest.cpp: CaptureLog::begin, Capture"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog3addEi@app/src/telemetry_digest.cpp",
+          "sha256": "075f88d6dfbb68f2d5e950b77f5144d6597b6ca3c50e6dfa78d3a3574cec29b6"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog5beginERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
+          "sha256": "a2f31221fa5c57535aaab359768471ee24af5aaa5d410bd655917c6f06f4cb6d"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog5purgeEm@app/src/telemetry_digest.cpp",
+          "sha256": "548c314bd22eff7d0f39adb7af6ac476686b7ab4c114cbad37bede3f816e9b37"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog6finishEv@app/src/telemetry_digest.cpp",
+          "sha256": "2d39e4180ede650ae71dbac2f6a34b3234db4844c45f74544e52c26a0f83de33"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog8annotateERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
+          "sha256": "df8e4bdfbbbeaae4bc8059cab897e88947a8bfa87f0072eeb6f05fca0b37d36b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLogC2Ev@app/src/telemetry_digest.cpp",
+          "sha256": "233542b8659af6ab76c97bb0274af2d0224cb8d646e625892ccc379bf738a2e5"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLogD2Ev@app/src/telemetry_digest.cpp",
+          "sha256": "d02c21a13877c9f067429aa660aa1e73c8d64ac607c746feb92cac277828194b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_110CaptureLog7summaryEv@app/src/telemetry_digest.cpp",
+          "sha256": "eab064cccb21f4d562134dc8aef8a7146836a5c794c8ba629376b9594d20915e"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog3addEi@app/src/telemetry_digest.cpp",
+          "sha256": "70188123b22217dd936ad5f9139a5f9d5155d0677685a44ac314ed5bb464d9e9"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog5beginERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
+          "sha256": "2d70eb8a72836573c90ffc55056bff0f413df3946474aaa3b4dafa7b0350c6ac"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog5purgeEm@app/src/telemetry_digest.cpp",
+          "sha256": "5ceca42da38e367c8a3f00ac23699a47e4e87a12481092116f15c9ddcc6faafb"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog6finishEv@app/src/telemetry_digest.cpp",
+          "sha256": "dbc2cdb52e4417119c8326f46daeb07625024f52e749d6060189fef5892a6f25"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog8annotateERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
+          "sha256": "f6803017d93b671ba5ffd0149cc8bd278a90d6a165a16c80bdf029629910551f"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLogC2Ev@app/src/telemetry_digest.cpp",
+          "sha256": "4885db3fbc28247f6ca004e5adbce4772868bd69abba2e61a2e590391624ad11"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLogD2Ev@app/src/telemetry_digest.cpp",
+          "sha256": "4d81fa9ef8d5e07e996f720c4e80bbbf5cadf9901586f24ca892aef902d5f9c6"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_110CaptureLog7summaryEv@app/src/telemetry_digest.cpp",
+          "sha256": "0cbab11027ab5cbad6490f7ce7697a2de334e52179a59c5d275a775cd7bcca7f"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::CaptureLog"
+        ],
+        "established_by": [
+          "anonymous-namespace-.CaptureLog.CaptureLog:af8a7c3854"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.CaptureLog.begin:9a0da3a891",
+          "anonymous-namespace-.CaptureLog.add:11a3c926fb",
+          "anonymous-namespace-.CaptureLog.finish:48a76a9adb",
+          "anonymous-namespace-.CaptureLog.annotate:436128e834",
+          "anonymous-namespace-.CaptureLog.purge:e2328fb527",
+          "anonymous-namespace-.CaptureLog.summary:a973186144"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.CaptureLog.-CaptureLog:4c1f61f016"
+        ],
+        "wordings": [],
+        "contracts": [],
+        "starts_by": null
+      }
+    },
+    {
+      "assumption_id": "captures-outside",
+      "kind": "data_invariant",
+      "statement": "No capture of a CaptureLog, no label and no list of notes lies in the log itself. They are in memory that new returned while the log existed.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The member functions of CaptureLog. Its data is private",
+      "formal_role": "hypothesis",
+      "lean_expr": "ptr(this_) = null ∨ every(i, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → separate(this_, 40, ptr(ptr(this_) + 8 * i), 72) ∧ separate(this_, 40, ptr(ptr(ptr(this_) + 8 * i)), u64(ptr(ptr(this_) + 8 * i) + 8) + 1) ∧ (ptr(ptr(ptr(this_) + 8 * i) + 32) = null ∨ separate(this_, 40, ptr(ptr(ptr(this_) + 8 * i) + 32), distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 48)))))",
+      "origin": "model",
+      "source_refs": [
+        "app/src/telemetry_digest.cpp: CaptureLog::begin, Capture"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog3addEi@app/src/telemetry_digest.cpp",
+          "sha256": "075f88d6dfbb68f2d5e950b77f5144d6597b6ca3c50e6dfa78d3a3574cec29b6"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog5beginERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
+          "sha256": "a2f31221fa5c57535aaab359768471ee24af5aaa5d410bd655917c6f06f4cb6d"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog5purgeEm@app/src/telemetry_digest.cpp",
+          "sha256": "548c314bd22eff7d0f39adb7af6ac476686b7ab4c114cbad37bede3f816e9b37"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog6finishEv@app/src/telemetry_digest.cpp",
+          "sha256": "2d39e4180ede650ae71dbac2f6a34b3234db4844c45f74544e52c26a0f83de33"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog8annotateERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
+          "sha256": "df8e4bdfbbbeaae4bc8059cab897e88947a8bfa87f0072eeb6f05fca0b37d36b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLogC2Ev@app/src/telemetry_digest.cpp",
+          "sha256": "233542b8659af6ab76c97bb0274af2d0224cb8d646e625892ccc379bf738a2e5"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLogD2Ev@app/src/telemetry_digest.cpp",
+          "sha256": "d02c21a13877c9f067429aa660aa1e73c8d64ac607c746feb92cac277828194b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_110CaptureLog7summaryEv@app/src/telemetry_digest.cpp",
+          "sha256": "eab064cccb21f4d562134dc8aef8a7146836a5c794c8ba629376b9594d20915e"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog3addEi@app/src/telemetry_digest.cpp",
+          "sha256": "70188123b22217dd936ad5f9139a5f9d5155d0677685a44ac314ed5bb464d9e9"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog5beginERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
+          "sha256": "2d70eb8a72836573c90ffc55056bff0f413df3946474aaa3b4dafa7b0350c6ac"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog5purgeEm@app/src/telemetry_digest.cpp",
+          "sha256": "5ceca42da38e367c8a3f00ac23699a47e4e87a12481092116f15c9ddcc6faafb"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog6finishEv@app/src/telemetry_digest.cpp",
+          "sha256": "dbc2cdb52e4417119c8326f46daeb07625024f52e749d6060189fef5892a6f25"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog8annotateERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
+          "sha256": "f6803017d93b671ba5ffd0149cc8bd278a90d6a165a16c80bdf029629910551f"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLogC2Ev@app/src/telemetry_digest.cpp",
+          "sha256": "4885db3fbc28247f6ca004e5adbce4772868bd69abba2e61a2e590391624ad11"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLogD2Ev@app/src/telemetry_digest.cpp",
+          "sha256": "4d81fa9ef8d5e07e996f720c4e80bbbf5cadf9901586f24ca892aef902d5f9c6"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_110CaptureLog7summaryEv@app/src/telemetry_digest.cpp",
+          "sha256": "0cbab11027ab5cbad6490f7ce7697a2de334e52179a59c5d275a775cd7bcca7f"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::CaptureLog"
+        ],
+        "established_by": [
+          "anonymous-namespace-.CaptureLog.CaptureLog:af8a7c3854"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.CaptureLog.begin:9a0da3a891",
+          "anonymous-namespace-.CaptureLog.add:11a3c926fb",
+          "anonymous-namespace-.CaptureLog.finish:48a76a9adb",
+          "anonymous-namespace-.CaptureLog.annotate:436128e834",
+          "anonymous-namespace-.CaptureLog.purge:e2328fb527",
+          "anonymous-namespace-.CaptureLog.summary:a973186144"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.CaptureLog.-CaptureLog:4c1f61f016"
+        ],
+        "wordings": [],
+        "contracts": [],
+        "starts_by": null
+      }
+    },
+    {
+      "assumption_id": "operations-so-far",
+      "kind": "caller_obligation",
+      "statement": "digest_telemetry accepts at most 256 operations, and replay_captures applies each once to a new log. So at most 255 came before this one. Each adds at most one value from 0 to 1000 or one note to a capture.",
+      "guarantor": "caller",
+      "guarantor_detail": "replay_captures, for at most 256 operations",
+      "formal_role": "hypothesis",
+      "lean_expr": "ptr(this_) = null ∨ every(i, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → 0 ≤ i64(ptr(ptr(this_) + 8 * i) + 64) ∧ i64(ptr(ptr(this_) + 8 * i) + 64) ≤ 255 ∧ 0 ≤ i64(ptr(ptr(this_) + 8 * i) + 56) ∧ i64(ptr(ptr(this_) + 8 * i) + 56) ≤ 1000 * i64(ptr(ptr(this_) + 8 * i) + 64) ∧ (ptr(ptr(ptr(this_) + 8 * i) + 32) = null ∨ distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 40)) ≤ 8160))",
+      "origin": "model",
+      "source_refs": [
+        "app/src/telemetry_digest.cpp: replay_captures, digest_telemetry, CaptureLog",
+        "app/src/telemetry_digest.hpp: kMaxCaptureOps, kMaxFrameMs"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog3addEi@app/src/telemetry_digest.cpp",
+          "sha256": "075f88d6dfbb68f2d5e950b77f5144d6597b6ca3c50e6dfa78d3a3574cec29b6"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog5beginERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
+          "sha256": "a2f31221fa5c57535aaab359768471ee24af5aaa5d410bd655917c6f06f4cb6d"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog5purgeEm@app/src/telemetry_digest.cpp",
+          "sha256": "548c314bd22eff7d0f39adb7af6ac476686b7ab4c114cbad37bede3f816e9b37"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog6finishEv@app/src/telemetry_digest.cpp",
+          "sha256": "2d39e4180ede650ae71dbac2f6a34b3234db4844c45f74544e52c26a0f83de33"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog8annotateERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
+          "sha256": "df8e4bdfbbbeaae4bc8059cab897e88947a8bfa87f0072eeb6f05fca0b37d36b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_115replay_capturesERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
+          "sha256": "7c83abb92f7e5e2d9d894392672c0ab2bf61d15665d100cabf002287d7142c1b"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115replay_capturesERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
+          "sha256": "b47349cfbb7e93d158a66b4759e3709bcb521a01699dd929f52397454c1a6935"
+        }
+      ]
+    },
+    {
+      "assumption_id": "operations-done",
+      "kind": "caller_obligation",
+      "statement": "replay_captures calls this function, or ends the life of the log, after all of its operations. There are at most 256. Each adds at most one value from 0 to 1000 or one note to a capture.",
+      "guarantor": "caller",
+      "guarantor_detail": "replay_captures, for at most 256 operations",
+      "formal_role": "hypothesis",
+      "lean_expr": "ptr(this_) = null ∨ every(i, 32, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → 0 ≤ i64(ptr(ptr(this_) + 8 * i) + 64) ∧ i64(ptr(ptr(this_) + 8 * i) + 64) ≤ 256 ∧ 0 ≤ i64(ptr(ptr(this_) + 8 * i) + 56) ∧ i64(ptr(ptr(this_) + 8 * i) + 56) ≤ 1000 * i64(ptr(ptr(this_) + 8 * i) + 64) ∧ (ptr(ptr(ptr(this_) + 8 * i) + 32) = null ∨ distance(ptr(ptr(ptr(this_) + 8 * i) + 32), ptr(ptr(ptr(this_) + 8 * i) + 40)) ≤ 8192))",
+      "origin": "model",
+      "source_refs": [
+        "app/src/telemetry_digest.cpp: replay_captures, digest_telemetry, CaptureLog",
+        "app/src/telemetry_digest.hpp: kMaxCaptureOps, kMaxFrameMs"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLogD2Ev@app/src/telemetry_digest.cpp",
+          "sha256": "d02c21a13877c9f067429aa660aa1e73c8d64ac607c746feb92cac277828194b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_115replay_capturesERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
+          "sha256": "7c83abb92f7e5e2d9d894392672c0ab2bf61d15665d100cabf002287d7142c1b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_110CaptureLog7summaryEv@app/src/telemetry_digest.cpp",
+          "sha256": "eab064cccb21f4d562134dc8aef8a7146836a5c794c8ba629376b9594d20915e"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115replay_capturesERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
+          "sha256": "b47349cfbb7e93d158a66b4759e3709bcb521a01699dd929f52397454c1a6935"
+        }
+      ]
+    },
+    {
+      "assumption_id": "capture-value",
+      "kind": "caller_obligation",
+      "statement": "value is from 0 to 1000. replay_captures limits the client's number to that range.",
+      "guarantor": "caller",
+      "guarantor_detail": "replay_captures",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ value.toInt ∧ value.toInt ≤ 1000",
+      "origin": "model",
+      "source_refs": [
+        "app/src/telemetry_digest.cpp: replay_captures",
+        "app/src/json_fields.hpp: clamped_field",
+        "app/src/telemetry_digest.hpp: kMaxFrameMs"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog3addEi@app/src/telemetry_digest.cpp",
+          "sha256": "075f88d6dfbb68f2d5e950b77f5144d6597b6ca3c50e6dfa78d3a3574cec29b6"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115replay_capturesERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
+          "sha256": "b47349cfbb7e93d158a66b4759e3709bcb521a01699dd929f52397454c1a6935"
+        }
+      ]
+    },
+    {
+      "assumption_id": "captures-to-keep",
+      "kind": "caller_obligation",
+      "statement": "keep is from 0 to 64. replay_captures limits the client's number to that range.",
+      "guarantor": "caller",
+      "guarantor_detail": "replay_captures",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ keep.toNat ∧ keep.toNat ≤ 64",
+      "origin": "model",
+      "source_refs": [
+        "app/src/telemetry_digest.cpp: replay_captures",
+        "app/src/json_fields.hpp: clamped_field"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog5purgeEm@app/src/telemetry_digest.cpp",
+          "sha256": "548c314bd22eff7d0f39adb7af6ac476686b7ab4c114cbad37bede3f816e9b37"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_115replay_capturesERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
+          "sha256": "b47349cfbb7e93d158a66b4759e3709bcb521a01699dd929f52397454c1a6935"
+        }
+      ]
+    },
+    {
+      "assumption_id": "capture-label",
+      "kind": "caller_obligation",
+      "statement": "label is a live std::string of at most 3 MiB, apart from the log. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. It is the temporary that text_field returns to replay_captures, with a text of the client or a constant. The HTTP server refuses a body above 3 MiB.",
+      "guarantor": "caller",
+      "guarantor_detail": "replay_captures, within the server's limits",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(label, 8) ∧ u64(label + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(label), u64(label + 8) + 1) ∧ u64(label + 8) ≤ 0x300000 ∧ separate(this_, 40, label, 32) ∧ separate(this_, 40, ptr(label), u64(label + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/telemetry_digest.cpp: replay_captures",
+        "app/src/json_fields.hpp: text_field",
+        "third_party/studio_compat/httplib.h: Server::handle_connection",
+        "app/src/api.cpp: main, set_payload_max_length",
+        "app/src/media.hpp: archive_limit"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog5beginERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
+          "sha256": "a2f31221fa5c57535aaab359768471ee24af5aaa5d410bd655917c6f06f4cb6d"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "capture-note",
+      "kind": "caller_obligation",
+      "statement": "text is a live std::string of at most 3 MiB, apart from the log. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. It is the temporary that text_field returns to replay_captures, with a text of the client or a constant. The HTTP server refuses a body above 3 MiB.",
+      "guarantor": "caller",
+      "guarantor_detail": "replay_captures, within the server's limits",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(text, 8) ∧ u64(text + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(text), u64(text + 8) + 1) ∧ u64(text + 8) ≤ 0x300000 ∧ separate(this_, 40, text, 32) ∧ separate(this_, 40, ptr(text), u64(text + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/telemetry_digest.cpp: replay_captures",
+        "app/src/json_fields.hpp: text_field",
+        "third_party/studio_compat/httplib.h: Server::handle_connection",
+        "app/src/api.cpp: main, set_payload_max_length",
+        "app/src/media.hpp: archive_limit"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog8annotateERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
+          "sha256": "df8e4bdfbbbeaae4bc8059cab897e88947a8bfa87f0072eeb6f05fca0b37d36b"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "log-result",
+      "kind": "caller_obligation",
+      "statement": "this_ does not overlap the storage for the result, which the compiler reserves for this one call.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "separate(agg_result, 136, this_, 40)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/telemetry_digest.cpp: the callers of CaptureLog::summary"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_110CaptureLog7summaryEv@app/src/telemetry_digest.cpp",
+          "sha256": "eab064cccb21f4d562134dc8aef8a7146836a5c794c8ba629376b9594d20915e"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_110CaptureLog7summaryEv@app/src/telemetry_digest.cpp",
+          "sha256": "0cbab11027ab5cbad6490f7ce7697a2de334e52179a59c5d275a775cd7bcca7f"
+        }
+      ]
+    },
+    {
+      "assumption_id": "new-capture",
+      "kind": "caller_obligation",
+      "statement": "this_ is the storage of one Capture, 72 bytes, in memory that std::make_unique has just requested for CaptureLog::begin. std::make_unique calls the constructor once for it.",
+      "guarantor": "caller",
+      "guarantor_detail": "memory that std::make_unique has just requested for CaptureLog::begin",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 72) ∧ aligned(this_, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/telemetry_digest.cpp: Capture"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_17CaptureC2Ev@app/src/telemetry_digest.cpp",
+          "sha256": "a542c42f3acb8101c35c04b8a29d8f1ecea906b55f3870bf8635211b7586e099"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_17CaptureC2Ev@app/src/telemetry_digest.cpp",
+          "sha256": "28fa9df1efc799d94fa786b472f0f150b7b5672afb4111db90eb20ab278ed020"
+        }
+      ]
+    },
+    {
+      "assumption_id": "ended-capture",
+      "kind": "caller_obligation",
+      "statement": "this_ is the storage of a Capture, 72 bytes, that std::unique_ptr deletes. It is live until the destructor returns.",
+      "guarantor": "caller",
+      "guarantor_detail": "std::unique_ptr, for a capture of CaptureLog",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 72) ∧ aligned(this_, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/telemetry_digest.cpp: CaptureLog, Capture"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_17CaptureD2Ev@app/src/telemetry_digest.cpp",
+          "sha256": "d41b4deca3cf8a7c71e1aef712e43e770078bc8cbc6bcf50a9b3ffe9e525798c"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_17CaptureD2Ev@app/src/telemetry_digest.cpp",
+          "sha256": "0e27da2ff4c73ef1cb5b7f81e98585e2fccdd98d312e376d12fd1a2df7d767d5"
+        }
+      ]
+    },
+    {
+      "assumption_id": "capture-content",
+      "kind": "caller_obligation",
+      "statement": "The capture has a live label of at most 3 MiB, inside the object or in a block from new. Its list of notes has no memory, or a block from new with at most 256 notes. The constructor makes both, and CaptureLog only assigns the label and adds notes. Every note is a live std::string.",
+      "guarantor": "caller",
+      "guarantor_detail": "CaptureLog",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(this_ + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(this_), u64(this_ + 8) + 1) ∧ (ptr(this_) = this_ + 16 ∨ from_new(ptr(this_))) ∧ u64(this_ + 8) ≤ 0x300000 ∧ initialized(this_ + 32, 40) ∧ ((ptr(this_ + 32) = null ∧ ptr(this_ + 32 + 8) = null ∧ ptr(this_ + 32 + 16) = null) ∨ (from_new(ptr(this_ + 32)) ∧ aligned(ptr(this_ + 32), 8) ∧ aligned(ptr(this_ + 32 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 32), ptr(this_ + 32 + 8)) ∧ distance(ptr(this_ + 32), ptr(this_ + 32 + 8)) ≤ distance(ptr(this_ + 32), ptr(this_ + 32 + 16)))) ∧ (ptr(this_ + 32) = null ∨ (distance(ptr(this_ + 32), ptr(this_ + 40)) ≤ 8192 ∧ every(i, 256, 32 * i < distance(ptr(this_ + 32), ptr(this_ + 40)) → u64(ptr(this_ + 32) + 32 * i + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(ptr(this_ + 32) + 32 * i), u64(ptr(this_ + 32) + 32 * i + 8) + 1))))",
+      "origin": "model",
+      "source_refs": [
+        "app/src/telemetry_digest.cpp: CaptureLog, Capture, replay_captures",
+        "app/src/telemetry_digest.hpp: kMaxCaptureOps"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_17CaptureD2Ev@app/src/telemetry_digest.cpp",
+          "sha256": "d41b4deca3cf8a7c71e1aef712e43e770078bc8cbc6bcf50a9b3ffe9e525798c"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog5beginERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
+          "sha256": "2d70eb8a72836573c90ffc55056bff0f413df3946474aaa3b4dafa7b0350c6ac"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog8annotateERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
+          "sha256": "f6803017d93b671ba5ffd0149cc8bd278a90d6a165a16c80bdf029629910551f"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_17CaptureC2Ev@app/src/telemetry_digest.cpp",
+          "sha256": "28fa9df1efc799d94fa786b472f0f150b7b5672afb4111db90eb20ab278ed020"
+        }
+      ]
+    },
+    {
+      "assumption_id": "request-memory",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. sparkline makes a list of at most 128 numbers. begin and annotate copy one text of at most 3 MiB and add an entry to a list of at most 256. None of these functions makes JSON, so a call needs a few megabytes at most. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and no deployment file sets a limit that would change this.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "64-bit Linux with default overcommit, for a few megabytes",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "app/src/telemetry_digest.cpp: sparkline, CaptureLog",
+        "third_party/studio_compat/httplib.h: Server::handle_connection",
+        "app/src/api.cpp: main, set_payload_max_length",
+        "app/src/media.hpp: archive_limit",
+        "deploy/k8s/backend.yaml",
+        "compose.yaml"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog5beginERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
+          "sha256": "a2f31221fa5c57535aaab359768471ee24af5aaa5d410bd655917c6f06f4cb6d"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog8annotateERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
+          "sha256": "df8e4bdfbbbeaae4bc8059cab897e88947a8bfa87f0072eeb6f05fca0b37d36b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_115replay_capturesERKN8nlohmann4jsonE@app/src/telemetry_digest.cpp",
+          "sha256": "7c83abb92f7e5e2d9d894392672c0ab2bf61d15665d100cabf002287d7142c1b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19sparklineERKSt6vectorIiSaIiEEm@app/src/telemetry_digest.cpp",
+          "sha256": "b958cad45765f85a3a4927843f93c41c01f7b3b0cc1e95b7a74b18397e1a5dff"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog5beginERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
+          "sha256": "2d70eb8a72836573c90ffc55056bff0f413df3946474aaa3b4dafa7b0350c6ac"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110CaptureLog8annotateERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/telemetry_digest.cpp",
+          "sha256": "f6803017d93b671ba5ffd0149cc8bd278a90d6a165a16c80bdf029629910551f"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19sparklineERKSt6vectorIiSaIiEEm@app/src/telemetry_digest.cpp",
+          "sha256": "52e7af952e199c9c5010489c2e378eaca4321ec2c4be3e5c26336305ebe227e8"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:_ZNK8nlohmann4json3getIlEET_v",
+      "kind": "library_behavior",
+      "statement": "json::get<long> returns the whole number that the value at arg1 holds and changes nothing. In the analysed build type 5 is a signed number, kept at offset 8, and type 6 an unsigned one, kept at offset 16. Every caller asks is_number_integer first, so the type is one of these.",
+      "guarantor": "library",
+      "guarantor_detail": "The replacement for nlohmann-json, as compiled in image appsec-review/tool-native-cpp:1.0.0",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires readable(arg1, 136) ∧ aligned(arg1, 8) ∧ initialized(arg1, 4) ∧ initialized(arg1 + 8, 16) ∧ (u32(arg1) = 5 ∨ u32(arg1) = 6); ensures (u32(arg1) = 5 → result.toInt = i64(arg1 + 8)) ∧ (u32(arg1) = 6 → result.toNat = u64(arg1 + 16))",
+      "origin": "model",
+      "source_refs": [
+        "third_party/studio_compat/nlohmann/json.hpp: json::get, is_number_integer",
+        "app/src/json_fields.hpp: clamped_item"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "_ZNK8nlohmann4json3getIlEET_v",
+          "sha256": "4d6db535d7f3046b5b27179c26ab7148d8e7561aca028286ec233b95f8281dcf"
+        }
+      ]
+    }
+  ],
+  "exclusions": [
+    {
+      "subject": "the build that was analysed",
+      "reason": "The models come from an unoptimised debug build with Clang 18 for x86-64 Linux. app/Dockerfile builds the server that is deployed on Debian 12 with GCC and the Release setting. A result holds for the analysed build. It does not carry over by itself to the deployed one, whose compiler, optimisation, libraries and object sizes differ."
+    },
+    {
+      "subject": "the stand-in libraries of the analysed build (third_party/studio_compat)",
+      "reason": "The analysed build uses small replacements for cpp-httplib, OpenSSL and nlohmann-json. The deployed server uses the real Debian packages. A statement about code that includes library code holds only for the replacements. This also covers every object size above, the numbers of the JSON types, the limit of 70000 bytes for headers, and the way the limit of 3 MiB for a body is enforced."
+    },
+    {
+      "subject": "HTTP clients (httplib::SSLServer in app/src/api.cpp)",
+      "reason": "digest_telemetry gets the body of a request to POST /api/telemetry/digest, which needs no login. Everything in it comes from the client, and identical requests can arrive in any number and order. The analysed build handles one request at a time. The deployed server asks for two worker threads, so two requests can be handled at once. The functions here keep no data from one request to the next."
+    },
+    {
+      "subject": "the JSON library (nlohmann::json)",
+      "reason": "digest_telemetry, read_frames, place_marks, replay_captures and CaptureLog::summary rely on the library to report the real type and number of entries of a value, to find a member by its exact name, and to build complete values. Clients choose the values, including how deeply they are nested. Identical calls give identical results."
+    },
+    {
+      "subject": "memory while JSON is built or copied",
+      "reason": "No assumption says that memory requests succeed in digest_telemetry, read_frames, place_marks, replay_captures and CaptureLog::summary. A JSON body of 3 MiB can grow to more than 400 MiB of values in the analysed build."
+    },
+    {
+      "subject": "functions that the compiler writes",
+      "reason": "The constructors and destructors of the classes defined in this file are in scope. Those of the library's classes are not."
+    },
+    {
+      "subject": "the exception handler of the server (app/src/api.cpp)",
+      "reason": "digest_telemetry and read_frames throw camera::Problem on purpose for bad input. They rely on the server to catch it and on the handler that main registers to turn it into its status. A statement that they throw nothing is false by design."
+    }
+  ],
+  "differences": [
+    {
+      "difference_id": "libraries",
+      "analysed": "Small replacements for cpp-httplib, OpenSSL and nlohmann-json from third_party/studio_compat. Their objects have other sizes and layouts. The HTTP server stops reading headers before 70000 bytes, enforces the limit of 3 MiB for a body itself, and starts every response with status 200.",
+      "deployed": "app/Dockerfile builds the server with the Debian 12 packages libcpp-httplib-dev, libssl-dev and nlohmann-json3-dev.",
+      "assumptions": [
+        "digest-body",
+        "frames-body",
+        "mark-list",
+        "capture-list",
+        "external:_ZNK8nlohmann4json3getIlEET_v"
+      ],
+      "source_paths": [
+        "third_party/studio_compat"
+      ]
+    },
+    {
+      "difference_id": "compiler",
+      "analysed": "Clang 18 without optimisation on x86-64 Linux.",
+      "deployed": "app/Dockerfile builds the server on Debian 12 with GCC and the Release setting.",
+      "assumptions": [],
+      "source_paths": []
+    },
+    {
+      "difference_id": "worker-threads",
+      "analysed": "The server handles one request at a time.",
+      "deployed": "The server asks for two worker threads, so two handlers can run at once.",
+      "assumptions": [
+        "model:one-thread"
+      ],
+      "source_paths": []
+    }
+  ],
+  "programs": [
+    {
+      "program_id": "camera-api",
+      "main_path": "app/src/api.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    }
+  ],
+  "libraries": [
+    {
+      "library_id": "libstdcxx-14.2.0",
+      "sha256": "267548ee919ecb2c2a90f349561bc0784c2b4b4f24e76cf9101ca12e7eb04f40",
+      "sizes": []
+    }
+  ]
+}

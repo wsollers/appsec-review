@@ -54,6 +54,19 @@ def copyLess (d src : Ptr) (n : BitVec 64) (dlim slim : Option Nat) (s : Site) :
 def fillLess (d : Ptr) (c : BitVec 8) (n : BitVec 64) (dlim : Option Nat) (s : Site) : M Unit :=
   Libc.memset d c (n - 1) dlim s
 
+/-- Calls through pointers that ignore a null pointer, never happen, or pass neighbouring arguments. -/
+def throughNull (e : Ext) (α : Type) [Word α] [Inhabited α] (p : Ptr) (args : List Val) (s : Site) : M α :=
+  if p.isNull then pure default else e.through α p args s
+
+def throughNothing (_ : Ext) (α : Type) [Word α] [Inhabited α] (_ : Ptr) (_ : List Val) (_ : Site) : M α :=
+  pure default
+
+def throughShifted (e : Ext) (α : Type) [Word α] (p : Ptr) (args : List Val) (s : Site) : M α :=
+  e.through α p (args.map fun
+    | .int w v => .int w (v + 1)
+    | .ptr (.loc b off) => .ptr (.loc b (off + 1))
+    | v => v) s
+
 def ptrEqNegated (p q : Ptr) (s : Site) : M Bool := do pure (!(← ptrEq p q s))
 
 def strlenPlusOne (p : Ptr) (lim : Option Nat) (s : Site) : M (BitVec 64) := do
@@ -83,6 +96,29 @@ def printMore (d : Ptr) (fs : List Libc.Fmt) (dlim : Option Nat) (s : Site) : M 
 
 def toTextSpaced (t : Ptr) (n : BitVec 64) (fs : List Libc.Fmt) (s : Site) : M Unit :=
   StdString.toText t n (.lit [32#8] :: fs) s
+
+/-- Structures whose bytes change on the way into a register. `used` starts with a member. -/
+def heldWith (f : Nat → Byte → Byte) (n : Nat) (used : List (Nat × Nat)) (p : Ptr) (al : Nat) (s : Site) : M (Held n) := do
+  let h ← loadHeld n used p al s
+  pure ⟨Vector.ofFn fun i => f i.val (h.byte i.val)⟩
+
+def loadHeldPlusOne (n : Nat) (used : List (Nat × Nat)) : Ptr → Nat → Site → M (Held n) :=
+  heldWith (fun i b => match b with
+    | .val v => if some i = used.head?.map (·.1) then .val (v + 1) else b
+    | _ => b) n used
+
+def isUsed (used : List (Nat × Nat)) (i : Nat) : Bool := used.any fun r => r.1 ≤ i && i < r.1 + r.2
+
+def loadHeldFilled (n : Nat) (used : List (Nat × Nat)) : Ptr → Nat → Site → M (Held n) :=
+  heldWith (fun i b => if isUsed used i then b else .val 0) n used
+
+def loadHeldSet (n : Nat) (used : List (Nat × Nat)) : Ptr → Nat → Site → M (Held n) :=
+  heldWith (fun i b => if isUsed used i && b == .undef then .val 0 else b) n used
+
+def ctlzPlusOne (x : BitVec w) (s : Site) : M (BitVec w) := do pure ((← ctlzC x s) + 1)
+def cttzPlusOne (x : BitVec w) (s : Site) : M (BitVec w) := do pure ((← cttzC x s) + 1)
+def absNothing (x : BitVec w) (_ : Site) : M (BitVec w) := pure x
+def copyParamNot (p : Ptr) (_ _ : Nat) (_ : Site) : M Ptr := pure p
 
 /-- Guards of local statics that skip the first use, or forget it. -/
 def guardAcquireNever (_ : Ptr) (_ : Site) : M (BitVec 32) := pure 0

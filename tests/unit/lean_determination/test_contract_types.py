@@ -22,6 +22,8 @@ from appsec_review.lean.determination.model import (
     CallPlace,
     FunctionCorrespondence,
     ModelManifest,
+    RegisterLayout,
+    RegisterMember,
     UncheckedLimit,
     check_manifest,
 )
@@ -218,3 +220,41 @@ def test_an_unchecked_limit_names_a_whole_place_once(limits: list[dict[str, Any]
     raw["functions"][0]["unchecked_limits"] = [{**place, **row} for row in limits]
     with pytest.raises(ValueError, match=message):
         ModelManifest.from_mapping(raw)
+
+
+MEMBER = {"name": "_M_payload.u", "source_type": "int", "offset": 4, "size": 4, "variant": False}
+LAYOUT = {"parameter": None, "size": 8, "members": [MEMBER]}
+
+
+def in_registers(result: str, layouts: list[dict[str, Any]] | None) -> dict[str, Any]:
+    raw = Target().manifest.to_dict()
+    raw["functions"][0]["result_type"] = result
+    if layouts is not None:
+        raw["functions"][0]["registers"] = layouts
+    return raw
+
+
+def test_the_members_of_a_structure_in_a_register_are_kept() -> None:
+    assert "registers" not in str(Target().manifest.to_dict())
+    manifest = closed(ModelManifest.from_mapping(in_registers("Held 8", [LAYOUT])))
+    assert manifest.functions[0].registers == (
+        RegisterLayout(None, 8, (RegisterMember("_M_payload.u", "int", 4, 4, False),)),)
+
+
+ONCE = "must describe each parameter and result of type Held once"
+
+
+@pytest.mark.parametrize("result, layouts, message", [
+    ("Held 8", None, ONCE),
+    ("Held 4", [LAYOUT], ONCE),
+    ("BitVec 64", [LAYOUT], ONCE),
+    ("Held 8", [LAYOUT, LAYOUT], ONCE),
+    ("Held 8", [LAYOUT, {**LAYOUT, "parameter": "other"}], ONCE),
+    ("Held 8", [{**LAYOUT, "members": [{**MEMBER, "offset": 5}]}], "must lie inside the register"),
+    ("Held 8", [{**LAYOUT, "members": [MEMBER, MEMBER]}], "must not contain duplicates"),
+    ("BitVec 64", [], "registers"),
+])
+def test_a_structure_in_a_register_is_described_completely(
+        result: str, layouts: list[dict[str, Any]] | None, message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        ModelManifest.from_mapping(in_registers(result, layouts))

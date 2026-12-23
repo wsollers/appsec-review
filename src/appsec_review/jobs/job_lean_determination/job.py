@@ -47,7 +47,7 @@ from .facts import Fact, FactProver
 from .inputs import CONSUMES, Ground, Inputs, load_inputs
 from .measure import Meter, Preparation, added_up
 from .outcome import Case
-from .proving import ProofSearch, ProofWriter
+from .proving import Limits, ProofSearch, ProofWriter
 from .records import ClaimRow, DeterminationRoundItems, LeanUse, ObstacleRow, Route
 from .settings import JOB_ID, DeterminationSettings
 from .tools import Workshop
@@ -56,7 +56,7 @@ PRODUCES = (LEAN_DETERMINATION_RESULT, LEAN_FACT_STATEMENT, LEAN_FACT_PROOF, LEA
             LEAN_DETERMINATION_ROUND_ITEMS, LEAN_DETERMINATION_TOOL_IO)
 TOPOLOGY = {"publish": ("decisions",)}
 UNIT_ID = "publish.decisions"
-_FAILED = (UndecidedReason.TOOL_FAILURE, UndecidedReason.RESOURCE_LIMIT)
+_FAILED = (UndecidedReason.TOOL_FAILURE, UndecidedReason.RESOURCE_LIMIT, UndecidedReason.NOT_REACHED)
 
 
 class Toolbox(Protocol):
@@ -168,7 +168,7 @@ def _decide_all(unit: UnitContext, settings: DeterminationSettings, infer: Infer
                          statement_checker=statement_checker, settings_sha256=settings_sha256)
     tools = {name: toolbox.tools(ground) for name, ground in inputs.grounds.items()}
     store, deadline = _Store(job), started + settings.total_seconds
-    search = ProofSearch(tools, writer, store, meter, settings.max_proof_tries)
+    search = ProofSearch(tools, writer, store, meter, Limits(settings.tries_per_function, settings.proof_seconds))
     inputs, facts = FactProver(inputs, tools, search, store, meter, preparation, settings.workers, deadline).prove()
     cases = Decider(inputs, tools, search, store, meter, preparation, job.target_root, settings.workers,
                     deadline).decide()
