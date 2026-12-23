@@ -24,10 +24,11 @@ from ._fields import MODEL_LIST_LIMIT, Document, Fields, plain, read_lines
 from .claims import Claim, FlowStep, read_flow
 from .component import ComponentContract, ContractFunction, ExternalAssumption, OutsideInterface, with_limits
 from .facts import Modeled
+from .helper_module import with_definitions
 from .identity import Agent, Cost, Dependency, DocumentRef, SourceLocation, read_cost, read_ref
 from .inventory import CallGraph
 from .model import ModelManifest, assumption_index
-from .proposition import FrozenProposition
+from .proposition import LONGEST, FrozenProposition
 from .render import ALLOCATIONS_SUCCEED, describe, describe_outside
 from .result import NativeReproduction, ScriptedAnswer
 from .vocabulary import (
@@ -63,9 +64,10 @@ _NOTHING_LEFT_OUT = ("Do the listed conditions rule out every call that the prog
                      "of global data, the configuration, and the calls that always come before it.")
 _POSSIBLE = ("Can the program, as the source shown builds and runs it, really be in this state when the "
              "call starts?")
-_NOTHING_ELSE = ("copy, move, change or end what it speaks of, or if anything uses it after an ending function and "
-                 "before a function makes it true again. Answer no as well if a wording listed for one function says "
-                 "something else than the condition does, or says it of another object.")
+_NOTHING_ELSE = ("copy, move, change or end what it speaks of, or if, after an ending function and before the condition "
+                 "is true again, a function starts that is listed as keeping it true or that relies on it in another "
+                 "way. Answer no as well if a wording listed for one function says something else than the condition "
+                 "does, or says it of another object.")
 _KEPT_BY_THESE = ("Between calls, is this condition always true because of the listed functions alone? Answer no if "
                   f"anything else in the source shown can create, {_NOTHING_ELSE}")
 _KEPT_FROM_A_START = ("Between calls, is this condition always true because whoever creates the object makes it true, "
@@ -272,7 +274,8 @@ class StatementCheckRequest(Document):
     """Everything the checking agent is given, besides its fixed prompt.
 
     ``reading`` is the statement in words, what the function is called with, or what is assumed about a
-    function outside the model, worked out by code from the records. ``formal_text`` is what counts.
+    function outside the model, worked out by code from the records. ``formal_text`` is what counts: the
+    statement in Lean and every definition it uses that is not part of the models or their support library.
     ``conditions`` are what the statement relies on, the one that is asked about, or for input limits
     all that are listed. ``omitted`` names source that was too large to show.
     """
@@ -303,7 +306,7 @@ class StatementCheckRequest(Document):
         result = cls(
             read.enum("subject", CheckSubject), read.text("question"),
             read.optional("finding", lambda name: FindingText.from_mapping(read.take(name), f"request.{name}")),
-            read.optional("formal_text", lambda name: read.text(name, 200_000)),
+            read.optional("formal_text", lambda name: read.text(name, 2 * LONGEST)),
             read.scalars("formal_context", "argument", unique=False),
             read_lines(read, "reading", limit=MODEL_LIST_LIMIT),
             read.items("conditions", ConditionText.from_mapping, limit=MODEL_LIST_LIMIT),
@@ -424,7 +427,7 @@ def statement_task(claim: Claim, proposition: FrozenProposition, contract: Compo
     return CheckTask(
         CheckSubject.LEAN_STATEMENT, name, proposition.reading_sha256, proposition.claim,
         proposition.mapping.author, StatementCheckRequest(
-            CheckSubject.LEAN_STATEMENT, question, FindingText.of(claim), proposition.statement.source,
+            CheckSubject.LEAN_STATEMENT, question, FindingText.of(claim), with_definitions(proposition.statement),
             proposition.statement.imports, proposition.reading,
             tuple(ConditionText.of(known[item]) for item in sorted(proposition.assumption_ids)),
             tuple(excerpts), tuple(omitted)))

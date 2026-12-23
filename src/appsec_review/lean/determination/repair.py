@@ -32,12 +32,14 @@ from ..compare.inputs import NODE_LINKS, Buffer, Case
 from ..compare.variables import PREFIX, places
 from ..extract.debuginfo import NoTypeInfo, Parameter, sizeof, strip
 from ..extract.llir import Module
-from .stated import Node, Stated
+from .stated import CHAINS, Node, Stated
 
 #: The size up to which an array of an input can grow.
 LARGEST = 1 << 16
 #: How often a case is changed at most, and how many terms are evaluated for that.
 STEPS, WORK = 60, 20_000
+#: The most entries of a chain that are looked at.
+ENTRIES = 64
 
 #: A buffer and a place in it. A function or a constant has a number below that of a null pointer.
 Pointer = tuple[int, int]
@@ -405,6 +407,8 @@ class Attempt:
         if op == "owned":
             p = self.value(t.args[1])
             return p[0] >= 0 and p[1] == 0 and self.case.buffers[p[0]].kind == t.args[0].value
+        if op in CHAINS:
+            return self.walk(t)[1]
         args = [self.value(a) for a in t.args]
         if op == "¬":
             return not args[0]
@@ -462,7 +466,31 @@ class Attempt:
             return q[1] - p[1] if p[0] == q[0] >= 0 and 0 <= p[1] <= top and 0 <= q[1] <= top else None
         if op == "heap":
             return p[0] >= 0 and p[1] == 0 and self.case.buffers[p[0]].kind in ("m", "n", "a")
+        if op == "differentObjects":
+            return NULL in (p, rest[0]) or p[0] != rest[0][0]
+        if op == "dangling":
+            return False  # a case has no object that is gone before the call
         raise ValueError(f"no meaning for {op}")
+
+    def walk(self, t: Node) -> tuple[int, bool]:
+        """Where the entries of a chain stop fitting, and whether the condition holds, as ``walk'`` decides it."""
+        end, low = self.value(t.args[0]), self.value(t.args[1])
+        start, other = 0, t.op == "chainThere"
+        if end < 0:
+            return start, other
+        for _ in range(ENTRIES):
+            if start == end:
+                return start, True
+            if start + low > end:
+                break
+            size, each = t.value.at(start)
+            if not self.value(each):
+                return start, False
+            step = self.value(size)
+            if not low <= step <= end - start:
+                break
+            start += step
+        return start, other
 
     def cost(self, t: Node, want: bool = True) -> float:
         """How much is wrong: 0 if the term is as wanted, and more for each part that is not."""
@@ -484,6 +512,8 @@ class Attempt:
         elif op in ("readable", "writable"):
             p, n = map(self.value, t.args)
             gap = max(p[1] + n - self.size_of(p), 0)
+        elif op in CHAINS:
+            gap = abs(self.value(t.args[0]) - self.walk(t)[0])
         return 2 - 1 / (1 + log2(1 + gap))
 
     # -- single changes. Each says whether it was possible.
@@ -737,10 +767,37 @@ class Attempt:
             return self.compare(op if want else OPPOSITE[op], args)
         if op == "some":
             return want and self.present(args[0])
+        if op in CHAINS:
+            return self.chain(t) if want else self.put(args[0], self.value(args[0]) + rng.choice((-1, 1)))
         if not want:
             at = 1 if op == "owned" else 0
             return self.put(args[at], NULL)
         return self.meet(op, args)
+
+    def chain(self, t: Node) -> bool:
+        """Goes from entry to entry and gives each what the condition asks of it and a size that fits, until they
+        fill the range exactly."""
+        end, low, start, rng = t.args[0], self.value(t.args[1]), 0, self.rng
+        for _ in range(ENTRIES):
+            left = self.value(end) - start
+            if left < low and left != 0 and t.op == "chained":
+                if not any(self.put(end, start + k) for k in rng.sample((0, low), 2)):
+                    return False
+                left = self.value(end) - start
+            if left < low:
+                return True
+            size, each = t.value.at(start)
+            if not self.make(each, True):
+                return False
+            if not low <= self.value(size) <= left:
+                if t.op == "chainThere":
+                    return True
+                some = [left, low, rng.randint(low, left)]
+                if not (any(self.put(size, k) for k in rng.sample(some, 3))
+                        or self.value(size) >= low and self.put(end, start + self.value(size))):
+                    return False
+            start += self.value(size)
+        return False
 
     def compare(self, op: str, args: Sequence[Node]) -> bool:
         for n in self.rng.sample((0, 1), 2):
@@ -807,6 +864,8 @@ class Attempt:
             return p[0] >= 0 and step > 0 and self.put(args[0], (p[0], p[1] - p[1] % step)) or self.aim(args[0])
         if op == "heap":
             return self.put(args[0], (p[0], 0)) if p[0] >= 0 else self.aim(args[0])
+        if op == "differentObjects":
+            return any(self.aim(args[n]) for n in rng.sample((0, 1), 2))
         if op == "lacks":
             if self.length(p) is None and not self.present(Node("length", (args[0],))):
                 return False

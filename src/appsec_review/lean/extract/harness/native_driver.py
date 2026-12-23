@@ -297,7 +297,8 @@ def compare(request: dict) -> dict:
 
 def main() -> int:
     request = json.loads(Path("request.json").read_text())
-    operations = {"capture": capture, "compare": compare, "regions": skipped.regions, "libraries": libraries.libraries}
+    operations = {"capture": capture, "compare": compare, "regions": skipped.regions, "libraries": libraries.libraries,
+                  "imports": libraries.imports}
     result = operations[request["operation"]](request)
     Path("result.json").write_text(json.dumps(result, sort_keys=True))
     return 0

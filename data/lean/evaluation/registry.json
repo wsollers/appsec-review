@@ -130,6 +130,9 @@
       "commit": "ac7c25c6cf3db58adaf520598e41d9d9af892f24"
     },
     {
+      "commit": "f655733e26b224ffeeb12730b955296003aadb9f"
+    },
+    {
       "commit": "fd89b5e7387bb9f1f19a900f71da7ea06f22deb6",
       "target": "ddnet"
     },
@@ -161,6 +164,10 @@
     {
       "commit": null,
       "still_missing": "the higher limit on the number of assumptions, without which large contracts are refused"
+    },
+    {
+      "commit": null,
+      "still_missing": "the result of the program search on the real code of Smoke C++ and DDNet, which may need another commit"
     }
   ],
   "exposures": [
