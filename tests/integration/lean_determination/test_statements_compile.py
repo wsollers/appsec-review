@@ -408,7 +408,7 @@ example : ¬ NOTNEG.Allowed (ends .null (P 1 1)) (P 0) := by decide
 example : ¬ NOTNEG.Allowed (ends .null .null) (P 0) := by decide
 
 -- An object can lie behind the part of its buffer that it uses. Then a larger buffer releases the object too.
-def within : Mem := mem [{ kind := .malloc, data := (List.replicate 16 .undef ++ ptrBytes (P 0)).toArray }]
+def within : Mem := mem [{ kind := .malloc, data := (List.replicate 16 Byte.undef ++ ptrBytes (P 0)).toArray }]
 def nextTo : Mem := mem [bytes (List.replicate 16 7), { kind := .new, data := (ptrBytes (P 0)).toArray }]
 example : ¬ OVERLOOKED.statement := by
   intro h
