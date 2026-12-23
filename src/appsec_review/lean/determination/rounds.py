@@ -171,24 +171,28 @@ class RefutationCount:
 
     ``judged`` ones rest on something about the target that was judged and not proved.
     ``not_carried_over`` ones rest on a stated difference from the deployed program. With
-    ``remaining_effects`` the code may still throw or stop. One claim can have several of these.
+    ``remaining_effects`` the code may still throw or stop. ``standing_assumptions`` ones rely on a
+    fact about an object, so they take for granted that no memory error happened before. One claim can
+    have several of these.
     """
 
     refuted: int = 0
     judged: int = 0
     not_carried_over: int = 0
     remaining_effects: int = 0
+    standing_assumptions: int = 0
 
     @classmethod
     def of(cls, results: Iterable[DeterminationResult]) -> RefutationCount:
         rows = [row for row in results if row.outcome is Outcome.REFUTED]
         return cls(len(rows), sum(bool(row.judged) for row in rows), sum(not row.carries_over for row in rows),
-                   sum(bool(row.remaining_effects) for row in rows))
+                   sum(bool(row.remaining_effects) for row in rows), sum(bool(row.standing_assumptions) for row in rows))
 
     @classmethod
     def from_mapping(cls, raw: object, where: str) -> RefutationCount:
         read = Fields(raw, where)
-        result = cls(*(read.integer(name) for name in ("refuted", "judged", "not_carried_over", "remaining_effects")))
+        result = cls(*(read.integer(name) for name in ("refuted", "judged", "not_carried_over", "remaining_effects",
+                                                     "standing_assumptions")))
         read.done()
         return result
 

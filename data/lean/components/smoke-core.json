@@ -1455,27 +1455,6 @@
           "sha256": "b64c33c4f4d76568725da3e2cbeb4d55b35343642197c922ae73337e9d3774b5"
         }
       ]
-    },
-    {
-      "assumption_id": "external:system",
-      "kind": "library_behavior",
-      "statement": "system returns after running the constant command /bin/true, and it changes no memory of this process. The C library runs the command in a child process through /bin/sh and waits for it to end. A child process has its own memory. The call may set errno, which no function in this contract reads. Nothing is said about the result, which can differ between two identical calls, nor about any other command.",
-      "guarantor": "library",
-      "guarantor_detail": "The C library, with the /bin/sh and /bin/true of the host",
-      "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg1) ∧ strlen(arg1) = 9 ∧ u64(arg1) = 0x7572742f6e69622f ∧ u8(arg1 + 8) = 0x65",
-      "origin": "model",
-      "source_refs": [
-        "src/util.c maintenance_sync, the only caller",
-        "system(3), Linux manual: executes a command with sh -c in a child process and returns after it has completed"
-      ],
-      "describes": [
-        {
-          "kind": "library",
-          "subject": "system",
-          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
-        }
-      ]
     }
   ],
   "exclusions": [
@@ -1507,6 +1486,13 @@
       "main_path": "src/main.cpp",
       "callers_checked": true,
       "function_ids": null
+    }
+  ],
+  "libraries": [
+    {
+      "library_id": "glibc-2.39",
+      "sha256": "6927e334fdca4de0f835968884f90f480134dfd8217876fb855ac3978ee9a995",
+      "sizes": []
     }
   ]
 }

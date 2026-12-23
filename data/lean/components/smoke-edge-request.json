@@ -686,153 +686,6 @@
           "sha256": "ed76c63b53342f8b85fd6403dfefb9a143d1fe2db2b0d72fbf40a5cdd676787b"
         }
       ]
-    },
-    {
-      "assumption_id": "external:printf",
-      "kind": "library_behavior",
-      "statement": "printf writes its first argument, a zero-terminated format text, to the standard output and returns how many characters it wrote, or a negative number. It changes no memory the program can already reach, except the standard output stream and errno. The first call can also allocate a buffer that belongs to the stream. This covers only a format text without a percent sign, which asks for no further argument. Two calls with the same arguments and the same memory behind them can have different results.",
-      "guarantor": "operating_system",
-      "guarantor_detail": "The GNU C library of the image the program is built in, and the file or terminal behind the standard output",
-      "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg1) ∧ lacks(arg1, 0x25); creates",
-      "origin": "model",
-      "source_refs": [
-        "src/request.cpp log_message: printf",
-        "C11 7.21.6.1 and 7.21.6.3: characters other than % are copied unchanged to the output stream"
-      ],
-      "describes": [
-        {
-          "kind": "library",
-          "subject": "printf",
-          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
-        }
-      ]
-    },
-    {
-      "assumption_id": "external:putchar",
-      "kind": "library_behavior",
-      "statement": "putchar writes one character to the standard output and returns it, or EOF, which is -1. It changes no memory the program can already reach, except the standard output stream and errno. The first call can also allocate a buffer that belongs to the stream. This covers the character codes 0 to 255. Two calls with the same arguments and the same memory behind them can have different results.",
-      "guarantor": "operating_system",
-      "guarantor_detail": "The GNU C library of the image the program is built in, and the file or terminal behind the standard output",
-      "formal_role": "hypothesis",
-      "lean_expr": "returns; requires 0 ≤ arg1.toInt ∧ arg1.toInt ≤ 255; creates; ensures result.toInt = arg1.toInt ∨ result.toInt = -1",
-      "origin": "model",
-      "source_refs": [
-        "src/request.cpp log_message: putchar",
-        "C11 7.21.7.8 and 7.21.7.7: returns the character written, or EOF"
-      ],
-      "describes": [
-        {
-          "kind": "library",
-          "subject": "putchar",
-          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
-        }
-      ]
-    },
-    {
-      "assumption_id": "external:realpath",
-      "kind": "library_behavior",
-      "statement": "realpath looks up a path, a zero-terminated string, and returns null or its second argument. That argument has to be a buffer of 4096 bytes, which is PATH_MAX, apart from the path. If realpath does not return null, the buffer holds an absolute path of at most 4095 bytes that starts with a slash, and a zero after it. If it returns null, the buffer can hold anything. It changes nothing else except errno. Two calls with the same arguments and the same memory behind them can have different results.",
-      "guarantor": "operating_system",
-      "guarantor_detail": "The GNU C library of the image the program is built in, and the file system it asks",
-      "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg1) ∧ separate(arg1, strlen(arg1) + 1, arg2, 4096); changes arg2, 4096; ensures result = null ∨ (result = arg2 ∧ terminated(arg2) ∧ strlen(arg2) ≤ 4095 ∧ u8(arg2) = 47)",
-      "origin": "model",
-      "source_refs": [
-        "src/request.cpp read_asset: realpath",
-        "realpath(3), Linux manual: a null-terminated absolute path, up to PATH_MAX bytes"
-      ],
-      "describes": [
-        {
-          "kind": "library",
-          "subject": "realpath",
-          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
-        }
-      ]
-    },
-    {
-      "assumption_id": "external:strncmp",
-      "kind": "library_behavior",
-      "statement": "strncmp compares two zero-terminated strings up to their end or up to arg3 bytes, whichever comes first, and changes no memory. It returns 0 exactly when they agree that far. Calls with the same arguments and the same memory behind them always have the same result.",
-      "guarantor": "library",
-      "guarantor_detail": "The GNU C library of the image the program is built in",
-      "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg1) ∧ terminated(arg2); ensures ((arg3.toNat ≤ strlen(arg1) ∧ arg3.toNat ≤ strlen(arg2) ∧ same(arg1, arg2, arg3.toNat)) ∨ (strlen(arg1) = strlen(arg2) ∧ same(arg1, arg2, strlen(arg1))) → result.toInt = 0) ∧ (result.toInt = 0 → (arg3.toNat ≤ strlen(arg1) ∧ arg3.toNat ≤ strlen(arg2) ∧ same(arg1, arg2, arg3.toNat)) ∨ (strlen(arg1) = strlen(arg2) ∧ same(arg1, arg2, strlen(arg1))))",
-      "origin": "model",
-      "source_refs": [
-        "src/request.cpp read_asset: strncmp",
-        "C11 7.24.4.4, and strncmp(3), Linux manual"
-      ],
-      "describes": [
-        {
-          "kind": "library",
-          "subject": "strncmp",
-          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
-        }
-      ]
-    },
-    {
-      "assumption_id": "external:fopen",
-      "kind": "library_behavior",
-      "statement": "fopen reads the path and the mode, which have to be zero-terminated strings, and returns null or a new open FILE. It changes no memory the program can already reach, except errno. A FILE of the GNU C library is the start of a block from malloc and takes 216 bytes, and while the stream is open the upper half of its first 4 bytes holds the number 0xFBAD. Nothing is said about what the file contains. Two calls with the same arguments and the same memory behind them can have different results.",
-      "guarantor": "operating_system",
-      "guarantor_detail": "The GNU C library of the image the program is built in, and the file system behind it",
-      "formal_role": "hypothesis",
-      "lean_expr": "returns; requires terminated(arg1) ∧ terminated(arg2); creates; ensures result = null ∨ (created(result) ∧ from_heap(result) ∧ writable(result, 216) ∧ 0xFBAD0000 ≤ u32(result) ∧ u32(result) ≤ 0xFBADFFFF)",
-      "origin": "model",
-      "source_refs": [
-        "src/request.cpp serve_file: fopen",
-        "src/request.cpp read_asset: fopen"
-      ],
-      "describes": [
-        {
-          "kind": "library",
-          "subject": "fopen",
-          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
-        }
-      ]
-    },
-    {
-      "assumption_id": "external:fread",
-      "kind": "library_behavior",
-      "statement": "fread reads at most arg3 items of arg2 bytes from an open FILE into the buffer, which has to have room for all of them and must not overlap the FILE. It returns how many whole items it read, and those bytes are set. It changes only the buffer, the FILE and errno, and the FILE stays open. The first call can also allocate a buffer that belongs to the stream. A FILE of the GNU C library is the start of a block from malloc and takes 216 bytes, and while the stream is open the upper half of its first 4 bytes holds the number 0xFBAD. Two calls with the same arguments and the same memory behind them can have different results.",
-      "guarantor": "operating_system",
-      "guarantor_detail": "The GNU C library of the image the program is built in, and the file or process the stream reads from",
-      "formal_role": "hypothesis",
-      "lean_expr": "returns; requires 0xFBAD0000 ≤ u32(arg4) ∧ u32(arg4) ≤ 0xFBADFFFF ∧ separate(arg1, arg2.toNat * arg3.toNat, arg4, 216); changes arg1, arg2.toNat * arg3.toNat; changes arg4, 216; creates; ensures result.toNat ≤ arg3.toNat ∧ plain(arg1, arg2.toNat * result.toNat) ∧ 0xFBAD0000 ≤ u32(arg4) ∧ u32(arg4) ≤ 0xFBADFFFF",
-      "origin": "model",
-      "source_refs": [
-        "src/request.cpp serve_file: fread",
-        "src/request.cpp read_asset: fread"
-      ],
-      "describes": [
-        {
-          "kind": "library",
-          "subject": "fread",
-          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
-        }
-      ]
-    },
-    {
-      "assumption_id": "external:fclose",
-      "kind": "library_behavior",
-      "statement": "fclose ends a stream that is still open, releases its FILE and returns 0 or EOF, which is -1. The FILE is gone even if it returns EOF. A FILE of the GNU C library is the start of a block from malloc and takes 216 bytes, and while the stream is open the upper half of its first 4 bytes holds the number 0xFBAD. Two calls with the same arguments and the same memory behind them can have different results.",
-      "guarantor": "operating_system",
-      "guarantor_detail": "The GNU C library of the image the program is built in, and the file behind the stream",
-      "formal_role": "hypothesis",
-      "lean_expr": "returns; requires from_heap(arg1) ∧ writable(arg1, 216) ∧ 0xFBAD0000 ≤ u32(arg1) ∧ u32(arg1) ≤ 0xFBADFFFF; changes arg1, 216; releases arg1; ensures result.toInt = 0 ∨ result.toInt = -1",
-      "origin": "model",
-      "source_refs": [
-        "src/request.cpp serve_file: fclose",
-        "src/request.cpp read_asset: fclose"
-      ],
-      "describes": [
-        {
-          "kind": "library",
-          "subject": "fclose",
-          "sha256": "403ca9b115cef3c9b7482866af0fdefb9e324e13a20eabbcb9ae6b1338512727"
-        }
-      ]
     }
   ],
   "exclusions": [
@@ -872,6 +725,13 @@
       "main_path": "src/main.cpp",
       "callers_checked": true,
       "function_ids": null
+    }
+  ],
+  "libraries": [
+    {
+      "library_id": "glibc-2.39",
+      "sha256": "6927e334fdca4de0f835968884f90f480134dfd8217876fb855ac3978ee9a995",
+      "sizes": []
     }
   ]
 }

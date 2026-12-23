@@ -15,6 +15,7 @@ def crcBytes : BitVec 32 → List Byte → Except Mem.Fault (BitVec 32)
   | c, .val b :: rest => crcBytes (crcByte c b) rest
   | _, .undef :: _ => .error (.ub .uninitRead)
   | _, .frag _ _ :: _ => .error (.stuck "checksum of a pointer representation")
+  | _, .nan _ _ :: _ => .error (.stuck "checksum of the bits of a NaN")
 
 /-- A null buffer yields the initial value. -/
 def crc32 (crc : BitVec 64) (p : Ptr) (n : BitVec 32) (lim : Option Nat) (s : Site) : M (BitVec 64) := do

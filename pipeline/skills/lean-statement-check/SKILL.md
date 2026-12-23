@@ -73,6 +73,8 @@ If `reading` is given, it is what the condition's `lean_expr` says about an outs
 - That an object did not exist before the call. A function that returns the same pointer each time, such as one that hands out a static buffer, does not do that.
 - That the function does not throw. A text that begins with `returns` or `returns or ends` promises this, even if it never mentions exceptions. So ask whether the documented function can throw in a call that the text covers. Lack of memory counts, and so does an exception from a function that it is given to call. If it can, and neither `statement` nor `reading` says so, the answer is `no`, and `reason` names the exception. It is enough if a condition of the text rules those calls out, or if the text says that it leaves them out because the exception ends the program. Whether that is so in this program is checked elsewhere.
 
+`errno` is left out of `reading` on purpose. The model sees it only when the code asks the C library for its address, and it then takes a value that can be any number. So that a call can change `errno` is no reason for `no`, even if `reading` says that the call changes no memory. There is one exception: code shown keeps the address of `errno` and reads it again after the call without asking for it anew.
+
 A condition that no shown code depends on can still be a fair description of something outside. That alone is not a reason for `no` or `cannot_tell`.
 
 ## When the Subject Is `assumption_kind`
