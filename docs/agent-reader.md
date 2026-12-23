@@ -3,7 +3,7 @@ title: "Agent navigation"
 kind: "process"
 subsystem: "testing and operations"
 status: "current"
-jobs: ["job_binary_evidence_indexing", "job_code_graph_index", "job_final_publication_gate", "job_final_report_publication", "job_independent_review_club", "job_lean_finding_verification", "job_lean_formalization", "job_poc_generation", "job_sanitizer_build", "job_svf_alias_analysis", "job_target_acquisition"]
+jobs: ["job_binary_evidence_indexing", "job_code_graph_index", "job_final_publication_gate", "job_final_report_publication", "job_independent_review_club", "job_lean_claim_intake", "job_lean_finding_verification", "job_lean_formalization", "job_lean_proposition_freeze", "job_poc_generation", "job_sanitizer_build", "job_svf_alias_analysis", "job_target_acquisition"]
 last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 # Agent navigation
@@ -72,6 +72,10 @@ Relevant bounded procedures and design references:
   [`operations/lean-formalization-verification.md`](operations/lean-formalization-verification.md)
   and canonical job contracts in [`operations/job_lean_formalization.md`](operations/job_lean_formalization.md)
   and [`operations/job_lean_finding_verification.md`](operations/job_lean_finding_verification.md).
+- [`operations/job_lean_claim_intake.md`](operations/job_lean_claim_intake.md) — supplying vulnerability lists
+  and SARIF files as claims for Lean to decide, how earlier claims are followed, and what is reported as a gap.
+- [`operations/job_lean_proposition_freeze.md`](operations/job_lean_proposition_freeze.md) — how each claim gets its
+  Lean statement before any proof search, and why some claims get none.
 - [`operations/independent-review-club.md`](operations/independent-review-club.md) — `job_independent_review_club` configuration, profile parity, read-only CLI inspection and telemetry; design in [`architecture/independent-review-club.md`](architecture/independent-review-club.md).
 - [`operations/inference-security-review.md`](operations/inference-security-review.md) — model selection and upgrade, local capacity overlay, and outcomes for the inference security review; design in [`architecture/inference-security-review.md`](architecture/inference-security-review.md).
 - [`operations/lead-severity-triage.md`](operations/lead-severity-triage.md) — deterministic-first severity ordering for scanner leads that reported no severity, its bounded Haiku fallback, audit artifact, and recovery.
