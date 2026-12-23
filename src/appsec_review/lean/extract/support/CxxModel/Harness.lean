@@ -1,4 +1,4 @@
-import CxxModel.Core
+import CxxModel.Exceptions
 /-!
 # CxxModel.Harness
 
@@ -148,10 +148,27 @@ def exnType (m : Mem) : Ptr → String
     | _ => "unknown"
   | .null => "unknown"
 
+/-- What a finished run leaves behind: whether an exception is still being handled, and the live
+storage from `operator new`. After a call to an outside function this is not known. -/
+def showLeft (m : Mem) : String := Id.run do
+  if m.calls != 0 then return ""
+  let mut out := s!" L {if m.caught.isEmpty then 0 else 1}"
+  for i in [0:m.dyn.size] do
+    let b := m.dyn[i]!
+    if b.live && (b.kind == .new || b.kind == .newArray) then out := out ++ s!" {b.data.size} {i}"
+  return out
+
+/-- An exception that leaves the function is destroyed first, as the caller's handler does in
+`native_runtime.cpp`. -/
+def showThrown (p : Ptr) (m : Mem) : String :=
+  match Exn.destroy p default m with
+  | .ok _ m' => s!"threw {exnType m p}{showMem m'}{showConstants m' []}{showLeft m'}"
+  | _ => s!"threw {exnType m p}{showMem m}{showConstants m []}"
+
 def showOutcome : Outcome (List Val) → String
-  | .ok [] m => s!"ok u{showMem m}{showConstants m []}"
-  | .ok vs m => s!"ok {" ".intercalate (vs.map showVal)}{showMem m}{showConstants m vs}"
-  | .threw p m => s!"threw {exnType m p}{showMem m}{showConstants m []}"
+  | .ok [] m => s!"ok u{showMem m}{showConstants m []}{showLeft m}"
+  | .ok vs m => s!"ok {" ".intercalate (vs.map showVal)}{showMem m}{showConstants m vs}{showLeft m}"
+  | .threw p m => showThrown p m
   | .ub k s => s!"ub {((repr k).pretty.splitOn ".").getLast!} {s.fn} {s.id}"
   | .aborted w m => s!"aborted {w}{showMem m}{showConstants m []}"
   | .stuck w s => s!"stuck {if s.fn == "" then "-" else s.fn} {s.id} {w}"

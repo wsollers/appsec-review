@@ -59,4 +59,12 @@ def ptrEqNegated (p q : Ptr) (s : Site) : M Bool := do pure (!(← ptrEq p q s))
 def strlenPlusOne (p : Ptr) (lim : Option Nat) (s : Site) : M (BitVec 64) := do
   pure ((← Libc.strlen p lim s) + 1)
 
+/-- Handlers that do not catch, do not end, or throw another exception. -/
+def passedOver (p : Ptr) (_ : Site) : M Ptr := M.throwPtr p
+def neverEnds (_ : Site) : M Unit := pure ()
+def rethrowOther (s : Site) : M α := Libc.throwStd "std::exception" s
+
+def raiseOther (p : Ptr) (_ : String) (release : Ptr) (s : Site) : M α :=
+  Exn.raise p "std::exception" release s
+
 end CxxModel.Wrong

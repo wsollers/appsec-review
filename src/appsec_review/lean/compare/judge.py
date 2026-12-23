@@ -111,6 +111,11 @@ class Run:
     symbols: Mapping[str, int] = field(default_factory=dict)
     #: Natively, the address in each returned pointer that is not null, by its position in ``values``.
     held: dict[int, int] = field(default_factory=dict)
+    #: The size and region of each live block from ``operator new``. None if that is not known, as after
+    #: a call to a function outside the model.
+    left: tuple[tuple[int, str], ...] | None = None
+    #: Whether an exception still counts as being handled.
+    handling: bool = False
 
 
 @dataclass(frozen=True)
@@ -149,6 +154,13 @@ def _regions(words: list[str]) -> dict[str, Region]:
     return found
 
 
+def _left(run: Run, words: list[str]) -> None:
+    """Read ``<handling> {<size> <region>}*``. A region that nothing reached natively is ``-1``."""
+    if words:
+        run.handling = words[0] == "1"
+        run.left = tuple((int(n), r) for n, r in zip(words[1::2], words[2::2], strict=True))
+
+
 def parse(line: str) -> tuple[str, Run]:
     cid, status, *rest = line.split(" ", 2)
     text = rest[0] if rest else ""
@@ -169,8 +181,10 @@ def parse(line: str) -> tuple[str, Run]:
         return cid, Run(status, symbols={name: int(at, 16) for name, _, at in rows})
     if status not in ("ok", "threw"):
         return cid, Run(status, text)
+    text, _, left = text.partition(" L ")
     words = text.split()
     run = Run(status)
+    _left(run, left.split())
     at = 0
     if status == "threw":
         run.detail, at = words[0], 1
@@ -277,13 +291,22 @@ def same_memory(native: Run, model: Run, buffers: int, private: Set[int]) -> str
                 b = FILL  # The native side fills indeterminate storage, so a missed write shows.
             if b != n.data[2 * k : 2 * k + 2]:
                 return f"block {name} byte {k} is {b} in the model, {n.data[2 * k : 2 * k + 2]} in native"
+    if model.left is None or native.left is None:
+        return None
+    if model.handling != native.handling:
+        return f"an exception is still being handled in {'the model' if model.handling else 'native'} only"
+    mine = sorted(size for size, name in model.left if name not in pair)
+    theirs = sorted(size for size, name in native.left if name not in back)
+    if mine != theirs:
+        return f"unreachable blocks from operator new: sizes {mine} in the model, {theirs} in native"
     return None
 
 
 def same_outcome(a: Run, b: Run) -> bool:
     """Whether two model runs ended the same way. Module names differ between model variants."""
     sa, sb = a.site and a.site[1], b.site and b.site[1]
-    return (a.status, a.detail, a.values, a.regions, a.kind, sa) == (b.status, b.detail, b.values, b.regions, b.kind, sb)
+    x = (a.status, a.detail, a.values, a.regions, a.handling, a.kind, sa)
+    return x == (b.status, b.detail, b.values, b.regions, b.handling, b.kind, sb)
 
 
 _ADDRESS = re.compile(r"0x[0-9a-f]+")

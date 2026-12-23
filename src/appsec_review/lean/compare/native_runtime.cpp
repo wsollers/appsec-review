@@ -52,6 +52,26 @@ static const int MAX_EMPTY = 256;
 static void *g_empty[MAX_EMPTY];
 static int g_nempty;  // may exceed MAX_EMPTY, and the case then has no answer
 
+// What the target requested from `operator new`, to find what it left behind.
+struct Made {
+  void *base;
+  size_t size;
+};
+static const int MAX_MADE = 4096;
+static Made g_made[MAX_MADE];
+static int g_nmade;  // may exceed MAX_MADE, and what is left behind is then not known
+static bool g_active, g_spacing;
+
+static void made(void *p, size_t n) {
+  if (!g_active || !g_spacing) return;
+  for (int i = 0; i < g_nmade && i < MAX_MADE; i++)
+    if (g_made[i].base == p) {
+      g_made[i].size = n;
+      return;
+    }
+  if (g_nmade++ < MAX_MADE) g_made[g_nmade - 1] = {p, n};
+}
+
 static void *asked(void *p, size_t n) {
   if (p && !n) {
     forbid(p, 1);
@@ -69,14 +89,17 @@ extern "C" void *__wrap_calloc(size_t n, size_t each) { return asked(__real_call
 void *operator new(size_t n) {
   void *p = ::operator new(n, std::nothrow);
   if (!p) throw std::bad_alloc();
+  made(p, n);
   return asked(p, n);
 }
 void *operator new[](size_t n) {
   void *p = ::operator new[](n, std::nothrow);
   if (!p) throw std::bad_alloc();
+  made(p, n);
   return asked(p, n);
 }
 #else
+static bool g_active, g_spacing;
 // MemorySanitizer does not allow the operators to be replaced, so the build passes --wrap for them.
 extern "C" void *__wrap__Znwm(size_t n) {
   void *p = ::operator new(n, std::nothrow);
@@ -123,8 +146,6 @@ LX_RANGE(void *, __asan_memset, int)
 // A redzone catches small overruns only. Every block is followed by poisoned neighbours of the same
 // size, so an access that jumps far past a block does not land in another live one.
 
-static bool g_spacing;
-
 static void space_after(size_t size) {
   if (LX_MEMORY) return;
   if (!g_spacing || size > (1 << 16)) return;
@@ -141,7 +162,6 @@ extern "C" void __sanitizer_free_hook(const volatile void *) {}
 static uint8_t *g_hits;
 static size_t g_guards;
 static const uintptr_t *g_pcs, *g_pcs_end;
-static bool g_active;
 static const size_t MAX_GUARDS = 1 << 20;
 
 extern "C" void __sanitizer_cov_trace_pc_guard_init(uint32_t *start, uint32_t *stop) {
@@ -335,6 +355,21 @@ RAW static void dump_state() {
   }
 }
 
+/// Write down what a finished call left behind: whether the C++ runtime still counts an exception as
+/// being handled, and the size and region of each live block from `operator new`.
+RAW static void dump_left() {
+#if !LX_MEMORY
+  if (g_nmade > MAX_MADE) return;
+  put(" L %d", *reinterpret_cast<void **>(abi::__cxa_get_globals()) ? 1 : 0);
+  for (int i = 0; i < g_nmade; i++) {
+    if (!__sanitizer_get_ownership(g_made[i].base)) continue;
+    int r = g_nregion - 1;
+    while (r >= 0 && g_region[r].base != g_made[i].base) r--;
+    put(" %zu %d", g_made[i].size, r);
+  }
+#endif
+}
+
 /// Write down the memory of a target that ended the program itself, for example in a failed assertion.
 RAW static void stopped() {
   if (!g_active) return;
@@ -452,10 +487,10 @@ static void run_case() {
     for (char *c = name; c && *c; c++)
       if (*c == ' ') *c = '_';
     put("threw %s", name ? name : "unknown");
-    dump_state();
-    finish();
   }
+  // The exception is destroyed by now, so its own storage is not left behind.
   dump_state();
+  dump_left();
   finish();
 }
 
