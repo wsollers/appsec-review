@@ -103,8 +103,14 @@ the return value, the memory it may change, the objects it creates or releases, 
 | `contradictions` | Up to 20 calls that broke a clause, with the function, the input, the clause and what was seen. |
 | `not_run` | Why no call was checked, for example because the description names a program variable that the function's model does not use. |
 
-One contradiction means that the assumption is wrong, and no decision may rest on it.
-This job only publishes the contradiction. The deciding jobs have to check it. Calls that all fit are evidence from tests and not a proof. A record with `not_run`, or with undecided calls only, says nothing.
+One contradiction means that the assumption is wrong. This job only publishes it. The deciding jobs
+[refuse every refutation](job_lean_determination.md#descriptions-that-a-real-call-contradicted) that rests on
+this description, in any contract. They also refuse one if a record is missing, so this job writes a record for
+every description that a function's code can use, even if nothing was run. Calls that all fit are evidence from
+tests and not a proof. A record with `not_run`, or with undecided calls only, says nothing.
+
+`basis` names the description, the contract, the function, its code and the comparison that the record is about.
+A record without it, or with another one, is made again.
 The function keeps its level in every case, because its model got the real answers and not those of the assumption.
 
 ### Which build is compared

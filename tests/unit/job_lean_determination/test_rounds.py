@@ -9,6 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from appsec_review.jobs.artifacts import LEAN_DESCRIPTION_TESTS
 from appsec_review.jobs.job_lean_determination import decide
 from appsec_review.lean.determination.acceptance import undecided
 from appsec_review.lean.determination.component import ComponentContract, Precondition
@@ -30,7 +31,16 @@ from tests.unit.job_lean_determination.run import (
     target,
 )
 from tests.unit.job_lean_statement_check import scene
-from tests.unit.lean_determination.examples import RECV, Target, closed, function, sha, throwing
+from tests.unit.lean_determination.examples import (
+    RECV,
+    Target,
+    closed,
+    contradicting,
+    describing,
+    function,
+    sha,
+    throwing,
+)
 from tests.unit.lean_determination.runs import make_run, no_contract
 
 OTHER_PROOF = "by\n  decide"
@@ -152,10 +162,37 @@ class LibraryPin(Target):
             for row in made.assumptions)))
 
 
+def pinned(place: Target) -> LibraryPin:
+    return LibraryPin(**{row.name: getattr(place, row.name) for row in fields(Target)})
+
+
+def test_a_refutation_is_reopened_when_a_real_call_contradicts_a_description_that_it_uses(tmp_path: Path) -> None:
+    """The call is made by a function that the finding has nothing to do with, and only that one changed."""
+    place = pinned(target(scope=("parse", "read_u16", "unrelated"), **describing("parse", "unrelated")))
+    before = first(tmp_path, place)
+    assert before.decided == REFUTED
+    fits = run(tmp_path, kept(before, edited(place, "unrelated")), name="run-2", previous=[before.as_round()])
+    assert fits.decided == REFUTED and fits.results["V-1"].basis is DecisionBasis.CARRIED_OVER
+    done = run(tmp_path, kept(before, edited(place, "unrelated", recorded=(contradicting("unrelated"),))),
+               name="run-3", previous=[before.as_round()])
+    result = done.results["V-1"]
+    assert done.decided == {"V-1": ("undecided", "description_contradicted")} and not done.writer.requests
+    assert result.undecided_subject == RECV.assumption_id
+    assert (result.basis, result.previous.result) == (DecisionBasis.WITHDRAWN, before.results["V-1"].ref)
+
+
+def test_nothing_is_refuted_when_the_tests_of_a_description_are_gone(tmp_path: Path) -> None:
+    place = given(target(**describing("parse")))
+    assert run(tmp_path, place).decided == REFUTED
+    done = run(tmp_path, place, name="run-2", without=[LEAN_DESCRIPTION_TESTS])
+    assert done.decided == {"V-1": ("undecided", "description_tests_missing")} and not done.writer.requests
+    gap, = done.unit["gaps"]
+    assert gap["scope_id"] == "packet" and gap["reason"].startswith("packet: 1 record(s)")
+
+
 def test_a_refutation_is_reopened_when_a_function_outside_the_contract_starts_to_catch(tmp_path: Path) -> None:
     """The refutation assumes that an exception from ``recv`` ends the program. Only ``main`` changes."""
-    base = target()
-    place = LibraryPin(**{row.name: getattr(base, row.name) for row in fields(Target)}).changed(
+    place = pinned(target()).changed(
         "one", function("main", 61, "main", ("serve",)), **throwing(("server", True)))
     before = first(tmp_path, place)
     assert before.decided == REFUTED

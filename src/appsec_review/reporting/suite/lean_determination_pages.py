@@ -13,7 +13,7 @@ from functools import partial
 
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.identity import Cost, DocumentRef, SourceLocation
-from appsec_review.lean.determination.result import NamedValue, NativeReproduction
+from appsec_review.lean.determination.result import NamedValue, NativeReproduction, RecordedCalls
 from appsec_review.lean.determination.reuse import UNFINISHED
 from appsec_review.lean.determination.statement_check import map_problem, start_problem
 from appsec_review.lean.determination.vocabulary import (
@@ -456,11 +456,25 @@ def _reliance_line(item: Reliance) -> Line:
         out.append(" Calls that throw are left out, because an exception that nothing catches ends the program.")
     if item.ground is Ground.SEARCHED and item.use.support is not AssumptionSupport.SEARCHED:
         out.append(" The search of the programs did not confirm this.")
+    if item.use.calls is not None:
+        out.append(" " + _calls_line(item.use.calls))
     if item.callers:
         out += [" Asked about these callers: ", *codes(item.callers), "."]
     if item.contract_id:
         out += [" From contract ", Code(item.contract_id), "."]
     return out
+
+
+def _calls_line(calls: RecordedCalls) -> str:
+    """What real calls said about a description of an outside function."""
+    if calls.contradictions:
+        return f"A real call contradicts it: {calls.contradictions[0]}."
+    if calls.missing:
+        return f"The records of real calls are missing for {many(calls.missing, 'compared function')}."
+    if calls.checked:
+        more = f", and {calls.undecided} could not be decided" if calls.undecided else ""
+        return f"{many(calls.checked, 'recorded real call')} agreed with it{more}."
+    return "No real call was checked against it" + (f": {calls.not_run[0]}." if calls.not_run else ".")
 
 
 _GROUND_WORDS = {
