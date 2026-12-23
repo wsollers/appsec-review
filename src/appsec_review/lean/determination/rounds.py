@@ -10,13 +10,14 @@ from ._fields import Document, Fields, unique_by
 from .changes import FunctionChange
 from .dependencies import DependencyChange
 from .identity import Cost, DocumentRef, SnapshotRef, read_cost, read_ref, read_snapshot
-from .result import DeterminationResult
+from .result import DeterminationResult, EarlierDecision
 from .vocabulary import (
     ClaimEndReason,
     DecisionBasis,
     Disposition,
     FunctionChangeKind,
     ItemKind,
+    MoveReason,
     Outcome,
     UndecidedReason,
 )
@@ -94,6 +95,40 @@ class RoundItem:
 
 
 @dataclass(frozen=True, slots=True)
+class ClaimMove:
+    """A claim that another part of the run decides than before, so its evidence starts again.
+
+    A contract is null where no saved round covers the claim. Both parts list the move, unless the
+    one it left has no saved round any more. ``claim_id`` is the ID the claim has now.
+    """
+
+    claim_id: str
+    previous: EarlierDecision
+    from_contract: str | None
+    to_contract: str | None
+    reason: MoveReason
+    explanation: str
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> ClaimMove:
+        read = Fields(raw, where)
+        result = cls(read.identifier("claim_id"), EarlierDecision.from_mapping(read.take("previous"), f"{where}.previous"),
+                     read.optional("from_contract", read.identifier), read.optional("to_contract", read.identifier),
+                     read.enum("reason", MoveReason), read.text("explanation"))
+        read.done()
+        if result.from_contract == result.to_contract:
+            raise ValueError(f"{where} moves a claim to where it already was")
+        return result
+
+
+def read_moves(read: Fields) -> tuple[ClaimMove, ...]:
+    """No list means no moves. Whether one is missing is checked against the earlier decisions."""
+    rows = read.optional("moves", lambda name: read.items(name, ClaimMove.from_mapping, limit=1_000_000)) or ()
+    unique_by(rows, lambda row: row.claim_id, f"{read.where}.moves")
+    return rows
+
+
+@dataclass(frozen=True, slots=True)
 class RoundCount:
     kind: ItemKind
     disposition: Disposition
@@ -108,7 +143,7 @@ class RoundCount:
         return result
 
 
-def _add(left: Cost, right: Cost) -> Cost:
+def add_cost(left: Cost, right: Cost) -> Cost:
     """An unknown price stays unknown when model calls were made, rather than counting as free."""
     unknown = any(row.cost_microusd is None and row.model_calls for row in (left, right))
     price = None if unknown else (left.cost_microusd or 0) + (right.cost_microusd or 0)
@@ -120,7 +155,7 @@ def _add(left: Cost, right: Cost) -> Cost:
 def total_cost(items: Iterable[RoundItem]) -> Cost:
     total = Cost(cost_microusd=0)
     for row in items:
-        total = _add(total, row.cost)
+        total = add_cost(total, row.cost)
     return total
 
 
@@ -163,7 +198,8 @@ class MaintenanceRound(Document):
     """What one round reused, regenerated, invalidated or left undecided.
 
     A round covers exactly one component contract, so several components of a target need a round
-    each. ``unchanged_functions`` counts target functions only.
+    each. ``unchanged_functions`` counts target functions only. ``moves`` lists the claims that came
+    from another round of the previous run or went to another one of this run.
     """
 
     SCHEMA: ClassVar[str] = MAINTENANCE_ROUND_SCHEMA
@@ -183,6 +219,7 @@ class MaintenanceRound(Document):
     counts: tuple[RoundCount, ...]
     cost: Cost
     refutations: RefutationCount = RefutationCount()
+    moves: tuple[ClaimMove, ...] = ()
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> MaintenanceRound:
@@ -198,7 +235,7 @@ class MaintenanceRound(Document):
             read.items("function_changes", FunctionChange.from_mapping, limit=1_000_000),
             read.items("items", RoundItem.from_mapping, limit=1_000_000),
             read.items("counts", RoundCount.from_mapping), read_cost(read),
-            RefutationCount.from_mapping(read.take("refutations"), "round.refutations"),
+            RefutationCount.from_mapping(read.take("refutations"), "round.refutations"), read_moves(read),
         )
         read.done()
         unique_by(result.function_changes, lambda row: row.key, "round.function_changes")
@@ -216,30 +253,54 @@ class MaintenanceRound(Document):
         return DocumentRef.of(self.round_id, self)
 
 
-def check_round(record: MaintenanceRound, previous: Iterable[DeterminationResult],
-                results: Iterable[DeterminationResult]) -> tuple[str, ...]:
-    """Every earlier decision is accounted for, so none goes stale without being mentioned."""
+def check_followed(items: Iterable[RoundItem], moves: Iterable[ClaimMove], contract_id: str | None,
+                   previous: Iterable[DeterminationResult], results: Iterable[DeterminationResult],
+                   elsewhere: Iterable[DeterminationResult] = ()) -> tuple[str, ...]:
+    """Every earlier decision of one part of a run is accounted for, so none goes stale unmentioned.
+
+    ``previous`` are the decisions of the same part in the previous run and ``elsewhere`` those of
+    the parts that claims moved here from.
+    """
     before, after = tuple(previous), tuple(results)
-    known = {row.ref for row in before}
+    known, moved = {row.ref for row in before}, tuple(moves)
+    owners = {row.ref: row.claim.id for row in (*elsewhere, *before)}
     decided_before = {row.claim.id for row in before}
-    owners = {row.ref: row.claim.id for row in before}
-    decisions = [row for row in record.items if row.kind is ItemKind.DECISION]
+    arrived = {row.claim_id: row.previous for row in moved if row.to_contract == contract_id}
+    decisions = [row for row in items if row.kind is ItemKind.DECISION]
     by_result = {row.current: row for row in decisions if row.current is not None}
+    supplied, claims = {row.ref for row in after}, {row.claim.id for row in after}
     problems = [f"round item {row.subject} names a result that was not supplied" for row in decisions
-                if row.current is not None and row.current not in {item.ref for item in after}]
+                if row.current is not None and row.current not in supplied]
     successors = Counter(row.previous for row in decisions if row.previous is not None and row.current is None)
     ended = {row.subject: row.previous for row in decisions if row.ended is not None}
     problems.extend(f"round item {name} ends the claim of another decision" for name, earlier in ended.items()
                     if earlier is None or owners.get(earlier) != name)
+    for move in moved:
+        if contract_id not in (move.from_contract, move.to_contract):
+            problems.append(f"the move of claim {move.claim_id} concerns other contracts")
+        elif move.from_contract == contract_id:
+            successors[move.previous.result] += 1
+            if move.previous.result not in known:
+                problems.append(f"claim {move.claim_id} moved away but was not decided here before")
+        elif move.claim_id not in claims:
+            problems.append(f"claim {move.claim_id} moved here but has no decision")
+        elif move.previous.result in known or move.previous.result not in owners:
+            problems.append(f"claim {move.claim_id} moved here but was not decided there before")
     for row in after:
         if row.claim.id in ended:
             problems.append(f"claim {row.claim.id} has a decision and was also ended")
-        if row.previous is None:
+        if row.claim.id in arrived:
+            if row.previous != arrived[row.claim.id]:
+                problems.append(f"claim {row.claim.id} moved here but does not follow its earlier decision")
+            if row.evidence_from is not None:
+                problems.append(f"claim {row.claim.id} moved here, so its earlier evidence cannot be used")
+        elif row.previous is None:
             if row.claim.id in decided_before:
                 problems.append(f"claim {row.claim.id} was decided before but its result is called fresh")
         elif row.previous.result not in known:
-            problems.append(f"claim {row.claim.id} follows a result that is not in the previous round")
-        else:
+            problems.append(f"claim {row.claim.id} follows a result that is not in the previous round, "
+                            "and no move is listed for it")
+        if row.previous is not None and row.previous.result in known:
             successors[row.previous.result] += 1
         item = by_result.get(row.ref)
         expected = RoundItem.for_decision(row)
@@ -248,6 +309,15 @@ def check_round(record: MaintenanceRound, previous: Iterable[DeterminationResult
             problems.append(f"the round does not record the decision for claim {row.claim.id}")
     problems.extend(f"the earlier decision for claim {row.claim.id} is followed {successors[row.ref]} times"
                     for row in before if successors[row.ref] != 1)
-    if record.refutations != RefutationCount.of(after):
-        problems.append("the round miscounts its refutations or their limits")
     return tuple(problems)
+
+
+def check_round(record: MaintenanceRound, previous: Iterable[DeterminationResult],
+                results: Iterable[DeterminationResult],
+                elsewhere: Iterable[DeterminationResult] = ()) -> tuple[str, ...]:
+    """What ``check_followed`` finds for the round of one contract, and whether its totals are right."""
+    after = tuple(results)
+    problems = check_followed(record.items, record.moves, record.contract.id, previous, after, elsewhere)
+    if record.refutations != RefutationCount.of(after):
+        problems += ("the round miscounts its refutations or their limits",)
+    return problems

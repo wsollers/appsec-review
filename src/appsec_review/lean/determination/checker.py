@@ -1,4 +1,4 @@
-"""Decide whether a Lean proof establishes a frozen proposition.
+"""Decide whether a Lean proof establishes a frozen statement: a claim's, or that of a fact about an object.
 
 Compiling a proof runs whatever code its author put in it, so nothing that happens then counts as
 evidence: not an exit code, not printed text, not the compiled file. Evidence comes from three later
@@ -50,10 +50,11 @@ from ..runner import LeanCommandOutcome, LeanContainerRunner
 from . import environment_export
 from ._fields import Fields, plain
 from .environment_export import Declaration, ExportError, Name, Terms, declared, name_of, read_export, show
-from .identity import Tool
-from .model import ModelManifest
+from .facts import FactProof, FactStatement
+from .identity import Cost, Tool
+from .model import ModelFunction, ModelManifest
 from .proposition import FrozenProposition
-from .result import ProofEvidence
+from .result import ProofEvidence, SatisfiabilityCheck
 from .vocabulary import DependencyKind
 
 #: The proof is compiled under this name, whatever its author calls it.
@@ -111,7 +112,9 @@ class Refusal(StrEnum):
 class Refused(Exception):
     def __init__(self, refusal: Refusal, detail: str) -> None:
         super().__init__(f"{refusal}: {detail}")
-        self.refusal, self.detail = refusal, detail[:DETAIL_CHARACTERS]
+        # A proof can print anything, and a record holds only plain text.
+        self.refusal, self.detail = refusal, "".join(
+            char if char.isprintable() or char in "\n\t" else "?" for char in detail[:DETAIL_CHARACTERS])
 
 
 @dataclass(frozen=True, slots=True)
@@ -126,7 +129,7 @@ class CompiledModel:
 class Question:
     """A frozen statement compiled on its own, before any proof of it was looked at."""
 
-    proposition: FrozenProposition
+    proposition: FrozenProposition | FactStatement
     model: CompiledModel
     folder: Path
     reference: bytes
@@ -233,11 +236,12 @@ def _axioms(declarations: Sequence[Declaration]) -> tuple[str, ...]:
     return axioms
 
 
-def controls(reference: bytes, statement: Name) -> tuple[bytes, bytes]:
+def controls(reference: bytes, statement: Name, about: Sequence[Name] = ()) -> tuple[bytes, bytes]:
     """The reference environment, which kernels must accept, and one with a false proof, which they must not.
 
     Raises ``UnusableQuestion`` unless the reference holds the frozen statement as a plain
-    proposition that rests on nothing but the standard axioms.
+    proposition that rests on nothing but the standard axioms, and that uses every constant in
+    ``about`` itself, not only through another one of them.
     """
     terms = Terms()
     roots = [statement, *(name_of(name) for name in sorted(ALLOWED_STANDARD_AXIOMS)), *KERNEL_CONSTANTS]
@@ -245,11 +249,15 @@ def controls(reference: bytes, statement: Name) -> tuple[bytes, bytes]:
         environment = read_export(reference, terms)
         _axioms(environment.closure(roots)[0])
         accepted = environment.write(roots)
+        used = {name for row in environment.closure([statement], about)[0] for name in declared(row)}
     except (ExportError, Refused) as error:
         raise UnusableQuestion(f"the compiled statement cannot be used: {error}") from error
     kind, body = environment.find(statement) or ("", {})
     if kind != "def" or body["levelParams"] or terms.nodes[body["type"]] != ("sort", 0):
         raise UnusableQuestion(f"{show(statement)} is not a definition of type Prop")
+    absent = [show(name) for name in about if name not in used]
+    if absent:
+        raise UnusableQuestion(f"the statement says nothing about {', '.join(absent)}")
     # ``Prop`` is never a proof of a proposition, so this theorem is wrong whatever the statement is.
     false = (f"{PROOF_MODULE}Control",)
     environment.declare(("thm", {"name": false, "levelParams": (), "type": terms.number(("const", statement, ())),
@@ -317,9 +325,9 @@ class ProofChecker:
             raise UnusableQuestion(f"model module {module} does not compile: {message[:DETAIL_CHARACTERS]}")
         return CompiledModel(manifest, build.folder)
 
-    def prepare(self, model: CompiledModel, proposition: FrozenProposition) -> Question:
+    def prepare(self, model: CompiledModel, proposition: FrozenProposition | FactStatement) -> Question:
         """Compile the frozen statement and confirm that both kernels can tell a proof of it from a fake."""
-        _check_model(model.manifest, proposition)
+        about = [name_of(str(row.model_symbol)) for row in _check_model(model.manifest, proposition)]
         statement = proposition.statement
         question = Question(proposition, model, _new_folder(self._work, "statement"), b"")
         # A rendered source repeats its imports. A command after them ends them, so it cannot add others.
@@ -334,7 +342,7 @@ class ProofChecker:
                 reference = self._export(work, statement.module, names, _mounts(question))
             except (Refused, ExportError) as error:
                 raise UnusableQuestion(f"the statement cannot be exported: {error}") from error
-            accepted, rejected = controls(reference, name_of(statement.constant))
+            accepted, rejected = controls(reference, name_of(statement.constant), about)
             good, bad = self._replay(work, accepted), self._replay(work, rejected)
         if set(good.values()) != {"succeeded"}:
             raise UnusableQuestion(f"the kernels do not accept the statement itself: {good}")
@@ -382,6 +390,22 @@ class ProofChecker:
         evidence = ProofEvidence(question.proposition.ref.sha256, theorem, source_sha256, True, True, axioms, tool,
                                  _sha256(data))
         return ProofCheck(evidence, None, "", path, _sha256(data))
+
+    def fact_proof(self, statement: FactStatement, done: ProofCheck, satisfiability: SatisfiabilityCheck | None,
+                   settings_sha256: str, cost: Cost) -> FactProof:
+        """The record of a finished attempt on ``statement``, whether ``done`` accepted a proof or refused one.
+
+        Raises ``ValueError`` when the evidence is about another function, another fact or another
+        version of the statement, or comes from another checker. Whether some input is allowed is not
+        a question for this checker, so ``satisfiability`` is only passed on.
+        """
+        problems = done.evidence.problems(statement.ref.sha256, self.tool) if done.evidence is not None else ()
+        if problems:
+            raise ValueError(f"no proof of {statement.statement_id}: {'; '.join(problems)}")
+        detail = "Proved." if done.evidence is not None else f"{done.refusal}: {done.detail}"
+        record = FactProof(statement.ref, statement.fact, statement.function_id, satisfiability, done.evidence, detail,
+                           False, settings_sha256, cost)
+        return FactProof.from_mapping(record.to_dict())
 
     @property
     def _limits(self) -> tuple[str, ...]:
@@ -457,18 +481,21 @@ def _support(manifest: ModelManifest) -> frozenset[str]:
     return frozenset(support_modules() if manifest.support_library.sha256 == support_digest() else ())
 
 
-def _check_model(manifest: ModelManifest, proposition: FrozenProposition) -> None:
-    """The proposition may name an older manifest, but the functions it is about must be the same."""
-    if manifest.function(proposition.function_id) is None:
-        raise UnusableQuestion("the manifest has no model of the proposition's function")
+def _check_model(manifest: ModelManifest, proposition: FrozenProposition | FactStatement) -> tuple[ModelFunction, ...]:
+    """The functions the statement is about. It may name an older manifest, but they and all they call must be the same."""
+    stated = [proposition.function_id] if isinstance(proposition, FactStatement) else proposition.stated_functions
+    about = tuple(row for item in stated if (row := manifest.function(item)) is not None)
+    if len(about) != len(stated):
+        raise UnusableQuestion("the manifest has no model of a function that the statement is about")
     recorded = {row.subject: row.sha256 for row in proposition.depends_on if row.kind is DependencyKind.MODEL}
-    current = {row.function_id: row.model_sha256 for row in manifest.closure(proposition.function_id)}
-    if recorded != current or None in current.values():
-        raise UnusableQuestion("the proposition was frozen against different models")
+    current = {row.function_id: row.model_sha256 for item in stated for row in manifest.closure(item)}
+    if recorded != current or None in current.values() or set(proposition.model_functions) != current.keys():
+        raise UnusableQuestion("the statement was frozen against different models")
     root = proposition.statement.module.split(".")[0]
     modules = (*(row.module for row in manifest.modules), *support_modules())
     if root in {PROOF_MODULE, *(module.split(".")[0] for module in modules)}:
         raise UnusableQuestion(f"the statement's module is under {root}, where Lean would look for another package")
+    return about
 
 
 def _judge(finished: Mapping[str, str]) -> None:
