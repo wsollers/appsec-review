@@ -125,13 +125,13 @@ theorem taken_same {x m : Mem} (h : Same x m) (g : String) (n : Int) : Same (tak
     | none => rfl
     | some o =>
       simp only [Option.map_some, bytes', object', Mem.block?, hb]
-      obtain ⟨kind, align, live, data, release⟩ := o
+      obtain ⟨kind, align, live, data, release, named⟩ := o
       cases live
       · rfl
       · have := writeAt_self n.toNat data 0
         simp only [← List.range_eq_range'] at this
         show some (Block.mk kind align true
-          (Mem.writeAt data 0 ((List.range n.toNat).map fun k => data.getD (0 + k) .undef)) release) = _
+          (Mem.writeAt data 0 ((List.range n.toNat).map fun k => data.getD (0 + k) .undef)) release named) = _
         simp only [Nat.zero_add, this]
   · rfl
 
