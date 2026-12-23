@@ -1,11 +1,11 @@
 """Settings of ``job_lean_model_generation``, including the earlier round every Lean job reads."""
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 import re
-from typing import Any
+from typing import Any, TypeVar
 
 from appsec_review.lean.contracts import (
     DEFAULT_LEAN_HEARTBEATS,
@@ -19,6 +19,7 @@ from appsec_review.lean.contracts import (
 JOB_ID = "job_lean_model_generation"
 DEFAULT_CONTRACTS_DIR = "data/lean/components"
 _SHA256 = re.compile(r"[0-9a-f]{64}")
+_SYMBOL = re.compile(r"[A-Za-z_.$][A-Za-z0-9_.$@]*")
 _MEMORY = re.compile(r"[1-9][0-9]{0,5}[mg]")
 
 
@@ -69,11 +70,46 @@ class PreviousRound:
 
 
 @dataclass(frozen=True, slots=True)
+class BoundaryFunctions:
+    """Compiled functions, by linker name, that an assumption describes instead of a model."""
+
+    contract_id: str
+    functions: tuple[str, ...]
+
+    @classmethod
+    def from_mapping(cls, raw: object, field: str) -> BoundaryFunctions:
+        if not isinstance(raw, Mapping) or set(raw) != {"contract_id", "functions"}:
+            raise _refuse(field, "needs exactly contract_id and functions")
+        contract_id, functions = _text(raw, "contract_id", ""), raw["functions"]
+        if not contract_id or not isinstance(functions, (list, tuple)) or not functions:
+            raise _refuse(field, "needs a contract ID and at least one function")
+        if any(not isinstance(name, str) or not _SYMBOL.fullmatch(name) for name in functions):
+            raise _refuse(field, "must list linker names")
+        if len(set(functions)) != len(functions):
+            raise _refuse(field, "lists a function twice")
+        return cls(contract_id, tuple(sorted(functions)))
+
+
+_Row = TypeVar("_Row", PreviousRound, BoundaryFunctions)
+
+
+def _by_contract(raw: Mapping[str, Any], field: str, parse: Callable[[object, str], _Row]) -> tuple[_Row, ...]:
+    items = raw.get(field, ())
+    if not isinstance(items, (list, tuple)):
+        raise _refuse(field, "must be an array")
+    rows = tuple(parse(item, f"{field}[{index}]") for index, item in enumerate(items))
+    if len({row.contract_id for row in rows}) != len(rows):
+        raise _refuse(field, "names a contract twice")
+    return rows
+
+
+@dataclass(frozen=True, slots=True)
 class ModelGenerationSettings:
     enabled: bool = False
     contracts_dir: str = DEFAULT_CONTRACTS_DIR
     target: str = ""
     previous_rounds: tuple[PreviousRound, ...] = ()
+    boundary_functions: tuple[BoundaryFunctions, ...] = ()
     memory: str = DEFAULT_MEMORY_LIMIT
     memory_swap: str = DEFAULT_MEMORY_SWAP_LIMIT
     lean_num_threads: int = DEFAULT_LEAN_NUM_THREADS
@@ -93,18 +129,13 @@ class ModelGenerationSettings:
         folder = PurePosixPath(contracts_dir)
         if not contracts_dir or "\\" in contracts_dir or folder.is_absolute() or ".." in folder.parts:
             raise _refuse("contracts_dir", "must be a folder inside the repository")
-        rounds = raw.get("previous_rounds", ())
-        if not isinstance(rounds, (list, tuple)):
-            raise _refuse("previous_rounds", "must be an array")
-        previous = tuple(PreviousRound.from_mapping(item, f"previous_rounds[{index}]")
-                         for index, item in enumerate(rounds))
-        if len({item.contract_id for item in previous}) != len(previous):
-            raise _refuse("previous_rounds", "names a contract twice")
+        previous = _by_contract(raw, "previous_rounds", PreviousRound.from_mapping)
+        boundary = _by_contract(raw, "boundary_functions", BoundaryFunctions.from_mapping)
         tool_id = _text(raw, "tool_id", LEAN_TOOL_ID)
         if not tool_id.startswith("tool-"):
             raise _refuse("tool_id", "must name a tool-* catalog entry")
         return cls(
-            enabled, contracts_dir, _text(raw, "target", ""), previous,
+            enabled, contracts_dir, _text(raw, "target", ""), previous, boundary,
             _memory(raw, "memory", DEFAULT_MEMORY_LIMIT),
             _memory(raw, "memory_swap", DEFAULT_MEMORY_SWAP_LIMIT),
             _integer(raw, "lean_num_threads", DEFAULT_LEAN_NUM_THREADS, 1, 8),

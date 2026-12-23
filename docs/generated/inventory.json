@@ -28813,6 +28813,7 @@
       "page": "docs/operations/job_lean_model_generation.md",
       "schedule": null,
       "settings": {
+        "boundary_functions": [],
         "contracts_dir": "data/lean/components",
         "enabled": false,
         "lean_max_heartbeats": 200000,
@@ -28833,13 +28834,13 @@
               "dependencies": [],
               "guidance_binding": "not_declared",
               "guidance_gap": "T-147",
-              "handler": "appsec_review.jobs.job_lean_model_generation.job._generate",
+              "handler": "appsec_review.jobs.job_lean_model_generation.job.build_job.<locals>.handler",
               "id": "generate.component_models",
               "internal_tools": [],
-              "line": 48,
+              "line": 396,
               "pool": "application",
               "settings": {},
-              "source": "src/appsec_review/jobs/job_lean_model_generation/job.py",
+              "source": "src/appsec_review/lean/fault_barrier.py",
               "tool_binding": "not_declared",
               "tool_gap": "T-147",
               "tools": [],
@@ -28855,7 +28856,9 @@
         "integration": [],
         "live": [],
         "unit": [
-          "tests/unit/job_lean_model_generation/test_contract.py"
+          "tests/unit/job_lean_model_generation/test_contract.py",
+          "tests/unit/job_lean_model_generation/test_job.py",
+          "tests/unit/job_lean_model_generation/test_project.py"
         ]
       },
       "workers": 1
@@ -49576,7 +49579,7 @@
   },
   "schema": "appsec-review/docs-inventory/1",
   "source_hashes": {
-    "appsec-review.toml": "7eac4097c481ca2fc0484974c6d06db8ea4a3f70c508f61491db544df616134e",
+    "appsec-review.toml": "d81724d60f571cd569aafb1973dfe81f65463862e8394849994db01d2e7fcbe1",
     "containers/catalog.toml": "04576198f6fbff36e95d6e8ddd7d0e286be0fe970b215fb75fe32a365cf6138c",
     "docs/intelligence-buckets.json": "08174ea28016aa48257e025034308988216a250fa022f18930905b00ec23ab52",
     "pipeline/guidance/registry.json": "bb9694487e7ce3293a679c268d29c61be51b42307aebcd2de052b1164533ba2f",
@@ -49960,8 +49963,10 @@
     "src/appsec_review/jobs/job_lean_history/__init__.py": "90555f2376e7a898370564cbe30efd4a49929930dec8da241c2695aa3753e822",
     "src/appsec_review/jobs/job_lean_history/job.py": "a62c7843486e46bb1a6e447fef2af4a5a3ec38666698e8fffc11bf43946cdaa1",
     "src/appsec_review/jobs/job_lean_model_generation/__init__.py": "339aaa99f6cbfc7be4f65d4ad9ffcdad60517a316b9cfa56957f5408ab67c7ff",
-    "src/appsec_review/jobs/job_lean_model_generation/job.py": "09f6979faa8ae62765c63cc6b55d609addee76bd58e60a33628ae0e67424919f",
-    "src/appsec_review/jobs/job_lean_model_generation/settings.py": "31841a5ff514ca1b70a6e7f692b26543b6b91fd77e3310787ca6522c64beccfa",
+    "src/appsec_review/jobs/job_lean_model_generation/job.py": "4fc3ebe78630d960b5215b5b3650024f12d2edd0b943d47520f13b0f2fdca95f",
+    "src/appsec_review/jobs/job_lean_model_generation/project.py": "aff6e20facf609e27e76fe865ce61b4a0e34ea74f5f3ba0f95269ddac5b93f28",
+    "src/appsec_review/jobs/job_lean_model_generation/rounds.py": "8a96ebab606788291c5c5f9a2189b29fe272b0c5308a905e4ee178cdebc26d73",
+    "src/appsec_review/jobs/job_lean_model_generation/settings.py": "9b9ce9ae72cc673959e694c200bb747586487cf9d6d4320a76bc5f5953317de4",
     "src/appsec_review/jobs/job_lean_proposition_freeze/__init__.py": "97677b09576bba31cb4a75b712977fe8efc8dfdccaf1b5d40c735eef707baa96",
     "src/appsec_review/jobs/job_lean_proposition_freeze/author.py": "6fc7b89008d4ff37a42499cbcdab001b90a58664b4acc1f59b43e145db6e9ba5",
     "src/appsec_review/jobs/job_lean_proposition_freeze/compiler.py": "2cda878791662ba30e1f205d674c72a8a91dfb8b66c5f40c48b2e5913630ac1a",
@@ -50586,7 +50591,7 @@
     "src/appsec_review/threat_model/view.py": "977fe251e2fe3199d94ab7e8b92592d1495432099f43001c34c82abd8c0fc4da",
     "src/appsec_review/tool_inputs.py": "922bb60a37a3571ff36643ed23dd164b9cdc4752390924dc19c30897ba03b038",
     "tests/acceptance_review_stages.py": "4ebdaf2e6a7c9918d38ee55194962a8ab8472b4aa72d24fbd4eb322b670c57d1",
-    "tests/job-test-map.json": "d71d4fd0a15b326362a9079157b6a530ac7f237b335e431a4505152f28ea80f8"
+    "tests/job-test-map.json": "1389b9180ce257b5f22a2827807f94f9a737dc80ddbd1ecdbbdda33a2fbaceec"
   },
   "tool_policy": {
     "disable_grype": true,
