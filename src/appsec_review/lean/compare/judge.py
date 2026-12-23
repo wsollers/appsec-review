@@ -668,6 +668,11 @@ def judge_error(native: Run, model: Run, relaxed: Run | None, case: Case) -> Ver
         # The model checks bounds first and the sanitizer checks overlap first; the call breaks both.
         if report_location(native.report, case.contracts) == case.locate(model.site):
             return Verdict("error", f"{kind}, reported as overlap")
+    if native.status == "report" and kind == "nonnullArg" and any(x in native.report["message"] for x in WILD):
+        # The model checks for null first and the sanitizer checks bounds first; one argument is null and
+        # another range is too short.
+        if report_location(native.report, case.contracts) == case.locate(model.site):
+            return Verdict("error", f"{kind}, reported as out of bounds")
     if kind == "overlap" and case.prints(model.site):
         return Verdict("inconclusive", PRINTED)
     said = _said(native.report) if native.status == "report" else "no error"

@@ -65,6 +65,14 @@ def test_both_sides_must_stop_at_the_same_trap() -> None:
     assert judge(parse("1.0 ok i 5")[1], model, None, CASE).result == "mismatch"
 
 
+def test_a_null_argument_and_a_short_range_are_the_same_call() -> None:
+    model, short = parse("1.0.0 ub nonnullArg f 1")[1], native("heap-buffer-overflow on address 0x5020", None)
+    for line, result in ((3, "error"), (4, "mismatch")):
+        case = Case(1, frozenset(), frozenset(), lambda site, line=line: ("/target/a.c", line))
+        assert judge(short, model, None, case).result == result
+        assert judge(native("signed integer overflow", None), model, None, case).result == "mismatch"
+
+
 def test_a_full_stack_and_a_model_at_its_limit_prove_nothing() -> None:
     full = native("stack-overflow on address 0x7ffc", None)
     out, returned = parse("1.0.0 fuel -")[1], parse("1.0.0 ok - R 0 b 2 1 0102 ]")[1]
