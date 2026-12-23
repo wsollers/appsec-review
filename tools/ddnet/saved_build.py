@@ -154,7 +154,8 @@ class SavedPlaces(Places):
         self.rows = rows
 
     def of(self, name: str) -> Place:
-        return Place(*self.rows[name])
+        *place, elsewhere = self.rows[name]
+        return Place(*place, tuple((file, line) for file, line in elsewhere))
 
 
 @dataclass

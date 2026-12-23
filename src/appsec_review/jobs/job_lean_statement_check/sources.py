@@ -292,6 +292,8 @@ class _Shown:
             if content is not None and row.source_text_sha256 not in (None, lines_sha256(content, first, last)):
                 raise ValueError(f"{row.source_path} is not the file the functions were read from")
             self.lines(row.source_path, first, last, f"{row.qualified_name}, {why},")
+        for code in row.code_elsewhere if row is not None and row.in_target else ():
+            self.lines(code.source_path, code.start_line, code.end_line, f"Code that {row.qualified_name}, {why}, contains")
 
     def functions(self, keys: Iterable[str], why: str) -> None:
         for key in keys:
@@ -318,8 +320,8 @@ class _Shown:
     def _fit(self, keys: Iterable[str]) -> bool:
         wanted: dict[str, set[int]] = {}
         for row in map(self._code.graph.rows.__getitem__, keys):
-            if row.in_target and row.source_path is not None and row.start_line is not None:
-                wanted.setdefault(row.source_path, set()).update(range(row.start_line, (row.end_line or row.start_line) + 1))
+            for code in row.written_at if row.in_target else ():
+                wanted.setdefault(code.source_path, set()).update(range(code.start_line, code.end_line + 1))
         size = self._size
         for path, numbers in wanted.items():
             text = self._code.files.lines(path) or ()
@@ -806,7 +808,9 @@ def _handed_over(code: Code, keys: Iterable[str]) -> tuple[str, ...]:
         if start.source_path is None or start.start_line is None:
             continue
         first, last = start.start_line, start.end_line or start.start_line
-        words = set(re.findall(r"\w+", "\n".join((code.files.lines(start.source_path) or ())[first - 1:last])))
+        words = {word for part in start.written_at
+                 for line in (code.files.lines(part.source_path) or ())[part.start_line - 1:part.end_line]
+                 for word in re.findall(r"\w+", line)}
         for row in rows:
             within = row.source_path == start.source_path and first <= row.start_line <= (row.end_line or 0) <= last
             if row.key != key and (within or row.address_taken and row.qualified_name.rsplit("::", 1)[-1] in words):
