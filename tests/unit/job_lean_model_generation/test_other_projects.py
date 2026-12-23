@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from appsec_review.container_runtime.executor import ImageUnavailableError
-from appsec_review.jobs.job_lean_model_generation.other_code import side
+from appsec_review.jobs.job_lean_model_generation.other_code import Pairs, side
 from appsec_review.jobs.job_lean_model_generation.other_projects import (
     Files,
     OtherProject,
@@ -117,6 +117,13 @@ def test_a_described_function_must_be_the_same_for_its_callers(jobs: Bench) -> N
 
     assert found["next"] == ("different", "it uses low, which is only described and has other code there")
     assert found["print"] == ("same", None)
+
+
+def test_the_reason_names_the_change_below_a_described_function(jobs: Bench) -> None:
+    files = {**CODE, "srv/a.c": "low and 1\nnext call low\ntop call next\n"}
+    contract = fakes.describing(jobs.contract(files, ("top", "other")), "next")
+    assert shown(run(jobs, ["-D1=3"], files, contract=contract))["top"] == (
+        "different", "it uses next, which is only described and runs low, which has other code there")
 
 
 def test_a_version_or_a_function_that_only_the_other_project_compiles(jobs: Bench) -> None:
@@ -261,12 +268,20 @@ def test_a_library_call_is_the_same_only_with_the_same_library_file(
     assert signed(jobs, "sign call SSL_write\n", main, other) == result
 
 
-def test_a_system_root_stands_only_for_a_library_that_is_not_known(tmp_path: Path) -> None:
-    _, graph = fakes.compiled(tmp_path, CODE)
-    built = side(graph, LIBC, Origins(tmp_path, {"/": IMAGE, "/sysroot": OutsideSource("the sysroot folder", "5" * 64)}))
-    here = side(graph, LIBC, Origins(tmp_path, {"/": IMAGE}))
-    assert built.provider("puts") == here.provider("puts") == LIBC[0].sha256
-    assert (built.provider("SSL_write"), here.provider("SSL_write")) == ("5" * 64, None)
+@pytest.mark.parametrize(("main", "other", "roots", "result"), [
+    (SSL, SSL, "5-", None), (SSL, SSL, "56", None), (SSL, UPGRADED, "55", OTHER_FILE), ((), (), "55", None),
+    ((), SSL, "5-", UNKNOWN_FILE), ((), (), "56", UNKNOWN_FILE), ((), SSL, "55", UNKNOWN_FILE)],
+    ids=["same file", "other root", "other file", "same root", "only there", "neither", "same root, only there"])
+def test_a_system_root_stands_only_for_libraries_that_neither_project_knows(
+        tmp_path: Path, main: Sequence[LinkedLibrary], other: Sequence[LinkedLibrary], roots: str,
+        result: tuple[str, str] | None) -> None:
+    _, graph = fakes.compiled(tmp_path, {**CODE, "srv/a.c": "sign call SSL_write\n"})
+    ours, theirs = (side(graph, libraries, Origins(tmp_path, {"/": IMAGE, **(
+        {} if root == "-" else {"/sysroot": OutsideSource("the sysroot folder", root * 64)})}))
+        for libraries, root in zip((main, other), roots))
+    sign, = ours.by_name["sign"]
+    found = [problem for _, problem in Pairs(ours, theirs, frozenset()).problems([(sign, sign)]).values()]
+    assert [("not_compared" if row.unknown else "different", f"it {row.text}") for row in found] == [result] * bool(result)
 
 
 def test_a_package_in_place_of_the_targets_own_replacement_is_different(jobs: Bench) -> None:
