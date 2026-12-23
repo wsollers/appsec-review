@@ -146,7 +146,8 @@ def test_copilot_prod_hybrid_resolves_gemini_neon_and_astra_with_cross_family_di
     for carbon_profile in ("copilot-carbon-prod", "copilot-dev-gemini"):
         carbon_cfg = load_config(REPO_ROOT / "appsec-review.toml", profile=carbon_profile, overlay="")
         carbon_models = configured_models(json.loads(carbon_cfg.resolved_json))
-        assert {entry["model"] for entry in carbon_models} == {"gemini-4-carbon"}
+        assert {entry["model"] for entry in carbon_models
+                if entry["job_id"] != "job_lean_statement_check"} == {"gemini-4-carbon"}
 
     # 1. OWASP: gemini-4-neon (medium, 200k/32768, 360s, retries=2) + gpt-6.3-astra reviewer
     owasp_raw = resolved["jobs"]["job_owasp_control_assessment"]["settings"]

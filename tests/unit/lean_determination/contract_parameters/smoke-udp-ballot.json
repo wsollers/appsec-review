@@ -1,0 +1,27 @@
+{
+  "sources": [
+    "gameserver/src/ballot.hpp"
+  ],
+  "parameters": {
+    "studio_udp::Ballot::cast": "this_:Ptr voter:Ptr approve:1",
+    "studio_udp::Ballot::open": "this_:Ptr topic:Ptr",
+    "studio_udp::Ballot::close": "this_:Ptr",
+    "studio_udp::Ballot::finish": "this_:Ptr passed:Ptr",
+    "studio_udp::Ballot::reopen": "this_:Ptr",
+    "studio_udp::Ballot::withdraw": "ext:Ext this_:Ptr voter:Ptr",
+    "studio_udp::Ballot::Ballot": "this_:Ptr",
+    "studio_udp::Ballot::~Ballot": "this_:Ptr",
+    "studio_udp::Ballot::phase_name": "this_:Ptr",
+    "studio_udp::Ballot::approval_percent": "this_:Ptr",
+    "studio_udp::Ballot::topic": "this_:Ptr",
+    "studio_udp::Ballot::voters": "this_:Ptr",
+    "studio_udp::Ballot::approvals": "this_:Ptr"
+  },
+  "outside": {},
+  "in_words": [
+    "studio_udp.Ballot.cast:b4b0178305 entries",
+    "studio_udp.Ballot.open:b5c2524758 entries",
+    "studio_udp.Ballot.withdraw:23cd0fe878 entries",
+    "studio_udp.Ballot.-Ballot:2b5b98fbaa entries"
+  ]
+}

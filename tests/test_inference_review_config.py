@@ -340,7 +340,9 @@ def test_checked_in_wsollers1_capacity_overlay_and_copilot_carbon_prod_profile()
         for part in entry["setting"].split("."):
             model_cfg = model_cfg[part]
         assert entry["provider"] == model_cfg["provider"] == "copilot-sdk"
-        assert entry["model"] == model_cfg["model"] == "gemini-4-carbon"
+        # The statement checker must not be the model that wrote the statements.
+        assert entry["model"] == model_cfg["model"]
+        assert (entry["model"] == "gemini-4-carbon") is (entry["job_id"] != "job_lean_statement_check")
         assert model_cfg["reasoning"] == "high"
         assert model_cfg["max_output_tokens"] <= 256000
 
