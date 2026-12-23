@@ -34,7 +34,7 @@ from typing import Any, ClassVar, NamedTuple, Protocol
 
 from appsec_review.storage.atomic import canonical_json_sha256
 
-from ._fields import Document, Fields, optional_field, plain, read_lines
+from ._fields import MODEL_DEPENDENCY_LIMIT, MODEL_LIST_LIMIT, Document, Fields, optional_field, plain, read_lines
 from .component import ComponentContract, ExternalAssumption, Precondition, split_name
 from .expressions import ERRNO, ExpressionError, Term, condition, parameters_of, say, show, variables_of
 from .identity import Cost, Dependency, DocumentRef, Tool, read_cost, read_dependencies, read_ref
@@ -92,9 +92,10 @@ class FactStatement(Document):
         result = cls(read.identifier("statement_id"), read.identifier("fact"), read.enum("part", FactPart),
                      read.identifier("function_id"),
                      read.scalars("model_functions", "identifier", limit=100_000, minimum=1),
-                     read.scalars("assumption_ids", "identifier"),
+                     read.scalars("assumption_ids", "identifier", limit=MODEL_LIST_LIMIT),
                      LeanStatement.from_mapping(read.take("statement"), "fact_statement.statement"),
-                     read_lines(read, "reading", 1), read_dependencies(read, "depends_on", 1),
+                     read_lines(read, "reading", 1),
+                     read_dependencies(read, "depends_on", 1, limit=MODEL_DEPENDENCY_LIMIT),
                      read.optional("standing_assumptions", lambda name: read.enums(name, StandingAssumption)) or ())
         read.done()
         if result.function_id not in result.model_functions:

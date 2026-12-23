@@ -61,6 +61,12 @@ empty when no condition left the input out, and a refutation without it is refus
 or not `yes`, the claim is undecided with `input_not_ruled_out`. Conditions about threads, the environment,
 the toolchain or the model can't be excused this way (`disputed_assumption`).
 
+**A finding whose rule and CWE say nothing about the failure:** The author of the statement names the kinds of
+failure that the finding reports. A second agent has to name them too, from the finding's text alone. If its
+answer is missing or names nothing, the claim is undecided with `failure_class_not_confirmed`. Neither search
+runs then, because a failing input would not confirm the claim either. The result lists the answer under
+`checks` with the subject `failure_class`.
+
 **A refutation that rests on a fact about an object** holds only if no memory error happened earlier in
 the same run of the program. A write that leaves another object, or goes through a dead pointer, could
 change the object without any of the functions that the fact covers. The result says so with
@@ -261,7 +267,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `publish` | `publish.decisions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_determination/stage.py#L143) |
+| `publish` | `publish.decisions` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_determination/stage.py#L146) |
 
 ### Accepted input declarations
 

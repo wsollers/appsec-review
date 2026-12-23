@@ -322,6 +322,7 @@ def test_a_finding_without_a_known_rule_is_stated_for_the_failures_that_the_auth
     target, model = repository.target(), Model([named("out_of_bounds")])
     outcome = repository.freeze(target, [claim(target, **UNNAMED)], model)
     assert [row.result for row in outcome.row().tries] == ["frozen"]
+    assert outcome.frozen["V-1"].mapping.failure_classes == (FailureClass.OUT_OF_BOUNDS,)
     asked = model.asked[0].summary["failure_classes"]
     assert {row["failure_class"] for row in asked["choose_from"]} == set(FailureClass)
     assert asked["how_to_name"] and all(row["means"] for row in asked["choose_from"])

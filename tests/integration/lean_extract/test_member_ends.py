@@ -41,6 +41,9 @@ CASES = [
     ("right_text", "(P 0) (P 1)", "[row [65, 65], packet]", "ok"),
     ("right_text", "(P 0) (P 1)", "[row [65, 65, 65], packet]", "subobjectOob"),
     ("right_text", "(P 0) (P 1)", "[row (List.replicate 8 65), packet]", "subobjectOob"),
+    ("right_in_a_loop_with_a_handler", "(P 0) 8", "[row]", "ok"),
+    ("right_in_a_loop_with_a_handler", "(P 0) 9", "[row]", "subobjectOob"),
+    ("right_in_a_loop_with_a_handler", "(P 0) 101", "[row]", "ok"),
     # The called function alone does not know where its pointer comes from.
     ("clear", "(P 0 4) 9", "[row]", "ok"),
 ]
@@ -64,7 +67,8 @@ def test_the_model_stops_at_the_end_of_the_member(tmp_path: Path) -> None:
         modules.update({m.name: m.text for m in used})
         variables = " ++ ".join([f"{m.name}.globals" for m in used]
                                 + [f"{m.name}.state.map Storage.zeroed" for m in used if "def state" in m.text])
-        checks.append(f'#guard says "{end}" ({used[-1].name}.run {given} {{ mem {objects} with glob := {variables} }})\n')
+        steps = "99 " if "def run (fuel : Nat)" in used[-1].text else ""
+        checks.append(f'#guard says "{end}" ({used[-1].name}.run {steps}{given} {{ mem {objects} with glob := {variables} }})\n')
     imports = "".join(f"import {name}\n" for name in sorted(modules))
     build = LeanBuild(LeanContainerRunner(repository_root=ROOT, run_root=tmp_path), tmp_path / "lean")
     build.add({**modules, "Ends": imports + SETUP + OBJECTS + "".join(checks)})

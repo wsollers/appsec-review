@@ -267,7 +267,7 @@ def _freeze(claim: Claim, choice: Choice, contract: ComponentContract, manifest:
             tuple(dict.fromkeys(row.precondition_id for question in questions for row, _ in question.preconditions)),
             used_assumptions(function.function_id, contract, manifest, others), _disputed(choice, kinds, questions),
             render_statement(*questions), (),
-            ClaimMapping(choice.author, choice.rationale, choice.derived_failure),
+            ClaimMapping(choice.author, choice.rationale, choice.derived_failure, tuple(sorted(named))),
             proposition_dependencies(claim, function.function_id, contract, manifest, graph, others), others,
             endings_of(claim, named))
         result = FrozenProposition.from_mapping(
