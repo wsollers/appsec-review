@@ -512,6 +512,7 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 | T-5278 | [Investigate GitHub Copilot claude-opus-5.5 128k prompt-budget enforcement vs 1M catalog limit](#t-5278-investigate-github-copilot-claude-opus-55-128k-prompt-budget-enforcement-vs-1m-catalog-limit) | pipeline | open |
 | T-5279 | [Cache review_admission shard population across all cell roles and isolate RetrievalGap as WORKER_GAP](#t-5279-cache-review_admission-shard-population-across-all-cell-roles-and-isolate-retrievalgap-as-worker_gap) | review | done (2026-12-14, fix/retrieval-gap-and-step-salvage) |
 | T-5280 | [Extract and run CodeQL cert-c-coding-standards for C translation units](#t-5280-extract-and-run-codeql-cert-c-coding-standards-for-c-translation-units) | codeql | open |
+| T-5281 | [Accept the snapshot argument in the integration retrieval manifest patch](#t-5281-accept-the-snapshot-argument-in-the-integration-retrieval-manifest-patch) | testing | open |
 
 ## Active entries
 
@@ -6809,6 +6810,15 @@ explicit context/deferred dispositions rather than silently dropping them or sch
 - **Scope:** Extract `cert-c-coding-standards.tgz` into `/opt/codeql/custom-queries/cert-c` in `containers/tools/codeql/Dockerfile.custom-source`; vendor/pin its pack metadata and suite SHA-256 in `containers/tools/codeql/assets.lock.json` and `rules/cpp-cert/`; add a `cert-c` (`codeql/cert-c-coding-standards`, `codeql-suites/cert-c-default.qls`) entry under `jobs.job_codeql_analysis.settings.languages.cpp.custom_queries` in `appsec-review.toml`; and rebuild/re-pin the CodeQL source image (`audit-codeql:custom-2.27.0`) and `review_policy.releases.codeql`.
 - **Done when:** `audit-codeql:custom-2.27.0` passes `inventory` verification with both `cert-cpp` and `cert-c` locked in `assets.lock.json`, `job_codeql_analysis` executes `cert-c-default.qls` alongside `cert-cpp-default.qls` on C/C++ scopes, and C translation units emit verified `c/cert/*` SARIF findings without coverage gaps.
 - **Refs:** `containers/tools/codeql/Dockerfile.custom-source`, `containers/tools/codeql/assets.lock.json`, `appsec-review.toml`, `rules/cpp-cert/bundle-lock.json`, `src/appsec_review/jobs/job_codeql_analysis/job.py`.
+
+### T-5281 — Accept the snapshot argument in the integration retrieval manifest patch
+
+- **State:** open
+- **Area:** testing
+- **Why:** `_install_runner_retrieval_manifest_closure_patch` in `tests/integration/conftest.py` replaces `runner._materialize_retrieval_manifest` with a function that takes no `snapshot` argument. `runtime/runner.py` has passed one since `c65acca00`, so an integration test that runs a job through `JobRunner` fails with a `TypeError`.
+- **Scope:** Accept and forward the runner's current arguments in the patch, or remove the patch if the runner no longer needs it. Then remove the bypass in `tests/integration/job_lean_proposition_freeze/test_freeze_in_container.py`.
+- **Done when:** that test passes without its bypass.
+- **Refs:** `tests/integration/conftest.py`, `src/appsec_review/runtime/runner.py`
 
 ## Legacy backlog
 

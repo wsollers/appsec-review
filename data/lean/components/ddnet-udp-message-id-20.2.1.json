@@ -1,0 +1,1967 @@
+{
+  "schema": "appsec-review/lean-component-contract/1",
+  "contract_id": "ddnet-udp.message-id",
+  "title": "DDNet 20.2.1 UDP stack: message numbers and registered UUIDs",
+  "snapshot": {
+    "target": "ddnet",
+    "snapshot_id": "20.2.1",
+    "content_algorithm": null,
+    "content_sha256": null,
+    "git_sha": "176fc2f9ab85ace703c6ec10da0249b01995ba94"
+  },
+  "build_profile": "linux-x86_64-clang18-relwithdebinfo-server",
+  "functions": [
+    {
+      "function_id": "RegisterUuids:ad8079a658",
+      "role": "internal",
+      "qualified_name": "RegisterUuids",
+      "linkage_name": "_Z13RegisterUuidsP12CUuidManager",
+      "unit": null,
+      "source_path": "src/engine/shared/protocol_ex.cpp",
+      "start_line": 13,
+      "end_line": 18,
+      "preconditions": [
+        {
+          "precondition_id": "empty",
+          "statement": "`pManager` points to a live manager whose list of names and sorted index are empty.",
+          "lean_expr": "writable(pManager, 48) ∧ aligned(pManager, 8) ∧ ptr(pManager) = null ∧ ptr(pManager + 8) = null ∧ ptr(pManager + 16) = null ∧ ptr(pManager + 24) = null ∧ ptr(pManager + 32) = null ∧ ptr(pManager + 40) = null",
+          "assumption_ids": [
+            "EMPTY-MANAGER"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "UnpackMessageId:3090f0075f",
+      "role": "entry",
+      "qualified_name": "UnpackMessageId",
+      "linkage_name": "_Z15UnpackMessageIdPiPbP5CUuidP9CUnpackerP10CMsgPacker",
+      "unit": null,
+      "source_path": "src/engine/shared/protocol_ex.cpp",
+      "start_line": 20,
+      "end_line": 106,
+      "preconditions": [
+        {
+          "precondition_id": "outputs",
+          "statement": "`pId`, `pSys` and `pUuid` point to a writable `int`, `bool` and UUID. These, `*pUnpacker` and `*pPacker` do not overlap.",
+          "lean_expr": "writable(pId, 4) ∧ aligned(pId, 4) ∧ writable(pSys, 1) ∧ writable(pUuid, 16) ∧ separate(pId, 4, pSys, 1) ∧ separate(pId, 4, pUuid, 16) ∧ separate(pSys, 1, pUuid, 16) ∧ separate(pId, 4, pUnpacker, 32) ∧ separate(pSys, 1, pUnpacker, 32) ∧ separate(pUuid, 16, pUnpacker, 32) ∧ separate(pId, 4, pPacker, 2096) ∧ separate(pSys, 1, pPacker, 2096) ∧ separate(pUuid, 16, pPacker, 2096) ∧ separate(pUnpacker, 32, pPacker, 2096)",
+          "assumption_ids": [
+            "MESSAGE-OUTPUTS"
+          ]
+        },
+        {
+          "precondition_id": "unpacker",
+          "statement": "`pUnpacker` was just reset: its position is the start of its data and its error flag is 0. The data is 0 to 1395 initialized, writable bytes with any values. None of the five objects is part of it.",
+          "lean_expr": "writable(pUnpacker, 32) ∧ aligned(pUnpacker, 8) ∧ u8(pUnpacker + 24) = 0 ∧ ptr(pUnpacker) = ptr(pUnpacker + 8) ∧ 0 ≤ distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)) ∧ distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)) ≤ 1395 ∧ plain(ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ writable(ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pUnpacker, 32, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pId, 4, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pSys, 1, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pUuid, 16, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pPacker, 2096, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)))",
+          "assumption_ids": [
+            "MESSAGE-UNPACKER",
+            "NO-ANTIBOT-MODULE"
+          ]
+        },
+        {
+          "precondition_id": "packer",
+          "statement": "`pPacker` points to a live, writable CMsgPacker with any contents.",
+          "lean_expr": "writable(pPacker, 2096) ∧ aligned(pPacker, 8)",
+          "assumption_ids": [
+            "MESSAGE-PACKER"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "RandomUuid:471714c08a",
+      "role": "internal",
+      "qualified_name": "RandomUuid",
+      "linkage_name": "_Z10RandomUuidv",
+      "unit": null,
+      "source_path": "src/engine/shared/uuid_manager.cpp",
+      "start_line": 23,
+      "end_line": 36,
+      "preconditions": []
+    },
+    {
+      "function_id": "CalculateUuid:fc39827ace",
+      "role": "internal",
+      "qualified_name": "CalculateUuid",
+      "linkage_name": "_Z13CalculateUuidPKc",
+      "unit": null,
+      "source_path": "src/engine/shared/uuid_manager.cpp",
+      "start_line": 39,
+      "end_line": 63,
+      "preconditions": [
+        {
+          "precondition_id": "name",
+          "statement": "`pName` is a zero-terminated string of less than 2 GiB.",
+          "lean_expr": "terminated(pName) ∧ strlen(pName) < 2147483647",
+          "assumption_ids": [
+            "NAME-TEXT"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "FormatUuid:27656f65c0",
+      "role": "internal",
+      "qualified_name": "FormatUuid",
+      "linkage_name": "_Z10FormatUuid5CUuidPcj",
+      "unit": null,
+      "source_path": "src/engine/shared/uuid_manager.cpp",
+      "start_line": 65,
+      "end_line": 72,
+      "preconditions": [
+        {
+          "precondition_id": "buffer",
+          "statement": "`pBuffer` points to `BufferLength` writable bytes, at least 37 and less than 2 GiB.",
+          "lean_expr": "37 ≤ BufferLength.toNat ∧ BufferLength.toNat ≤ 2147483647 ∧ writable(pBuffer, BufferLength.toNat)",
+          "assumption_ids": [
+            "TEXT-BUFFER"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "ParseUuid:68ed239f75",
+      "role": "entry",
+      "qualified_name": "ParseUuid",
+      "linkage_name": "_Z9ParseUuidP5CUuidPKc",
+      "unit": null,
+      "source_path": "src/engine/shared/uuid_manager.cpp",
+      "start_line": 74,
+      "end_line": 97,
+      "preconditions": [
+        {
+          "precondition_id": "text",
+          "statement": "`pBuffer` is a zero-terminated text of at most 36 characters with any values.",
+          "lean_expr": "terminated(pBuffer) ∧ strlen(pBuffer) ≤ 36",
+          "assumption_ids": [
+            "PARSED-TEXT"
+          ]
+        },
+        {
+          "precondition_id": "result",
+          "statement": "`pUuid` points to 16 writable bytes that are not part of the text.",
+          "lean_expr": "writable(pUuid, 16) ∧ separate(pUuid, 16, pBuffer, strlen(pBuffer) + 1)",
+          "assumption_ids": [
+            "PARSED-RESULT"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "UuidToInts:a7276ca322",
+      "role": "internal",
+      "qualified_name": "UuidToInts",
+      "linkage_name": "_Z10UuidToIntsRK5CUuidPi",
+      "unit": null,
+      "source_path": "src/engine/shared/uuid_manager.cpp",
+      "start_line": 99,
+      "end_line": 105,
+      "preconditions": [
+        {
+          "precondition_id": "reference-Uuid",
+          "statement": "`Uuid` refers to 16 live bytes.",
+          "lean_expr": "readable(Uuid, 16)",
+          "assumption_ids": [
+            "REFERENCE-Uuid-16"
+          ]
+        },
+        {
+          "precondition_id": "conversion",
+          "statement": "All bytes of `Uuid` are initialized. `pInts` points to four aligned, writable integers that are not part of it.",
+          "lean_expr": "plain(Uuid, 16) ∧ writable(pInts, 16) ∧ aligned(pInts, 4) ∧ separate(Uuid, 16, pInts, 16)",
+          "assumption_ids": [
+            "CONVERTED-UUID"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "UuidFromInts:d78d63aaa7",
+      "role": "internal",
+      "qualified_name": "UuidFromInts",
+      "linkage_name": "_Z12UuidFromIntsPKi",
+      "unit": null,
+      "source_path": "src/engine/shared/uuid_manager.cpp",
+      "start_line": 107,
+      "end_line": 114,
+      "preconditions": [
+        {
+          "precondition_id": "integers",
+          "statement": "`pInts` points to four aligned, initialized integers with any values.",
+          "lean_expr": "plain(pInts, 16) ∧ aligned(pInts, 4)",
+          "assumption_ids": [
+            "STORED-UUID"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CUuid.operator:40d5cf6ea4",
+      "role": "internal",
+      "qualified_name": "CUuid::operator==",
+      "linkage_name": "_ZNK5CUuideqERKS_",
+      "unit": null,
+      "source_path": "src/engine/shared/uuid_manager.cpp",
+      "start_line": 117,
+      "end_line": 119,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 16 live bytes.",
+          "lean_expr": "readable(this_, 16)",
+          "assumption_ids": [
+            "OBJECT-CUuid"
+          ]
+        },
+        {
+          "precondition_id": "reference-Other",
+          "statement": "`Other` refers to 16 live bytes.",
+          "lean_expr": "readable(Other, 16)",
+          "assumption_ids": [
+            "REFERENCE-Other-16"
+          ]
+        },
+        {
+          "precondition_id": "complete",
+          "statement": "All 16 bytes of both UUIDs are initialized.",
+          "lean_expr": "plain(this_, 16) ∧ plain(Other, 16)",
+          "assumption_ids": [
+            "COMPARED-UUIDS",
+            "DATABASE-IDS"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CUuid.operator:b6703cd30e",
+      "role": "internal",
+      "qualified_name": "CUuid::operator!=",
+      "linkage_name": "_ZNK5CUuidneERKS_",
+      "unit": null,
+      "source_path": "src/engine/shared/uuid_manager.cpp",
+      "start_line": 122,
+      "end_line": 124,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 16 live bytes.",
+          "lean_expr": "readable(this_, 16)",
+          "assumption_ids": [
+            "OBJECT-CUuid"
+          ]
+        },
+        {
+          "precondition_id": "reference-Other",
+          "statement": "`Other` refers to 16 live bytes.",
+          "lean_expr": "readable(Other, 16)",
+          "assumption_ids": [
+            "REFERENCE-Other-16"
+          ]
+        },
+        {
+          "precondition_id": "complete",
+          "statement": "All 16 bytes of both UUIDs are initialized.",
+          "lean_expr": "plain(this_, 16) ∧ plain(Other, 16)",
+          "assumption_ids": [
+            "COMPARED-UUIDS",
+            "DATABASE-IDS"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CUuid.operator:3719101c10",
+      "role": "internal",
+      "qualified_name": "CUuid::operator<",
+      "linkage_name": "_ZNK5CUuidltERKS_",
+      "unit": null,
+      "source_path": "src/engine/shared/uuid_manager.cpp",
+      "start_line": 127,
+      "end_line": 129,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 16 live bytes.",
+          "lean_expr": "readable(this_, 16)",
+          "assumption_ids": [
+            "OBJECT-CUuid"
+          ]
+        },
+        {
+          "precondition_id": "reference-Other",
+          "statement": "`Other` refers to 16 live bytes.",
+          "lean_expr": "readable(Other, 16)",
+          "assumption_ids": [
+            "REFERENCE-Other-16"
+          ]
+        },
+        {
+          "precondition_id": "complete",
+          "statement": "All 16 bytes of both UUIDs are initialized.",
+          "lean_expr": "plain(this_, 16) ∧ plain(Other, 16)",
+          "assumption_ids": [
+            "COMPARED-UUIDS",
+            "DATABASE-IDS"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "GetIndex:f12e76aafc",
+      "role": "internal",
+      "qualified_name": "GetIndex",
+      "linkage_name": "_ZL8GetIndexi",
+      "unit": "src/engine/shared/uuid_manager.cpp",
+      "source_path": "src/engine/shared/uuid_manager.cpp",
+      "start_line": 132,
+      "end_line": 134,
+      "preconditions": [
+        {
+          "precondition_id": "range",
+          "statement": "`Id` is at least 65536.",
+          "lean_expr": "65536 ≤ Id.toInt",
+          "assumption_ids": [
+            "ID-TO-INDEX"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "GetId:fa85c89259",
+      "role": "internal",
+      "qualified_name": "GetId",
+      "linkage_name": "_ZL5GetIdi",
+      "unit": "src/engine/shared/uuid_manager.cpp",
+      "source_path": "src/engine/shared/uuid_manager.cpp",
+      "start_line": 137,
+      "end_line": 139,
+      "preconditions": [
+        {
+          "precondition_id": "range",
+          "statement": "`Index` is not negative, and adding 65536 to it does not overflow.",
+          "lean_expr": "0 ≤ Index.toInt ∧ Index.toInt ≤ 2147483647 - 65536",
+          "assumption_ids": [
+            "INDEX-TO-ID"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CUuidManager.RegisterName:65f8a9311c",
+      "role": "internal",
+      "qualified_name": "CUuidManager::RegisterName",
+      "linkage_name": "_ZN12CUuidManager12RegisterNameEiPKc",
+      "unit": null,
+      "source_path": "src/engine/shared/uuid_manager.cpp",
+      "start_line": 142,
+      "end_line": 156,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 48 live bytes, aligned to 8.",
+          "lean_expr": "writable(this_, 48) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CUuidManager"
+          ]
+        },
+        {
+          "precondition_id": "names",
+          "statement": "The list of names is empty and owns no memory, or it has live memory with its initialized entries first and then nothing or room for at least one more.",
+          "lean_expr": "ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∨ 0 < distance(ptr(this_), ptr(this_ + 8)) ∧ (distance(ptr(this_ + 8), ptr(this_ + 16)) = 0 ∨ 24 ≤ distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8)))",
+          "assumption_ids": [
+            "NAMES-STATE"
+          ]
+        },
+        {
+          "precondition_id": "index",
+          "statement": "The sorted index is empty and owns no memory, or it has live memory with its initialized entries first and then nothing or room for at least one more.",
+          "lean_expr": "ptr(this_ + 24) = null ∧ ptr(this_ + 32) = null ∧ ptr(this_ + 40) = null ∨ 0 < distance(ptr(this_ + 24), ptr(this_ + 32)) ∧ (distance(ptr(this_ + 32), ptr(this_ + 40)) = 0 ∨ 20 ≤ distance(ptr(this_ + 32), ptr(this_ + 40))) ∧ aligned(ptr(this_ + 24), 4) ∧ aligned(ptr(this_ + 32), 4) ∧ writable(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 40))) ∧ initialized(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 32)))",
+          "assumption_ids": [
+            "INDEX-STATE"
+          ]
+        },
+        {
+          "precondition_id": "lengths",
+          "statement": "The list of names and the sorted index have the same number of entries.",
+          "lean_expr": "ptr(this_) = null ∧ ptr(this_ + 24) = null ∨ 20 * distance(ptr(this_), ptr(this_ + 8)) = 24 * distance(ptr(this_ + 24), ptr(this_ + 32))",
+          "assumption_ids": [
+            "EQUAL-LENGTHS"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Unless both are empty, the list of names and the sorted index each own a block of their own from `operator new`.",
+          "lean_expr": "ptr(this_) = null ∧ ptr(this_ + 24) = null ∨ from_new(ptr(this_)) ∧ from_new(ptr(this_ + 24)) ∧ separate(ptr(this_), 1, ptr(this_ + 24), 1)",
+          "assumption_ids": [
+            "MANAGER-MEMORY"
+          ]
+        },
+        {
+          "precondition_id": "next",
+          "statement": "`Id` is 65536 plus the number of registered names.",
+          "lean_expr": "ptr(this_) = null ∧ Id.toInt = 65536 ∨ 24 * (Id.toInt - 65536) = distance(ptr(this_), ptr(this_ + 8))",
+          "assumption_ids": [
+            "NEXT-ID"
+          ]
+        },
+        {
+          "precondition_id": "name",
+          "statement": "`pName` is a zero-terminated string of less than 2 GiB.",
+          "lean_expr": "terminated(pName) ∧ strlen(pName) < 2147483647",
+          "assumption_ids": [
+            "NAME-TEXT"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CUuidManager.GetUuid:3590e621cb",
+      "role": "internal",
+      "qualified_name": "CUuidManager::GetUuid",
+      "linkage_name": "_ZNK12CUuidManager7GetUuidEi",
+      "unit": null,
+      "source_path": "src/engine/shared/uuid_manager.cpp",
+      "start_line": 158,
+      "end_line": 160,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 48 live bytes, aligned to 8.",
+          "lean_expr": "readable(this_, 48) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CUuidManager"
+          ]
+        },
+        {
+          "precondition_id": "names",
+          "statement": "The list of names is empty and owns no memory, or it has live memory with its initialized entries first and then nothing or room for at least one more.",
+          "lean_expr": "ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∨ 0 < distance(ptr(this_), ptr(this_ + 8)) ∧ (distance(ptr(this_ + 8), ptr(this_ + 16)) = 0 ∨ 24 ≤ distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8)))",
+          "assumption_ids": [
+            "NAMES-STATE"
+          ]
+        },
+        {
+          "precondition_id": "index",
+          "statement": "The sorted index is empty and owns no memory, or it has live memory with its initialized entries first and then nothing or room for at least one more.",
+          "lean_expr": "ptr(this_ + 24) = null ∧ ptr(this_ + 32) = null ∧ ptr(this_ + 40) = null ∨ 0 < distance(ptr(this_ + 24), ptr(this_ + 32)) ∧ (distance(ptr(this_ + 32), ptr(this_ + 40)) = 0 ∨ 20 ≤ distance(ptr(this_ + 32), ptr(this_ + 40))) ∧ aligned(ptr(this_ + 24), 4) ∧ aligned(ptr(this_ + 32), 4) ∧ writable(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 40))) ∧ initialized(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 32)))",
+          "assumption_ids": [
+            "INDEX-STATE"
+          ]
+        },
+        {
+          "precondition_id": "lengths",
+          "statement": "The list of names and the sorted index have the same number of entries.",
+          "lean_expr": "ptr(this_) = null ∧ ptr(this_ + 24) = null ∨ 20 * distance(ptr(this_), ptr(this_ + 8)) = 24 * distance(ptr(this_ + 24), ptr(this_ + 32))",
+          "assumption_ids": [
+            "EQUAL-LENGTHS"
+          ]
+        },
+        {
+          "precondition_id": "registered",
+          "statement": "`Id` is 65536 plus the position of a registered name.",
+          "lean_expr": "65536 ≤ Id.toInt ∧ 24 * (Id.toInt - 65536) < distance(ptr(this_), ptr(this_ + 8))",
+          "assumption_ids": [
+            "REGISTERED-ID"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CUuidManager.GetName:847f3cb2a4",
+      "role": "internal",
+      "qualified_name": "CUuidManager::GetName",
+      "linkage_name": "_ZNK12CUuidManager7GetNameEi",
+      "unit": null,
+      "source_path": "src/engine/shared/uuid_manager.cpp",
+      "start_line": 163,
+      "end_line": 165,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 48 live bytes, aligned to 8.",
+          "lean_expr": "readable(this_, 48) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CUuidManager"
+          ]
+        },
+        {
+          "precondition_id": "names",
+          "statement": "The list of names is empty and owns no memory, or it has live memory with its initialized entries first and then nothing or room for at least one more.",
+          "lean_expr": "ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∨ 0 < distance(ptr(this_), ptr(this_ + 8)) ∧ (distance(ptr(this_ + 8), ptr(this_ + 16)) = 0 ∨ 24 ≤ distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8)))",
+          "assumption_ids": [
+            "NAMES-STATE"
+          ]
+        },
+        {
+          "precondition_id": "index",
+          "statement": "The sorted index is empty and owns no memory, or it has live memory with its initialized entries first and then nothing or room for at least one more.",
+          "lean_expr": "ptr(this_ + 24) = null ∧ ptr(this_ + 32) = null ∧ ptr(this_ + 40) = null ∨ 0 < distance(ptr(this_ + 24), ptr(this_ + 32)) ∧ (distance(ptr(this_ + 32), ptr(this_ + 40)) = 0 ∨ 20 ≤ distance(ptr(this_ + 32), ptr(this_ + 40))) ∧ aligned(ptr(this_ + 24), 4) ∧ aligned(ptr(this_ + 32), 4) ∧ writable(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 40))) ∧ initialized(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 32)))",
+          "assumption_ids": [
+            "INDEX-STATE"
+          ]
+        },
+        {
+          "precondition_id": "lengths",
+          "statement": "The list of names and the sorted index have the same number of entries.",
+          "lean_expr": "ptr(this_) = null ∧ ptr(this_ + 24) = null ∨ 20 * distance(ptr(this_), ptr(this_ + 8)) = 24 * distance(ptr(this_ + 24), ptr(this_ + 32))",
+          "assumption_ids": [
+            "EQUAL-LENGTHS"
+          ]
+        },
+        {
+          "precondition_id": "registered",
+          "statement": "`Id` is 65536 plus the position of a registered name.",
+          "lean_expr": "65536 ≤ Id.toInt ∧ 24 * (Id.toInt - 65536) < distance(ptr(this_), ptr(this_ + 8))",
+          "assumption_ids": [
+            "REGISTERED-ID"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CUuidManager.LookupUuid:0a23ef2f81",
+      "role": "entry",
+      "qualified_name": "CUuidManager::LookupUuid",
+      "linkage_name": "_ZNK12CUuidManager10LookupUuidE5CUuid",
+      "unit": null,
+      "source_path": "src/engine/shared/uuid_manager.cpp",
+      "start_line": 168,
+      "end_line": 179,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 48 live bytes, aligned to 8.",
+          "lean_expr": "readable(this_, 48) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CUuidManager"
+          ]
+        },
+        {
+          "precondition_id": "names",
+          "statement": "The list of names is empty and owns no memory, or it has live memory with its initialized entries first and then nothing or room for at least one more.",
+          "lean_expr": "ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∨ 0 < distance(ptr(this_), ptr(this_ + 8)) ∧ (distance(ptr(this_ + 8), ptr(this_ + 16)) = 0 ∨ 24 ≤ distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8)))",
+          "assumption_ids": [
+            "NAMES-STATE"
+          ]
+        },
+        {
+          "precondition_id": "index",
+          "statement": "The sorted index is empty and owns no memory, or it has live memory with its initialized entries first and then nothing or room for at least one more.",
+          "lean_expr": "ptr(this_ + 24) = null ∧ ptr(this_ + 32) = null ∧ ptr(this_ + 40) = null ∨ 0 < distance(ptr(this_ + 24), ptr(this_ + 32)) ∧ (distance(ptr(this_ + 32), ptr(this_ + 40)) = 0 ∨ 20 ≤ distance(ptr(this_ + 32), ptr(this_ + 40))) ∧ aligned(ptr(this_ + 24), 4) ∧ aligned(ptr(this_ + 32), 4) ∧ writable(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 40))) ∧ initialized(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 32)))",
+          "assumption_ids": [
+            "INDEX-STATE"
+          ]
+        },
+        {
+          "precondition_id": "lengths",
+          "statement": "The list of names and the sorted index have the same number of entries.",
+          "lean_expr": "ptr(this_) = null ∧ ptr(this_ + 24) = null ∨ 20 * distance(ptr(this_), ptr(this_ + 8)) = 24 * distance(ptr(this_ + 24), ptr(this_ + 32))",
+          "assumption_ids": [
+            "EQUAL-LENGTHS"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CUuidManager.NumUuids:ec4691c4b2",
+      "role": "internal",
+      "qualified_name": "CUuidManager::NumUuids",
+      "linkage_name": "_ZNK12CUuidManager8NumUuidsEv",
+      "unit": null,
+      "source_path": "src/engine/shared/uuid_manager.cpp",
+      "start_line": 181,
+      "end_line": 183,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 48 live bytes, aligned to 8.",
+          "lean_expr": "readable(this_, 48) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CUuidManager"
+          ]
+        },
+        {
+          "precondition_id": "names",
+          "statement": "The list of names is empty and owns no memory, or it has live memory with its initialized entries first and then nothing or room for at least one more.",
+          "lean_expr": "ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∨ 0 < distance(ptr(this_), ptr(this_ + 8)) ∧ (distance(ptr(this_ + 8), ptr(this_ + 16)) = 0 ∨ 24 ≤ distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8)))",
+          "assumption_ids": [
+            "NAMES-STATE"
+          ]
+        },
+        {
+          "precondition_id": "index",
+          "statement": "The sorted index is empty and owns no memory, or it has live memory with its initialized entries first and then nothing or room for at least one more.",
+          "lean_expr": "ptr(this_ + 24) = null ∧ ptr(this_ + 32) = null ∧ ptr(this_ + 40) = null ∨ 0 < distance(ptr(this_ + 24), ptr(this_ + 32)) ∧ (distance(ptr(this_ + 32), ptr(this_ + 40)) = 0 ∨ 20 ≤ distance(ptr(this_ + 32), ptr(this_ + 40))) ∧ aligned(ptr(this_ + 24), 4) ∧ aligned(ptr(this_ + 32), 4) ∧ writable(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 40))) ∧ initialized(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 32)))",
+          "assumption_ids": [
+            "INDEX-STATE"
+          ]
+        },
+        {
+          "precondition_id": "lengths",
+          "statement": "The list of names and the sorted index have the same number of entries.",
+          "lean_expr": "ptr(this_) = null ∧ ptr(this_ + 24) = null ∨ 20 * distance(ptr(this_), ptr(this_ + 8)) = 24 * distance(ptr(this_ + 24), ptr(this_ + 32))",
+          "assumption_ids": [
+            "EQUAL-LENGTHS"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CUuidManager.UnpackUuid:2f26967b67",
+      "role": "internal",
+      "qualified_name": "CUuidManager::UnpackUuid",
+      "linkage_name": "_ZNK12CUuidManager10UnpackUuidEP9CUnpacker",
+      "unit": null,
+      "source_path": "src/engine/shared/uuid_manager.cpp",
+      "start_line": 186,
+      "end_line": 190,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 48 live bytes, aligned to 8.",
+          "lean_expr": "readable(this_, 48) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CUuidManager"
+          ]
+        },
+        {
+          "precondition_id": "unpacker",
+          "statement": "`pUnpacker` was reset. Its position is between the start and the end of its live buffer. The bytes from there to the end are initialized and writable, have any values and do not contain the unpacker.",
+          "lean_expr": "writable(pUnpacker, 32) ∧ aligned(pUnpacker, 8) ∧ initialized(pUnpacker, 24 + 1) ∧ u8(pUnpacker + 24) ≤ 1 ∧ 0 ≤ distance(ptr(pUnpacker), ptr(pUnpacker + 8)) ∧ 0 ≤ distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)) ∧ distance(ptr(pUnpacker), ptr(pUnpacker + 16)) ≤ 2147483647 ∧ plain(ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ writable(ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pUnpacker, 32, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)))",
+          "assumption_ids": [
+            "UNPACKER-IN-USE"
+          ]
+        },
+        {
+          "precondition_id": "names",
+          "statement": "The list of names is empty and owns no memory, or it has live memory with its initialized entries first and then nothing or room for at least one more.",
+          "lean_expr": "ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∨ 0 < distance(ptr(this_), ptr(this_ + 8)) ∧ (distance(ptr(this_ + 8), ptr(this_ + 16)) = 0 ∨ 24 ≤ distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8)))",
+          "assumption_ids": [
+            "NAMES-STATE"
+          ]
+        },
+        {
+          "precondition_id": "index",
+          "statement": "The sorted index is empty and owns no memory, or it has live memory with its initialized entries first and then nothing or room for at least one more.",
+          "lean_expr": "ptr(this_ + 24) = null ∧ ptr(this_ + 32) = null ∧ ptr(this_ + 40) = null ∨ 0 < distance(ptr(this_ + 24), ptr(this_ + 32)) ∧ (distance(ptr(this_ + 32), ptr(this_ + 40)) = 0 ∨ 20 ≤ distance(ptr(this_ + 32), ptr(this_ + 40))) ∧ aligned(ptr(this_ + 24), 4) ∧ aligned(ptr(this_ + 32), 4) ∧ writable(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 40))) ∧ initialized(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 32)))",
+          "assumption_ids": [
+            "INDEX-STATE"
+          ]
+        },
+        {
+          "precondition_id": "lengths",
+          "statement": "The list of names and the sorted index have the same number of entries.",
+          "lean_expr": "ptr(this_) = null ∧ ptr(this_ + 24) = null ∨ 20 * distance(ptr(this_), ptr(this_ + 8)) = 24 * distance(ptr(this_ + 24), ptr(this_ + 32))",
+          "assumption_ids": [
+            "EQUAL-LENGTHS"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CUuidManager.UnpackUuid:ebf3bb8e2b",
+      "role": "internal",
+      "qualified_name": "CUuidManager::UnpackUuid",
+      "linkage_name": "_ZNK12CUuidManager10UnpackUuidEP9CUnpackerP5CUuid",
+      "unit": null,
+      "source_path": "src/engine/shared/uuid_manager.cpp",
+      "start_line": 192,
+      "end_line": 201,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 48 live bytes, aligned to 8.",
+          "lean_expr": "readable(this_, 48) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CUuidManager"
+          ]
+        },
+        {
+          "precondition_id": "unpacker",
+          "statement": "`pUnpacker` was reset. Its position is between the start and the end of its live buffer. The bytes from there to the end are initialized and writable, have any values and do not contain the unpacker.",
+          "lean_expr": "writable(pUnpacker, 32) ∧ aligned(pUnpacker, 8) ∧ initialized(pUnpacker, 24 + 1) ∧ u8(pUnpacker + 24) ≤ 1 ∧ 0 ≤ distance(ptr(pUnpacker), ptr(pUnpacker + 8)) ∧ 0 ≤ distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)) ∧ distance(ptr(pUnpacker), ptr(pUnpacker + 16)) ≤ 2147483647 ∧ plain(ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ writable(ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pUnpacker, 32, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)))",
+          "assumption_ids": [
+            "UNPACKER-IN-USE"
+          ]
+        },
+        {
+          "precondition_id": "result",
+          "statement": "`pOut` points to 16 writable bytes that are not part of the unpacker or of its remaining data.",
+          "lean_expr": "writable(pOut, 16) ∧ separate(pOut, 16, pUnpacker, 32) ∧ separate(pOut, 16, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)))",
+          "assumption_ids": [
+            "UUID-RESULT"
+          ]
+        },
+        {
+          "precondition_id": "names",
+          "statement": "The list of names is empty and owns no memory, or it has live memory with its initialized entries first and then nothing or room for at least one more.",
+          "lean_expr": "ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∨ 0 < distance(ptr(this_), ptr(this_ + 8)) ∧ (distance(ptr(this_ + 8), ptr(this_ + 16)) = 0 ∨ 24 ≤ distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8)))",
+          "assumption_ids": [
+            "NAMES-STATE"
+          ]
+        },
+        {
+          "precondition_id": "index",
+          "statement": "The sorted index is empty and owns no memory, or it has live memory with its initialized entries first and then nothing or room for at least one more.",
+          "lean_expr": "ptr(this_ + 24) = null ∧ ptr(this_ + 32) = null ∧ ptr(this_ + 40) = null ∨ 0 < distance(ptr(this_ + 24), ptr(this_ + 32)) ∧ (distance(ptr(this_ + 32), ptr(this_ + 40)) = 0 ∨ 20 ≤ distance(ptr(this_ + 32), ptr(this_ + 40))) ∧ aligned(ptr(this_ + 24), 4) ∧ aligned(ptr(this_ + 32), 4) ∧ writable(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 40))) ∧ initialized(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 32)))",
+          "assumption_ids": [
+            "INDEX-STATE"
+          ]
+        },
+        {
+          "precondition_id": "lengths",
+          "statement": "The list of names and the sorted index have the same number of entries.",
+          "lean_expr": "ptr(this_) = null ∧ ptr(this_ + 24) = null ∨ 20 * distance(ptr(this_), ptr(this_ + 8)) = 24 * distance(ptr(this_ + 24), ptr(this_ + 32))",
+          "assumption_ids": [
+            "EQUAL-LENGTHS"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CUuidManager.PackUuid:5acfa45d23",
+      "role": "internal",
+      "qualified_name": "CUuidManager::PackUuid",
+      "linkage_name": "_ZNK12CUuidManager8PackUuidEiP7CPacker",
+      "unit": null,
+      "source_path": "src/engine/shared/uuid_manager.cpp",
+      "start_line": 203,
+      "end_line": 207,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 48 live bytes, aligned to 8.",
+          "lean_expr": "readable(this_, 48) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CUuidManager"
+          ]
+        },
+        {
+          "precondition_id": "packer",
+          "statement": "`pPacker` was reset. Its buffer has the recorded size, is writable and does not overlap the packer's other fields. The current position is in the buffer or at its end.",
+          "lean_expr": "writable(pPacker, 2088) ∧ aligned(pPacker, 8) ∧ initialized(pPacker + 16, 32 + 1 - 16) ∧ u64(pPacker + 8) ≤ 2147483647 ∧ writable(ptr(pPacker), u64(pPacker + 8)) ∧ separate(pPacker, 32 + 1, ptr(pPacker), u64(pPacker + 8)) ∧ u8(pPacker + 32) ≤ 1 ∧ ptr(pPacker + 24) = ptr(pPacker) + u64(pPacker + 8) ∧ 0 ≤ distance(ptr(pPacker), ptr(pPacker + 16)) ∧ 0 ≤ distance(ptr(pPacker + 16), ptr(pPacker + 24))",
+          "assumption_ids": [
+            "PACKER-IN-USE"
+          ]
+        },
+        {
+          "precondition_id": "names",
+          "statement": "The list of names is empty and owns no memory, or it has live memory with its initialized entries first and then nothing or room for at least one more.",
+          "lean_expr": "ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∨ 0 < distance(ptr(this_), ptr(this_ + 8)) ∧ (distance(ptr(this_ + 8), ptr(this_ + 16)) = 0 ∨ 24 ≤ distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8)))",
+          "assumption_ids": [
+            "NAMES-STATE"
+          ]
+        },
+        {
+          "precondition_id": "index",
+          "statement": "The sorted index is empty and owns no memory, or it has live memory with its initialized entries first and then nothing or room for at least one more.",
+          "lean_expr": "ptr(this_ + 24) = null ∧ ptr(this_ + 32) = null ∧ ptr(this_ + 40) = null ∨ 0 < distance(ptr(this_ + 24), ptr(this_ + 32)) ∧ (distance(ptr(this_ + 32), ptr(this_ + 40)) = 0 ∨ 20 ≤ distance(ptr(this_ + 32), ptr(this_ + 40))) ∧ aligned(ptr(this_ + 24), 4) ∧ aligned(ptr(this_ + 32), 4) ∧ writable(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 40))) ∧ initialized(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 32)))",
+          "assumption_ids": [
+            "INDEX-STATE"
+          ]
+        },
+        {
+          "precondition_id": "lengths",
+          "statement": "The list of names and the sorted index have the same number of entries.",
+          "lean_expr": "ptr(this_) = null ∧ ptr(this_ + 24) = null ∨ 20 * distance(ptr(this_), ptr(this_ + 8)) = 24 * distance(ptr(this_ + 24), ptr(this_ + 32))",
+          "assumption_ids": [
+            "EQUAL-LENGTHS"
+          ]
+        },
+        {
+          "precondition_id": "registered",
+          "statement": "`Id` is 65536 plus the position of a registered name.",
+          "lean_expr": "65536 ≤ Id.toInt ∧ 24 * (Id.toInt - 65536) < distance(ptr(this_), ptr(this_ + 8))",
+          "assumption_ids": [
+            "REGISTERED-ID"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CUuidManager.DebugDump:83ebd3f58a",
+      "role": "internal",
+      "qualified_name": "CUuidManager::DebugDump",
+      "linkage_name": "_ZNK12CUuidManager9DebugDumpEv",
+      "unit": null,
+      "source_path": "src/engine/shared/uuid_manager.cpp",
+      "start_line": 209,
+      "end_line": 217,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 48 live bytes, aligned to 8.",
+          "lean_expr": "readable(this_, 48) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CUuidManager"
+          ]
+        },
+        {
+          "precondition_id": "names",
+          "statement": "The list of names is empty and owns no memory, or it has live memory with its initialized entries first and then nothing or room for at least one more.",
+          "lean_expr": "ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∨ 0 < distance(ptr(this_), ptr(this_ + 8)) ∧ (distance(ptr(this_ + 8), ptr(this_ + 16)) = 0 ∨ 24 ≤ distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8)))",
+          "assumption_ids": [
+            "NAMES-STATE"
+          ]
+        },
+        {
+          "precondition_id": "index",
+          "statement": "The sorted index is empty and owns no memory, or it has live memory with its initialized entries first and then nothing or room for at least one more.",
+          "lean_expr": "ptr(this_ + 24) = null ∧ ptr(this_ + 32) = null ∧ ptr(this_ + 40) = null ∨ 0 < distance(ptr(this_ + 24), ptr(this_ + 32)) ∧ (distance(ptr(this_ + 32), ptr(this_ + 40)) = 0 ∨ 20 ≤ distance(ptr(this_ + 32), ptr(this_ + 40))) ∧ aligned(ptr(this_ + 24), 4) ∧ aligned(ptr(this_ + 32), 4) ∧ writable(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 40))) ∧ initialized(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 32)))",
+          "assumption_ids": [
+            "INDEX-STATE"
+          ]
+        },
+        {
+          "precondition_id": "lengths",
+          "statement": "The list of names and the sorted index have the same number of entries.",
+          "lean_expr": "ptr(this_) = null ∧ ptr(this_ + 24) = null ∨ 20 * distance(ptr(this_), ptr(this_ + 8)) = 24 * distance(ptr(this_ + 24), ptr(this_ + 32))",
+          "assumption_ids": [
+            "EQUAL-LENGTHS"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CNameIndexed.operator:06a0ebce18",
+      "role": "internal",
+      "qualified_name": "CNameIndexed::operator<",
+      "linkage_name": "_ZNK12CNameIndexedltERKS_",
+      "unit": null,
+      "source_path": "src/engine/shared/uuid_manager.h",
+      "start_line": 68,
+      "end_line": 68,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 20 live bytes, aligned to 4.",
+          "lean_expr": "readable(this_, 20) ∧ aligned(this_, 4)",
+          "assumption_ids": [
+            "OBJECT-CNameIndexed"
+          ]
+        },
+        {
+          "precondition_id": "reference-Other",
+          "statement": "`Other` refers to 20 live bytes, aligned to 4.",
+          "lean_expr": "readable(Other, 20) ∧ aligned(Other, 4)",
+          "assumption_ids": [
+            "REFERENCE-Other-20"
+          ]
+        },
+        {
+          "precondition_id": "complete",
+          "statement": "All 16 bytes of the UUIDs in both entries are initialized.",
+          "lean_expr": "plain(this_, 16) ∧ plain(Other, 16)",
+          "assumption_ids": [
+            "COMPARED-UUIDS"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CUuidManager.CUuidManager:43051adb7b",
+      "role": "internal",
+      "qualified_name": "CUuidManager::CUuidManager",
+      "linkage_name": "_ZN12CUuidManagerC2Ev",
+      "unit": null,
+      "source_path": "src/engine/shared/uuid_manager.h",
+      "start_line": 75,
+      "end_line": 75,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 48 live bytes, aligned to 8.",
+          "lean_expr": "writable(this_, 48) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CUuidManager"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CUuidManager.-CUuidManager:fe1f182c5a",
+      "role": "internal",
+      "qualified_name": "CUuidManager::~CUuidManager",
+      "linkage_name": "_ZN12CUuidManagerD2Ev",
+      "unit": null,
+      "source_path": "src/engine/shared/uuid_manager.h",
+      "start_line": 75,
+      "end_line": 75,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 48 live bytes, aligned to 8.",
+          "lean_expr": "writable(this_, 48) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CUuidManager"
+          ]
+        },
+        {
+          "precondition_id": "names",
+          "statement": "The list of names is empty and owns no memory, or it has live memory with its initialized entries first and then nothing or room for at least one more.",
+          "lean_expr": "ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∨ 0 < distance(ptr(this_), ptr(this_ + 8)) ∧ (distance(ptr(this_ + 8), ptr(this_ + 16)) = 0 ∨ 24 ≤ distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8)))",
+          "assumption_ids": [
+            "NAMES-STATE"
+          ]
+        },
+        {
+          "precondition_id": "index",
+          "statement": "The sorted index is empty and owns no memory, or it has live memory with its initialized entries first and then nothing or room for at least one more.",
+          "lean_expr": "ptr(this_ + 24) = null ∧ ptr(this_ + 32) = null ∧ ptr(this_ + 40) = null ∨ 0 < distance(ptr(this_ + 24), ptr(this_ + 32)) ∧ (distance(ptr(this_ + 32), ptr(this_ + 40)) = 0 ∨ 20 ≤ distance(ptr(this_ + 32), ptr(this_ + 40))) ∧ aligned(ptr(this_ + 24), 4) ∧ aligned(ptr(this_ + 32), 4) ∧ writable(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 40))) ∧ initialized(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 32)))",
+          "assumption_ids": [
+            "INDEX-STATE"
+          ]
+        },
+        {
+          "precondition_id": "lengths",
+          "statement": "The list of names and the sorted index have the same number of entries.",
+          "lean_expr": "ptr(this_) = null ∧ ptr(this_ + 24) = null ∨ 20 * distance(ptr(this_), ptr(this_ + 8)) = 24 * distance(ptr(this_ + 24), ptr(this_ + 32))",
+          "assumption_ids": [
+            "EQUAL-LENGTHS"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Unless both are empty, the list of names and the sorted index each own a block of their own from `operator new`.",
+          "lean_expr": "ptr(this_) = null ∧ ptr(this_ + 24) = null ∨ from_new(ptr(this_)) ∧ from_new(ptr(this_ + 24)) ∧ separate(ptr(this_), 1, ptr(this_ + 24), 1)",
+          "assumption_ids": [
+            "MANAGER-MEMORY"
+          ]
+        }
+      ]
+    }
+  ],
+  "interfaces": [
+    {
+      "interface_id": "datagrams",
+      "description": "UDP datagrams from connected clients. The server reads the number or the UUID of each message in them here.",
+      "calls": []
+    },
+    {
+      "interface_id": "map-and-demo-files",
+      "description": "Map files that the server loads and copies, and demo files that it reads back. Both name item types by UUID.",
+      "calls": []
+    },
+    {
+      "interface_id": "score-database",
+      "description": "The server's score database. It returns the UUID of a saved team as text.",
+      "calls": []
+    }
+  ],
+  "assumptions": [
+    {
+      "assumption_id": "MESSAGE-UNPACKER",
+      "kind": "caller_obligation",
+      "statement": "UnpackMessageId gets an unpacker that was just reset with the data of one received message and not used since. The data is at most 1395 initialized bytes that may be written. The unpacker, the packer and the three results are not part of it. The values of the bytes are not limited in any way, and there may be none.",
+      "guarantor": "caller",
+      "guarantor_detail": "The only caller resets a local unpacker with the packet's data and size right before (server.cpp:1759-1767). The data is a chunk inside m_aChunkData, which has 1397 bytes (network.h:186), behind a chunk header of at least 2 bytes (network.cpp:57-127).",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(pUnpacker, 32) ∧ aligned(pUnpacker, 8) ∧ u8(pUnpacker + 24) = 0 ∧ ptr(pUnpacker) = ptr(pUnpacker + 8) ∧ 0 ≤ distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)) ∧ distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)) ≤ 1395 ∧ plain(ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ writable(ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pUnpacker, 32, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pId, 4, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pSys, 1, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pUuid, 16, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pPacker, 2096, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)))",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/server/server.cpp:1756-1772",
+        "src/engine/server/server.cpp:3116-3136",
+        "src/engine/shared/network.h:179-188",
+        "src/engine/shared/network.cpp:57-127"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_Z15UnpackMessageIdPiPbP5CUuidP9CUnpackerP10CMsgPacker",
+          "sha256": "29e2c373dc91afbffc967fa573567cd555d97bc17dd922fd69763a62e4ae2542"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10CNetServer4RecvEP9CNetChunkPi",
+          "sha256": "acc6daddb486c97f257c667844d5dc480ef1eb7d153ba05e7b7e84cc3ca74a8f"
+        }
+      ]
+    },
+    {
+      "assumption_id": "NO-ANTIBOT-MODULE",
+      "kind": "environment",
+      "statement": "The server is built without an antibot module, so no module hands messages to it or changes received ones.",
+      "guarantor": "deployment",
+      "guarantor_detail": "CMakeLists.txt:123 turns the ANTIBOT option off by default, and then CAntibot::OnEngineSimulateClientMessage always returns false (antibot.cpp:266). It is the only other source of messages (server.cpp:3140-3153).",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(pUnpacker, 32) ∧ aligned(pUnpacker, 8) ∧ u8(pUnpacker + 24) = 0 ∧ ptr(pUnpacker) = ptr(pUnpacker + 8) ∧ 0 ≤ distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)) ∧ distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)) ≤ 1395 ∧ plain(ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ writable(ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pUnpacker, 32, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pId, 4, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pSys, 1, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pUuid, 16, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pPacker, 2096, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)))",
+      "origin": "model",
+      "source_refs": [
+        "CMakeLists.txt:123",
+        "src/engine/server/antibot.cpp:202-266",
+        "src/engine/server/server.cpp:3140-3153"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN8CAntibot29OnEngineSimulateClientMessageEPiPviS0_S0_",
+          "sha256": "c1729a9102ed3d6f9e92d341544fd8b1405ca7fbd04352d56fc3af1f8b546742"
+        }
+      ]
+    },
+    {
+      "assumption_id": "MESSAGE-OUTPUTS",
+      "kind": "caller_obligation",
+      "statement": "UnpackMessageId gets pointers to an `int`, a `bool` and a UUID for its results. These three, the unpacker and the packer are five separate live objects. The results need not be initialized.",
+      "guarantor": "caller",
+      "guarantor_detail": "The only caller passes the addresses of five local variables (server.cpp:1759-1768).",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(pId, 4) ∧ aligned(pId, 4) ∧ writable(pSys, 1) ∧ writable(pUuid, 16) ∧ separate(pId, 4, pSys, 1) ∧ separate(pId, 4, pUuid, 16) ∧ separate(pSys, 1, pUuid, 16) ∧ separate(pId, 4, pUnpacker, 32) ∧ separate(pSys, 1, pUnpacker, 32) ∧ separate(pUuid, 16, pUnpacker, 32) ∧ separate(pId, 4, pPacker, 2096) ∧ separate(pSys, 1, pPacker, 2096) ∧ separate(pUuid, 16, pPacker, 2096) ∧ separate(pUnpacker, 32, pPacker, 2096)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/server/server.cpp:1756-1772"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_Z15UnpackMessageIdPiPbP5CUuidP9CUnpackerP10CMsgPacker",
+          "sha256": "29e2c373dc91afbffc967fa573567cd555d97bc17dd922fd69763a62e4ae2542"
+        }
+      ]
+    },
+    {
+      "assumption_id": "MESSAGE-PACKER",
+      "kind": "caller_obligation",
+      "statement": "The packer given to UnpackMessageId is a live, writable CMsgPacker. Its contents do not matter: before UnpackMessageId adds anything, it constructs the packer anew in the same place.",
+      "guarantor": "caller",
+      "guarantor_detail": "The only caller passes a local CMsgPacker (server.cpp:1761). protocol_ex.cpp:67 and 72 construct it anew with placement new, and nothing reads it before that.",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(pPacker, 2096) ∧ aligned(pPacker, 8)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/server/server.cpp:1756-1772",
+        "src/engine/shared/protocol_ex.cpp:57-77",
+        "src/engine/message.h:9-31"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_Z15UnpackMessageIdPiPbP5CUuidP9CUnpackerP10CMsgPacker",
+          "sha256": "29e2c373dc91afbffc967fa573567cd555d97bc17dd922fd69763a62e4ae2542"
+        }
+      ]
+    },
+    {
+      "assumption_id": "UNPACKER-IN-USE",
+      "kind": "caller_obligation",
+      "statement": "UnpackUuid gets a live unpacker that was reset. Its position is where the `codec` component leaves it: between the start and the end of its live buffer. The bytes from there to the end are initialized, have any values, may be written and do not contain the unpacker.",
+      "guarantor": "caller",
+      "guarantor_detail": "All calls are in UnpackMessageId (protocol_ex.cpp:46, 60, 82, 94), which passes on the unpacker it got. In between it only calls GetInt, UnpackUuid and Error. The contract of `codec` states what these keep.",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(pUnpacker, 32) ∧ aligned(pUnpacker, 8) ∧ initialized(pUnpacker, 24 + 1) ∧ u8(pUnpacker + 24) ≤ 1 ∧ 0 ≤ distance(ptr(pUnpacker), ptr(pUnpacker + 8)) ∧ 0 ≤ distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)) ∧ distance(ptr(pUnpacker), ptr(pUnpacker + 16)) ≤ 2147483647 ∧ plain(ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ writable(ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16))) ∧ separate(pUnpacker, 32, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)))",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/protocol_ex.cpp:20-106",
+        "src/engine/shared/packer.cpp:96-222"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12CUuidManager10UnpackUuidEP9CUnpacker",
+          "sha256": "79cbc0452583404cd21dd25445677c7c3c9d05ab7ef42a1cbe96a87a4acca824"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12CUuidManager10UnpackUuidEP9CUnpackerP5CUuid",
+          "sha256": "cebbd398d343ce1d715b9fa4018b1af73e9ea5ae9651c4d72a22983231c8a11b"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN9CUnpacker6GetIntEv",
+          "sha256": "40b9d4f8f33c77961d21e3e19d014c566d8c569a7c062a7d8c9a8153102bca7f"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN9CUnpacker6GetRawEi",
+          "sha256": "e493abc8ddf1a0454f9794e32ae69a973bc280207f870480e3329269b16bd594"
+        }
+      ]
+    },
+    {
+      "assumption_id": "UUID-RESULT",
+      "kind": "caller_obligation",
+      "statement": "UnpackUuid stores the UUID in 16 writable bytes that are not part of the unpacker or of its buffer.",
+      "guarantor": "caller",
+      "guarantor_detail": "The callers pass the caller's result variable or a local one (protocol_ex.cpp:46, 60, 82, 94). The overload without a result passes a local variable (uuid_manager.cpp:188-189).",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(pOut, 16) ∧ separate(pOut, 16, pUnpacker, 32) ∧ separate(pOut, 16, ptr(pUnpacker + 8), distance(ptr(pUnpacker + 8), ptr(pUnpacker + 16)))",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/protocol_ex.cpp:20-106",
+        "src/engine/shared/uuid_manager.cpp:186-201"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_Z15UnpackMessageIdPiPbP5CUuidP9CUnpackerP10CMsgPacker",
+          "sha256": "29e2c373dc91afbffc967fa573567cd555d97bc17dd922fd69763a62e4ae2542"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12CUuidManager10UnpackUuidEP9CUnpackerP5CUuid",
+          "sha256": "cebbd398d343ce1d715b9fa4018b1af73e9ea5ae9651c4d72a22983231c8a11b"
+        }
+      ]
+    },
+    {
+      "assumption_id": "PACKER-IN-USE",
+      "kind": "caller_obligation",
+      "statement": "PackUuid gets a live CPacker that was reset. Its buffer and position are as the `codec` component leaves them: the buffer is writable and apart from the packer's other fields, and the position is in it or at its end.",
+      "guarantor": "caller",
+      "guarantor_detail": "The only caller resets the packer and adds one integer before the call (server.cpp:881-923).",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(pPacker, 2088) ∧ aligned(pPacker, 8) ∧ initialized(pPacker + 16, 32 + 1 - 16) ∧ u64(pPacker + 8) ≤ 2147483647 ∧ writable(ptr(pPacker), u64(pPacker + 8)) ∧ separate(pPacker, 32 + 1, ptr(pPacker), u64(pPacker + 8)) ∧ u8(pPacker + 32) ≤ 1 ∧ ptr(pPacker + 24) = ptr(pPacker) + u64(pPacker + 8) ∧ 0 ≤ distance(ptr(pPacker), ptr(pPacker + 16)) ∧ 0 ≤ distance(ptr(pPacker + 16), ptr(pPacker + 24))",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/server/server.cpp:879-928",
+        "src/engine/shared/packer.h:11-51",
+        "src/engine/shared/packer.cpp:10-94"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12CUuidManager8PackUuidEiP7CPacker",
+          "sha256": "52efce43f435bc010c2bc51bd488ba516dd50888d0fba513e8335e9136ed5356"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN15CAbstractPacker6AddIntEi",
+          "sha256": "5814d7e6efa740f4ba9579f6d239f5c44f0ed151caeaf8307e251d8470bb8149"
+        }
+      ]
+    },
+    {
+      "assumption_id": "REGISTERED-ID",
+      "kind": "caller_obligation",
+      "statement": "GetUuid, GetName and PackUuid only get IDs that are registered in the manager: 65536 plus the position of one of its names.",
+      "guarantor": "caller",
+      "guarantor_detail": "Types of messages, snapshot items and map items are constants of enums that start at OFFSET_UUID and are registered in order before main (global_uuid_manager.cpp:7-16), or results of LookupUuid other than -1. Callers check for smaller values first (server.cpp:916, snapshot.cpp:79, datafile.cpp:888). teehistorian.cpp:219-225 counts up to NumUuids.",
+      "formal_role": "hypothesis",
+      "lean_expr": "65536 ≤ Id.toInt ∧ 24 * (Id.toInt - 65536) < distance(ptr(this_), ptr(this_ + 8))",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/global_uuid_manager.cpp:7-16",
+        "src/engine/shared/protocol_ex.h:10-23",
+        "src/engine/shared/protocol_ex.cpp:57-77",
+        "src/engine/server/server.cpp:879-928",
+        "src/engine/shared/snapshot.cpp:76-103",
+        "src/engine/shared/snapshot.cpp:826-900",
+        "src/engine/shared/datafile.cpp:855-910",
+        "src/engine/shared/datafile.cpp:1068-1120",
+        "src/game/server/teehistorian.cpp:215-230"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN15CDataFileWriter24GetExtendedItemTypeIndexEiPK5CUuid",
+          "sha256": "24a0aac2b21964e3f14ca7ec8b60bb33334f018e3628b4331854c2071be2bda6"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN16CSnapshotBuilder24GetExtendedItemTypeIndexEi",
+          "sha256": "9a549fcac75ed204c971e03276cf7a7d6815615e1b1bceedb9c59bf3c29b6ba7"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12CUuidManager7GetNameEi",
+          "sha256": "ce3571b94a153e3cdcaf3f54e994758b63cc64ef86b33cfc50ad653d276324f1"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12CUuidManager7GetUuidEi",
+          "sha256": "8cf682996cd053126377c85ac0c8cca409ee7c1a89627e2c11fa30d0200884ef"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12CUuidManager8PackUuidEiP7CPacker",
+          "sha256": "52efce43f435bc010c2bc51bd488ba516dd50888d0fba513e8335e9136ed5356"
+        }
+      ]
+    },
+    {
+      "assumption_id": "ID-TO-INDEX",
+      "kind": "caller_obligation",
+      "statement": "GetIndex only gets IDs from 65536 on, so the subtraction does not overflow.",
+      "guarantor": "caller",
+      "guarantor_detail": "RegisterName gets the constants of the ID enums, which start at OFFSET_UUID. GetUuid and GetName get registered IDs.",
+      "formal_role": "hypothesis",
+      "lean_expr": "65536 ≤ Id.toInt",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/uuid_manager.cpp:132-166",
+        "src/engine/shared/protocol_ex.h:10-23",
+        "src/engine/shared/teehistorian_ex.h:5-12"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZL8GetIndexi@src/engine/shared/uuid_manager.cpp",
+          "sha256": "a036f39d5b07d408a0ccb4c2f14e14751f0bcecb98a6a6d505fb4d72a05b2488"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12CUuidManager12RegisterNameEiPKc",
+          "sha256": "6ce6448dd8ef54fff6166d96256063bd04729eebd62934d21d25a489570c5059"
+        }
+      ]
+    },
+    {
+      "assumption_id": "INDEX-TO-ID",
+      "kind": "caller_obligation",
+      "statement": "GetId only gets the position of a registered name, which is not negative and far below 2 billion.",
+      "guarantor": "caller",
+      "guarantor_detail": "LookupUuid passes the m_Id of an index entry (uuid_manager.cpp:176). RegisterName stores the position there (line 154), and the names are a short list in the source.",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ Index.toInt ∧ Index.toInt ≤ 2147483647 - 65536",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/uuid_manager.cpp:137-179"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZL5GetIdi@src/engine/shared/uuid_manager.cpp",
+          "sha256": "8575e1aa9b0cb1cebda5f0b979d6d488468ed28485a409af6d037d2e9de7ec90"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12CUuidManager12RegisterNameEiPKc",
+          "sha256": "2184df3fd2d2e4cceec9ac9362793ee53f77fd0b562c5ef7c5496c1759d8ca04"
+        }
+      ]
+    },
+    {
+      "assumption_id": "NEXT-ID",
+      "kind": "caller_obligation",
+      "statement": "RegisterName gets the next free ID: 65536 plus the number of names registered so far.",
+      "guarantor": "caller",
+      "guarantor_detail": "Each list of names is included once to define the constants and once to register them, so the order is the same. Each list starts at the end of the one before (protocol_ex.h:10-23, teehistorian_ex.h:5-12), and global_uuid_manager.cpp:7-16 registers the lists in that order.",
+      "formal_role": "hypothesis",
+      "lean_expr": "ptr(this_) = null ∧ Id.toInt = 65536 ∨ 24 * (Id.toInt - 65536) = distance(ptr(this_), ptr(this_ + 8))",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/global_uuid_manager.cpp:7-16",
+        "src/engine/shared/protocol_ex.h:10-23",
+        "src/engine/shared/protocol_ex.cpp:13-18",
+        "src/engine/shared/teehistorian_ex.h:5-12",
+        "src/engine/shared/teehistorian_ex.cpp:5-10",
+        "src/game/mapitems_ex.h:7-14",
+        "src/game/mapitems_ex.cpp:5-10"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN12CUuidManager12RegisterNameEiPKc",
+          "sha256": "6ce6448dd8ef54fff6166d96256063bd04729eebd62934d21d25a489570c5059"
+        }
+      ]
+    },
+    {
+      "assumption_id": "EMPTY-MANAGER",
+      "kind": "caller_obligation",
+      "statement": "RegisterUuids gets a live manager without any names.",
+      "guarantor": "caller",
+      "guarantor_detail": "It is called once, for a local manager that was constructed on the line before (global_uuid_manager.cpp:9-10).",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(pManager, 48) ∧ aligned(pManager, 8) ∧ ptr(pManager) = null ∧ ptr(pManager + 8) = null ∧ ptr(pManager + 16) = null ∧ ptr(pManager + 24) = null ∧ ptr(pManager + 32) = null ∧ ptr(pManager + 40) = null",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/global_uuid_manager.cpp:7-16"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_Z13RegisterUuidsP12CUuidManager",
+          "sha256": "f5fadd8c6792a6401afd0b14ce1ae67f2543306865b56bd8263fe3d59f32a960"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12CUuidManagerC2Ev",
+          "sha256": "a3c494dffc315ff5599fca3739e90f8aefcda47a3e6a89c88f76e522fe82c0fa"
+        }
+      ]
+    },
+    {
+      "assumption_id": "NAME-TEXT",
+      "kind": "caller_obligation",
+      "statement": "The name given to RegisterName and CalculateUuid is a zero-terminated string of less than 2 GiB.",
+      "guarantor": "caller",
+      "guarantor_detail": "All names are literals: those of the registration lists, and those in teehistorian.cpp:29-33 and save.cpp:446. RegisterName passes its own on.",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(pName) ∧ strlen(pName) < 2147483647",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/protocol_ex.cpp:13-18",
+        "src/engine/shared/teehistorian_ex.cpp:5-10",
+        "src/game/mapitems_ex.cpp:5-10",
+        "src/game/server/teehistorian.cpp:27-36",
+        "src/game/server/save.cpp:440-450"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_Z13CalculateUuidPKc",
+          "sha256": "71ad51e23dd0540f0595bfd106289536348c211ef6b4743519850ff83e4480a6"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12CUuidManager12RegisterNameEiPKc",
+          "sha256": "47826dd9f220247b843a29c74545bd27e42c35b9e13351f471addc93b0c7b536"
+        }
+      ]
+    },
+    {
+      "assumption_id": "TEXT-BUFFER",
+      "kind": "caller_obligation",
+      "statement": "FormatUuid gets a writable buffer and its true size, which is at least 37 bytes (UUID_MAXSTRSIZE) and less than 2 GiB.",
+      "guarantor": "caller",
+      "guarantor_detail": "All callers but one pass an array of at least UUID_MAXSTRSIZE bytes and its sizeof. register.cpp:536 passes what is left of m_aVerifyPacketPrefix (register.cpp:142) behind a header of fixed length.",
+      "formal_role": "hypothesis",
+      "lean_expr": "37 ≤ BufferLength.toNat ∧ BufferLength.toNat ≤ 2147483647 ∧ writable(pBuffer, BufferLength.toNat)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/uuid_manager.h:31-32",
+        "src/engine/server/register.cpp:142-144",
+        "src/engine/server/register.cpp:530-540",
+        "src/engine/shared/protocol_ex.cpp:79-104",
+        "src/game/server/teehistorian.cpp:96-112",
+        "src/game/server/scoreworker.cpp:1755-1762"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_Z10FormatUuid5CUuidPcj",
+          "sha256": "dc67e5cb0acd180cbb1e81994b43a975d748709bb12c30a1512768f5dc3b5b6f"
+        }
+      ]
+    },
+    {
+      "assumption_id": "PARSED-TEXT",
+      "kind": "caller_obligation",
+      "statement": "ParseUuid gets a zero-terminated text of at most 36 characters. The characters are not limited in any way, and the text may be shorter or empty.",
+      "guarantor": "caller",
+      "guarantor_detail": "The only caller passes a local array of UUID_MAXSTRSIZE bytes. GetString filled it from the database and always terminates it (scoreworker.cpp:1881-1885, sqlite.cpp:333-336, mysql.cpp:636-665).",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(pBuffer) ∧ strlen(pBuffer) ≤ 36",
+      "origin": "model",
+      "source_refs": [
+        "src/game/server/scoreworker.cpp:1868-1892",
+        "src/engine/server/databases/sqlite.cpp:333-336",
+        "src/engine/server/databases/mysql.cpp:636-665"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_Z9ParseUuidP5CUuidPKc",
+          "sha256": "fc29119d65aa1288bc2b772860b1616b626ae0d3a488e318ab04e24c0861e904"
+        }
+      ]
+    },
+    {
+      "assumption_id": "PARSED-RESULT",
+      "kind": "caller_obligation",
+      "statement": "ParseUuid stores its result in 16 writable bytes that are not part of the text.",
+      "guarantor": "caller",
+      "guarantor_detail": "The only caller passes a member of its result object and a local array (scoreworker.cpp:1883-1885).",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(pUuid, 16) ∧ separate(pUuid, 16, pBuffer, strlen(pBuffer) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "src/game/server/scoreworker.cpp:1868-1892"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_Z9ParseUuidP5CUuidPKc",
+          "sha256": "fc29119d65aa1288bc2b772860b1616b626ae0d3a488e318ab04e24c0861e904"
+        }
+      ]
+    },
+    {
+      "assumption_id": "STORED-UUID",
+      "kind": "caller_obligation",
+      "statement": "UuidFromInts gets a pointer to four aligned, initialized integers. Their values are not limited in any way.",
+      "guarantor": "caller",
+      "guarantor_detail": "Both callers check first that the item they read has at least 16 bytes (snapshot.cpp:50, datafile.cpp:868, 899). Items start at multiples of 4: CSnapshot::IsValid checks the offsets (snapshot.cpp:151-159), and for maps the sizes add up to the offsets and are multiples of 4 (datafile.cpp:410-449).",
+      "formal_role": "hypothesis",
+      "lean_expr": "plain(pInts, 16) ∧ aligned(pInts, 4)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/snapshot.cpp:42-58",
+        "src/engine/shared/snapshot.cpp:136-173",
+        "src/engine/shared/datafile.cpp:48-66",
+        "src/engine/shared/datafile.cpp:410-450",
+        "src/engine/shared/datafile.cpp:855-910"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_Z12UuidFromIntsPKi",
+          "sha256": "94431a224221e40abfe0eef81affa53e78244a239c65bd67bf018b6c887f9554"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK7CItemEx6ToUuidEv",
+          "sha256": "97c402da173bbdcc24d4c7eb86f3699f6b0e9edfc6e1244ccb81ba1601319d7a"
+        }
+      ]
+    },
+    {
+      "assumption_id": "CONVERTED-UUID",
+      "kind": "caller_obligation",
+      "statement": "UuidToInts reads a UUID whose 16 bytes are all initialized and writes four aligned integers that are not part of it.",
+      "guarantor": "caller",
+      "guarantor_detail": "The callers pass a UUID that GetUuid returned or that a map file held, and a local array, a member, or an item of 16 bytes in the snapshot builder's aligned buffer (snapshot.cpp:81-83, 831-839, datafile.cpp:55-60).",
+      "formal_role": "hypothesis",
+      "lean_expr": "plain(Uuid, 16) ∧ writable(pInts, 16) ∧ aligned(pInts, 4) ∧ separate(Uuid, 16, pInts, 16)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/snapshot.cpp:76-84",
+        "src/engine/shared/snapshot.cpp:826-841",
+        "src/engine/shared/datafile.cpp:48-66",
+        "src/engine/shared/datafile.cpp:1068-1105"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_Z10UuidToIntsRK5CUuidPi",
+          "sha256": "09be3a23669f635bf87e919839b29079b18aad69da8b6cfa2dfdffd95f24d7a6"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN7CItemEx8FromUuidE5CUuid",
+          "sha256": "f3e5f7070b714a09c85775244ea0ecf5c8c877aadc1fa0946f33b98aac666dfa"
+        }
+      ]
+    },
+    {
+      "assumption_id": "COMPARED-UUIDS",
+      "kind": "caller_obligation",
+      "statement": "Both UUIDs of a comparison are complete: all 16 bytes of each were set. They may be the same object.",
+      "guarantor": "caller",
+      "guarantor_detail": "The callers compare constants, registered UUIDs, UUIDs that a complete read from a file returned (datafile.cpp:868, 899, demo.cpp:1294), results of ParseUuid that it reported as valid, and team IDs from the database.",
+      "formal_role": "hypothesis",
+      "lean_expr": "plain(this_, 16) ∧ plain(Other, 16)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/datafile.cpp:886-910",
+        "src/engine/shared/datafile.cpp:1068-1105",
+        "src/engine/shared/demo.cpp:1290-1300",
+        "src/game/server/scoreworker.cpp:66-100",
+        "src/game/server/scoreworker.cpp:1880-1890"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12CNameIndexedltERKS_",
+          "sha256": "cb971bedbdb61a813dd07f0d3b9905bbaa2ca1b41a057529c5bd1d6772192552"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK5CUuideqERKS_",
+          "sha256": "e22b47335807f84c63bbec6fc293241270de2a1c07502ff52ee29161b7f7370d"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK5CUuidltERKS_",
+          "sha256": "e105b79e962b37bd6658862c597f380e89a2b259647111281a6aaece6a215b69"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK5CUuidneERKS_",
+          "sha256": "99e305221e58bce95588a822c574d3b7233df960e0ef9b25df4c50eb7e842154"
+        }
+      ]
+    },
+    {
+      "assumption_id": "DATABASE-IDS",
+      "kind": "environment",
+      "statement": "Every team ID in the score database has 16 bytes, as the server wrote it.",
+      "guarantor": "deployment",
+      "guarantor_detail": "The server stores team IDs only as whole UUIDs (scoreworker.cpp:837, 869), in a column for 16 bytes (connection.cpp:65). The database is the operator's own, and clients cannot write to it directly.",
+      "formal_role": "hypothesis",
+      "lean_expr": "plain(this_, 16) ∧ plain(Other, 16)",
+      "origin": "model",
+      "source_refs": [
+        "src/game/server/scoreworker.cpp:720-770",
+        "src/game/server/scoreworker.cpp:830-872",
+        "src/engine/server/databases/connection.cpp:55-75"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK5CUuideqERKS_",
+          "sha256": "e22b47335807f84c63bbec6fc293241270de2a1c07502ff52ee29161b7f7370d"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK5CUuidltERKS_",
+          "sha256": "e105b79e962b37bd6658862c597f380e89a2b259647111281a6aaece6a215b69"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK5CUuidneERKS_",
+          "sha256": "99e305221e58bce95588a822c574d3b7233df960e0ef9b25df4c50eb7e842154"
+        }
+      ]
+    },
+    {
+      "assumption_id": "NAMES-STATE",
+      "kind": "data_invariant",
+      "statement": "The class keeps this fact: the list of names is empty and owns no memory, or it lies in live memory. Then its entries come first and are initialized, and behind them is nothing or room for at least one more. It holds after construction. If it and the other facts about the lists hold before a call of any method, it holds after that call. In this build, only these functions write CUuidManager.m_vNames: CUuidManager::RegisterName (uuid_manager.cpp:142), CUuidManager::CUuidManager (uuid_manager.h:75), CUuidManager::~CUuidManager (uuid_manager.h:75).",
+      "guarantor": "component_owner",
+      "guarantor_detail": "It is a private std::vector (uuid_manager.h:77), and the class has no friend and no subclass. Only RegisterName changes it, by adding one entry (uuid_manager.cpp:150). The other methods are const.",
+      "formal_role": "hypothesis",
+      "lean_expr": "ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∨ 0 < distance(ptr(this_), ptr(this_ + 8)) ∧ (distance(ptr(this_ + 8), ptr(this_ + 16)) = 0 ∨ 24 ≤ distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ writable(ptr(this_), distance(ptr(this_), ptr(this_ + 16))) ∧ initialized(ptr(this_), distance(ptr(this_), ptr(this_ + 8)))",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/uuid_manager.h:55-92",
+        "src/engine/shared/uuid_manager.cpp:142-217"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "a8f5e6ee8b55ba7e2d2cd762e1637d8d8b271489cf576a35cadfddb4aac9c004"
+        }
+      ]
+    },
+    {
+      "assumption_id": "INDEX-STATE",
+      "kind": "data_invariant",
+      "statement": "The class keeps this fact: the sorted index is empty and owns no memory, or it lies in live memory. Then its entries come first and are initialized, and behind them is nothing or room for at least one more. It holds after construction. If it and the other facts about the lists hold before a call of any method, it holds after that call. In this build, only these functions write CUuidManager.m_vNamesSorted: CUuidManager::RegisterName (uuid_manager.cpp:142), CUuidManager::CUuidManager (uuid_manager.h:75), CUuidManager::~CUuidManager (uuid_manager.h:75).",
+      "guarantor": "component_owner",
+      "guarantor_detail": "It is a private std::vector (uuid_manager.h:78), and the class has no friend and no subclass. Only RegisterName changes it, by adding one entry (uuid_manager.cpp:155). The other methods are const.",
+      "formal_role": "hypothesis",
+      "lean_expr": "ptr(this_ + 24) = null ∧ ptr(this_ + 32) = null ∧ ptr(this_ + 40) = null ∨ 0 < distance(ptr(this_ + 24), ptr(this_ + 32)) ∧ (distance(ptr(this_ + 32), ptr(this_ + 40)) = 0 ∨ 20 ≤ distance(ptr(this_ + 32), ptr(this_ + 40))) ∧ aligned(ptr(this_ + 24), 4) ∧ aligned(ptr(this_ + 32), 4) ∧ writable(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 40))) ∧ initialized(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 32)))",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/uuid_manager.h:55-92",
+        "src/engine/shared/uuid_manager.cpp:142-217"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "a8f5e6ee8b55ba7e2d2cd762e1637d8d8b271489cf576a35cadfddb4aac9c004"
+        }
+      ]
+    },
+    {
+      "assumption_id": "EQUAL-LENGTHS",
+      "kind": "data_invariant",
+      "statement": "The class keeps this fact: the list of names and the sorted index have the same number of entries. It holds after construction. If it and the other facts about the lists hold before a call of any method, it holds after that call. In this build, only these functions write CUuidManager.m_vNames, CUuidManager.m_vNamesSorted: CUuidManager::RegisterName (uuid_manager.cpp:142), CUuidManager::CUuidManager (uuid_manager.h:75), CUuidManager::~CUuidManager (uuid_manager.h:75).",
+      "guarantor": "component_owner",
+      "guarantor_detail": "Both are private (uuid_manager.h:77-78). Only RegisterName changes them, and it adds one entry to each (uuid_manager.cpp:142-156). An exception for lack of memory between the two additions ends the process, because names are registered before main.",
+      "formal_role": "hypothesis",
+      "lean_expr": "ptr(this_) = null ∧ ptr(this_ + 24) = null ∨ 20 * distance(ptr(this_), ptr(this_ + 8)) = 24 * distance(ptr(this_ + 24), ptr(this_ + 32))",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/uuid_manager.h:55-92",
+        "src/engine/shared/uuid_manager.cpp:142-217"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "a8f5e6ee8b55ba7e2d2cd762e1637d8d8b271489cf576a35cadfddb4aac9c004"
+        }
+      ]
+    },
+    {
+      "assumption_id": "MANAGER-MEMORY",
+      "kind": "data_invariant",
+      "statement": "The class keeps this fact: unless both are empty, the list of names and the sorted index each own one block from `operator new`, and the two blocks are different. In this build, only these functions write CUuidManager.m_vNames, CUuidManager.m_vNamesSorted: CUuidManager::RegisterName (uuid_manager.cpp:142), CUuidManager::CUuidManager (uuid_manager.h:75), CUuidManager::~CUuidManager (uuid_manager.h:75).",
+      "guarantor": "component_owner",
+      "guarantor_detail": "std::vector with the default allocator gets its memory from `operator new`, and no other code touches the two private members (uuid_manager.h:77-78). The manager is returned from its creating function as the same object or by a move (global_uuid_manager.cpp:7-16).",
+      "formal_role": "hypothesis",
+      "lean_expr": "ptr(this_) = null ∧ ptr(this_ + 24) = null ∨ from_new(ptr(this_)) ∧ from_new(ptr(this_ + 24)) ∧ separate(ptr(this_), 1, ptr(this_ + 24), 1)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/uuid_manager.h:75-92",
+        "src/engine/shared/global_uuid_manager.cpp:7-16"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "a8f5e6ee8b55ba7e2d2cd762e1637d8d8b271489cf576a35cadfddb4aac9c004"
+        }
+      ]
+    },
+    {
+      "assumption_id": "REFERENCE-Uuid-16",
+      "kind": "caller_obligation",
+      "statement": "The reference argument `Uuid` always refers to a live object. The object has 16 live bytes, and it stays alive until the function returns. It may be written unless the reference is to const.",
+      "guarantor": "caller",
+      "guarantor_detail": "C++ requires it of every call. The callers use members of longer-lived objects or their own local variables.",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(Uuid, 16)",
+      "origin": "model",
+      "source_refs": [],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_Z10UuidToIntsRK5CUuidPi",
+          "sha256": "09be3a23669f635bf87e919839b29079b18aad69da8b6cfa2dfdffd95f24d7a6"
+        }
+      ]
+    },
+    {
+      "assumption_id": "OBJECT-CUuid",
+      "kind": "caller_obligation",
+      "statement": "A CUuid method is only called on a live object of that class. The object has 16 live bytes, and it stays alive until the method returns. It may be written unless the method is const.",
+      "guarantor": "caller",
+      "guarantor_detail": "C++ requires it of every call. The callers use members of longer-lived objects or their own local variables.",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(this_, 16)",
+      "origin": "model",
+      "source_refs": [],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK5CUuideqERKS_",
+          "sha256": "e22b47335807f84c63bbec6fc293241270de2a1c07502ff52ee29161b7f7370d"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK5CUuidltERKS_",
+          "sha256": "e105b79e962b37bd6658862c597f380e89a2b259647111281a6aaece6a215b69"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK5CUuidneERKS_",
+          "sha256": "99e305221e58bce95588a822c574d3b7233df960e0ef9b25df4c50eb7e842154"
+        }
+      ]
+    },
+    {
+      "assumption_id": "REFERENCE-Other-16",
+      "kind": "caller_obligation",
+      "statement": "The reference argument `Other` always refers to a live object. The object has 16 live bytes, and it stays alive until the function returns. It may be written unless the reference is to const.",
+      "guarantor": "caller",
+      "guarantor_detail": "C++ requires it of every call. The callers use members of longer-lived objects or their own local variables.",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(Other, 16)",
+      "origin": "model",
+      "source_refs": [],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK5CUuideqERKS_",
+          "sha256": "e22b47335807f84c63bbec6fc293241270de2a1c07502ff52ee29161b7f7370d"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK5CUuidltERKS_",
+          "sha256": "e105b79e962b37bd6658862c597f380e89a2b259647111281a6aaece6a215b69"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK5CUuidneERKS_",
+          "sha256": "99e305221e58bce95588a822c574d3b7233df960e0ef9b25df4c50eb7e842154"
+        }
+      ]
+    },
+    {
+      "assumption_id": "OBJECT-CUuidManager",
+      "kind": "caller_obligation",
+      "statement": "A CUuidManager method is only called on a live object of that class. The object has 48 live bytes, aligned to 8, and it stays alive until the method returns. It may be written unless the method is const.",
+      "guarantor": "caller",
+      "guarantor_detail": "C++ requires it of every call. The callers use members of longer-lived objects or their own local variables.",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 48) ∧ aligned(this_, 8)",
+      "origin": "model",
+      "source_refs": [],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12CUuidManager12RegisterNameEiPKc",
+          "sha256": "47826dd9f220247b843a29c74545bd27e42c35b9e13351f471addc93b0c7b536"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12CUuidManagerC2Ev",
+          "sha256": "4c249eb47e552d053f672b9bce6ec5e2a9aabffaa949efcd96c2e473e4b6d078"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12CUuidManagerD2Ev",
+          "sha256": "a8f5e6ee8b55ba7e2d2cd762e1637d8d8b271489cf576a35cadfddb4aac9c004"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12CUuidManager10LookupUuidE5CUuid",
+          "sha256": "ea1bbc0903bd3183617b195331f07c7ae8e8fa366f9f35022052c146371ed9d0"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12CUuidManager10UnpackUuidEP9CUnpacker",
+          "sha256": "79cbc0452583404cd21dd25445677c7c3c9d05ab7ef42a1cbe96a87a4acca824"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12CUuidManager10UnpackUuidEP9CUnpackerP5CUuid",
+          "sha256": "cebbd398d343ce1d715b9fa4018b1af73e9ea5ae9651c4d72a22983231c8a11b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12CUuidManager7GetNameEi",
+          "sha256": "ce3571b94a153e3cdcaf3f54e994758b63cc64ef86b33cfc50ad653d276324f1"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12CUuidManager7GetUuidEi",
+          "sha256": "8cf682996cd053126377c85ac0c8cca409ee7c1a89627e2c11fa30d0200884ef"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12CUuidManager8NumUuidsEv",
+          "sha256": "5d06dcd63f77cd0880b9cd88629d2f85bcf138310a1223a20c458265b40e262c"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12CUuidManager8PackUuidEiP7CPacker",
+          "sha256": "52efce43f435bc010c2bc51bd488ba516dd50888d0fba513e8335e9136ed5356"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12CUuidManager9DebugDumpEv",
+          "sha256": "28c99849650f4f21d247f3a79b436fbeb8cf590a9505c9456aee6d81f27537c4"
+        }
+      ]
+    },
+    {
+      "assumption_id": "OBJECT-CNameIndexed",
+      "kind": "caller_obligation",
+      "statement": "A CNameIndexed method is only called on a live object of that class. The object has 20 live bytes, aligned to 4, and it stays alive until the method returns. It may be written unless the method is const.",
+      "guarantor": "caller",
+      "guarantor_detail": "C++ requires it of every call. The callers use members of longer-lived objects or their own local variables.",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(this_, 20) ∧ aligned(this_, 4)",
+      "origin": "model",
+      "source_refs": [],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12CNameIndexedltERKS_",
+          "sha256": "cb971bedbdb61a813dd07f0d3b9905bbaa2ca1b41a057529c5bd1d6772192552"
+        }
+      ]
+    },
+    {
+      "assumption_id": "REFERENCE-Other-20",
+      "kind": "caller_obligation",
+      "statement": "The reference argument `Other` always refers to a live object. The object has 20 live bytes, aligned to 4, and it stays alive until the function returns. It may be written unless the reference is to const.",
+      "guarantor": "caller",
+      "guarantor_detail": "C++ requires it of every call. The callers use members of longer-lived objects or their own local variables.",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(Other, 20) ∧ aligned(Other, 4)",
+      "origin": "model",
+      "source_refs": [],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12CNameIndexedltERKS_",
+          "sha256": "cb971bedbdb61a813dd07f0d3b9905bbaa2ca1b41a057529c5bd1d6772192552"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:MD5_Final",
+      "kind": "library_behavior",
+      "statement": "`MD5_Final` stores the 16 bytes of the result, may change the state, which was set before, and changes nothing else. Calls with the same arguments and the same memory behind them always have the same result.",
+      "guarantor": "library",
+      "guarantor_detail": "OpenSSL's libcrypto, which this build links. DDNet only wraps it (src/base/hash_openssl.cpp).",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires plain(arg2, 92); changes arg1, 16; changes arg2, 92; ensures plain(arg1, 16)",
+      "origin": "model",
+      "source_refs": [
+        "src/base/hash_openssl.cpp:1-40"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "MD5_Final",
+          "sha256": "45d2d3938749d864eb4b463e9df7a446fdc96ab3577a010ceba78a068ca27155"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:MD5_Init",
+      "kind": "library_behavior",
+      "statement": "`MD5_Init` sets all 92 bytes of an MD5 state and changes nothing else. Calls with the same arguments and the same memory behind them always have the same result.",
+      "guarantor": "library",
+      "guarantor_detail": "OpenSSL's libcrypto, which this build links. DDNet only wraps it (src/base/hash_openssl.cpp).",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; changes arg1, 92; ensures plain(arg1, 92)",
+      "origin": "model",
+      "source_refs": [
+        "src/base/hash_openssl.cpp:1-40"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "MD5_Init",
+          "sha256": "45d2d3938749d864eb4b463e9df7a446fdc96ab3577a010ceba78a068ca27155"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:MD5_Update",
+      "kind": "library_behavior",
+      "statement": "`MD5_Update` reads `len` bytes of data and changes only the state, which was set before and stays set. Calls with the same arguments and the same memory behind them always have the same result.",
+      "guarantor": "library",
+      "guarantor_detail": "OpenSSL's libcrypto, which this build links. DDNet only wraps it (src/base/hash_openssl.cpp).",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires plain(arg1, 92) ∧ plain(arg2, arg3.toNat); changes arg1, 92; ensures plain(arg1, 92)",
+      "origin": "model",
+      "source_refs": [
+        "src/base/hash_openssl.cpp:1-40"
+      ],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "MD5_Update",
+          "sha256": "45d2d3938749d864eb4b463e9df7a446fdc96ab3577a010ceba78a068ca27155"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:_Z10str_formatPciPKcz",
+      "kind": "library_behavior",
+      "statement": "`str_format` writes to the first `buffer_size` bytes of the buffer and nowhere else, leaves a zero-terminated text there and returns its length. The size has to be positive. The format string and every pointer after it have to be zero-terminated strings. Calls with the same arguments and the same memory behind them always have the same result.",
+      "guarantor": "library",
+      "guarantor_detail": "src/base/str.cpp:57-87 passes the size to vsnprintf and then shortens a cut-off UTF-8 character at the end.",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires 0 < arg2.toInt ∧ terminated(arg3); changes arg1, arg2.toInt; ensures terminated(arg1) ∧ strlen(arg1) < arg2.toInt ∧ result.toInt = strlen(arg1)",
+      "origin": "model",
+      "source_refs": [
+        "src/base/str.cpp:57-87"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z10str_formatPciPKcz",
+          "sha256": "7941f548db22c8406653ebdc9521973379c142555b1e424edd668a3ab4771bd6"
+        },
+        {
+          "kind": "library",
+          "subject": "vsnprintf",
+          "sha256": "45d2d3938749d864eb4b463e9df7a446fdc96ab3577a010ceba78a068ca27155"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:_Z18secure_random_fillPvj",
+      "kind": "library_behavior",
+      "statement": "`secure_random_fill` fills exactly `length` bytes with random values and changes nothing else, or stops the process. Nobody outside the process can predict the values. Two calls with the same arguments and the same memory behind them can have different results.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "src/base/secure.cpp:83-95 reads /dev/urandom and asserts that the read was complete.",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; changes arg1, arg2.toNat; ensures plain(arg1, arg2.toNat)",
+      "origin": "model",
+      "source_refs": [
+        "src/base/secure.cpp:83-95"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z18secure_random_fillPvj",
+          "sha256": "247d69a12408de7ed3c2247aa81b769ab23c6b4c49544b5117277570caec7765"
+        },
+        {
+          "kind": "library",
+          "subject": "_Z18secure_random_fillPvj",
+          "sha256": "247d69a12408de7ed3c2247aa81b769ab23c6b4c49544b5117277570caec7765"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:_Z7dbg_msgPKcS0_z",
+      "kind": "library_behavior",
+      "statement": "`dbg_msg` returns nothing and changes no memory of the UDP code. The system name, the format string and every pointer after them have to be zero-terminated strings. This covers a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code. The formal text covers only the pointers that every call in this component passes at the same place, because the calls have different argument lists.",
+      "guarantor": "library",
+      "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). A nested log call does nothing.",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires terminated(arg1) ∧ terminated(arg2) ∧ terminated(arg3)",
+      "origin": "model",
+      "source_refs": [
+        "src/base/dbg.cpp:57-63",
+        "src/base/log.cpp:76-140",
+        "src/engine/server/server_logger.cpp:14-42",
+        "src/engine/server/server.cpp:660-670",
+        "src/engine/server/server.cpp:1496-1515"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z7dbg_msgPKcS0_z",
+          "sha256": "247d69a12408de7ed3c2247aa81b769ab23c6b4c49544b5117277570caec7765"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN13CServerLogger3LogEPK11CLogMessage",
+          "sha256": "247d69a12408de7ed3c2247aa81b769ab23c6b4c49544b5117277570caec7765"
+        },
+        {
+          "kind": "library",
+          "subject": "_Z7dbg_msgPKcS0_z",
+          "sha256": "247d69a12408de7ed3c2247aa81b769ab23c6b4c49544b5117277570caec7765"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:strncat",
+      "kind": "library_behavior",
+      "statement": "`strncat` appends at most `n` bytes of the source string and a zero byte to the destination string, returns the destination, and changes nothing else. Both have to be zero-terminated strings that do not overlap, with `n` + 1 writable bytes from the end of the destination string. Calls with the same arguments and the same memory behind them always have the same result.",
+      "guarantor": "library",
+      "guarantor_detail": "C standard library. str_copy and str_append of the headers call it with the size of the destination.",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires terminated(arg1) ∧ terminated(arg2) ∧ separate(arg1, strlen(arg1) + arg3.toNat + 1, arg2, strlen(arg2) + 1); changes arg1 + strlen(arg1), arg3.toNat + 1; ensures result = arg1 ∧ terminated(arg1) ∧ strlen(arg1) ≤ old(strlen(arg1)) + arg3.toNat",
+      "origin": "model",
+      "source_refs": [],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "strncat",
+          "sha256": "45d2d3938749d864eb4b463e9df7a446fdc96ab3577a010ceba78a068ca27155"
+        }
+      ]
+    }
+  ],
+  "exclusions": [
+    {
+      "subject": "Calls that only the DDNet client makes",
+      "reason": "This contract describes the dedicated server. The client's files are not compiled here, so a condition on callers is checked against the server's callers and the demo code only."
+    },
+    {
+      "subject": "Inline functions of the UDP headers that no file of the server calls",
+      "reason": "The compiler produces no code for them, so there is nothing to model."
+    },
+    {
+      "subject": "Windows, macOS, 32-bit and websocket builds",
+      "reason": "The compiled code comes from one x86-64 Linux build without websockets."
+    },
+    {
+      "subject": "What the global objects hold when UnpackMessageId runs",
+      "reason": "A condition can only name what an argument leads to. g_UuidManager is filled before main (global_uuid_manager.cpp:16), and g_Config.m_Debug, which decides whether some messages are logged, has any value the operator set."
+    },
+    {
+      "subject": "What single entries of the list of names and of the sorted index hold",
+      "reason": "No condition can speak about every entry of a list. So a statement cannot use that names are zero-terminated literals, that the index is sorted, or that the numbers in it are positions in the list."
+    },
+    {
+      "subject": "How many whole entries fit into the memory that the two lists own",
+      "reason": "No condition can say that a number is a multiple of 24 or 20. For the used part this follows from the other conditions. For the free part it stays open, which only affects RegisterName and the destructor."
+    },
+    {
+      "subject": "Whether two registered names have the same UUID",
+      "reason": "This depends on the MD5 values of the names. RegisterName checks it and stops the server before main if so."
+    },
+    {
+      "subject": "Calls of UnpackUuid without a result argument",
+      "reason": "Nothing in this build calls this overload, so no caller supports the conditions on it."
+    }
+  ]
+}

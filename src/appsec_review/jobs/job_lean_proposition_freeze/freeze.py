@@ -108,6 +108,7 @@ def model_module(function: ModelFunction) -> str:
 def candidate_functions(claim: Claim, component: Component) -> tuple[str, ...]:
     """The contract functions whose model covers all the claimed code and that a statement can be about.
 
+    The ones that call least come first, so a reason names the claimed function before its callers.
     Raises ``NotRendered`` when there is none, because no answer of the author could change that.
     """
     manifest, graph = component.manifest, component.graph
@@ -115,10 +116,10 @@ def candidate_functions(claim: Claim, component: Component) -> tuple[str, ...]:
     found: list[str] = []
     blocked: list[ModelFunction] = []
     unusable: list[NotRendered] = []
-    for scoped in component.contract.functions:
-        function = manifest.function(scoped.function_id)
-        if function is None or not function.in_target or function.compiler_generated or (
-                function.key not in graph.rows):
+    scoped = [function for row in component.contract.functions
+              if (function := manifest.function(row.function_id)) is not None]
+    for function in sorted(scoped, key=lambda row: len(manifest.closure(row.function_id))):
+        if not function.in_target or function.compiler_generated or function.key not in graph.rows:
             continue
         reached = manifest.closure(function.function_id)
         if not claimed <= {row.key for row in reached}:
@@ -141,8 +142,15 @@ def candidate_functions(claim: Claim, component: Component) -> tuple[str, ...]:
         raise NotRendered(R.FUNCTION_NOT_MODELED,
                           f"{blocked[0].qualified_name} has no model: {blocked[0].not_modeled_detail}",
                           blocked[0].function_id)
-    raise NotRendered(R.FUNCTION_NOT_IN_SCOPE, "no single function of the component contract covers all the "
-                      "claimed code", ", ".join(sorted(graph.rows[key].qualified_name for key in claimed)) or None)
+    rows = sorted((graph.rows[key] for key in claimed), key=lambda row: (row.qualified_name, row.unit or ""))
+    versions = [row for row in rows if sum(row.linkage_name == other.linkage_name for other in rows) > 1]
+    raise NotRendered(
+        R.FUNCTION_NOT_IN_SCOPE,
+        "no single function of the component contract covers all the claimed code" + (
+            ". A statement is about one compiled version, and the build has several of the claimed code: "
+            + ", ".join(f"{row.qualified_name} in {row.unit or 'an unnamed unit'}" for row in versions)
+            if versions else ""),
+        ", ".join(dict.fromkeys(row.qualified_name for row in rows)) or None)
 
 
 class Freezer:
@@ -170,9 +178,9 @@ class Freezer:
             component = next(item for item in self.inputs.components
                              if item.contract.contract_id == row.bundle.contract.contract_id)
             contract, manifest, before = component.contract, component.manifest, row.bundle.manifest
-            here = claim.snapshot is not None and statement.snapshot.same_source(claim.snapshot)
-            if (check_proposition(statement, claim, contract, manifest) if here else
-                    check_coverage(statement, contract, manifest)):
+            if (check_proposition(statement, planned.followed.claim, contract, manifest)
+                    if statement.snapshot.same_source(manifest.snapshot)
+                    else check_coverage(statement, contract, manifest)):
                 continue
             return Kept(claim, component, statement, (before.modules, before.support_library, before.lean_toolchain)
                         == (manifest.modules, manifest.support_library, manifest.lean_toolchain))
@@ -284,9 +292,10 @@ class Freezer:
         if not usable:
             worst = failures[work.functions[0]]
             assert worst is not None
-            what = "Lean rejected the generated model" if worst.rejected else "the generated model was not compiled"
+            what = "was rejected by Lean" if worst.rejected else "was not compiled"
             return self._undecided(claim, self._not_frozen(
-                work, worst.reason, f"{what} of {work.functions[0]}: {worst.explanation}", work.functions[0]), session)
+                work, worst.reason, f"the generated model of {work.functions[0]} {what}: {worst.explanation}",
+                work.functions[0]), session)
         author, retry = self.author(), self.settings.retry
         base = describe_question(work.claim, component, usable, work.templates,
                                  self.shown(work.claim, usable, component))

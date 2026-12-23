@@ -28,6 +28,7 @@ from appsec_review.lean.determination.expressions import FACTS, Sort
 from appsec_review.lean.determination.identity import Agent, Cost
 from appsec_review.lean.determination.model import assumption_index
 from appsec_review.lean.determination.proposition import Property, used_assumptions
+from appsec_review.lean.determination.render import read_question
 from appsec_review.lean.determination.rules import hint_for
 from appsec_review.lean.determination.statement_check import FindingText
 from appsec_review.lean.determination.vocabulary import AuthorKind, ModelErrorKind, PropertyTemplate
@@ -74,11 +75,13 @@ class Reply:
 def _function(function_id: str, component: Component) -> dict[str, Any]:
     scoped, modeled = component.contract.function(function_id), component.manifest.function(function_id)
     assert scoped is not None and modeled is not None
+    question = read_question(Property(PropertyTemplate.NO_UNDEFINED_BEHAVIOR), modeled, component.contract,
+                             component.manifest)
     return {
         "function_id": function_id, "name": modeled.qualified_name, "role": scoped.role,
         "place": f"{modeled.source_path}:{modeled.start_line}-{modeled.end_line}",
         "parameters": [{"name": row.name, "source_type": row.source_type, "lean_type": row.lean_type}
-                       for row in modeled.parameters],
+                       for row in question.inputs],
         "result_lean_type": modeled.result_type,
         "preconditions": [{"statement": row.statement, "expression": row.lean_expr} for row in scoped.preconditions],
     }
@@ -116,7 +119,8 @@ def describe_question(claim: Claim, component: Component, functions: Iterable[st
         "error_kinds": ({"fixed_by_the_rule": [row.value for row in hint.error_kinds]} if hint else
                         {"choose_from": [row.value for row in ModelErrorKind]}),
         "functions": [_function(item, component) for item in chosen],
-        "assumptions": [{"assumption_id": item, "kind": named[item].kind.value, "statement": named[item].statement}
+        "assumptions": [{"assumption_id": item, "kind": named[item].kind.value, "statement": named[item].statement,
+                         **({"formal_text": named[item].lean_expr} if named[item].lean_expr else {})}
                         for item in used if item in named],
         "memory_facts": memory_facts(),
         "source": [plain(row) for row in shown.excerpts],
