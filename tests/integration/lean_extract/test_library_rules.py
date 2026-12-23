@@ -159,11 +159,12 @@ def hi : Mem := mem [text [104, 105, 0]]
 -- A handler inside a handler ends first.
 #guard after (handle raising (fun _ => do swallow raising; Exn.endCatch at') hi) == ([true, false, false, false, false], 0)
 #guard after (handle raising (fun _ => swallow raising) hi) == ([true, true, true, false, false], 1)
-#guard says "aborted" (Exn.rethrow (α := Unit) at' hi) && says "stuck" (Exn.endCatch at' hi)
+#guard says "aborted" (Exn.rethrow (α := Unit) at' hi) && says "stuck" (Exn.endCatch at' (fun _ => none) hi)
 #guard says "stuck" (Exn.beginCatch (P 0) at' hi)
 -- A destructor without a rule is not skipped. A text is read to its end.
 #guard says "stuck" (swallow (raisingOf (P 0) "_ZN1AD1Ev") hi)
-#guard says "std::logic_error" (raisingOf .null "" hi) && says "oobRead" (raisingOf (P 0) "" (mem [text [65]]))
+#guard says "oobRead" (raisingOf (P 0) "" (mem [text [65]]))
+#guard says "libPrecondition" (raisingOf .null "" hi) && says "std::logic_error" (raisingOf .null "" { hi with strict := false })
 -- Unless the function knows a model of it, which then runs before the exception is gone.
 def own : Exn.Release
   | "_ZN1AD1Ev" => some fun p => storeInt 8 p 7#64 8 at'
@@ -175,8 +176,8 @@ def own : Exn.Release
 -- The first handler that fits takes the exception: one for its own class, for a base, or for everything.
 def known : Exn.Classes := [("_ZTI4Last", ["_ZTI4Next", "std::exception"]), ("_ZTIi", [])]
 def choice (ty : String) (cleanup := false) : Outcome (BitVec 32) :=
-  (do Exn.select (← cxaAllocateAs ty) [(some "_ZTI4Next", 1), (some "std::logic_error", 2), (some "std::exception", 3)]
-    cleanup known at') {}
+  let handlers := [(some "_ZTI4Next", 1), (some "std::logic_error", 2), (some "std::exception", 3)]
+  (do Exn.select (← cxaAllocateAs ty) handlers cleanup known at') {}
 where cxaAllocateAs (ty : String) : M Ptr := do
   let p ← cxaAllocate 8 at'
   fun m => match Exn.raise (α := Unit) p ty .null at' m with

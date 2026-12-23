@@ -161,7 +161,7 @@ def showLeft (m : Mem) : String := Id.run do
 /-- An exception that leaves the function is destroyed first, as the caller's handler does in
 `native_runtime.cpp`. -/
 def showThrown (p : Ptr) (m : Mem) : String :=
-  match Exn.destroy p default m with
+  match Exn.destroy p default (own := fun _ => none) m with
   | .ok _ m' => s!"threw {exnType m p}{showMem m'}{showConstants m' []}{showLeft m'}"
   | _ => s!"threw {exnType m p}{showMem m}{showConstants m []}"
 

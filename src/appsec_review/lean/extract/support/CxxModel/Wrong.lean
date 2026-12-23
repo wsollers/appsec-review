@@ -74,8 +74,9 @@ def takesAny (p : Ptr) (handlers : List (Option String × Nat)) (cleanup : Bool)
     M (BitVec 32) := Exn.select p (handlers.map fun h => (none, h.2)) cleanup own s
 def takesExact (p : Ptr) (handlers : List (Option String × Nat)) (cleanup : Bool) (own : Exn.Classes) (s : Site) :
     M (BitVec 32) := do
+  let m ← M.getMem
   let ty := match p with
-    | .loc b _ => match (← M.getMem).block? b with
+    | .loc b _ => match m.block? b with
       | some { kind := .exn ty, .. } => ty
       | _ => ""
     | .null => ""
