@@ -34,9 +34,10 @@ A statement from an earlier round is kept unchanged when nothing it depends on h
 2. For each claim, keep the earlier statement if the upkeep plan allows it. If the model, the
    support library and the Lean version are unchanged, it is not compiled again.
 3. Otherwise trace the claim to current code. End it as undecided if the code is gone, is not in the
-   model or cannot be traced, or if no kind of statement fits. A statement is about one compiled
-   function. When a finding's line was compiled in several versions, such as a header function that
-   several source files include, the claim is undecided and the reason lists the versions.
+   model or cannot be traced, or if no kind of statement fits. A function in a header is compiled once
+   for each source file that includes it. One statement then covers every version that has a model,
+   and it is true only if it holds for all of them. The claim's record names each version left out
+   and the reason.
 4. Ask the model for a kind of statement, a function and the expressions. Render the Lean from that
    answer and compile it together with the modules it needs.
 5. After a refusal the model can fix, or a Lean error, ask again with the error, up to
@@ -129,8 +130,8 @@ compare up to eight bytes at once. On a finding written for this test, the first
 with the old guidance and accepted in both runs with the new one.
 
 Limits of this measurement: one target, few findings, and the same agent wrote both the findings and
-the expected answers. It was made before `every(i, n, C)` and the rule for data that was never set
-were added, so the author has not used either yet. The check was asked only whether each statement
+the expected answers. It was made before `every(i, n, C)`, the rule for data that was never set and
+statements about several compiled versions were added, so the author has not used any of them yet. The check was asked only whether each statement
 answers its finding, not whether the contract's assumptions hold. Identical statements were checked
 once.
 
