@@ -1224,6 +1224,10 @@ for each finding.
     for the build image's libraries are published and have unit tests, but nobody knows yet how many of the limits it
     can show to be met. It may need another commit. A
     limit that isn't shown leaves a refutation undecided and never affects a confirmation.
+  - **Every run:** the fix so that no refutation rests on a description of an outside function that a real call
+    contradicted. The comparison job calls such functions and records the result in `lean_description_tests`, but
+    no code that decides a finding reads it yet. Without the fix, a finding could be refuted from a description
+    already known to be wrong.
   - **Smoke C++:** the root project compiles the files of `app` and `gameserver` too, so the build plan leaves out
     their own projects. The Dockerfiles build exactly those two, with other macros and headers. With the fix, a
     refutation stays undecided, with a reason of its own, if the function's code differs between the builds or can't
@@ -1469,3 +1473,4 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
 | 2026-12-23 | At the coordinator's request: one more commit is required for every run, which makes the search for ruled-out names read the libraries of the image that built the target. The search's result on the real code is still to come. Labels, lists, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
 | 2026-12-23 | Registered the final set for the test about ruled-out inputs, and the number of wrong items with a native run. The scorer now takes a planted set with a mark only if it is registered and every item has an answer, and the report says how many items were replaced and how many have a native run. Outcomes, thresholds and the mark are unchanged | As above. The checking agent has seen none of the items |
 | 2026-12-23 | At the coordinator's request: the comparison of the failures that both agents read in a finding, and the rule that a wrong result confirms only a finding that reports one, are published and now required by commit. Two entries are still to come. Wrote down what happens on DDNet if the sessions that write its harnesses stay blocked, and why the review's automatic ESBMC job is not used as a comparison. Labels, lists, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
+| 2026-12-23 | At the coordinator's request: one more fix has to be published before any run is named. A refutation must not rest on a description of an outside function that a real call contradicted. Labels, lists, outcomes and thresholds are unchanged | The comparison job records such contradictions, but no code that decides a finding reads them. No pipeline or tool result on any finding existed |

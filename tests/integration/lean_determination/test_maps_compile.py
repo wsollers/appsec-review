@@ -117,6 +117,7 @@ def server (b : Nat) : Mem := memory [
   option 1 (.loc (.dyn 0) 144) (start 4) (long 8 20) (short 3 64), option 0 (start 3) .null (short 4 32) (long 9 20),
   letters 20, letters 20, letters 20, letters 20, letters 20]
 
+set_option maxHeartbeats 0 in
 /-- Lean can compute a long condition as well, if it takes one precondition at a time. -/
 example : SERVER.Allowed (server 7) r := by
   refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_, ?_⟩ <;> decide +kernel
