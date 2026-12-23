@@ -117,9 +117,10 @@ vector_filled = """
 [[outside]]
 symbol = "dbg_assert_imp"
 guarantor = "library"
-statement = "It logs the failed condition, calls the registered handler if there is one, and stops the process."
+statement = "It logs the failed condition, calls the registered handler if there is one, and stops the process. It never returns."
 why = """src/base/dbg.cpp:21-50 ends with `__builtin_trap`. `dbg_assert` is active in every build type (src/base/dbg.h:27), so
-a failed check is an intended stop and nothing after it runs."""
+a failed check is an intended stop. Only an exception from the logger or from the handler could leave the function before
+that (dbg.cpp:32-39)."""
 refs = ["src/base/dbg.cpp:21-50", "src/base/dbg.h:27-34"]
 ends = true
 
@@ -133,27 +134,33 @@ ends = true
 [[outside]]
 symbol = "_Z7dbg_msgPKcS0_z"
 guarantor = "library"
-statement = """`dbg_msg` returns nothing and changes no memory of the UDP code. The system name, the format string and every pointer
-after them have to be zero-terminated strings. This covers a server without a logged-in remote administrator or a connected
-console client. With one, the server's logger sends the line on during the call, through the UDP or console code."""
+statement = """`dbg_msg` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of
+the game client keep their own lines. The system name, the format string and every pointer after them have to be
+zero-terminated strings. This covers the game client, the tools, and a server
+without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on
+during the call, through the UDP or console code."""
 why = """dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread
 CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console
-clients (server.cpp:660-670, 1496-1515). A nested log call does nothing."""
-refs = ["src/base/dbg.cpp:57-63", "src/base/log.cpp:76-140", "src/engine/server/server_logger.cpp:14-42", "src/engine/server/server.cpp:660-670", "src/engine/server/server.cpp:1496-1515"]
-pins = ["function_closure:_ZN13CServerLogger3LogEPK11CLogMessage"]
+clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72,
+767-778, assertion_logger.cpp:35-44). A nested log call does nothing."""
+refs = ["src/base/dbg.cpp:57-63", "src/base/log.cpp:76-140", "src/engine/server/server_logger.cpp:14-42", "src/engine/server/server.cpp:660-670", "src/engine/server/server.cpp:1496-1515", "src/game/client/components/console.cpp:54-72", "src/game/client/components/console.cpp:767-778", "src/engine/shared/assertion_logger.cpp:35-44"]
+pins = ["function_closure:_ZN13CServerLogger3LogEPK11CLogMessage", "function_closure:_ZN14CConsoleLogger3LogEPK11CLogMessage", "function_closure:_ZN16CAssertionLogger3LogEPK11CLogMessage"]
 lean = "returns; requires terminated(arg1) ∧ {texts:}"
 
 [[outside]]
 symbol = "_Z7log_log5LEVELPKcS1_z"
 guarantor = "library"
-statement = """`log_log` returns nothing and changes no memory of the UDP code. The system name, the format string and every pointer
-after them have to be zero-terminated strings. This covers a server without a logged-in remote administrator or a connected
-console client. With one, the server's logger sends the line on during the call, through the UDP or console code."""
+statement = """`log_log` returns nothing and changes no memory of the UDP code, apart from the ring buffers in which two loggers of
+the game client keep their own lines. The system name, the format string and every pointer after them have to be
+zero-terminated strings. This covers the game client, the tools, and a server
+without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on
+during the call, through the UDP or console code."""
 why = """log.cpp:76-140 builds the line in a local buffer and hands it to the installed logger. On the main thread
 CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console
-clients (server.cpp:660-670, 1496-1515). A nested log call does nothing."""
-refs = ["src/base/log.cpp:76-140", "src/engine/server/server_logger.cpp:14-42", "src/engine/server/server.cpp:660-670", "src/engine/server/server.cpp:1496-1515"]
-pins = ["function_closure:_ZN13CServerLogger3LogEPK11CLogMessage"]
+clients (server.cpp:660-670, 1496-1515). In the client, CConsoleLogger and CAssertionLogger store it (console.cpp:54-72,
+767-778, assertion_logger.cpp:35-44). A nested log call does nothing."""
+refs = ["src/base/log.cpp:76-140", "src/engine/server/server_logger.cpp:14-42", "src/engine/server/server.cpp:660-670", "src/engine/server/server.cpp:1496-1515", "src/game/client/components/console.cpp:54-72", "src/game/client/components/console.cpp:767-778", "src/engine/shared/assertion_logger.cpp:35-44"]
+pins = ["function_closure:_ZN13CServerLogger3LogEPK11CLogMessage", "function_closure:_ZN14CConsoleLogger3LogEPK11CLogMessage", "function_closure:_ZN16CAssertionLogger3LogEPK11CLogMessage"]
 lean = "returns; requires {texts:}"
 
 [[outside]]
@@ -214,8 +221,9 @@ lean = "returns; ensures 0 ≤ result.toInt"
 symbol = "_Z18secure_random_fillPvj"
 guarantor = "operating_system"
 repeated = "differs"
-statement = """`secure_random_fill` fills exactly `length` bytes with random values and changes nothing else, or stops the process.
-Nobody outside the process can predict the values."""
+statement = """`secure_random_fill` fills exactly `length` bytes with random values and changes nothing else. Nobody outside the process
+can predict the values. This covers calls for which the operating system delivers the bytes. If it does not, DDNet stops the
+process."""
 why = "src/base/secure.cpp:83-95 reads /dev/urandom and asserts that the read was complete."
 refs = ["src/base/secure.cpp:83-95"]
 lean = "returns; changes arg1, arg2.toNat; ensures plain(arg1, arg2.toNat)"
@@ -243,29 +251,34 @@ symbol = "_Z12net_udp_sendP18NETSOCKET_INTERNALPK7NETADDRPKvi"
 system = ["sendto"]
 guarantor = "operating_system"
 repeated = "differs"
-statement = """`net_udp_send` reads `size` bytes from `data` and the address, changes no memory of the UDP code, and returns -1 or the
-number of bytes sent. The socket has to be a live object. A datagram that was sent may be lost, repeated or reordered on the
-way."""
-why = "src/base/net.cpp:1038-1161 passes the bytes to sendto and counts statistics."
-refs = ["src/base/net.cpp:1038-1161"]
-lean = """returns; requires writable(arg1, 1) ∧ plain(arg2, {NETADDR.port} + 2) ∧ plain(arg3, arg4.toInt);
-ensures -1 ≤ result.toInt ∧ result.toInt ≤ arg4.toInt"""
+statement = """`net_udp_send` reads the address, `size` bytes from `data`, and the socket object, which has to be live. It returns -1 or
+the number of bytes sent. It may set the socket's flag `broken` and changes no other memory of the UDP code. A datagram that
+was sent may be lost, repeated or reordered on the way. If sending fails, the call may log that. This covers such a call as
+long as the server has no logged-in remote administrator and no connected console client, because its logger would send the
+line on during the call, through the UDP or console code."""
+why = """src/base/net.cpp:1052-1161 passes the bytes to sendto and counts statistics. If the operating system reports a broken
+pipe, priv_net_udp_send_failed sets the flag (1038-1050). It logs that, and the call also logs when the socket has no address
+of the wanted kind. On the main thread CServerLogger::Log calls CServer::SendLogLine (server.cpp:660-670)."""
+refs = ["src/base/net.cpp:1038-1050", "src/base/net.cpp:1052-1161", "src/base/net.cpp:47-75", "src/engine/server/server_logger.cpp:14-42", "src/engine/server/server.cpp:660-670"]
+lean = """returns; requires writable(arg1, {NETSOCKET_INTERNAL}) ∧ plain(arg2, {NETADDR.port} + 2) ∧ plain(arg3, arg4.toInt);
+changes arg1 + {NETSOCKET_INTERNAL.broken}, 1; ensures -1 ≤ result.toInt ∧ result.toInt ≤ arg4.toInt"""
 
 [[outside]]
 symbol = "_Z14net_udp_create7NETADDR"
 system = ["socket", "bind"]
 guarantor = "operating_system"
 repeated = "differs"
-statement = "`net_udp_create` returns a new socket object, or null if the operating system refuses."
-why = "src/base/net.cpp:927-1036."
+statement = "`net_udp_create` returns a new socket object, or null if the operating system refuses. It may log an error."
+why = "src/base/net.cpp:927-1036 allocates the object with malloc. If it cannot open a socket, it frees the object again."
 refs = ["src/base/net.cpp:927-1036"]
 
 [[outside]]
 symbol = "_Z13net_udp_closeP18NETSOCKET_INTERNAL"
 system = ["close"]
 guarantor = "operating_system"
-statement = """`net_udp_close` closes the socket, releases its object and changes nothing else, or stops the process if the
-operating system reports an error. It has to get the start of a live object that `net_udp_create` allocated."""
+statement = """`net_udp_close` closes the socket, releases its object and changes nothing else. It has to get the start of a live object
+that `net_udp_create` allocated. This covers calls for which the operating system closes the socket. If it reports an error,
+DDNet stops the process."""
 why = """src/base/net.cpp:1279-1282 calls priv_net_close_all_sockets (814-849), which closes each open socket, marks it closed in
 the object and then frees the object. net_udp_create allocates it with malloc (929)."""
 refs = ["src/base/net.cpp:805-849", "src/base/net.cpp:927-930", "src/base/net.cpp:1279-1282"]
@@ -276,21 +289,24 @@ releases arg1"""
 symbol = "_Z17net_udp_is_brokenP18NETSOCKET_INTERNAL"
 guarantor = "operating_system"
 repeated = "differs"
-statement = """`net_udp_is_broken` tells whether the operating system has closed the socket. It changes no memory. The socket has to be a
-live object."""
-why = "src/base/net.cpp:1274-1277 returns a flag of the socket object."
-refs = ["src/base/net.cpp:1274-1277"]
-lean = "returns; requires readable(arg1, 1)"
+statement = """`net_udp_is_broken` tells whether an earlier call of `net_udp_send` found that the operating system has closed the socket. It
+changes no memory. The socket has to be a live object."""
+why = "src/base/net.cpp:1274-1277 returns a flag of the socket object. Sending sets it (1038-1050)."
+refs = ["src/base/net.cpp:1274-1277", "src/base/net.cpp:1038-1050"]
+lean = "returns; requires readable(arg1, {NETSOCKET_INTERNAL})"
 
 [[outside]]
 symbol = "_Z20net_set_non_blockingP18NETSOCKET_INTERNAL"
 system = ["ioctl"]
 guarantor = "operating_system"
 statement = """`net_set_non_blocking` changes only a setting of the operating system's socket, and returns any number. The socket has to
-be a live object."""
-why = "src/base/net.cpp:688-724. It logs an error if the setting cannot be changed."
-refs = ["src/base/net.cpp:688-724"]
-lean = "returns; requires readable(arg1, 1)"
+be a live object. If the setting cannot be changed, the call logs that. This covers such a call as long as the server has no
+logged-in remote administrator and no connected console client, because its logger would send the line on during the call,
+through the UDP or console code."""
+why = """src/base/net.cpp:688-719 calls ioctl and logs its errors. On the main thread CServerLogger::Log calls
+CServer::SendLogLine (server.cpp:660-670)."""
+refs = ["src/base/net.cpp:688-719", "src/engine/server/server_logger.cpp:14-42", "src/engine/server/server.cpp:660-670"]
+lean = "returns; requires readable(arg1, {NETSOCKET_INTERNAL})"
 
 [[outside]]
 symbol = "_Z15net_would_blockv"
@@ -323,8 +339,8 @@ symbol = "_Z14net_tcp_create7NETADDR"
 system = ["socket", "bind"]
 guarantor = "operating_system"
 repeated = "differs"
-statement = "`net_tcp_create` returns a new socket object, or null if the operating system refuses."
-why = "src/base/net.cpp:1284-1322."
+statement = "`net_tcp_create` returns a new socket object, or null if the operating system refuses. It may log an error."
+why = "src/base/net.cpp:1284-1322 allocates the object with malloc. If it cannot open a socket, it frees the object again."
 refs = ["src/base/net.cpp:1284-1322"]
 
 [[outside]]
@@ -335,7 +351,7 @@ repeated = "differs"
 statement = "`net_tcp_listen` changes only the operating system's socket and returns 0 or -1. The socket has to be a live object."
 why = "src/base/net.cpp:1324-1336."
 refs = ["src/base/net.cpp:1324-1336"]
-lean = "returns; requires readable(arg1, 1); ensures -1 ≤ result.toInt ∧ result.toInt ≤ 0"
+lean = "returns; requires readable(arg1, {NETSOCKET_INTERNAL}); ensures -1 ≤ result.toInt ∧ result.toInt ≤ 0"
 
 [[outside]]
 symbol = "_Z14net_tcp_acceptP18NETSOCKET_INTERNALPS0_P7NETADDR"
@@ -343,11 +359,13 @@ system = ["accept"]
 guarantor = "operating_system"
 repeated = "differs"
 statement = """`net_tcp_accept` returns -1 and stores null in `*new_sock` if no connection is waiting. Otherwise it returns a number that
-is not negative and stores a new socket object in `*new_sock` and the peer's IPv4 or IPv6 address in `*a`."""
-why = "src/base/net.cpp:1338-1382."
+is not negative and stores a new socket object in `*new_sock` and the peer's IPv4 or IPv6 address in `*a`. The socket has to
+be a live object."""
+why = "src/base/net.cpp:1338-1382. It allocates the new object with malloc."
 refs = ["src/base/net.cpp:1338-1382"]
-lean = """returns; requires readable(arg1, 1); changes arg2, 8; changes arg3, {NETADDR}; creates;
-ensures -1 ≤ result.toInt ∧ (result.toInt = -1 → ptr(arg2) = null) ∧ (0 ≤ result.toInt → writable(ptr(arg2), 1)
+lean = """returns; requires readable(arg1, {NETSOCKET_INTERNAL}); changes arg2, 8; changes arg3, {NETADDR}; creates;
+ensures -1 ≤ result.toInt ∧ (result.toInt = -1 → ptr(arg2) = null)
+∧ (0 ≤ result.toInt → created(ptr(arg2)) ∧ from_heap(ptr(arg2)) ∧ writable(ptr(arg2), {NETSOCKET_INTERNAL})
 ∧ plain(arg3, {NETADDR.port} + 2) ∧ (u32(arg3) = 1 ∨ u32(arg3) = 2))"""
 
 [[outside]]
@@ -360,7 +378,7 @@ statement = """`net_tcp_recv` returns -1 on an error, 0 when the peer closed the
 there. The socket has to be a live object."""
 why = "src/base/net.cpp:1427-1441 passes everything to recv."
 refs = ["src/base/net.cpp:1427-1441"]
-lean = """returns; requires readable(arg1, 1); changes arg2, arg3.toInt;
+lean = """returns; requires readable(arg1, {NETSOCKET_INTERNAL}); changes arg2, arg3.toInt;
 ensures -1 ≤ result.toInt ∧ result.toInt ≤ arg3.toInt ∧ (0 < result.toInt → plain(arg2, result.toInt))"""
 
 [[outside]]
@@ -370,18 +388,25 @@ guarantor = "operating_system"
 repeated = "differs"
 statement = """`net_tcp_send` reads `size` bytes from `data`, changes no memory, and returns -1 or the number of bytes that the operating
 system took, at most `size`. The socket has to be a live object."""
-why = "src/base/net.cpp:1411-1425 passes everything to send."
-refs = ["src/base/net.cpp:1411-1425"]
-lean = """returns; requires readable(arg1, 1) ∧ plain(arg2, arg3.toInt);
+why = """src/base/net.cpp:1411-1425 passes everything to send. A connection that the peer has closed gives -1 and no signal,
+because CHttpCurl::Init ignores SIGPIPE (http_curl.cpp:293-300). The server calls it before it opens the remote console
+(server.cpp:3435, 3448)."""
+refs = ["src/base/net.cpp:1411-1425", "src/engine/shared/http_curl.cpp:293-300", "src/engine/server/server.cpp:3430-3450"]
+lean = """returns; requires readable(arg1, {NETSOCKET_INTERNAL}) ∧ plain(arg2, arg3.toInt);
 ensures -1 ≤ result.toInt ∧ result.toInt ≤ arg3.toInt"""
 
 [[outside]]
 symbol = "_Z13net_tcp_closeP18NETSOCKET_INTERNAL"
 system = ["close"]
 guarantor = "operating_system"
-statement = "`net_tcp_close` closes the socket and releases its object."
-why = "src/base/net.cpp:1443-1446. No clause can say that a call releases an object, so nothing is assumed formally."
-refs = ["src/base/net.cpp:1443-1446"]
+statement = """`net_tcp_close` closes the socket, releases its object and changes nothing else. It has to get the start of a live object
+that `net_tcp_create` or `net_tcp_accept` allocated. This covers calls for which the operating system closes the socket. If
+it reports an error, DDNet stops the process."""
+why = """src/base/net.cpp:1443-1446 calls priv_net_close_all_sockets (814-849), which closes each open socket, marks it closed in
+the object and then frees the object. Both functions that make one allocate it with malloc (1286, 1351, 1367)."""
+refs = ["src/base/net.cpp:805-849", "src/base/net.cpp:1284-1288", "src/base/net.cpp:1338-1382", "src/base/net.cpp:1443-1446"]
+lean = """returns; requires writable(arg1, {NETSOCKET_INTERNAL}); changes arg1, {NETSOCKET_INTERNAL};
+releases arg1"""
 
 [[outside]]
 symbol = "SHA256_Init"
