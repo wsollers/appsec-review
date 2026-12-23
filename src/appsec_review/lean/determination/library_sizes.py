@@ -15,6 +15,11 @@ from .component import ComponentContract
 from .libraries import LibraryUse
 from .vocabulary import TypeForm
 
+
+class _Unsuitable(NoTypeInfo):
+    """The type is known, but it is laid out in a way that a description cannot use."""
+
+
 # Start, size, alignment, and whether the alignment is certain.
 _Part = tuple[int, int, int, bool]
 _POINTERS = ("DW_TAG_pointer_type", "DW_TAG_reference_type", "DW_TAG_rvalue_reference_type")
@@ -34,11 +39,14 @@ def wrong_sizes(use: LibraryUse, modules: Iterable[Module]) -> tuple[str, ...]:
 
     ``modules`` are the compiled files of the analysed build that use the library. An object has all bytes of
     its type. A value ends with its last member, because the compiled code passes it without what follows.
+    A file may only declare a type of a member. Then the other files have to say what is in it.
     """
     if use.terms is None:
         raise ValueError(f"the contract has no copy of the words of library {use.library_id}")
     kinds = {row.name: row for row in use.terms.types}
     found: dict[str, set[tuple[int, int]]] = {name: set() for name in kinds}
+    whole: dict[str, set[int]] = {name: set() for name in kinds}
+    unknown: dict[str, dict[str, None]] = {name: {} for name in kinds}
     problems: dict[str, None] = {}
     for module in modules:
         places = Places(module)
@@ -53,9 +61,18 @@ def wrong_sizes(use: LibraryUse, modules: Iterable[Module]) -> tuple[str, ...]:
                 if "DIFlagFwdDecl" in str(node.get("flags", "")):
                     continue
                 try:
+                    whole[row.name].add(sizeof(module, ref))
                     found[row.name].add(_measured(module, ref, row.form))
-                except NoTypeInfo as error:
+                except _Unsuitable as error:
                     problems[f"{row.name}: {error}."] = None
+                except NoTypeInfo as error:
+                    unknown[row.name][f"{row.name}: {error}."] = None
+    for name in kinds:
+        if not found[name]:
+            problems.update(unknown[name])
+        if len(whole[name]) > 1:
+            says = " and ".join(map(str, sorted(whole[name])))
+            problems[f"{name}: the files of the build disagree about it. It has {says} bytes in them."] = None
     for size in use.sizes:
         real = found.get(size.type)
         if real is None:
@@ -80,10 +97,10 @@ def _measured(module: Module, ref: int, form: TypeForm) -> tuple[int, int]:
     end = 0
     for start, size, _, _ in parts:
         if start != end:
-            raise NoTypeInfo("a value with a gap between its members, or with members in the same place, cannot be described")
+            raise _Unsuitable("a value with a gap between its members, or with members in the same place, cannot be described")
         end = start + size
     if not end:
-        raise NoTypeInfo("a value without members cannot be described")
+        raise _Unsuitable("a value without members cannot be described")
     return end, align
 
 
@@ -131,7 +148,7 @@ def _members(module: Module, node: dict[str, Any], at: int, depth: int) -> Itera
         if row.get("tag") not in ("DW_TAG_member", "DW_TAG_inheritance") or "DIFlagStaticMember" in flags:
             continue
         if "DIFlagBitField" in flags or "DIFlagVirtual" in flags:
-            raise NoTypeInfo("bit fields and virtual base classes cannot be measured")
+            raise _Unsuitable("bit fields and virtual base classes cannot be measured")
         if row.get("align"):
             yield at, 0, int(row["align"]) // 8, True
         yield from _parts(module, row.get("baseType"), at + int(row.get("offset", 0)) // 8, depth + 1)
