@@ -12,7 +12,6 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from functools import partial
-from itertools import combinations
 from pathlib import Path
 from typing import Any
 
@@ -22,6 +21,7 @@ from appsec_review.jobs.artifacts import (
     CPP_CASE_MATERIAL,
     CPP_PLAN_AND_SUMMARY,
     LEAN_COMPONENT_CONTRACT,
+    LEAN_CONTRACT_CHOICE,
     LEAN_MODEL_GENERATION_TOOL_IO,
     LEAN_MODEL_MANIFEST,
     LEAN_MODEL_PACKAGE,
@@ -33,6 +33,7 @@ from appsec_review.jobs.artifacts import (
 )
 from appsec_review.jobs.cpp_index_scopes import IndexScope, accepted_cpp_scopes
 from appsec_review.lean.determination._fields import plain
+from appsec_review.lean.determination.answering import ContractChoice, choose_contracts
 from appsec_review.lean.determination.bundle import RoundBundle, load_bundle
 from appsec_review.lean.determination.changes import ReboundContract, rebind_contract
 from appsec_review.lean.determination.component import ComponentContract
@@ -78,6 +79,7 @@ from .project import (
     library_files,
     open_project,
     origins_of,
+    run_commit,
     select_contracts,
     snapshot_of,
     target_names,
@@ -88,6 +90,7 @@ from .settings import JOB_ID, ModelGenerationSettings
 CONSUMES = (REVIEW_INTAKE, CPP_PLAN_AND_SUMMARY, CPP_CASE_MATERIAL)
 PRODUCES = (
     LEAN_COMPONENT_CONTRACT,
+    LEAN_CONTRACT_CHOICE,
     LEAN_SNAPSHOT_INVENTORY,
     LEAN_SOURCE_REGIONS,
     LEAN_MODEL_MANIFEST,
@@ -158,8 +161,6 @@ class _Generation:
     components: dict[str, dict[str, Any]] = field(default_factory=dict)
     gaps: list[dict[str, Any]] = field(default_factory=list)
     folders: dict[tuple[str, str], str] = field(default_factory=dict)
-    places: dict[str, dict[str, tuple]] = field(default_factory=dict)  # The source lines of each contract's functions.
-    modeled: dict[str, set[str]] = field(default_factory=dict)
     lean: LeanTools | None = None
     host_failures: list[str] = field(default_factory=list)
 
@@ -223,41 +224,25 @@ class _Generation:
             self.gap(f"no component has a model because a tool or the host failed; resume the run after fixing it: "
                      f"{self.host_failures[0]}", code=GapCode.OUTPUT_MISSING, retryable=True)
 
-    def place(self, contract: ComponentContract, graph: CallGraph) -> None:
-        """Note where the functions of a contract are in this build. Claims find their contract by source lines."""
-        try:
-            found, _ = scoped_functions(contract, graph)
-        except ManifestError:
-            return  # The component fails with the same error, and says so.
-        rows = {item: graph.rows[key] for item, key in found.items()}
-        self.places[contract.contract_id] = {
-            item: (row.source_path, row.start_line, row.end_line) if row.start_line else (row.source_path, row.key)
-            for item, row in rows.items()}
-
-    def report_shared(self) -> list[dict[str, Any]]:
-        """A gap for each two contracts that cover the same source function, with the contract that is used for it."""
-        covering: dict[tuple, dict[str, list[str]]] = defaultdict(dict)
-        for name, places in sorted(self.places.items()):
-            for item, place in sorted(places.items()):
-                covering[place].setdefault(name, []).append(item)
-        pairs: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
-        for rows in covering.values():
-            # The freeze job takes the first contract by ID that has a model of the function.
-            used = next((name for name, items in rows.items()
-                         if self.modeled.get(name, set()).intersection(items)), None)
-            for first, second in combinations(rows, 2):
-                pairs[first, second].append({"functions": {first: rows[first], second: rows[second]}, "used": used})
-        for (first, second), shared in sorted(pairs.items()):
-            chosen: dict[str | None, list[str]] = defaultdict(list)
-            for row in shared:
-                chosen[row["used"]].extend(row["functions"][first])
-            parts = [f"{f'contract {used}' if used else 'no contract'} for {', '.join(names[:3])}"
-                     + f" and {len(names) - 3} more" * (len(names) > 3)
-                     for used, names in sorted(chosen.items(), key=lambda row: (row[0] is None, row[0] or ""))]
-            self.gap(f"contracts {first} and {second} both cover {len(shared)} function{'s' * (len(shared) > 1)}. "
-                     "A new claim uses the first contract by ID that has a model of its function: "
-                     f"{'; '.join(parts)}", first)
-        return [{"contracts": list(pair), "functions": shared} for pair, shared in sorted(pairs.items())]
+    def publish_choice(self, choice: ContractChoice) -> None:
+        """Publish who answers for functions that several contracts list, with a gap where none of them does."""
+        self.job.write_json(LEAN_CONTRACT_CHOICE, "contract-choice.json", choice.to_dict())
+        commits = {row.contract_id: row.git_sha for row in choice.contracts}
+        unanswered: dict[tuple[str, ...], list[str]] = defaultdict(list)
+        for row in choice.shared_functions:
+            if row.answered_by is None:
+                unanswered[tuple(item.contract_id for item in row.listed_by)].append(row.qualified_name)
+        for contracts, functions in sorted(unanswered.items()):
+            if choice.commit is None:
+                reason = "the commit of this run is unknown"
+            else:
+                several = any(commits[name] == choice.commit for name in contracts)
+                reason = (f"{'more than one' if several else 'none'} of them is for the commit of this run, "
+                          f"{choice.commit[:12]}")
+            named = ", ".join(f"{name} ({(commits[name] or 'no commit')[:12]})" for name in contracts)
+            more = f" and {len(functions) - 3} more" * (len(functions) > 3)
+            self.gap(f"no contract answers for {len(functions)} function{'s' * (len(functions) > 1)} that several "
+                     f"contracts list, because {reason}. Contracts: {named}. Functions: {', '.join(functions[:3])}{more}")
 
     # Build profiles
 
@@ -321,8 +306,6 @@ class _Generation:
         if self.lean is None:
             self.lean = self.lean_factory(self.repository, self.run_root, self.settings, self.tool_io / "lean-version")
         graph = CallGraph(inventory)
-        for contract in contracts:
-            self.place(contract, graph)
         libraries: list[LinkedLibrary] = []
         self.attempt(f"finding the library files for build profile {name}", (),
                      lambda: libraries.extend(library_files(native, project, program, work / "libraries")))
@@ -372,7 +355,6 @@ class _Generation:
                 self.gap(f"Component {name}: {text}", name)
         for text in caught(rebound.contract, manifest):
             self.gap(f"Component {name}: {text}", name)
-        self.modeled[name] = {row.function_id for row in manifest.functions if row.modeled}
         self.components[name].update(
             status="generated", contract=plain(rebound.contract.ref), manifest=plain(manifest.ref),
             boundary_functions=plain(manifest.boundary_functions),
@@ -504,14 +486,17 @@ def _generate(unit: UnitContext, native_factory: NativeFactory, lean_factory: Le
     repository = Path(unit.job.repository_root)
     identity = resolve_target_identity(Path(unit.job.run_root), repository_root=repository)
     names = target_names(identity, settings.target)
-    selection = select_contracts(repository / settings.contracts_dir, names, repository / LIBRARIES_DIR)
+    commit = run_commit(identity)
+    selection = select_contracts(repository / settings.contracts_dir, names, repository / LIBRARIES_DIR, commit)
     run = _Generation(unit, settings, identity, native_factory, lean_factory, scope_loader)
     for problem in selection.problems:
         run.gap(problem, code=GapCode.INPUT_UNAVAILABLE)
+    choice = choose_contracts(selection.readable, commit) if selection.readable else None
+    if choice is not None:
+        run.publish_choice(choice)
     if selection.contracts:
         run.generate(selection.contracts)
         run.ask_for_a_retry()
-    shared = run.report_shared()
     contract_targets = sorted({row.snapshot.target for row in selection.contracts} | {row for _, row in selection.others})
     no_contract = None
     if not selection.contracts and contract_targets:
@@ -534,7 +519,7 @@ def _generate(unit: UnitContext, native_factory: NativeFactory, lean_factory: Le
         "unused_previous_rounds": [row.contract_id for row in settings.previous_rounds if row.contract_id not in known],
         "unused_boundary_functions": [row.contract_id for row in settings.boundary_functions
                                       if row.contract_id not in known],
-        "shared_functions": shared,
+        "contract_choice": None if choice is None else choice.to_dict(),
         "gaps": run.gaps,
     }
     unit.job.write_json(LEAN_MODEL_GENERATION_TOOL_IO, "summary.json", result)
@@ -544,7 +529,7 @@ def _generate(unit: UnitContext, native_factory: NativeFactory, lean_factory: Le
 def _lost(_unit: UnitContext, _reason: str) -> Mapping[str, Any]:
     return {"run_target_names": [], "contract_target_names": [], "no_contract": None,
             "components": [], "contracts_for_other_targets": [], "unused_previous_rounds": [],
-            "unused_boundary_functions": [], "shared_functions": []}
+            "unused_boundary_functions": [], "contract_choice": None}
 
 
 def build_job(*, native_factory: NativeFactory = ContainerTools, lean_factory: LeanFactory = container_lean,
