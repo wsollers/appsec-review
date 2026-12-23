@@ -87,8 +87,10 @@ contradicted. The claim is then undecided with `description_contradicted`.
 - **It counts against the description** and not only against the function that made the call. It therefore applies
   in every contract that describes the same function with the same Lean text. The English words don't matter. A
   description with another Lean text starts without contradictions.
-- **How long it counts:** Over all later rounds, until the same function with the same code has passed the same
-  number of checks or more in a repaired comparison. Until then `kept_description_tests` of the round keeps it.
+- **How long it counts:** In all later rounds that continue this one, until the Lean text changes.
+  `kept_description_tests` of the round keeps it. A later comparison that passes doesn't end it, because the
+  records don't show whether the same call was checked again ([T-5294](../TODO.md)). If the comparison itself was
+  at fault, start a run that continues no earlier round.
 - **A missing record** can hide a contradiction. If a function was compared but has no readable record for a
   description, the claim is undecided with `description_tests_missing`, and a gap gives the number for each
   contract.
@@ -124,6 +126,22 @@ is wrong, and a proof about it shows nothing about the program. The search publi
 - **Inputs that couldn't be compared**, for example because the native build lacks a function, are counted in the
   search step with their causes. If that was every input, the claim is undecided with `inputs_not_compared`.
 - **A confirmation** never depends on these records, because the native code failed as well.
+
+### Functions that are said never to return
+
+A model stops at the call of such a function, so everything after the call counts as never reached. If the
+function does return, the proof has missed that code. The
+[model generation job](job_lean_model_generation.md) therefore reads its compiled code, and a refutation may
+only rest on the assumption if that code confirms it. Otherwise the claim is undecided:
+
+| Reason | Compiled code |
+| --- | --- |
+| `description_contradicted` | It can return. |
+| `assumption_unconfirmed` | Nothing shows that it can return, but nothing shows either that it ends the program: a loop with no way out, an exception, a jump, or a call that nothing is known about. |
+
+This also applies to functions that the claimed function calls and to facts about an object, including those
+of another contract. A function without compiled code in the build, such as `abort` from the C library, has no
+such check. The independent check judges its assumption.
 
 ### How a proof is made
 

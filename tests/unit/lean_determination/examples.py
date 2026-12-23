@@ -77,6 +77,8 @@ from appsec_review.lean.determination.inventory import (
 from appsec_review.lean.determination.libraries import InspectedUse, UnusedName
 from appsec_review.lean.determination.model import (
     AgreedErrors,
+    BoundaryBody,
+    BoundaryFunction,
     Contradiction,
     Coverage,
     DescriptionBasis,
@@ -90,6 +92,7 @@ from appsec_review.lean.determination.model import (
     ModelParameter,
     NativeBuild,
     ProgramExceptions,
+    ReturnReason,
     TestedEvidence,
     TranslationUnit,
     UncaughtException,
@@ -233,6 +236,7 @@ class Target:
     beside: tuple[Target, ...] = ()
     limits: tuple[UncheckedLimit, ...] | None = ()
     uncaught: tuple[ProgramExceptions, ...] = ()
+    boundary: tuple[BoundaryFunction, ...] = ()
     searches: tuple[ProgramSearch, ...] = ()
     #: What other projects compile. None means that nothing looked.
     builds: tuple[OtherBuild, ...] | None = ()
@@ -320,7 +324,8 @@ class Target:
             tuple(LeanModule(f"Model.t.{row.function_id}", f"Model/t/{row.function_id}.lean",
                              str(row.model_sha256)) for row in rows if row.modeled),
             tuple(rows), tuple({item.assumption_id: item for _, item in self.generated}.values()), Cost(wall_ms=5),
-            uncaught_exceptions=self.uncaught, searches=self.searches, other_builds=self.builds))
+            uncaught_exceptions=self.uncaught, searches=self.searches, other_builds=self.builds,
+            boundary_functions=self.boundary))
 
     @cached_property
     def state(self) -> DecisionState:
@@ -490,6 +495,20 @@ def throwing(*answers: tuple[str, bool | None], caller: str = "parse", **setting
         "uncaught": tuple(ProgramExceptions(name, PATH, () if ends is None else (
             UncaughtException(None, (RECV.assumption_id,), ends, () if ends else (caught,)),))
             for name, ends in answers), **settings}
+
+
+def ending(*reasons: V.ReturnKind, caller: str = "parse", **settings: Any) -> dict[str, Any]:
+    """Settings for a target in which ``caller`` calls ``recv``, which is said to end the program.
+
+    ``reasons`` say why its compiled code is not known to do so. Without any, the code confirms it.
+    """
+    ends = replace(RECV, statement="recv, compiled as i32 (ptr), ends the program. It never returns and never throws.",
+                   lean_expr=None, formal_role=V.FormalRole.AMBIENT, origin=V.AuthorKind.DETERMINISTIC,
+                   ends_by_exception=False)
+    body = BoundaryBody("recv", PATH, None, not reasons, tuple(
+        ReturnReason(kind, f"Its code says {kind.value}.", PATH, 305) for kind in reasons), ())
+    return {"generated": ((caller, ends),), "boundary": (BoundaryFunction.of(
+        "recv", V.BoundarySource.CONTRACT, (RECV.assumption_id,), (body,), (RECV.assumption_id,)),), **settings}
 
 
 def searching(*answers: tuple[str, tuple[NameUse, ...] | None], caller: str = "parse",
