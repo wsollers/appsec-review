@@ -1476,12 +1476,12 @@
   "libraries": [
     {
       "library_id": "glibc-2.39",
-      "sha256": "61c876e152d914ffd1a7b75e5f4ec71364d28fe4d4c84403f45c6f1a36a7d370",
+      "sha256": "9ba55a50a4b69d2cfbafc6f674619e471a02ca8a5b5b9aff19df4d3191f81202",
       "sizes": []
     },
     {
       "library_id": "libstdcxx-14.2.0",
-      "sha256": "267548ee919ecb2c2a90f349561bc0784c2b4b4f24e76cf9101ca12e7eb04f40",
+      "sha256": "ffbb6cfa0ad963a94ede73104261dd78bb6f95339f721c82d9cc4ce9109263de",
       "sizes": []
     }
   ]

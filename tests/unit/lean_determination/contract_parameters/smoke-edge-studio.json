@@ -6,5 +6,11 @@
     "(anonymous namespace)::trim_line_end": "text:Ptr",
     "handle_studio_request": "verb:Ptr arg:Ptr sock:32"
   },
-  "outside": {}
+  "outside": {
+    "_ZSt24__throw_out_of_range_fmtPKcz": "void (ptr, ptr, i64, i64)",
+    "__isoc23_strtol": "i64 (ptr, ptr, i32)",
+    "memchr": "ptr (ptr, i32, i64)",
+    "send": "i64 (i32, ptr, i64, i32)",
+    "strcspn": "i64 (ptr, ptr)"
+  }
 }
