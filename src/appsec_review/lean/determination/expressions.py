@@ -215,6 +215,12 @@ def differentObjects' (p q : {POINTER}) : Bool :=
   match p, q with
   | .loc b _, .loc c _ => b != c
   | _, _ => true""", ()),
+    "dangling'": (f"""\
+/-- Whether `p` points into an object that is gone: it was released, or its scope has ended. -/
+def dangling' (m : {MEM}) (p : {POINTER}) : Bool :=
+  match p with
+  | .null => false
+  | .loc b _ => (m.block? b).any fun o => !o.live""", ()),
     "digits'": ("""\
 /-- The decimal number at the start of a text, 0 if there is none, and what follows it. -/
 def digits' (n : Nat) : List Char → Nat × List Char
@@ -406,6 +412,11 @@ FACTS = MappingProxyType({
                               "since. Releasing or resizing the object at p leaves the one at q as it is, which "
                               "separate(p, n, q, k) does not say.",
                               needs=("differentObjects'",), memory=False),
+    "dangling": Fact((P,), C, "(dangling' {m} {0} = true)",
+                     "{0} points into an object that has been released or whose scope has ended",
+                     "p is not null, and the object it points into was there but is gone: it was released, or it was a "
+                     "local variable of a call that has ended. Nothing can be read or written through p. The condition is "
+                     "false for a pointer that never led to an object.", needs=("dangling'",)),
     "unchanged": Fact((P, N), C, "(unchanged' {before} {m} {0} {1} = true)",
                       "the {1} bytes at {0} are the same after the call as before it",
                       "readable(p, n) both before and after the call, with the same n bytes. The exact bits of a NaN that "

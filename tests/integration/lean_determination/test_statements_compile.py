@@ -8,6 +8,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from dataclasses import replace
 from pathlib import Path
+import re
 import shutil
 import subprocess
 
@@ -138,6 +139,18 @@ def Model.t.nested.run (r : Ptr) : M Ptr := do
   storePtr moved new 1 (site 2)
   pure moved
 """, "[]"),
+    # Writes one byte through the pointer in an object.
+    "marked": ("""
+def Model.t.marked.run (r : Ptr) : M Unit := do
+  let p ← loadPtr r 1 (site 0)
+  storeInt 1 p 1#8 1 (site 1)
+""", "[]"),
+    # Releases the buffer of an object and keeps the pointer.
+    "emptied": ("""
+def Model.t.emptied.run (r : Ptr) : M Unit := do
+  let p ← loadPtr r 1 (site 0)
+  Libc.free p (site 1)
+""", "[]"),
     "ends": ("""
 def Model.t.ends.run (p : Ptr) (n : BitVec 64) (out : Ptr) (cap : BitVec 64) : M (BitVec 32) :=
   Libc.noreturn "assert_failed" (site 0)
@@ -146,11 +159,12 @@ def Model.t.ends.run (p : Ptr) (n : BitVec 64) (out : Ptr) (cap : BitVec 64) : M
 # An object of eight bytes that holds a pointer to the buffer it owns.
 BUFFER = ("writable(r, 8)", "from_malloc(ptr(r))", "writable(ptr(r), 16)", "separate(r, 8, ptr(r), 16)")
 APART = (*BUFFER, "different_objects(r, ptr(r))")
+MAYBE_GONE = "ptr(r) = null ∨ dangling(ptr(r)) ∨ writable(ptr(r), 1)"
 EVERY_FACT = " ∧ ".join((
     "readable(p, 1)", "writable(p, 1)", "initialized(p, 1)", "plain(p, 1)", "aligned(p, 4)", "terminated(p)",
     "strlen(p) < 9", *(f"{kind}{size}(p) > 0" for kind in "ui" for size in (8, 16, 32, 64)), "ptr(p) ≠ null",
-    "same(p, out, 4)", "separate(p, 1, out, 1)", "different_objects(ptr(p), p)", "distance(ptr(p), out) = 0", "from_malloc(p)", "from_new(p)",
-    "lacks(p, 0x25)", "from_heap(p)", "from_new_array(out + 4 - n.toInt)"))
+    "same(p, out, 4)", "separate(p, 1, out, 1)", "different_objects(ptr(p), p)", "dangling(ptr(p))",
+    "distance(ptr(p), out) = 0", "from_malloc(p)", "from_new(p)", "lacks(p, 0x25)", "from_heap(p)", "from_new_array(out + 4 - n.toInt)"))
 TWO = (("token", "const void *", "Ptr"), ("want", "const void *", "Ptr"))
 FUELED = (("fuel", "", "Nat"), *COPY)
 THROWS = Property(T.NO_UNDEFINED_BEHAVIOR, may_throw=True)
@@ -166,6 +180,16 @@ LEFT = "distance(ptr(r), ptr(r + 8))"
 
 def reader(*needs: str, model: str = "Model.t.next") -> Scene:
     return Scene.of(*needs, parameters=(("r", "reader *", "Ptr"),), result="Unit", model=model)
+
+
+def stored(fact: str, model: str) -> LeanStatement:
+    """A function that gets the object keeps a fact about the pointer in it."""
+    scene = reader(f"writable(r, 8) ∧ ({fact})", model=model)
+    function = scene.manifest.function("parse")
+    assert function is not None and FACT.keepers is not None
+    keepers = replace(FACT.keepers, established_by=(), kept_by=("parse",), wordings=())
+    return render_statement(fact_question(
+        replace(FACT, lean_expr=f"writable(r, 8) ∧ ({fact})", keepers=keepers), function, scene.contract, scene.manifest))
 
 
 def unseen(apart: str) -> LeanStatement:
@@ -261,6 +285,10 @@ STATEMENTS = {
         needs=(), model_symbol="Model.t.unchecked.run").statement(NO_UB),
     "UNSEEN": unseen("separate(object, 4, out, 1)"),
     "TOUCHED": unseen("object ≠ out"),
+    "OPEN": stored(MAYBE_GONE, "Model.t.marked"),
+    "CLOSED": reader(f"writable(r, 8) ∧ ({MAYBE_GONE})", model="Model.t.marked").statement(NO_UB),
+    "LIVE": stored("writable(ptr(r), 1)", "Model.t.emptied"),
+    "GONE": stored(MAYBE_GONE, "Model.t.emptied"),
     "REGROWN": reader(*APART, "allocations_succeed", model="Model.t.regrown").statement(ensures(" ∧ ".join(APART))),
     "OVERLOOKED": reader(*BUFFER, "allocations_succeed", model="Model.t.regrown").statement(ensures(" ∧ ".join(BUFFER))),
     "NESTED": NESTS.statement(ensures(" ∧ ".join(APART).replace("(r", "(result"))),
@@ -379,6 +407,25 @@ example : REGROWN.Holds 0 nextTo (P 1) := by decide
 example : NESTED.Allowed nextTo (P 1) := by decide
 example : NESTEDTOO.Holds 0 nextTo (P 1) := by decide
 example : ¬ NESTED.Holds 0 nextTo (P 1) := by decide
+
+-- A contract can say that a stored pointer may be dangling. A use of it is an error, but does not break the fact.
+def released (l : Bool) (n : Nat) : Mem :=
+  mem [{ kind := .malloc, live := l, data := (List.replicate n .undef).toArray }, { kind := .new, data := (ptrBytes (P 0)).toArray }]
+example : OPEN.Allowed (released false 1) (P 1) ∧ OPEN.Holds 0 (released false 1) (P 1) := by decide
+example : CLOSED.Allowed (released false 1) (P 1) ∧ ¬ CLOSED.Holds 0 (released false 1) (P 1) := by decide
+example : OPEN.Holds 0 (released true 1) (P 1) ∧ CLOSED.Holds 0 (released true 1) (P 1) := by decide
+
+-- Null and the end of the buffer are other errors, and they do count against it.
+def zero : Mem := mem [bytes [0, 0, 0, 0, 0, 0, 0, 0]]
+example : OPEN.Allowed zero (P 0) ∧ ¬ OPEN.Holds 0 zero (P 0) := by decide
+example : ¬ OPEN.Allowed (released true 0) (P 1) ∧ ¬ OPEN.Holds 0 (released true 0) (P 1) := by decide
+
+-- A function that leaves the pointer dangling breaks the fact that there is a buffer. Only the longer list is kept.
+example : LIVE.Allowed (released true 1) (P 1) ∧ ¬ LIVE.Holds 0 (released true 1) (P 1) := by decide
+example : GONE.Holds 0 (released true 1) (P 1) := by decide
+example : ¬ GONE.Holds 0 (released false 1) (P 1) := by decide
+example : dangling' zero .null = false ∧ dangling' zero (P 3) = false ∧ dangling' (released false 1) (P 0 9) = true := by
+  decide
 
 -- A null pointer points into no object. A released one keeps the object it came from.
 example : differentObjects' .null (P 0) = true ∧ differentObjects' (P 0) .null = true := by decide
@@ -582,7 +629,7 @@ def compiled(tmp_path: Path, models: Mapping[str, tuple[str, str]], statements: 
                + body.replace("(site ", f"(Model.t.{name}.site ") for name, (body, constants) in models.items()})
     build.add({name: source for row in statements.values() for name, source in row.sources.items()})
     for name, row in statements.items():
-        verdicts = verdicts.replace(f"{name}.", f"{row.module}.")
+        verdicts = re.sub(rf"\b{name}\.", f"{row.module}.", verdicts)
     build.add({"Verdicts": "".join(f"import {row.module}\n" for row in statements.values()) + verdicts})
     return build.compile([*(row.module for row in statements.values()), "Verdicts"])
 

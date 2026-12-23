@@ -25,11 +25,19 @@ ROOT = "Helpers"
 NAMESPACE = "Determination"
 # Definitions that were added after the first module was in use. Each group is a module of its own, and only the
 # statements that need it import it. So an added definition leaves every other statement as it is.
-_LATER = (("differentObjects'",),)
+_LATER = (("differentObjects'",), ("dangling'",), ("usedGone'",))
 _OUTCOME = "CxxModel.Outcome"
 _ENDINGS = MappingProxyType({
     (False, False): "returned'", (True, False): "returnedOrThrew'", (False, True): "returnedOrStopped'",
     (True, True): "ended'"})
+# Definitions that no expression can name.
+_OWN = MappingProxyType({
+    "usedGone'": f"""\
+/-- The model stopped at a use of an object that was released or whose scope has ended. -/
+def usedGone' {{α : Type}} (o : {_OUTCOME} α) : Bool :=
+  match o with
+  | .ub .useAfterFree _ | .ub .useAfterScope _ => true
+  | _ => false"""})
 _NAME = re.compile(r"[A-Za-z_]\w*'*")
 _DEFINED = re.compile(r"^def (\S+)", re.MULTILINE)
 
@@ -76,7 +84,7 @@ def every_module() -> tuple[tuple[str, str], ...]:
         f"deriving instance DecidableEq for {BLOCK}", *(text for name, (text, _) in HELPERS.items() if name not in later),
         *(_ending(*row) for row in product((False, True), repeat=2))))]
     for group in _LATER:
-        blocks = [HELPERS[name][0] for name in group]
+        blocks = [_OWN.get(name) or HELPERS[name][0] for name in group]
         rows.append(_module((name for name, _ in _needed(rows, blocks)), blocks))
     return tuple(rows)
 

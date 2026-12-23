@@ -50,7 +50,7 @@ To see the goals at some point, leave them open there, without `sorry`. Lean the
 
 ## Definitions in the statement
 
-`Allowed`, `Holds`, `outcome` and the other helpers are ordinary definitions. Open the namespace of the statement, which is `statement.constant` without `.statement`. What all statements share, for example `readable'`, `length'` and `returned'`, is in the module `Helpers.of_…` that the statement imports, in the namespace `Determination`. Open that one too, or write `Determination.readable'`. Use `unfold` or `simp only` with their names, and introduce the variables of the statement in the order it lists them. Many of these names end in an apostrophe, for example `mem'`.
+`Allowed`, `Holds`, `outcome` and the other helpers are ordinary definitions. Open the namespace of the statement, which is `statement.constant` without `.statement`. What all statements share, for example `readable'`, `length'` and `returned'`, is in the module `Helpers.of_…` that the statement imports, in the namespace `Determination`. Open that one too, or write `Determination.readable'`. In a statement about a fact, `Holds` also accepts a run that stops at a use of an object that is gone: `usedGone' (outcome …) = true ∨ …`. Decide between the two sides where the run splits, not at the start. Use `unfold` or `simp only` with their names, and introduce the variables of the statement in the order it lists them. Many of these names end in an apostrophe, for example `mem'`.
 
 ## Heavy proofs
 

@@ -355,6 +355,12 @@ def fact_question(fact: ExternalAssumption, function: ModelFunction, contract: C
     every pointer for which ``given`` holds. An address where there is no such object adds nothing to
     prove, because no condition holds that reads memory which is not there. Such a function can only keep
     the fact. It can't make it true of every such pointer.
+
+    A run that ends at a use of an object that is gone does not count against the fact. A contract may say that a
+    stored pointer can be dangling, and then nothing rules such a use out. This is sound only because whatever
+    relies on a fact also takes for granted that no memory error happened earlier in the same run
+    (``facts.relying_on_facts``). All other undefined behaviour still counts against it, and so do the limits
+    of the model.
     """
     assert fact.keepers is not None
     wording = fact.keepers.worded(function.function_id)
@@ -728,6 +734,7 @@ def _definitions(question: Question, name: str) -> tuple[str, ...]:
     def chosen(rows: Iterable[tuple[int, str]]) -> str:
         return " ∨\n  ".join(f"(which' = {number} ∧ {text})" for number, text in rows) or "False"
 
+    excused = f"usedGone' ({use('outcome')}{ext} {_FUEL} {BEFORE}{args}) = true ∨\n  " if question.keeps else ""
     counts = f"(which' : Nat){given_world} ({_FUEL} : Nat){inputs}" if world else f"(which' {_FUEL} : Nat){inputs}"
     limits, terms = [term for _, term in question.limits], _terms(question)
     variables = question.function.variables
@@ -767,7 +774,7 @@ def _definitions(question: Question, name: str) -> tuple[str, ...]:
            f"{use('Place')} {_BY}" + ("" if question.keeps else f" ∧ {left}"),
            decidable("Stopped", given + by + after, f"{on} {_BY} {AFTER}")) if stops else ()),
         f"/-- The input is handled as claimed. -/\ndef Holds{given_world} ({_FUEL} : Nat){inputs} : Prop :=\n"
-        f"  {ends('Claimed')}",
+        f"  {excused}{ends('Claimed')}",
         decidable("Holds", f"{given_world} ({_FUEL} : Nat){inputs}", f"{world} {_FUEL} {BEFORE}{args}"),
         "/-- How many situations have to happen for the statement to say something. -/\n"
         f"def situations : Nat := {len(situations)}",

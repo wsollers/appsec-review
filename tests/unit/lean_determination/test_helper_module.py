@@ -34,11 +34,15 @@ def test_a_changed_definition_changes_every_statement(monkeypatch: pytest.Monkey
 
 
 def test_a_later_definition_changes_only_the_statements_that_use_it() -> None:
-    first, later = helper_module.every_module()
-    plain, using = (Scene.of("n.toNat = 1", *more).statement(NO_UB) for more in ((), ("different_objects(p, out)",)))
-    assert [row.name for row in plain.modules] == [first[0]] and "differentObjects'" not in first[1]
-    assert [row.name for row in using.modules] == [first[0], later[0]] and f"import {later[0]}\n" in using.source
-    assert later[1].startswith(f"import {first[0]}\n") and "differentObjects'" in names(used_definitions(using))
+    first, *later = helper_module.every_module()
+    plain = Scene.of("n.toNat = 1").statement(NO_UB)
+    assert [row.name for row in plain.modules] == [first[0]]
+    for condition, name in (("different_objects(p, out)", "differentObjects'"), ("dangling(p)", "dangling'")):
+        (own,) = [row for row in later if name in names((row[1],))]
+        using = Scene.of("n.toNat = 1", condition).statement(NO_UB)
+        assert name not in first[1]
+        assert [row.name for row in using.modules] == [first[0], own[0]] and f"import {own[0]}\n" in using.source
+        assert own[1].startswith(f"import {first[0]}\n") and name in names(used_definitions(using))
 
 
 def test_every_definition_is_in_one_module() -> None:
