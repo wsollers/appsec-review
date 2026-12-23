@@ -333,7 +333,11 @@
     "job_detailed_finding_report": {
       "unit": [
         "tests/unit/job_detailed_finding_report/test_contract_and_settings.py",
-        "tests/unit/job_detailed_finding_report/test_detailed_finding_report.py"
+        "tests/unit/job_detailed_finding_report/test_detailed_finding_report.py",
+        "tests/unit/job_detailed_finding_report/test_lean_decisions.py",
+        "tests/unit/lean_determination/test_decision_report.py",
+        "tests/unit/lean_determination/test_library_advisories.py",
+        "tests/unit/lean_determination/test_nothing_judged.py"
       ],
       "integration": [],
       "acceptance": [],
@@ -417,7 +421,11 @@
         "tests/unit/job_final_report_publication/test_contract_and_settings.py",
         "tests/unit/job_final_report_publication/test_job_units.py",
         "tests/unit/job_final_report_publication/test_report_and_render.py",
-        "tests/unit/job_final_report_publication/test_report_custody.py"
+        "tests/unit/job_final_report_publication/test_report_custody.py",
+        "tests/unit/job_final_report_publication/test_lean_decisions.py",
+        "tests/unit/lean_determination/test_decision_report.py",
+        "tests/unit/lean_determination/test_library_advisories.py",
+        "tests/unit/lean_determination/test_nothing_judged.py"
       ],
       "integration": [],
       "acceptance": [
@@ -631,9 +639,26 @@
         "tests/unit/job_lean_statement_check/test_contract.py",
         "tests/unit/job_lean_statement_check/test_job.py",
         "tests/unit/job_lean_statement_check/test_job_gaps.py",
+        "tests/unit/job_lean_statement_check/test_missing_functions.py",
         "tests/unit/job_lean_statement_check/test_questions.py",
+        "tests/unit/job_lean_statement_check/test_reported_inputs.py",
         "tests/unit/job_lean_statement_check/test_shared_facts.py",
+        "tests/unit/job_lean_statement_check/test_signatures.py",
         "tests/unit/job_lean_statement_check/test_thread_sources.py"
+      ],
+      "integration": [],
+      "acceptance": [],
+      "live": []
+    },
+    "job_lean_coverage_indexing": {
+      "unit": [
+        "tests/unit/job_lean_coverage_indexing/test_access.py",
+        "tests/unit/job_lean_coverage_indexing/test_decisions.py",
+        "tests/unit/job_lean_coverage_indexing/test_index.py",
+        "tests/unit/job_lean_coverage_indexing/test_invisible.py",
+        "tests/unit/job_lean_coverage_indexing/test_placement.py",
+        "tests/unit/job_lean_coverage_indexing/test_readers.py",
+        "tests/unit/job_lean_coverage_indexing/test_saved_run.py"
       ],
       "integration": [],
       "acceptance": [],

@@ -2,14 +2,15 @@
 from __future__ import annotations
 
 import json
-from dataclasses import replace
+from dataclasses import fields, replace
+from functools import cached_property
 from pathlib import Path
 
 import pytest
 
 from appsec_review.lean.determination.acceptance import undecided
-from appsec_review.lean.determination.component import Precondition
-from appsec_review.lean.determination.vocabulary import DecisionBasis, UndecidedReason
+from appsec_review.lean.determination.component import ComponentContract, Precondition
+from appsec_review.lean.determination.vocabulary import DecisionBasis, DependencyKind, UndecidedReason
 from tests.unit.job_lean_determination.run import (
     Given,
     Ran,
@@ -23,7 +24,7 @@ from tests.unit.job_lean_determination.run import (
     target,
 )
 from tests.unit.job_lean_statement_check import scene
-from tests.unit.lean_determination.examples import Target, sha
+from tests.unit.lean_determination.examples import RECV, Target, closed, function, sha, throwing
 from tests.unit.lean_determination.runs import make_run, no_contract
 
 OTHER_PROOF = "theorem statement_holds : stated := by\n  decide"
@@ -43,10 +44,11 @@ def first(root: Path, place: Target | None = None, **answers: object) -> Ran:
     return run(root, given(place or target()), **answers)
 
 
-def test_a_decision_is_kept_when_nothing_it_rests_on_changed(tmp_path: Path) -> None:
+@pytest.mark.parametrize("named", ["", "bundle.json"], ids=["folder", "file"])
+def test_a_decision_is_kept_when_nothing_it_rests_on_changed(tmp_path: Path, named: str) -> None:
     before = first(tmp_path)
     done = run(tmp_path, kept(before, edited(before.given.target, "unrelated")), name="run-2",
-               previous=[before.as_round()])
+               previous=[before.as_round()], named=named)
     assert done.decided == REFUTED and not done.bench.used and not done.writer.requests
     result, old = done.results["V-1"], before.results["V-1"]
     assert (result.basis, result.previous.result, result.proof) == (DecisionBasis.CARRIED_OVER, old.ref, old.proof)
@@ -95,6 +97,35 @@ def test_an_old_proof_that_no_longer_holds_is_withdrawn(tmp_path: Path) -> None:
     assert (result.basis, result.previous.result) == (DecisionBasis.WITHDRAWN, before.results["V-1"].ref)
     assert [name for name, _ in done.steps()] == ["counterexample", "sensitivity", "rerun", "proof"]
     assert "omega" in done.writer.requests[0].summary["earlier_proof"]["lean"]
+
+
+class LibraryPin(Target):
+    """``RECV`` is pinned to its library alone, so an edit elsewhere in the program does not change it."""
+
+    @cached_property
+    def contract(self) -> ComponentContract:
+        made = super().contract
+        return closed(replace(made, assumptions=tuple(
+            replace(row, describes=RECV.describes) if row.assumption_id == RECV.assumption_id else row
+            for row in made.assumptions)))
+
+
+def test_a_refutation_is_reopened_when_a_function_outside_the_contract_starts_to_catch(tmp_path: Path) -> None:
+    """The refutation assumes that an exception from ``recv`` ends the program. Only ``main`` changes."""
+    base = target()
+    place = LibraryPin(**{row.name: getattr(base, row.name) for row in fields(Target)}).changed(
+        "one", function("main", 61, "main", ("serve",)), **throwing(("server", True)))
+    before = first(tmp_path, place)
+    assert before.decided == REFUTED
+    done = run(tmp_path, kept(before, edited(place, "main", **throwing(("server", False)))), name="run-2",
+               previous=[before.as_round()])
+    result = done.results["V-1"]
+    assert done.decided == {"V-1": ("undecided", "assumption_unconfirmed")}
+    assert (result.basis, result.undecided_subject) == (DecisionBasis.WITHDRAWN, RECV.assumption_id)
+    assert [(row.kind, row.subject) for row in done.row().item.changes] == [
+        (DependencyKind.UNCAUGHT_EXCEPTIONS, RECV.assumption_id)]
+    assert result.previous.result == before.results["V-1"].ref
+    assert not done.writer.requests and not done.used("check")
 
 
 def test_a_confirmed_claim_is_not_refuted_while_its_code_is_the_same(tmp_path: Path) -> None:

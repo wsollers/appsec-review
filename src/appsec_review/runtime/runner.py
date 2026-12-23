@@ -14,6 +14,7 @@ import traceback
 from types import MappingProxyType
 from typing import Any, Callable, TypeVar
 
+from appsec_review import private_index
 from appsec_review.config import AppConfig
 from appsec_review.inference.recording import unit_scope
 from appsec_review.interchange import GapCode, ProducerStatus, TASK_RECEIPT_SCHEMA, producer_gap
@@ -725,6 +726,7 @@ class JobRunner:
         target = claim.get("target_root")
         manifest_rel = claim.get("input_manifest_path")
         val_snap_rel = claim.get("validation_snapshot_path")
+        private_index.register_job(str(claim["run_id"]), run_root, job.job_id, str(claim["attempt_id"]))
         return JobContext(
             run_id=str(claim["run_id"]),
             attempt_id=str(claim["attempt_id"]),

@@ -17,7 +17,7 @@ from appsec_review.lean.determination.acceptance import (
     undecided,
 )
 from appsec_review.lean.determination.claims import Claim
-from appsec_review.lean.determination.component import BuildDifference, Precondition, Program
+from appsec_review.lean.determination.component import BuildDifference, FactKeepers, Precondition, Program
 from appsec_review.lean.determination.dependencies import DecisionState
 from appsec_review.lean.determination.identity import Cost, SourceLocation
 from appsec_review.lean.determination.proposition import FrozenProposition, Property
@@ -45,6 +45,8 @@ from tests.unit.lean_determination.examples import (
     refuted,
     removed,
     sha,
+    shared,
+    throwing,
     tool,
 )
 
@@ -290,6 +292,23 @@ def test_a_refutation_says_what_was_proved_and_whose_duty_was_only_judged() -> N
         "result does not list exactly the assumptions it uses",)
 
 
+def test_a_refutation_that_relies_on_a_fact_says_that_it_assumes_no_earlier_memory_error() -> None:
+    only_ends = replace(FACT, keepers=FactKeepers(("net::Buffer",), (), (), ("parse",), contracts=("buffers",)))
+    for target, relies in ((buffered(), True), (shared(), True), (shared(packet={"facts": (only_ends,)}), True),
+                           (Target(), False)):
+        target, row, proposition, state = case(target)
+        result = refuted(target, row, proposition)
+        assert result.standing_assumptions == ((V.StandingAssumption.NO_EARLIER_MEMORY_ERROR,) if relies else ())
+        assert check_determination(result, row, proposition, state) == ()
+        other = replace(result, standing_assumptions=() if relies else tuple(V.StandingAssumption))
+        assert check_determination(other, row, proposition, state) == (
+            "result does not say what relying on a fact about an object takes for granted",)
+        with pytest.raises(ValueError, match="says what that takes for granted"):
+            DeterminationResult.from_mapping(other.to_dict())
+    target, row, proposition, _ = case(buffered())
+    assert confirmed(target, row, proposition).standing_assumptions == ()
+
+
 def test_an_unproved_fact_stops_a_refutation_and_not_a_confirmation() -> None:
     target, row, proposition, state = case(buffered(proved=False))
     open_facts = {(item.reason, item.subject) for item in refutation_obstacles(row, proposition, state)}
@@ -399,7 +418,7 @@ def test_a_refutation_that_relies_on_callers_needs_them_checked_in_every_program
     assert check_determination(confirmed(target, row, proposition), row, proposition, state) == ()
     open_ = reopened(result, R.CALLERS_NOT_COVERED, subject, remaining_effects=())
     assert check_determination(closed(open_), row, proposition, state) == (
-        () if problem else ("nothing shows that None is callers_not_covered",))
+        () if problem else ("nothing shows that the finding is callers_not_covered",))
 
 
 def test_a_refutation_that_relies_on_no_caller_holds_in_every_program() -> None:
@@ -408,6 +427,44 @@ def test_a_refutation_that_relies_on_no_caller_holds_in_every_program() -> None:
     proposition = freeze(target, row, function_id="read_u16")
     state = target.checked(row, proposition)
     assert check_determination(refuted(target, row, proposition), row, proposition, state) == ()
+
+
+CAUGHT = "that is not shown for program {}: main has a handler for exceptions from its call of serve. (src/packet.cpp:205)"
+
+
+@pytest.mark.parametrize("settings, problem", [
+    (throwing(("server", True), ("client", True)), None),
+    (throwing(("server", True), ("client", False)), CAUGHT.format("client")),
+    (throwing(("server", True), ("client", None)), "nothing says what one does in program client"),
+    (throwing(("server", True), ("client", True), uncaught=throwing(("server", True))["uncaught"]),
+     "nothing says what one does in program client"),
+], ids=["ends-every-program", "caught-further-up", "no-answer", "program-not-looked-at"])
+def test_leaving_out_exceptions_needs_proof_that_they_end_every_program(settings: dict[str, Any], problem: str | None) -> None:
+    target, row, proposition, state = case(Target(**settings))
+    result = refuted(target, row, proposition)
+    texts = (f"external:recv leaves out exceptions because they end the program, but {problem}",) if problem else ()
+    assert check_determination(result, row, proposition, state) == texts
+    open_ = closed(reopened(result, R.ASSUMPTION_UNCONFIRMED, "external:recv", remaining_effects=()))
+    assert check_determination(open_, row, proposition, state) == (
+        () if problem else ("nothing shows that external:recv is assumption_unconfirmed",))
+
+
+def test_a_contract_without_programs_cannot_leave_out_exceptions() -> None:
+    _, row, proposition, state = case(Target(**throwing()))
+    assert (R.ASSUMPTION_UNCONFIRMED, "external:recv") in {
+        (item.reason, item.subject) for item in refutation_obstacles(row, proposition, state)}
+
+
+@pytest.mark.parametrize("changes", [
+    {"statement": "A short packet can crash the server."}, {"cwe": "CWE-400"}, {"cwe": "CWE-248"},
+], ids=["crash", "denial-of-service", "uncaught-exception"])
+def test_an_exception_that_ends_the_program_is_no_answer_to_a_claim_about_a_crash(changes: dict[str, Any]) -> None:
+    target, row, proposition, state = case(Target(**throwing(("server", True))), **changes)
+    result = refuted(target, row, proposition)
+    problem, = check_determination(result, row, proposition, state)
+    assert problem.startswith("external:recv leaves out exceptions because they end the program, but ")
+    open_ = closed(reopened(result, R.STOP_NOT_ACCEPTED, "external:recv", remaining_effects=()))
+    assert check_determination(open_, row, proposition, state) == ()
 
 
 def test_a_refutation_that_accepts_an_exception_says_that_one_may_still_happen() -> None:

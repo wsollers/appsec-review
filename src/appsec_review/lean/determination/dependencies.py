@@ -20,7 +20,7 @@ from .facts import (
 )
 from .identity import Dependency, Tool
 from .inventory import CallGraph
-from .model import FunctionCorrespondence, ModelManifest, assumption_index
+from .model import FunctionCorrespondence, ModelManifest, UncaughtException, assumption_index
 from .proposition import FrozenProposition, used_assumptions
 from .result import BuildDifference, FactUse, RunUse
 from .statement_check import (
@@ -396,7 +396,32 @@ def _ground_dependencies(ground: Grounds, state: DecisionState, asked: tuple[Que
             rows.append(Dependency(K.ASSUMPTION, name, digest))
     rows.extend(Dependency(K.CORRESPONDENCE, item, record.identity_sha256 if (
         record := state.correspondences.get(item)) else None) for item in ground.functions)
-    return [*rows, *_fact_dependencies(ground)]
+    return [*rows, *_fact_dependencies(ground), *_exception_dependencies(ground, state)]
+
+
+def leaves_out_exceptions(ground: Grounds, state: DecisionState) -> tuple[str, ...]:
+    """The descriptions used here that leave out calls which throw, because the exception ends the program."""
+    known = assumption_index(state.contract, state.manifest)
+    return tuple(name for name in ground.assumption_ids if name in known and known[name].ends_by_exception)
+
+
+def exception_answers(name: str, state: DecisionState) -> tuple[tuple[Program, UncaughtException | None], ...]:
+    """For each program of the contract, whether an exception from this function ends it. None if nothing says so."""
+    found = {row.program_id: row for row in state.manifest.uncaught_exceptions}
+    return tuple((row, found[row.program_id].of(name) if row.program_id in found else None)
+                 for row in state.contract.programs)
+
+
+def _exception_dependencies(ground: Grounds, state: DecisionState) -> list[Dependency]:
+    """The answers come from code that can lie outside the contract, so nothing else shows that they changed."""
+    rows = []
+    for name in leaves_out_exceptions(ground, state):
+        answers = [(program, found) for program, found in exception_answers(name, state) if found is not None]
+        known = bool(answers) and len(answers) == len(state.contract.programs)
+        rows.append(Dependency(DependencyKind.UNCAUGHT_EXCEPTIONS, name, canonical_json_sha256(
+            [[program.program_id, program.main_path, found.ends_at_once] for program, found in answers])
+            if known else None))
+    return rows
 
 
 def _shared_dependency(part: Part) -> Dependency:

@@ -17,6 +17,10 @@ separates publishable confirmed findings, verification backlog, withheld package
 completion limitations. It does not reassess vulnerabilities, upgrade assurance, resolve findings
 from build checks or turn a publication status into permission to ship.
 
+With the [Lean coverage index](job_lean_coverage_indexing.md) switched on, the job also writes
+`lean-coverage.json` with its totals, its gaps, and the jobs that asked for it without permission.
+This file is not part of the report or of any export.
+
 <!-- generated:begin job=job_final_report_publication -->
 <!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
 ## Declared job contract
@@ -30,17 +34,24 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L1038) |
-| `load` | `load.accepted_gate` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L736) |
-| `report` | `report.assemble` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L750) |
-| `report` | `report.render` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L810) |
-| `report` | `report.render_pdf` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L923) |
+| `acceptance` | `acceptance.publish_handoff` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L1077) |
+| `load` | `load.accepted_gate` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L772) |
+| `report` | `report.assemble` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L786) |
+| `report` | `report.render` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L847) |
+| `report` | `report.render_pdf` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_final_report_publication/job.py#L961) |
 
 ### Accepted input declarations
 
 | Producer | Dataset | Schema | Channel | Availability | Missing policy |
 | --- | --- | --- | --- | --- | --- |
 | `job_final_publication_gate` | `publication_gate_decisions` | `appsec-review/final-publication-gate/2` | current_out | required | reject |
+| `job_lean_round_record` | `lean_run_record` | `appsec-review/lean-run-record/1` | current_out | optional | gap |
+| `job_lean_round_record` | `lean_round_bundle` | `appsec-review/lean-round-bundle/1` | current_out | optional | gap |
+| `job_lean_claim_intake` | `lean_claim_intake` | `appsec-review/lean-claim-intake/1` | current_out | required | reject |
+| `job_dependency_intelligence` | `dependency_intelligence_handoff` | `appsec-review/dependency-intelligence-handoff/1` | current_out | required | reject |
+| `job_dependency_intelligence` | `native_advisory_lookup` | `appsec-review/native-advisory-lookup/1` | current_out | optional | gap |
+| `job_lean_coverage_indexing` | `lean_coverage_index` | `appsec-review/artifact-file/1` | current_out | optional | gap |
+| `job_lean_coverage_indexing` | `lean_coverage_manifest` | `appsec-review/lean-coverage-index/1` | current_out | optional | gap |
 
 ### Published dataset declarations
 
@@ -49,6 +60,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `final_report_publications` | `acceptance` | `appsec-review/final-report/4` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
 | `final_report_sarif` | `report` | `application/sarif+json;version=2.1.0` | protected | Not indexed | `coverage`, `query_dataset_inventory` |
 | `final_report_sarif_accounting` | `report` | `appsec-review/sarif-export-result/1` | artifact_only | Not indexed | `coverage`, `query_dataset_inventory` |
+| `lean_coverage` | `publish` | `appsec-review/lean-coverage-report/1` | artifact_only | Not indexed | Undeclared ([T-147](../TODO.md)) |
 
 Protected and artifact-only routes expose sanitized metadata, not payload access.
 
@@ -63,13 +75,13 @@ No job-level model declaration; absence of a task binding remains [T-147](../TOD
 | acceptance | `tests/test_final_report.py::test_report_json_is_schema_valid_and_contains_the_required_sections` |
 | integration | None declared |
 | live | None declared |
-| unit | `tests/unit/reporting/test_sarif_projection.py`<br>`tests/unit/reporting/test_sarif_export.py`<br>`tests/unit/job_final_report_publication/test_report_outcomes.py`<br>`tests/test_final_report.py::test_schemas_are_valid_draft_2020_12_with_the_final_report_id`<br>`tests/unit/job_final_report_publication/test_contract_and_settings.py`<br>`tests/unit/job_final_report_publication/test_job_units.py`<br>`tests/unit/job_final_report_publication/test_report_and_render.py`<br>`tests/unit/job_final_report_publication/test_report_custody.py` |
+| unit | `tests/unit/reporting/test_sarif_projection.py`<br>`tests/unit/reporting/test_sarif_export.py`<br>`tests/unit/job_final_report_publication/test_report_outcomes.py`<br>`tests/test_final_report.py::test_schemas_are_valid_draft_2020_12_with_the_final_report_id`<br>`tests/unit/job_final_report_publication/test_contract_and_settings.py`<br>`tests/unit/job_final_report_publication/test_job_units.py`<br>`tests/unit/job_final_report_publication/test_report_and_render.py`<br>`tests/unit/job_final_report_publication/test_report_custody.py`<br>`tests/unit/job_final_report_publication/test_lean_decisions.py`<br>`tests/unit/lean_determination/test_decision_report.py`<br>`tests/unit/lean_determination/test_library_advisories.py`<br>`tests/unit/lean_determination/test_nothing_judged.py` |
 
 ### Dagster placement
 
 Dispatch: `review_graph`. Review graph member: **true**. Enabled graph member: **true**.
 
-Declared predecessors: `job_final_publication_gate`.
+Declared predecessors: `job_final_publication_gate`, `job_lean_coverage_indexing`.
 
 ### Declared dataflow
 
@@ -81,6 +93,41 @@ flowchart LR
   input_schema0["appsec-review/final-publication-gate/2"]
   producer0 --> input0 --> job
   input0 -. schema .-> input_schema0
+  producer1["job_lean_round_record"]
+  input1["lean_run_record"]
+  input_schema1["appsec-review/lean-run-record/1"]
+  producer1 --> input1 --> job
+  input1 -. schema .-> input_schema1
+  producer2["job_lean_round_record"]
+  input2["lean_round_bundle"]
+  input_schema2["appsec-review/lean-round-bundle/1"]
+  producer2 --> input2 --> job
+  input2 -. schema .-> input_schema2
+  producer3["job_lean_claim_intake"]
+  input3["lean_claim_intake"]
+  input_schema3["appsec-review/lean-claim-intake/1"]
+  producer3 --> input3 --> job
+  input3 -. schema .-> input_schema3
+  producer4["job_dependency_intelligence"]
+  input4["dependency_intelligence_handoff"]
+  input_schema4["appsec-review/dependency-intelligence-handoff/1"]
+  producer4 --> input4 --> job
+  input4 -. schema .-> input_schema4
+  producer5["job_dependency_intelligence"]
+  input5["native_advisory_lookup"]
+  input_schema5["appsec-review/native-advisory-lookup/1"]
+  producer5 --> input5 --> job
+  input5 -. schema .-> input_schema5
+  producer6["job_lean_coverage_indexing"]
+  input6["lean_coverage_index"]
+  input_schema6["appsec-review/artifact-file/1"]
+  producer6 --> input6 --> job
+  input6 -. schema .-> input_schema6
+  producer7["job_lean_coverage_indexing"]
+  input7["lean_coverage_manifest"]
+  input_schema7["appsec-review/lean-coverage-index/1"]
+  producer7 --> input7 --> job
+  input7 -. schema .-> input_schema7
   output0["final_report_publications"]
   output_schema0["appsec-review/final-report/4"]
   job --> output0
@@ -93,6 +140,10 @@ flowchart LR
   output_schema2["appsec-review/sarif-export-result/1"]
   job --> output2
   output2 -. schema .-> output_schema2
+  output3["lean_coverage"]
+  output_schema3["appsec-review/lean-coverage-report/1"]
+  job --> output3
+  output3 -. schema .-> output_schema3
 ```
 
 <!-- generated:end -->
@@ -250,6 +301,71 @@ flowchart LR
 The [input contract](../architecture/job-input-contracts.md) confines this job to certified
 artifacts. Rendering does not grant payload retrieval access or bypass
 [signing enforcement](signing.md).
+
+## Lean decisions
+
+If the [Lean determination jobs](job_lean_determination.md) saved a run, this job writes one more page,
+`lean-decisions.md` and `lean-decisions.html`. It lists every finding that was given to Lean, from every
+source, with its decision. `final-report.{md,html,tex,pdf}` links to it and marks each of the review's own
+findings with its decision. With those jobs off, which is the default, every file stays byte for byte as
+it was.
+
+**On the page:**
+
+- Whether the run is incomplete, and why. An incomplete run says nothing about the findings it missed.
+- Counts by outcome, source, component and reason, and what the run cost. Refutations that rest on a
+  judged assumption are counted apart from the others.
+- Findings undecided for the same reason, in one group with the text of the reason once.
+- For each refuted finding, the statement and what it rests on, in separate groups: proved, judged by an
+  agent, described functions of the target, and libraries that are assumed to work as documented.
+- Links to the records behind each decision. They stay inside the run folder.
+- Findings that were refuted only because the reported input never arrives, as an agent judged. The code
+  may well fail on that input. The page counts them and marks each one, because the decision is wrong if
+  the agent was.
+- For each library, whether the run found known vulnerabilities. See below.
+
+**Refuted findings** always have their own section on the page. They also stay in the lists of the final
+report. To list them in a section of their own there, set:
+
+```toml
+[jobs.job_final_report_publication.settings]
+move_refuted_findings = true
+```
+
+`job_detailed_finding_report` has the same setting. It changes only where a finding is listed. Counts,
+ratings and publication status stay the same. A finding that became several claims counts as refuted only
+if all of them are.
+
+**No decision in files that another run can read.** `final-report.json`, `findings.sarif` and the exports
+made from them keep every finding and never mention a decision. They can be the input of a later run,
+whose agents must not see earlier decisions. The executive candidate reports have no decisions either.
+
+**Known vulnerabilities in libraries** are context and change no decision. The answer is one of:
+
+| Answer | Meaning |
+| --- | --- |
+| Known vulnerabilities, with IDs | `job_dependency_intelligence` matched this version. A match is a lead, not a confirmed vulnerability. |
+| None found | It looked this version up completely and nothing matched. |
+| Not looked up | It did not look, the version is unknown, or the lookup is incomplete. The page says which. |
+
+A library is matched only by its folder in the target or by its exact package URL. The copy that the
+build links from the system is not looked up yet ([T-5291](../TODO.md)).
+
+**When the job fails:** It stops if a finding is missing, has two decisions or differs from what the Lean
+jobs were given, or if the findings were read again after the Lean run was saved. In the last case, rerun
+the Lean jobs and then this one. Missing dependency records only make the page say that nothing was
+looked up.
+
+**When a Lean job fails:** With the Lean jobs on, this job and `job_detailed_finding_report` wait for
+[`job_lean_round_record`](job_lean_round_record.md). If a Lean job before it fails, both reports wait until it
+is run again. A Lean job that finishes with gaps does not stop them. The page then says that the Lean run is
+not complete, and why.
+
+**When no contract got a model:** The Lean jobs judged nothing and saved no run. This job and
+`job_detailed_finding_report` still make their reports and say at the top that no finding was judged, and
+why. `lean-decisions.md` and `.html` then list the reason for each contract and every finding that was given
+to Lean. No finding is marked. If the run continues an earlier one, the reports also say that the next run
+can still start from the earlier saved run. The same happens if no contract is for this target.
 
 ## Gaps
 

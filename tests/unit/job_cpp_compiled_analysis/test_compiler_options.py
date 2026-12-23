@@ -4,7 +4,12 @@ from pathlib import Path
 
 import pytest
 
-from appsec_review.jobs.compiler_options import may_carry_macros_or_includes, split_code_loading_options
+from appsec_review.jobs.compiler_options import (
+    may_carry_macros_or_includes,
+    split_code_loading_options,
+    split_compiler,
+    split_replayed_options,
+)
 from appsec_review.jobs.job_cpp_compiled_analysis import job as cpp_job
 
 CODE_LOADING = {
@@ -91,3 +96,81 @@ def test_replay_command_has_no_code_loading_option(tmp_path: Path, option: str) 
         tmp_path, "/scratch/source/a.c", ".", dropped=dropped)
     assert option not in arguments
     assert "-DA=1" in arguments and len(dropped) == 1 and dropped[0].startswith(option)
+
+
+REPEATED = {
+    "wrapping": ["-fwrapv"],
+    "aliasing": ["-fno-strict-aliasing"],
+    "null-checks": ["-fno-delete-null-pointer-checks"],
+    "fast-math": ["-ffast-math"],
+    "unsigned-char": ["-funsigned-char"],
+    "no-exceptions": ["-fno-exceptions"],
+    "32-bit": ["-m32"],
+    "threads": ["-pthread"],
+    "ansi": ["-ansi"],
+    "undefine-all": ["-undef"],
+    "standard-long": ["--std=c++20"],
+    "language-joined": ["-xc++"],
+    "target-separate": ["-target", "aarch64-linux-gnu"],
+    "define-separate": ["-D", "A=1"],
+    "undefine-separate": ["-U", "A"],
+    "frontend": ["-Xclang", "-fno-validate-pch"],
+}
+LEFT_OUT = {
+    "optimization": ["-O2"],
+    "optimization-fast": ["-Ofast"],
+    "system-root": ["-isysroot", "/sdk"],
+    "no-system-headers": ["-nostdinc"],
+    "no-library-headers": ["-nostdlibinc"],
+    "library": ["-stdlib=libc++"],
+    "toolchain": ["--gcc-toolchain=/opt/gcc"],
+    "precompiled-header": ["-include-pch", "a.pch"],
+    "system-after": ["-isystem-after", "inc"],
+    "parameter": ["--param", "max-inline-insns-single=100"],
+    "objective-c": ["-ObjC"],
+    "frontend": ["-Xclang", "-disable-llvm-passes"],
+    "unknown": ["-unheard-of"],
+    "unknown-with-value": ["-unheard-of", "value"],
+}
+NO_EFFECT = [
+    "-c", "-o", "a.o", "-MD", "-MF", "a.d", "-MTa.o", "-g", "-ggdb3", "-gdwarf-5", "-w", "-W", "-pipe", "-pedantic",
+    "-fcolor-diagnostics", "-save-temps=obj", "-L/lib", "-lz", "-L", "lib", "-Xlinker", "--gc-sections", "-shared",
+    "-nostdlib", "-pg", "--coverage", "-O2", "-O0",
+]
+
+
+@pytest.mark.parametrize("option", REPEATED.values(), ids=REPEATED.keys())
+def test_option_that_changes_the_code_is_repeated(tmp_path: Path, option: list[str]) -> None:
+    left_out: list[str] = []
+    arguments = cpp_job._sanitize_arguments(
+        {"arguments": ["cc", "-DFIRST", *option, "-DLAST", "-c", "a.c"], "directory": "/scratch/source"},
+        tmp_path, "/scratch/source/a.c", ".", left_out=left_out)
+    assert arguments == ["clang-18", "-DFIRST", *option, "-DLAST", "/scratch/source/a.c"]
+    assert left_out == []
+
+
+@pytest.mark.parametrize("option", LEFT_OUT.values(), ids=LEFT_OUT.keys())
+def test_option_that_is_not_repeated_is_left_out_with_its_value(option: list[str]) -> None:
+    kept, left_out = split_replayed_options(["-DA", *option, "-c", "a.c", "-o", "a.o"])
+    assert (kept, left_out) == ([["-DA"]], [option])
+
+
+def test_options_that_do_not_change_the_code_are_not_reported() -> None:
+    assert split_replayed_options([*NO_EFFECT, "a.c"]) == ([], [])
+
+
+def test_header_included_through_the_frontend_is_kept_without_its_precompiled_form() -> None:
+    arguments = ["-Xclang", "-include-pch", "-Xclang", "p.hxx.pch", "-Xclang", "-include", "-Xclang", "p.hxx", "a.cpp"]
+    assert split_replayed_options(arguments) == ([["-include", "p.hxx"]], [])
+
+
+def test_file_gets_the_language_of_the_compiler_the_build_ran(tmp_path: Path) -> None:
+    row = {"arguments": ["ccache", "/usr/bin/x86_64-linux-gnu-g++-13", "-c", "a.c"], "directory": "/scratch/source"}
+    assert split_compiler(row["arguments"]) == ("x86_64-linux-gnu-g++-13", ["-c", "a.c"])
+    assert cpp_job._sanitize_arguments(row, tmp_path, "/scratch/source/a.c", ".")[0] == "clang++-18"
+
+
+def test_only_left_out_options_with_macros_or_include_paths_are_a_gap() -> None:
+    rows = [{"left_out_options": ["-O2"]}, {"left_out_options": ["-O2", "-isysroot /sdk"]}, {}]
+    assert cpp_job.lost_context_gaps(rows)[0].startswith("1 of 3 compile command(s)")
+    assert cpp_job.lost_context_gaps(rows[:1]) == []

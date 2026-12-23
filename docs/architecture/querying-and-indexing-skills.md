@@ -116,6 +116,13 @@ the remediation reviewer is final-only. The table describes retrieval responsibi
 | `query_sca_reachability` / `query_sanitizer_readiness` | Read static dependency context and build-readiness evidence; neither provides whole-program absence or runtime proof. |
 | `query_precomputed` / `resolve_evidence` | Retrieve bounded derived context and re-resolve evidence; derived interpretations do not inherit direct authority. |
 
+One index is deliberately outside this catalog.
+[`job_lean_coverage_indexing`](../operations/job_lean_coverage_indexing.md) writes a private index that only the
+operator tools and the two report jobs can read. Review cells must not learn that it exists, so never
+add its tool to `TOOLS` in `src/appsec_review/mcp/schema.py`, to a role grant, to a capability card or
+to a runtime skill. Neither report job calls a model, so it has no runtime skill. If a job that calls a
+model is ever allowed, register one for that job alone.
+
 ## Runtime worker skill registration (`pipeline/skills/`)
 
 Runtime skills live exclusively under `pipeline/skills/<name>/SKILL.md` with

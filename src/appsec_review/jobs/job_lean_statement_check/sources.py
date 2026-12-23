@@ -14,8 +14,9 @@ from pathlib import Path
 import posixpath
 import re
 
+from appsec_review.jobs.job_lean_statement_check.signatures import Signatures
 from appsec_review.lean.determination.claims import Claim
-from appsec_review.lean.determination.component import ComponentContract, ExternalAssumption, split_name
+from appsec_review.lean.determination.component import ComponentContract, ExternalAssumption, FactKeepers, split_name
 from appsec_review.lean.determination.identity import SourceLocation, lines_sha256
 from appsec_review.lean.determination.intake import SourceTree
 from appsec_review.lean.determination.inventory import CODE_DEPENDENCIES, CallGraph, FunctionFingerprint
@@ -32,6 +33,10 @@ _AROUND = 5
 _NAMED = 100
 _STARTS_NAMED = 20
 _CALLERS_NAMED = 10
+_LONGEST_LIST = 1900
+_CAN_CHANGE = "NOT SHOWN, BUT THEY MAY CHANGE IT"
+_CAN_CALL = "NOT SHOWN, BUT THEY CAN CALL THE FUNCTION"
+_IS_CALLED = "NOT SHOWN, BUT SHOWN CODE CALLS THEM"
 _INCLUDE = re.compile(r'\s*#\s*(?:include|import)\s*(?:"([^"]+)"|<([^>]*/[^>]+)>)')
 _REFERENCE = re.compile(r"(.+?):([1-9]\d{0,8})(?:-([1-9]\d{0,8}))?")
 _STARTS_THREAD = re.compile(r"thread_?(?:create|new|start|spawn)|create_?thread|thrd_create|_M_start_thread|_beginthread"
@@ -100,6 +105,7 @@ class Code:
     limit: int
     _callees: dict[str, tuple[str, ...]] = field(init=False)
     _written: dict[str, set[int]] = field(init=False)
+    _signatures: Signatures | None = field(init=False, default=None)
 
     def __post_init__(self) -> None:
         problems = check_manifest(self.manifest, self.contract)
@@ -125,6 +131,20 @@ class Code:
         """The functions the model says one function calls."""
         return self._callees.get(key, ())
 
+    def signatures(self) -> Signatures:
+        """What the target's functions can get, read from every file they are in and the headers those name."""
+        if self._signatures is None:
+            texts: dict[str, tuple[str, ...]] = {}
+            included: dict[str, tuple[str, ...]] = {}
+            pending = [row.source_path for row in self.graph.inventory.functions if row.in_target and row.source_path]
+            while pending:
+                path = pending.pop()
+                if path not in texts:
+                    texts[path], included[path] = self.files.lines(path) or (), tuple(self.files.included(path))
+                    pending += included[path]
+            self._signatures = Signatures(self.graph, texts, included)
+        return self._signatures
+
     def outside_functions(self, path: str) -> list[int]:
         """The lines of a file that belong to no function: includes, constants, types and globals."""
         written = self._written.get(path, set())
@@ -134,6 +154,15 @@ class Code:
 def _name(row: FunctionFingerprint) -> str:
     """The unit tells the compiled versions of one function apart."""
     return row.qualified_name if row.unit is None else f"{row.qualified_name} (compiled in {row.unit})"
+
+
+def _listing(heading: str, names: list[str]) -> str:
+    text = f"{heading}: {names[0]}"
+    for number, name in enumerate(names[1:], 1):
+        if len(text) + len(name) > _LONGEST_LIST:
+            return f"{text}; and {len(names) - number} more."
+        text += f"; {name}"
+    return f"{text}."
 
 
 def _nearest_first(start: Iterable[str], step: Callable[[str], Iterable[str]]) -> Iterator[str]:
@@ -154,8 +183,8 @@ class _Shown:
         self._size = 0
         self._notes: dict[str, None] = {}
         self._left: dict[tuple[str, int, int], str] = {}
-        self._tried: set[str] = set()
-        self._deeper: set[str] = set()
+        self._tried: dict[str, None] = {}
+        self._deeper: dict[str, None] = {}
 
     def note(self, text: str) -> None:
         self._notes.setdefault(text[:2000])
@@ -179,7 +208,7 @@ class _Shown:
 
     def function(self, key: str, why: str) -> None:
         row = self._code.graph.rows.get(key)
-        self._tried.add(key)
+        self._tried.setdefault(key)
         if row is None:
             self.note(f"{key}, {why}, is not among the compiled functions.")
         elif not row.in_target:
@@ -198,8 +227,8 @@ class _Shown:
         for key in keys:
             self.function(key, why)
 
-    def below(self, start: Iterable[str], why: str) -> None:
-        """What these functions call, and what those call, as far as it fits.
+    def below(self, start: Iterable[str], why: str, *, all_of_them: bool = True) -> None:
+        """What these functions call, and what those call, as far as it fits, or only the first step.
 
         Few steps down, a large program reaches nearly all of its code. After the first step, a step is
         therefore shown whole or not at all, and one sentence says how many functions are missing.
@@ -208,9 +237,9 @@ class _Shown:
         seen = {key for key in start if key in graph.rows}
         level, first = sorted({item for key in seen for item in graph.callees(key)} - seen), True
         while level:
-            if not first and not self._fit(level):
+            if not first and not (all_of_them and self._fit(level)):
                 rest = (*level, *_nearest_first(level, graph.callees))
-                self._deeper.update(key for key in rest if graph.rows[key].in_target)
+                self._deeper.update(dict.fromkeys(key for key in rest if graph.rows[key].in_target))
                 return
             self.functions(level, why)
             seen.update(level)
@@ -290,7 +319,43 @@ class _Shown:
             self.functions(sorted({row for key in called for row in graph.callers(key)} - set(called)),
                            "which calls the function in question")
 
-    def result(self) -> Selection:
+    def _whole(self, key: str) -> bool:
+        row = self._code.graph.rows[key]
+        return (row.source_path is not None and row.start_line is not None and self._lines.get(
+            row.source_path, set()).issuperset(range(row.start_line, (row.end_line or row.start_line) + 1)))
+
+    def called(self, but: Iterable[str]) -> set[str]:
+        """What the functions shown call, directly or through code that has no source here. ``but`` are left out."""
+        graph, found = self._code.graph, set[str]()
+        pending = {key for key, row in graph.rows.items() if row.in_target and self._whole(key)}.difference(but)
+        while pending:
+            new = {item for key in pending for item in graph.callees(key)} - found
+            found |= new
+            pending = {key for key in new if not graph.rows[key].in_target or graph.rows[key].compiler_generated}
+        return found
+
+    def _is_missing(self, key: str) -> bool:
+        row = self._code.graph.rows.get(key)
+        return row is not None and row.in_target and not row.compiler_generated and not self._whole(key)
+
+    def _name_missing(self, groups: Iterable[tuple[str, Callable[[str], bool]]]) -> Iterator[str]:
+        """One sentence for each group with the functions in it that are not shown, those nearest first."""
+        rows = self._code.graph.rows
+        missing = {key: rows[key] for key in (*self._tried, *self._deeper) if self._is_missing(key)}
+        for heading, belongs in groups:
+            found = {key: row for key, row in missing.items() if belongs(key)}
+            for key, row in found.items():
+                del missing[key]
+                self._deeper.pop(key, None)
+                if row.source_path is not None and row.start_line is not None:
+                    self._left.pop((row.source_path, row.start_line, row.end_line or row.start_line), None)
+            if found:
+                yield _listing(heading, [f"{_name(row)[:300]} ({row.source_path}:{row.start_line})" if row.source_path
+                                         else _name(row)[:300] for row in found.values()])
+
+    def result(self, *groups: tuple[str, Callable[[str], bool]]) -> Selection:
+        """The lines, and what is missing. The missing functions of each group are named first, under its heading."""
+        named = tuple(self._name_missing(groups))
         excerpts = []
         for path, numbers in sorted(self._lines.items()):
             text = self._code.files.lines(path) or ()
@@ -307,9 +372,9 @@ class _Shown:
         left = list(self._left.values())
         if len(left) > _NAMED:
             left = [*left[:_NAMED], f"{len(left) - _NAMED} more parts of the source did not fit."]
-        if deeper := len(self._deeper - self._tried):
+        if deeper := sum(map(self._is_missing, self._deeper.keys() - self._tried.keys())):
             left.insert(0, f"{deeper} of the functions that are called only further down did not fit.")
-        return tuple(excerpts), (*self._notes, *left)
+        return tuple(excerpts), (*named, *self._notes, *left)
 
 
 def for_statement(code: Code, claim: Claim, proposition: FrozenProposition) -> Selection:
@@ -394,13 +459,20 @@ def for_assumption(code: Code, assumption: ExternalAssumption, others: Mapping[s
     if not named:
         shown.functions(relying, "which relies on this")
     shown.declarations()
+    groups: list[tuple[str, Callable[[str], bool]]] = []
     if keepers is not None:
-        shown.functions(_members(code, keepers.classes), "a member of the class in question")
-        shown.callers(listed, all_of_them=False)
-        shown.below((row for key in listed if key in code.graph.rows for row in code.graph.callers(key)),
-                    "which code that has the object calls, and may hand it to")
-    shown.callers(subjects(kind.DIRECT_CALLERS), all_of_them=False)
-    shown.callers(subjects(kind.TRANSITIVE_CALLERS), all_of_them=True)
+        having = _having(code, shown, keepers, listed)
+        shown.below(having, "which code that has the object calls, and may hand it to")
+        groups.append(_may_change(code, having))
+    direct, every = subjects(kind.DIRECT_CALLERS), subjects(kind.TRANSITIVE_CALLERS)
+    shown.callers(direct, all_of_them=False)
+    shown.callers(every, all_of_them=True)
+    if assumption.kind is AssumptionKind.CALLER_OBLIGATION and (direct or every):
+        rows = code.graph.rows
+        callers = {row for key in direct if key in rows for row in code.graph.callers(key)}
+        callers.update(_nearest_first((key for key in every if key in rows), code.graph.callers))
+        shown.below(callers, "which one of the callers calls", all_of_them=False)
+        groups += _brings(code, shown, (key for key in (*direct, *every) if key in rows))
     known = [key for key in (*subjects(kind.FUNCTION_CLOSURE), *compiled) if key in code.graph.rows]
     shown.below(known, "which the function in question calls")
     threads = assumption.kind is AssumptionKind.CONCURRENCY
@@ -415,7 +487,31 @@ def for_assumption(code: Code, assumption: ExternalAssumption, others: Mapping[s
                        "what can reach them were chosen to be shown.")
     shown.functions(relying, "which relies on this")
     shown.declarations()
-    return shown.result()
+    return shown.result(*groups)
+
+
+def _having(code: Code, shown: _Shown, keepers: FactKeepers, listed: list[str]) -> set[str]:
+    """Shows and returns the functions that have the object a fact is about, or something it can be reached from."""
+    found = code.signatures()
+    classes = {split_name(name)[1] for name in keepers.classes} - {"(unnamed)"} or found.classes_of(listed)
+    members, using = _members(code, keepers.classes), tuple(found.having(found.leading_to(classes)))
+    shown.functions(members, "a member of the class in question")
+    shown.callers(listed, all_of_them=False)
+    shown.functions(using, "which uses the class in question, or something that leads to it")
+    return {*listed, *members, *using,
+            *(row for key in listed if key in code.graph.rows for row in code.graph.callers(key))}
+
+
+def _may_change(code: Code, having: set[str]) -> tuple[str, Callable[[str], bool]]:
+    """Of the functions not shown, all but those that clearly handle plain values only."""
+    return _CAN_CHANGE, lambda key: key in having or not code.signatures().clear(key)
+
+
+def _brings(code: Code, shown: _Shown, called: Iterable[str]) -> tuple[tuple[str, Callable[[str], bool]], ...]:
+    """Of the functions not shown, those that can reach ``called``, and those that shown code calls."""
+    called = tuple(called)
+    callers, below = set(_nearest_first(called, code.graph.callers)), shown.called(but=called)
+    return (_CAN_CALL, callers.__contains__), (_IS_CALLED, below.__contains__)
 
 
 def _members(code: Code, classes: Iterable[str]) -> list[str]:
@@ -443,7 +539,45 @@ def for_entry(code: Code, function_id: str) -> Selection:
     shown.callers((entry,), all_of_them=True)
     callers = tuple(_nearest_first((entry,), graph.callers))
     shown.below((*callers, entry), "which the functions that can reach it call")
-    return shown.result()
+    return shown.result(*_brings(code, shown, (entry,)))
+
+
+def for_reported_input(code: Code, claim: Claim, proposition: FrozenProposition, assumption: ExternalAssumption,
+                       others: Mapping[str, Code] = {}) -> Selection:
+    """What could bring the reported input to the checked function, although a condition says that it never comes.
+
+    The places the finding names come first, because one path that delivers the input settles it. For a
+    condition about a library its documentation decides, so what calls the function is not needed.
+    """
+    shown, graph = _Shown(code), code.graph
+    stated = [key for item in proposition.stated_functions if (key := code.key(item)) is not None]
+    about = tuple(dict.fromkeys(row.subject for row in assumption.describes
+                                if row.kind in CODE_DEPENDENCIES and row.kind is not DependencyKind.PROGRAM))
+    listed = _listed(code, assumption, others)
+    for place in claim.locations:
+        shown.place(place, "The finding")
+    shown.functions(stated, "the checked function")
+    for flow in claim.alert.data_flows if claim.alert else ():
+        for step in flow:
+            if step.location is not None:
+                shown.place(step.location, "The finding")
+    shown.functions(about, "which the condition is about")
+    for text in assumption.source_refs:
+        shown.reference(text)
+    shown.functions(listed, "which the contract lists for this")
+    shown.declarations()
+    known, having = [key for key in (*stated, *about) if key in graph.rows], set[str]()
+    if assumption.kind is not AssumptionKind.LIBRARY_BEHAVIOR:
+        shown.callers(stated, all_of_them=True)
+        if assumption.keepers is not None:
+            having = _having(code, shown, assumption.keepers, listed)
+        known += [*_nearest_first(known, graph.callers), *having]
+    shown.below(known, "which one of these functions calls")
+    shown.declarations()
+    if assumption.kind is AssumptionKind.LIBRARY_BEHAVIOR:
+        return shown.result()
+    can_call, is_called = _brings(code, shown, (key for key in stated if key in graph.rows))
+    return shown.result(can_call, *([_may_change(code, having)] if assumption.keepers else ()), is_called)
 
 
 _STARTS = "which starts a thread or installs a signal handler"

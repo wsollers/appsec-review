@@ -255,6 +255,7 @@
             "statement_check",
             "fact_proof",
             "caller_coverage",
+            "uncaught_exceptions",
             "shared_facts",
             "checker",
             "settings"
@@ -492,7 +493,8 @@
         "refuted",
         "judged",
         "not_carried_over",
-        "remaining_effects"
+        "remaining_effects",
+        "standing_assumptions"
       ],
       "properties": {
         "refuted": {
@@ -511,6 +513,11 @@
           "maximum": 9223372036854775807
         },
         "remaining_effects": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9223372036854775807
+        },
+        "standing_assumptions": {
           "type": "integer",
           "minimum": 0,
           "maximum": 9223372036854775807

@@ -11,6 +11,7 @@ import threading
 from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Protocol
 
+from appsec_review import private_index
 from appsec_review.fault_context import activity
 from appsec_review.config import JobConfig, ToolCapabilityConfig
 from appsec_review.config.assurance import ComponentReleases, ReviewPolicy
@@ -310,12 +311,22 @@ class JobContext:
                     ]
         return None
 
+    def _denied(self, job_id: str, request: list[str]) -> bool:
+        """True, with a logged issue, when this job may not read ``job_id`` even if it declares it."""
+        if not private_index.is_private(job_id) or private_index.may_read(self.config.job_id):
+            return False
+        private_index.record_issue(self.run_root, job_id=self.config.job_id, attempt=self.attempt_id,
+                                   asked="direct_open", request=request)
+        return True
+
     def inputs(self, artifact: Artifact) -> list[ResolvedInput]:
+        if isinstance(artifact, Artifact) and self._denied(artifact.job, [artifact.job, artifact.name]):
+            return []
         self._require_consumed(artifact)
         override = self._development_override_inputs(artifact)
         if override is not None:
             return override
-        return resolve_artifact_inputs(self.run_root, artifact)
+        return resolve_artifact_inputs(self.run_root, artifact, reader=self.config.job_id)
 
     def require_inputs(self, artifact: Artifact) -> list[ResolvedInput]:
         resolved = self.inputs(artifact)
@@ -348,6 +359,8 @@ class JobContext:
 
     def upstream_statuses(self, job_id: str) -> dict[str, dict[str, Any]]:
         validate_job_id(job_id)
+        if self._denied(job_id, [job_id, "status"]):
+            return {}
         if self.consumes and all(a.job != job_id for a in self.consumes):
             raise ValueError(f"{self.config.job_id} does not declare any Artifact from {job_id!r}")
         return {
@@ -357,6 +370,8 @@ class JobContext:
 
     def iter_upstream_gaps(self, job_id: str) -> Iterator[tuple[str, ProducerGap]]:
         validate_job_id(job_id)
+        if self._denied(job_id, [job_id, "gaps"]):
+            return
         if self.consumes and all(a.job != job_id for a in self.consumes):
             raise ValueError(f"{self.config.job_id} does not declare any Artifact from {job_id!r}")
         for inst_name, _attempt_dir, _status in completed_instances(self.run_root, job_id):

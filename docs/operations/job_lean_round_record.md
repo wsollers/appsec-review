@@ -123,22 +123,31 @@ function could not be compared. `complete` says nothing about how many claims ar
 
 A run that is not complete is still saved if at least one contract has a round, and the job ends
 `COMPLETED_WITH_GAPS`. These gaps are listed but not retryable, so a resume does not save a second round over
-the same decisions. If no round could be saved, the job fails instead, and a resume starts it again.
+the same decisions.
+
+**If no contract got a model, nothing was judged and nothing is saved.** The job then ends
+`COMPLETED_WITH_GAPS` with one gap for each contract and writes no `run.json`. If the run continues an earlier
+one, the next run can still start from that earlier saved run: leave its settings as they are. The report of
+the run says the same. The job does not ask for a retry. `job_lean_model_generation` does that itself when a
+tool or the host failed, and a resume then runs this job again too.
+
+It ends the same way if the run found no contract for the target and a contract file could not be read. That
+file may be the one for this target. If all files are readable and none is for this target, the job ends
+`NOT_APPLICABLE`.
 
 | Gap | Scope | Cause | What to do |
 | --- | --- | --- | --- |
 | `INPUT_UNAVAILABLE` | A job | That job did not run, failed, or reported gaps of its own. | Read the gaps of that job. |
+| `INPUT_UNAVAILABLE` | `contracts` | No contract is for this target, and a contract file could not be used. | Fix that file and rerun `job_lean_model_generation` and the jobs after it. |
 | `INPUT_UNAVAILABLE` | A contract | It got no model, so it has no round. | Fix the reason that is given and rerun `job_lean_model_generation` and the jobs after it. |
 | `PRODUCER_REPORTED_GAP` | `claims` | Claims are undecided because a tool failed or stopped. | They are decided again in the next round. |
 
-It is not saved at all, and the job fails, when a later run could not rely on it:
+The job fails and saves nothing when a later run could not rely on the result:
 
 | Message | What to do |
 | --- | --- |
 | `published no claims` | Fix `job_lean_claim_intake`. |
 | `did not finish: it left no summary.json` | Fix `job_lean_model_generation`. The contracts of the run are unknown without it. |
-| `no contract got a model, so there is no round to save` | Fix the reasons it lists and rerun `job_lean_model_generation` and the jobs after it. |
-| `no build of the target was measured` | Fix the build. A later run could not tell what changed since. |
 | `an earlier run is configured, but no contract is for this target` | Check `target` and `contracts_dir`, or remove the earlier run from the settings. |
 | Anything about a document that is missing, was made for another version, or belongs to another claim set | The outputs of the Lean jobs do not belong together. Rerun them from the first one that is wrong. |
 
@@ -151,7 +160,7 @@ A later run can still start from the earlier saved run in all of these cases.
 2. **B. Independent comparison:** Count the claims in the claim set, in each bundle and in the uncovered
    claims. The parts add up to the whole. Pick some claims and compare their saved results with those of
    `job_lean_determination`.
-3. **C. Gaps:** Every contract of the run has a bundle or a gap. Every Lean job that failed, did not run or left
+3. **C. Gaps:** Every contract of the run has a bundle or a gap. Without any bundle there is no `run.json`. Every Lean job that failed, did not run or left
    gaps is listed under `jobs` in `run.json`.
 4. **D. Baseline:** For a run that continues another, look up some earlier claims, including removed ones.
    Each is still there, or has a successor that names it. Compare the cost and the counts of kept and new
@@ -176,7 +185,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `publish` | `publish.round_record` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_round_record/job.py#L68) |
+| `publish` | `publish.round_record` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_round_record/job.py#L74) |
 
 ### Accepted input declarations
 

@@ -68,13 +68,27 @@ def test_spelling_does_not_change_the_statement() -> None:
     ("every(i, 4, i < 4 ∨ u8(out + i) = 0)", "always true"),
     ("every(i, 4, i < 3 ∧ u8(out + i) = 0)", "never true"),
     ("¬every(i, 17, u8(out + i) = 0)", "17 ways"),
+    ("total(i, n.toNat, u8(out + i)) = 0", "total(i, 16, E if i < n.toNat)"),
+    ("every(i, 65, total(j, 64, u8(out + 64 * i + j)) = 0)", "4160 times"),
+    ("total(i, 4, result.toNat) = 1", "write 4 * result.toNat"),
+    ("total(i, 4, i) = result.toNat", "always 6"),
+    ("total(i, 4, u8(out + i) = 0) = 1", "a number is needed"),
+    ("total(i, 4, u8(out + i) if i < 4) = 1", "always true, so it is no condition"),
+    ("total(i, 4, u8(out + i) if i * i = 3) = 1", "never true, so it is no condition"),
+    ("total(i, 4, u8(out + i) if readable(out + i, 1)) = 1", "is about memory"),
+    ("total(i, 4, 1 if out + i = p) = 1", "is about memory"),
+    ("total(i, 4, u8(out + i)) ≤ 1020", "always true"),
+    ("total(i, 4, i32(out + 4 * i) if result.toNat > i) > 8589934588", "never true"),
+    ("total(i, 4, u8(out + i) if result.toNat > i) ≥ 0", "always true"),
 ], ids=["unknown-name", "extra-command", "separator", "quantifier", "literal", "no-signedness", "same-sides",
         "type-minimum", "type-maximum", "over-maximum", "excluded-middle", "times-zero", "minus-itself",
         "input-only", "impossible-case", "chain", "pointer-order", "distance-from-one-pointer",
         "distance-fixed-before-the-call", "lacks-the-end", "lacks-no-byte", "lacks-an-unknown-byte",
         "every-of-none", "every-of-an-unknown-number", "every-too-often", "every-without-its-index",
         "every-named-like-a-parameter", "index-outside-its-every", "every-always-true", "every-false-for-one-index",
-        "too-many-ways"])
+        "too-many-ways", "sum-of-an-unknown-number", "sum-too-often", "sum-without-its-index", "sum-of-constants",
+        "sum-of-conditions", "sum-if-always", "sum-if-never", "sum-if-memory-is-there", "sum-if-pointers-are-equal",
+        "sum-below-its-maximum", "sum-over-its-maximum", "sum-of-nothing-is-zero"])
 def test_expression_that_is_not_a_checkable_claim_is_refused(text: str, why: str) -> None:
     with pytest.raises(NotRendered) as refused:
         Scene.of(*NEEDS).statement(ensures(text))
@@ -174,6 +188,21 @@ def test_reading_says_a_repeated_condition_in_words() -> None:
             "[(p + (24 × i) bytes) points to at least 24 bytes of live memory]]") in text
 
 
+def test_sum_is_exact_and_needs_only_the_numbers_that_count() -> None:
+    row = claim(Target())
+    scene = Scene.of("total(i, 3, u32(p + 8 * i + 4) if u32(p + 8 * i) ≥ n.toNat) ≤ 4294967296")
+    allowed = definition(scene.statement(NO_UB).source, "Allowed")
+    there, kept = ("((number' mem' (moved' p ((8 : Int) * (i'' : Int))) 4).isSome = true)",
+                   "((((number' mem' (moved' p ((8 : Int) * (i'' : Int))) 4).getD 0 : Nat) : Int) ≥ (BitVec.toNat n : Int))")
+    assert f"(∀ i'' : Nat, i'' < 3 → ({there} ∧ ({kept} → " in allowed
+    assert f"((total' 3 fun i'' => if {kept} then " in allowed and "else 0) ≤ (4294967296 : Int))" in allowed
+    text = "\n".join(scene.reading(row, scene.frozen(row)).lines)
+    assert ("(the sum of the unsigned 32-bit number stored at ((p + (8 × i) bytes) + 4 bytes) over all of the 3 values of i "
+            "from 0 to 2 for which [the unsigned 32-bit number stored at (p + (8 × i) bytes) is at least n (unsigned)]) is at most "
+            "4294967296") in text
+    assert "total(i, n, E if C): The sum of the number E" in text and "every(i, n, C):" not in text
+
+
 @pytest.mark.parametrize(("text", "cases", "warned"), [
     ("every(i, 4, i < result.toInt → u8(out + i) = old(u8(p + i)))", 1,
      "Nothing is claimed when this is false: i < result.toInt. Here i is any number from 0 to 3."),
@@ -202,6 +231,13 @@ def test_reading_says_which_inputs_a_distance_leaves_out() -> None:
     assert "both in the same live object" in line
     assert "not there are left out too" in line
     assert "isSome = true" in definition(scene.statement(NO_UB).source, "Allowed")
+
+
+@pytest.mark.parametrize("text", ["same(out, p, 4)", "¬same(out, p, 4)"], ids=["equal", "different"])
+def test_bytes_whose_value_is_open_are_neither_equal_nor_different(text: str) -> None:
+    source = Scene.of(*NEEDS).statement(ensures(text)).source
+    assert "exact' after' out" in source and "exact' after' p" in source
+    assert "| .undef | .nan _ _ => false" in definition(source, "exact'")
 
 
 def test_every_condition_in_the_claim_has_to_occur() -> None:

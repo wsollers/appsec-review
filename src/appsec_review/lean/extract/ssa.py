@@ -114,7 +114,7 @@ def _graph(fn: Function) -> Graph:
     return Graph(order, {n: blocks[n] for n in order}, succ, pred, idom)
 
 
-SCALAR = {("int", n) for n in (1, 8, 16, 32, 64)} | {("ptr",)}
+SCALAR = {("int", n) for n in (1, 8, 16, 32, 64)} | {("ptr",), ("float", "float"), ("float", "double")}
 
 
 def callee_name(ins: Instr) -> str:

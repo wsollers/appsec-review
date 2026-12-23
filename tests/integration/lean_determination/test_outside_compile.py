@@ -61,6 +61,13 @@ def Model.t.launch.run (ext : Ext) (p : Ptr) : M (BitVec 32) := do
     "scan": ("""
 def Model.t.scan.run (ext : Ext) (p q : Ptr) : M (BitVec 64) := ext.int 64 "strtol" [.ptr p, .ptr q, .int 32 10#32] (site 0)
 """, "[]"),
+    # Writes a line with a number and a name. The mode picks the format: the right one, a text from outside, or
+    # one whose conversions are the wrong way round.
+    "note": ("""
+def Model.t.note.run (ext : Ext) (mode : BitVec 32) (text name : Ptr) : M Unit :=
+  ext.unit "_Z3logPKcz" [.ptr (if mode == 1#32 then text else .loc (.glob (if mode == 2#32 then "wrong" else "right")) 0),
+    .int 32 7#32, .ptr name] (site 0)
+""", '[("right", Block.ofNats 1 [37, 100, 58, 32, 37, 115, 0]), ("wrong", Block.ofNats 1 [37, 115, 58, 32, 37, 100, 0])]'),
     "passes": ("""
 def Model.t.passes.run (ext : Ext) (p : Ptr) : M Unit := ext.unit "drop" [.ptr p] (site 0)
 """, "[]"),
@@ -84,6 +91,12 @@ def shutting(*needs: str) -> Scene:
         "drop": ("void (ptr)", "returns; releases arg1")})
 
 
+def noting(*needs: str, **outside: tuple[str, str]) -> Scene:
+    return Scene.of(*needs, parameters=(("mode", "int", "BitVec 32"), ("text", "char *", "Ptr"), ("name", "char *", "Ptr")),
+                    result="Unit", model="Model.t.note",
+                    outside=outside or {"_Z3logPKcz": ("void (ptr, i32, ptr)", "returns; format arg1")})
+
+
 LAUNCHING = Scene.of(parameters=(("p", "char *", "Ptr"),), result="BitVec 32", model="Model.t.launch", outside={
     "execv": ("i32 (ptr)", "returns or ends; ensures result.toInt = -1")})
 STATEMENTS = {
@@ -102,8 +115,16 @@ STATEMENTS = {
     "ENDED": LAUNCHING.statement(STOPS),
     "LANDED": LAUNCHING.statement(replace(ensures("result.toInt = 0"), may_abort=True)),
     "STRICT": LAUNCHING.statement(NO_UB),
+    "NOTED": noting("mode.toInt = 0", "terminated(name)").statement(NO_UB),
+    "GIVEN": noting("mode.toInt = 1", "terminated(text)", "terminated(name)").statement(NO_UB),
+    "CROSSED": noting("mode.toInt = 2", "terminated(name)").statement(NO_UB),
+    "OPEN": noting("mode.toInt = 0", "readable(name, 2)").statement(NO_UB),
+    "PRINTED": noting(snprintf=("i32 (ptr, i64, ptr, i32, ptr)", "returns; format arg3; changes arg1, arg2.toNat")
+                      ).statement(NO_UB),
     "PASSED": Scene.of("from_heap(p)", parameters=(("p", "void *", "Ptr"),), result="Unit", model="Model.t.passes",
                        outside={"drop": ("void (ptr)", "returns; releases arg1")}).statement(NO_UB),
+    "CLOSED": Scene.of("from_heap(p)", parameters=(("p", "FILE *", "Ptr"),), result="Unit", model="Model.t.passes",
+                       outside={"drop": ("void (ptr)", "returns or ends; releases arg1")}).statement(STOPS),
     "SCANNED": Scene.of("q = null ∨ writable(q, 8)", parameters=(("p", "char *", "Ptr"), ("q", "char **", "Ptr")),
                         result="BitVec 64", model="Model.t.scan", outside={
         "strtol": ("i64 (ptr, ptr, i32)", "returns; changes arg2, 8 if arg2 ≠ null")}).statement(NO_UB),
@@ -113,6 +134,19 @@ STATEMENTS = {
         "ask": ("i1 ()", "returns"),
     }).statement(THROWS),
 }
+# A format, the number and the bytes it is given, and whether it fits. The last four write into the object `P`.
+FORMATS = (
+    ("%.*s", "2#32 AB", True), ("%.*s", "3#32 AB", False), ("%.*s", "(-1#32) AB", False), ("%.*s", "(-1#32) ABZ", True),
+    ("%.*s", "9#32 ABZ", True), ("%.*s", "0#32 AB .null", False), ("%*.1s%%", "9#32 AB", True), ("%*.3s", "9#32 AB", False),
+    ("%-05.2x|% p", "7#32 [.undef]", True), ("%0p", "1#32 ABZ", False), ("%#p", "1#32 ABZ", False),
+    ("%-5.2x|%-9p", "7#32 [.undef]", True),
+    ("%c %.1s", "7#32 [.val 65#8, .undef]", True), ("%c %.2s", "7#32 [.val 65#8, .undef]", False), ("", "0#32 []", True),
+    *((text, "1#32 ABZ", False) for text in ("%ld", "%s", "%d %d", "%d %s %d", "%d %n", "%d %ls", "%f", "%", "%d %", "%1$d",
+                                              "%#d", "%5%", "%lc")),
+    *((text, "1#32 ABZ", True) for text in ("%d", "%u", "%hhx", "%#o", "%+i", "% d", "%c %s", "%i%%%p")),
+    ("%c%s", "1#32 [] P 1#64", False), ("%c%s", "1#32 [] (.loc (.dyn 0) 1) 1#64", True),
+    ("%c%s", "1#32 [] (.loc (.dyn 0) 1) 2#64", False), ("%c", "1#32 [] P 1#64", True))
+
 VERDICTS = """
 open CxxModel
 def block (k : Kind) (l : List Byte) : Block := { kind := k, data := l.toArray }
@@ -143,6 +177,71 @@ example (m a : Mem) (p : Ptr) (b : BitVec 32) (v : Val) (h : SCANNED.Answer0 m p
     a = { m with calls := a.calls } := h.1
 example (m a : Mem) (p : Ptr) (b : BitVec 32) (v : Val) (h : SCANNED.Answer0 m p P b (.ok v a)) :
     a = { SCANNED.taken' m a P 8 with calls := a.calls } := h.1
+
+-- What `printf` prints has to fit its format.
+def texts (l : List (List Nat)) : Mem :=
+  { dyn := (l.map fun t => block .malloc (t.map fun n => .val (BitVec.ofNat 8 n))).toArray, glob := Model.t.note.globals }
+def second : Ptr := .loc (.dyn 1) 0
+theorem fits (m : Mem) (name : Ptr) (hc : NOTED.constants' m = true) (hn : (NOTED.length' m name).isSome = true) :
+    NOTED.Covered0 m (.loc (.glob "right") 0) 7#32 name := by
+  have hc := List.all_eq_true.mp hc _ (List.mem_cons_self ..)
+  have ho : NOTED.object' m (.loc (.glob "right") 0) = some (Block.ofNats 1 [37, 100, 58, 32, 37, 115, 0], 0) := by
+    simp only [NOTED.object', Mem.block?, eq_of_beq hc]; rfl
+  have hl : NOTED.length' m (.loc (.glob "right") 0) = some 6 := by simp only [NOTED.length', ho]; rfl
+  have hb : NOTED.bytes' m (.loc (.glob "right") 0) (6 : Nat) = [37#8, 100#8, 58#8, 32#8, 37#8, 115#8].map .val := by
+    simp only [NOTED.bytes', ho]; rfl
+  obtain ⟨n, hn⟩ := Option.isSome_iff_exists.mp hn
+  unfold NOTED.Covered0 NOTED.format'
+  rw [hl]; dsimp only; rw [hb]
+  split
+  · next h => cases (show some [(name, (none : Option Nat))] = none from h)
+  · next reads h =>
+    cases (show some [(name, (none : Option Nat))] = some reads from h)
+    simp [NOTED.extent', hl, hn]
+example : NOTED.statement := by
+  intro e he m mode text name ha
+  refine ⟨0, ?_⟩
+  obtain rfl : mode = 0#32 := BitVec.eq_of_toInt_eq ha.2.2.1
+  have h := he m _ 7#32 name (fits m name ha.2.1 ha.2.2.2)
+  simp only [NOTED.Holds, NOTED.outcome, Model.t.note.run, Ext.unit, M.bind_apply, Ext.call,
+    show (0#32 == 1#32) = false from rfl, show (0#32 == 2#32) = false from rfl, Bool.false_eq_true, ite_false]
+  revert h
+  cases e "_Z3logPKcz" [.ptr (.loc (.glob "right") 0), .int 32 7#32, .ptr name] m <;> intro h <;>
+    first | exact False.elim h | exact True.intro
+-- This one prints whatever is covered and fails on anything else, as the real function would.
+def prints (covered : Mem → Ptr → BitVec 32 → Ptr → Prop) [∀ m p n q, Decidable (covered m p n q)] : Ext := fun f args m =>
+  match args with
+  | [.ptr p, .int 32 n, .ptr q] => if covered m p n q then .ok .unit m else .ub .libPrecondition ⟨f, 0⟩
+  | _ => .outOfFuel
+theorem printing {covered : Mem → Ptr → BitVec 32 → Ptr → Prop} [∀ m p n q, Decidable (covered m p n q)] (f : String)
+    {m : Mem} {p : Ptr} {n : BitVec 32} {q : Ptr} (h : covered m p n q) :
+    prints covered f [.ptr p, .int 32 n, .ptr q] m = .ok .unit m := ite_eq_left h
+example : NOTED.Holds (prints NOTED.Covered0) 0 (texts [[65, 0]]) 0#32 .null P := by decide
+-- A text from outside with `%n` in it, two conversions the wrong way round, and a name without an end.
+theorem given : ¬ GIVEN.Holds (prints GIVEN.Covered0) 0 (texts [[65, 0], [37, 110, 0]]) 1#32 second P := by decide
+theorem crossed : ¬ CROSSED.Holds (prints CROSSED.Covered0) 0 (texts [[65, 0]]) 2#32 .null P := by decide
+theorem unended : ¬ OPEN.Holds (prints OPEN.Covered0) 0 (texts [[65, 66]]) 0#32 .null P := by decide
+example : ¬ GIVEN.statement := fun h =>
+  have ⟨_, h⟩ := h (prints GIVEN.Covered0) (fun m p n q hc => by rw [printing _ hc]; exact ⟨rfl, trivial⟩)
+    (texts [[65, 0], [37, 110, 0]]) 1#32 second P (by decide)
+  given h
+example : ¬ CROSSED.statement := fun h =>
+  have ⟨_, h⟩ := h (prints CROSSED.Covered0) (fun m p n q hc => by rw [printing _ hc]; exact ⟨rfl, trivial⟩)
+    (texts [[65, 0]]) 2#32 .null P (by decide)
+  crossed h
+example : ¬ OPEN.statement := fun h =>
+  have ⟨_, h⟩ := h (prints OPEN.Covered0) (fun m p n q hc => by rw [printing _ hc]; exact ⟨rfl, trivial⟩)
+    (texts [[65, 66]]) 0#32 .null P (by decide)
+  unended h
+
+-- Only what the format reads has to be there, and nothing of it where the call writes.
+def AB : List Byte := [.val 65#8, .val 66#8]
+def ABZ : List Byte := AB ++ [.val 0#8]
+def printed (format : List Nat) (limit : BitVec 32) (name : List Byte) (at' : Ptr := second) (n : BitVec 64 := 1#64) : Bool :=
+  decide (PRINTED.Covered0 { dyn := #[block .malloc (List.replicate 4 (.val 0#8)), block .malloc name, block .malloc
+    ((format.map fun c => .val (BitVec.ofNat 8 c)) ++ [.val 0#8])] } P n (.loc (.dyn 2) 0) limit at')
+example : ¬ PRINTED.Covered0 (texts [[65, 0]]) P 1#64 P 1#32 .null := by decide
+FORMATS
 
 -- Each list of arguments has its own assumption, and the statement needs both.
 example : TWICE.statement := by
@@ -510,7 +609,18 @@ def gone : Mem := { dyn := #[{ block .malloc [.undef, .undef] with live := false
 example : PASSED.Covered0 room P := by decide
 example : ¬ PASSED.Covered0 gone P := by decide
 example : ¬ PASSED.Covered0 room (.loc (.dyn 0) 1) := by decide
-"""
+
+-- An object is released only if the call returns. If the program ends there, it is still in use.
+def tidy : Ext := fun _ _ m => .ok .unit (CLOSED.released' m P)
+theorem closing : CLOSED.Covered0 room P := by decide
+example : CLOSED.Answer0 room P (tidy "drop" [.ptr P] room) := ⟨rfl, True.intro⟩
+example : CLOSED.Answer0 room P (ending "drop" id "drop" [.ptr P] room) := ⟨rfl, rfl⟩
+example : ¬ CLOSED.Answer0 room P (ending "drop" (CLOSED.released' · P) "drop" [.ptr P] room) := fun h =>
+  absurd (congrArg (fun m => m.dyn[0]!.live) h.2) (by decide)
+example : ¬ CLOSED.Outside fun _ _ m => .ok .unit m := fun h =>
+  absurd (congrArg (fun m => m.dyn[0]!.live) (h room P closing).1) (by decide)
+""".replace("FORMATS", "\n".join(
+    f"example : printed {list(text.encode())} {given} = {str(fits).lower()} := by decide" for text, given, fits in FORMATS))
 
 
 def test_statements_about_outside_code(tmp_path: Path) -> None:

@@ -3,7 +3,7 @@ title: "Lean formalization and forked finding verification"
 kind: "architecture"
 subsystem: "scanners and evidence collection"
 status: "current"
-jobs: ["job_lean_claim_intake", "job_lean_determination", "job_lean_finding_verification", "job_lean_formalization", "job_lean_history", "job_lean_model_generation", "job_lean_proposition_freeze", "job_lean_round_record", "job_lean_statement_check"]
+jobs: ["job_lean_claim_intake", "job_lean_coverage_indexing", "job_lean_determination", "job_lean_finding_verification", "job_lean_formalization", "job_lean_history", "job_lean_model_generation", "job_lean_proposition_freeze", "job_lean_round_record", "job_lean_statement_check"]
 last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 # Lean formalization and forked finding verification
@@ -120,6 +120,37 @@ formats and their checks live in `src/appsec_review/lean/determination/`:
 
 `assemble.py` in the job decides which round each claim belongs to.
 
+## Decisions in the reports
+
+`job_final_report_publication` and `job_detailed_finding_report` read the saved run and
+[show each finding with its decision](../operations/job_final_report_publication.md#lean-decisions).
+Neither runs Lean or a model. The work is split so that each part can be tested without a run:
+
+- `reporting/suite/lean_determination.py` turns the run record and its bundles into one checked list, with
+  one decision for each finding. It fails if a finding is lost, doubled or changed.
+- `reporting/suite/lean_determination_pages.py` builds the page from that list, and
+  `reporting/linked_page.py` writes it as Markdown and HTML with the same content and links.
+- `reporting/suite/library_advisories.py` finds what the dependency job said about each library.
+- `reporting/lean_marks.py` adds the marks to a copy of a report. The renderers read the copy. The report
+  itself, and with it the JSON and SARIF, is never changed.
+- `jobs/lean_decisions.py` connects these to the inputs of the two jobs.
+
+## Optional coverage index (`job_lean_coverage_indexing`)
+
+[The index job](../operations/job_lean_coverage_indexing.md) is off by default. It runs after the other
+Lean jobs and writes one SQLite lookup of what they published, next to what the shipped programs
+contain. It proves nothing, and nothing that decides or reviews findings can read it.
+
+- `src/appsec_review/private_index.py` says who may read it, answers everyone else as if it did not
+  exist, and logs their requests.
+- `src/appsec_review/lean/coverage/records.py` reads the Lean artifacts. `binaries.py` and `placement.py`
+  find each function in the built files.
+- `functions.py` builds the rows about functions, and `findings.py` and `decisions.py` the rows about
+  findings.
+- `query.py` answers `query_lean_coverage`, and `report.py` writes the separate file of each report job.
+
+To index another artifact, add it to `CONSUMES` in the job and read it in `records.py` or `decisions.py`.
+
 ## Optional metadata branch (`job_lean_history`)
 
 [Declaration history](../operations/job_lean_history.md) is a separate, disabled-by-default
@@ -201,6 +232,9 @@ flowchart LR
   determine --> decisions["One result for each claim"]
   decisions --> saved["job_lean_round_record (opt-in)"]
   saved -. "Settings of a later run" .-> models
+  decisions --> coverage["job_lean_coverage_indexing (opt-in)"]
+  models -. "Models and assumptions" .-> coverage
+  comparison -. "Model comparison" .-> coverage
   form --> fork
   isr --> rem["job_remediation_planning -> job_remediation_validation"]
   isr --> poc["job_poc_generation"]
@@ -214,6 +248,8 @@ flowchart LR
   gate --> dfr["job_detailed_finding_report"]
   fork -. "optional=True formal context" .-> rep
   fork -. "optional=True formal context" .-> dfr
+  coverage -. "Separate file, not in the report" .-> rep
+  coverage -. "Separate file, not in the report" .-> dfr
 ```
 
 - **Zero critical-path stall on indexing:** `job_lean_formalization` depends on `job_target_catalog`

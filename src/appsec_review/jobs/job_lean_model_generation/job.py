@@ -43,8 +43,9 @@ from appsec_review.lean.determination.model import LinkedLibrary, ModelManifest,
 from appsec_review.lean.determination.rounds import RoundItem
 from appsec_review.lean.determination.upkeep import plan_upkeep
 from appsec_review.lean.extract.boundary import blocking_functions, bounded_program
+from appsec_review.lean.extract.build_difference import COVERING, BuildComparison
 from appsec_review.lean.extract.capture import Capture, CaptureError
-from appsec_review.lean.extract.inventory import Origins, Program, build_inventory
+from appsec_review.lean.extract.inventory import Key, Origins, Program, build_inventory
 from appsec_review.lean.extract.library import LeanBuild, LeanBuildError, Library, support_modules
 from appsec_review.lean.extract.manifest import BlockingFunction, ModelPackage, Toolchain, build_manifest
 from appsec_review.lean.extract.returning import doubt
@@ -133,6 +134,7 @@ class _Profile:
     chain: Toolchain
     exceptions: Exceptions
     libraries: tuple[LinkedLibrary, ...]
+    comparison: BuildComparison
 
 
 @dataclass
@@ -275,7 +277,9 @@ class _Generation:
         self.attempt(f"finding the library files for build profile {name}", (),
                      lambda: libraries.extend(library_files(native, project, program, work / "libraries")))
         ready = _Profile(program, graph, origins, Toolchain(compiler, self.lean.tool, native.image),
-                         Exceptions(program, graph, origins), tuple(libraries))
+                         Exceptions(program, graph, origins), tuple(libraries),
+                         BuildComparison(project.commands, project.recorded,
+                                         lambda commands: native.front_end(project, commands, work / "as-built")))
         for contract in contracts:
             self.attempt(f"component {contract.contract_id}", [contract], partial(self.component, contract, ready))
 
@@ -339,26 +343,57 @@ class _Generation:
         """Generate the models and compile them. A function Lean rejects is listed as not modeled."""
         assert self.lean is not None
         library = Library(program.project, program.canonical)
+        different: dict[Key, str] = {}
 
         def make(moved: ComponentContract, **rejected: Mapping[str, str]) -> ModelPackage:
             return build_manifest(program, profile.graph, moved, profile.chain, profile.origins, f"manifest:{name}",
                                   library=library, blocking=blocking, exceptions=profile.exceptions,
-                                  libraries=profile.libraries, **rejected)
+                                  libraries=profile.libraries, different=different, **rejected)
 
         rebound = rebind_contract(contract, profile.graph, {})
         package = make(rebound.contract)
+        compared = {row.key for row in package.manifest.functions if row.modeled}
+        different.update(self.unlike_the_build(name, rebound.contract, package.manifest, program, profile))
+        if different:
+            package = make(rebound.contract)
         # Only the generator knows which library functions a model uses and which copy, so the contract is
         # pinned after it.
         pinned = rebind_contract(pin_descriptions(contract, package.manifest), profile.graph,
                                  outside_digests(package.manifest))
         if pinned.contract != rebound.contract:
             rebound, package = pinned, make(pinned.contract)
+        if new := sorted({row.key for row in package.manifest.functions if row.modeled} - compared):
+            raise ValueError(f"{new[0]} has a model that was not compared with the build")
         build = LeanBuild(self.lean.runner, self.tool_io / folder / "lean")
         build.add(package.modules)
         rejected = build.compile([*support_modules(), *package.modules])
         if broken := sorted(set(rejected) & set(support_modules())):
             raise ValueError(f"Lean rejects the support library: {broken[0]}: {rejected[broken[0]]}")
         return (make(rebound.contract, rejected=rejected) if rejected else package), rebound
+
+    def unlike_the_build(self, name: str, contract: ComponentContract, manifest: ModelManifest, program: Program,
+                         profile: _Profile) -> dict[Key, str]:
+        """The modeled functions for which the build has other code, unless a difference in the contract covers them."""
+        rows = {program.by_key[row.key]: row for row in manifest.functions if row.modeled}
+        found, paths = profile.comparison.functions(program, rows)
+        listed = [row for row in contract.differences if row.difference_id in COVERING]
+        unlisted: dict[Key, str] = {}
+        affected: dict[str, list[dict[str, Any]]] = {path: [] for path in paths}
+        for key, (path, text) in found.items():
+            row = rows[key]
+            # A path in a difference is one of the target, so code from elsewhere needs a difference for everything.
+            source = () if profile.graph.rows[row.key].outside else (row.source_path,)
+            covering = [item.difference_id for item in listed if item.affects((), source)]
+            affected[path].append({"function_id": row.function_id, "covered_by": covering})
+            if not covering:
+                unlisted[key] = f"{text} The contract lists no compiler or build difference that covers it."
+        names = {key[1] for key in found}
+        self.components[name]["compared_with_build"] = [
+            {"path": path, "same": file.same and not affected[path], "options": list(file.options),
+             "reason": file.reason, "functions": sorted(affected[path], key=lambda row: row["function_id"]),
+             "others": len(file.functions - names)}
+            for path in paths for file in [profile.comparison.files[path]]]
+        return unlisted
 
     def compare(self, contract: ComponentContract, manifest: ModelManifest,
                 graph: CallGraph) -> dict[str, Any] | None:
