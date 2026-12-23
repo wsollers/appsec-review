@@ -135,7 +135,7 @@ def test_what_was_found_about_a_description_reaches_the_next_comparison(tmp_path
     assert found.contradictions
     name = f"{round_folder(ONE.component)}/{sha(found.tests_id)}.json"
     made = saved(tmp_path, first_run(extra=((A.LEAN_DESCRIPTION_TESTS, name, json.dumps(found.to_dict()).encode()),)))
-    assert {row["contract"]: load_correspondence_part(Path(row["path"]), row["sha256"]).description_tests
+    assert {row["contract_id"]: load_correspondence_part(tmp_path / row["path"], row["sha256"]).description_tests
             for row in made.settings["previous_rounds"]} == {"packet": (found,), "serving": ()}
 
 
