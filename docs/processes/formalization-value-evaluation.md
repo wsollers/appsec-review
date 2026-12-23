@@ -1185,12 +1185,13 @@ for each finding.
     result confirms only a finding that reports one. Without the second one, a finding that reports only a memory
     error could be confirmed by a run that returned a wrong result without any memory error. The same check decides
     whether a broken variant fails as claimed, so refutations depend on it too.
+  - **Every run:** a higher limit on the number of assumptions. The format holds 1,024, and a contract that needs more
+    is refused as a whole. That affects ten Smoke C++ contracts and possibly some for DDNet. The contracts and their
+    functions stay as registered.
   - **Smoke C++:** the root project compiles the files of `app` and `gameserver` too, so the build plan leaves out
     their own projects. The Dockerfiles build exactly those two, with other macros and headers. With the fix, a
     refutation stays undecided, with a reason of its own, if the function's code differs between the builds or can't
     be compared.
-  - **Smoke C++:** the contract `smoke-udp-program` is refused as a whole, because it needs 1,085 assumptions and the
-    format holds 1,024. The limit is being raised. The contract and its functions stay as registered.
 - **The run must have reviewed the source the list is about.** The scorer refuses a run if none of the list's findings
   belongs to the source it reviewed. Such a run is no result, for the same reason as a run without contracts (below).
   Before a run counts, the evaluator also checks that it linked its source to the commit as `exact`. That covers the
@@ -1420,4 +1421,4 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
 | 2026-12-23 | At the coordinator's request: five more commits are required, and three more fixes that are still to come. Saving a round decides nothing, so it may be repeated if nothing was saved, as long as no job before it runs again. Before, the first attempt that ended counted even if it had saved nothing. Outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
 | 2026-12-23 | At the coordinator's request: every run needs one more fix that is still to come, so that a wrong result confirms only a finding that reports one. The plan now says the same for the native tests of every baseline. Labels, lists, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
 | 2026-12-23 | At the coordinator's request: the fix for characters of a `std::string` that were never set, and the four that DDNet's build needs, are published and are now required by commit. DDNet's full build with them is still to come and may need another one. Labels, lists, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
-| 2026-12-23 | At the coordinator's request: the fix that makes the limits on prompt and answer length reach the model is published and now required by commit. Every Smoke C++ run needs one more fix that is still to come, a higher limit on the number of assumptions in a contract. For DDNet, ESBMC now gets the build image's headers for every file, not only after a file failed, because the parallel job always did so. No DDNet session has started. Labels, lists, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
+| 2026-12-23 | At the coordinator's request: the fix that makes the limits on prompt and answer length reach the model is published and now required by commit. Every run needs one more fix that is still to come, a higher limit on the number of assumptions in a contract. For DDNet, ESBMC now gets the build image's headers for every file, not only after a file failed, because the parallel job always did so. No DDNet session has started. Labels, lists, outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |

@@ -152,16 +152,15 @@
     },
     {
       "commit": null,
-      "target": "appsec-review-smoke-cpp",
-      "still_missing": "the higher limit on the number of assumptions, without which the contract smoke-udp-program is refused"
-    },
-    {
-      "commit": null,
       "still_missing": "the record of the kind of failure given to a finding without a rule"
     },
     {
       "commit": null,
       "still_missing": "the fix so that a wrong result confirms only a finding that reports one"
+    },
+    {
+      "commit": null,
+      "still_missing": "the higher limit on the number of assumptions, without which large contracts are refused"
     }
   ],
   "exposures": [
