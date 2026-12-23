@@ -264,6 +264,11 @@ class Function:
             assert [row[:2] for row in rows] == [(n, lean_type(kind)) for n, kind in self.result.program.params], self.key
         return rows
 
+    @property
+    def returns(self) -> str:
+        """The Lean type of the result, whether or not there is a model yet."""
+        return lean_type(self.result.program.ret if isinstance(self.result, Translated) else scalar(self.code.ret))
+
 
 class Description:
     """Everything measured about one snapshot."""
@@ -818,6 +823,11 @@ def applies(patterns: str | list[str], function: Function) -> bool:
     return any(re.fullmatch(item, name) for item in ([patterns] if isinstance(patterns, str) else patterns))
 
 
+def class_name(function: Function) -> str:
+    """The class of a method, without template arguments."""
+    return plain_name(function.row.qualified_name).rpartition("::")[0].replace("::", ".")
+
+
 TEXTS = "{texts:}"
 
 
@@ -850,10 +860,23 @@ class ContractWriter:
         self.own = {row["id"] for row in own}
         self.users: dict[str, list[Function]] = {}
         self.formal: dict[str, set[str]] = {}
+        self.wordings: dict[str, dict[str, str]] = {}
+        self.sizes: dict[str, set[int]] = {}
+        for f in self.functions:
+            for name, _, parameter in f.parameters:
+                if name == "this_" and "dereferenceable" in parameter.attrs:
+                    self.sizes.setdefault(class_name(f), set()).add(parameter.attrs["dereferenceable"])
+        for row in own:  # a fact about `this` that no method needs in its own words
+            if "lean" in row:
+                term = expressions.condition(self.fill(row["lean"]), expressions.Scope((("this_", "Ptr"),)))
+                self.formal[row["id"]] = {expressions.show(term)}
 
     def condition(self, function: Function, key: str, text: str, lean: str,
-                  assumptions: str | list[str]) -> dict[str, Any]:
-        """One precondition, read against the function's parameters."""
+                  assumptions: str | list[str], wording: bool = False, confirms_only: bool = False) -> dict[str, Any]:
+        """One precondition, read against the function's parameters.
+
+        A `wording` says a fact in the words of this function. The fact itself has another expression.
+        """
         name, names = function.row.qualified_name, [assumptions] if isinstance(assumptions, str) else assumptions
         try:
             term = expressions.condition(self.fill(lean), expressions.Scope(tuple(row[:2] for row in function.parameters)))
@@ -862,13 +885,15 @@ class ContractWriter:
         for item in names:
             if item not in self.known:
                 raise SystemExit(f"{name} needs the unknown assumption {item}")
-            if not self.known[item].get("ambient"):
+            if wording and "state" in self.known[item]:
+                self.wordings.setdefault(item, {})[function.row.key] = expressions.show(term)
+            elif not self.known[item].get("ambient"):
                 self.formal.setdefault(item, set()).add(expressions.show(term))
             users = self.users.setdefault(item, [])
             if function not in users:
                 users.append(function)
         return {"precondition_id": key, "statement": " ".join(text.split()), "lean_expr": expressions.show(term),
-                "assumption_ids": names}
+                "assumption_ids": names, **({"confirms_only": True} if confirms_only else {})}
 
     def fill(self, text: str) -> str:
         return expand(text, self.component["macros"], self.d.members)
@@ -876,12 +901,13 @@ class ContractWriter:
     def objects(self, function: Function) -> Iterator[dict[str, Any]]:
         """Pointers that C++ itself requires to refer to a live object: ``this``, references and structures by value.
 
-        There is one assumption for each class and for each kind of reference argument. A structure passed by
-        value gets one for each class and argument, because the condition also names the object.
+        There is one assumption for each class and for each kind of reference argument. A class template whose
+        instances differ in size gets one for each size. A structure passed by value gets one for each class and
+        argument, because the condition also names the object.
         """
         unit, symbol = self.d.program.by_key[function.row.key]
         module = self.d.program.project.units[unit].module
-        owner = plain_name(function.row.qualified_name).rpartition("::")[0].replace("::", ".")
+        owner = class_name(function)
         own = next((parameter.attrs.get("dereferenceable") for name, _, parameter in function.parameters if name == "this_"), None)
         # A structure passed by value can take two compiled parameters.
         declared = list(dict.fromkeys((parameter.name or "").partition(".coerce")[0]
@@ -902,7 +928,7 @@ class ContractWriter:
                     about = (f"An inner function of {owner} is only called while the object with its captured variables is "
                              f"alive. The object has {what}.")
                 else:
-                    key = f"OBJECT-{owner}"
+                    key = f"OBJECT-{owner}" + f"-{size}" * (len(self.sizes[owner]) > 1)
                     about = (f"A {owner} method is only called on a live object of that class. The object has {what}, and it "
                              "stays alive until the method returns. It may be written unless the method is const.")
             else:
@@ -938,8 +964,8 @@ class ContractWriter:
         rows = list(self.objects(function))
         for item in self.component.get("require", ()):
             if applies(item["of"], function) and item.get("with", "") in ("", *(p[0] for p in function.parameters)):
-                row = self.condition(function, item["id"], item["text"], item["lean"], item["assumption"])
-                rows.append({**row, "confirms_only": True} if item.get("confirms_only") else row)
+                rows.append(self.condition(function, item["id"], item["text"], item["lean"], item["assumption"],
+                                           item.get("wording", False), item.get("confirms_only", False)))
         return rows
 
     def describes(self, item: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -977,7 +1003,7 @@ class ContractWriter:
         used = {*self.users, *self.own}
         out = []
         for key, item in self.known.items():
-            formal = item.get("lean") or (self.formal_text(key, item) if key in used else None)
+            formal = self.formal_text(key, item) if key in used else item.get("lean")
             if formal or key in used or item.get("ends"):
                 out.append({
                     "assumption_id": key, "kind": item["kind"],
@@ -989,25 +1015,57 @@ class ContractWriter:
                     "keepers": self.keepers(item)})
         return out
 
-    def keepers(self, item: Mapping[str, Any]) -> dict[str, list[str]] | None:
+    def keepers(self, item: Mapping[str, Any]) -> dict[str, list[Any]] | None:
         """For a fact that a class keeps itself: which of its functions make it true, keep it and end it.
 
-        `established` names the functions that make it true. Every other constructor or destructor ends
-        it, and every other member keeps it. The classes are those named in `state`. `classes` names them
-        instead when others matter too: a subclass, or a class whose functions reach the state from outside.
+        `established` names the functions that make it true, `ended` those that end it, and `kept` functions
+        outside the classes that keep it. Every other constructor or destructor ends it, and every other member
+        keeps it. The classes are those named in `state`. `classes` names them instead when others matter: a
+        subclass, a class whose functions reach the state from outside, or none. A name without template
+        arguments stands for every instance.
+
+        `wordings` says the fact in the words of other functions, as pairs of a name pattern and an expression.
+        They are no preconditions. One for a function that makes the fact true may name its `result`.
         """
         if "state" not in item:
             return None
-        classes = sorted(item.get("classes") or {name.rpartition(".")[0] for name in item["state"]})
-        rows: dict[str, list[str]] = {"classes": classes, "established_by": [], "kept_by": [], "ended_by": [],
-                                     "wordings": []}
+        named = {name: part for part, key in (("established_by", "established"), ("kept_by", "kept"), ("ended_by", "ended"))
+                 for name in item.get(key, ())}
+        names = {str(f.row.qualified_name) for f in self.functions}
+        if unknown := set(named) - names - {plain_name(name) for name in names}:
+            raise SystemExit(f"{item['id']} names functions that {self.component['id']} does not have: {sorted(unknown)}")
+        given = item["classes"] if "classes" in item else {name.rpartition(".")[0] for name in item["state"]}
+        own = {split_name(name)[0] for name in names}
+        classes = sorted({part for name in given for part in ([row for row in own if plain_name(row) == name] or [name])})
+        rows: dict[str, list[Any]] = {"classes": classes, "established_by": [], "kept_by": [], "ended_by": [],
+                                      "wordings": []}
+        used = set()
         for f in self.functions:
             name = str(f.row.qualified_name)
-            if split_name(name)[0] in classes:
-                part = ("established_by" if name in item["established"]
-                        else "ended_by" if constructed_class(name) else "kept_by")
-                rows[part].append(contract_function(f.row, f.role).function_id)
+            part = named.get(name) or named.get(plain_name(name))
+            if part or split_name(name)[0] in classes:
+                key = contract_function(f.row, f.role).function_id
+                part = part or ("ended_by" if constructed_class(name) else "kept_by")
+                rows[part].append(key)
+                texts = {self.wordings.get(item["id"], {}).get(f.row.key)} - {None}
+                for pattern, text in item.get("wordings", ()):
+                    if part != "ended_by" and applies(pattern, f):
+                        used.add(pattern)
+                        texts.add(self.wording(f, item["id"], text, part == "established_by"))
+                if len(texts) > 1:
+                    raise SystemExit(f"{item['id']} has more than one wording for {name}: {sorted(texts)}")
+                rows["wordings"] += [{"function_id": key, "lean_expr": text} for text in texts]
+        if unused := {pattern for pattern, _ in item.get("wordings", ())} - used:
+            raise SystemExit(f"{item['id']} has wordings for functions that neither make nor keep it: {sorted(unused)}")
         return rows
+
+    def wording(self, function: Function, key: str, text: str, established: bool) -> str:
+        """A fact in the words of one function, which may name its result if it makes the fact true."""
+        scope = expressions.Scope(tuple(row[:2] for row in function.parameters), function.returns if established else None)
+        try:
+            return expressions.show(expressions.condition(self.fill(text), scope), not established)
+        except expressions.ExpressionError as error:
+            raise SystemExit(f"{key} in the words of {function.row.qualified_name}: {error}") from error
 
     def outside(self) -> Iterator[dict[str, Any]]:
         """The assumptions about the outside functions that the component reaches.
