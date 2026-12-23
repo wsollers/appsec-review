@@ -33,14 +33,14 @@ from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
 import re
 
-from .expressions import BEFORE, FACTS, KEYWORDS, ExpressionError, Fact, Parser, Scope, Sort, Term, implies, lean, negated, say, show, value_types
+from .expressions import BEFORE, FACTS, IS_SET, KEYWORDS, ExpressionError, Fact, Parser, Scope, Sort, Term, implies, lean, negated, say, show, value_types
 from .libraries import LibraryQuestion, LibraryTerms, LibraryType, LibraryUse, TypeSize
 from .vocabulary import AnswerKind, TypeForm
 
 C, N, P = Sort.CONDITION, Sort.NUMBER, Sort.POINTER
 _OBJECTS = "CxxObjects"
 _NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
-_TAKEN = frozenset({*FACTS, *KEYWORDS, "every", "total", "chained", "if", "format"})
+_TAKEN = frozenset({*FACTS, *KEYWORDS, IS_SET, "every", "total", "chained", "if", "format"})
 _OWN = ("at", "inside", "apart", "distinct", "text", "c_text", "has_text", "has_c_text", "string", "size", "each")
 # The one type of objects that every library has. The compiled code of the target lays it out in this way.
 _STRING = TypeSize("string", 32, 8)

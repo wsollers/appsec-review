@@ -72,6 +72,7 @@ from .expressions import (
     amount,
     at_least_one,
     at_most,
+    called,
     conclusions,
     condition,
     decidable_by,
@@ -79,15 +80,20 @@ from .expressions import (
     glossary,
     has_input,
     has_output,
+    held_size,
     implies,
     indices,
     is_long,
     lean_condition,
+    member_reads,
     negated,
+    not_in,
     openings,
+    reads_memory,
     reads_memory_after,
     required_each,
     say,
+    set_in_result,
     show,
     situations,
     truth,
@@ -343,7 +349,8 @@ def read_versions(chosen: Property, function: ModelFunction, contract: Component
     for row in others:
         try:
             found = read(row)
-            if (asked(found), found.parameters, found.result) != (asked(first), first.parameters, first.result):
+            if (asked(found), found.parameters, found.result, found.function.registers) != (
+                    asked(first), first.parameters, first.result, first.function.registers):
                 raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
                                   "its parameters or its result differ, so the property means something else there")
         except NotRendered as error:
@@ -416,8 +423,8 @@ def read_question(chosen: Property, function: ModelFunction, contract: Component
         known = (*parameters, (named, "Ptr"))
     try:
         libraries = described_libraries(contract.libraries)
-        own, before, after = (scope_with(libraries, *row, variables=variables, functions=manifest.function_names)
-                              for row in ((parameters,), (known,), (known, result)))
+        own, before, after = (scope_with(libraries, *row, variables=variables, functions=manifest.function_names,
+                                         registers=function.registers) for row in ((parameters,), (known,), (known, result)))
     except ExpressionError as error:
         raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE, str(error)) from error
     scoped = contract.function(function.function_id)
@@ -498,10 +505,15 @@ def _signature(function: ModelFunction,
     if len(set(names)) != len(names) or any(_NAME.fullmatch(name) is None for name in names):
         raise broken("has parameter names that Lean cannot use")
     try:
-        if any(len(value_types(kind)) != 1 for _, kind in parameters):
+        plain = []
+        for name, kind in (*parameters, (None, function.result_type or "")):
+            if (size := held_size(kind)) is None:
+                plain.append((name, value_types(kind)))
+            elif [row.size for row in function.registers if row.parameter == name] != [size]:
+                raise ExpressionError(f"it does not say which members {name or 'the result'} has in its register")
+        if any(len(kinds) != 1 for name, kinds in plain if name is not None):
             raise ExpressionError("a parameter has no single value")
-        value_types(function.result_type or "")
-        if DOUBLE in (*(kind for _, kind in parameters), *value_types(function.result_type or "")):
+        if any(DOUBLE in kinds for _, kinds in plain):
             raise ExpressionError(f"values of type CxxModel.{DOUBLE} are not supported")
     except ExpressionError as error:
         raise broken(f"cannot be used: {error}") from error
@@ -865,7 +877,7 @@ def _definitions(question: Question, name: str) -> tuple[str, ...]:
 
 
 def _ptr(kind: str) -> str:
-    return re.sub(r"\bPtr\b", POINTER, kind)
+    return re.sub(r"\bHeld\b", "CxxModel.Held", re.sub(r"\bPtr\b", POINTER, kind))
 
 
 def _lean_type(kind: str) -> str:
@@ -1114,8 +1126,9 @@ def _claimed(question: Question, proposition: FrozenProposition, claim: Claim,
         if question.stops:
             yield from _when_not_returned(question, "the program stops")
         if defined(claimed) is not None:
-            yield ("If a number or pointer this reads from memory is missing, uninitialized or partial, the claim "
-                   "is false.")
+            yield from _may_be_missing(
+                claimed, "If a number or pointer this reads from memory is missing, uninitialized or partial, the claim "
+                "is false.", "If a member this reads was never set, or holds a part of a pointer, the claim is false.")
     shown = [_FAULTS[row] for row in proposition.claimed_error_kinds]
     shown += [_ENDINGS[row] for row in proposition.claimed_endings]
     missing = "the property above being false" if claimed is not None else ""
@@ -1132,6 +1145,24 @@ def _claimed(question: Question, proposition: FrozenProposition, claim: Claim,
         yield f"The finding names no failure. This one was chosen for it: {proposition.mapping.derived_failure}"
     for (name, kind), row in zip(question.parameters, question.inputs):
         yield f"Input {name}: any value of type {row.source_type} ({kind} in the model), unless restricted below."
+    for layout in function.registers:
+        who = "The result" if layout.parameter is None else f"Input {layout.parameter}"
+        members = _and(f"{called(row, layout)} ({row.source_type}, {row.size} byte{'s' * (row.size != 1)}"
+                       f"{', a part of a union' if row.variant else ''})" for row in layout.members)
+        yield (f"{who} is a structure in a register of {layout.size} bytes with the member{'s' * (len(layout.members) > 1)} "
+               f"{members}. A member can be without a value, because it was never set, "
+               + ("wherever nothing above says that it has one." if layout.parameter is None else
+                  "wherever no precondition rules it out.")
+               + " The bytes between and after the members never have one, so a use of them is an error in the model.")
+
+
+def _may_be_missing(term: Term, memory: str, members: str) -> Iterator[str]:
+    """The sentences that fit what the term reads and what need not be there."""
+    read = member_reads(term)
+    if reads_memory(term) or not read:
+        yield memory
+    if read:
+        yield members
 
 
 def _when_not_returned(question: Question, when: str) -> Iterator[str]:
@@ -1157,7 +1188,9 @@ def _assumed(question: Question, proposition: FrozenProposition, contract: Compo
     for number, (row, term) in enumerate(question.preconditions, 1):
         exact = (f"{say(term)}. In the exact notation: {show(term)}" if term is not None else
                  "every request for memory made during the call succeeds")
-        extra = " Inputs for which something it reads or measures in memory is not there are left out too." if (
+        extra = "".join(_may_be_missing(
+            term, " Inputs for which something it reads or measures in memory is not there are left out too.",
+            " Inputs for which a member it reads has no value are left out too.")) if (
             term is not None and defined(term) is not None) else ""
         yield (f"Precondition {number}, which its author describes as \"{row.statement}\", is used as: "
                f"{exact}.{extra} It rests on {', '.join(sorted(names[item] for item in row.assumption_ids))}.")
@@ -1287,11 +1320,20 @@ def _handed_on(question: Question) -> Iterator[str]:
         return
     named = question.claimed is not None and any(
         row.op == "fact" and row.name == "initialized" and not row.before for row in question.claimed.walk())
+    said = None if question.claimed is None else set_in_result(question.claimed)
+    named = [*["the bytes that the property calls initialized"] * named,
+             *["the members of the result that it says have a value"] * (said is not None)]
     yield (f"Whether the call hands data that was never set to its caller, through {_or(ways).removeprefix(' or ')}"
-           f"{', except for the bytes that the property calls initialized' if named else ''}. The model reports such "
+           f"{f', except for {_and(named)}' if named else ''}. The model reports such "
            "data only where it is used, not where it is copied, and it counts bytes that an earlier use left there as "
            f"set. So the statement does not answer a finding about {'other bytes' if named else 'that'}, whatever words "
            "the finding uses.")
+    for layout in question.function.registers if said is not None else ():
+        for union in (False, True):
+            if layout.parameter is None and (left := [called(row, layout) for row in layout.members
+                                                      if row.variant == union and not_in(row, said)]):
+                yield (f"Whether {_and(left)} of the result {'has' if len(left) == 1 else 'have'} a value. Nothing is claimed "
+                       "about that" + (", because a part of a union that is not in use has none." if union else "."))
     given = {name for name, _ in question.ways_out}
     if inputs := [name for name, kind in question.parameters if kind == "Ptr" and name not in given]:
         yield (f"Whether the call changes what {_and(inputs)} points to. The source only lets it read there, so it is "
@@ -1314,6 +1356,8 @@ def _warnings(question: Question, proposition: FrozenProposition, unset: bool, l
               manifest: ModelManifest) -> Iterator[str]:
     claimed = question.claimed
     sources = {row.name: row.source_type for row in question.inputs}
+    sources |= {f"{layout.parameter or 'result'}.{row.name}": row.source_type
+                for layout in question.function.registers for row in layout.members}
     terms = [*question.allowed, *(term for _, term in question.terms)]
     read = dict.fromkeys(item for term in terms for item in term.walk() if item.op in ("signed", "unsigned"))
     results = sorted({f"{show(row.args[0])} as {row.op}" for row in read if row.args[0].op == "result"})
@@ -1324,10 +1368,11 @@ def _warnings(question: Question, proposition: FrozenProposition, unset: bool, l
         inner = row.args[0]
         if inner.op == "result":
             continue
-        source = sources[inner.name]
+        name = inner.name if inner.op == "parameter" else show(inner)
+        source = sources[name]
         actual = "unsigned" if _UNSIGNED.search(source) else "signed" if _SIGNED.search(source) else None
         if actual is not None and actual != row.op:
-            yield f"{inner.name} is {actual} in the source ({source}) but is read as {row.op}."
+            yield f"{name} is {actual} in the source ({source}) but is read as {row.op}."
     for term in question.allowed:
         for row in conclusions(term):
             if row.op == "=" and any(side.op == "number" for side in row.args) and any(
