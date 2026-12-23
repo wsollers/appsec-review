@@ -436,8 +436,8 @@ It contains, in plain language:
   function symbols, guard dispositions or entry-to-sink edges**. Those entries explicitly say
   “not established in accepted evidence.” Citation order and the legacy timeline never become
   execution order. Counted citations, analyst-assessed/noncounted evidence, assumed prerequisites
-  and unknown transitions remain distinct. Conditional CBMC witnesses are not promoted to external
-  reachability or exploitability proof;
+  and unknown transitions remain distinct. Conditional ESBMC and CBMC witnesses are not promoted to
+  external reachability or exploitability proof;
 - CWE IDs only from the accepted mechanism mapping; absent taxonomy names are explicit. The
   current accepted contract carries no verified affected-version/advisory CVE linkage, supported
   CVSS version/vector/provenance, or date-pinned FIRST EPSS input: those panels are **N/A with

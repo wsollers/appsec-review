@@ -574,14 +574,15 @@ def _stat_sig(p: str | None):
 
 def _fast_load_config(path="appsec-review.toml", *, overlay=None, profile=None,
                       compiler_target=None, collection_only=False, no_build=False,
-                      cbmc=None, host_pins=None, _snapshot=None, _use_cbmc_env=True):
+                      cbmc=None, esbmc=None, host_pins=None, _snapshot=None, _use_cbmc_env=True):
     if (overlay is not None or profile is not None or compiler_target is not None
-            or collection_only or no_build or cbmc is not None or not _use_cbmc_env
+            or collection_only or no_build or cbmc is not None
+            or esbmc is not None or not _use_cbmc_env
             or host_pins is not None or _snapshot is not None):
         return _orig_load_config(
             path, overlay=overlay, profile=profile,
             compiler_target=compiler_target, collection_only=collection_only,
-            no_build=no_build, cbmc=cbmc, host_pins=host_pins,
+            no_build=no_build, cbmc=cbmc, esbmc=esbmc, host_pins=host_pins,
             _snapshot=_snapshot, _use_cbmc_env=_use_cbmc_env,
         )
     try:

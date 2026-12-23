@@ -524,10 +524,11 @@ def test_real_executor_keeps_isolation_and_reuses_goto_read_only(tmp_path, monke
 
 
 def runtime_fixture(tmp_path, *, responses=None, planning_gap=False, no_work=False, discovery_response=None,
-                    clang_findings=None):
-    """Publish inert upstream evidence through the real runner; fake only the CBMC container."""
+                    clang_findings=None, checker="cbmc", executor_factory=None):
+    """Publish inert upstream evidence through the real runner; fake only the checker's container."""
+    from importlib import import_module
+
     from appsec_review.config import load_config
-    from appsec_review.jobs.job_cbmc_analysis.job import build_job
     from appsec_review.jobs.artifacts import (
         CLANG_STATIC_OBSERVATIONS, CLANG_STATIC_SCOPE_COVERAGE, CLANG_STATIC_SUMMARY,
         CPP_CASE_MATERIAL, CPP_PLAN_AND_SUMMARY, STATIC_TOOL_OBSERVATIONS,
@@ -543,7 +544,8 @@ def runtime_fixture(tmp_path, *, responses=None, planning_gap=False, no_work=Fal
     from tests.release_support import write_release
 
     scope, _, _ = fixture(tmp_path)
-    write_release(tmp_path, ("job_cpp_compiled_analysis", "job_evidence_collection", "job_cbmc_analysis",
+    job_id = f"job_{checker}_analysis"
+    write_release(tmp_path, ("job_cpp_compiled_analysis", "job_evidence_collection", job_id,
                             "job_clang_static_analysis"))
     config_path = tmp_path / "appsec-review.toml"
     config_path.write_text(
@@ -557,11 +559,11 @@ def runtime_fixture(tmp_path, *, responses=None, planning_gap=False, no_work=Fal
         '[jobs.job_clang_static_analysis]\nname = "fixture_clang"\n'
         '[jobs.job_clang_static_analysis.steps.analyze]\n'
         '[jobs.job_clang_static_analysis.steps.acceptance]\n'
-        '[jobs.job_cbmc_analysis]\nname = "cbmc_analysis"\n'
-        f'[jobs.job_cbmc_analysis.settings]\nenabled = true\ntag = "{settings().tag}"\n'
-        '[jobs.job_cbmc_analysis.steps.load.tasks.accepted_inputs]\n'
-        '[jobs.job_cbmc_analysis.steps.analyze.tasks.bounded_checks]\n'
-        '[jobs.job_cbmc_analysis.steps.acceptance.tasks.publish_handoff]\n')
+        f'[jobs.{job_id}]\nname = "{checker}_analysis"\n[jobs.{job_id}.settings]\nenabled = true\n'
+        + (f'tag = "{settings().tag}"\n' if checker == "cbmc" else "")
+        + f'[jobs.{job_id}.steps.load.tasks.accepted_inputs]\n'
+        f'[jobs.{job_id}.steps.analyze.tasks.bounded_checks]\n'
+        f'[jobs.{job_id}.steps.acceptance.tasks.publish_handoff]\n')
     pins = write_host_pins(tmp_path / "host-pins.toml", images={settings().tag: IMAGE})
     config = load_config(config_path, host_pins=pins)
     runner = JobRunner(config)
@@ -629,7 +631,9 @@ def runtime_fixture(tmp_path, *, responses=None, planning_gap=False, no_work=Fal
                produces=(STATIC_TOOL_OBSERVATIONS,))
     accepted_sast = runner.run(sast, run_id=run_id, target_root=scope.case_root, source_fingerprint="f" * 64)
     run_root = config.runtime.runs_dir / run_id
-    executor = FakeExecutor(run_root, responses, discovery_response=discovery_response)
+    executor = (executor_factory(run_root) if executor_factory is not None
+                else FakeExecutor(run_root, responses, discovery_response=discovery_response))
+    build_job = import_module(f"appsec_review.jobs.{job_id}.job").build_job
     job = build_job(executor_factory=lambda *_: executor)
     for stub_id in ("job_target_catalog", "job_codeql_analysis"):
         runner.run(Job(stub_id, "fixture", lambda _: {}, units=(Unit("noop", lambda _: {}),)),

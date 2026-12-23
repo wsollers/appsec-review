@@ -3,13 +3,13 @@ title: "Job-local operational tuning"
 kind: "operations"
 subsystem: "runtime interchange"
 status: "current"
-jobs: ["job_artifact_indexing", "job_artifact_security_analysis", "job_binary_evidence_indexing", "job_build_environment_analysis", "job_build_iteration", "job_cbmc_analysis", "job_change_context_analysis", "job_ci_configuration_analysis", "job_clang_static_analysis", "job_code_graph_index", "job_codeql_analysis", "job_cpg_analysis", "job_cpp_compiled_analysis", "job_cpp_symbol_index", "job_debug_symbol_indexing", "job_dependency_intelligence", "job_document_issue_analysis", "job_dossier_publication", "job_evidence_collection", "job_final_publication_gate", "job_final_report_publication", "job_image_pin_verification", "job_inference_security_review", "job_language_build", "job_model_connectivity", "job_openvex_export", "job_owasp_control_assessment", "job_poc_generation", "job_post_build_security_assessment", "job_profile_data", "job_project_build", "job_remediation_planning", "job_remediation_validation", "job_review_data_indexing", "job_review_intake", "job_review_package_assembly", "job_review_prioritization", "job_sanitizer_build", "job_security_tagging", "job_source_history_analysis", "job_svf_alias_analysis", "job_target_acquisition", "job_target_analysis_plan", "job_target_catalog", "job_test_coverage", "job_third_party_data_sync", "job_threat_model_generation", "job_tree_sitter_ast"]
+jobs: ["job_artifact_indexing", "job_artifact_security_analysis", "job_binary_evidence_indexing", "job_build_environment_analysis", "job_build_iteration", "job_cbmc_analysis", "job_change_context_analysis", "job_ci_configuration_analysis", "job_clang_static_analysis", "job_code_graph_index", "job_codeql_analysis", "job_cpg_analysis", "job_cpp_compiled_analysis", "job_cpp_symbol_index", "job_debug_symbol_indexing", "job_dependency_intelligence", "job_document_issue_analysis", "job_dossier_publication", "job_esbmc_analysis", "job_evidence_collection", "job_final_publication_gate", "job_final_report_publication", "job_image_pin_verification", "job_inference_security_review", "job_language_build", "job_model_connectivity", "job_openvex_export", "job_owasp_control_assessment", "job_poc_generation", "job_post_build_security_assessment", "job_profile_data", "job_project_build", "job_remediation_planning", "job_remediation_validation", "job_review_data_indexing", "job_review_intake", "job_review_package_assembly", "job_review_prioritization", "job_sanitizer_build", "job_security_tagging", "job_source_history_analysis", "job_svf_alias_analysis", "job_target_acquisition", "job_target_analysis_plan", "job_target_catalog", "job_test_coverage", "job_third_party_data_sync", "job_threat_model_generation", "job_tree_sitter_ast"]
 last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 # All-job operational tuning
 
-Every configured job is accounted for below. Forty-six have exact declared local or
-inherited controls; two expose no independent mutable job setting. This is not
+Forty-eight jobs below have exact declared local or inherited controls; two expose no
+independent mutable job setting. This is not
 blanket compatibility for every field in those jobs.
 
 The authoritative declarations are in
@@ -48,6 +48,7 @@ not override the settings or prove that worker grants, models and budgets were t
 | `job_dependency_intelligence` | 44 | [dependency-intelligence](dependency-intelligence.md#tuning-and-whole-job-recovery-job_dependency_intelligence) |
 | `job_document_issue_analysis` | 7 | [document-issue-analysis](document-issue-analysis.md#tuning-and-whole-job-recovery-job_document_issue_analysis) |
 | `job_dossier_publication` | 9 | [dossier-publication](dossier-publication.md#tuning-and-whole-job-recovery-job_dossier_publication) |
+| `job_esbmc_analysis` | 18 | [job_esbmc_analysis](job_esbmc_analysis.md#tuning-and-whole-job-recovery-job_esbmc_analysis) |
 | `job_evidence_collection` | 4 | [static-analysis](static-analysis.md#tuning-and-whole-job-recovery-job_evidence_collection) |
 | `job_final_publication_gate` | 1 | [final-report](final-report.md#tuning-and-whole-job-recovery-job_final_publication_gate) |
 | `job_final_report_publication` | 7 | [final-report](final-report.md#tuning-and-whole-job-recovery-job_final_report_publication) |
@@ -112,7 +113,7 @@ profile/overlay bytes, digests and the original snapshot are preserved.
   ordinary resource ceilings. Capture mode/backend/env collection/retention likewise
   remain material or authority settings.
 * Archive expansion/ratio/member/depth admission remains a decompression safety boundary.
-  CBMC unwind limits, SVF field abstraction, graph path/guard traversal, CodeQL seed/query
+  CBMC and ESBMC input and unwind limits, SVF field abstraction, graph path/guard traversal, CodeQL seed/query
   selection, required PoC forms and sandbox grants, scoring thresholds, freshness rules,
   participant composition and stable package partition identities retain their specific
   material meanings, as detailed on the job pages.
