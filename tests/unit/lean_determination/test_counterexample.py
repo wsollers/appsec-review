@@ -810,6 +810,12 @@ def test_an_object_that_the_function_does_not_receive_comes_before_the_variables
     assert case.args == [("p", 1, 2), ("i", 1, 0), ("p", 0, 0)] and case.buffers[0].links == {0: (1, 4)}
 
 
+def test_a_number_belongs_to_the_parameters_of_its_own_part_of_a_condition() -> None:
+    statement = Scene.of("n.toNat = 300 /\\ (cap.toNat = 700 -> readable(out, 5000))").statement(NO_UB)
+    _, n, out, cap = map(set, C.numbers(Entry("parse", (UNIT, "parse"), statement)))
+    assert [{300, 700, 5000} & found for found in (n, cap, out)] == [{300}, {700}, {5000}]
+
+
 def test_a_version_uses_the_numbers_of_its_own_conditions() -> None:
     statement = Scene.of("n.toNat = 300").compiled_twice(needs=("n.toNat = 900",)).statement(NO_UB)
     row = Entry("parse", (UNIT, "parse"), statement)

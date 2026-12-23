@@ -641,7 +641,7 @@ def numbers(start: Entry) -> tuple[tuple[int, ...], ...]:
     text = stated.text_of(start.statement, start.space)
     binders = re.search(r"^def Allowed \(\S+ : \S+\)(.*) : Prop :=$", text, re.M)
     near: dict[str, set[int]] = {name: set() for name in re.findall(r"\((\S+) : ", binders[1] if binders else "")}
-    for part in re.split("[???\n]", text):
+    for part in re.split("[\u2227\u2228\u2192\n]", text):
         found = set(map(int, re.findall(r"\((-?\d+) : Int\)", part)))
         for name in near.keys() & set(re.findall(r"[^\s()]+", part)):
             near[name] |= found
