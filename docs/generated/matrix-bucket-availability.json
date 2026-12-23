@@ -933,6 +933,11 @@
           "codeql_plan_and_summary",
           "codeql_predecessor_import",
           "corroborated_sast_evidence",
+          "esbmc_coverage",
+          "esbmc_plan",
+          "esbmc_raw",
+          "esbmc_results",
+          "esbmc_summary",
           "infer_observations",
           "lean_claim_intake",
           "lean_claim_set",
@@ -1007,6 +1012,7 @@
           "job_clang_static_analysis",
           "job_codeql_analysis",
           "job_cpp_compiled_analysis",
+          "job_esbmc_analysis",
           "job_evidence_collection",
           "job_lean_claim_intake",
           "job_lean_correspondence",
@@ -12039,6 +12045,287 @@
       "stage": "indexed",
       "store": "retrieval",
       "target_access": "checkout"
+    },
+    {
+      "access": "indexed_evidence",
+      "authority": "producer_evidence",
+      "bucket": "scanner_observations",
+      "dataset": "esbmc_coverage",
+      "description": "Retrieval index shard of ESBMC bounded verification coverage.",
+      "family": "scanner_findings",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": true,
+      "mcp_tools": {
+        "basis": "coverage index=observations",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage"
+        ]
+      },
+      "producer": "job_esbmc_analysis",
+      "producer_languages": {
+        "basis": "job_esbmc_analysis: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.indexes",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "observations"
+        ]
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer",
+          "hypothesis_hunter"
+        ]
+      },
+      "schema": "appsec-review/retrieval-index/2",
+      "sensitivity": "internal",
+      "source": "docs/generated/inventory.json: jobs.job_esbmc_analysis.datasets",
+      "stage": "indexed",
+      "store": "retrieval",
+      "target_access": "accepted_evidence"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "producer_evidence",
+      "bucket": "scanner_observations",
+      "dataset": "esbmc_plan",
+      "description": "Selected scanner findings and the source units ESBMC will check.",
+      "family": "scanner_findings",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": true,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_esbmc_analysis",
+      "producer_languages": {
+        "basis": "job_esbmc_analysis: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=artifact_only; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/esbmc-plan/1",
+      "sensitivity": "internal",
+      "source": "docs/generated/inventory.json: jobs.job_esbmc_analysis.datasets",
+      "stage": "artifact_only",
+      "store": "retrieval",
+      "target_access": "accepted_evidence"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "producer_evidence",
+      "bucket": "scanner_observations",
+      "dataset": "esbmc_raw",
+      "description": "Generated ESBMC harnesses and raw checker output.",
+      "family": "scanner_findings",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": true,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_esbmc_analysis",
+      "producer_languages": {
+        "basis": "job_esbmc_analysis: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=protected; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "application/octet-stream",
+      "sensitivity": "sensitive",
+      "source": "docs/generated/inventory.json: jobs.job_esbmc_analysis.datasets",
+      "stage": "protected",
+      "store": "retrieval",
+      "target_access": "accepted_evidence"
+    },
+    {
+      "access": "indexed_evidence",
+      "authority": "producer_evidence",
+      "bucket": "scanner_observations",
+      "dataset": "esbmc_results",
+      "description": "Retrieval index shard of bounded ESBMC results, each with its limits and gaps.",
+      "family": "scanner_findings",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": true,
+      "mcp_tools": {
+        "basis": "find/search index=observations; review-package bounded_analysis context",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "find",
+          "search"
+        ]
+      },
+      "producer": "job_esbmc_analysis",
+      "producer_languages": {
+        "basis": "job_esbmc_analysis: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.indexes",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "observations"
+        ]
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "adjudication_judge",
+          "attack_chain_analyst",
+          "blue_team_refuter",
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer",
+          "hypothesis_hunter",
+          "independent_verifier",
+          "poc_designer",
+          "red_team_analyst"
+        ]
+      },
+      "schema": "appsec-review/retrieval-index/2",
+      "sensitivity": "internal",
+      "source": "docs/generated/inventory.json: jobs.job_esbmc_analysis.datasets",
+      "stage": "indexed",
+      "store": "retrieval",
+      "target_access": "accepted_evidence"
+    },
+    {
+      "access": "sanitized_metadata_only",
+      "authority": "producer_evidence",
+      "bucket": "scanner_observations",
+      "dataset": "esbmc_summary",
+      "description": "ESBMC bounded model checking summary.",
+      "family": "scanner_findings",
+      "gap": [
+        "T-157"
+      ],
+      "job_enabled": true,
+      "mcp_tools": {
+        "basis": "query_dataset_inventory (sanitized identity, hash, status and coverage only)",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "coverage",
+          "query_dataset_inventory"
+        ]
+      },
+      "producer": "job_esbmc_analysis",
+      "producer_languages": {
+        "basis": "job_esbmc_analysis: no explicit producer-language declaration in the inventory",
+        "gaps": [
+          "T-157"
+        ],
+        "state": "gap",
+        "values": []
+      },
+      "retrieval_indexes": {
+        "basis": "typed DatasetDeclaration.disposition=artifact_only; no payload index is declared",
+        "gaps": [],
+        "state": "not_applicable",
+        "values": []
+      },
+      "review_roles": {
+        "basis": "pipeline/guidance/registry.json role tools and src/appsec_review/review/capability.py; static eligibility only, requiring a run/package-scoped grant",
+        "gaps": [],
+        "state": "declared",
+        "values": [
+          "club_blue_challenger",
+          "club_inside_out_reviewer",
+          "club_outside_in_reviewer",
+          "club_team_lead",
+          "completeness_reviewer"
+        ]
+      },
+      "schema": "appsec-review/esbmc-summary/1",
+      "sensitivity": "internal",
+      "source": "docs/generated/inventory.json: jobs.job_esbmc_analysis.datasets",
+      "stage": "artifact_only",
+      "store": "retrieval",
+      "target_access": "accepted_evidence"
     },
     {
       "access": "sanitized_metadata_only",
@@ -27802,6 +28089,11 @@
         "job_clang_static_analysis/clang_static_scope_coverage",
         "job_clang_static_analysis/clang_static_summary",
         "job_cpp_compiled_analysis/infer_observations",
+        "job_esbmc_analysis/esbmc_coverage",
+        "job_esbmc_analysis/esbmc_plan",
+        "job_esbmc_analysis/esbmc_raw",
+        "job_esbmc_analysis/esbmc_results",
+        "job_esbmc_analysis/esbmc_summary",
         "job_evidence_collection/corroborated_sast_evidence",
         "job_evidence_collection/static_tool_evidence",
         "job_evidence_collection/static_tool_io",
@@ -27826,6 +28118,7 @@
         "job_ci_configuration_analysis",
         "job_clang_static_analysis",
         "job_cpp_compiled_analysis",
+        "job_esbmc_analysis",
         "job_evidence_collection",
         "job_lean_claim_intake",
         "job_lean_correspondence",
@@ -27936,6 +28229,11 @@
         "job_clang_static_analysis/clang_static_scope_coverage",
         "job_clang_static_analysis/clang_static_summary",
         "job_cpp_compiled_analysis/infer_observations",
+        "job_esbmc_analysis/esbmc_coverage",
+        "job_esbmc_analysis/esbmc_plan",
+        "job_esbmc_analysis/esbmc_raw",
+        "job_esbmc_analysis/esbmc_results",
+        "job_esbmc_analysis/esbmc_summary",
         "job_evidence_collection/corroborated_sast_evidence",
         "job_evidence_collection/static_tool_evidence",
         "job_evidence_collection/static_tool_io",
@@ -27960,6 +28258,7 @@
         "job_ci_configuration_analysis",
         "job_clang_static_analysis",
         "job_cpp_compiled_analysis",
+        "job_esbmc_analysis",
         "job_evidence_collection",
         "job_lean_claim_intake",
         "job_lean_correspondence",
@@ -28070,6 +28369,11 @@
         "job_clang_static_analysis/clang_static_scope_coverage",
         "job_clang_static_analysis/clang_static_summary",
         "job_cpp_compiled_analysis/infer_observations",
+        "job_esbmc_analysis/esbmc_coverage",
+        "job_esbmc_analysis/esbmc_plan",
+        "job_esbmc_analysis/esbmc_raw",
+        "job_esbmc_analysis/esbmc_results",
+        "job_esbmc_analysis/esbmc_summary",
         "job_evidence_collection/corroborated_sast_evidence",
         "job_evidence_collection/static_tool_evidence",
         "job_evidence_collection/static_tool_io",
@@ -28094,6 +28398,7 @@
         "job_ci_configuration_analysis",
         "job_clang_static_analysis",
         "job_cpp_compiled_analysis",
+        "job_esbmc_analysis",
         "job_evidence_collection",
         "job_lean_claim_intake",
         "job_lean_correspondence",
@@ -28204,6 +28509,11 @@
         "job_clang_static_analysis/clang_static_scope_coverage",
         "job_clang_static_analysis/clang_static_summary",
         "job_cpp_compiled_analysis/infer_observations",
+        "job_esbmc_analysis/esbmc_coverage",
+        "job_esbmc_analysis/esbmc_plan",
+        "job_esbmc_analysis/esbmc_raw",
+        "job_esbmc_analysis/esbmc_results",
+        "job_esbmc_analysis/esbmc_summary",
         "job_evidence_collection/corroborated_sast_evidence",
         "job_evidence_collection/static_tool_evidence",
         "job_evidence_collection/static_tool_io",
@@ -28228,6 +28538,7 @@
         "job_ci_configuration_analysis",
         "job_clang_static_analysis",
         "job_cpp_compiled_analysis",
+        "job_esbmc_analysis",
         "job_evidence_collection",
         "job_lean_claim_intake",
         "job_lean_correspondence",
@@ -28338,6 +28649,11 @@
         "job_clang_static_analysis/clang_static_scope_coverage",
         "job_clang_static_analysis/clang_static_summary",
         "job_cpp_compiled_analysis/infer_observations",
+        "job_esbmc_analysis/esbmc_coverage",
+        "job_esbmc_analysis/esbmc_plan",
+        "job_esbmc_analysis/esbmc_raw",
+        "job_esbmc_analysis/esbmc_results",
+        "job_esbmc_analysis/esbmc_summary",
         "job_evidence_collection/corroborated_sast_evidence",
         "job_evidence_collection/static_tool_evidence",
         "job_evidence_collection/static_tool_io",
@@ -28362,6 +28678,7 @@
         "job_ci_configuration_analysis",
         "job_clang_static_analysis",
         "job_cpp_compiled_analysis",
+        "job_esbmc_analysis",
         "job_evidence_collection",
         "job_lean_claim_intake",
         "job_lean_correspondence",
@@ -28472,6 +28789,11 @@
         "job_clang_static_analysis/clang_static_scope_coverage",
         "job_clang_static_analysis/clang_static_summary",
         "job_cpp_compiled_analysis/infer_observations",
+        "job_esbmc_analysis/esbmc_coverage",
+        "job_esbmc_analysis/esbmc_plan",
+        "job_esbmc_analysis/esbmc_raw",
+        "job_esbmc_analysis/esbmc_results",
+        "job_esbmc_analysis/esbmc_summary",
         "job_evidence_collection/corroborated_sast_evidence",
         "job_evidence_collection/static_tool_evidence",
         "job_evidence_collection/static_tool_io",
@@ -28496,6 +28818,7 @@
         "job_ci_configuration_analysis",
         "job_clang_static_analysis",
         "job_cpp_compiled_analysis",
+        "job_esbmc_analysis",
         "job_evidence_collection",
         "job_lean_claim_intake",
         "job_lean_correspondence",
@@ -28606,6 +28929,11 @@
         "job_clang_static_analysis/clang_static_scope_coverage",
         "job_clang_static_analysis/clang_static_summary",
         "job_cpp_compiled_analysis/infer_observations",
+        "job_esbmc_analysis/esbmc_coverage",
+        "job_esbmc_analysis/esbmc_plan",
+        "job_esbmc_analysis/esbmc_raw",
+        "job_esbmc_analysis/esbmc_results",
+        "job_esbmc_analysis/esbmc_summary",
         "job_evidence_collection/corroborated_sast_evidence",
         "job_evidence_collection/static_tool_evidence",
         "job_evidence_collection/static_tool_io",
@@ -28630,6 +28958,7 @@
         "job_ci_configuration_analysis",
         "job_clang_static_analysis",
         "job_cpp_compiled_analysis",
+        "job_esbmc_analysis",
         "job_evidence_collection",
         "job_lean_claim_intake",
         "job_lean_correspondence",
@@ -28740,6 +29069,11 @@
         "job_clang_static_analysis/clang_static_scope_coverage",
         "job_clang_static_analysis/clang_static_summary",
         "job_cpp_compiled_analysis/infer_observations",
+        "job_esbmc_analysis/esbmc_coverage",
+        "job_esbmc_analysis/esbmc_plan",
+        "job_esbmc_analysis/esbmc_raw",
+        "job_esbmc_analysis/esbmc_results",
+        "job_esbmc_analysis/esbmc_summary",
         "job_evidence_collection/corroborated_sast_evidence",
         "job_evidence_collection/static_tool_evidence",
         "job_evidence_collection/static_tool_io",
@@ -28764,6 +29098,7 @@
         "job_ci_configuration_analysis",
         "job_clang_static_analysis",
         "job_cpp_compiled_analysis",
+        "job_esbmc_analysis",
         "job_evidence_collection",
         "job_lean_claim_intake",
         "job_lean_correspondence",
@@ -28874,6 +29209,11 @@
         "job_clang_static_analysis/clang_static_scope_coverage",
         "job_clang_static_analysis/clang_static_summary",
         "job_cpp_compiled_analysis/infer_observations",
+        "job_esbmc_analysis/esbmc_coverage",
+        "job_esbmc_analysis/esbmc_plan",
+        "job_esbmc_analysis/esbmc_raw",
+        "job_esbmc_analysis/esbmc_results",
+        "job_esbmc_analysis/esbmc_summary",
         "job_evidence_collection/corroborated_sast_evidence",
         "job_evidence_collection/static_tool_evidence",
         "job_evidence_collection/static_tool_io",
@@ -28898,6 +29238,7 @@
         "job_ci_configuration_analysis",
         "job_clang_static_analysis",
         "job_cpp_compiled_analysis",
+        "job_esbmc_analysis",
         "job_evidence_collection",
         "job_lean_claim_intake",
         "job_lean_correspondence",
@@ -29001,6 +29342,11 @@
         "job_clang_static_analysis/clang_static_scope_coverage",
         "job_clang_static_analysis/clang_static_summary",
         "job_cpp_compiled_analysis/infer_observations",
+        "job_esbmc_analysis/esbmc_coverage",
+        "job_esbmc_analysis/esbmc_plan",
+        "job_esbmc_analysis/esbmc_raw",
+        "job_esbmc_analysis/esbmc_results",
+        "job_esbmc_analysis/esbmc_summary",
         "job_evidence_collection/corroborated_sast_evidence",
         "job_evidence_collection/static_tool_evidence",
         "job_evidence_collection/static_tool_io",
@@ -29025,6 +29371,7 @@
         "job_ci_configuration_analysis",
         "job_clang_static_analysis",
         "job_cpp_compiled_analysis",
+        "job_esbmc_analysis",
         "job_evidence_collection",
         "job_lean_claim_intake",
         "job_lean_correspondence",
@@ -29128,6 +29475,11 @@
         "job_clang_static_analysis/clang_static_scope_coverage",
         "job_clang_static_analysis/clang_static_summary",
         "job_cpp_compiled_analysis/infer_observations",
+        "job_esbmc_analysis/esbmc_coverage",
+        "job_esbmc_analysis/esbmc_plan",
+        "job_esbmc_analysis/esbmc_raw",
+        "job_esbmc_analysis/esbmc_results",
+        "job_esbmc_analysis/esbmc_summary",
         "job_evidence_collection/corroborated_sast_evidence",
         "job_evidence_collection/static_tool_evidence",
         "job_evidence_collection/static_tool_io",
@@ -29152,6 +29504,7 @@
         "job_ci_configuration_analysis",
         "job_clang_static_analysis",
         "job_cpp_compiled_analysis",
+        "job_esbmc_analysis",
         "job_evidence_collection",
         "job_lean_claim_intake",
         "job_lean_correspondence",
@@ -29262,6 +29615,11 @@
         "job_clang_static_analysis/clang_static_scope_coverage",
         "job_clang_static_analysis/clang_static_summary",
         "job_cpp_compiled_analysis/infer_observations",
+        "job_esbmc_analysis/esbmc_coverage",
+        "job_esbmc_analysis/esbmc_plan",
+        "job_esbmc_analysis/esbmc_raw",
+        "job_esbmc_analysis/esbmc_results",
+        "job_esbmc_analysis/esbmc_summary",
         "job_evidence_collection/corroborated_sast_evidence",
         "job_evidence_collection/static_tool_evidence",
         "job_evidence_collection/static_tool_io",
@@ -29286,6 +29644,7 @@
         "job_ci_configuration_analysis",
         "job_clang_static_analysis",
         "job_cpp_compiled_analysis",
+        "job_esbmc_analysis",
         "job_evidence_collection",
         "job_lean_claim_intake",
         "job_lean_correspondence",
@@ -29396,6 +29755,11 @@
         "job_clang_static_analysis/clang_static_scope_coverage",
         "job_clang_static_analysis/clang_static_summary",
         "job_cpp_compiled_analysis/infer_observations",
+        "job_esbmc_analysis/esbmc_coverage",
+        "job_esbmc_analysis/esbmc_plan",
+        "job_esbmc_analysis/esbmc_raw",
+        "job_esbmc_analysis/esbmc_results",
+        "job_esbmc_analysis/esbmc_summary",
         "job_evidence_collection/corroborated_sast_evidence",
         "job_evidence_collection/static_tool_evidence",
         "job_evidence_collection/static_tool_io",
@@ -29420,6 +29784,7 @@
         "job_ci_configuration_analysis",
         "job_clang_static_analysis",
         "job_cpp_compiled_analysis",
+        "job_esbmc_analysis",
         "job_evidence_collection",
         "job_lean_claim_intake",
         "job_lean_correspondence",
@@ -29530,6 +29895,11 @@
         "job_clang_static_analysis/clang_static_scope_coverage",
         "job_clang_static_analysis/clang_static_summary",
         "job_cpp_compiled_analysis/infer_observations",
+        "job_esbmc_analysis/esbmc_coverage",
+        "job_esbmc_analysis/esbmc_plan",
+        "job_esbmc_analysis/esbmc_raw",
+        "job_esbmc_analysis/esbmc_results",
+        "job_esbmc_analysis/esbmc_summary",
         "job_evidence_collection/corroborated_sast_evidence",
         "job_evidence_collection/static_tool_evidence",
         "job_evidence_collection/static_tool_io",
@@ -29554,6 +29924,7 @@
         "job_ci_configuration_analysis",
         "job_clang_static_analysis",
         "job_cpp_compiled_analysis",
+        "job_esbmc_analysis",
         "job_evidence_collection",
         "job_lean_claim_intake",
         "job_lean_correspondence",
@@ -29657,6 +30028,11 @@
         "job_clang_static_analysis/clang_static_scope_coverage",
         "job_clang_static_analysis/clang_static_summary",
         "job_cpp_compiled_analysis/infer_observations",
+        "job_esbmc_analysis/esbmc_coverage",
+        "job_esbmc_analysis/esbmc_plan",
+        "job_esbmc_analysis/esbmc_raw",
+        "job_esbmc_analysis/esbmc_results",
+        "job_esbmc_analysis/esbmc_summary",
         "job_evidence_collection/corroborated_sast_evidence",
         "job_evidence_collection/static_tool_evidence",
         "job_evidence_collection/static_tool_io",
@@ -29681,6 +30057,7 @@
         "job_ci_configuration_analysis",
         "job_clang_static_analysis",
         "job_cpp_compiled_analysis",
+        "job_esbmc_analysis",
         "job_evidence_collection",
         "job_lean_claim_intake",
         "job_lean_correspondence",
@@ -29784,6 +30161,11 @@
         "job_clang_static_analysis/clang_static_scope_coverage",
         "job_clang_static_analysis/clang_static_summary",
         "job_cpp_compiled_analysis/infer_observations",
+        "job_esbmc_analysis/esbmc_coverage",
+        "job_esbmc_analysis/esbmc_plan",
+        "job_esbmc_analysis/esbmc_raw",
+        "job_esbmc_analysis/esbmc_results",
+        "job_esbmc_analysis/esbmc_summary",
         "job_evidence_collection/corroborated_sast_evidence",
         "job_evidence_collection/static_tool_evidence",
         "job_evidence_collection/static_tool_io",
@@ -29808,6 +30190,7 @@
         "job_ci_configuration_analysis",
         "job_clang_static_analysis",
         "job_cpp_compiled_analysis",
+        "job_esbmc_analysis",
         "job_evidence_collection",
         "job_lean_claim_intake",
         "job_lean_correspondence",
@@ -29918,6 +30301,11 @@
         "job_clang_static_analysis/clang_static_scope_coverage",
         "job_clang_static_analysis/clang_static_summary",
         "job_cpp_compiled_analysis/infer_observations",
+        "job_esbmc_analysis/esbmc_coverage",
+        "job_esbmc_analysis/esbmc_plan",
+        "job_esbmc_analysis/esbmc_raw",
+        "job_esbmc_analysis/esbmc_results",
+        "job_esbmc_analysis/esbmc_summary",
         "job_evidence_collection/corroborated_sast_evidence",
         "job_evidence_collection/static_tool_evidence",
         "job_evidence_collection/static_tool_io",
@@ -29942,6 +30330,7 @@
         "job_ci_configuration_analysis",
         "job_clang_static_analysis",
         "job_cpp_compiled_analysis",
+        "job_esbmc_analysis",
         "job_evidence_collection",
         "job_lean_claim_intake",
         "job_lean_correspondence",

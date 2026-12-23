@@ -52,6 +52,7 @@ from .expressions import (
     Term,
     both,
     condition,
+    decidable_by,
     from_heap,
     has_output,
     lean,
@@ -208,7 +209,7 @@ class Outside:
         return frozenset(always).union(
             *(_BROKEN.get(row.name, ()) for row in self.covered.walk() if row.op == "fact"))
 
-    def definitions(self, number: int) -> tuple[str, ...]:
+    def definitions(self, number: int, long: bool = False) -> tuple[str, ...]:
         """The Lean definitions, of which ``Outside<number>`` is the assumption."""
         binders = f" ({BEFORE} : {MEM})" + "".join(f" ({name} : {_lean(kind)})" for name, kind in
                                                  self.signature.parameters)
@@ -234,10 +235,10 @@ class Outside:
             f"/-- The calls to `{self.symbol}` that the assumption about it covers. -/\n"
             f"def Covered{number}{binders} : Prop :=\n  "
             + (lean_condition(self.covered) if self.covered is not None else "True"),
-            _decidable(f"Covered{number}", binders, on),
+            _decidable(f"Covered{number}", binders, on, long),
             f"/-- What is true once such a call has returned. -/\ndef Returned{number}{binders}{left} : Prop :=\n  "
             + (lean_condition(self.ensures) if self.ensures is not None else "True"),
-            _decidable(f"Returned{number}", binders + left, f"{on}{f' {RESULT}' if returns else ''} {AFTER}"),
+            _decidable(f"Returned{number}", binders + left, f"{on}{f' {RESULT}' if returns else ''} {AFTER}", long),
             f"/-- How such a call may end, and what it leaves in memory. -/\n"
             f"def Answer{number}{binders} (answer' : {_OUTCOME} {_VALUE}) : Prop :=\n  match answer' with\n"
             f"  | .ok {value if returns else '_'} {AFTER} => {ends}\n"
@@ -312,5 +313,5 @@ def _encoded(kind: str, name: str) -> str:
     return _ENCODED.get(kind, f".int {kind.removeprefix('BitVec ')} {{0}}").format(name)
 
 
-def _decidable(what: str, binders: str, on: str) -> str:
-    return f"instance{binders} : Decidable ({what}{on}) := by\n  delta {what}; infer_instance"
+def _decidable(what: str, binders: str, on: str, long: bool) -> str:
+    return f"instance{binders} : Decidable ({what}{on}) := by\n  delta {what}; {decidable_by(long)}"

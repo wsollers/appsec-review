@@ -1802,7 +1802,7 @@ def build_view(
             from appsec_review.review.bounded_analysis import summary as bounded_summary
             found = builder.core.find(identity=ref, limit=1)["results"]
             if len(found) != 1 or found[0]["kind"] != "review_signal":
-                raise IntegrityError("CBMC package context no longer resolves to its accepted result")
+                raise IntegrityError("bounded-check package context no longer resolves to its accepted result")
             bounded = {"bounded_analysis": bounded_summary(found[0]["payload"])}
         if unit_reference is not None:
             unit_rows.append({"ref": ref, "role": role, "kind": entry["kind"],
