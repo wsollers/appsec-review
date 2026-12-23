@@ -498,7 +498,7 @@ def described_by(target: Target, *left_out: str) -> tuple[str, ...]:
     proposition = freeze(target, row)
     whole = finished(target, (row,), (proposition,), (refuted(target, row, proposition),))
     manifest = replace(whole.manifest, boundary_functions=tuple(
-        BoundaryFunction(name, V.BoundarySource.CONTRACT) for name in left_out))
+        BoundaryFunction(name, V.BoundarySource.CONTRACT, (), ()) for name in left_out))
     [found] = answers_from_bundles("list-1", [replace(whole, manifest=manifest)], LISTED).rows.values()
     return found.described
 
