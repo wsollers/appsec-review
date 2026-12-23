@@ -10,15 +10,16 @@ from appsec_review.inference import Infer, infer as default_infer
 from appsec_review.lean.determination.identity import DocumentRef
 from appsec_review.lean.determination.statement_check import (
     CheckSubject,
-    CheckTask,
     StatementCheck,
     checking_agents,
     in_random_order,
     index_checks,
+    index_failures,
 )
 from appsec_review.storage.shared import PublicationThreadPoolExecutor
 
-from .asking import Checker, Reply, ask
+from .asking import Checker, FailureTask, Reply, Task, ask
+from .failure_classes import name_failures
 
 SameClaim = Callable[[DocumentRef, DocumentRef], bool]
 CHECKS, REQUESTS, RESPONSES = ("lean_statement_check", "lean_statement_check_request",
@@ -29,9 +30,12 @@ _BY_NAME = (CheckSubject.HARNESS, CheckSubject.REPORTED_INPUT)
 
 @dataclass(frozen=True, slots=True)
 class Kept:
-    """A question that was not asked again, and the earlier answer that stands for it."""
+    """A question that was not asked again, and an earlier answer that stands for it.
 
-    task: CheckTask
+    Several answers can stand about the words of one finding. Each of them is kept.
+    """
+
+    task: Task
     check: StatementCheck
 
 
@@ -41,7 +45,7 @@ class Answers:
     replies: tuple[Reply, ...]
 
 
-def request_file(task: CheckTask) -> Written:
+def request_file(task: Task) -> Written:
     """The artifact, file name and content of what the checker is shown."""
     return REQUESTS, f"{task.request.identity_sha256}.json", task.request.to_dict()
 
@@ -62,7 +66,7 @@ def _same_document(earlier: DocumentRef, now: DocumentRef) -> bool:
     return earlier == now
 
 
-def attempt_of(task: CheckTask, earlier: Iterable[StatementCheck], same_claim: SameClaim = _same_document) -> int:
+def attempt_of(task: Task, earlier: Iterable[StatementCheck], same_claim: SameClaim = _same_document) -> int:
     """Which try at this finding, harness or reported input this is. An assumption has no tries.
 
     ``earlier`` is oldest first. New content that was itself recorded as a first try means that the
@@ -82,23 +86,27 @@ def attempt_of(task: CheckTask, earlier: Iterable[StatementCheck], same_claim: S
     return tries.get(task.subject_sha256, max(tries.values(), default=0) + 1)
 
 
-def answer_all(checker: Checker, tasks: Iterable[CheckTask], earlier: Iterable[StatementCheck] = (), *, nonce: str,
-               parallel: int, same_claim: SameClaim = _same_document, on_reply: Callable[[Reply], None],
-               infer: Infer = default_infer, run_root: Path | None = None) -> Answers:
-    """Ask what has no standing answer from this checker. ``earlier`` is oldest first.
+def answer_all(checker: Checker, reader: Checker, tasks: Iterable[Task], earlier: Iterable[StatementCheck] = (), *,
+               nonce: str, parallel: int, same_claim: SameClaim = _same_document,
+               on_reply: Callable[[Reply], None], infer: Infer = default_infer,
+               run_root: Path | None = None) -> Answers:
+    """Ask what has no standing answer from the agent it is for. ``earlier`` is oldest first.
+
+    ``reader`` names the failures in findings, and ``checker`` answers everything else.
 
     ``on_reply`` runs as each reply arrives, so an interrupted round keeps what it already paid for.
     """
     rows = tuple(earlier)
-    standing = index_checks(rows, checking_agents(checker.agent))
+    agents = checking_agents(checker.agent, reader.agent)
+    standing = {digest: (row,) for digest, row in index_checks(rows, agents).items()} | index_failures(rows, agents)
     ordered = in_random_order(tasks, nonce)
 
-    def one(task: CheckTask) -> Reply:
-        reply = ask(checker, task, attempt=attempt_of(task, rows, same_claim), infer=infer, run_root=run_root)
+    def one(task: Task) -> Reply:
+        reply = (name_failures(reader, task, infer=infer, run_root=run_root) if isinstance(task, FailureTask)
+                 else ask(checker, task, attempt=attempt_of(task, rows, same_claim), infer=infer, run_root=run_root))
         on_reply(reply)
         return reply
 
     with PublicationThreadPoolExecutor(max_workers=parallel) as pool:
         replies = tuple(pool.map(one, [task for task in ordered if task.subject_sha256 not in standing]))
-    return Answers(tuple(Kept(task, standing[task.subject_sha256]) for task in ordered
-                         if task.subject_sha256 in standing), replies)
+    return Answers(tuple(Kept(task, row) for task in ordered for row in standing.get(task.subject_sha256, ())), replies)

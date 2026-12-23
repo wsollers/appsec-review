@@ -25,6 +25,7 @@ from appsec_review.lean.determination import mapping
 from appsec_review.lean.determination.answering import choose_contracts
 from appsec_review.lean.determination.claims import Alert, Claim
 from appsec_review.lean.determination.identity import DocumentRef, NamedValue, SourceLocation
+from appsec_review.lean.determination.model import RegisterLayout, RegisterMember
 from appsec_review.lean.determination.render import NotRendered, describe
 from appsec_review.lean.determination.vocabulary import AssumptionKind, ClaimSourceKind, FailureClass, FormalRole
 from tests.unit.lean_determination.examples import FACT, FUNCTIONS, PATH, claim, lead, sha
@@ -199,6 +200,25 @@ def test_an_assumption_the_source_cannot_settle_is_named_only_when_it_excludes_t
         assert read is not None and problems == ()
         assert read.disputed_assumption_ids == (("one-thread",) if excludes else ())
         assert ("one-thread" in dict(read.assumptions)) == excludes
+
+
+def test_the_author_sees_the_members_of_a_structure_in_a_register(repository: Bench) -> None:
+    target = repository.target()
+    plain = describe_question(claim(target), Component(target.contract, target.manifest, target.graph, target.modules),
+                              {"parse": ("parse",)}, (), Shown((), ()))
+    members = (RegisterMember("value", "int", 0, 4, True), RegisterMember("ok", "bool", 4, 1, False))
+    manifest = replace(target.manifest, functions=tuple(
+        replace(row, result_type="Held 8", registers=(RegisterLayout(None, 8, members),))
+        if row.function_id == "parse" else row for row in target.manifest.functions))
+    question = describe_question(claim(target), Component(target.contract, manifest, target.graph, target.modules),
+                                 {"parse": ("parse",)}, (), Shown((), ()))
+    assert question["functions"][0].pop("structures_in_registers") == [{"of": "result", "members": [
+        {"name": "value", "source_type": "int", "size": 4, "part_of_a_union": True},
+        {"name": "ok", "source_type": "bool", "size": 1}]}]
+    extra = question["memory_facts"][len(plain["memory_facts"]):]
+    assert [item["write"] for item in extra] == ["x.m.toNat or x.m.toInt", "is_set(x.m) or is_set(x)"]
+    assert "structures_in_registers" not in plain["functions"][0]
+    assert question["memory_facts"][:len(plain["memory_facts"])] == plain["memory_facts"]
 
 
 def test_after_lean_rejects_a_statement_the_same_conditions_exclude_the_finding(repository: Bench) -> None:
