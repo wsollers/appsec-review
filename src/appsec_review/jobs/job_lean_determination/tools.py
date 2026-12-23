@@ -1,0 +1,176 @@
+"""The compiled models and the native build of one component, opened when a claim first needs them."""
+from __future__ import annotations
+
+from collections.abc import Callable, Iterable, Mapping
+from pathlib import Path
+import shutil
+from typing import Any, Generic, TypeVar
+
+from appsec_review.jobs.artifacts import LEAN_DETERMINATION_TOOL_IO, LEAN_MODEL_GENERATION_TOOL_IO
+from appsec_review.jobs.job_lean_correspondence.comparing import LibraryComparisons, start_comparisons
+from appsec_review.jobs.job_lean_correspondence.correspond import Harness
+from appsec_review.jobs.job_lean_correspondence.saved import SavedModels
+from appsec_review.jobs.job_lean_correspondence.settings import CorrespondenceSettings
+from appsec_review.jobs.job_lean_model_generation.settings import JOB_ID as MODEL_JOB_ID, ModelGenerationSettings
+from appsec_review.lean.determination import counterexample
+from appsec_review.lean.determination.checker import CompiledModel, ProofCheck, ProofChecker, Question
+from appsec_review.lean.determination.claims import Claim
+from appsec_review.lean.determination.counterexample import (
+    Budget,
+    Entry,
+    FactInputs,
+    SearchResult,
+    SensitivityResult,
+)
+from appsec_review.lean.determination.facts import FactProof, FactStatement
+from appsec_review.lean.determination.identity import Cost, Tool
+from appsec_review.lean.determination.proposition import FrozenProposition, LeanStatement
+from appsec_review.lean.determination.result import SatisfiabilityCheck
+from appsec_review.runtime import UnitContext
+
+from .inputs import Ground
+from .measure import Meter
+
+
+T = TypeVar("T")
+
+
+class ToolsUnavailable(RuntimeError):
+    """The tools of a component could not be started. This says nothing about any claim."""
+
+
+class _Opened(Generic[T]):
+    """Something that is started once. A failure is kept, so that every claim does not try again."""
+
+    def __init__(self, start: Callable[[], T]) -> None:
+        self._start: Callable[[], T] | None = start
+        self._problem = "it was not started"
+        self._value: T | None = None
+
+    def open(self) -> None:
+        start, self._start = self._start, None
+        if start is None:
+            return
+        try:
+            self._value = start()
+        except Exception as error:  # noqa: BLE001 - it only affects the claims of this component
+            self._problem = f"{type(error).__name__}: {error}"
+
+    def get(self) -> T:
+        if self._value is None:
+            raise ToolsUnavailable(self._problem)
+        return self._value
+
+
+class ComponentTools:
+    """Searches and checks for the claims of one component.
+
+    ``search`` and ``sensitivity`` share one comparer and must not run at the same time. ``prepare`` and
+    ``check`` may, because the checker keeps every question in a folder of its own.
+    """
+
+    def __init__(self, ground: Ground, start: Callable[[], LibraryComparisons], checker: ProofChecker,
+                 package: Path, budget: Budget) -> None:
+        self.ground, self.checker, self.package, self.budget = ground, checker, package, budget
+        self._comparisons = _Opened(start)
+        self._model = _Opened(self._compile)
+
+    def open_search(self) -> None:
+        self._comparisons.open()
+
+    def open_checker(self) -> None:
+        self._model.open()
+
+    def _compile(self) -> CompiledModel:
+        for row in self.ground.component.manifest.modules:
+            path = self.package / row.path
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(self.ground.component.modules[row.module], "utf-8", newline="")
+        return self.checker.compile_model(self.ground.component.manifest, self.package)
+
+    def _question(self, claim: Claim, proposition: FrozenProposition,
+                  entries: Iterable[tuple[str, LeanStatement]] = ()) -> counterexample.Question:
+        comparisons, manifest = self._comparisons.get(), self.ground.component.manifest
+        rows = {name: manifest.function(name) for name in proposition.stated_functions}
+        missing = sorted(name for name, row in rows.items() if row is None)
+        if missing:
+            raise LookupError(f"the model has no function {missing[0]}")
+        return counterexample.Question(
+            comparisons.comparer, comparisons.key(rows[proposition.function_id]), claim, proposition,
+            tuple(rows.values()), self.ground.component.contract,
+            tuple(Entry(name, comparisons.key(manifest.function(name)), statement) for name, statement in entries))
+
+    def search(self, claim: Claim, proposition: FrozenProposition,
+               entries: Iterable[tuple[str, LeanStatement]]) -> SearchResult:
+        return counterexample.search(self._question(claim, proposition, entries), self.budget)
+
+    def sensitivity(self, claim: Claim, proposition: FrozenProposition) -> SensitivityResult:
+        return counterexample.sensitivity(self._question(claim, proposition), self.budget)
+
+    def allowed_input(self, statement: FactStatement) -> FactInputs:
+        comparisons, row = self._comparisons.get(), self.ground.component.manifest.function(statement.function_id)
+        if row is None:
+            raise LookupError(f"the model has no function {statement.function_id}")
+        return counterexample.allowed_input(comparisons.comparer, comparisons.key(row), statement, self.budget)
+
+    def fact_proof(self, statement: FactStatement, done: ProofCheck, satisfiability: SatisfiabilityCheck | None,
+                   settings_sha256: str, cost: Cost) -> FactProof:
+        return self.checker.fact_proof(statement, done, satisfiability, settings_sha256, cost)
+
+    def prepare(self, statement: FrozenProposition | FactStatement) -> Question:
+        return self.checker.prepare(self._model.get(), statement)
+
+    def check(self, question: Question, theorem: str, proof: str) -> ProofCheck:
+        return self.checker.check(question, theorem, proof)
+
+
+class Workshop:
+    """Makes the tools of every component, times their containers and keeps their receipts."""
+
+    def __init__(self, unit: UnitContext, resolved: Mapping[str, Any], budget: Budget, meter: Meter) -> None:
+        job = unit.job
+        self.unit, self.resolved, self.budget, self.meter = unit, resolved, budget, meter
+        self.shared = ModelGenerationSettings.from_mapping(resolved["jobs"][MODEL_JOB_ID]["settings"])
+        self.saved = SavedModels({row.relative_path: row.path for row in job.inputs(LEAN_MODEL_GENERATION_TOOL_IO)},
+                                 Path(job.run_root))
+        self.checker = ProofChecker(Path(job.repository_root), Path(job.run_root), resolved)
+        meter.watch(self.checker._runner, "lean")
+        self.work = Path(unit.unit_root) / "work"
+        compared = CorrespondenceSettings.from_mapping(resolved["jobs"]["job_lean_correspondence"]["settings"])
+        self._limits = compared.cases, compared.seed, compared.controls
+        self._receipts: dict[str, int] = {}
+        shutil.rmtree(self.work, ignore_errors=True)
+
+    def proof_checker(self) -> Tool:
+        """The first call starts a container, so this has to come before any thread uses the checker."""
+        return self.checker.tool
+
+    def tools(self, ground: Ground) -> ComponentTools:
+        return ComponentTools(ground, lambda: self._start(ground), self.checker,
+                              self.work / ground.folder / "package", self.budget)
+
+    def _start(self, ground: Ground) -> LibraryComparisons:
+        if not ground.compared:
+            raise LookupError("this run did not compare the models of the component with the compiled code")
+        manifest, job = ground.component.manifest, self.unit.job
+        saved = self.saved.capture(manifest.inventory)
+        harness = Harness(saved.compiler, saved.image, *self._limits)
+        if harness.sha256 != ground.state.native_environment_sha256:
+            raise LookupError("the models were compared with another compiler, image or test harness")
+        return start_comparisons(
+            ground.state, harness, saved, self.saved.program(manifest),
+            self.saved.compiled(ground.folder, self.work / "no-compiled-models"),
+            self.work / ground.folder / "compare", self.shared, Path(job.repository_root), Path(job.run_root),
+            self.resolved, lambda receipt: self._keep(ground.folder, receipt))
+
+    def _keep(self, folder: str, receipt: Path) -> None:
+        if receipt.is_file():
+            data, number = receipt.read_bytes(), self._receipts.get(folder, 0) + 1
+            self._receipts[folder] = number
+            self.meter.receipt(data)
+            self.unit.job.write_bytes(LEAN_DETERMINATION_TOOL_IO, f"{folder}/receipts/{number:05d}.json", data)
+
+    def close(self) -> None:
+        """Compiled modules are large. Their sources are inputs of this job or stored with each try."""
+        shutil.rmtree(self.work, ignore_errors=True)
+        shutil.rmtree(self.checker._work, ignore_errors=True)

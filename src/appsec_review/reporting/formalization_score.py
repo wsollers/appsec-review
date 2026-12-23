@@ -644,12 +644,47 @@ def verdict_notes(name: str, verdict: Mapping[str, Any], readings: Iterable[Mapp
     return notes
 
 
-def unfinished_runs(sets: Iterable[FindingSet]) -> list[str]:
-    """What has to be said if the pipeline did not get through these lists."""
-    names = sorted({row["run_id"] for item in sets if PIPELINE in item.methods
-                    for row in item.methods[PIPELINE].runs if not row["finished"]})
-    return [f"The pipeline did not finish ({', '.join(names)}). Decisions it did not reach count as undecided."
-            ] if names else []
+def run_notes(sets: Iterable[FindingSet]) -> list[str]:
+    """What has to be said about how the pipeline got its answers to these lists."""
+    given = [item for item in sets if PIPELINE in item.methods]
+    rows = [row for item in given for row in item.methods[PIPELINE].runs]
+    last = {row["run_id"]: row for row in rows}
+    unfinished = sorted(name for name, row in last.items() if not row["finished"])
+    unknown = sorted({row["run_id"] for row in rows if row.get("attempts", ()) is None})
+    repeated = sorted({f"{name} in {row['run_id']}" for row in rows for name in row.get("ran_again", ())})
+    notes = []
+    if unfinished:
+        notes.append(f"The pipeline did not finish ({', '.join(unfinished)}). Decisions it did not reach count as "
+                     "undecided.")
+    if repeated:
+        notes.append(f"Jobs that had already ended ran again: {', '.join(repeated)}. The later attempt counts, so its "
+                     "decisions were made after earlier ones existed.")
+    if unknown:
+        notes.append(f"It is not known which attempts of its jobs the pipeline's answers come from "
+                     f"({', '.join(unknown)}), because the saved round no longer lies in its run folder.")
+    for item in given:
+        found = item.methods[PIPELINE]
+        if found.second:
+            wrong = sum(wrongly_dismissed(replace(case, answers={PIPELINE: found.second[key]}), PIPELINE)
+                        for case in item.cases for key in (case.label.finding_id,)
+                        if key in found.second and key not in found.stopped and not wrongly_dismissed(case, PIPELINE))
+            notes.append(
+                f"After a broad failure of a tool, the failed jobs ran once more on {item.list_id}. The second attempt "
+                f"counts for the {len(found.stopped)} claim{'s' * (len(found.stopped) != 1)} that the failure had stopped, and "
+                "for no other."
+                + (f" On the others it wrongly refuted {wrong} real, where the first attempt had not." if wrong else ""))
+    return notes
+
+
+def second_attempt(item: FindingSet) -> list[dict[str, Any]]:
+    """The findings that a second attempt was made for, and those it decided differently."""
+    found = item.methods.get(PIPELINE)
+    return [{"finding_id": key, "label": case.label.label,
+             "first": "stopped by a tool" if key in found.stopped else case.answers[PIPELINE].outcome,
+             "second": found.second[key].outcome, "counts": "second" if key in found.stopped else "first"}
+            for case in item.cases for key in (case.label.finding_id,) if key in found.second and (
+                key in found.stopped or found.second[key].outcome != case.answers[PIPELINE].outcome)
+            ] if found else []
 
 
 def readable_note(cases: Iterable[Case]) -> list[str]:
@@ -757,6 +792,7 @@ def _score_list(item: FindingSet) -> dict[str, Any]:
         "readings": against_readings(scoped), "groups": group_counts(scoped, methods), "cost": {name: cost_summary(item, name) for name in given},
         "changes": round_summary(item) if item.round else None,
         "runs": list(item.methods[PIPELINE].runs) if PIPELINE in item.methods else [],
+        "second_attempt": second_attempt(item),
         "evidence_failures": [
             {"finding_id": case.label.finding_id, "method": name, "problems": list(found)}
             for case in item.cases for name in given if (found := evidence_failures(case, name))]}
@@ -797,7 +833,7 @@ def _verdicts(sets: Sequence[FindingSet], planted_wrong: int) -> dict[str, dict[
                 0, f"On the separate list of harder Smoke C++ cases, the pipeline wrongly refuted {missed} real "
                    f"case{'s' if missed > 1 else ''}. This verdict does not count that list.")
     for name, row in result.items():
-        row["notes"] = [*row["notes"], *unfinished_runs(
+        row["notes"] = [*row["notes"], *run_notes(
             item for item in sets if item.source == {"value": FIX_HISTORY, "added_over_github": GITHUB}.get(name, HARDER))]
     return result
 

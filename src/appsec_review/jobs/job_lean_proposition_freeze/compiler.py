@@ -8,13 +8,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from appsec_review.lean.asking import printable
 from appsec_review.lean.determination.identity import Cost
 from appsec_review.lean.determination.proposition import LeanStatement
 from appsec_review.lean.determination.vocabulary import UndecidedReason
 from appsec_review.lean.extract.library import LeanBuild, LeanBuildError
 from appsec_review.lean.runner import LeanCommandOutcome
-
-from .records import printable
 
 
 @dataclass(frozen=True, slots=True)
