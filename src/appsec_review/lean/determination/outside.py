@@ -1,0 +1,270 @@
+"""What a statement may assume about a function outside the model, such as ``recv``.
+
+A model takes ``ext`` when it reaches functions that the generator has neither code nor a rule for.
+The manifest lists each of them as an assumption ``external:<symbol>`` that says nothing about what
+the function does. A contract describes the function by restating that assumption, with the same ID,
+as a hypothesis whose ``lean_expr`` is a list of clauses separated by ``;``::
+
+    returns; requires C; changes P, N; creates; ensures C
+
+``returns``            comes first. A covered call comes back, without undefined behaviour. Write
+                       ``returns or throws`` if an exception may leave it instead.
+``requires C``         the calls the assumption covers, as a condition on arguments and memory.
+``changes P, N``       the call may overwrite the N bytes at P with anything. May be repeated. Every
+                       such range also has to be writable for the call to be covered.
+``creates``            the call may add new objects to memory.
+``ensures C``          what is true of the result and of memory once it has returned.
+
+Conditions use the language of ``expressions.py``. The arguments are ``arg1``, ``arg2`` and so on,
+and an ``i1`` is a truth value. Whatever no clause mentions stays as it was.
+
+The statement then speaks about every behaviour that meets the assumptions. Two rules keep an
+assumption from hiding a fault:
+
+* A call that is not covered may do anything, undefined behaviour included. Code that can make such
+  a call has no true statement.
+* Where no return could meet ``ensures``, nothing is assumed about that call either. So the assumptions
+  of a statement can always be met together, and a contradictory one makes nothing true.
+"""
+from __future__ import annotations
+
+from collections.abc import Callable, Iterator
+from dataclasses import dataclass
+import re
+from typing import TypeVar
+
+from .expressions import (
+    AFTER,
+    BEFORE,
+    MEM,
+    POINTER,
+    RESULT,
+    ExpressionError,
+    Scope,
+    Term,
+    both,
+    condition,
+    has_output,
+    lean,
+    lean_condition,
+    parameters_of,
+    pins_output,
+    region,
+    required,
+    say,
+    show,
+    truth,
+    writable,
+)
+from .vocabulary import ModelErrorKind
+
+PREFIX = "external:"
+EXAMPLE = "returns; requires writable(arg1, arg2.toNat); changes arg1, arg2.toNat; ensures result.toInt ≥ -1"
+
+# What this file relies on in the Lean support library, and in the text the generator writes.
+EXT, _VALUE, _OUTCOME = "CxxModel.Ext", "CxxModel.Val", "CxxModel.Outcome"
+_ENCODED = {"Ptr": ".ptr {0}", "Bool": ".int 1 (CxxModel.b2i 1 {0})"}
+_TYPES = {"ptr": "Ptr", "i1": "Bool", "void": "Unit", **{f"i{bits}": f"BitVec {bits}" for bits in (8, 16, 32, 64)}}
+_COMPILED = re.compile(r"([A-Za-z0-9_$.@?]+), compiled as ([^()]+) \((.*)\), is not modeled\.")
+_ENDS = re.compile(r"[A-Za-z0-9_$.@?]+, compiled as .*, ends the program\.")
+
+_T = TypeVar("_T")
+_K = ModelErrorKind
+_BAD_POINTER = frozenset({_K.NULL_DEREFERENCE, _K.DANGLING_POINTER})
+_BROKEN = {"writable": _BAD_POINTER | {_K.OUT_OF_BOUNDS_WRITE}, "readable": _BAD_POINTER | {_K.OUT_OF_BOUNDS_READ},
+           **dict.fromkeys(("initialized", "plain", "terminated"),
+                           _BAD_POINTER | {_K.OUT_OF_BOUNDS_READ, _K.UNINITIALIZED_READ})}
+
+
+def ends_program(statement: str) -> bool:
+    """Whether the model aborts at this function, by its generated assumption, and so never asks ``ext``."""
+    return _ENDS.match(statement) is not None
+
+
+@dataclass(frozen=True, slots=True)
+class Signature:
+    """A function outside the model as the compiled code calls it."""
+
+    symbol: str
+    compiled: str
+    parameters: tuple[tuple[str, str], ...]
+    result: str
+
+    @classmethod
+    def read(cls, statement: str) -> Signature:
+        """From the generated assumption. Raises ``ExpressionError`` if its values have no meaning here."""
+        found = _COMPILED.match(statement)
+        if found is None:
+            raise ExpressionError("its generated assumption does not name a symbol and a compiled type")
+        symbol, returned, taken = found.groups()
+        compiled = f"{returned} ({taken})"
+        kinds = [_TYPES.get(row) for row in (returned, *(taken.split(", ") if taken else ()))]
+        if None in kinds or "Unit" in kinds[1:]:
+            raise ExpressionError(f"{symbol} is compiled as {compiled}, and only pointers and integers of 1, 8, 16, "
+                                  "32 or 64 bits can be described")
+        result, *parameters = map(str, kinds)
+        return cls(symbol, compiled, tuple((f"arg{number}", kind) for number, kind in enumerate(parameters, 1)), result)
+
+
+@dataclass(frozen=True, slots=True)
+class Outside:
+    """One function outside the model and everything that is assumed about it."""
+
+    assumption_id: str
+    signature: Signature
+    callers: tuple[str, ...]
+    throws: bool
+    covered: Term | None
+    changes: tuple[tuple[Term, Term], ...]
+    creates: bool
+    ensures: Term | None
+
+    @classmethod
+    def read(cls, assumption_id: str, signature: Signature, callers: tuple[str, ...], text: str) -> Outside:
+        """Raises ``ExpressionError`` if the text has no exact meaning."""
+        first, *rows = [" ".join(row.split()) for row in text.split(";")]
+        if first not in ("returns", "returns or throws"):
+            raise ExpressionError(f"it has to start with 'returns' or 'returns or throws', as in '{EXAMPLE}'")
+        before = Scope(signature.parameters)
+        after = Scope(signature.parameters, signature.result)
+        changes: list[tuple[Term, Term]] = []
+        found: dict[str, str] = {}
+        for row in rows:
+            word, _, rest = row.partition(" ")
+            if word not in ("requires", "changes", "creates", "ensures") or bool(rest) == (word == "creates"):
+                raise ExpressionError(f"{row!r} is not a clause; the clauses are 'requires C', 'changes P, N', "
+                                      "'creates' and 'ensures C'")
+            if word == "changes":
+                changes.append(_clause(word, region, rest, before))
+            elif word in found:
+                raise ExpressionError(f"{word} is given twice; join the conditions with ∧")
+            else:
+                found[word] = rest
+        needed = [*(required(_clause("requires", condition, found["requires"], before)) if "requires" in found else ()),
+                  *(writable(*row) for row in changes)]
+        covered = both(*dict.fromkeys(needed)) if needed else None
+        ensures = _clause("ensures", condition, found["ensures"], after) if "ensures" in found else None
+        if covered is not None and truth(covered) == {False}:
+            raise ExpressionError(f"no call can meet {show(covered)}")
+        if ensures is not None and not has_output(ensures):
+            raise ExpressionError(f"ensures: {show(ensures, False)} mentions neither the result nor memory after the call")
+        if ensures is not None and True not in truth(ensures, () if covered is None else (covered,)):
+            raise ExpressionError(f"ensures: nothing can meet {show(ensures, False)}")
+        return cls(assumption_id, signature, callers, first != "returns", covered, tuple(changes), "creates" in found,
+                   ensures)
+
+    @property
+    def symbol(self) -> str:
+        return self.signature.symbol
+
+    @property
+    def terms(self) -> tuple[Term, ...]:
+        rows = (self.covered, *(term for row in self.changes for term in row), self.ensures)
+        return tuple(row for row in rows if row is not None)
+
+    @property
+    def helpers(self) -> tuple[str, ...]:
+        return (*(("taken'",) if self.changes else ()), *(("grown'",) if self.creates else ()))
+
+    @property
+    def detects(self) -> frozenset[ModelErrorKind]:
+        """The failures that show as a call this assumption does not cover."""
+        if self.covered is None:
+            return frozenset()
+        return frozenset({_K.CALLEE_PRECONDITION}).union(
+            *(_BROKEN.get(row.name, ()) for row in self.covered.walk() if row.op == "fact"))
+
+    def definitions(self, number: int) -> tuple[str, ...]:
+        """The Lean definitions, of which ``Outside<number>`` is the assumption."""
+        binders = f" ({BEFORE} : {MEM})" + "".join(f" ({name} : {_lean(kind)})" for name, kind in
+                                                 self.signature.parameters)
+        on = f" {BEFORE}" + "".join(f" {name}" for name, _ in self.signature.parameters)
+        values = ", ".join(_encoded(kind, name) for name, kind in self.signature.parameters)
+        returns = self.signature.result != "Unit"
+        left = f"{f' ({RESULT} : {_lean(self.signature.result)})' if returns else ''} ({AFTER} : {MEM})"
+        memory = BEFORE
+        for start, size in self.changes:
+            memory = f"(taken' {memory} {AFTER} {lean(start)} {lean(size)})"
+        if self.creates:
+            memory = f"(grown' {memory} {AFTER})"
+        kept = f"{AFTER} = {{ {memory} with calls := {AFTER}.calls }}"
+        ends = f"{kept} ∧ " + (f"∃ {RESULT} : {_lean(self.signature.result)}, value' = "
+                               f"{_encoded(self.signature.result, RESULT)} ∧ Returned{number}{on} {RESULT} {AFTER}"
+                               if returns else f"Returned{number}{on} {AFTER}")
+        value = "value'" if returns else ".unit"
+        possible = (f"(∃ {f'{value} ' if returns else ''}{AFTER}, Answer{number}{on} (.ok {value} {AFTER})) →\n    "
+                    if self.ensures is not None else "")
+        return (
+            f"/-- The calls to `{self.symbol}` that the assumption about it covers. -/\n"
+            f"def Covered{number}{binders} : Prop :=\n  "
+            + (lean_condition(self.covered) if self.covered is not None else "True"),
+            _decidable(f"Covered{number}", binders, on),
+            f"/-- What is true once such a call has returned. -/\ndef Returned{number}{binders}{left} : Prop :=\n  "
+            + (lean_condition(self.ensures) if self.ensures is not None else "True"),
+            _decidable(f"Returned{number}", binders + left, f"{on}{f' {RESULT}' if returns else ''} {AFTER}"),
+            f"/-- How such a call may end, and what it leaves in memory. -/\n"
+            f"def Answer{number}{binders} (answer' : {_OUTCOME} {_VALUE}) : Prop :=\n  match answer' with\n"
+            f"  | .ok {value if returns else '_'} {AFTER} => {ends}\n"
+            + (f"  | .threw _ {AFTER} => {kept}\n" if self.throws else "") + "  | _ => False",
+            f"/-- The assumption about `{self.symbol}`. A call that is not covered may do anything"
+            f"{', and so may one that no return could answer as assumed' if possible else ''}. -/\n"
+            f"def Outside{number} (ext' : {EXT}) : Prop :=\n  ∀{binders}, Covered{number}{on} →\n"
+            f"    {possible}Answer{number}{on} (ext' \"{self.symbol}\" [{values}] {BEFORE})",
+        )
+
+    # What it says
+
+    def reading(self) -> Iterator[str]:
+        name = self.symbol
+        kinds = {"Ptr": "a pointer", "Bool": "a truth value"}
+        taken = [f"{row} ({kinds.get(kind, kind.replace('BitVec ', '') + ' bits')})"
+                 for row, kind in self.signature.parameters]
+        yield (f"{name} is outside the model. It is called by {', '.join(self.callers)}, compiled as "
+               f"{self.signature.compiled}{', with arguments ' + ', '.join(taken) if taken else ''}. A compiled type does "
+               "not tell which integers are signed.")
+        yield (f"The assumption covers every call to {name}." if self.covered is None else
+               f"The assumption covers a call to {name} only if this is true when it is made: {say(self.covered)}. "
+               f"In the exact notation: {show(self.covered)}")
+        ranges = " and ".join(f"the {say(size)} bytes at {say(start)}" for start, size in self.changes)
+        yield (f"A covered call to {name} returns{' or throws an exception' if self.throws else ''}, without undefined "
+               f"behaviour. It {f'may change {ranges}, to anything, and nothing else' if ranges else 'changes no memory'}. "
+               f"It {'may create' if self.creates else 'creates no'} new objects and releases none.")
+        if self.ensures is None:
+            yield f"Nothing is assumed about what {name} returns{' or writes' if ranges else ''}."
+        else:
+            yield (f"Once {name} has returned, this is true: {say(self.ensures, False)}. In the exact notation: "
+                   f"{show(self.ensures, False)}")
+        yield (f"{name} may do anything these limits allow, and equal calls may get different answers wherever they "
+               "leave room. A call that is not covered, that is compiled with other types"
+               f"{', or that no return could answer as assumed' if self.ensures is not None else ''}, may do anything "
+               "at all, so the statement is false if one can be reached.")
+
+    def warnings(self) -> Iterator[str]:
+        name, named = self.symbol, parameters_of(self.covered) if self.covered is not None else frozenset()
+        loose = [row for row, kind in self.signature.parameters if kind == "Ptr" and row not in named]
+        if loose:
+            yield (f"Nothing is required of {' and '.join(loose)} of {name}. A call that passes a null, released or "
+                   "wrong pointer, or too little memory, there is assumed to be harmless.")
+        if self.ensures is not None and (row := pins_output(self.ensures)) is not None:
+            yield (f"The assumption about {name} ties its answer to exact values: {show(row, False)}. Where that "
+                   "leaves one value, the same call with the same memory always gets the same answer. Check that it "
+                   "really does.")
+
+
+def _clause(word: str, read: Callable[[str, Scope], _T], text: str, scope: Scope) -> _T:
+    try:
+        return read(text, scope)
+    except ExpressionError as error:
+        raise ExpressionError(f"{word}: {error}") from error
+
+
+def _lean(kind: str) -> str:
+    return POINTER if kind == "Ptr" else kind
+
+
+def _encoded(kind: str, name: str) -> str:
+    return _ENCODED.get(kind, f".int {kind.removeprefix('BitVec ')} {{0}}").format(name)
+
+
+def _decidable(what: str, binders: str, on: str) -> str:
+    return f"instance{binders} : Decidable ({what}{on}) := by\n  delta {what}; infer_instance"

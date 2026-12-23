@@ -178,6 +178,15 @@ def owned' (k : {KIND}) (m : {MEM}) (p : {POINTER}) : Bool :=
 def allocated' (m a : {MEM}) : Nat :=
   (a.dyn.toList.drop m.dyn.size).foldl (fun n o =>
     if o.kind == .malloc || o.kind == .new || o.kind == .newArray then n + o.data.size else n) 0""", ()),
+    "taken'": (f"""\
+/-- `m` with the `n` bytes at `p` as they are in `a`. -/
+def taken' (m a : {MEM}) (p : {POINTER}) (n : Int) : {MEM} :=
+  match p with
+  | .null => m
+  | .loc b i => m.write b i.toNat (bytes' a p n)""", ("bytes'",)),
+    "grown'": (f"""\
+/-- `m` with the objects that `a` has beyond those of `m`. -/
+def grown' (m a : {MEM}) : {MEM} := {{ m with dyn := m.dyn ++ a.dyn.extract m.dyn.size a.dyn.size }}""", ()),
 })
 
 
@@ -515,6 +524,19 @@ def amount(text: str, scope: Scope) -> Term:
     return term
 
 
+def region(text: str, scope: Scope) -> tuple[Term, Term]:
+    """The place and the number of bytes that ``P, N`` stands for."""
+    parser = _Parser(text, scope)
+    start = parser.want(parser.implication(), P)
+    parser.need(",")
+    size = parser.want(parser.implication(), N)
+    if parser.rows[parser.at][0] != "end":
+        raise ExpressionError(f"did not expect {parser.rows[parser.at][1]!r}")
+    if size.high is not None and size.high <= 0:
+        raise ExpressionError(f"{show(size)} is never more than 0 bytes")
+    return start, size
+
+
 def _arithmetic(term: Term) -> Term:
     """The term with the range its value can have."""
     (a, b), low, high = term.args, None, None
@@ -554,6 +576,10 @@ def implies(left: Term, right: Term) -> Term:
 
 def negated(term: Term) -> Term:
     return term.args[0] if term.op == "¬" else Term("¬", C, (term,))
+
+
+def writable(start: Term, size: Term) -> Term:
+    return Term("fact", C, (start, size), name="writable")
 
 
 def at_most(left: Term, right: Term) -> Term:
@@ -630,6 +656,23 @@ def _spread(term: Term) -> Term:
 
 def _parts(term: Term, op: str) -> list[Term]:
     return [part for row in term.args for part in _parts(row, op)] if term.op == op else [term]
+
+
+def required(term: Term) -> list[Term]:
+    """The conditions that all have to hold for this one to hold."""
+    return _parts(term, "∧")
+
+
+def pins_output(term: Term) -> Term | None:
+    """A part that has to hold and compares what the call produced with an exact value."""
+    term = _spread(term)
+    if term.op == "∧":
+        return next((row for row in map(pins_output, required(term)) if row is not None), None)
+    if term.op == "∨":
+        return term if has_input(term) and all(pins_output(row) for row in _parts(term, "∨")) else None
+    pinned = (pins_output(term.args[1]) is not None if term.op == "→" else
+              has_output(term) and (term.op == "=" or term.op == "fact" and term.name == "same"))
+    return term if pinned else None
 
 
 def conclusions(term: Term) -> Iterator[Term]:
@@ -813,11 +856,11 @@ def lean_condition(term: Term) -> str:
     return text
 
 
-def helpers(terms: Iterable[Term]) -> tuple[str, ...]:
-    """The Lean definitions the terms use, in a fixed order."""
-    wanted = {name for term in terms for row in term.walk()
-              for name in (("moved'",) if row.op.startswith("move") else
-                           FACTS[row.name].needs if row.op == "fact" else ())}
+def helpers(terms: Iterable[Term], also: Iterable[str] = ()) -> tuple[str, ...]:
+    """The Lean definitions the terms use, and those named in ``also``, in a fixed order."""
+    wanted = {*also, *(name for term in terms for row in term.walk()
+                       for name in (("moved'",) if row.op.startswith("move") else
+                                    FACTS[row.name].needs if row.op == "fact" else ()))}
     pending = list(wanted)
     while pending:
         for name in HELPERS[pending.pop()][1]:
