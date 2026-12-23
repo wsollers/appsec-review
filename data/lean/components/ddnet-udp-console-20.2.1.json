@@ -1,0 +1,2555 @@
+{
+  "schema": "appsec-review/lean-component-contract/1",
+  "contract_id": "ddnet-udp.console",
+  "title": "DDNet 20.2.1 UDP stack: the external console over TCP",
+  "snapshot": {
+    "target": "ddnet",
+    "snapshot_id": "20.2.1",
+    "content_algorithm": null,
+    "content_sha256": null,
+    "git_sha": "176fc2f9ab85ace703c6ec10da0249b01995ba94"
+  },
+  "build_profile": "linux-x86_64-clang18-relwithdebinfo",
+  "functions": [
+    {
+      "function_id": "CConsoleNetConnection.State:aa270ce8ee",
+      "role": "internal",
+      "qualified_name": "CConsoleNetConnection::State",
+      "linkage_name": "_ZNK21CConsoleNetConnection5StateEv",
+      "unit": null,
+      "source_path": "src/engine/shared/network.h",
+      "start_line": 390,
+      "end_line": 390,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 1752 live bytes, aligned to 8.",
+          "lean_expr": "readable(this_, 1752) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CConsoleNetConnection"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "state",
+          "statement": "the connection is offline, online or in the error state",
+          "lean_expr": "u32(this_) ≤ 2",
+          "assumption_ids": [
+            "CONNECTION-STATE"
+          ],
+          "confirms_only": false
+        }
+      ]
+    },
+    {
+      "function_id": "CConsoleNetConnection.PeerAddress:4e7c4a28a9",
+      "role": "internal",
+      "qualified_name": "CConsoleNetConnection::PeerAddress",
+      "linkage_name": "_ZNK21CConsoleNetConnection11PeerAddressEv",
+      "unit": null,
+      "source_path": "src/engine/shared/network.h",
+      "start_line": 391,
+      "end_line": 391,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 1752 live bytes, aligned to 8.",
+          "lean_expr": "readable(this_, 1752) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CConsoleNetConnection"
+          ],
+          "confirms_only": false
+        }
+      ]
+    },
+    {
+      "function_id": "CConsoleNetConnection.PeerAddressString:daa05b4316",
+      "role": "internal",
+      "qualified_name": "CConsoleNetConnection::PeerAddressString",
+      "linkage_name": "_ZNK21CConsoleNetConnection17PeerAddressStringEv",
+      "unit": null,
+      "source_path": "src/engine/shared/network.h",
+      "start_line": 392,
+      "end_line": 392,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 1752 live bytes, aligned to 8.",
+          "lean_expr": "readable(this_, 1752) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CConsoleNetConnection"
+          ],
+          "confirms_only": false
+        }
+      ]
+    },
+    {
+      "function_id": "CConsoleNetConnection.ErrorString:96478bc50f",
+      "role": "internal",
+      "qualified_name": "CConsoleNetConnection::ErrorString",
+      "linkage_name": "_ZNK21CConsoleNetConnection11ErrorStringEv",
+      "unit": null,
+      "source_path": "src/engine/shared/network.h",
+      "start_line": 393,
+      "end_line": 393,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 1752 live bytes, aligned to 8.",
+          "lean_expr": "readable(this_, 1752) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CConsoleNetConnection"
+          ],
+          "confirms_only": false
+        }
+      ]
+    },
+    {
+      "function_id": "CNetConsole.ClientAddr:48d1513d00",
+      "role": "internal",
+      "qualified_name": "CNetConsole::ClientAddr",
+      "linkage_name": "_ZNK11CNetConsole10ClientAddrEi",
+      "unit": null,
+      "source_path": "src/engine/shared/network.h",
+      "start_line": 572,
+      "end_line": 572,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 7048 live bytes, aligned to 8.",
+          "lean_expr": "readable(this_, 7048) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CNetConsole"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "client",
+          "statement": "ClientId is from 0 to 3",
+          "lean_expr": "0 ≤ ClientId.toInt ∧ ClientId.toInt ≤ 3",
+          "assumption_ids": [
+            "CLIENT-NUMBER"
+          ],
+          "confirms_only": false
+        }
+      ]
+    },
+    {
+      "function_id": "CNetConsole.ClientAddrString:c9308cf3b3",
+      "role": "internal",
+      "qualified_name": "CNetConsole::ClientAddrString",
+      "linkage_name": "_ZNK11CNetConsole16ClientAddrStringEi",
+      "unit": null,
+      "source_path": "src/engine/shared/network.h",
+      "start_line": 573,
+      "end_line": 573,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 7048 live bytes, aligned to 8.",
+          "lean_expr": "readable(this_, 7048) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CNetConsole"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "client",
+          "statement": "ClientId is from 0 to 3",
+          "lean_expr": "0 ≤ ClientId.toInt ∧ ClientId.toInt ≤ 3",
+          "assumption_ids": [
+            "CLIENT-NUMBER"
+          ],
+          "confirms_only": false
+        }
+      ]
+    },
+    {
+      "function_id": "CNetConsole.NetBan:e9018f8a51",
+      "role": "internal",
+      "qualified_name": "CNetConsole::NetBan",
+      "linkage_name": "_ZNK11CNetConsole6NetBanEv",
+      "unit": null,
+      "source_path": "src/engine/shared/network.h",
+      "start_line": 574,
+      "end_line": 574,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 7048 live bytes, aligned to 8.",
+          "lean_expr": "readable(this_, 7048) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CNetConsole"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "ban-list",
+          "statement": "the pointer to the ban list is initialized",
+          "lean_expr": "initialized(this_ + 8, 8)",
+          "assumption_ids": [
+            "CONSOLE-BAN-LIST"
+          ],
+          "confirms_only": false
+        }
+      ]
+    },
+    {
+      "function_id": "CNetConsole.Open:0b89817f90",
+      "role": "internal",
+      "qualified_name": "CNetConsole::Open",
+      "linkage_name": "_ZN11CNetConsole4OpenE7NETADDRP7CNetBan",
+      "unit": null,
+      "source_path": "src/engine/shared/network_console.cpp",
+      "start_line": 8,
+      "end_line": 33,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 7048 live bytes, aligned to 8.",
+          "lean_expr": "writable(this_, 7048) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CNetConsole"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "value-BindAddr",
+          "statement": "`BindAddr` is a copy of its own with 24 live bytes, aligned to 8. It is no part of the CNetConsole object that the method works on.",
+          "lean_expr": "writable(BindAddr, 24) ∧ aligned(BindAddr, 8) ∧ separate(BindAddr, 24, this_, 7048)",
+          "assumption_ids": [
+            "VALUE-CNetConsole-BindAddr"
+          ],
+          "confirms_only": false
+        }
+      ]
+    },
+    {
+      "function_id": "CNetConsole.SetCallbacks:39c8622127",
+      "role": "internal",
+      "qualified_name": "CNetConsole::SetCallbacks",
+      "linkage_name": "_ZN11CNetConsole12SetCallbacksEPFiiPvEPFiiPKcS0_ES0_",
+      "unit": null,
+      "source_path": "src/engine/shared/network_console.cpp",
+      "start_line": 35,
+      "end_line": 40,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 7048 live bytes, aligned to 8.",
+          "lean_expr": "writable(this_, 7048) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CNetConsole"
+          ],
+          "confirms_only": false
+        }
+      ]
+    },
+    {
+      "function_id": "CNetConsole.Close:97ffc5c0cf",
+      "role": "internal",
+      "qualified_name": "CNetConsole::Close",
+      "linkage_name": "_ZN11CNetConsole5CloseEv",
+      "unit": null,
+      "source_path": "src/engine/shared/network_console.cpp",
+      "start_line": 42,
+      "end_line": 54,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 7048 live bytes, aligned to 8.",
+          "lean_expr": "writable(this_, 7048) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CNetConsole"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "states",
+          "statement": "each of the four connections is offline, online or in the error state",
+          "lean_expr": "every(i, 4, u32(this_ + 16 + 1752 * i) ≤ 2)",
+          "assumption_ids": [
+            "CONSOLE-STATES"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "sockets",
+          "statement": "each of the four connections is offline and has no socket, or it has a live socket object",
+          "lean_expr": "every(i, 4, u32(this_ + 16 + 1752 * i) = 0 ∧ ptr(this_ + 16 + 1752 * i + 80) = null ∨ u32(this_ + 16 + 1752 * i) ≠ 0 ∧ from_malloc(ptr(this_ + 16 + 1752 * i + 80)) ∧ writable(ptr(this_ + 16 + 1752 * i + 80), 205856))",
+          "assumption_ids": [
+            "CONSOLE-SOCKETS"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "sockets-apart",
+          "statement": "no two connections have the same socket object, and none of these objects is part of the console",
+          "lean_expr": "every(i, 4, separate(this_, 7048, ptr(this_ + 16 + 1752 * i + 80), 205856) ∧ every(j, 4, j < i → separate(ptr(this_ + 16 + 1752 * i + 80), 205856, ptr(this_ + 16 + 1752 * j + 80), 205856)))",
+          "assumption_ids": [
+            "CONSOLE-SOCKETS-APART"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "line-endings",
+          "statement": "in each of the four connections, the first two bytes of the line ending are initialized, and the third is zero",
+          "lean_expr": "every(i, 4, u8(this_ + 16 + 1752 * i + 1748) ≤ 1 ∧ initialized(this_ + 16 + 1752 * i + 1749, 2) ∧ u8(this_ + 16 + 1752 * i + 1751) = 0)",
+          "assumption_ids": [
+            "CONSOLE-LINE-ENDINGS"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "listener",
+          "statement": "the console has no socket of its own, or a live socket object that is not part of the console and is not the socket of any connection",
+          "lean_expr": "ptr(this_) = null ∨ from_malloc(ptr(this_)) ∧ writable(ptr(this_), 205856) ∧ separate(this_, 7048, ptr(this_), 205856) ∧ every(i, 4, separate(ptr(this_), 205856, ptr(this_ + 16 + 1752 * i + 80), 205856))",
+          "assumption_ids": [
+            "CONSOLE-LISTENER"
+          ],
+          "confirms_only": false
+        }
+      ]
+    },
+    {
+      "function_id": "CNetConsole.Drop:65c53b2752",
+      "role": "internal",
+      "qualified_name": "CNetConsole::Drop",
+      "linkage_name": "_ZN11CNetConsole4DropEiPKc",
+      "unit": null,
+      "source_path": "src/engine/shared/network_console.cpp",
+      "start_line": 56,
+      "end_line": 62,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 7048 live bytes, aligned to 8.",
+          "lean_expr": "writable(this_, 7048) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CNetConsole"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "client",
+          "statement": "ClientId is from 0 to 3",
+          "lean_expr": "0 ≤ ClientId.toInt ∧ ClientId.toInt ≤ 3",
+          "assumption_ids": [
+            "CLIENT-NUMBER"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "states",
+          "statement": "each of the four connections is offline, online or in the error state",
+          "lean_expr": "every(i, 4, u32(this_ + 16 + 1752 * i) ≤ 2)",
+          "assumption_ids": [
+            "CONSOLE-STATES"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "sockets",
+          "statement": "each of the four connections is offline and has no socket, or it has a live socket object",
+          "lean_expr": "every(i, 4, u32(this_ + 16 + 1752 * i) = 0 ∧ ptr(this_ + 16 + 1752 * i + 80) = null ∨ u32(this_ + 16 + 1752 * i) ≠ 0 ∧ from_malloc(ptr(this_ + 16 + 1752 * i + 80)) ∧ writable(ptr(this_ + 16 + 1752 * i + 80), 205856))",
+          "assumption_ids": [
+            "CONSOLE-SOCKETS"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "sockets-apart",
+          "statement": "no two connections have the same socket object, and none of these objects is part of the console",
+          "lean_expr": "every(i, 4, separate(this_, 7048, ptr(this_ + 16 + 1752 * i + 80), 205856) ∧ every(j, 4, j < i → separate(ptr(this_ + 16 + 1752 * i + 80), 205856, ptr(this_ + 16 + 1752 * j + 80), 205856)))",
+          "assumption_ids": [
+            "CONSOLE-SOCKETS-APART"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "line-endings",
+          "statement": "in each of the four connections, the first two bytes of the line ending are initialized, and the third is zero",
+          "lean_expr": "every(i, 4, u8(this_ + 16 + 1752 * i + 1748) ≤ 1 ∧ initialized(this_ + 16 + 1752 * i + 1749, 2) ∧ u8(this_ + 16 + 1752 * i + 1751) = 0)",
+          "assumption_ids": [
+            "CONSOLE-LINE-ENDINGS"
+          ],
+          "confirms_only": false
+        }
+      ]
+    },
+    {
+      "function_id": "CNetConsole.AcceptClient:011838fbe0",
+      "role": "internal",
+      "qualified_name": "CNetConsole::AcceptClient",
+      "linkage_name": "_ZN11CNetConsole12AcceptClientEP18NETSOCKET_INTERNALPK7NETADDR",
+      "unit": null,
+      "source_path": "src/engine/shared/network_console.cpp",
+      "start_line": 64,
+      "end_line": 114,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 7048 live bytes, aligned to 8.",
+          "lean_expr": "writable(this_, 7048) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CNetConsole"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "states",
+          "statement": "each of the four connections is offline, online or in the error state",
+          "lean_expr": "every(i, 4, u32(this_ + 16 + 1752 * i) ≤ 2)",
+          "assumption_ids": [
+            "CONSOLE-STATES"
+          ],
+          "confirms_only": false
+        }
+      ]
+    },
+    {
+      "function_id": "CNetConsole.AcceptClient.-unnamed-.operator:b314a4d335",
+      "role": "internal",
+      "qualified_name": "CNetConsole::AcceptClient::(unnamed)::operator()",
+      "linkage_name": "_ZZN11CNetConsole12AcceptClientEP18NETSOCKET_INTERNALPK7NETADDRENK3$_0clEPKc",
+      "unit": "src/engine/shared/network_console.cpp",
+      "source_path": "src/engine/shared/network_console.cpp",
+      "start_line": 66,
+      "end_line": 69,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 8 live bytes, aligned to 8.",
+          "lean_expr": "readable(this_, 8) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CNetConsole.AcceptClient.inner-8"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "refused",
+          "statement": "the function holds the address of a pointer to a live socket object",
+          "lean_expr": "plain(this_, 8) ∧ plain(ptr(this_), 8) ∧ aligned(ptr(this_), 8) ∧ from_malloc(ptr(ptr(this_))) ∧ writable(ptr(ptr(this_)), 205856)",
+          "assumption_ids": [
+            "REFUSED-SOCKET"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "refusal",
+          "statement": "pError is a zero-terminated string of fewer than 256 bytes",
+          "lean_expr": "terminated(pError) ∧ strlen(pError) < 256",
+          "assumption_ids": [
+            "REFUSAL-TEXT"
+          ],
+          "confirms_only": false
+        }
+      ]
+    },
+    {
+      "function_id": "CNetConsole.Update:8fb40390b4",
+      "role": "entry",
+      "qualified_name": "CNetConsole::Update",
+      "linkage_name": "_ZN11CNetConsole6UpdateEv",
+      "unit": null,
+      "source_path": "src/engine/shared/network_console.cpp",
+      "start_line": 116,
+      "end_line": 132,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 7048 live bytes, aligned to 8.",
+          "lean_expr": "writable(this_, 7048) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CNetConsole"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "states",
+          "statement": "each of the four connections is offline, online or in the error state",
+          "lean_expr": "every(i, 4, u32(this_ + 16 + 1752 * i) ≤ 2)",
+          "assumption_ids": [
+            "CONSOLE-STATES"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "sockets",
+          "statement": "each of the four connections is offline and has no socket, or it has a live socket object",
+          "lean_expr": "every(i, 4, u32(this_ + 16 + 1752 * i) = 0 ∧ ptr(this_ + 16 + 1752 * i + 80) = null ∨ u32(this_ + 16 + 1752 * i) ≠ 0 ∧ from_malloc(ptr(this_ + 16 + 1752 * i + 80)) ∧ writable(ptr(this_ + 16 + 1752 * i + 80), 205856))",
+          "assumption_ids": [
+            "CONSOLE-SOCKETS"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "sockets-apart",
+          "statement": "no two connections have the same socket object, and none of these objects is part of the console",
+          "lean_expr": "every(i, 4, separate(this_, 7048, ptr(this_ + 16 + 1752 * i + 80), 205856) ∧ every(j, 4, j < i → separate(ptr(this_ + 16 + 1752 * i + 80), 205856, ptr(this_ + 16 + 1752 * j + 80), 205856)))",
+          "assumption_ids": [
+            "CONSOLE-SOCKETS-APART"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "buffers",
+          "statement": "in each of the four connections, the number of buffered bytes is 0 to 1400, and that many bytes are initialized",
+          "lean_expr": "every(i, 4, 0 ≤ i32(this_ + 16 + 1752 * i + 1488) ∧ i32(this_ + 16 + 1752 * i + 1488) ≤ 1400 ∧ initialized(this_ + 16 + 1752 * i + 88, i32(this_ + 16 + 1752 * i + 1488)))",
+          "assumption_ids": [
+            "CONSOLE-BUFFERS"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "listener",
+          "statement": "the console has no socket of its own, or a live socket object that is not part of the console and is not the socket of any connection",
+          "lean_expr": "ptr(this_) = null ∨ from_malloc(ptr(this_)) ∧ writable(ptr(this_), 205856) ∧ separate(this_, 7048, ptr(this_), 205856) ∧ every(i, 4, separate(ptr(this_), 205856, ptr(this_ + 16 + 1752 * i + 80), 205856))",
+          "assumption_ids": [
+            "CONSOLE-LISTENER"
+          ],
+          "confirms_only": false
+        }
+      ]
+    },
+    {
+      "function_id": "CNetConsole.Recv:4bfb225517",
+      "role": "entry",
+      "qualified_name": "CNetConsole::Recv",
+      "linkage_name": "_ZN11CNetConsole4RecvEPciPi",
+      "unit": null,
+      "source_path": "src/engine/shared/network_console.cpp",
+      "start_line": 134,
+      "end_line": 146,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 7048 live bytes, aligned to 8.",
+          "lean_expr": "writable(this_, 7048) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CNetConsole"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "line",
+          "statement": "pLine points to 1400 writable bytes, and MaxLength is 1399",
+          "lean_expr": "MaxLength.toInt = 1399 ∧ writable(pLine, 1400)",
+          "assumption_ids": [
+            "LINE-BUFFER"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "line-apart",
+          "statement": "the bytes at pLine are not part of the console",
+          "lean_expr": "separate(this_, 7048, pLine, 1400)",
+          "assumption_ids": [
+            "LINE-BUFFER-APART"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "line-client",
+          "statement": "pClientId points to a writable integer that is not part of the console or of the line buffer",
+          "lean_expr": "writable(pClientId, 4) ∧ aligned(pClientId, 4) ∧ separate(this_, 7048, pClientId, 4) ∧ separate(pLine, 1400, pClientId, 4)",
+          "assumption_ids": [
+            "LINE-CLIENT"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "states",
+          "statement": "each of the four connections is offline, online or in the error state",
+          "lean_expr": "every(i, 4, u32(this_ + 16 + 1752 * i) ≤ 2)",
+          "assumption_ids": [
+            "CONSOLE-STATES"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "buffers",
+          "statement": "in each of the four connections, the number of buffered bytes is 0 to 1400, and that many bytes are initialized",
+          "lean_expr": "every(i, 4, 0 ≤ i32(this_ + 16 + 1752 * i + 1488) ∧ i32(this_ + 16 + 1752 * i + 1488) ≤ 1400 ∧ initialized(this_ + 16 + 1752 * i + 88, i32(this_ + 16 + 1752 * i + 1488)))",
+          "assumption_ids": [
+            "CONSOLE-BUFFERS"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "line-endings",
+          "statement": "in each of the four connections, the first two bytes of the line ending are initialized, and the third is zero",
+          "lean_expr": "every(i, 4, u8(this_ + 16 + 1752 * i + 1748) ≤ 1 ∧ initialized(this_ + 16 + 1752 * i + 1749, 2) ∧ u8(this_ + 16 + 1752 * i + 1751) = 0)",
+          "assumption_ids": [
+            "CONSOLE-LINE-ENDINGS"
+          ],
+          "confirms_only": false
+        }
+      ]
+    },
+    {
+      "function_id": "CNetConsole.Send:387d5ae7d1",
+      "role": "entry",
+      "qualified_name": "CNetConsole::Send",
+      "linkage_name": "_ZN11CNetConsole4SendEiPKc",
+      "unit": null,
+      "source_path": "src/engine/shared/network_console.cpp",
+      "start_line": 148,
+      "end_line": 154,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 7048 live bytes, aligned to 8.",
+          "lean_expr": "writable(this_, 7048) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CNetConsole"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "client",
+          "statement": "ClientId is from 0 to 3",
+          "lean_expr": "0 ≤ ClientId.toInt ∧ ClientId.toInt ≤ 3",
+          "assumption_ids": [
+            "CLIENT-NUMBER"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "text",
+          "statement": "pLine is a zero-terminated string of fewer than 4096 bytes",
+          "lean_expr": "terminated(pLine) ∧ strlen(pLine) < 4096",
+          "assumption_ids": [
+            "SENT-LINE"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "states",
+          "statement": "each of the four connections is offline, online or in the error state",
+          "lean_expr": "every(i, 4, u32(this_ + 16 + 1752 * i) ≤ 2)",
+          "assumption_ids": [
+            "CONSOLE-STATES"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "sockets",
+          "statement": "each of the four connections is offline and has no socket, or it has a live socket object",
+          "lean_expr": "every(i, 4, u32(this_ + 16 + 1752 * i) = 0 ∧ ptr(this_ + 16 + 1752 * i + 80) = null ∨ u32(this_ + 16 + 1752 * i) ≠ 0 ∧ from_malloc(ptr(this_ + 16 + 1752 * i + 80)) ∧ writable(ptr(this_ + 16 + 1752 * i + 80), 205856))",
+          "assumption_ids": [
+            "CONSOLE-SOCKETS"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "line-endings",
+          "statement": "in each of the four connections, the first two bytes of the line ending are initialized, and the third is zero",
+          "lean_expr": "every(i, 4, u8(this_ + 16 + 1752 * i + 1748) ≤ 1 ∧ initialized(this_ + 16 + 1752 * i + 1749, 2) ∧ u8(this_ + 16 + 1752 * i + 1751) = 0)",
+          "assumption_ids": [
+            "CONSOLE-LINE-ENDINGS"
+          ],
+          "confirms_only": false
+        }
+      ]
+    },
+    {
+      "function_id": "CConsoleNetConnection.SetPeerAddr:d930c675ec",
+      "role": "internal",
+      "qualified_name": "CConsoleNetConnection::SetPeerAddr",
+      "linkage_name": "_ZN21CConsoleNetConnection11SetPeerAddrEPK7NETADDR",
+      "unit": null,
+      "source_path": "src/engine/shared/network_console_conn.cpp",
+      "start_line": 9,
+      "end_line": 13,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 1752 live bytes, aligned to 8.",
+          "lean_expr": "writable(this_, 1752) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CConsoleNetConnection"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "address",
+          "statement": "pAddr points to an IPv4 or IPv6 address that is not part of the connection",
+          "lean_expr": "readable(pAddr, 24) ∧ aligned(pAddr, 4) ∧ plain(pAddr, 20 + 2) ∧ (u32(pAddr) = 1 ∨ u32(pAddr) = 2) ∧ separate(this_, 1752, pAddr, 24)",
+          "assumption_ids": [
+            "PEER-ADDRESS"
+          ],
+          "confirms_only": false
+        }
+      ]
+    },
+    {
+      "function_id": "CConsoleNetConnection.ClearPeerAddr:f9c0ad489c",
+      "role": "internal",
+      "qualified_name": "CConsoleNetConnection::ClearPeerAddr",
+      "linkage_name": "_ZN21CConsoleNetConnection13ClearPeerAddrEv",
+      "unit": null,
+      "source_path": "src/engine/shared/network_console_conn.cpp",
+      "start_line": 15,
+      "end_line": 19,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 1752 live bytes, aligned to 8.",
+          "lean_expr": "writable(this_, 1752) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CConsoleNetConnection"
+          ],
+          "confirms_only": false
+        }
+      ]
+    },
+    {
+      "function_id": "CConsoleNetConnection.Reset:ebaa961c5e",
+      "role": "internal",
+      "qualified_name": "CConsoleNetConnection::Reset",
+      "linkage_name": "_ZN21CConsoleNetConnection5ResetEv",
+      "unit": null,
+      "source_path": "src/engine/shared/network_console_conn.cpp",
+      "start_line": 21,
+      "end_line": 41,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 1752 live bytes, aligned to 8.",
+          "lean_expr": "writable(this_, 1752) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CConsoleNetConnection"
+          ],
+          "confirms_only": false
+        }
+      ]
+    },
+    {
+      "function_id": "CConsoleNetConnection.Init:bdf2ee8846",
+      "role": "internal",
+      "qualified_name": "CConsoleNetConnection::Init",
+      "linkage_name": "_ZN21CConsoleNetConnection4InitEP18NETSOCKET_INTERNALPK7NETADDR",
+      "unit": null,
+      "source_path": "src/engine/shared/network_console_conn.cpp",
+      "start_line": 43,
+      "end_line": 56,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 1752 live bytes, aligned to 8.",
+          "lean_expr": "writable(this_, 1752) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CConsoleNetConnection"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "accepted",
+          "statement": "Socket is a live socket object that is not part of the connection",
+          "lean_expr": "from_malloc(Socket) ∧ writable(Socket, 205856) ∧ separate(this_, 1752, Socket, 205856)",
+          "assumption_ids": [
+            "ACCEPTED-SOCKET"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "address",
+          "statement": "pAddr points to an IPv4 or IPv6 address that is not part of the connection",
+          "lean_expr": "readable(pAddr, 24) ∧ aligned(pAddr, 4) ∧ plain(pAddr, 20 + 2) ∧ (u32(pAddr) = 1 ∨ u32(pAddr) = 2) ∧ separate(this_, 1752, pAddr, 24)",
+          "assumption_ids": [
+            "PEER-ADDRESS"
+          ],
+          "confirms_only": false
+        }
+      ]
+    },
+    {
+      "function_id": "CConsoleNetConnection.Disconnect:c8fef24f6f",
+      "role": "internal",
+      "qualified_name": "CConsoleNetConnection::Disconnect",
+      "linkage_name": "_ZN21CConsoleNetConnection10DisconnectEPKc",
+      "unit": null,
+      "source_path": "src/engine/shared/network_console_conn.cpp",
+      "start_line": 58,
+      "end_line": 69,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 1752 live bytes, aligned to 8.",
+          "lean_expr": "writable(this_, 1752) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CConsoleNetConnection"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "state",
+          "statement": "the connection is offline, online or in the error state",
+          "lean_expr": "u32(this_) ≤ 2",
+          "assumption_ids": [
+            "CONNECTION-STATE"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "socket",
+          "statement": "the connection is offline and has no socket, or it has a live socket object that is not part of the connection",
+          "lean_expr": "(u32(this_) = 0 ∧ ptr(this_ + 80) = null ∨ u32(this_) ≠ 0 ∧ from_malloc(ptr(this_ + 80)) ∧ writable(ptr(this_ + 80), 205856)) ∧ separate(this_, 1752, ptr(this_ + 80), 205856)",
+          "assumption_ids": [
+            "CONNECTION-SOCKET"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "line-ending",
+          "statement": "the first two bytes of the line ending are initialized, and the third is zero",
+          "lean_expr": "u8(this_ + 1748) ≤ 1 ∧ initialized(this_ + 1749, 2) ∧ u8(this_ + 1751) = 0",
+          "assumption_ids": [
+            "CONNECTION-LINE-ENDING"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "error-text",
+          "statement": "the connection's error text is a zero-terminated string of fewer than 256 bytes",
+          "lean_expr": "terminated(this_ + 1492) ∧ strlen(this_ + 1492) < 256",
+          "assumption_ids": [
+            "CONNECTION-ERROR-TEXT"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "reason",
+          "statement": "pReason is the connection's own error text or another zero-terminated string of fewer than 256 bytes",
+          "lean_expr": "pReason = this_ + 1492 ∨ terminated(pReason) ∧ strlen(pReason) < 256",
+          "assumption_ids": [
+            "DISCONNECT-REASON"
+          ],
+          "confirms_only": false
+        }
+      ]
+    },
+    {
+      "function_id": "CConsoleNetConnection.Update:cc29c1b73e",
+      "role": "internal",
+      "qualified_name": "CConsoleNetConnection::Update",
+      "linkage_name": "_ZN21CConsoleNetConnection6UpdateEv",
+      "unit": null,
+      "source_path": "src/engine/shared/network_console_conn.cpp",
+      "start_line": 71,
+      "end_line": 106,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 1752 live bytes, aligned to 8.",
+          "lean_expr": "writable(this_, 1752) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CConsoleNetConnection"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "state",
+          "statement": "the connection is offline, online or in the error state",
+          "lean_expr": "u32(this_) ≤ 2",
+          "assumption_ids": [
+            "CONNECTION-STATE"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "socket",
+          "statement": "the connection is offline and has no socket, or it has a live socket object that is not part of the connection",
+          "lean_expr": "(u32(this_) = 0 ∧ ptr(this_ + 80) = null ∨ u32(this_) ≠ 0 ∧ from_malloc(ptr(this_ + 80)) ∧ writable(ptr(this_ + 80), 205856)) ∧ separate(this_, 1752, ptr(this_ + 80), 205856)",
+          "assumption_ids": [
+            "CONNECTION-SOCKET"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "buffered",
+          "statement": "the number of buffered bytes is 0 to 1400, and that many bytes are initialized",
+          "lean_expr": "0 ≤ i32(this_ + 1488) ∧ i32(this_ + 1488) ≤ 1400 ∧ initialized(this_ + 88, i32(this_ + 1488))",
+          "assumption_ids": [
+            "CONNECTION-BUFFER"
+          ],
+          "confirms_only": false
+        }
+      ]
+    },
+    {
+      "function_id": "CConsoleNetConnection.Recv:6d779443a3",
+      "role": "internal",
+      "qualified_name": "CConsoleNetConnection::Recv",
+      "linkage_name": "_ZN21CConsoleNetConnection4RecvEPci",
+      "unit": null,
+      "source_path": "src/engine/shared/network_console_conn.cpp",
+      "start_line": 108,
+      "end_line": 169,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 1752 live bytes, aligned to 8.",
+          "lean_expr": "writable(this_, 1752) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CConsoleNetConnection"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "state",
+          "statement": "the connection is offline, online or in the error state",
+          "lean_expr": "u32(this_) ≤ 2",
+          "assumption_ids": [
+            "CONNECTION-STATE"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "buffered",
+          "statement": "the number of buffered bytes is 0 to 1400, and that many bytes are initialized",
+          "lean_expr": "0 ≤ i32(this_ + 1488) ∧ i32(this_ + 1488) ≤ 1400 ∧ initialized(this_ + 88, i32(this_ + 1488))",
+          "assumption_ids": [
+            "CONNECTION-BUFFER"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "line-ending",
+          "statement": "the first two bytes of the line ending are initialized, and the third is zero",
+          "lean_expr": "u8(this_ + 1748) ≤ 1 ∧ initialized(this_ + 1749, 2) ∧ u8(this_ + 1751) = 0",
+          "assumption_ids": [
+            "CONNECTION-LINE-ENDING"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "line",
+          "statement": "pLine points to 1400 writable bytes, and MaxLength is 1399",
+          "lean_expr": "MaxLength.toInt = 1399 ∧ writable(pLine, 1400)",
+          "assumption_ids": [
+            "LINE-BUFFER"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "line-apart",
+          "statement": "the bytes at pLine are not part of the connection",
+          "lean_expr": "separate(this_, 1752, pLine, 1400)",
+          "assumption_ids": [
+            "CONNECTION-LINE-APART"
+          ],
+          "confirms_only": false
+        }
+      ]
+    },
+    {
+      "function_id": "CConsoleNetConnection.Send:b7c50d41e3",
+      "role": "internal",
+      "qualified_name": "CConsoleNetConnection::Send",
+      "linkage_name": "_ZN21CConsoleNetConnection4SendEPKc",
+      "unit": null,
+      "source_path": "src/engine/shared/network_console_conn.cpp",
+      "start_line": 171,
+      "end_line": 203,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 1752 live bytes, aligned to 8.",
+          "lean_expr": "writable(this_, 1752) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CConsoleNetConnection"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "state",
+          "statement": "the connection is offline, online or in the error state",
+          "lean_expr": "u32(this_) ≤ 2",
+          "assumption_ids": [
+            "CONNECTION-STATE"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "socket",
+          "statement": "the connection is offline and has no socket, or it has a live socket object that is not part of the connection",
+          "lean_expr": "(u32(this_) = 0 ∧ ptr(this_ + 80) = null ∨ u32(this_) ≠ 0 ∧ from_malloc(ptr(this_ + 80)) ∧ writable(ptr(this_ + 80), 205856)) ∧ separate(this_, 1752, ptr(this_ + 80), 205856)",
+          "assumption_ids": [
+            "CONNECTION-SOCKET"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "line-ending",
+          "statement": "the first two bytes of the line ending are initialized, and the third is zero",
+          "lean_expr": "u8(this_ + 1748) ≤ 1 ∧ initialized(this_ + 1749, 2) ∧ u8(this_ + 1751) = 0",
+          "assumption_ids": [
+            "CONNECTION-LINE-ENDING"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "error-text",
+          "statement": "the connection's error text is a zero-terminated string of fewer than 256 bytes",
+          "lean_expr": "terminated(this_ + 1492) ∧ strlen(this_ + 1492) < 256",
+          "assumption_ids": [
+            "CONNECTION-ERROR-TEXT"
+          ],
+          "confirms_only": false
+        },
+        {
+          "precondition_id": "text",
+          "statement": "pLine is the connection's own error text or another zero-terminated string of fewer than 4096 bytes",
+          "lean_expr": "pLine = this_ + 1492 ∨ terminated(pLine) ∧ strlen(pLine) < 4096",
+          "assumption_ids": [
+            "CONNECTION-LINE"
+          ],
+          "confirms_only": false
+        }
+      ]
+    }
+  ],
+  "interfaces": [
+    {
+      "interface_id": "console-clients",
+      "description": "TCP connections to the external console's port. Whoever connects can send any bytes before giving the password. The console is off unless a port and a password are configured.",
+      "calls": []
+    },
+    {
+      "interface_id": "log-lines",
+      "description": "The server's log lines, which the console sends to every client that gave the password. They can contain text that players chose.",
+      "calls": []
+    }
+  ],
+  "assumptions": [
+    {
+      "assumption_id": "CONNECTION-STATE",
+      "kind": "data_invariant",
+      "statement": "A connection keeps this fact: its state is offline, online or error. Reset and Init establish it whatever the object held before. The other methods keep it. In this build, only these functions write CConsoleNetConnection.m_State through a pointer, reference or object of the class: CNetConsole::Open (network_console.cpp:8), CConsoleNetConnection::Reset (network_console_conn.cpp:21), CConsoleNetConnection::Init (network_console_conn.cpp:43), CConsoleNetConnection::Update (network_console_conn.cpp:71), CConsoleNetConnection::Send (network_console_conn.cpp:171).",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The state is private and only ever set to one of the three names (network_console_conn.cpp:23, 54, 77, 93, 99, 190). CNetConsole::Open sets the whole console to zero, which is offline, and then calls Reset for every slot (network_console.cpp:8-33).",
+      "formal_role": "hypothesis",
+      "lean_expr": "u32(this_) ≤ 2",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network.h:358-399",
+        "src/engine/shared/network_console_conn.cpp:21-203",
+        "src/engine/shared/network_console.cpp:8-33"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "CConsoleNetConnection"
+        ],
+        "established_by": [
+          "CConsoleNetConnection.Reset:ebaa961c5e",
+          "CConsoleNetConnection.Init:bdf2ee8846"
+        ],
+        "kept_by": [
+          "CConsoleNetConnection.State:aa270ce8ee",
+          "CConsoleNetConnection.PeerAddress:4e7c4a28a9",
+          "CConsoleNetConnection.PeerAddressString:daa05b4316",
+          "CConsoleNetConnection.ErrorString:96478bc50f",
+          "CConsoleNetConnection.SetPeerAddr:d930c675ec",
+          "CConsoleNetConnection.ClearPeerAddr:f9c0ad489c",
+          "CConsoleNetConnection.Disconnect:c8fef24f6f",
+          "CConsoleNetConnection.Update:cc29c1b73e",
+          "CConsoleNetConnection.Recv:6d779443a3",
+          "CConsoleNetConnection.Send:b7c50d41e3"
+        ],
+        "ended_by": [],
+        "wordings": [],
+        "contracts": [],
+        "starts_by": null
+      }
+    },
+    {
+      "assumption_id": "CONNECTION-SOCKET",
+      "kind": "data_invariant",
+      "statement": "A connection keeps this fact: when it is offline, it has no socket. Otherwise it has a live socket object from malloc that is not part of the connection. Reset establishes it with no socket, and Init with the socket that it gets. The other methods keep it. Disconnect releases the socket and then calls Reset. In this build, only these functions write CConsoleNetConnection.m_State, CConsoleNetConnection.m_Socket through a pointer, reference or object of the class: CNetConsole::Open (network_console.cpp:8), CConsoleNetConnection::Reset (network_console_conn.cpp:21), CConsoleNetConnection::Init (network_console_conn.cpp:43), CConsoleNetConnection::Update (network_console_conn.cpp:71), CConsoleNetConnection::Send (network_console_conn.cpp:171).",
+      "guarantor": "component_owner",
+      "guarantor_detail": "Both members are private. Only Reset and Init write the socket (network_console_conn.cpp:26, 52), and Init sets the state to online right after it. An error changes only the state (77, 93, 99, 190). Only Disconnect releases the socket (66).",
+      "formal_role": "hypothesis",
+      "lean_expr": "(u32(this_) = 0 ∧ ptr(this_ + 80) = null ∨ u32(this_) ≠ 0 ∧ from_malloc(ptr(this_ + 80)) ∧ writable(ptr(this_ + 80), 205856)) ∧ separate(this_, 1752, ptr(this_ + 80), 205856)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network.h:358-399",
+        "src/engine/shared/network_console_conn.cpp:21-203"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "CConsoleNetConnection"
+        ],
+        "established_by": [
+          "CConsoleNetConnection.Reset:ebaa961c5e",
+          "CConsoleNetConnection.Init:bdf2ee8846"
+        ],
+        "kept_by": [
+          "CConsoleNetConnection.State:aa270ce8ee",
+          "CConsoleNetConnection.PeerAddress:4e7c4a28a9",
+          "CConsoleNetConnection.PeerAddressString:daa05b4316",
+          "CConsoleNetConnection.ErrorString:96478bc50f",
+          "CConsoleNetConnection.SetPeerAddr:d930c675ec",
+          "CConsoleNetConnection.ClearPeerAddr:f9c0ad489c",
+          "CConsoleNetConnection.Disconnect:c8fef24f6f",
+          "CConsoleNetConnection.Update:cc29c1b73e",
+          "CConsoleNetConnection.Recv:6d779443a3",
+          "CConsoleNetConnection.Send:b7c50d41e3"
+        ],
+        "ended_by": [],
+        "wordings": [],
+        "contracts": [],
+        "starts_by": null
+      }
+    },
+    {
+      "assumption_id": "CONNECTION-BUFFER",
+      "kind": "data_invariant",
+      "statement": "A connection keeps this fact: the number of buffered bytes is 0 to 1400, and that many bytes at the start of the buffer are initialized. Their values are not limited in any way. Reset and Init establish it with an empty buffer. The other methods keep it: Update adds what it received, and Recv removes the lines that it returns. In this build, only these functions write CConsoleNetConnection.m_aBuffer, CConsoleNetConnection.m_BufferOffset through a pointer, reference or object of the class: CNetConsole::Open (network_console.cpp:8), CConsoleNetConnection::Reset (network_console_conn.cpp:21), CConsoleNetConnection::Update (network_console_conn.cpp:71), CConsoleNetConnection::Recv (network_console_conn.cpp:108).",
+      "guarantor": "component_owner",
+      "guarantor_detail": "Update receives at most as many bytes as still fit and adds the number received (network_console_conn.cpp:75-88). Recv moves the rest to the front and subtracts what it removed (108-169). All members are private.",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ i32(this_ + 1488) ∧ i32(this_ + 1488) ≤ 1400 ∧ initialized(this_ + 88, i32(this_ + 1488))",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network.h:358-399",
+        "src/engine/shared/network_console_conn.cpp:21-169"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "CConsoleNetConnection"
+        ],
+        "established_by": [
+          "CConsoleNetConnection.Reset:ebaa961c5e",
+          "CConsoleNetConnection.Init:bdf2ee8846"
+        ],
+        "kept_by": [
+          "CConsoleNetConnection.State:aa270ce8ee",
+          "CConsoleNetConnection.PeerAddress:4e7c4a28a9",
+          "CConsoleNetConnection.PeerAddressString:daa05b4316",
+          "CConsoleNetConnection.ErrorString:96478bc50f",
+          "CConsoleNetConnection.SetPeerAddr:d930c675ec",
+          "CConsoleNetConnection.ClearPeerAddr:f9c0ad489c",
+          "CConsoleNetConnection.Disconnect:c8fef24f6f",
+          "CConsoleNetConnection.Update:cc29c1b73e",
+          "CConsoleNetConnection.Recv:6d779443a3",
+          "CConsoleNetConnection.Send:b7c50d41e3"
+        ],
+        "ended_by": [],
+        "wordings": [],
+        "contracts": [],
+        "starts_by": null
+      }
+    },
+    {
+      "assumption_id": "CONNECTION-LINE-ENDING",
+      "kind": "data_invariant",
+      "statement": "A connection keeps this fact: the first two bytes of its line ending are initialized, the third is zero, and the flag that says whether the client's line ending is known is true or false. Reset and Init establish it with a line feed. The other methods keep it: Recv stores only bytes that it compared with a line feed and a carriage return. In this build, only these functions write CConsoleNetConnection.m_LineEndingDetected, CConsoleNetConnection.m_aLineEnding through a pointer, reference or object of the class: CNetConsole::Open (network_console.cpp:8), CConsoleNetConnection::Reset (network_console_conn.cpp:21), CConsoleNetConnection::Recv (network_console_conn.cpp:108).",
+      "guarantor": "component_owner",
+      "guarantor_detail": "In this build Reset stores a line feed and two zeros (network_console_conn.cpp:30-40). Recv changes the first two bytes once, before it sets the flag (118-126). All members are private.",
+      "formal_role": "hypothesis",
+      "lean_expr": "u8(this_ + 1748) ≤ 1 ∧ initialized(this_ + 1749, 2) ∧ u8(this_ + 1751) = 0",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network.h:358-399",
+        "src/engine/shared/network_console_conn.cpp:21-41",
+        "src/engine/shared/network_console_conn.cpp:108-135"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "CConsoleNetConnection"
+        ],
+        "established_by": [
+          "CConsoleNetConnection.Reset:ebaa961c5e",
+          "CConsoleNetConnection.Init:bdf2ee8846"
+        ],
+        "kept_by": [
+          "CConsoleNetConnection.State:aa270ce8ee",
+          "CConsoleNetConnection.PeerAddress:4e7c4a28a9",
+          "CConsoleNetConnection.PeerAddressString:daa05b4316",
+          "CConsoleNetConnection.ErrorString:96478bc50f",
+          "CConsoleNetConnection.SetPeerAddr:d930c675ec",
+          "CConsoleNetConnection.ClearPeerAddr:f9c0ad489c",
+          "CConsoleNetConnection.Disconnect:c8fef24f6f",
+          "CConsoleNetConnection.Update:cc29c1b73e",
+          "CConsoleNetConnection.Recv:6d779443a3",
+          "CConsoleNetConnection.Send:b7c50d41e3"
+        ],
+        "ended_by": [],
+        "wordings": [],
+        "contracts": [],
+        "starts_by": null
+      }
+    },
+    {
+      "assumption_id": "CONNECTION-ERROR-TEXT",
+      "kind": "data_invariant",
+      "statement": "A connection keeps this fact: its error text is a zero-terminated string of fewer than 256 bytes. Reset and Init establish it with an empty text. The other methods keep it: Update and Send copy fixed texts there. In this build, only these functions write CConsoleNetConnection.m_aErrorString through a pointer, reference or object of the class: CNetConsole::Open (network_console.cpp:8), CConsoleNetConnection::Reset (network_console_conn.cpp:21), CConsoleNetConnection::Update (network_console_conn.cpp:71), CConsoleNetConnection::Send (network_console_conn.cpp:171).",
+      "guarantor": "component_owner",
+      "guarantor_detail": "Reset stores a zero in the first byte (network_console_conn.cpp:25). Every other write is a str_copy with the size of the array (78, 94, 100, 191). The member is private, and ErrorString returns a pointer to constant bytes.",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(this_ + 1492) ∧ strlen(this_ + 1492) < 256",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network.h:358-399",
+        "src/engine/shared/network_console_conn.cpp:21-106",
+        "src/engine/shared/network_console_conn.cpp:171-203"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "CConsoleNetConnection"
+        ],
+        "established_by": [
+          "CConsoleNetConnection.Reset:ebaa961c5e",
+          "CConsoleNetConnection.Init:bdf2ee8846"
+        ],
+        "kept_by": [
+          "CConsoleNetConnection.State:aa270ce8ee",
+          "CConsoleNetConnection.PeerAddress:4e7c4a28a9",
+          "CConsoleNetConnection.PeerAddressString:daa05b4316",
+          "CConsoleNetConnection.ErrorString:96478bc50f",
+          "CConsoleNetConnection.SetPeerAddr:d930c675ec",
+          "CConsoleNetConnection.ClearPeerAddr:f9c0ad489c",
+          "CConsoleNetConnection.Disconnect:c8fef24f6f",
+          "CConsoleNetConnection.Update:cc29c1b73e",
+          "CConsoleNetConnection.Recv:6d779443a3",
+          "CConsoleNetConnection.Send:b7c50d41e3"
+        ],
+        "ended_by": [],
+        "wordings": [],
+        "contracts": [],
+        "starts_by": null
+      }
+    },
+    {
+      "assumption_id": "ACCEPTED-SOCKET",
+      "kind": "caller_obligation",
+      "statement": "Init gets a live socket object from malloc that is not part of the connection.",
+      "guarantor": "caller",
+      "guarantor_detail": "CNetConsole::AcceptClient passes on its argument (network_console.cpp:103). It gets that from CNetConsole::Update, where net_tcp_accept has just allocated it (network_console.cpp:116-123, net.cpp:1337-1377).",
+      "formal_role": "hypothesis",
+      "lean_expr": "from_malloc(Socket) ∧ writable(Socket, 205856) ∧ separate(this_, 1752, Socket, 205856)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network_console.cpp:64-123",
+        "src/base/net.cpp:1337-1377"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN11CNetConsole12AcceptClientEP18NETSOCKET_INTERNALPK7NETADDR",
+          "sha256": "b206ca42ad410ee856d9ad89c8bef9d9c100ab27074e1491bd7260ea3eaa32d0"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN21CConsoleNetConnection4InitEP18NETSOCKET_INTERNALPK7NETADDR",
+          "sha256": "e5c7b6a775cd1678f107b8b4bdff436747fbdf0de8bb44268df0609980aae592"
+        }
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "PEER-ADDRESS",
+      "kind": "caller_obligation",
+      "statement": "Init and SetPeerAddr get a readable, aligned address whose type is IPv4 or IPv6. Type, IP address and port are set. It is not part of the connection.",
+      "guarantor": "caller",
+      "guarantor_detail": "The address is a local variable of CNetConsole::Update that net_tcp_accept filled in (network_console.cpp:116-123, net.cpp:144-167, 1337-1377). AcceptClient passes it to Init, and Init to SetPeerAddr (network_console.cpp:103, network_console_conn.cpp:53).",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(pAddr, 24) ∧ aligned(pAddr, 4) ∧ plain(pAddr, 20 + 2) ∧ (u32(pAddr) = 1 ∨ u32(pAddr) = 2) ∧ separate(this_, 1752, pAddr, 24)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network_console.cpp:64-123",
+        "src/engine/shared/network_console_conn.cpp:9-56",
+        "src/base/net.cpp:144-167",
+        "src/base/net.cpp:1337-1377"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN11CNetConsole12AcceptClientEP18NETSOCKET_INTERNALPK7NETADDR",
+          "sha256": "b206ca42ad410ee856d9ad89c8bef9d9c100ab27074e1491bd7260ea3eaa32d0"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN21CConsoleNetConnection11SetPeerAddrEPK7NETADDR",
+          "sha256": "42980d92d4cc7346cbf099f2f71588df3abe3c9f66439675095366c5235edf94"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN21CConsoleNetConnection4InitEP18NETSOCKET_INTERNALPK7NETADDR",
+          "sha256": "e5c7b6a775cd1678f107b8b4bdff436747fbdf0de8bb44268df0609980aae592"
+        }
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "DISCONNECT-REASON",
+      "kind": "caller_obligation",
+      "statement": "The reason given to Disconnect is the connection's own error text or another zero-terminated string of fewer than 256 bytes. It is not null.",
+      "guarantor": "caller",
+      "guarantor_detail": "CNetConsole::Close passes a fixed text (network_console.cpp:50). CNetConsole::Drop passes on its argument (61), which is the connection's error text in CNetConsole::Update (130) and a fixed text in CEcon::ConLogout and CEcon::Update (econ.cpp:47, 129, 149).",
+      "formal_role": "hypothesis",
+      "lean_expr": "pReason = this_ + 1492 ∨ terminated(pReason) ∧ strlen(pReason) < 256",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network_console.cpp:42-62",
+        "src/engine/shared/network_console.cpp:116-132",
+        "src/engine/shared/econ.cpp:42-48",
+        "src/engine/shared/econ.cpp:92-152"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN11CNetConsole4DropEiPKc",
+          "sha256": "99b08472bd5e3003fa081f38dd791ccf6e942c9add1c4a7983289b4e1c481c17"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN21CConsoleNetConnection10DisconnectEPKc",
+          "sha256": "429642df5e8e702bfa5d9f8d8d65b320330854c9b40f5bfeceb925391c74d09d"
+        }
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "CONNECTION-LINE",
+      "kind": "caller_obligation",
+      "statement": "The text given to CConsoleNetConnection::Send is the connection's own error text or another zero-terminated string of fewer than 4096 bytes. Its bytes are not limited in any other way.",
+      "guarantor": "caller",
+      "guarantor_detail": "CNetConsole::Send passes on its argument (network_console.cpp:151), for which SENT-LINE states the same limit. Disconnect passes the reason that it gets (network_console_conn.cpp:64).",
+      "formal_role": "hypothesis",
+      "lean_expr": "pLine = this_ + 1492 ∨ terminated(pLine) ∧ strlen(pLine) < 4096",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network_console.cpp:148-154",
+        "src/engine/shared/network_console_conn.cpp:58-69"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN21CConsoleNetConnection4SendEPKc",
+          "sha256": "baed02aad0cdb47afdce0569ee0bbe96ae8c3adb3d0183b56950e457d4ceccae"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN21CConsoleNetConnection4SendEPKc",
+          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+        }
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "CONNECTION-LINE-APART",
+      "kind": "caller_obligation",
+      "statement": "The buffer that CConsoleNetConnection::Recv fills in is not part of the connection.",
+      "guarantor": "caller",
+      "guarantor_detail": "CNetConsole::Recv passes on its argument (network_console.cpp:138), a local array of CEcon::Update (econ.cpp:99-103). The connection is part of the console, which is a member of CEcon.",
+      "formal_role": "hypothesis",
+      "lean_expr": "separate(this_, 1752, pLine, 1400)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network_console.cpp:134-146",
+        "src/engine/shared/econ.cpp:92-105"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN11CNetConsole4RecvEPciPi",
+          "sha256": "0d8bd503a0690ebdcdab6f35c4c3c69b4b9e558e402aa3369e398d46ecab988a"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN21CConsoleNetConnection4RecvEPci",
+          "sha256": "0569b38556e25125c298dd2bf4ccbe8244cb460439437ed19f7fd7df4d47ff1b"
+        }
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "CONSOLE-STATES",
+      "kind": "data_invariant",
+      "statement": "The console keeps this fact: each of its four connections is offline, online or in the error state. Open establishes it: it sets the whole console to zero and then resets every connection. The other methods keep it. Before the first call of Open it does not hold. In this build, only these functions write CConsoleNetConnection.m_State through a pointer, reference or object of the class: CNetConsole::Open (network_console.cpp:8), CConsoleNetConnection::Reset (network_console_conn.cpp:21), CConsoleNetConnection::Init (network_console_conn.cpp:43), CConsoleNetConnection::Update (network_console_conn.cpp:71), CConsoleNetConnection::Send (network_console_conn.cpp:171).",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The slots are private, and only the methods of the connections change them after Open (network_console.cpp:8-154). CEcon calls no other method of the console unless Open succeeded (econ.cpp:86-90, 94, 156, 176).",
+      "formal_role": "hypothesis",
+      "lean_expr": "every(i, 4, u32(this_ + 16 + 1752 * i) ≤ 2)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network.h:538-575",
+        "src/engine/shared/network_console.cpp:8-154",
+        "src/engine/shared/econ.cpp:50-181"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "CNetConsole"
+        ],
+        "established_by": [
+          "CNetConsole.Open:0b89817f90"
+        ],
+        "kept_by": [
+          "CNetConsole.ClientAddr:48d1513d00",
+          "CNetConsole.ClientAddrString:c9308cf3b3",
+          "CNetConsole.NetBan:e9018f8a51",
+          "CNetConsole.SetCallbacks:39c8622127",
+          "CNetConsole.Close:97ffc5c0cf",
+          "CNetConsole.Drop:65c53b2752",
+          "CNetConsole.AcceptClient:011838fbe0",
+          "CNetConsole.Update:8fb40390b4",
+          "CNetConsole.Recv:4bfb225517",
+          "CNetConsole.Send:387d5ae7d1"
+        ],
+        "ended_by": [],
+        "wordings": [],
+        "contracts": [],
+        "starts_by": null
+      }
+    },
+    {
+      "assumption_id": "CONSOLE-SOCKETS",
+      "kind": "data_invariant",
+      "statement": "The console keeps this fact for each of its four connections: an offline connection has no socket, and any other has a live socket object from malloc. Open establishes it: it sets the whole console to zero and then resets every connection. The other methods keep it. Before the first call of Open it does not hold. In this build, only these functions write CConsoleNetConnection.m_State, CConsoleNetConnection.m_Socket through a pointer, reference or object of the class: CNetConsole::Open (network_console.cpp:8), CConsoleNetConnection::Reset (network_console_conn.cpp:21), CConsoleNetConnection::Init (network_console_conn.cpp:43), CConsoleNetConnection::Update (network_console_conn.cpp:71), CConsoleNetConnection::Send (network_console_conn.cpp:171).",
+      "guarantor": "component_owner",
+      "guarantor_detail": "AcceptClient gives a connection the socket that net_tcp_accept allocated for it (network_console.cpp:116-123, net.cpp:1337-1377). Only Disconnect releases it, and then resets the connection (network_console_conn.cpp:58-69).",
+      "formal_role": "hypothesis",
+      "lean_expr": "every(i, 4, u32(this_ + 16 + 1752 * i) = 0 ∧ ptr(this_ + 16 + 1752 * i + 80) = null ∨ u32(this_ + 16 + 1752 * i) ≠ 0 ∧ from_malloc(ptr(this_ + 16 + 1752 * i + 80)) ∧ writable(ptr(this_ + 16 + 1752 * i + 80), 205856))",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network.h:538-575",
+        "src/engine/shared/network_console.cpp:8-154",
+        "src/engine/shared/network_console_conn.cpp:21-69",
+        "src/base/net.cpp:1337-1377"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "CNetConsole"
+        ],
+        "established_by": [
+          "CNetConsole.Open:0b89817f90"
+        ],
+        "kept_by": [
+          "CNetConsole.ClientAddr:48d1513d00",
+          "CNetConsole.ClientAddrString:c9308cf3b3",
+          "CNetConsole.NetBan:e9018f8a51",
+          "CNetConsole.SetCallbacks:39c8622127",
+          "CNetConsole.Close:97ffc5c0cf",
+          "CNetConsole.Drop:65c53b2752",
+          "CNetConsole.AcceptClient:011838fbe0",
+          "CNetConsole.Update:8fb40390b4",
+          "CNetConsole.Recv:4bfb225517",
+          "CNetConsole.Send:387d5ae7d1"
+        ],
+        "ended_by": [],
+        "wordings": [],
+        "contracts": [],
+        "starts_by": null
+      }
+    },
+    {
+      "assumption_id": "CONSOLE-SOCKETS-APART",
+      "kind": "data_invariant",
+      "statement": "The console keeps this fact: no two of its four connections have the same socket object, and none of these objects is part of the console. Open establishes it: afterwards no connection has a socket. The other methods keep it. Before the first call of Open it does not hold. In this build, only these functions write CConsoleNetConnection.m_Socket through a pointer, reference or object of the class: CNetConsole::Open (network_console.cpp:8), CConsoleNetConnection::Reset (network_console_conn.cpp:21), CConsoleNetConnection::Init (network_console_conn.cpp:43).",
+      "guarantor": "component_owner",
+      "guarantor_detail": "Each socket comes from its own call of net_tcp_accept and goes to one connection (network_console.cpp:116-123, 77-107, net.cpp:1337-1377).",
+      "formal_role": "hypothesis",
+      "lean_expr": "every(i, 4, separate(this_, 7048, ptr(this_ + 16 + 1752 * i + 80), 205856) ∧ every(j, 4, j < i → separate(ptr(this_ + 16 + 1752 * i + 80), 205856, ptr(this_ + 16 + 1752 * j + 80), 205856)))",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network_console.cpp:8-132",
+        "src/base/net.cpp:1337-1377"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "CNetConsole"
+        ],
+        "established_by": [
+          "CNetConsole.Open:0b89817f90"
+        ],
+        "kept_by": [
+          "CNetConsole.ClientAddr:48d1513d00",
+          "CNetConsole.ClientAddrString:c9308cf3b3",
+          "CNetConsole.NetBan:e9018f8a51",
+          "CNetConsole.SetCallbacks:39c8622127",
+          "CNetConsole.Close:97ffc5c0cf",
+          "CNetConsole.Drop:65c53b2752",
+          "CNetConsole.AcceptClient:011838fbe0",
+          "CNetConsole.Update:8fb40390b4",
+          "CNetConsole.Recv:4bfb225517",
+          "CNetConsole.Send:387d5ae7d1"
+        ],
+        "ended_by": [],
+        "wordings": [],
+        "contracts": [],
+        "starts_by": null
+      }
+    },
+    {
+      "assumption_id": "CONSOLE-BUFFERS",
+      "kind": "data_invariant",
+      "statement": "The console keeps this fact for each of its four connections: the number of buffered bytes is 0 to 1400, and that many bytes at the start of the connection's buffer are initialized. Their values are not limited in any way. Open establishes it with empty buffers. The other methods keep it. Before the first call of Open it does not hold. In this build, only these functions write CConsoleNetConnection.m_aBuffer, CConsoleNetConnection.m_BufferOffset through a pointer, reference or object of the class: CNetConsole::Open (network_console.cpp:8), CConsoleNetConnection::Reset (network_console_conn.cpp:21), CConsoleNetConnection::Update (network_console_conn.cpp:71), CConsoleNetConnection::Recv (network_console_conn.cpp:108).",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The slots are private, and only the methods of the connections change the buffers after Open. Those keep CONNECTION-BUFFER (network_console_conn.cpp:71-169).",
+      "formal_role": "hypothesis",
+      "lean_expr": "every(i, 4, 0 ≤ i32(this_ + 16 + 1752 * i + 1488) ∧ i32(this_ + 16 + 1752 * i + 1488) ≤ 1400 ∧ initialized(this_ + 16 + 1752 * i + 88, i32(this_ + 16 + 1752 * i + 1488)))",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network.h:538-575",
+        "src/engine/shared/network_console.cpp:8-154",
+        "src/engine/shared/network_console_conn.cpp:21-169"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "CNetConsole"
+        ],
+        "established_by": [
+          "CNetConsole.Open:0b89817f90"
+        ],
+        "kept_by": [
+          "CNetConsole.ClientAddr:48d1513d00",
+          "CNetConsole.ClientAddrString:c9308cf3b3",
+          "CNetConsole.NetBan:e9018f8a51",
+          "CNetConsole.SetCallbacks:39c8622127",
+          "CNetConsole.Close:97ffc5c0cf",
+          "CNetConsole.Drop:65c53b2752",
+          "CNetConsole.AcceptClient:011838fbe0",
+          "CNetConsole.Update:8fb40390b4",
+          "CNetConsole.Recv:4bfb225517",
+          "CNetConsole.Send:387d5ae7d1"
+        ],
+        "ended_by": [],
+        "wordings": [],
+        "contracts": [],
+        "starts_by": null
+      }
+    },
+    {
+      "assumption_id": "CONSOLE-LINE-ENDINGS",
+      "kind": "data_invariant",
+      "statement": "The console keeps this fact for each of its four connections: the first two bytes of the line ending are initialized, the third is zero, and the flag that says whether the client's line ending is known is true or false. Open establishes it. The other methods keep it. Before the first call of Open it does not hold. In this build, only these functions write CConsoleNetConnection.m_LineEndingDetected, CConsoleNetConnection.m_aLineEnding through a pointer, reference or object of the class: CNetConsole::Open (network_console.cpp:8), CConsoleNetConnection::Reset (network_console_conn.cpp:21), CConsoleNetConnection::Recv (network_console_conn.cpp:108).",
+      "guarantor": "component_owner",
+      "guarantor_detail": "Open sets everything to zero and then resets every connection, which stores a line feed (network_console.cpp:11, 27-30). After that only CConsoleNetConnection::Recv and Reset change these bytes (network_console_conn.cpp:30-40, 118-126).",
+      "formal_role": "hypothesis",
+      "lean_expr": "every(i, 4, u8(this_ + 16 + 1752 * i + 1748) ≤ 1 ∧ initialized(this_ + 16 + 1752 * i + 1749, 2) ∧ u8(this_ + 16 + 1752 * i + 1751) = 0)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network.h:538-575",
+        "src/engine/shared/network_console.cpp:8-154",
+        "src/engine/shared/network_console_conn.cpp:21-135"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "CNetConsole"
+        ],
+        "established_by": [
+          "CNetConsole.Open:0b89817f90"
+        ],
+        "kept_by": [
+          "CNetConsole.ClientAddr:48d1513d00",
+          "CNetConsole.ClientAddrString:c9308cf3b3",
+          "CNetConsole.NetBan:e9018f8a51",
+          "CNetConsole.SetCallbacks:39c8622127",
+          "CNetConsole.Close:97ffc5c0cf",
+          "CNetConsole.Drop:65c53b2752",
+          "CNetConsole.AcceptClient:011838fbe0",
+          "CNetConsole.Update:8fb40390b4",
+          "CNetConsole.Recv:4bfb225517",
+          "CNetConsole.Send:387d5ae7d1"
+        ],
+        "ended_by": [],
+        "wordings": [],
+        "contracts": [],
+        "starts_by": null
+      }
+    },
+    {
+      "assumption_id": "CONSOLE-LISTENER",
+      "kind": "data_invariant",
+      "statement": "The console keeps this fact: it has no socket of its own, or a live socket object from malloc that is not part of the console and is not the socket of any connection. Open establishes it. The other methods keep it: Close releases the socket and then stores null. Before the first call of Open it does not hold. In this build, only these functions write CNetConsole.m_Socket through a pointer, reference or object of the class: CNetConsole::Open (network_console.cpp:8), CNetConsole::Close (network_console.cpp:42).",
+      "guarantor": "component_owner",
+      "guarantor_detail": "Open stores what net_tcp_create allocated, or null when it fails (network_console.cpp:14-25, net.cpp:1284-1321). Only Open and Close write or release it (14-25, 52-53). The connections get objects from other allocations (net.cpp:1337-1377).",
+      "formal_role": "hypothesis",
+      "lean_expr": "ptr(this_) = null ∨ from_malloc(ptr(this_)) ∧ writable(ptr(this_), 205856) ∧ separate(this_, 7048, ptr(this_), 205856) ∧ every(i, 4, separate(ptr(this_), 205856, ptr(this_ + 16 + 1752 * i + 80), 205856))",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network_console.cpp:8-54",
+        "src/engine/shared/network_console.cpp:116-123",
+        "src/base/net.cpp:1284-1377"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "CNetConsole"
+        ],
+        "established_by": [
+          "CNetConsole.Open:0b89817f90"
+        ],
+        "kept_by": [
+          "CNetConsole.ClientAddr:48d1513d00",
+          "CNetConsole.ClientAddrString:c9308cf3b3",
+          "CNetConsole.NetBan:e9018f8a51",
+          "CNetConsole.SetCallbacks:39c8622127",
+          "CNetConsole.Close:97ffc5c0cf",
+          "CNetConsole.Drop:65c53b2752",
+          "CNetConsole.AcceptClient:011838fbe0",
+          "CNetConsole.Update:8fb40390b4",
+          "CNetConsole.Recv:4bfb225517",
+          "CNetConsole.Send:387d5ae7d1"
+        ],
+        "ended_by": [],
+        "wordings": [],
+        "contracts": [],
+        "starts_by": null
+      }
+    },
+    {
+      "assumption_id": "CONSOLE-BAN-LIST",
+      "kind": "data_invariant",
+      "statement": "The console keeps this fact: its pointer to the server's ban list is initialized. Open establishes it. No other method changes it. Before the first call of Open it does not hold. In this build, only these functions write CNetConsole.m_pNetBan through a pointer, reference or object of the class: CNetConsole::Open (network_console.cpp:8).",
+      "guarantor": "component_owner",
+      "guarantor_detail": "Open stores its argument (network_console.cpp:12). The member is private, and nothing else writes it.",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_ + 8, 8)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network.h:538-575",
+        "src/engine/shared/network_console.cpp:8-33"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "100050ba69629b7762984d6e1cca6b811f81488d5b5d3266e9cd3fc210d294bf"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "CNetConsole"
+        ],
+        "established_by": [
+          "CNetConsole.Open:0b89817f90"
+        ],
+        "kept_by": [
+          "CNetConsole.ClientAddr:48d1513d00",
+          "CNetConsole.ClientAddrString:c9308cf3b3",
+          "CNetConsole.NetBan:e9018f8a51",
+          "CNetConsole.SetCallbacks:39c8622127",
+          "CNetConsole.Close:97ffc5c0cf",
+          "CNetConsole.Drop:65c53b2752",
+          "CNetConsole.AcceptClient:011838fbe0",
+          "CNetConsole.Update:8fb40390b4",
+          "CNetConsole.Recv:4bfb225517",
+          "CNetConsole.Send:387d5ae7d1"
+        ],
+        "ended_by": [],
+        "wordings": [],
+        "contracts": [],
+        "starts_by": null
+      }
+    },
+    {
+      "assumption_id": "CLIENT-NUMBER",
+      "kind": "caller_obligation",
+      "statement": "The client number given to Send, Drop, ClientAddr and ClientAddrString is from 0 to 3.",
+      "guarantor": "caller",
+      "guarantor_detail": "CEcon::Update passes the number that Recv stored or a loop counter below 4 (econ.cpp:100-150), and CEcon::Send a loop counter or a number that it checked (159-171). ConLogout checks it (46). The two callbacks get it from AcceptClient and Drop (econ.cpp:18-40, network_console.cpp:59, 111). CNetConsole::Update passes a loop counter (130).",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ ClientId.toInt ∧ ClientId.toInt ≤ 3",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/econ.cpp:18-172",
+        "src/engine/shared/network_console.cpp:56-146"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN11CNetConsole4DropEiPKc",
+          "sha256": "99b08472bd5e3003fa081f38dd791ccf6e942c9add1c4a7983289b4e1c481c17"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN11CNetConsole4SendEiPKc",
+          "sha256": "db8db03ae7c95aad9c6c812171e31fe3eb357f9bf78231cc957df3659962e1d0"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK11CNetConsole10ClientAddrEi",
+          "sha256": "b468b8342ccccec5398a187798a77aaea73aa9c0b3b588f60fe45d98406541e9"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK11CNetConsole16ClientAddrStringEi",
+          "sha256": "40e4e68a8880c5154c963eb5428d688ac52a06bacbd66e9d8fd05e237fae897e"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN11CNetConsole4RecvEPciPi",
+          "sha256": "ffcd970abfc28f55b11fff439ff37bd62cfd06cc2c3f316b57315507b36cc261"
+        }
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "SENT-LINE",
+      "kind": "caller_obligation",
+      "statement": "The text given to CNetConsole::Send is a zero-terminated string of fewer than 4096 bytes. Its bytes are not limited in any other way.",
+      "guarantor": "caller",
+      "guarantor_detail": "CEcon::NewClientCallback and CEcon::Update pass fixed texts and a local array of 64 bytes (econ.cpp:28, 111-122). CEcon::Send passes on a log line from CServer::SendLogLine (server.cpp:660-670). It is an array of 4096 bytes that str_format terminated (logger.h:37, log.cpp:95-115).",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(pLine) ∧ strlen(pLine) < 4096",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/econ.cpp:18-30",
+        "src/engine/shared/econ.cpp:92-172",
+        "src/engine/server/server.cpp:660-670",
+        "src/base/logger.h:20-60",
+        "src/base/log.cpp:76-115"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN11CNetConsole4SendEiPKc",
+          "sha256": "db8db03ae7c95aad9c6c812171e31fe3eb357f9bf78231cc957df3659962e1d0"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN5CEcon4SendEiPKc",
+          "sha256": "0cad7589af5d54ea72d93511da5062e2c9e6697c03c82f9f5a6a333d4bf29e98"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN7CServer11SendLogLineEPK11CLogMessage",
+          "sha256": "f752ef04a4439044ce19e6be1253e2c740d7fbe644b4e0ea32023f6e532d458e"
+        }
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "LINE-BUFFER",
+      "kind": "caller_obligation",
+      "statement": "Both Recv functions get a buffer of 1400 writable bytes and are told that it has 1399. What it held before is not limited in any way.",
+      "guarantor": "caller",
+      "guarantor_detail": "CEcon::Update passes a local array of 1400 bytes and its size minus one (econ.cpp:99-103). CNetConsole::Recv passes both on (network_console.cpp:138).",
+      "formal_role": "hypothesis",
+      "lean_expr": "MaxLength.toInt = 1399 ∧ writable(pLine, 1400)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/econ.cpp:92-105",
+        "src/engine/shared/network_console.cpp:134-146"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN11CNetConsole4RecvEPciPi",
+          "sha256": "0d8bd503a0690ebdcdab6f35c4c3c69b4b9e558e402aa3369e398d46ecab988a"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN21CConsoleNetConnection4RecvEPci",
+          "sha256": "0569b38556e25125c298dd2bf4ccbe8244cb460439437ed19f7fd7df4d47ff1b"
+        }
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "LINE-BUFFER-APART",
+      "kind": "caller_obligation",
+      "statement": "The buffer that CNetConsole::Recv fills in is not part of the console.",
+      "guarantor": "caller",
+      "guarantor_detail": "CEcon::Update passes a local array (econ.cpp:99-103). The console is a member of CEcon.",
+      "formal_role": "hypothesis",
+      "lean_expr": "separate(this_, 7048, pLine, 1400)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/econ.cpp:92-105"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN11CNetConsole4RecvEPciPi",
+          "sha256": "0d8bd503a0690ebdcdab6f35c4c3c69b4b9e558e402aa3369e398d46ecab988a"
+        }
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "LINE-CLIENT",
+      "kind": "caller_obligation",
+      "statement": "The result pointer given to CNetConsole::Recv points to a writable, aligned integer. It is not part of the console or of the line buffer.",
+      "guarantor": "caller",
+      "guarantor_detail": "CEcon::Update passes the address of a local variable (econ.cpp:100-103).",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(pClientId, 4) ∧ aligned(pClientId, 4) ∧ separate(this_, 7048, pClientId, 4) ∧ separate(pLine, 1400, pClientId, 4)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/econ.cpp:92-105"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN11CNetConsole4RecvEPciPi",
+          "sha256": "0d8bd503a0690ebdcdab6f35c4c3c69b4b9e558e402aa3369e398d46ecab988a"
+        }
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "REFUSED-SOCKET",
+      "kind": "caller_obligation",
+      "statement": "The function inside AcceptClient that refuses a client holds the address of AcceptClient's argument `Socket`. That is a live socket object from malloc.",
+      "guarantor": "caller",
+      "guarantor_detail": "The function captures `Socket` by reference (network_console.cpp:66). CNetConsole::Update passes what net_tcp_accept has just allocated (116-123, net.cpp:1337-1377). AcceptClient returns after every call (73-74, 89-90, 96-97, 105-106), so the socket is released once.",
+      "formal_role": "hypothesis",
+      "lean_expr": "plain(this_, 8) ∧ plain(ptr(this_), 8) ∧ aligned(ptr(this_), 8) ∧ from_malloc(ptr(ptr(this_))) ∧ writable(ptr(ptr(this_)), 205856)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network_console.cpp:64-123",
+        "src/base/net.cpp:1337-1377"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN11CNetConsole12AcceptClientEP18NETSOCKET_INTERNALPK7NETADDR",
+          "sha256": "b206ca42ad410ee856d9ad89c8bef9d9c100ab27074e1491bd7260ea3eaa32d0"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN11CNetConsole12AcceptClientEP18NETSOCKET_INTERNALPK7NETADDRENK3$_0clEPKc@src/engine/shared/network_console.cpp",
+          "sha256": "4f5765dbba08141144278a4ac6b35250faeb032ec9b15a1e8d14a4cdc7cd2afd"
+        }
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "REFUSAL-TEXT",
+      "kind": "caller_obligation",
+      "statement": "The text given to the function inside AcceptClient that refuses a client is a zero-terminated string of fewer than 256 bytes.",
+      "guarantor": "caller",
+      "guarantor_detail": "AcceptClient passes three fixed texts, or a local array of 256 bytes that CNetBan::IsBanned filled in and terminated (network_console.cpp:71-107).",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(pError) ∧ strlen(pError) < 256",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network_console.cpp:64-107",
+        "src/engine/shared/netban.h:201-249",
+        "src/engine/shared/netban.cpp:374-417"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN11CNetConsole12AcceptClientEP18NETSOCKET_INTERNALPK7NETADDRENK3$_0clEPKc@src/engine/shared/network_console.cpp",
+          "sha256": "4f5765dbba08141144278a4ac6b35250faeb032ec9b15a1e8d14a4cdc7cd2afd"
+        }
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "OBJECT-CConsoleNetConnection",
+      "kind": "caller_obligation",
+      "statement": "A CConsoleNetConnection method is only called on a live object of that class. The object has 1752 live bytes, aligned to 8, and it stays alive until the method returns. It may be written unless the method is const.",
+      "guarantor": "caller",
+      "guarantor_detail": "C++ requires it of every call. The callers use members of longer-lived objects or their own local variables.",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 1752) ∧ aligned(this_, 8)",
+      "origin": "model",
+      "source_refs": [],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN21CConsoleNetConnection10DisconnectEPKc",
+          "sha256": "429642df5e8e702bfa5d9f8d8d65b320330854c9b40f5bfeceb925391c74d09d"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN21CConsoleNetConnection11SetPeerAddrEPK7NETADDR",
+          "sha256": "42980d92d4cc7346cbf099f2f71588df3abe3c9f66439675095366c5235edf94"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN21CConsoleNetConnection13ClearPeerAddrEv",
+          "sha256": "07c04c7c4934b554d20c8180f5e3cd1ba699dbc92ae7199e4d7d24bf9febf8fa"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN21CConsoleNetConnection4InitEP18NETSOCKET_INTERNALPK7NETADDR",
+          "sha256": "e5c7b6a775cd1678f107b8b4bdff436747fbdf0de8bb44268df0609980aae592"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN21CConsoleNetConnection4RecvEPci",
+          "sha256": "0569b38556e25125c298dd2bf4ccbe8244cb460439437ed19f7fd7df4d47ff1b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN21CConsoleNetConnection4SendEPKc",
+          "sha256": "baed02aad0cdb47afdce0569ee0bbe96ae8c3adb3d0183b56950e457d4ceccae"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN21CConsoleNetConnection5ResetEv",
+          "sha256": "ba3d40b6710b6a707d315c6d21d4e3a88b8db68811f0c655033cfb6c7a7ff982"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN21CConsoleNetConnection6UpdateEv",
+          "sha256": "2bf2a933bff97825e4f01ac702458bfceaed78682555746ac7d7d2f9fc2450c1"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK21CConsoleNetConnection11ErrorStringEv",
+          "sha256": "54b842fe380468732493f2294214062025f1db5878cd7e9ecff50a76942771e3"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK21CConsoleNetConnection11PeerAddressEv",
+          "sha256": "3030ea06c994803a12b6fb1768906567125b2da7ca7546bc06aa0d9b65e67be4"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK21CConsoleNetConnection17PeerAddressStringEv",
+          "sha256": "183f3d65125f990e70fe2932f88017a8240f70067ad04b7e5e307201a19d0792"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK21CConsoleNetConnection5StateEv",
+          "sha256": "d47198c30fe732ed263880110ae6c4e0d143ec81ff56182c65a746e2c25e5a38"
+        }
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "OBJECT-CNetConsole",
+      "kind": "caller_obligation",
+      "statement": "A CNetConsole method is only called on a live object of that class. The object has 7048 live bytes, aligned to 8, and it stays alive until the method returns. It may be written unless the method is const.",
+      "guarantor": "caller",
+      "guarantor_detail": "C++ requires it of every call. The callers use members of longer-lived objects or their own local variables.",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 7048) ∧ aligned(this_, 8)",
+      "origin": "model",
+      "source_refs": [],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN11CNetConsole12AcceptClientEP18NETSOCKET_INTERNALPK7NETADDR",
+          "sha256": "b206ca42ad410ee856d9ad89c8bef9d9c100ab27074e1491bd7260ea3eaa32d0"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN11CNetConsole12SetCallbacksEPFiiPvEPFiiPKcS0_ES0_",
+          "sha256": "cc08b57d568fa456deb0150f20727dba3ad7e7b112970fb806aafd6f06d10115"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN11CNetConsole4DropEiPKc",
+          "sha256": "99b08472bd5e3003fa081f38dd791ccf6e942c9add1c4a7983289b4e1c481c17"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN11CNetConsole4OpenE7NETADDRP7CNetBan",
+          "sha256": "260bfbeb156dcb5573f7b170bcabcb9a7c6402baf98333599982bbc7b8610e19"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN11CNetConsole4RecvEPciPi",
+          "sha256": "0d8bd503a0690ebdcdab6f35c4c3c69b4b9e558e402aa3369e398d46ecab988a"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN11CNetConsole4SendEiPKc",
+          "sha256": "db8db03ae7c95aad9c6c812171e31fe3eb357f9bf78231cc957df3659962e1d0"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN11CNetConsole5CloseEv",
+          "sha256": "1ce628d4d5157a37df645d0fa0af7352d0810110239297139aac9264a032eb58"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN11CNetConsole6UpdateEv",
+          "sha256": "c2757069c32fac2ac3923ab940b1a7d471c38c2dc0f861c50bdd1b41c01c8b3a"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK11CNetConsole10ClientAddrEi",
+          "sha256": "b468b8342ccccec5398a187798a77aaea73aa9c0b3b588f60fe45d98406541e9"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK11CNetConsole16ClientAddrStringEi",
+          "sha256": "40e4e68a8880c5154c963eb5428d688ac52a06bacbd66e9d8fd05e237fae897e"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK11CNetConsole6NetBanEv",
+          "sha256": "a165baf5fe866f261bca9269467771655edddc681f27f757e4da120135562804"
+        }
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "VALUE-CNetConsole-BindAddr",
+      "kind": "caller_obligation",
+      "statement": "The argument `BindAddr` is passed by value, so the function gets a copy that nothing else uses. The copy has 24 live bytes, aligned to 8, may be written, and stays alive until the function returns. It is no part of the CNetConsole object that the method works on. This says nothing about the values in it.",
+      "guarantor": "caller",
+      "guarantor_detail": "C++ makes the copy for every call. By the x86-64 calling convention it lies in the caller's stack frame.",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(BindAddr, 24) ∧ aligned(BindAddr, 8) ∧ separate(BindAddr, 24, this_, 7048)",
+      "origin": "model",
+      "source_refs": [],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN11CNetConsole4OpenE7NETADDRP7CNetBan",
+          "sha256": "260bfbeb156dcb5573f7b170bcabcb9a7c6402baf98333599982bbc7b8610e19"
+        }
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "OBJECT-CNetConsole.AcceptClient.inner-8",
+      "kind": "caller_obligation",
+      "statement": "An inner function of CNetConsole.AcceptClient is only called while the object with its captured variables is alive. The object has 8 live bytes, aligned to 8.",
+      "guarantor": "caller",
+      "guarantor_detail": "C++ requires it of every call. The callers use members of longer-lived objects or their own local variables.",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(this_, 8) ∧ aligned(this_, 8)",
+      "origin": "model",
+      "source_refs": [],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN11CNetConsole12AcceptClientEP18NETSOCKET_INTERNALPK7NETADDRENK3$_0clEPKc@src/engine/shared/network_console.cpp",
+          "sha256": "4f5765dbba08141144278a4ac6b35250faeb032ec9b15a1e8d14a4cdc7cd2afd"
+        }
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "external:_Z10str_formatPciPKcz",
+      "kind": "library_behavior",
+      "statement": "`str_format` writes to the first `buffer_size` bytes of the buffer and nowhere else, leaves a zero-terminated text there and returns its length. The size has to be positive. The arguments after the format string have to fit it in number and type. Every text it prints has to be zero-terminated and must not lie in the buffer. Calls with the same arguments and the same memory behind them always have the same result.",
+      "guarantor": "library",
+      "guarantor_detail": "src/base/str.cpp:57-87 passes the size to vsnprintf and then shortens a cut-off UTF-8 character at the end.",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires 0 < arg2.toInt; format arg3; changes arg1, arg2.toInt; ensures terminated(arg1) ∧ strlen(arg1) < arg2.toInt ∧ result.toInt = strlen(arg1)",
+      "origin": "model",
+      "source_refs": [
+        "src/base/str.cpp:57-87"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z10str_formatPciPKcz",
+          "sha256": "012e0ee552f60c38ce0d7bf66fb09e4d869387614aa6b3b449a73f24b5e9d622"
+        },
+        {
+          "kind": "library",
+          "subject": "vsnprintf",
+          "sha256": "f769d2ff6d102a44d965fd01bed6dbcaf990ff194c2ff1dc022b241eb65b347c"
+        }
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "external:_Z12net_addr_strPK7NETADDRPcib",
+      "kind": "library_behavior",
+      "statement": "`net_addr_str` writes the text of an address to the first `max_length` bytes of the buffer, zero-terminated, and changes nothing else. The size has to be positive. The address has to be an IPv4 or IPv6 address, with or without the flag that marks Teeworlds 0.7. Any other type would stop the process. Calls with the same arguments and the same memory behind them always have the same result.",
+      "guarantor": "library",
+      "guarantor_detail": "src/base/net.cpp:248-311 writes the text with str_format. NETTYPE_IPV4 is 1, NETTYPE_IPV6 is 2 and NETTYPE_TW7 is 32 (types.h:119-147). An unknown type fails an assertion.",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires 0 < arg3.toInt ∧ plain(arg1, 20 + 2) ∧ (u32(arg1) = 1 ∨ u32(arg1) = 2 ∨ u32(arg1) = 33 ∨ u32(arg1) = 34); changes arg2, arg3.toInt; ensures terminated(arg2) ∧ strlen(arg2) < arg3.toInt",
+      "origin": "model",
+      "source_refs": [
+        "src/base/net.cpp:248-311",
+        "src/base/types.h:110-176"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z12net_addr_strPK7NETADDRPcib",
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+        },
+        {
+          "kind": "library",
+          "subject": "_Z12net_addr_strPK7NETADDRPcib",
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+        }
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "external:_Z12net_tcp_recvP18NETSOCKET_INTERNALPvi",
+      "kind": "library_behavior",
+      "statement": "`net_tcp_recv` returns -1 on an error, 0 when the peer closed the connection, and otherwise the number of bytes, at most `maxsize`, that it stored at `data`. The bytes are whatever the peer chose. It changes nothing but the first `maxsize` bytes there. The socket has to be a live object. Two calls with the same arguments and the same memory behind them can have different results.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "src/base/net.cpp:1426-1440 passes everything to recv.",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires readable(arg1, 205856); changes arg2, arg3.toInt; ensures -1 ≤ result.toInt ∧ result.toInt ≤ arg3.toInt ∧ (0 < result.toInt → plain(arg2, result.toInt))",
+      "origin": "model",
+      "source_refs": [
+        "src/base/net.cpp:1426-1440"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z12net_tcp_recvP18NETSOCKET_INTERNALPvi",
+          "sha256": "6bb6c4b9b4ec17d21344c20433d84d10a5a2c312373d0e6af3d222ceb5e91ab3"
+        },
+        {
+          "kind": "library",
+          "subject": "recv",
+          "sha256": "f769d2ff6d102a44d965fd01bed6dbcaf990ff194c2ff1dc022b241eb65b347c"
+        }
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "external:_Z12net_tcp_sendP18NETSOCKET_INTERNALPKvi",
+      "kind": "library_behavior",
+      "statement": "`net_tcp_send` reads `size` bytes from `data`, changes no memory, and returns -1 or the number of bytes that the operating system took, at most `size`. The socket has to be a live object. Two calls with the same arguments and the same memory behind them can have different results.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "src/base/net.cpp:1410-1424 passes everything to send. A connection that the peer has closed gives -1 and no signal, because CHttpCurl::Init ignores SIGPIPE (http_curl.cpp:293-300). The server calls it before it opens the remote console (server.cpp:3435, 3448).",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires readable(arg1, 205856) ∧ plain(arg2, arg3.toInt); ensures -1 ≤ result.toInt ∧ result.toInt ≤ arg3.toInt",
+      "origin": "model",
+      "source_refs": [
+        "src/base/net.cpp:1410-1424",
+        "src/engine/shared/http_curl.cpp:293-300",
+        "src/engine/server/server.cpp:3430-3450"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z12net_tcp_sendP18NETSOCKET_INTERNALPKvi",
+          "sha256": "507a7e6a23d1dfba4b4f3cdad634dbc49f8c36f740d79887d78d17f4b3230a1b"
+        },
+        {
+          "kind": "library",
+          "subject": "send",
+          "sha256": "f769d2ff6d102a44d965fd01bed6dbcaf990ff194c2ff1dc022b241eb65b347c"
+        }
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "external:_Z13net_tcp_closeP18NETSOCKET_INTERNAL",
+      "kind": "library_behavior",
+      "statement": "`net_tcp_close` closes the socket, releases its object and changes nothing else. It has to get the start of a live object that `net_tcp_create` or `net_tcp_accept` allocated. This covers calls for which the operating system closes the socket. If it reports an error, DDNet stops the process.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "src/base/net.cpp:1442-1445 calls priv_net_close_all_sockets (814-849), which closes each open socket, marks it closed in the object and then frees the object. Both functions that make one allocate it with malloc (1286, 1351, 1367).",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires writable(arg1, 205856); changes arg1, 205856; releases arg1",
+      "origin": "model",
+      "source_refs": [
+        "src/base/net.cpp:805-849",
+        "src/base/net.cpp:1284-1288",
+        "src/base/net.cpp:1337-1377",
+        "src/base/net.cpp:1442-1445"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z13net_tcp_closeP18NETSOCKET_INTERNAL",
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+        },
+        {
+          "kind": "library",
+          "subject": "close",
+          "sha256": "f769d2ff6d102a44d965fd01bed6dbcaf990ff194c2ff1dc022b241eb65b347c"
+        }
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "external:_Z14net_tcp_acceptP18NETSOCKET_INTERNALPS0_P7NETADDR",
+      "kind": "library_behavior",
+      "statement": "`net_tcp_accept` returns -1 and stores null in `*new_sock` if no connection is waiting. Otherwise it returns a number that is not negative and stores a new socket object in `*new_sock` and the peer's IPv4 or IPv6 address in `*a`. The socket has to be a live object. Two calls with the same arguments and the same memory behind them can have different results.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "src/base/net.cpp:1337-1377. It allocates the new object with malloc.",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires readable(arg1, 205856); changes arg2, 8; changes arg3, 24; creates; ensures -1 ≤ result.toInt ∧ (result.toInt = -1 → ptr(arg2) = null) ∧ (0 ≤ result.toInt → created(ptr(arg2)) ∧ from_heap(ptr(arg2)) ∧ writable(ptr(arg2), 205856) ∧ plain(arg3, 20 + 2) ∧ (u32(arg3) = 1 ∨ u32(arg3) = 2))",
+      "origin": "model",
+      "source_refs": [
+        "src/base/net.cpp:1337-1377"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z14net_tcp_acceptP18NETSOCKET_INTERNALPS0_P7NETADDR",
+          "sha256": "616a3214134239d8468be18e91e5e2b0f3628ad80605d6654b23860691f409aa"
+        },
+        {
+          "kind": "library",
+          "subject": "accept",
+          "sha256": "f769d2ff6d102a44d965fd01bed6dbcaf990ff194c2ff1dc022b241eb65b347c"
+        }
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "external:_Z14net_tcp_listenP18NETSOCKET_INTERNALi",
+      "kind": "library_behavior",
+      "statement": "`net_tcp_listen` changes only the operating system's socket and returns 0 or -1. The socket has to be a live object. Two calls with the same arguments and the same memory behind them can have different results.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "src/base/net.cpp:1323-1335.",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires readable(arg1, 205856); ensures -1 ≤ result.toInt ∧ result.toInt ≤ 0",
+      "origin": "model",
+      "source_refs": [
+        "src/base/net.cpp:1323-1335"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z14net_tcp_listenP18NETSOCKET_INTERNALi",
+          "sha256": "e140933ad9704ec94a0dca5b9eef2a4c3b101f8e729710bfaf4387cd32311c03"
+        },
+        {
+          "kind": "library",
+          "subject": "listen",
+          "sha256": "f769d2ff6d102a44d965fd01bed6dbcaf990ff194c2ff1dc022b241eb65b347c"
+        }
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "external:_Z15net_would_blockv",
+      "kind": "library_behavior",
+      "statement": "`net_would_block` returns 0 or 1 and changes no memory. Two calls with the same arguments and the same memory behind them can have different results.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "src/base/net.cpp:731-738 compares errno with EWOULDBLOCK, so the result depends on the socket call before it.",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; ensures 0 ≤ result.toInt ∧ result.toInt ≤ 1",
+      "origin": "model",
+      "source_refs": [
+        "src/base/net.cpp:731-738"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z15net_would_blockv",
+          "sha256": "c5718f8b7114c9bd524c652c440b80104422717c4f1e3cd9367ba8339d48f0cc"
+        },
+        {
+          "kind": "library",
+          "subject": "_Z15net_would_blockv",
+          "sha256": "c5718f8b7114c9bd524c652c440b80104422717c4f1e3cd9367ba8339d48f0cc"
+        }
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "external:_Z20net_set_non_blockingP18NETSOCKET_INTERNAL",
+      "kind": "library_behavior",
+      "statement": "`net_set_non_blocking` changes only a setting of the operating system's socket, and returns any number. The socket has to be a live object. If the setting cannot be changed, the call logs that. This covers such a call as long as the server has no logged-in remote administrator and no connected console client, because its logger would send the line on during the call, through the UDP or console code.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "src/base/net.cpp:688-719 calls ioctl and logs its errors. On the main thread CServerLogger::Log calls CServer::SendLogLine (server.cpp:660-670).",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires readable(arg1, 205856)",
+      "origin": "model",
+      "source_refs": [
+        "src/base/net.cpp:688-719",
+        "src/engine/server/server_logger.cpp:14-42",
+        "src/engine/server/server.cpp:660-670"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z20net_set_non_blockingP18NETSOCKET_INTERNAL",
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
+        },
+        {
+          "kind": "library",
+          "subject": "ioctl",
+          "sha256": "f769d2ff6d102a44d965fd01bed6dbcaf990ff194c2ff1dc022b241eb65b347c"
+        }
+      ],
+      "keepers": null
+    },
+    {
+      "assumption_id": "external:strncat",
+      "kind": "library_behavior",
+      "statement": "`strncat` appends at most `n` bytes of the source and a zero byte to the destination string, returns the destination, and changes nothing else. It stops at the first zero byte of the source and reads at most `n` bytes of it. The destination has to be a zero-terminated string with `n` + 1 writable bytes from its end. The source has to be a zero-terminated string or have `n` bytes with values, and must not overlap the destination. Calls with the same arguments and the same memory behind them always have the same result.",
+      "guarantor": "library",
+      "guarantor_detail": "C standard library (C17 7.24.3.2). str_copy and str_append of the headers call it with the size of the destination. CNetConnection::Feed copies a part of a packet with it (network_conn.cpp:415).",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires terminated(arg1) ∧ ((terminated(arg2) ∧ separate(arg1, strlen(arg1) + arg3.toNat + 1, arg2, strlen(arg2) + 1)) ∨ (plain(arg2, arg3.toNat) ∧ separate(arg1, strlen(arg1) + arg3.toNat + 1, arg2, arg3.toNat))); changes arg1 + strlen(arg1), arg3.toNat + 1; ensures result = arg1 ∧ terminated(arg1) ∧ strlen(arg1) ≤ old(strlen(arg1)) + arg3.toNat",
+      "origin": "model",
+      "source_refs": [],
+      "describes": [
+        {
+          "kind": "library",
+          "subject": "strncat",
+          "sha256": "f769d2ff6d102a44d965fd01bed6dbcaf990ff194c2ff1dc022b241eb65b347c"
+        }
+      ],
+      "keepers": null
+    }
+  ],
+  "exclusions": [
+    {
+      "subject": "Rust code and the tool map_render",
+      "reason": "Neither is compiled here, so neither is in the call graph. The bindings of the Rust code reach only IConsole and dbg_assert_imp, and none of map_render's own files refers to a function of the UDP code."
+    },
+    {
+      "subject": "Limits on arguments that no condition states",
+      "reason": "The conditions state only what was checked in the source. An argument, or a part of one, that no condition mentions may have any value."
+    },
+    {
+      "subject": "What the global variables hold that these functions read",
+      "reason": "A condition cannot name a global variable. So no condition says which values the configuration (g_Config) has or whether the two files of the network log are open."
+    },
+    {
+      "subject": "Inline functions of the UDP headers that no compiled file calls",
+      "reason": "The compiler produces no code for them, so there is nothing to model."
+    },
+    {
+      "subject": "Windows, macOS, 32-bit and websocket builds",
+      "reason": "The compiled code comes from one x86-64 Linux build without websockets."
+    },
+    {
+      "subject": "The callbacks of the console",
+      "reason": "CNetConsole::AcceptClient and CNetConsole::Drop call functions through pointers that SetCallbacks stored. A model does not cover such calls yet, so these two functions and CNetConsole::Update, which calls both, have no model. What they do to the console is assumed and not proved."
+    },
+    {
+      "subject": "Log lines during a call",
+      "reason": "The server's logger sends a log line to the console clients at once, through CNetConsole::Send. A function that logs can therefore send to a client and change its connection. The models leave this out for calls that log."
+    },
+    {
+      "subject": "Everything that needs to know what `_Z14net_tcp_create7NETADDR` does",
+      "reason": "`net_tcp_create` returns a new socket object, or null if the operating system refuses. It may log an error. src/base/net.cpp:1284-1321 allocates the object with malloc. If it cannot open a socket, it frees the object again."
+    }
+  ],
+  "differences": [
+    {
+      "difference_id": "compiler",
+      "analysed": "Clang 18 without optimization, with DDNet's other options for the build type RelWithDebInfo.",
+      "deployed": "DDNet does not fix the compiler. Whoever builds or packages it chooses one, normally with -O2 and _FORTIFY_SOURCE.",
+      "assumptions": [],
+      "source_paths": []
+    },
+    {
+      "difference_id": "platform",
+      "analysed": "Linux on 64-bit x86.",
+      "deployed": "DDNet also runs on Windows, macOS, Android and other processors, where other code replaces parts of src/base.",
+      "assumptions": [],
+      "source_paths": []
+    },
+    {
+      "difference_id": "build-options",
+      "analysed": "MYSQL, UPNP, WEBSOCKETS, ANTIBOT, AUTOUPDATE, STEAM and DISCORD are off, which is the default in CMakeLists.txt.",
+      "deployed": "A build can switch each of them on, which adds or replaces code around the UDP code.",
+      "assumptions": [],
+      "source_paths": []
+    }
+  ],
+  "programs": [
+    {
+      "program_id": "DDNet",
+      "main_path": "src/engine/client/client.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    },
+    {
+      "program_id": "DDNet-Server",
+      "main_path": "src/engine/server/main.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    },
+    {
+      "program_id": "config_retrieve",
+      "main_path": "src/tools/config_retrieve.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    },
+    {
+      "program_id": "config_store",
+      "main_path": "src/tools/config_store.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    },
+    {
+      "program_id": "crapnet",
+      "main_path": "src/tools/crapnet.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    },
+    {
+      "program_id": "demo_extract_chat",
+      "main_path": "src/tools/demo_extract_chat.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    },
+    {
+      "program_id": "dilate",
+      "main_path": "src/tools/dilate.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    },
+    {
+      "program_id": "dummy_map",
+      "main_path": "src/tools/dummy_map.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    },
+    {
+      "program_id": "map_convert_07",
+      "main_path": "src/tools/map_convert_07.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    },
+    {
+      "program_id": "map_diff",
+      "main_path": "src/tools/map_diff.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    },
+    {
+      "program_id": "map_extract",
+      "main_path": "src/tools/map_extract.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    },
+    {
+      "program_id": "map_find_env",
+      "main_path": "src/tools/map_find_env.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    },
+    {
+      "program_id": "map_optimize",
+      "main_path": "src/tools/map_optimize.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    },
+    {
+      "program_id": "map_replace_area",
+      "main_path": "src/tools/map_replace_area.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    },
+    {
+      "program_id": "map_replace_image",
+      "main_path": "src/tools/map_replace_image.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    },
+    {
+      "program_id": "map_resave",
+      "main_path": "src/tools/map_resave.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    },
+    {
+      "program_id": "map_test",
+      "main_path": "src/tools/map_test.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    },
+    {
+      "program_id": "packetgen",
+      "main_path": "src/tools/packetgen.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    },
+    {
+      "program_id": "stun",
+      "main_path": "src/tools/stun.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    },
+    {
+      "program_id": "twping",
+      "main_path": "src/tools/twping.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    },
+    {
+      "program_id": "unicode_confusables",
+      "main_path": "src/tools/unicode_confusables.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    },
+    {
+      "program_id": "uuid",
+      "main_path": "src/tools/uuid.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    }
+  ]
+}
