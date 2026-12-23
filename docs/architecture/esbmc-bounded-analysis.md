@@ -82,8 +82,8 @@ and the check counts as undecided rather than as a pass.
 ## Judgments
 
 - **`counterexample_candidate`**: a failure in the target's code with a trace. Its basis is recorded:
-  `direct`, `stubbed_callee` or `arbitrary_object_state`. It isn't proof that an attacker can reach the
-  function with that input.
+  `direct`, `external_variable`, `stubbed_callee` or `arbitrary_object_state`. It isn't proof that an
+  attacker can reach the function with that input.
 - **`bounded_pass`**: every check passed and the end of the function was reached, within the recorded
   limits.
 - **`inconclusive`**: a timeout, an unfinished loop, a parse failure or a failure ESBMC can't explain
@@ -110,7 +110,8 @@ this list in `false_safe_conditions`:
 - **Unreached branches:** nothing after them was examined.
 - **Library models:** ESBMC's C and C++ libraries are simplified. Its documentation also warns that
   errors in constructor and destructor ordering can make a faulty program pass.
-- **Program state:** globals start from their initial values.
+- **Program state:** globals start from their initial values, not from a state that earlier calls left.
+  A static class member that another file defines is zero instead of its initial value.
 - **Code that wasn't seen:** other build options, inline assembly and other threads.
 
 ## Limits of ESBMC 8.9

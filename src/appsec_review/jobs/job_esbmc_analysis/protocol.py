@@ -36,7 +36,8 @@ FALSE_SAFE_CONDITIONS = (
     "Branches listed as not reached were never executed, so nothing after them was examined.",
     "ESBMC's C and C++ library models are simplified and can hide errors in how the library is used.",
     "ESBMC documents constructor and destructor ordering errors that can make a faulty program verify.",
-    "Global and static variables start from their initial values, not from a state earlier calls left.",
+    "Global and static variables start from their initial values, not from a state earlier calls left; "
+    "a static class member that another file defines is zero instead of its initial value.",
     "Code compiled out by the recorded build options, inline assembly and other threads were not examined.",
 )
 #: Failures that are undefined or surprising but do not show an invalid memory access by themselves.
