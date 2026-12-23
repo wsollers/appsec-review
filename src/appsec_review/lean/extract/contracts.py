@@ -212,6 +212,13 @@ SPECIAL = {
 BLOCK = frozenset({"memcpy", "memmove", "memset", "memcmp", "bcmp"})
 
 
+#: What a function that ends the program still runs, which the model leaves out.
+AT_EXIT = {
+    "exit": " Functions registered with atexit and destructors of static objects run then, and are not modeled.",
+    "quick_exit": " Functions registered with at_quick_exit run then, and are not modeled.",
+}
+
+
 def statement(symbol: str) -> str:
     """What the model takes for granted about a function it does not translate."""
     c = LIBC.get(symbol)

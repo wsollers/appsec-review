@@ -315,6 +315,9 @@ def choose : M Nat := fun m => .ok (m.pick m.picks) { m with picks := m.picks + 
 @[simp] theorem choose_apply (m : Mem) :
     choose m = .ok (m.pick m.picks) { m with picks := m.picks + 1 } := rfl
 
+/-- A yes or no that is left open. The first answer of a run is no. -/
+def openAnswer : M Bool := do pure ((← choose) % 2 == 1)
+
 @[inline] def liftFault (e : Except Mem.Fault α) (s : Site) : M α :=
   match e with
   | .ok a => pure a
@@ -440,7 +443,7 @@ def ptrEq (p q : Ptr) (s : Site) : M Bool := fun m =>
     if b == c then .ok (i == j) m
     else match m.extent? b, m.extent? c with
       | some n, some k =>
-        if m.mayMeet b i n c j k then (do pure ((← choose) % 2 == 1) : M Bool) m
+        if m.mayMeet b i n c j k then openAnswer m
         else .ok false m
       | _, _ => .stuck "comparison with storage the initial memory does not describe" s
   | _, _ => .ok false m

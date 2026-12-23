@@ -36,7 +36,7 @@ def results(ret: Type, module_expand: Callable[[Type], Type]) -> list[Type]:
     if ty == ("void",):
         return []
     if ty[0] == "struct":
-        pieces = [module_expand(t) for t in ty[1]]
+        pieces = [module_expand(t) for t in ty[2]]
         if not 1 <= len(pieces) <= 2 or any(p != ("ptr",) and p != ("int", 64) for p in pieces):
             raise NoGenerator("result is returned in several registers of mixed size")
         return pieces

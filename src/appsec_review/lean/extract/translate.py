@@ -32,6 +32,7 @@ RESERVED = {
     *"scoped nonrec noncomputable meta public omit include export prelude initialize elab infixl infixr".split(),
     *"macro_rules elab_rules decreasing_by nat_lit dbg_trace coinductive hiding renaming constant".split(),
     *"ptrDiff ptrRel ptrEq alloca lifetimeStart lifetimeEnd withFrame copyParam some none".split(),
+    *"checkBool throwPtr openAnswer decide".split(),
 }
 
 
@@ -1129,7 +1130,10 @@ class _Translator:
             self.define(ins, self.val(a[0]))
             return None
         if name.startswith("llvm.is.constant."):
-            # The program must be correct for either answer. This one is the answer of an unoptimized build.
-            self.define(ins, const(int(a[0].kind == "int"), "b"))
+            # An optimizer may know a value that this code does not show, so only a literal has a fixed answer.
+            if a[0].kind == "int":
+                self.define(ins, const(1, "b"))
+                return None
+            self.define(ins, self.bind(ins.name or "known", "openAnswer", "b", dbg=ins.dbg))
             return None
         raise Refuse("compiler intrinsic", detail=name)
