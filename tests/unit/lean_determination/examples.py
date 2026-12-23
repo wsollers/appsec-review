@@ -53,6 +53,7 @@ from appsec_review.lean.determination.identity import (
     Agent,
     Cost,
     Dependency,
+    DocumentRef,
     NamedValue,
     SnapshotRef,
     SourceLocation,
@@ -67,7 +68,9 @@ from appsec_review.lean.determination.inventory import (
 from appsec_review.lean.determination.libraries import InspectedUse, UnusedName
 from appsec_review.lean.determination.model import (
     AgreedErrors,
+    Contradiction,
     Coverage,
+    DescriptionTests,
     FunctionCorrespondence,
     LeanModule,
     ModelBuild,
@@ -459,6 +462,15 @@ def searching(*answers: tuple[str, tuple[NameUse, ...] | None], caller: str = "p
         "programs": tuple(Program(name, PATH, True, None) for name, _ in answers),
         "searches": tuple(ProgramSearch(name, PATH, names, uses, missing) for name, uses in answers if uses is not None),
         **settings}
+
+
+def called_by(target: Target, function_id: str) -> DescriptionTests:
+    """Calls of a real function made by ``function_id``, one of which its description rules out."""
+    return closed(DescriptionTests(
+        f"json_at:{function_id}", target.snapshot, DocumentRef("external:json_at", sha("json_at")),
+        NativeBuild(tool("clang"), (), "native-image", sha("binary")), "random", 7, 40, 2,
+        (Contradiction(function_id, "p = 00 01", 3, "result = has(o, key)", "result = 0"),), None, sha("transcript"),
+        Cost(container_ms=5)))
 
 
 def claim(target: Target, **changes: Any) -> Claim:
