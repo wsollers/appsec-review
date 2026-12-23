@@ -51,6 +51,13 @@ The job has one step, `publish.decisions`.
    confirmed the claim and its code is unchanged, the result is `undecided` with
    `conflicting_evidence`.
 
+**A refutation because no caller passes the input:** A condition of the contract may leave out the input
+that a finding reports. The refutation then also needs a `yes` to the question whether the source of all
+callers rules out that input. It lists the condition and both answers under `ruled_out_inputs`. The list is
+empty when no condition left the input out, and a refutation without it is refused. If the answer is missing
+or not `yes`, the claim is undecided with `input_not_ruled_out`. Conditions about threads, the environment,
+the toolchain or the model can't be excused this way (`disputed_assumption`).
+
 Two kernels must accept each proof. A proof that adds axioms or uses `sorry`,
 `native_decide` or `bv_decide` is refused.
 
