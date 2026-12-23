@@ -111,7 +111,7 @@
   "exclusions": [
     {
       "subject": "the functions in kStudioVerbs",
-      "reason": "Every studio command has a function in another source file with a contract of its own. handle_studio_request calls it through a pointer in a constant table."
+      "reason": "Every studio command has a function in another source file with a contract of its own. handle_studio_request calls it through a pointer in a constant table, and its model includes these functions. A claim about code inside one of them belongs to the contract of that function."
     },
     {
       "subject": "the socket that handle_studio_request answers on",
@@ -141,6 +141,18 @@
       "main_path": "src/main.cpp",
       "callers_checked": true,
       "function_ids": null
+    }
+  ],
+  "libraries": [
+    {
+      "library_id": "glibc-2.39",
+      "sha256": "9ba55a50a4b69d2cfbafc6f674619e471a02ca8a5b5b9aff19df4d3191f81202",
+      "sizes": []
+    },
+    {
+      "library_id": "libstdcxx-14.2.0",
+      "sha256": "ffbb6cfa0ad963a94ede73104261dd78bb6f95339f721c82d9cc4ce9109263de",
+      "sizes": []
     }
   ]
 }

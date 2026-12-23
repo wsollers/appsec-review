@@ -14,6 +14,8 @@
   "outside": {
     "fopen": "ptr (ptr, ptr)",
     "fread": "i64 (ptr, i64, i64, ptr)",
+    "time": "i64 (ptr)",
+    "clock": "i64 ()",
     "fclose": "i32 (ptr)"
   }
 }
