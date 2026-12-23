@@ -196,6 +196,8 @@ def _said(term: Term, holds: bool = True, without: Term | None = None) -> Iterat
     elif term.op in ("∧", "every"):
         for row in term.args:
             yield from _said(row, holds, without)
+    elif term.op == "each":
+        yield from _said(term.args[1], holds, without)
     else:
         yield term, holds
 

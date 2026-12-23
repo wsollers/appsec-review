@@ -1166,7 +1166,8 @@ behaviour in that list doesn't set it. A refutation without the list can't be re
 that the statement's author marked. If the author leaves one out and the statement check misses that too, the
 refutation is missing from this group. If two contracts refute the same finding, the refutation without such a
 condition is used. `object_facts` marks a refutation that rests on a fact about an object. For the pipeline, the
-scorer takes it from the kind of the facts used, so it doesn't depend on whether the record names what they assume.
+scorer takes it from the result's `standing_assumptions`. A refutation that relies on such a fact and doesn't say so
+can't be read.
 
 A refutation can rest on a fact that functions of another contract keep as well. The labels, the checks and the
 share of the cost then cover what it uses in both contracts. If the other contract's records are not in the same

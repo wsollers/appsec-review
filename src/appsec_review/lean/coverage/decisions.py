@@ -86,6 +86,7 @@ def result_row(item: Parsed[DeterminationResult], component_of: ComponentOf) -> 
         "explanation": record.explanation, "statement": plain(record.proposition), "assumptions": plain(record.assumptions),
         "correspondence": plain(record.correspondence), "checks": plain(record.checks), "build": plain(record.build),
         "remaining_effects": plain(record.remaining_effects),
+        "standing_assumptions": plain(record.standing_assumptions),
         "evidence": {name: plain(value) for name in _EVIDENCE if (value := getattr(record, name))},
         "basis": record.basis.value, "basis_reason": record.basis_reason, "previous_decision": plain(record.previous),
         "evidence_from": plain(record.evidence_from), "source": item.source,

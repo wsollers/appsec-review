@@ -26,6 +26,7 @@ import os
 from pathlib import Path
 import shutil
 import tempfile
+import threading
 from typing import Any
 import uuid
 
@@ -53,7 +54,7 @@ from .environment_export import Declaration, ExportError, Name, Terms, declared,
 from .facts import FactProof, FactStatement
 from .identity import Cost, Tool
 from .model import ModelFunction, ModelManifest
-from .proposition import FrozenProposition
+from .proposition import FrozenProposition, LeanStatement
 from .result import ProofEvidence, SatisfiabilityCheck
 from .vocabulary import DependencyKind
 
@@ -278,6 +279,7 @@ class ProofChecker:
         self._work = self._runner.run_root / "lean-proof-checks"
         self._image: str | None = None
         self._tool: Tool | None = None
+        self._adding = threading.Lock()
 
     @property
     def tool(self) -> Tool:
@@ -329,6 +331,7 @@ class ProofChecker:
         """Compile the frozen statement and confirm that both kernels can tell a proof of it from a fake."""
         about = [name_of(str(row.model_symbol)) for row in _check_model(model.manifest, proposition)]
         statement = proposition.statement
+        self._compile_own_modules(model, statement)
         question = Question(proposition, model, _new_folder(self._work, "statement"), b"")
         # A rendered source repeats its imports. A command after them ends them, so it cannot add others.
         header = "".join(f"import {module}\n" for module in statement.imports)
@@ -352,6 +355,21 @@ class ProofChecker:
             "proposition": plain(proposition.ref), "model": plain(model.manifest.ref),
             "reference_sha256": _sha256(reference), "steps": work.steps}))
         return replace(question, reference=reference)
+
+    def _compile_own_modules(self, model: CompiledModel, statement: LeanStatement) -> None:
+        """They stay with the model for the next statement that needs them. Proofs can only read that folder."""
+        if not statement.modules:
+            return
+        try:
+            with self._adding:
+                build = LeanBuild(self._runner, model.folder)
+                build.add({row.name: row.source for row in statement.modules})
+                failed = build.compile(row.name for row in statement.modules)
+        except LeanBuildError as error:
+            raise CheckerUnavailable(str(error)) from error
+        if failed:
+            module, message = sorted(failed.items())[0]
+            raise UnusableQuestion(f"module {module} of the statement does not compile: {message[:DETAIL_CHARACTERS]}")
 
     def check(self, question: Question, theorem: str, proof_source: str) -> ProofCheck:
         """Whether ``theorem`` in ``proof_source`` proves the question's frozen statement."""
@@ -491,10 +509,12 @@ def _check_model(manifest: ModelManifest, proposition: FrozenProposition | FactS
     current = {row.function_id: row.model_sha256 for item in stated for row in manifest.closure(item)}
     if recorded != current or None in current.values() or set(proposition.model_functions) != current.keys():
         raise UnusableQuestion("the statement was frozen against different models")
-    root = proposition.statement.module.split(".")[0]
-    modules = (*(row.module for row in manifest.modules), *support_modules())
-    if root in {PROOF_MODULE, *(module.split(".")[0] for module in modules)}:
-        raise UnusableQuestion(f"the statement's module is under {root}, where Lean would look for another package")
+    statement = proposition.statement
+    taken = {PROOF_MODULE, *(name.split(".")[0] for name in (*(row.module for row in manifest.modules), *support_modules()))}
+    own = {row.name.split(".")[0] for row in statement.modules}
+    root = statement.module.split(".")[0]
+    if clash := sorted(own & taken | {root} & (taken | own)):
+        raise UnusableQuestion(f"a module of the statement is under {clash[0]}, where Lean would look for another package")
     return about
 
 
