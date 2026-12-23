@@ -476,8 +476,8 @@
   ],
   "exclusions": [
     {
-      "subject": "how many positions a client sends",
-      "reason": "The request can hold more than 128 positions. on_interest reads the first 128 and ignores the others. The contract for session_tools.hpp covers that function."
+      "subject": "what a client sends in a request",
+      "reason": "Any value that a request can carry is possible. The conditions state only the limits that the code applies before a call."
     },
     {
       "subject": "the build that was analysed",

@@ -48,6 +48,10 @@ class Declared:
         return t
 
     @property
+    def name(self) -> str:
+        return str(self.node.get("name", ""))
+
+    @property
     def base(self) -> Declared:
         ref = self.node.get("baseType")
         return Declared(self.module, ref if isinstance(ref, int) else None)
