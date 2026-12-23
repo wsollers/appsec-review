@@ -201,7 +201,7 @@ def test_plugins_werror_and_project_sanitizers_do_not_survive_the_replay() -> No
     assert out[0] == "/usr/bin/g++" and "-fsanitize=thread" not in out and "-I/workspace/inc" in out
     assert not any(item in out for item in ("-Werror", "-Werror=format", "-fplugin=evil.so", "-load", "p.so",
                                               "-pedantic-errors"))
-    assert "-Xclang -load" in dropped
+    assert "-Xclang -load -Xclang p.so" in dropped
     with pytest.raises(ValueError):
         buildcheck.derive(argv, "a.c", "link", names, SETTINGS)
 

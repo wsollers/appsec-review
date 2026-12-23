@@ -14,7 +14,9 @@ as a hypothesis whose ``lean_expr`` is a list of clauses separated by ``;``::
                        such a call is false.
 ``requires C``         the calls the assumption covers, as a condition on arguments and memory.
 ``changes P, N``       the call may overwrite the N bytes at P with anything. May be repeated. Every
-                       such range also has to be writable for the call to be covered.
+                       such range also has to be writable for the call to be covered. With ``changes
+                       P, N if C``, for a pointer that may be null as in ``strtol``, both only count
+                       if C is true when the call is made. C must not be about which memory is there.
 ``releases P``         the call releases the heap object that starts at P, as ``free`` would. For the
                        call to be covered, P has to be the start of a live heap object. Any later use
                        or release of that object is an error in the model. At most once, because two
@@ -61,6 +63,7 @@ from .expressions import (
     decidable_by,
     from_heap,
     has_output,
+    implies,
     lean,
     lean_condition,
     parameters_of,
@@ -83,9 +86,10 @@ EXAMPLE = "returns; requires writable(arg1, arg2.toNat); changes arg1, arg2.toNa
 EXT, _VALUE, _OUTCOME = "CxxModel.Ext", "CxxModel.Val", "CxxModel.Outcome"
 _ENCODED = {"Ptr": ".ptr {0}", "Bool": ".int 1 (CxxModel.b2i 1 {0})"}
 _TYPES = {"ptr": "Ptr", "i1": "Bool", "void": "Unit", **{f"i{bits}": f"BitVec {bits}" for bits in (8, 16, 32, 64)}}
-_COMPILED = re.compile(r"([A-Za-z0-9_$.@?]+), compiled as ([^()]+) \((.*)\), is not modeled\.")
+# A function that only its own file can call is named with its file, as in ``name@src/file.c``.
+_COMPILED = re.compile(r"([A-Za-z0-9_$.@?/+-]+), compiled as ([^()]+) \((.*)\), is not modeled\.")
 _FIRST = ("returns", "returns or throws", "returns or ends")
-_ENDS = re.compile(r"([A-Za-z0-9_$.@?]+), compiled as .*, ends the program\.")
+_ENDS = re.compile(r"([A-Za-z0-9_$.@?/+-]+), compiled as .*, ends the program\.")
 # The library functions with a rule in the model that stops, and the name it gives.
 _STOPS = {"library:abort": "abort", "library:_ZSt9terminatev": TERMINATE, "library:__clang_call_terminate": TERMINATE}
 # These never return to their caller, which is all that a compiler records, but the program goes on.
@@ -99,6 +103,9 @@ _BROKEN = {"writable": _BAD_POINTER | {_K.OUT_OF_BOUNDS_WRITE}, "readable": _BAD
            **dict.fromkeys(("initialized", "plain", "terminated", "lacks"),
                            _BAD_POINTER | {_K.OUT_OF_BOUNDS_READ, _K.UNINITIALIZED_READ}),
            **dict.fromkeys(_ORIGINS, _BAD_POINTER), "from_heap": _BAD_POINTER}
+# The facts that are false, or have no value, where memory was never set.
+_READS_SET = frozenset({"initialized", "plain", "terminated", "lacks", "strlen", "same", "ptr",
+                        *(f"{sign}{bits}" for sign in "iu" for bits in (8, 16, 32, 64))})
 
 
 def ends_program(statement: str) -> bool:
@@ -149,7 +156,7 @@ class Outside:
     throws: bool
     ends: bool
     covered: Term | None
-    changes: tuple[tuple[Term, Term], ...]
+    changes: tuple[tuple[Term, Term, Term | None], ...]
     releases: Term | None
     creates: bool
     ensures: Term | None
@@ -162,16 +169,18 @@ class Outside:
             raise ExpressionError(f"it has to start with {' or '.join(map(repr, _FIRST))}, as in '{EXAMPLE}'")
         before = Scope(signature.parameters)
         after = Scope(signature.parameters, signature.result)
-        changes: list[tuple[Term, Term]] = []
+        changes: list[tuple[Term, Term, Term | None]] = []
         found: dict[str, str] = {}
         for row in rows:
             word, _, rest = row.partition(" ")
             if word not in ("requires", "changes", "releases", "creates", "ensures") or (
                     bool(rest) == (word == "creates")):
-                raise ExpressionError(f"{row!r} is not a clause; the clauses are 'requires C', 'changes P, N', "
+                raise ExpressionError(f"{row!r} is not a clause; the clauses are 'requires C', 'changes P, N', 'changes P, N if C', "
                                       "'releases P', 'creates' and 'ensures C'")
             if word == "changes":
-                changes.append(_clause(word, region, rest, before))
+                span, _, only = rest.partition(" if ")
+                changes.append((*_clause(word, region, span, before),
+                                _clause(word, condition, only, before) if only else None))
             elif word in found:
                 raise ExpressionError(f"{word} is given twice; " + (
                     "two pointers could name the same object, which the call would then release twice"
@@ -184,9 +193,17 @@ class Outside:
                                   "said of a function that 'returns or ends'")
         releases = _clause("releases", place, found["releases"], before) if "releases" in found else None
         needed = [*(required(_clause("requires", condition, found["requires"], before)) if "requires" in found else ()),
-                  *(writable(*row) for row in changes), *(() if releases is None else (from_heap(releases),))]
+                  *(writable(start, size) if when is None else implies(when, writable(start, size))
+                    for start, size, when in changes), *(() if releases is None else (from_heap(releases),))]
         covered = both(*dict.fromkeys(needed)) if needed else None
         ensures = _clause("ensures", condition, found["ensures"], after) if "ensures" in found else None
+        for _, _, when in changes:
+            if when is not None and len(truth(when)) == 1:
+                raise ExpressionError(f"changes: {show(when)} is {'always' if True in truth(when) else 'never'} true, so "
+                                      "it is no condition")
+            if when is not None and any(row.op == "fact" and row.name in _BROKEN for row in when.walk()):
+                raise ExpressionError(f"changes: {show(when)} says which memory is there. As a condition it would make a "
+                                      "call with a wrong pointer harmless, so it belongs in 'requires'")
         if covered is not None and truth(covered) == {False}:
             raise ExpressionError(f"no call can meet {show(covered)}")
         if ensures is not None and not has_output(ensures):
@@ -209,8 +226,21 @@ class Outside:
 
     @property
     def helpers(self) -> tuple[str, ...]:
-        return (*(("taken'",) if self.changes else ()), *(("released'",) if self.releases is not None else ()),
+        return (*dict.fromkeys("taken'" if when is None else "takenIf'" for _, _, when in self.changes), *(("released'",) if self.releases is not None else ()),
                 *(("grown'",) if self.creates else ()))
+
+    @property
+    def unclear(self) -> tuple[str, ...]:
+        """The pointers for which nothing tells whether the memory they lead to has to be set.
+
+        A range that the function changes counts as one it writes. One that is only ``writable`` does not.
+        """
+        needed = required(self.covered) if self.covered is not None else []
+        said = [*(row for need in needed for row in need.walk() if row.op == "fact" and row.name in _READS_SET),
+                *(row for row in needed if row.op == "=" and any(side.op == "null" for side in row.args)),
+                *(start for start, _, _ in self.changes), *(() if self.releases is None else (self.releases,))]
+        named = {name for row in said for name in parameters_of(row)}
+        return tuple(name for name, kind in self.signature.parameters if kind == "Ptr" and name not in named)
 
     @property
     def detects(self) -> frozenset[ModelErrorKind]:
@@ -230,8 +260,10 @@ class Outside:
         returns = self.signature.result != "Unit"
         left = f"{f' ({RESULT} : {_lean(self.signature.result)})' if returns else ''} ({AFTER} : {MEM})"
         memory = BEFORE
-        for start, size in self.changes:
-            memory = f"(taken' {memory} {AFTER} {lean(start)} {lean(size)})"
+        for start, size, when in self.changes:
+            what = "taken'" if when is None else "takenIf'"
+            may = "" if when is None else f" (decide ({lean_condition(when)}))"
+            memory = f"({what} {memory} {AFTER}{may} {lean(start)} {lean(size)})"
         if self.releases is not None:
             memory = f"(released' {memory} {lean(self.releases)})"
         if self.creates:
@@ -247,10 +279,10 @@ class Outside:
             f"/-- The calls to `{self.symbol}` that the assumption about it covers. -/\n"
             f"def Covered{number}{binders} : Prop :=\n  "
             + (lean_condition(self.covered) if self.covered is not None else "True"),
-            _decidable(f"Covered{number}", binders, on, long),
+            _decidable(f"Covered{number}", binders, on, long, self.terms),
             f"/-- What is true once such a call has returned. -/\ndef Returned{number}{binders}{left} : Prop :=\n  "
             + (lean_condition(self.ensures) if self.ensures is not None else "True"),
-            _decidable(f"Returned{number}", binders + left, f"{on}{f' {RESULT}' if returns else ''} {AFTER}", long),
+            _decidable(f"Returned{number}", binders + left, f"{on}{f' {RESULT}' if returns else ''} {AFTER}", long, self.terms),
             f"/-- How such a call may end, and what it leaves in memory. -/\n"
             f"def Answer{number}{binders} (answer' : {_OUTCOME} {_VALUE}) : Prop :=\n  match answer' with\n"
             f"  | .ok {value if returns else '_'} {AFTER} => {ends}\n"
@@ -276,7 +308,9 @@ class Outside:
         yield (f"The assumption covers every call to {name}." if self.covered is None else
                f"The assumption covers a call to {name} only if this is true when it is made: {say(self.covered)}. "
                f"In the exact notation: {show(self.covered)}")
-        ranges = " and ".join(f"the {say(size)} bytes at {say(start)}" for start, size in self.changes)
+        ranges = " and ".join(f"the {say(size)} bytes at {say(start)}"
+                              + (f" (only if {say(when)} when it is called)" if when is not None else "")
+                              for start, size, when in self.changes)
         way = " or throws an exception" if self.throws else " or ends the program there" if self.ends else ""
         yield (f"A covered call to {name} returns{way}, without undefined "
                f"behaviour. It {f'may change {ranges}, to anything, and nothing else' if ranges else 'changes no memory'}. "
@@ -332,5 +366,5 @@ def _encoded(kind: str, name: str) -> str:
     return _ENCODED.get(kind, f".int {kind.removeprefix('BitVec ')} {{0}}").format(name)
 
 
-def _decidable(what: str, binders: str, on: str, long: bool) -> str:
-    return f"instance{binders} : Decidable ({what}{on}) := by\n  delta {what}; {decidable_by(long)}"
+def _decidable(what: str, binders: str, on: str, long: bool, terms: tuple[Term, ...]) -> str:
+    return f"instance{binders} : Decidable ({what}{on}) := by\n  delta {what}; {decidable_by(long, terms)}"

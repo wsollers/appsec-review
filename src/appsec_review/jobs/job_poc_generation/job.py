@@ -790,6 +790,11 @@ def _validate_candidate(unit: UnitContext, settings: PocGenerationSettings, serv
         return {**base, "terminal": _terminal(POLICY_DENIED, "bounded static checks refused the source: "
                                               + "; ".join(item["rule"] for item in records[:6])),
                 "violations": records, "policy_verdict": "denied", "build": build.identity()}
+    lost_context = buildcheck.lost_context_gaps(build.command.argv)
+    if not_repeated := buildcheck.dropped_options(build.command.argv):
+        base["dropped_compiler_options"] = not_repeated
+    if lost_context:
+        base["gaps"] = lost_context
     scratch_root = unit.unit_root / "scratch"
     scratch = None
     try:
@@ -802,14 +807,14 @@ def _validate_candidate(unit: UnitContext, settings: PocGenerationSettings, serv
         if isinstance(exc, IntegrityError):
             raise
         return {**base, "terminal": _terminal(ARTIFACT_GENERATED, f"the validators could not run: {exc}"[:300]),
-                "gaps": [f"the build image or the accepted workspace was unavailable for the validators: "
-                         f"{type(exc).__name__}"]}
+                "gaps": [*lost_context, f"the build image or the accepted workspace was unavailable for the "
+                         f"validators: {type(exc).__name__}"]}
     finally:
         if scratch is not None:
             shutil.rmtree(scratch.root, ignore_errors=True)
     if reduced is None:
         return {**base, "terminal": _terminal(ARTIFACT_GENERATED, f"the validators could not run: {why}"),
-                "gaps": [why]}
+                "gaps": [*lost_context, why]}
     ast_ref = _write_json(unit, f"ast/{candidate.claim_id}.json", reduced)
     base["ast"] = ast_ref
     if reduced.get("compiler_exit_code") not in (0, None):
@@ -1050,6 +1055,8 @@ def _package_candidate(run_root: Path, output_root: Path, settings: PocGeneratio
                       "unchecked_triggers": list(validated.get("unchecked_triggers", ()))}
     if validated.get("static_check") is not None:
         compile_record["static_check"] = validated["static_check"]
+    if validated.get("dropped_compiler_options"):
+        compile_record["dropped_compiler_options"] = validated["dropped_compiler_options"]
     if plan_entry.get("synthesized_header"):
         compile_record["synthesized_header"] = plan_entry["synthesized_header"]
     sandbox_doc = read_bound_json(run_root, compiled["sandbox"]) if compiled.get("sandbox") else None

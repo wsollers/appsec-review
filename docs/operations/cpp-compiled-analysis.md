@@ -48,9 +48,14 @@ compiler's own programs (`-B`, `-wrapper`). `compiler_options.py` holds the list
 is recorded once per project, with the number of commands that had it, under
 `dropped_compiler_options` in `cpp-compiled-summary.json`; the project catalog has the same record.
 The record lists at most 50 options and cuts long ones, and `distinct_options` keeps the full count.
-A dropped option is not a gap by itself. If a source file cannot be replayed without it, that file
-gets the usual replay gap. The seeded replays, Infer, Clang static analysis, clangd and Joern all
-use the normalized commands.
+Each normalized command also lists its own under `dropped_options`.
+
+An option that can carry macros or include paths (response, configuration and specs files, `-Wp,`
+lists, `-B`) leaves a gap when it is dropped, because the replay may see different code. The gap gives
+the number of affected commands, the job finishes `COMPLETED_WITH_GAPS`, and the compile, AST, IR and
+Infer coverage is partial. Any other dropped option is not a gap by itself. If a source file cannot be
+replayed without an option, that file gets the usual replay gap. The seeded replays, Infer, Clang
+static analysis, clangd and Joern all use the normalized commands.
 
 Compiles captured from other families (phpize under `buildenv-php`, setuptools under
 `buildenv-python`) keep their absolute system include directories, such as

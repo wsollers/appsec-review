@@ -96,6 +96,24 @@ def test_a_fact_names_the_functions_that_make_keep_and_end_it(udp_model, monkeyp
         writer.keepers({**fact, "ended": ["CRing::Grow"]})
 
 
+def test_a_fact_can_name_one_overload_by_a_parameter(udp_model, monkeypatch):
+    pointer = SimpleNamespace(name="", attrs={})
+    functions = [SimpleNamespace(component="ring", row=SimpleNamespace(qualified_name="CRing::Set", key=key), role="internal",
+                                 parameters=[(item, "Ptr", pointer) for item in ("this_", *more)])
+                 for key, more in (("one", ["pFirst"]), ("both", ["pFirst", "pLast"]))]
+    monkeypatch.setattr(udp_model, "contract_function", lambda row, role: SimpleNamespace(function_id=row.key))
+    writer = udp_model.ContractWriter(SimpleNamespace(functions=functions, members=SimpleNamespace(value=str)),
+                                      {"id": "ring", "macros": {}})
+    fact = {"id": "ENDS", "state": ["CRing.m_pLast"], "established": ["CRing::Set(pLast)"]}
+
+    named = writer.keepers({**fact, "ended": ["CRing::Set"]})
+
+    assert (named["established_by"], named["kept_by"], named["ended_by"]) == (["both"], [], ["one"])
+    assert writer.keepers(fact)["kept_by"] == ["one"]
+    with pytest.raises(SystemExit, match="does not have: .*pOther"):
+        writer.keepers({**fact, "ended": ["CRing::Set(pOther)"]})
+
+
 def test_a_fact_is_said_in_the_words_of_a_function_that_makes_it_true(udp_model, monkeypatch):
     pointer = SimpleNamespace(name="", attrs={})
     functions = [SimpleNamespace(component="ring", row=SimpleNamespace(qualified_name=name, key=name), role="internal",
