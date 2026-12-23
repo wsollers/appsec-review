@@ -4,6 +4,7 @@ from __future__ import annotations
 from collections.abc import Callable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass, field, replace
+from functools import cached_property
 from hashlib import sha256
 import json
 import shutil
@@ -29,7 +30,8 @@ from appsec_review.jobs.job_lean_proposition_freeze import JOB_ID, build_job
 from appsec_review.jobs.job_lean_proposition_freeze.records import ClaimRow, FreezeRoundItems
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.component import ComponentContract, ExternalAssumption, Precondition
-from appsec_review.lean.determination.identity import Dependency
+from appsec_review.lean.determination.identity import Dependency, SnapshotRef
+from appsec_review.lean.determination.inventory import CallGraph
 from appsec_review.lean.determination.model import LeanModule, ModelManifest, ModelParameter
 from appsec_review.lean.determination.proposition import FrozenProposition
 from appsec_review.lean.determination.result import DeterminationResult
@@ -47,7 +49,7 @@ from appsec_review.runtime.artifacts import current_link_path
 from tests.capture_fakes import build_capture_toml
 from tests.unit.job_lean_claim_intake.review import Checkout, Review, toml
 from tests.unit.lean_determination.examples import claim_set
-from tests.unit.lean_determination.scenes import COPY, left_open
+from tests.unit.lean_determination.scenes import COPY, Scene, left_open
 
 ANSWER = "appsec-review/lean-statement-choice/1"
 RESULT = "BitVec 32"
@@ -103,6 +105,44 @@ class Modeled(Checkout):
             given.support_library, sha256=library.support_digest()), modules=tuple(
                 LeanModule(name, name.replace(".", "/") + ".lean", sha256(text.encode()).hexdigest())
                 for name, text in self.modules.items()))
+
+
+@dataclass(frozen=True)
+class CompiledTwice:
+    """The records of ``one`` when two units compile ``parse``. ``changes`` go to ``Scene.compiled_twice``."""
+
+    one: Modeled
+    changes: Mapping[str, Any] = field(default_factory=dict)
+
+    @cached_property
+    def scene(self) -> Scene:
+        return Scene(self.one.contract, self.one.manifest, self.one.graph).compiled_twice(**self.changes)
+
+    @property
+    def root(self) -> Path:
+        return self.one.root
+
+    @property
+    def snapshot(self) -> SnapshotRef:
+        return self.one.snapshot
+
+    @property
+    def graph(self) -> CallGraph:
+        return self.scene.graph
+
+    @property
+    def contract(self) -> ComponentContract:
+        return self.scene.contract
+
+    @property
+    def modules(self) -> dict[str, str]:
+        return {**self.one.modules, "Model.t.parse_b": module_text("Model.t.parse_b")}
+
+    @property
+    def manifest(self) -> ModelManifest:
+        digest = sha256(self.modules["Model.t.parse_b"].encode()).hexdigest()
+        return replace(self.scene.manifest, modules=(
+            *self.one.manifest.modules, LeanModule("Model.t.parse_b", "Model/t/parse_b.lean", digest)))
 
 
 def answer(function_id: str = "parse", template: str = "no_undefined_behavior", **changes: Any) -> dict[str, Any]:
@@ -195,7 +235,7 @@ class Bench(Review):
         made = self.checkout(*args)
         return Modeled(made.name, made.functions, root=made.root, commit=made.commit, **changes)
 
-    def freeze(self, target: Modeled, claims: Sequence[Claim] | None, model: Model = Model(()), lean: Lean | None = None,
+    def freeze(self, target: Modeled | CompiledTwice, claims: Sequence[Claim] | None, model: Model = Model(()), lean: Lean | None = None,
                *, rounds: Sequence[Mapping[str, str]] = (), modeled: bool = True, contracted: bool = True,
                **settings: Any) -> Outcome:
         lean = lean or Lean()

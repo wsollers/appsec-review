@@ -49,8 +49,9 @@ def _located(context: JobContext, folder: Path) -> PurePosixPath:
 
 
 def _gaps(run: SavedRun, unanswered: int) -> list[dict[str, Any]]:
+    """What the saved run lacks. None is retryable: a repeat would save a second round over the same decisions."""
     def gap(code: GapCode, reason: str, scope: str) -> dict[str, Any]:
-        return producer_gap(code, printable(reason), unit_id=UNIT_ID, scope_id=scope, retryable=True)
+        return producer_gap(code, printable(reason), unit_id=UNIT_ID, scope_id=scope, retryable=False)
 
     record = run.record
     found = [gap(GapCode.INPUT_UNAVAILABLE, f"{row.contract.id} has no round in this run: {row.explanation}", row.contract.id)
@@ -73,6 +74,9 @@ def record_round(unit: UnitContext) -> dict[str, Any]:
                              "have no round to follow it")
         return {"terminal_status": ProducerStatus.NOT_APPLICABLE.value, "gaps": []}
     made = assemble(context.run_id, load_published(context, summary))
+    if not made.rounds:
+        raise ValueError("no contract got a model, so there is no round to save: " + "; ".join(
+            f"{row.contract.id}: {printable(row.explanation)}" for row in made.run.record.without_round))
     for row in made.rounds:
         folder = round_folder(row.contract_id)
         save_bundle(context.output_dir(LEAN_ROUND_BUNDLE) / folder, row)
@@ -106,8 +110,7 @@ def build_job(*, repository_root: Path = ROOT) -> Job:
         output = (result or {})["outputs"][UNIT_ID]
         if output["terminal_status"] == ProducerStatus.NOT_APPLICABLE:
             return
-        rounds = context.output_dir(LEAN_ROUND_BUNDLE)
-        run, bundles = read_saved(context.output_dir(LEAN_RUN_RECORD), rounds if output["rounds"] else None)
+        run, bundles = read_saved(context.output_dir(LEAN_RUN_RECORD), context.output_dir(LEAN_ROUND_BUNDLE))
         if run.ref.sha256 != output["run_record_sha256"] or run.record.run_id != context.run_id:
             raise ValueError("the saved run is not the one this job made")
         problems = validate_lean_document("lean-run-record.schema.json", run.record.to_dict(), repository_root)

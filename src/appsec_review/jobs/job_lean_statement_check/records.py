@@ -27,6 +27,18 @@ class QuestionResult(StrEnum):
 _ASKED = (QuestionResult.ANSWERED, QuestionResult.FAILED)
 
 
+def item_name(subject: CheckSubject, subject_id: str, subject_sha256: str | None) -> str:
+    """What round items and gaps call a question.
+
+    Several can be about one assumption: whether it is true, whether its kind is right, and for each
+    finding that disputes it whether the reported input ever arrives.
+    """
+    if subject is CheckSubject.REPORTED_INPUT and subject_sha256 is not None:
+        return f"{subject.value}:{subject_id}:{subject_sha256[:12]}"
+    return (f"{subject.value}:{subject_id}" if subject in (CheckSubject.ASSUMPTION_KIND, CheckSubject.REPORTED_INPUT)
+            else subject_id)
+
+
 @dataclass(frozen=True, slots=True)
 class QuestionRow:
     """One question. ``request_sha256`` names the request saved in this run, if it was asked.
@@ -95,5 +107,10 @@ class StatementCheckRoundItems(Document):
             read.items("questions", QuestionRow.from_mapping, limit=_LIMIT))
         read.done()
         unique_by(result.items, lambda row: (row.kind, row.subject), "round_items.items")
-        unique_by(result.questions, lambda row: (row.subject, row.subject_id), "round_items.questions")
+        # Several findings can dispute one assumption, and nothing tells their questions apart without a digest.
+        unique_by(tuple(row for row in result.questions
+                        if row.subject is not CheckSubject.REPORTED_INPUT or row.subject_sha256 is not None),
+                  lambda row: item_name(row.subject, row.subject_id, row.subject_sha256)
+                  if row.subject is CheckSubject.REPORTED_INPUT else (row.subject, row.subject_id),
+                  "round_items.questions")
         return result

@@ -39,7 +39,11 @@ from appsec_review.jobs.job_lean_model_generation.previous import load_previous
 from appsec_review.jobs.job_lean_model_generation.settings import JOB_ID as MODEL_JOB, ModelGenerationSettings
 from appsec_review.jobs.job_lean_proposition_freeze.inputs import EarlierRound, load_claims, load_inventories
 from appsec_review.jobs.job_lean_proposition_freeze.records import FreezeRoundItems
-from appsec_review.jobs.job_lean_statement_check.records import QuestionResult, StatementCheckRoundItems
+from appsec_review.jobs.job_lean_statement_check.records import (
+    QuestionResult,
+    StatementCheckRoundItems,
+    item_name,
+)
 from appsec_review.lean.determination.bundle import SavedPart
 from appsec_review.lean.determination.claims import ClaimSet
 from appsec_review.lean.determination.component import ComponentContract
@@ -253,8 +257,7 @@ def _failed_questions(documents: Iterable[StatementCheckRoundItems]) -> Cost:
     for document in documents:
         counted = {row.subject for row in document.items}
         for row in document.questions:
-            name = (f"{row.subject.value}:{row.subject_id}" if row.subject is CheckSubject.ASSUMPTION_KIND
-                    else row.subject_id)
+            name = item_name(row.subject, row.subject_id, row.subject_sha256)
             if row.result is QuestionResult.FAILED and name not in counted:
                 total = add_cost(total, row.cost)
     return total

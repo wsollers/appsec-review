@@ -15,9 +15,17 @@ from appsec_review.jobs.job_lean_model_generation import job as job_module
 from appsec_review.jobs.job_lean_model_generation.rounds import outside_digests
 from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.component import ComponentContract
+from appsec_review.lean.determination.describing import LIBRARIES_DIR
 from appsec_review.lean.determination.identity import OutsideSource
+from appsec_review.lean.determination.libraries import (
+    LibraryDescriptions,
+    LibraryFunction,
+    LibrarySymbol,
+    LibraryTerms,
+)
 from appsec_review.lean.determination.model import ModelManifest
-from appsec_review.lean.extract import library
+from appsec_review.lean.determination.vocabulary import AuthorKind
+from appsec_review.lean.extract import library, returning
 from appsec_review.lean.saved_capture import load_capture
 from appsec_review.runtime.resume import ResumePlanner
 from tests.unit.job_lean_model_generation import fakes
@@ -48,6 +56,12 @@ class Bench:
             scopes: Callable[[Path], Any] | None = None) -> Outcome:
         return run_job(self.folder, self.monkeypatch, identity_of(fakes.TARGET, commit, None), contracts,
                        scopes or fakes.scopes(files), lambda *_: native or FakeNative(), lean or fakes.lean(), settings)
+
+
+    def resumed(self, outcome: Outcome) -> Any:
+        """What a resume of the run decides about the job."""
+        config = load_config(self.folder / "appsec-review.toml")
+        return ResumePlanner(config, outcome.out.parents[4], (job_module.build_job(),), "none").plan(emit_event=False)[0]
 
 
 @pytest.fixture
@@ -172,6 +186,39 @@ def test_a_contract_assumption_about_a_library_is_unchanged_while_the_library_is
     assert published[0]["describes"][0]["sha256"] == CHANGED_IMAGE.sha256
 
 
+def test_a_contract_gets_the_descriptions_that_its_models_use_from_a_library_file(bench: Bench) -> None:
+    shared = LibraryDescriptions(
+        "libc-2.39", "https://www.gnu.org/software/libc/manual", AuthorKind.MODEL, (),
+        LibraryTerms("C library", "2.39", (), (), None), tuple(
+            LibraryFunction(name, (LibrarySymbol(name, compiled),), "It returns.", "returns", f"chapter 12, {name}")
+            for name, compiled in (("puts", "i32 (i32)"), ("fopen", "ptr (ptr, ptr)"))))
+    folder = bench.folder / LIBRARIES_DIR
+    folder.mkdir(parents=True)
+    (folder / "libc-2.39.json").write_text(json.dumps(shared.to_dict()), encoding="utf-8")
+    contract = {**bench.contract(), "libraries": [{"library_id": "libc-2.39", "sha256": shared.identity_sha256, "sizes": []}]}
+    got = bench.run({NAME: contract})
+
+    published = ComponentContract.from_mapping(got.read("lean_component_contract", f"{NAME}/component-contract.json"))
+    [row] = published.assumptions
+    generated = {item.assumption_id: item for item in manifest_of(got).generated_assumptions}
+    assert row.assumption_id == "external:puts" and row.library is not None and row.library.entry_id == "puts"
+    assert row.describes == generated["external:puts"].describes and got.component(NAME)["changed_assumptions"] == []
+    assert published.libraries[0].terms == shared.terms, "later jobs do not open the library file"
+
+    def identity() -> str:
+        return job_module.contracts_identity(None, got.out.parents[4], bench.folder)
+
+    before = identity()
+    (folder / "libc-2.39.json").write_text(json.dumps(replace(shared, documentation="the manual").to_dict()), encoding="utf-8")
+    assert identity() != before
+    assert "but its file is now" in bench.run({NAME: contract}).messages
+
+    other = replace(shared, functions=(replace(shared.functions[0], symbols=(LibrarySymbol("puts", "i32 (ptr)"),)),))
+    (folder / "libc-2.39.json").write_text(json.dumps(other.to_dict()), encoding="utf-8")
+    contract["libraries"][0]["sha256"] = other.identity_sha256
+    assert "but the build calls it as i32 (i32)" in bench.run({NAME: contract}).messages
+
+
 def test_a_function_that_cannot_be_translated_is_listed_and_the_job_completes(bench: Bench) -> None:
     files = {**FILES, "a.c": A + "wait asm\n"}
     got = bench.run({NAME: bench.contract(files, (*ENTRIES, "wait"))}, files)
@@ -241,6 +288,40 @@ def test_code_that_contradicts_the_contract_is_a_gap_of_its_own(bench: Bench, co
     assert functions_of(got)["next"].modeled, "the manifest says what cannot be relied on"
 
 
+@pytest.mark.parametrize("handles, says, expected", [
+    (False, True, ""),
+    (True, False, ""),
+    (True, True,
+     f"Component {NAME}: external:low leaves out exceptions because they end the program. In server one may not end it at "
+     "once: main has a handler for exceptions from its call of next. (main.c:1)"),
+], ids=["ends", "not-said", "caught"])
+def test_an_exception_that_the_contract_says_ends_the_program_is_checked(
+        bench: Bench, handles: bool, says: bool, expected: str) -> None:
+    catches = ("%r = invoke i32 @next(i32 %x) to label %on unwind label %bad ; on: ; ret i32 %r ; "
+               "bad: ; %p = landingpad { ptr, i32 } catch ptr null ; ret i32 1")
+    files = {"a.c": "low and 1\nnext call low\n", "main.c": f"main ir {catches}\n" if handles else "main call next\n"}
+    contract = fakes.describing(bench.contract(files, ("next",)), "low")
+    contract["assumptions"][-1].update(lean_expr="returns or ends", ends_by_exception=says)
+    contract["programs"] = [{"program_id": "server", "main_path": "main.c", "callers_checked": True, "function_ids": None}]
+    got = bench.run({NAME: contract}, files)
+
+    next_id, = (row.function_id for row in manifest_of(got).functions)
+    assert got.messages == expected
+    assert got.component(NAME)["exceptions_end_program"] == {"server": [] if handles else [next_id, "external:low"]}
+
+
+def test_a_manifest_that_later_jobs_could_not_read_is_not_published(
+        bench: Bench, monkeypatch: pytest.MonkeyPatch) -> None:
+    files = {"a.c": "never stop ir unreachable\nnext call stop\n"}
+    contract = fakes.describing(bench.contract(files, ("next",)), "stop")
+    assert bench.run({NAME: contract}, files).component(NAME)["status"] == "generated"
+
+    monkeypatch.setattr(returning, "place_of", lambda *_: ("lib/../lib.h", 1))
+    got = bench.run({NAME: contract}, files)
+    assert got.component(NAME)["status"] == "failed" and not got.has("lean_model_manifest")
+    assert "must be a relative path inside the snapshot" in got.messages
+
+
 def test_a_contract_that_describes_its_own_function_is_refused(bench: Bench) -> None:
     got = bench.run({NAME: fakes.describing(bench.contract(), "low")})
     assert got.component(NAME)["status"] == "failed" and not got.has("lean_model_manifest")
@@ -262,16 +343,27 @@ def test_an_assumption_that_comes_or_goes_replaces_the_models_it_affects(
 
 def test_a_run_keeps_the_job_only_while_the_contracts_are_the_same(bench: Bench) -> None:
     contract = bench.contract()
-    run_root = bench.run({NAME: contract}).out.parents[4]
-    config = load_config(bench.folder / "appsec-review.toml")
+    got = bench.run({NAME: contract})
 
-    def planned() -> Any:
-        return ResumePlanner(config, run_root, (job_module.build_job(),), "none").plan(emit_event=False)[0]
-
-    assert planned().action == "REUSE"
+    assert bench.resumed(got).action == "REUSE"
     path = bench.folder / "data" / "lean" / "components" / f"{NAME}.json"
     path.write_text(json.dumps(fakes.describing(contract, "puts")), encoding="utf-8")
-    assert planned().action == "RUN" and "input identity changed" in planned().reasons
+    assert bench.resumed(got).action == "RUN" and "input identity changed" in bench.resumed(got).reasons
+
+
+@pytest.mark.parametrize("without_lean, files, generated, action", [
+    (("packets", "second"), FILES, [], "RUN"),
+    (("second",), FILES, ["packets"], "REUSE"),
+    ((), {name: "error no such header" for name in FILES}, [], "REUSE"),
+], ids=["no-image", "one-component", "nothing-compiles"])
+def test_only_a_job_that_a_tool_kept_from_any_model_runs_again_on_a_resume(
+        bench: Bench, without_lean: tuple[str, ...], files: dict[str, str], generated: list[str], action: str) -> None:
+    contracts = {NAME: bench.contract(), "second": bench.contract(entries=("other",), name="second")}
+    got = bench.run(contracts, files, lean=fakes.lean(fakes.FakeLean(without=without_lean)))
+
+    assert [name for name in contracts if got.component(name)["status"] == "generated"] == generated
+    assert len([gap for gap in got.result["gaps"] if gap["retryable"]]) == (action == "RUN")
+    assert bench.resumed(got).action == action
 
 
 def test_a_boundary_function_the_build_does_not_have_fails_the_component(bench: Bench) -> None:

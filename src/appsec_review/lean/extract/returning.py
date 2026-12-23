@@ -15,6 +15,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Iterator, Mapping
 from dataclasses import dataclass, replace
+import posixpath
 import re
 
 from appsec_review.lean.determination.inventory import CallGraph
@@ -339,15 +340,20 @@ class Returning:
 
     def _name(self, call: _Call) -> str:
         if call.bodies:
-            return _short(self.graph.rows[self.program.keys[call.bodies[0]]].qualified_name)
-        return _short(call.symbol) if call.symbol else "inline assembly" if call.asm else "a function pointer"
+            return brief_name(self.graph.rows[self.program.keys[call.bodies[0]]].qualified_name)
+        return brief_name(call.symbol) if call.symbol else "inline assembly" if call.asm else "a function pointer"
 
     def _place(self, key: Key, dbg: int | None) -> Place:
-        found = self.program.digests[key[0]].m.location(dbg)
-        if found and found[0] and found[1]:
-            return self.origins.locate(found[0])[0], found[1]
-        row = self.graph.rows[self.program.keys[key]]
-        return row.source_path, row.start_line
+        return place_of(self.program, self.graph, self.origins, key, dbg)
+
+
+def place_of(program: Program, graph: CallGraph, origins: Origins, key: Key, dbg: int | None) -> Place:
+    """The file and line of an instruction, or where its function starts."""
+    found = program.digests[key[0]].m.location(dbg)
+    if found and found[0] and found[1]:
+        return origins.locate(posixpath.normpath(found[0]))[0], found[1]
+    row = graph.rows[program.keys[key]]
+    return row.source_path, row.start_line
 
 
 def doubt(row: BoundaryFunction) -> str | None:
@@ -428,6 +434,6 @@ def _stored(fn: Function, slot: str) -> dict[str, set[int | None]]:
     return {name: {last[name]} if name in last else held[name] for name in picks & held.keys()}
 
 
-def _short(name: str) -> str:
+def brief_name(name: str) -> str:
     name = short_name(name)
     return name if len(name) <= 200 else name[:197] + "..."

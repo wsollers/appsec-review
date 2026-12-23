@@ -36,9 +36,10 @@ from appsec_review.lean.determination.bundle import RoundBundle, load_bundle
 from appsec_review.lean.determination.changes import ReboundContract, rebind_contract
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.dependencies import DecisionState
+from appsec_review.lean.determination.describing import LIBRARIES_DIR, pin_descriptions
 from appsec_review.lean.determination.identity import DocumentRef, Tool
 from appsec_review.lean.determination.inventory import CallGraph
-from appsec_review.lean.determination.model import ModelManifest, check_manifest
+from appsec_review.lean.determination.model import LinkedLibrary, ModelManifest, check_manifest
 from appsec_review.lean.determination.rounds import RoundItem
 from appsec_review.lean.determination.upkeep import plan_upkeep
 from appsec_review.lean.extract.boundary import blocking_functions, bounded_program
@@ -47,6 +48,7 @@ from appsec_review.lean.extract.inventory import Origins, Program, build_invento
 from appsec_review.lean.extract.library import LeanBuild, LeanBuildError, Library, support_modules
 from appsec_review.lean.extract.manifest import BlockingFunction, ModelPackage, Toolchain, build_manifest
 from appsec_review.lean.extract.returning import doubt
+from appsec_review.lean.extract.uncaught import Exceptions, caught
 from appsec_review.lean.fault_barrier import record_lean_gap, wrap_non_halting_unit
 from appsec_review.lean.images import lean_toolchain
 from appsec_review.lean.runner import LeanContainerRunner
@@ -62,6 +64,7 @@ from .project import (
     choose_scope,
     compile_project,
     folder_identity,
+    library_files,
     open_project,
     origins_of,
     select_contracts,
@@ -85,7 +88,8 @@ PRODUCES = (
 TOPOLOGY = {"generate": ("component_models",)}
 UNIT_ID = "generate.component_models"
 COMPILER = "clang++-18"
-RETRYABLE = (ImageUnavailableError, LeanBuildError, CaptureError, OSError)
+# Failures of a tool or of the host. A file or a model that a compiler rejects is not one of them.
+FIXED_BY_OPERATOR = (ImageUnavailableError, LeanBuildError, CaptureError, OSError)
 # The plan for models and assumptions does not read the settings or environment of a decision.
 NOT_A_DECISION = "0" * 64
 
@@ -127,6 +131,8 @@ class _Profile:
     graph: CallGraph
     origins: Origins
     chain: Toolchain
+    exceptions: Exceptions
+    libraries: tuple[LinkedLibrary, ...]
 
 
 @dataclass
@@ -141,6 +147,7 @@ class _Generation:
     gaps: list[dict[str, Any]] = field(default_factory=list)
     folders: dict[tuple[str, str], str] = field(default_factory=dict)
     lean: LeanTools | None = None
+    host_failures: list[str] = field(default_factory=list)
 
     @property
     def job(self) -> JobContext:
@@ -183,14 +190,24 @@ class _Generation:
             (folder / f"{len(list(folder.iterdir())):04d}.txt").write_text(traceback.format_exc(), encoding="utf-8")
             lost = [row for row in contracts if self.components[row.contract_id]["status"] != "generated"]
             for row in lost:
-                self.lose(row, f"{what} failed: {reason}", isinstance(error, RETRYABLE))
+                self.lose(row, f"{what} failed: {reason}")
             if not lost:
-                self.gap(f"{what} failed: {reason}", retryable=isinstance(error, RETRYABLE))
+                self.gap(f"{what} failed: {reason}")
+            self.blame(error, f"{what}: {reason}")
 
-    def lose(self, contract: ComponentContract, reason: str, retryable: bool = False,
-             code: GapCode = GapCode.OUTPUT_MISSING) -> None:
+    def lose(self, contract: ComponentContract, reason: str, code: GapCode = GapCode.OUTPUT_MISSING) -> None:
         self.components[contract.contract_id].update(status="failed", reason=reason[:4000])
-        self.gap(f"component {contract.contract_id} has no model: {reason}", contract.contract_id, code, retryable)
+        self.gap(f"component {contract.contract_id} has no model: {reason}", contract.contract_id, code)
+
+    def blame(self, error: Exception, what: str) -> None:
+        if isinstance(error, FIXED_BY_OPERATOR):
+            self.host_failures.append(what)
+
+    def ask_for_a_retry(self) -> None:
+        """Only a job without any model is worth repeating. A repeat makes every later Lean job run again."""
+        if self.host_failures and all(row["status"] != "generated" for row in self.components.values()):
+            self.gap(f"no component has a model because a tool or the host failed; resume the run after fixing it: "
+                     f"{self.host_failures[0]}", code=GapCode.OUTPUT_MISSING, retryable=True)
 
     # Build profiles
 
@@ -203,7 +220,8 @@ class _Generation:
             _, scopes, unavailable = self.scope_loader(self.run_root)
         except (OSError, ValueError) as error:
             for contract in contracts:
-                self.lose(contract, f"the C++ build output cannot be used: {error}", True, GapCode.INPUT_UNAVAILABLE)
+                self.lose(contract, f"the C++ build output cannot be used: {error}", GapCode.INPUT_UNAVAILABLE)
+            self.blame(error, f"the C++ build output: {error}")
             return
         for case, reason in sorted(unavailable.items()):
             self.gap(f"C++ project {case} was not built: {reason}", case, GapCode.INPUT_UNAVAILABLE)
@@ -212,7 +230,7 @@ class _Generation:
             try:
                 profiles[contract.build_profile].append((choose_scope(scopes, contract), contract))
             except ValueError as error:
-                self.lose(contract, str(error), code=GapCode.INPUT_UNAVAILABLE)
+                self.lose(contract, str(error), GapCode.INPUT_UNAVAILABLE)
         for name, rows in sorted(profiles.items()):
             scope = rows[0][0]
             for other, contract in rows:
@@ -252,7 +270,12 @@ class _Generation:
             raise ValueError("no compile unit could be compiled")
         if self.lean is None:
             self.lean = self.lean_factory(self.repository, self.run_root, self.settings, self.tool_io / "lean-version")
-        ready = _Profile(program, CallGraph(inventory), origins, Toolchain(compiler, self.lean.tool, native.image))
+        graph = CallGraph(inventory)
+        libraries: list[LinkedLibrary] = []
+        self.attempt(f"finding the library files for build profile {name}", (),
+                     lambda: libraries.extend(library_files(native, project, program, work / "libraries")))
+        ready = _Profile(program, graph, origins, Toolchain(compiler, self.lean.tool, native.image),
+                         Exceptions(program, graph, origins), tuple(libraries))
         for contract in contracts:
             self.attempt(f"component {contract.contract_id}", [contract], partial(self.component, contract, ready))
 
@@ -268,6 +291,8 @@ class _Generation:
         manifest = package.manifest
         if problems := check_manifest(manifest, rebound.contract):
             raise ValueError("; ".join(problems))
+        document = manifest.to_dict()
+        ModelManifest.from_mapping(document)  # Later jobs read it like this, so an error has to show here.
         items = self.compare(rebound.contract, manifest, profile.graph)
 
         job = self.job
@@ -276,7 +301,7 @@ class _Generation:
         job.write_json(LEAN_COMPONENT_CONTRACT, f"{folder}/component-contract.json", rebound.contract.to_dict())
         job.write_json(LEAN_MODEL_SOURCE_MAP, f"{folder}/model-source-map.json", {
             "schema": LEAN_MODEL_SOURCE_MAP.schema, "manifest": plain(manifest.ref), "sites": plain(package.sites)})
-        job.write_json(LEAN_MODEL_MANIFEST, f"{folder}/model-manifest.json", manifest.to_dict())
+        job.write_json(LEAN_MODEL_MANIFEST, f"{folder}/model-manifest.json", document)
         if items is not None:
             job.write_json(LEAN_MODEL_ROUND_ITEMS, f"{folder}/model-round-items.json", items)
 
@@ -291,9 +316,14 @@ class _Generation:
         for row in manifest.boundary_functions:
             if text := doubt(row):
                 self.gap(f"Component {name}: {text}", name)
+        for text in caught(rebound.contract, manifest):
+            self.gap(f"Component {name}: {text}", name)
         self.components[name].update(
             status="generated", contract=plain(rebound.contract.ref), manifest=plain(manifest.ref),
             boundary_functions=plain(manifest.boundary_functions),
+            exceptions_end_program={row.program_id: [name for item in row.functions if item.ends_at_once
+                                                     for name in (item.function_id, *item.assumption_ids) if name]
+                                    for row in manifest.uncaught_exceptions},
             functions=len(manifest.functions), seconds=round(time.monotonic() - started, 1),
             not_modeled=[{"function_id": row.function_id, "reason": plain(row.not_modeled_reason),
                           "detail": row.not_modeled_detail,
@@ -312,12 +342,15 @@ class _Generation:
 
         def make(moved: ComponentContract, **rejected: Mapping[str, str]) -> ModelPackage:
             return build_manifest(program, profile.graph, moved, profile.chain, profile.origins, f"manifest:{name}",
-                                  library=library, blocking=blocking, **rejected)
+                                  library=library, blocking=blocking, exceptions=profile.exceptions,
+                                  libraries=profile.libraries, **rejected)
 
         rebound = rebind_contract(contract, profile.graph, {})
         package = make(rebound.contract)
-        # Only the generator knows which copy of a library a model uses, so the contract is pinned after it.
-        pinned = rebind_contract(contract, profile.graph, outside_digests(package.manifest))
+        # Only the generator knows which library functions a model uses and which copy, so the contract is
+        # pinned after it.
+        pinned = rebind_contract(pin_descriptions(contract, package.manifest), profile.graph,
+                                 outside_digests(package.manifest))
         if pinned.contract != rebound.contract:
             rebound, package = pinned, make(pinned.contract)
         build = LeanBuild(self.lean.runner, self.tool_io / folder / "lean")
@@ -372,10 +405,10 @@ def _validate_input(context: JobContext, _result: Mapping[str, Any] | None) -> N
 
 
 def contracts_identity(_target: Path | None, run_root: Path, repository_root: Path) -> str:
-    """The contract files, so that a run does not keep models made from an earlier version of a contract."""
+    """The contracts and library descriptions, so that a run does not keep models made from earlier ones."""
     jobs = configuration_snapshot(run_root).document["jobs"]
     settings = ModelGenerationSettings.from_mapping(jobs[JOB_ID]["settings"])
-    return folder_identity(repository_root / settings.contracts_dir)
+    return folder_identity(repository_root / settings.contracts_dir, repository_root / LIBRARIES_DIR)
 
 
 def _generate(unit: UnitContext, native_factory: NativeFactory, lean_factory: LeanFactory,
@@ -383,12 +416,14 @@ def _generate(unit: UnitContext, native_factory: NativeFactory, lean_factory: Le
     settings = ModelGenerationSettings.from_mapping(unit.job.config.settings)
     repository = Path(unit.job.repository_root)
     identity = resolve_target_identity(Path(unit.job.run_root), repository_root=repository)
-    selection = select_contracts(repository / settings.contracts_dir, target_names(identity, settings.target))
+    selection = select_contracts(
+        repository / settings.contracts_dir, target_names(identity, settings.target), repository / LIBRARIES_DIR)
     run = _Generation(unit, settings, identity, native_factory, lean_factory, scope_loader)
     for problem in selection.problems:
         run.gap(problem, code=GapCode.INPUT_UNAVAILABLE)
     if selection.contracts:
         run.generate(selection.contracts)
+        run.ask_for_a_retry()
     status = (ProducerStatus.COMPLETED_WITH_GAPS if run.gaps else ProducerStatus.COMPLETED if selection.contracts
               else ProducerStatus.NOT_APPLICABLE)
     known = {contract.contract_id for contract in selection.contracts}

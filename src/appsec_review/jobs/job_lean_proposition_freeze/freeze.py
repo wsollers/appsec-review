@@ -12,7 +12,7 @@ from appsec_review.lean.determination.bundle import RoundBundle
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.dependencies import DependencyChange
 from appsec_review.lean.determination.identity import Cost, DocumentRef
-from appsec_review.lean.determination.mapping import Choice, freeze, templates_for
+from appsec_review.lean.determination.mapping import Choice, compiled_code, freeze, templates_for
 from appsec_review.lean.determination.model import ModelFunction, assumption_index
 from appsec_review.lean.determination.proposition import (
     FrozenProposition,
@@ -20,7 +20,7 @@ from appsec_review.lean.determination.proposition import (
     check_coverage,
     check_proposition,
 )
-from appsec_review.lean.determination.render import NotRendered, read_question
+from appsec_review.lean.determination.render import NotRendered, read_versions, version_of
 from appsec_review.lean.determination.result import DeterminationResult, EarlierDecision
 from appsec_review.lean.determination.reuse import follow_on
 from appsec_review.lean.determination.rounds import RoundItem, total_cost
@@ -36,7 +36,7 @@ from appsec_review.lean.determination.vocabulary import (
 )
 
 from .author import Answer, Author, Reply, describe_question
-from .compiler import Compiled, Compiler
+from .compiler import Compiled, Compiler, Failure
 from .inputs import Component, EarlierRound, Inputs
 from .records import ClaimRow, Route, StatementTry, TryResult
 from .settings import PropositionFreezeSettings
@@ -64,11 +64,15 @@ class Kept:
 
 @dataclass(frozen=True, slots=True)
 class Open:
-    """A claim that needs a statement. ``claim`` is restated for the snapshot of the model."""
+    """A claim that needs a statement. ``claim`` is restated for the snapshot of the model.
+
+    ``functions`` gives, for each function the author can choose, that function and its other compiled
+    versions that the statement covers with it.
+    """
 
     claim: Claim
     component: Component
-    functions: tuple[str, ...]
+    functions: Mapping[str, tuple[str, ...]]
     templates: tuple[PropertyTemplate, ...]
 
 
@@ -109,37 +113,60 @@ def model_module(function: ModelFunction) -> str:
     return function.model_symbol.removesuffix(".run")
 
 
-def candidate_functions(claim: Claim, component: Component) -> tuple[str, ...]:
-    """The contract functions whose model covers all the claimed code and that a statement can be about.
+def _covers(claimed: set[str], function: ModelFunction, stated: Iterable[str], component: Component) -> bool:
+    """Whether a statement about these compiled versions of the function covers the claimed code.
 
-    The ones that call least come first, so a reason names the claimed function before its callers.
-    Raises ``NotRendered`` when there is none, because no answer of the author could change that.
+    Code that only another version runs may be missing if the statement has a compiled version of it.
+    ``mapping.freeze`` allows the same.
+    """
+    graph = component.graph
+    covered = {row.key: row for item in stated for row in component.manifest.closure(item)}
+    missing = claimed - covered.keys()
+    if not missing:
+        return True
+    known = {version_of(row) for row in covered.values()}
+    return missing <= compiled_code(function, graph) and {version_of(graph.rows[key]) for key in missing} <= known
+
+
+def candidate_functions(claim: Claim, component: Component) -> dict[str, tuple[str, ...]]:
+    """The contract functions that a statement about all the claimed code can be about, as in ``Open.functions``.
+
+    Of several compiled versions of a function only one is offered, because a statement about it covers
+    the others. The functions that call least come first, so a reason names the claimed function before
+    its callers. Raises ``NotRendered`` when there is none, because no answer of the author could change that.
     """
     manifest, graph = component.manifest, component.graph
     claimed = {key for place in claim.locations for key in functions_at(place, graph)}
-    found: list[str] = []
+    found: dict[str, tuple[str, ...]] = {}
+    offered: set[object] = set()
     blocked: list[ModelFunction] = []
     unusable: list[NotRendered] = []
     scoped = [function for row in component.contract.functions
               if (function := manifest.function(row.function_id)) is not None]
     for function in sorted(scoped, key=lambda row: len(manifest.closure(row.function_id))):
-        if not function.in_target or function.compiler_generated or function.key not in graph.rows:
+        if (not function.in_target or function.compiler_generated or function.key not in graph.rows
+                or version_of(function) in offered):
             continue
-        reached = manifest.closure(function.function_id)
-        if not claimed <= {row.key for row in reached}:
+        fault: NotRendered | None = None
+        stated: tuple[str, ...] = (function.function_id,)
+        missing = next((row for row in manifest.closure(function.function_id) if not row.modeled), None)
+        if missing is None:
+            try:
+                stated = read_versions(Property(PropertyTemplate.NO_UNDEFINED_BEHAVIOR), function, component.contract,
+                                       manifest).function_ids
+            except NotRendered as error:
+                fault = error
+        if not _covers(claimed, function, stated, component):
             continue
-        missing = next((row for row in reached if not row.modeled), None)
         if missing is not None:
             blocked.append(missing)
-            continue
-        try:
-            read_question(Property(PropertyTemplate.NO_UNDEFINED_BEHAVIOR), function, component.contract, manifest)
-        except NotRendered as error:
-            unusable.append(error)
+        elif fault is not None:
+            unusable.append(fault)
         else:
-            found.append(function.function_id)
+            found[function.function_id] = stated
+            offered.add(version_of(function))
     if found:
-        return tuple(found)
+        return found
     if unusable:
         raise unusable[0]
     if blocked:
@@ -147,14 +174,34 @@ def candidate_functions(claim: Claim, component: Component) -> tuple[str, ...]:
                           f"{blocked[0].qualified_name} has no model: {blocked[0].not_modeled_detail}",
                           blocked[0].function_id)
     rows = sorted((graph.rows[key] for key in claimed), key=lambda row: (row.qualified_name, row.unit or ""))
-    versions = [row for row in rows if sum(row.linkage_name == other.linkage_name for other in rows) > 1]
+    versions = [row for row in rows if sum(version_of(row) == version_of(other) for other in rows) > 1]
     raise NotRendered(
         R.FUNCTION_NOT_IN_SCOPE,
         "no single function of the component contract covers all the claimed code" + (
-            ". A statement is about one compiled version, and the build has several of the claimed code: "
+            ". The build has several compiled versions of it, and no contract function reaches them all: "
             + ", ".join(f"{row.qualified_name} in {row.unit or 'an unnamed unit'}" for row in versions)
             if versions else ""),
         ", ".join(dict.fromkeys(row.qualified_name for row in rows)) or None)
+
+
+def left_out(statement: FrozenProposition, component: Component) -> str:
+    """A sentence that names each compiled version of the function that the statement lacks, and why. Often empty."""
+    manifest, function = component.manifest, component.manifest.function(statement.function_id)
+    assert function is not None
+    stated = {row.key for item in statement.stated_functions if (row := manifest.function(item)) is not None}
+    lacking = [row for key, row in component.graph.rows.items()
+               if key not in stated and version_of(row) == version_of(function)]
+    if not lacking:
+        return ""
+    why = dict.fromkeys((row.key for row in manifest.functions), "the earlier statement was written without it")
+    try:
+        why |= {row.key: error.explanation for row, error in read_versions(
+            statement.property, function, component.contract, manifest).left}
+    except NotRendered:
+        pass  # Only the reason is lost. Whether the statement holds is checked elsewhere.
+    return f". It does not cover {function.qualified_name} as compiled in " + "; or in ".join(
+        f"{row.unit or 'an unnamed unit'}, because {why.get(row.key, 'the model of the component does not have it')}"
+        for row in sorted(lacking, key=lambda row: (row.unit or "", row.key)))
 
 
 class Freezer:
@@ -244,7 +291,7 @@ class Freezer:
     def needed_modules(self, work: Work) -> tuple[str, ...]:
         """The model modules that must compile before the claim is worth a model call."""
         if isinstance(work, Open):
-            rows = [work.component.manifest.function(item) for item in work.functions]
+            rows = [work.component.manifest.function(item) for row in work.functions.values() for item in row]
             return tuple(sorted({model_module(row) for row in rows if row is not None}))
         if isinstance(work, Kept) and not work.compiled:
             return tuple(name for name in work.statement.statement.imports if name in work.component.modules)
@@ -281,8 +328,8 @@ class Freezer:
         ref = work.statement.ref
         reason = "the statement still holds for this version"
         return Done(
-            ClaimRow(work.claim.ref, work.component.contract.contract_id, Route.KEPT, ref, None, reason,
-                     compiled.cost, ()),
+            ClaimRow(work.claim.ref, work.component.contract.contract_id, Route.KEPT, ref, None,
+                     printable(reason + left_out(work.statement, work.component)), compiled.cost, ()),
             work.statement,
             RoundItem(ItemKind.PROPOSITION, work.statement.proposition_id, Disposition.REUSED, reason, (), None,
                       None, ref, ref, compiled.cost))
@@ -290,19 +337,22 @@ class Freezer:
     def _write(self, claim: Claim, work: Open, session: _Session) -> Done:
         component, compiler = work.component, self.compiler(work.component)
         compiler.prepare(self.needed_modules(work))
-        failures = {item: compiler.failure(model_module(row)) for item in work.functions
-                    if (row := component.manifest.function(item)) is not None}
-        usable = tuple(item for item in work.functions if failures[item] is None)
+        failures: list[tuple[str, Failure]] = []
+        usable: dict[str, tuple[str, ...]] = {}
+        for item, versions in work.functions.items():
+            failed = [(name, failure) for name in versions if (row := component.manifest.function(name)) is not None
+                      and (failure := compiler.failure(model_module(row))) is not None]
+            failures += failed
+            if not failed:
+                usable[item] = versions
         if not usable:
-            worst = failures[work.functions[0]]
-            assert worst is not None
+            name, worst = failures[0]
             what = "was rejected by Lean" if worst.rejected else "was not compiled"
             return self._undecided(claim, self._not_frozen(
-                work, worst.reason, f"the generated model of {work.functions[0]} {what}: {worst.explanation}",
-                work.functions[0]), session)
+                work, worst.reason, f"the generated model of {name} {what}: {worst.explanation}", name), session)
         author, retry = self.author(), self.settings.retry
         base = describe_question(work.claim, component, usable, work.templates,
-                                 self.shown(work.claim, usable, component))
+                                 self.shown(work.claim, [item for row in usable.values() for item in row], component))
         examined = unusable = 0
         while True:
             asked = {**base, **({"fixed": dict(session.fixed)} if session.fixed else {}),
@@ -327,7 +377,7 @@ class Freezer:
                 return self._undecided(claim, self._not_frozen(
                     work, verdict.reason, verdict.explanation, verdict.subject), session)
 
-    def _examine(self, work: Open, usable: tuple[str, ...], answer: Answer, reply: Reply,
+    def _examine(self, work: Open, usable: Mapping[str, tuple[str, ...]], answer: Answer, reply: Reply,
                  session: _Session) -> _Verdict:
         """Freeze and compile one answer, and settle what the next one may not change."""
         if answer.property is None or answer.function_id is None:
@@ -357,8 +407,8 @@ class Freezer:
                 {"lean": verdict.proposition.statement.source} if verdict.proposition else {})})
         return replace(verdict, proposition=None) if verdict.result is not TryResult.FROZEN else verdict
 
-    def _check(self, work: Open, usable: tuple[str, ...], answer: Answer, reply: Reply, session: _Session,
-               chosen: Mapping[str, Any]) -> _Verdict:
+    def _check(self, work: Open, usable: Mapping[str, tuple[str, ...]], answer: Answer, reply: Reply,
+               session: _Session, chosen: Mapping[str, Any]) -> _Verdict:
         component = work.component
         assert answer.property is not None and answer.function_id is not None
         found = freeze(work.claim, Choice(answer.function_id, answer.property, answer.rationale, reply.agent,
@@ -434,8 +484,8 @@ class Freezer:
         reason = ("the claim had no statement" if previous is None else
                   "the earlier statement does not hold for this version")
         return Done(
-            ClaimRow(claim.ref, contract_id, Route.WRITTEN, found.ref, None, "the statement was frozen", cost,
-                     tuple(session.tries)),
+            ClaimRow(claim.ref, contract_id, Route.WRITTEN, found.ref, None,
+                     printable("the statement was frozen" + left_out(found, component)), cost, tuple(session.tries)),
             found,
             RoundItem(ItemKind.PROPOSITION, found.proposition_id,
                       Disposition.GENERATED if previous is None else Disposition.REGENERATED, reason, changes, None,

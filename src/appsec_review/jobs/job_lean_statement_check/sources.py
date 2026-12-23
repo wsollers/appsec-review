@@ -154,6 +154,8 @@ class _Shown:
         self._size = 0
         self._notes: dict[str, None] = {}
         self._left: dict[tuple[str, int, int], str] = {}
+        self._tried: set[str] = set()
+        self._deeper: set[str] = set()
 
     def note(self, text: str) -> None:
         self._notes.setdefault(text[:2000])
@@ -177,6 +179,7 @@ class _Shown:
 
     def function(self, key: str, why: str) -> None:
         row = self._code.graph.rows.get(key)
+        self._tried.add(key)
         if row is None:
             self.note(f"{key}, {why}, is not among the compiled functions.")
         elif not row.in_target:
@@ -194,6 +197,36 @@ class _Shown:
     def functions(self, keys: Iterable[str], why: str) -> None:
         for key in keys:
             self.function(key, why)
+
+    def below(self, start: Iterable[str], why: str) -> None:
+        """What these functions call, and what those call, as far as it fits.
+
+        Few steps down, a large program reaches nearly all of its code. After the first step, a step is
+        therefore shown whole or not at all, and one sentence says how many functions are missing.
+        """
+        graph = self._code.graph
+        seen = {key for key in start if key in graph.rows}
+        level, first = sorted({item for key in seen for item in graph.callees(key)} - seen), True
+        while level:
+            if not first and not self._fit(level):
+                rest = (*level, *_nearest_first(level, graph.callees))
+                self._deeper.update(key for key in rest if graph.rows[key].in_target)
+                return
+            self.functions(level, why)
+            seen.update(level)
+            level, first = sorted({item for key in level for item in graph.callees(key)} - seen), False
+
+    def _fit(self, keys: Iterable[str]) -> bool:
+        wanted: dict[str, set[int]] = {}
+        for row in map(self._code.graph.rows.__getitem__, keys):
+            if row.in_target and row.source_path is not None and row.start_line is not None:
+                wanted.setdefault(row.source_path, set()).update(range(row.start_line, (row.end_line or row.start_line) + 1))
+        size = self._size
+        for path, numbers in wanted.items():
+            text = self._code.files.lines(path) or ()
+            size += sum(len(text[number - 1]) + 1 for number in numbers - self._lines.get(path, set())
+                        if number <= len(text))
+        return size <= self._code.limit
 
     def place(self, place: SourceLocation, what: str) -> None:
         """The functions at a place or, when it is in none, the lines around it."""
@@ -274,6 +307,8 @@ class _Shown:
         left = list(self._left.values())
         if len(left) > _NAMED:
             left = [*left[:_NAMED], f"{len(left) - _NAMED} more parts of the source did not fit."]
+        if deeper := len(self._deeper - self._tried):
+            left.insert(0, f"{deeper} of the functions that are called only further down did not fit.")
         return tuple(excerpts), (*self._notes, *left)
 
 
@@ -360,13 +395,14 @@ def for_assumption(code: Code, assumption: ExternalAssumption, others: Mapping[s
         shown.functions(relying, "which relies on this")
     shown.declarations()
     if keepers is not None:
-        shown.functions((row.key for row in code.graph.inventory.functions
-                         if split_name(row.qualified_name)[0] in keepers.classes), "a member of the class in question")
+        shown.functions(_members(code, keepers.classes), "a member of the class in question")
         shown.callers(listed, all_of_them=False)
+        shown.below((row for key in listed if key in code.graph.rows for row in code.graph.callers(key)),
+                    "which code that has the object calls, and may hand it to")
     shown.callers(subjects(kind.DIRECT_CALLERS), all_of_them=False)
     shown.callers(subjects(kind.TRANSITIVE_CALLERS), all_of_them=True)
     known = [key for key in (*subjects(kind.FUNCTION_CLOSURE), *compiled) if key in code.graph.rows]
-    shown.functions(_nearest_first(known, code.graph.callees), "which the function in question calls")
+    shown.below(known, "which the function in question calls")
     threads = assumption.kind is AssumptionKind.CONCURRENCY
     if subjects(kind.PROGRAM):
         starts = _starts(code) if threads else ()
@@ -380,6 +416,11 @@ def for_assumption(code: Code, assumption: ExternalAssumption, others: Mapping[s
     shown.functions(relying, "which relies on this")
     shown.declarations()
     return shown.result()
+
+
+def _members(code: Code, classes: Iterable[str]) -> list[str]:
+    named = frozenset(classes)
+    return [row.key for row in code.graph.inventory.functions if split_name(row.qualified_name)[0] in named]
 
 
 def _listed(code: Code, fact: ExternalAssumption, others: Mapping[str, Code]) -> list[str]:
@@ -401,7 +442,7 @@ def for_entry(code: Code, function_id: str) -> Selection:
     shown.declarations()
     shown.callers((entry,), all_of_them=True)
     callers = tuple(_nearest_first((entry,), graph.callers))
-    shown.functions(_nearest_first((*callers, entry), graph.callees), "which the functions that can reach it call")
+    shown.below((*callers, entry), "which the functions that can reach it call")
     return shown.result()
 
 
