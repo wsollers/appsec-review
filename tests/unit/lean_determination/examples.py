@@ -41,6 +41,7 @@ from appsec_review.lean.determination.component import (
 from appsec_review.lean.determination.dependencies import (
     DecisionState,
     Grounds,
+    Part,
     compare_dependencies,
     correspondence_dependencies,
     model_dependencies,
@@ -101,6 +102,7 @@ from appsec_review.lean.determination.rounds import (
     total_cost,
 )
 from appsec_review.lean.determination.statement_check import (
+    CheckTask,
     Excerpt,
     HarnessReading,
     StatementCheck,
@@ -189,6 +191,8 @@ class Target:
     facts: tuple[ExternalAssumption, ...] = ()
     on_entry: tuple[Precondition, ...] = ()
     proved: bool = True
+    contract_id: str = "packet"
+    beside: tuple[Target, ...] = ()
 
     def changed(self, name: str, *changed: FunctionFingerprint, removed: tuple[str, ...] = (),
                 **settings: Any) -> Target:
@@ -223,7 +227,7 @@ class Target:
         needs = (Precondition("length", "n bytes can be read at p", "plain(p, n.toNat)", ("caller-length",)),)
         rows = {row.linkage_name: row for row in self.functions}
         return closed(ComponentContract(
-            "packet", "Packet parsing", self.snapshot, "release",
+            self.contract_id, "Packet parsing", self.snapshot, "release",
             tuple(ContractFunction(name, V.FunctionRole.INTERNAL if index else V.FunctionRole.ENTRY,
                                    rows[name].qualified_name, name, None, PATH, rows[name].start_line, rows[name].end_line,
                                    () if index else (*needs, *self.on_entry))
@@ -280,7 +284,8 @@ class Target:
                            Coverage("branches", 9, 10, ("line 12",)), 3, 3, (), (), sha("transcript")),
             None, None, correspondence_dependencies(row.function_id, bare), Cost(container_ms=50)))
             for row in manifest.functions if row.modeled and row.function_id not in records}
-        return replace(bare, correspondences=records, facts=index_facts(self.fact_proofs, self.checker))
+        return replace(bare, correspondences=records, facts=index_facts(self.fact_proofs, self.checker),
+                       others={row.contract_id: row.state for row in self.beside})
 
     @property
     def fact_statements(self) -> tuple[FactStatement, ...]:
@@ -301,25 +306,43 @@ class Target:
                kind: V.CheckAnswer = YES, checker: Agent = CHECKER) -> tuple[StatementCheck, ...]:
         """The answers about a statement, each assumption it relies on, their kinds, and the entry's input limits."""
         contract, manifest, graph = self.contract, self.manifest, self.graph
-        relied = Grounds.of(proposition, self.state).assumption_ids
+        state = self.state
         tasks = [(statement, statement_task(row, proposition, contract, manifest, (EXCERPT,)))]
-        tasks.extend((assumption, assumption_task(item, (EXCERPT,)))
-                     for item in (*contract.assumptions, *manifest.generated_assumptions)
-                     if item.pinned and item.assumption_id in relied)
-        tasks.extend((kind, kind_task(item, contract, (EXCERPT,)))
-                     for item in kinds_to_check(relied, contract) if item.pinned)
+        tasks.extend(_relied_tasks(Grounds.of(proposition, state), state, assumption, kind))
         tasks.extend((limits, input_limits_task(item.function_id, contract, manifest, graph, (EXCERPT,)))
                      for item in contract.functions if item.role is V.FunctionRole.ENTRY
                      and has_known_caller(item.function_id, contract, manifest, graph))
-        return tuple(closed(task.answered(checker, answer, "See the source.", response_sha256=sha(answer.value),
-                                          cost=Cost(wall_ms=20, model_calls=1, input_tokens=900, output_tokens=60)))
-                     for answer, task in tasks)
+        return tuple(_answer(answer, task, checker) for answer, task in tasks)
 
     def checked(self, row: Claim, proposition: FrozenProposition, statement: V.CheckAnswer = YES,
                 assumption: V.CheckAnswer = YES, limits: V.CheckAnswer = YES, *,
                 kind: V.CheckAnswer = YES) -> DecisionState:
-        return replace(self.state, checks=index_checks(
-            self.checks(row, proposition, statement, assumption, limits, kind=kind)))
+        state = self.state
+        return replace(state, checks=index_checks(
+            self.checks(row, proposition, statement, assumption, limits, kind=kind)), others={
+                **state.others, **{part.state.contract.contract_id: replace(
+                    state.others[part.state.contract.contract_id], checks=index_checks(part_checks(part)))
+                    for part in Grounds.of(proposition, state).parts}})
+
+
+def _relied_tasks(ground: Grounds, state: DecisionState, assumption: V.CheckAnswer = YES,
+                  kind: V.CheckAnswer = YES) -> list[tuple[V.CheckAnswer, CheckTask]]:
+    contract, relied = state.contract, ground.assumption_ids
+    return [*((assumption, assumption_task(item, (EXCERPT,), contract=contract, others=state.others))
+              for item in (*contract.assumptions, *state.manifest.generated_assumptions)
+              if item.pinned and item.assumption_id in relied
+              and (item.keepers is None or set(item.keepers.contracts) <= state.others.keys())),
+            *((kind, kind_task(item, contract, (EXCERPT,))) for item in kinds_to_check(relied, contract) if item.pinned)]
+
+
+def _answer(answer: V.CheckAnswer, task: CheckTask, checker: Agent = CHECKER) -> StatementCheck:
+    return closed(task.answered(checker, answer, "See the source.", response_sha256=sha(answer.value),
+                                cost=Cost(wall_ms=20, model_calls=1, input_tokens=900, output_tokens=60)))
+
+
+def part_checks(part: Part) -> tuple[StatementCheck, ...]:
+    """A yes to every question about what a decision rests on in another contract."""
+    return tuple(_answer(answer, task) for answer, task in _relied_tasks(part.ground, part.state))
 
 
 def buffered(*functions: FunctionFingerprint, fact: ExternalAssumption = FACT, scope: tuple[str, ...] = (),
@@ -330,6 +353,22 @@ def buffered(*functions: FunctionFingerprint, fact: ExternalAssumption = FACT, s
     fact = replace(fact, keepers=replace(fact.keepers, **(keepers or {})))
     return Target(functions=tuple(rows.values()), facts=(fact,), **{"on_entry": (HOLDS,), **settings}, scope=(
         "parse", "read_u16", *(row.linkage_name for row in BUFFER), *scope))
+
+
+def shared(*functions: FunctionFingerprint, packet: Mapping[str, Any] | None = None,
+           buffers: Mapping[str, Any] | None = None, fact: Mapping[str, Any] | None = None) -> Target:
+    """``buffered`` with the buffer's own functions in a second contract, which states the same fact.
+
+    ``packet`` and ``buffers`` change the two targets, and ``fact`` changes how ``buffers`` states the fact.
+    """
+    rows = {row.linkage_name: row for row in (*FUNCTIONS, *BUFFER, *functions)}
+    theirs = replace(FACT, **{"keepers": FactKeepers(
+        ("net::Buffer",), ("buffer_new",), ("buffer_add",), ("buffer_free",), contracts=("packet",)), **(fact or {})})
+    second = Target(functions=tuple(rows.values()), facts=(theirs,), contract_id="buffers",
+                    scope=("buffer_add", "buffer_new", "buffer_free"), called=("buffer_add",))
+    ours = replace(FACT, keepers=FactKeepers(("net::Buffer",), (), ("parse",), (), contracts=("buffers",)))
+    return replace(Target(functions=tuple(rows.values()), facts=(ours,), on_entry=(HOLDS,),
+                          beside=(replace(second, **(buffers or {})),)), **(packet or {}))
 
 
 def claim(target: Target, **changes: Any) -> Claim:
@@ -393,7 +432,7 @@ def _decided(target: Target, row: Claim, proposition: FrozenProposition, outcome
         made["checks"], parts["satisfiability"], parts["proof"], parts["sensitivity"],
         parts["counterexample"], None, made["depends_on"],
         V.DecisionBasis.FRESH, "First decision.", None, None, Cost(wall_ms=90, container_ms=80, cost_microusd=0),
-        made["facts"], made["build"], made["remaining_effects"])
+        made["facts"], made["build"], made["remaining_effects"], shared=made["shared"])
 
 
 def refuted(target: Target, row: Claim, proposition: FrozenProposition, *, state: DecisionState | None = None,

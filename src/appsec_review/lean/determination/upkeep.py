@@ -435,6 +435,7 @@ def _compare(base: DeterminationResult, proposition: FrozenProposition, followed
     """
     used, ground = base.run_use, Grounds.of(proposition, state)
     starts = [state.manifest.function(item) for item in (*ground.stated, used.entry) if item]
+    starts += [part.state.manifest.function(item) for part in ground.parts for item in part.ground.stated]
     keys = {*followed.functions, *(row.key for row in starts if row)}
     changes = code.changes(
         compare_dependencies(base.depends_on, decision_dependencies(followed.claim, proposition, state, used)), keys)
@@ -543,6 +544,36 @@ def _require_current(previous: RoundBundle, current: DecisionState) -> None:
     _require(problems)
 
 
+@dataclass(frozen=True, slots=True)
+class _Records:
+    """What becomes of the records that decisions use. ``state`` has those that are kept."""
+
+    correspondences: tuple[UpkeepItem, ...]
+    facts: tuple[UpkeepItem, ...]
+    proved: tuple[FactProof, ...]
+    state: DecisionState
+
+
+def _plan_records(previous: RoundBundle, code: _Code, current: DecisionState,
+                  statement_checker: Agent | None) -> _Records:
+    records, kept = _plan_correspondences(
+        (*previous.correspondences, *previous.kept_correspondences), code, current)
+    facts, proved = _plan_facts(previous, current)
+    return _Records(records, facts, proved, replace(
+        current, correspondences=kept, facts=index_facts(proved, current.checker),
+        checks=index_checks(previous.statement_checks, statement_checker)))
+
+
+def kept_state(previous: RoundBundle, current: DecisionState, statement_checker: Agent | None = None) -> DecisionState:
+    """``current`` with the records and checks of the previous round that still hold.
+
+    This is what another contract's plan needs in ``others`` when its functions keep the same facts. It
+    takes no ``measured``, because moving the contract to the new code has already used that.
+    """
+    _require_current(previous, current)
+    return _plan_records(previous, _Code(CallGraph(previous.inventory), current.graph), current, statement_checker).state
+
+
 def plan_upkeep(previous: RoundBundle, current: DecisionState,
                 measured: Mapping[tuple[str, str], str] = MappingProxyType({}),
                 statement_checker: Agent | None = None) -> UpkeepPlan:
@@ -552,7 +583,8 @@ def plan_upkeep(previous: RoundBundle, current: DecisionState,
     and no correspondence records or proofs of facts. ``measured`` is what ``rebind_contract`` takes. The digests in
     generated assumptions need no entry there, because they were measured with the new model. If part
     of either snapshot did not compile, nothing that rests on code is kept. Earlier statement checks
-    stand, unless ``statement_checker`` is given and another agent made them.
+    stand, unless ``statement_checker`` is given and another agent made them. ``current.others`` holds
+    the run's other contracts as ``kept_state`` returns them.
     """
     _require_current(previous, current)
     code = _Code(CallGraph(previous.inventory), current.graph)
@@ -562,18 +594,15 @@ def plan_upkeep(previous: RoundBundle, current: DecisionState,
         previous.contract, current.graph, measured).changed_assumptions}
     assumptions = {key: _plan_assumption(row, now.get(key), code, rebound.get(key, ()))
                    for key, row in sorted(before.items())}
-    records, kept = _plan_correspondences(
-        (*previous.correspondences, *previous.kept_correspondences), code, current)
-    facts, proved = _plan_facts(previous, current)
+    records = _plan_records(previous, code, current, statement_checker)
     models = [_plan_model(row, code, current) for row in previous.manifest.functions]
 
     cases = _cases(previous, code)
     repeated = repeated_claims(previous.claims, replace(
         previous.claims, claims=tuple(row.followed.claim for row in cases)))
     propositions, results = by_ref(previous.propositions), by_ref(previous.kept_results, previous.results)
-    state = replace(current, correspondences=kept, facts=index_facts(proved, current.checker),
-                    checks=index_checks(previous.statement_checks, statement_checker))
+    kept = records.state.correspondences
     return UpkeepPlan(
-        (*models, *records, *facts, *assumptions.values()),
-        tuple(_plan_claim(row, previous, state, assumptions, propositions, results, repeated) for row in cases),
-        tuple(kept[key] for key in sorted(kept)), proved)
+        (*models, *records.correspondences, *records.facts, *assumptions.values()),
+        tuple(_plan_claim(row, previous, records.state, assumptions, propositions, results, repeated) for row in cases),
+        tuple(kept[key] for key in sorted(kept)), records.proved)
