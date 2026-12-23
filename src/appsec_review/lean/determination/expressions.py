@@ -510,10 +510,11 @@ FACTS = MappingProxyType({
     "different_objects": Fact((P, P), C, "(differentObjects' {0} {1} = true)",
                               "{0} and {1} do not point into the same object in memory",
                               "p and q point into two different heap allocations or variables, or at least one of them is "
-                              "null. A member and what it is part of, or two elements of one array, count as the same "
-                              "object. Only where each pointer comes from counts, also if that object has been released "
-                              "since. Releasing or resizing the object at p leaves the one at q as it is, which "
-                              "separate(p, n, q, k) does not say.",
+                              "null. This only compares where the two pointers come from, also if that object has been "
+                              "released since. So it is false for a member and the object that contains it, and for two elements "
+                              "of one array. It does not say which accesses are allowed: one that leaves a member or an "
+                              "array is undefined even if it stays inside the object that contains it. Releasing or resizing the "
+                              "object at p leaves the one at q as it is, which separate(p, n, q, k) does not say.",
                               needs=("differentObjects'",), memory=False),
     "dangling": Fact((P,), C, "(dangling' {m} {0} = true)",
                      "{0} points into an object that has been released or whose scope has ended",

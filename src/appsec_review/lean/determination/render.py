@@ -984,7 +984,7 @@ def describe(proposition: FrozenProposition, claim: Claim, contract: ComponentCo
 
     several = len(questions) > 1
     failure = proposition.mapping.derived_failure
-    unset = ModelErrorKind.UNINITIALIZED_READ in proposition.claimed_error_kinds or why_unset(claim, failure) is not None
+    unset = why_unset(claim, failure, proposition.claimed_error_kinds) is not None
     leaves_array = why_out_of_bounds(claim, proposition.claimed_error_kinds, failure) is not None
     past_end = leaves_array and only_past_the_end(claim, failure)
     libraries = tuple(row.words for row in _libraries(questions))
@@ -997,7 +997,8 @@ def describe(proposition: FrozenProposition, claim: Claim, contract: ComponentCo
         (*("Each of these for every version on its own.",) * several,
          f"At least one input is allowed{fitting}. In the Lean text: satisfiable.", *each(_must_occur)),
         (*_not_covered(versions), *each(lambda row: _unseen_accesses(row, leaves_array, past_end)),
-         *each(lambda row: _left_out(row, proposition, claim, contract, manifest))),
+         *(each(_unseen_unset) if unset else ()),
+         *each(lambda row: _left_out(row, proposition, claim, contract, manifest, unset))),
         each(lambda row: _warnings(row, proposition, unset, leaves_array, manifest)),
         each(lambda row: _gaps(row, proposition, contract, manifest)),
         (*glossary(terms), *(line for row in libraries for line in row.glossary(terms)), *shared_glossary(terms)))
@@ -1251,7 +1252,7 @@ def _assumed(question: Question, proposition: FrozenProposition, contract: Compo
 
 
 def _left_out(question: Question, proposition: FrozenProposition, claim: Claim, contract: ComponentContract,
-              manifest: ModelManifest) -> Iterator[str]:
+              manifest: ModelManifest, unset: bool) -> Iterator[str]:
     function = question.function
     ends = "a stop of the program anywhere else" if question.stops else "an abort"
     ends = f"{ends} and anything" if question.may_throw else f"an exception, {ends} and anything"
@@ -1289,7 +1290,7 @@ def _left_out(question: Question, proposition: FrozenProposition, claim: Claim, 
     if not {item for row in manifest.closure(function.function_id) for item in row.assumption_ids}.isdisjoint(_LATER):
         yield ("What this code registers to run when the program or a thread ends, such as the destructors of static "
                "objects. The model leaves all of that out, so the statement does not answer a finding about it.")
-    yield from _handed_on(question)
+    yield from _handed_on(question, unset and question.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR)
     yield "Other threads, signals, timing, and undefined behaviour that the model does not check for."
     yield ("Whether memory, files, connections and other objects are released again, also after an error or an exception. "
            "The statement does not answer a finding about that.")
@@ -1326,8 +1327,41 @@ def _unseen_accesses(question: Question, claimed: bool, past_end: bool) -> Itera
             yield f"Accesses that leave an array or a member but stay inside the object around it. {text}"
 
 
-def _handed_on(question: Question) -> Iterator[str]:
-    ways = [text for _, text in question.ways_out] + (["an exception"] if question.may_throw else [])
+SAY_SET = "Its clause 'requires' can say so, for example with initialized(...)"
+
+
+def unset_can_leave(question: Question) -> Iterator[tuple[str | None, str]]:
+    """How data that was never set can leave the call although nothing undefined happens in it.
+
+    First comes the name of what the contract says about an outside function that gets the data. Its clause ``requires``
+    could say that the data is set. The name is None for the ways to the caller, which no contract can close.
+    """
+    name = question.function.qualified_name
+    for row in question.outside:
+        if row.unclear:
+            yield row.assumption_id, (
+                f"{name} can pass data on through {' and '.join(row.unclear)} of {row.symbol}, which is outside the model, "
+                "and the contract does not say whether the data there has to be set.")
+    if ways := _to_caller(question):
+        yield None, f"{name} can hand memory to its caller through {' or '.join(ways)}."
+
+
+def _to_caller(question: Question) -> list[str]:
+    return [text for _, text in question.ways_out] + ["an exception"] * question.may_throw
+
+
+def _unseen_unset(question: Question) -> Iterator[str]:
+    ways = [text for _, text in unset_can_leave(question)]
+    if ways and question.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR:
+        yield (f"DATA THAT WAS NEVER SET AND LEAVES THE CALL. {' '.join(ways)} The model reports such data only where it is "
+               "used, not where it is copied, and it counts bytes that an earlier use left there as set. The finding could be "
+               "about data that leaves, so the statement cannot dismiss it. Returning it as a plain number counts as a use. If "
+               "the finding is about a use in this call, a call that shows the use still confirms it.")
+
+
+def _handed_on(question: Question, said_before: bool) -> Iterator[str]:
+    """``said_before`` when ``_unseen_unset`` already names the ways."""
+    ways = _to_caller(question)
     if not ways:
         return
     named = question.claimed is not None and any(
@@ -1335,11 +1369,12 @@ def _handed_on(question: Question) -> Iterator[str]:
     said = None if question.claimed is None else set_in_result(question.claimed)
     named = [*["the bytes that the property calls initialized"] * named,
              *["the members of the result that it says have a value"] * (said is not None)]
-    yield (f"Whether the call hands data that was never set to its caller, through {_or(ways).removeprefix(' or ')}"
-           f"{f', except for {_and(named)}' if named else ''}. The model reports such "
-           "data only where it is used, not where it is copied, and it counts bytes that an earlier use left there as "
-           f"set. So the statement does not answer a finding about {'other bytes' if named else 'that'}, whatever words "
-           "the finding uses.")
+    if not said_before:
+        yield (f"Whether the call hands data that was never set to its caller, through {' or '.join(ways)}"
+               f"{f', except for {_and(named)}' if named else ''}. The model reports such "
+               "data only where it is used, not where it is copied, and it counts bytes that an earlier use left there as "
+               f"set. So the statement does not answer a finding about {'other bytes' if named else 'that'}, whatever words "
+               "the finding uses.")
     for layout in question.function.registers if said is not None else ():
         for union in (False, True):
             if layout.parameter is None and (left := [called(row, layout) for row in layout.members

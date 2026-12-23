@@ -280,7 +280,8 @@ def test_a_finding_about_unset_data_is_asked_again_only_when_another_statement_c
     row = claim(target, cwe="CWE-457", hint=None, title="Bytes that were never set are sent",
                 statement="parse leaves bytes of out uninitialized.")
     both = said({"caller-length": False, "external:send": False})
-    model = Model([answer(assumptions=both), ensures("result.toNat = 0 → initialized(out, 8)", assumptions=both)])
+    model = Model([ensures(text, assumptions=both) for text in (
+        "result.toNat = n.toNat", "result.toNat = 0 → initialized(out, 8)")])
     outcome = repository.freeze(target, [row], model)
     first = outcome.row().tries[0]
     assert ([item.result for item in outcome.row().tries], first.refusal) == (results, "unset_data_not_covered")

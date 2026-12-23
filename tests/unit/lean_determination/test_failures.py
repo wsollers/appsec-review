@@ -182,8 +182,8 @@ def test_a_rule_decides_which_ending_is_reported() -> None:
 def test_a_kind_counts_like_words_that_name_it() -> None:
     row, handing = about(text="parse sends the reply too early."), Scene.of(
         *NEEDS, "writable(out, cap.toNat)", parameters=COPY, possible_errors=tuple(sorted(K)))
-    refused(handing.freeze(row, failure_classes=(F.UNSET_DATA,), claimed_error_kinds=(K.UNINITIALIZED_READ,)),
-            R.UNSET_DATA_NOT_COVERED)
+    used = handing.frozen(row, failure_classes=(F.UNSET_DATA,), claimed_error_kinds=(K.UNINITIALIZED_READ,))
+    assert any("DATA THAT WAS NEVER SET AND LEAVES THE CALL" in line for line in used.reading)
     said = ensures("result.toInt = 0 → initialized(out, 1)")
     assert handing.frozen(row, said, failure_classes=(F.UNSET_DATA,)).property == said
     refused(handing.freeze(row, RIGHT, failure_classes=(F.UNSET_DATA,)), R.UNSET_DATA_NOT_COVERED)

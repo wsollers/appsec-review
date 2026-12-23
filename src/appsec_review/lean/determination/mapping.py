@@ -13,8 +13,9 @@ returns the proposition. It refuses a choice whose proof would leave room for th
 * a stop of the program as a proper end, for a claim that a stop could confirm, or that mentions one
 * another program as a proper end, for a claim that could be about what gets started
 * a release by a function outside the model, for a claim that could be about the wrong way to release
-* a function that can hand on data that was never set, for a claim about such data, unless the property says
-  that the data is set. The model reports such data where it is used, not where it is copied
+* a property about something else, for a claim about data that was never set, if the function can hand such data
+  on. The model reports it where it is used, not where it is copied. Without a property the statement can only
+  confirm that claim, and ``acceptance.refutation_obstacles`` stops a dismissal
 * any statement for a claim that is or could be about running out of stack, which no model shows
 * any statement for a claim that is or could be about something never released, about locks or other threads, or
   about how long a call takes and how much it uses
@@ -78,6 +79,7 @@ from .inventory import CallGraph
 from .model import ModelFunction, ModelManifest, assumption_index, check_manifest
 from .proposition import ClaimMapping, FrozenProposition, Property, check_proposition, used_assumptions
 from .render import (
+    SAY_SET,
     NotRendered,
     Question,
     Versions,
@@ -85,6 +87,7 @@ from .render import (
     describe,
     read_versions,
     render_statement,
+    unset_can_leave,
     version_of,
 )
 from .result import DeterminationResult
@@ -357,16 +360,16 @@ def _check_origin(claim: Claim, choice: Choice, kinds: tuple[ModelErrorKind, ...
 def _check_unset(claim: Claim, choice: Choice, kinds: tuple[ModelErrorKind, ...], question: Question) -> None:
     """The model reports data that was never set where it is used, not where it is copied.
 
-    So for a claim about such data, a function that can hand memory on needs a property that says the data is
-    set. It may say nothing else that the claim does not, because a false property confirms the claim.
+    So for a claim about such data, only a property that says the data is set covers what the function hands on.
+    It may say nothing else that the claim does not, because a false property confirms the claim.
     If it says so of a result in a register, it has to cover each member that is not a part of a union.
+    Without a property, a use can still confirm the claim. ``refutation_obstacles`` sees to it that a proof does
+    not dismiss it if the data can leave the call.
     """
     function = question.function
     returned = next((row for row in function.registers if row.parameter is None), None)
     is_set = "" if returned is None else f". For the result, which is a structure in a register, write {IS_SET}(result)"
-    old, why = why_left_over(claim, choice.derived_failure), why_unset(claim, choice.derived_failure)
-    if why is None and ModelErrorKind.UNINITIALIZED_READ in kinds:
-        why = "the claim is taken to report data that was never set"
+    old, why = why_left_over(claim, choice.derived_failure), why_unset(claim, choice.derived_failure, kinds)
 
     def refused(because: str, what: str, subject: str = function.function_id) -> NotRendered:
         return NotRendered(UndecidedReason.UNSET_DATA_NOT_COVERED, f"{because}. {what}", subject)
@@ -378,14 +381,11 @@ def _check_unset(claim: Claim, choice: Choice, kinds: tuple[ModelErrorKind, ...]
         raise refused(old, "Such data counts as set, so neither no_undefined_behavior nor initialized(...)"
                            f"{'' if returned is None else f' nor {IS_SET}(...)'} tells it from "
                            "the right data. Use postcondition and say what the bytes or the result have to be")
-    if why is None:
+    if why is None or template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR:
         return
-    for row in question.outside:
-        if row.unclear:
-            raise refused(why, f"{function.qualified_name} can pass data on through {' and '.join(row.unclear)} of "
-                               f"{row.symbol}, which is outside the model, and the contract does not say whether the data "
-                               "there has to be set. Its clause 'requires' can say so, for example with initialized(...)",
-                          row.assumption_id)
+    for name, text in unset_can_leave(question):
+        if name is not None:
+            raise refused(why, f"{text} {SAY_SET}", name)
     if not ways:
         if ensures is not None and old is None and PropertyTemplate.POSTCONDITION not in _by_rule(claim):
             raise refused(why, f"{function.qualified_name} has nothing through which it could hand memory to its caller, "
@@ -596,10 +596,13 @@ def _check_reportable(kinds: tuple[ModelErrorKind, ...], claimed: Iterable[Model
         possible = {kind for item in covered for kind in item.possible_errors}.union(
             *(detects for item, detects in outside.items() if item in called))
         if not possible & set(kinds):
+            handed = (". A finding that such data leaves the call needs postcondition with initialized(...)"
+                      if ModelErrorKind.UNINITIALIZED_READ in kinds else "")
             raise NotRendered(
                 UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
                 f"the model of {row.qualified_name}{f' from {row.unit}' if row.unit else ''} has no operation that could "
-                f"report {' or '.join(kinds)}, so it cannot show whether the claimed failure happens", row.function_id)
+                f"report {' or '.join(kinds)}, so it cannot show whether the claimed failure happens{handed}",
+                row.function_id)
 
 
 def _is_exact(term: Term, signs: tuple[str, ...]) -> bool:
