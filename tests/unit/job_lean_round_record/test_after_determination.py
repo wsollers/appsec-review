@@ -39,14 +39,14 @@ REFUTED = ("refuted", None)
 
 
 def one_run(root: Path, given: D5.Given, previous: Outcome | None = None, *, facts: bool = True,
-            **settings: Any) -> tuple[D5.Ran, Outcome]:
+            facts_failed: bool = False, **settings: Any) -> tuple[D5.Ran, Outcome]:
     """Both jobs of one run. They read the folders that the round job of ``previous`` wrote.
 
-    Without ``facts`` the job for facts leaves nothing behind.
+    Without ``facts`` the job for facts leaves nothing behind. With ``facts_failed`` it failed twice.
     """
     done: list[D5.Ran] = []
     jobs = (*((job_lean_fact_proof,) if facts else ()), job_lean_determination)
-    with_gaps: set[str] = set()
+    with_gaps = {job_lean_fact_proof.JOB_ID} if facts_failed else set()
 
     def copy_run(to: Path, run: SavedRun, _: object) -> DocumentRef:
         shutil.copytree(previous.folder / LEAN_RUN_RECORD.name, to)
@@ -62,11 +62,12 @@ def one_run(root: Path, given: D5.Given, previous: Outcome | None = None, *, fac
         with pytest.MonkeyPatch.context() as patch:
             patch.setattr(D5, "save_run", copy_run)
             patch.setattr(D5, "save_bundle", copy_round)
-            ran = D5.run(root / "decided", given, name=run_id, facts=facts, **before, **settings)
+            ran = D5.run(root / "decided", given, name=run_id, facts=facts and not facts_failed,
+                         facts_failed=facts_failed, **before, **settings)
         done.append(ran)
-        for job, unit in zip(jobs, (*((ran.facts_unit,) if facts else ()), ran.unit), strict=True):
-            if unit["gaps"]:
-                with_gaps.add(job.JOB_ID)
+        units = {job_lean_determination.JOB_ID: ran.unit,
+                 **({job_lean_fact_proof.JOB_ID: ran.facts_unit} if facts and not facts_failed else {})}
+        with_gaps.update(job_id for job_id, unit in units.items() if unit["gaps"])
         return {artifact: {path.relative_to(folder).as_posix(): path.read_bytes()
                            for path in sorted(folder.rglob("*")) if path.is_file()}
                 for job in jobs for artifact in job.PRODUCES for folder in [ran.folder(artifact)]}
@@ -115,6 +116,12 @@ def test_the_proofs_of_two_contracts_are_kept_and_counted_once(tmp_path: Path) -
         assert [row.cost for row in items] == [row.item.cost for row in sorted(ran.facts, key=lambda row: row.contract_id)]
         assert saved.run.record.cost.model_calls == len(ran.writer.requests) + len(ran.given.statements)
     assert [row.disposition for row in items].count(Disposition.REUSED) == 3
+
+
+def test_a_run_whose_job_for_facts_failed_twice_is_saved(tmp_path: Path) -> None:
+    ran, saved = one_run(tmp_path, shared_given(shared_place()), source=BUFFER_SOURCE, facts_failed=True)
+    assert ran.decided == {"V-1": ("undecided", "internal_fact_not_proved")}
+    assert not any(part.fact_proofs for part in saved.parts.values()) and not saved.run.record.complete
 
 
 def test_a_tool_failure_is_saved_and_tried_again(tmp_path: Path) -> None:

@@ -8,6 +8,7 @@ from types import MappingProxyType
 from typing import Any
 
 from appsec_review.jobs.artifacts import (
+    Artifact,
     LEAN_CLAIM_SET,
     LEAN_COMPONENT_CONTRACT,
     LEAN_CORRESPONDENCE_ROUND_ITEMS,
@@ -182,21 +183,26 @@ def load_inputs(context: JobContext, claims: ClaimSet, *, proof_checker: Callabl
     return inputs
 
 
-def with_facts(context: JobContext, inputs: Inputs) -> tuple[Inputs, bool]:
-    """The inputs with the published records about facts, and whether there were any to read."""
-    found = [FactRoundItems.from_mapping(row.read_json()) for row in context.inputs(LEAN_FACT_ROUND_ITEMS)]
+def published_documents(context: JobContext, artifact: Artifact) -> tuple[Any, ...]:
+    """What a job published, without the placeholders that the runtime writes for a job that failed twice."""
+    found = (row.read_json() for row in context.inputs(artifact))
+    return tuple(row for row in found if row.get("degraded_after_retry_fault") is not True)
+
+
+def with_facts(context: JobContext, inputs: Inputs) -> tuple[Inputs, FactRoundItems | None]:
+    """The inputs with the published records about facts, and what the job for facts says about its run."""
+    found = [FactRoundItems.from_mapping(row) for row in published_documents(context, LEAN_FACT_ROUND_ITEMS)]
     if not found:
-        return inputs, False
+        return inputs, None
     items = found[0]
     if items.claim_set != inputs.claims.ref or items.models != tuple(
             row.component.manifest.ref for row in inputs.grounds.values()):
         raise ValueError("the published facts were proved for other claims or models")
-    proofs = {row.ref: row for row in (FactProof.from_mapping(item.read_json())
-                                       for item in context.inputs(LEAN_FACT_PROOF))}
+    proofs = {row.ref: row for row in map(FactProof.from_mapping, published_documents(context, LEAN_FACT_PROOF))}
     records = {name: [proofs[row.proof] for row in items.facts if row.contract_id == name] for name in inputs.grounds}
     return replace(inputs, grounds=connected({name: replace(ground, state=replace(ground.state, facts=index_facts(
         records[name], ground.state.checker, ground.state.proof_library_sha256)))
-        for name, ground in inputs.grounds.items()})), True
+        for name, ground in inputs.grounds.items()})), items
 
 
 def _require_complete(inputs: Inputs) -> None:

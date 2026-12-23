@@ -16,7 +16,7 @@ from typing import Any, Protocol
 from appsec_review.inference import Infer
 from appsec_review.interchange import GapCode, ProducerStatus, producer_gap
 from appsec_review.jobs.artifacts import Artifact
-from appsec_review.jobs.job_lean_proposition_freeze.inputs import load_claims, load_contracts, resolved_configuration
+from appsec_review.jobs.job_lean_proposition_freeze.inputs import load_claims, load_contracts
 from appsec_review.jobs.job_lean_statement_check.asking import Checker
 from appsec_review.jobs.job_lean_statement_check.settings import JOB_ID as CHECK_JOB_ID, StatementCheckSettings
 from appsec_review.lean.asking import recorded
@@ -26,6 +26,7 @@ from appsec_review.lean.determination.facts import FactProof
 from appsec_review.lean.determination.identity import Tool
 from appsec_review.lean.determination.result import DeterminationResult
 from appsec_review.runtime import JobContext, UnitContext
+from appsec_review.runtime.configuration import configuration_snapshot
 from appsec_review.storage.atomic import canonical_json_sha256
 
 from .inputs import Ground, Inputs, load_inputs
@@ -148,7 +149,7 @@ def unit_work(read_settings: Callable[[Mapping[str, Any]], Limited], work: Work,
             return {"terminal_status": ProducerStatus.COMPLETED_WITH_GAPS.value, "sha256": None, "gaps": [
                 producer_gap(GapCode.INPUT_UNAVAILABLE, "no claim set was published, so there is nothing to decide",
                              unit_id=unit.unit_id)]}
-        resolved, meter = resolved_configuration(job.run_root), Meter()
+        resolved, meter = configuration_snapshot(job.run_root, job.resolved_config_sha256).document, Meter()
         toolbox = open_toolbox(unit, resolved, _search_settings(resolved).budget, meter)
         try:
             document, gaps, numbers = work(_prepare(
