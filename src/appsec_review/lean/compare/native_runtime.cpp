@@ -237,17 +237,6 @@ extern "C" RAW void __sanitizer_cov_trace_pc_guard(uint32_t *guard) {
   if (g_active && *guard && *guard < MAX_GUARDS) g_hits[*guard - 1] = 1;
 }
 
-// ---- functions without code
-
-// Stands in for a function that a static initializer calls and that no linked file defines. A case sets
-// every variable that its model reads, so the comparison does not need the effects of such a function.
-// A case that calls one still ends at address zero, like any other call of missing code.
-static long (*volatile g_nowhere)();
-extern "C" long lx_absent() {
-  if (g_active) [[clang::musttail]] return g_nowhere();
-  return 0;
-}
-
 // ---- indeterminate values
 
 #if LX_MEMORY

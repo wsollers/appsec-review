@@ -40,8 +40,6 @@ from .pointees import Pointees
 
 #: A constant or function in the text of a model. Names of other shapes are not compared by address.
 NAMED = re.compile(r'\.(glob|code) "([\w.$@%/+-]+)"')
-#: What a unit runs when a program that contains it starts.
-INITIALIZERS = "llvm.global_ctors"
 RUNTIME = ("native_runtime.cpp", "native_case.h", "native_tree.h")
 CALLS = "native_calls.cpp"
 #: Functions of which C++ only fixes the sign of the result, or only whether it is zero.
@@ -370,7 +368,6 @@ class Comparer:
                 "sanitize": SANITIZE,
                 "runtime": [RUNTIME[0], CALLS],
                 "wrapped": WRAPPED,
-                "absent": self.absent([unit, *extra]),
                 "libraries": list(LIBRARIES),
                 "cases": "cases.txt",
                 "allocation_limit_mb": ALLOCATION_LIMIT_MB,
@@ -456,10 +453,7 @@ class Comparer:
         return out
 
     def linked_units(self, unit: str, plans: Sequence[_Plan]) -> list[str]:
-        """Other units whose code the functions reach, including code a contract stands in for.
-
-        Every linked unit runs its static initializers when the program starts, so what those reach is linked too."""
-        project = self.library.project
+        """Other units whose code the functions reach, including code a contract stands in for."""
         out = {home for home, _ in self.named(plans).values() if home}
         replaced: list[Key] = []
         for p in plans:
@@ -469,20 +463,7 @@ class Comparer:
                 replaced += [(k[0], symbol) for symbol in (*t.contracts, *t.endings)]
             table = p.library.table(p.result.key)
             replaced += table.contracts if table else ()
-        out |= {unit} | project.reached(replaced)
-        linked: set[str] = set()
-        while new := out - linked:
-            linked |= new
-            out |= project.reached((u, INITIALIZERS) for u in new if project.units[u].module.defines_global(INITIALIZERS))
-        return sorted(linked - {unit})
-
-    def absent(self, units: Iterable[str]) -> list[str]:
-        """Functions without code in the program that the static initializers of ``units`` can call."""
-        project = self.library.project
-        modules = [project.units[u].module for u in units]
-        starts = [(u, INITIALIZERS) for u, m in zip(units, modules, strict=True) if m.defines_global(INITIALIZERS)]
-        names = project.outside(starts)
-        return sorted(n for n in names if not n.startswith("llvm.") and any(n in m.declares for m in modules))
+        return sorted((out | self.library.project.reached(replaced)) - {unit})
 
     def model(self, plans: Sequence[_Plan], folder: Path) -> tuple[dict[str, Run], dict[str, str]]:
         """Run the models. The second result holds modules that Lean rejected."""

@@ -31,8 +31,8 @@ SOURCE = """#include <algorithm>
 #include <new>
 #include <string>
 #include <string_view>
-int never_linked();
-int from_never_linked = never_linked();
+struct StopsAtStart { StopsAtStart() { __builtin_trap(); } };
+StopsAtStart with_the_program, before_others __attribute__((init_priority(101)));
 extern "C" char *by_malloc(unsigned char n) { return static_cast<char *>(malloc(n % 4)); }
 extern "C" char *by_new(unsigned char n) { return static_cast<char *>(::operator new(n % 4)); }
 extern "C" char *too_much(unsigned char n) { return static_cast<char *>(::operator new((1ul << 40) + n)); }
