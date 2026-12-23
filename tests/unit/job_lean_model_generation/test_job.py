@@ -108,10 +108,12 @@ def test_nested_calls_are_named_and_need_enough_stack(bench: Bench) -> None:
         "limit on loop iterations and on how deep calls nest"]
 
 
-def test_unchanged_code_keeps_every_record_of_the_previous_round(bench: Bench) -> None:
+@pytest.mark.parametrize("named", ["", "/bundle.json"], ids=["folder", "file"])
+def test_unchanged_code_keeps_every_record_of_the_previous_round(bench: Bench, named: str) -> None:
     contract = bench.contract()
     first = bench.run({NAME: contract})
-    again = bench.run({NAME: contract}, settings=save_round(first, NAME, bench.folder))
+    settings = save_round(first, NAME, bench.folder).replace(f'"rounds/{NAME}"', f'"rounds/{NAME}{named}"')
+    again = bench.run({NAME: contract}, settings=settings)
 
     assert set(again.dispositions(NAME).values()) == {"reused"}
     assert set(again.dispositions(NAME, "assumption").values()) == {"reused"}

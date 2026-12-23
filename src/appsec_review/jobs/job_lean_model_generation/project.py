@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import hashlib
 import json
-import re
 import shutil
 from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
@@ -12,6 +11,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from appsec_review.container_runtime import ContainerExecutor
+from appsec_review.jobs.compiler_options import OPTIMIZATION
 from appsec_review.jobs.cpp_index_scopes import (
     IndexScope,
     _catalog_for_tool,
@@ -23,6 +23,7 @@ from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.describing import expand, load_libraries
 from appsec_review.lean.determination.identity import OutsideSource, SnapshotRef
 from appsec_review.lean.determination.model import LinkedLibrary
+from appsec_review.lean.extract.build_difference import BuildCommand, Invocation, front_end
 from appsec_review.lean.extract.capture import (
     Capture,
     CaptureError,
@@ -42,7 +43,6 @@ TARGET = "/target"
 SYSROOT = "/sysroot"
 MOUNTS = {"build": "/build", "sysroot": SYSROOT}
 CONTENT_ALGORITHM = "sha256-bounded-tree-v1"
-OPTIMIZATION = re.compile(r"-O([0-3sgz]|fast)?")
 SHOWN_OPTIONS = 8
 
 
@@ -124,7 +124,8 @@ def choose_scope(scopes: Sequence[IndexScope], contract: ComponentContract) -> I
 class Project:
     """A C++ project ready to compile. Every path below ``source_root`` is relative to the target.
 
-    ``repeats`` has the further commands of files that the build compiles more than once.
+    ``repeats`` has the further commands of files that the build compiles more than once. ``commands`` has
+    all commands of each file with what the build's own command has besides.
     """
 
     source_root: Path
@@ -133,12 +134,17 @@ class Project:
     units: tuple[CompileUnit, ...]
     failed: tuple[CapturedUnit, ...]
     repeats: Mapping[str, tuple[CompileUnit, ...]] = field(default_factory=dict)
+    commands: Mapping[str, tuple[BuildCommand, ...]] = field(default_factory=dict)
+
+
+def optimization(argv: Sequence[str]) -> str:
+    """The optimization level of a command. The compiler follows the last ``-O``."""
+    return next((item for item in reversed(argv) if OPTIMIZATION.fullmatch(item)), "-O0")
 
 
 def without_optimization(argv: Sequence[str]) -> tuple[str, ...]:
-    """The same command without optimization. The compiler follows the last ``-O``, so the original stays visible."""
-    level = next((item for item in reversed(argv) if OPTIMIZATION.fullmatch(item)), "-O0")
-    return tuple(argv) if level == "-O0" else (*argv, "-O0")
+    """The same command without optimization. The original level stays visible."""
+    return tuple(argv) if optimization(argv) == "-O0" else (*argv, "-O0")
 
 
 def distinct_commands(units: Collection[CompileUnit], recorded: Mapping[str, str]) -> tuple[CompileUnit, ...]:
@@ -169,15 +175,21 @@ def open_project(scope: IndexScope, folder: Path) -> Project:
     rows = container_compile_database(scope.root, supported, TARGET, case_root=scope.case_root)
     recorded = {TARGET: f"{TARGET}/{prefix}".rstrip("/")}
     commands: dict[str, list[CompileUnit]] = defaultdict(list)
+    built: dict[str, set[BuildCommand]] = defaultdict(set)
     for command, row in zip(supported, rows, strict=True):
         path = prefix + row["file"][len(TARGET) + 1:]
-        commands[path].append(CompileUnit(path, row["directory"], without_optimization(row["arguments"]),
-                                          tuple(command.get("dropped_options", ()))))
+        unit = CompileUnit(path, row["directory"], without_optimization(row["arguments"]),
+                           tuple(command.get("dropped_options", ())))
+        level = optimization(row["arguments"])
+        commands[path].append(unit)
+        built[path].add(BuildCommand(unit, (*command.get("left_out_options", ()), *[level] * (level != "-O0")),
+                                     command.get("build_compiler")))
     units = {path: distinct_commands(found, recorded) for path, found in sorted(commands.items())}
     failed = tuple(CapturedUnit(row.path, (), TARGET, None, None, f"not C or C++: {row.reason}") for row in unsupported)
     mounts = {scope.case_root / name: target for name, target in MOUNTS.items() if (scope.case_root / name).is_dir()}
     return Project(source, recorded, mounts, tuple(found[0] for found in units.values()), failed,
-                   {path: found[1:] for path, found in units.items() if len(found) > 1})
+                   {path: found[1:] for path, found in units.items() if len(found) > 1},
+                   {path: tuple(sorted(found, key=repr)) for path, found in sorted(built.items())})
 
 
 class NativeTools(Protocol):
@@ -190,6 +202,10 @@ class NativeTools(Protocol):
     def regions(self, captured: Capture, work: Path) -> SourceRegions: ...
 
     def libraries(self, program: Program, work: Path) -> tuple[LinkedLibrary, ...]: ...
+
+    def front_end(self, project: Project, commands: Sequence[Invocation], work: Path) -> Sequence[str | CaptureError]:
+        """The IR of each command for the comparison with the build, or why there is none."""
+        ...
 
 
 class ContainerTools:
@@ -208,6 +224,12 @@ class ContainerTools:
 
     def libraries(self, program: Program, work: Path) -> tuple[LinkedLibrary, ...]:
         return linked_libraries(self.executor, program, work)
+
+    def front_end(self, project: Project, commands: Sequence[Invocation], work: Path) -> Sequence[str | CaptureError]:
+        try:
+            return front_end(self.executor, project.source_root, commands, work, project.recorded, project.mounts)
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
 
 
 def compared(first: CapturedUnit, other: CapturedUnit) -> CapturedUnit:
