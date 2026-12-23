@@ -20,6 +20,7 @@ _QUESTIONS = {"value": "Does formalization have value? (DDNet fix-history list)"
 _NAMES = {"pipeline": "Lean pipeline", "best_non_lean": "Best non-Lean check", "cbmc": "CBMC", "esbmc": "ESBMC",
           "sanitizers": "Sanitizers", "model_reading": "Model reading source", "existing_review": "Existing review"}
 _JUDGED = {"callers": "callers", "threads": "other threads", "both": "callers and other threads", "neither": "neither"}
+_WITHOUT = {"judged_callers": "judged callers", "described_functions": "a described function of the target"}
 
 
 def _table(head: Sequence[str], rows: Iterable[Sequence[object]]) -> list[str]:
@@ -52,9 +53,8 @@ def _verdict(name: str, row: Mapping[str, Any]) -> list[str]:
     wider = row["with_judgment_calls"]["verdict"]
     lines = [f"## {_QUESTIONS[name]}", "", _headline(row, "**"), "", *(f"- {note}" for note in row["notes"]),
              f"- With judgment-call labels included, the result is: {wider}."]
-    if row["without_judged_callers"]:
-        lines.append("- If every refutation that rests on judged callers were left undecided, the result would be: "
-                     f"{row['without_judged_callers']['verdict']}.")
+    lines += [f"- If every refutation that rests on {text} were left undecided, the result would be: "
+              f"{row[f'without_{kind}']['verdict']}." for kind, text in _WITHOUT.items() if row[f"without_{kind}"]]
     lines += _table(("Needed for a positive verdict", "Met"), (
         (check["needs"], "yes" if check["met"] else "no") for check in row["checks"])) if row["checks"] else [""]
     return [*lines, *_table(("Figure", "Value"), (
@@ -77,6 +77,10 @@ def _list(row: Mapping[str, Any]) -> list[str]:
              part["undecided"], "-" if method in READINGS else part["could_read"],
              part["refutations_not_checked"], part["evidence_failures"])
             for method, part in view["methods"].items()))
+        if (view["view"], view["labels"]) == ("in scope", "certain"):
+            reasons = [(_NAMES[method], reason.replace("_", " "), count) for method, part in view["methods"].items()
+                       for reason, count in part["undecided_reasons"].items()]
+            lines += _table(("Method", "Why undecided", "Findings"), reasons) if reasons else []
     if row["groups"]:
         lines += ["", "### Right answers by group, in scope, certain labels"]
         lines += _table(("Group", "Cases", *(_NAMES[method] for method in next(iter(row["groups"].values()))["right"])), (
@@ -138,8 +142,20 @@ def render(result: Mapping[str, Any]) -> str:
             (_NAMES[row["method"]], row["lists"], *(_share(part) if part["of"] else "none"
              for part in (row["certain"][kind] for kind in _JUDGED)))
             for row in result["refutations"]))
+    described = [(_NAMES[row["method"]], row["lists"], name, _share(part)) for row in result["refutations"]
+                 if (found := row["described"]["certain"])["described"]["of"] for name, part in (
+                     ("any described function", found["described"]), ("none", found["none"]),
+                     *found["functions"].items()) if part["of"]]
+    if described:
+        lines += ["### Refutations that were wrong, by described function of the target", "",
+                  "These rest on a description of what the function does, not on its code. Certain labels only. One "
+                  "refutation can rest on several functions."]
+        lines += _table(("Method", "Lists", "Described function", "Wrong"), described)
     for row in result["lists"]:
         lines += _list(row)
+    if result.get("exposures"):
+        lines += ["", "## Who saw a list before the pipeline ran", ""]
+        lines += [f"- {row['list_id']}, {row['date']}: {row['who']} {row['saw']}" for row in result["exposures"]]
     return "\n".join(lines).rstrip() + "\n"
 
 
