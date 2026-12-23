@@ -13,6 +13,7 @@ from appsec_review.runtime.registry import builtin_registry
 
 ROOT = Path(__file__).resolve().parents[3]
 ROUND = {"contract_id": "component:a", "path": "rounds/a", "sha256": "a" * 64}
+BOUNDARY = {"contract_id": "component:a", "functions": ["puts"]}
 
 
 def test_the_job_is_registered_after_the_compiled_build_and_off_by_default() -> None:
@@ -31,9 +32,12 @@ def test_the_job_is_registered_after_the_compiled_build_and_off_by_default() -> 
     ({"previous_rounds": [{**ROUND, "sha256": "latest"}]}, "SHA-256"),
     ({"previous_rounds": [{**ROUND, "path": "../rounds/a"}]}, "without"),
     ({"previous_rounds": [{"contract_id": "component:a", "path": "rounds/a"}]}, "exactly"),
+    ({"boundary_functions": [BOUNDARY, BOUNDARY]}, "names a contract twice"),
+    ({"boundary_functions": [{**BOUNDARY, "functions": []}]}, "functions"),
+    ({"boundary_functions": [{**BOUNDARY, "functions": "puts"}]}, "functions"),
     ({"memory": "lots"}, "memory"),
     ({"lean_num_threads": 0}, "lean_num_threads"),
-], ids=["unknown", "enabled", "parent", "absolute", "twice", "no-hash", "round-parent", "round-keys",
+], ids=["unknown", "enabled", "parent", "absolute", "twice", "no-hash", "round-parent", "round-keys", "boundary-twice", "boundary-empty", "boundary-text",
         "memory", "threads"])
 def test_settings_that_would_be_misread_are_refused(raw: dict[str, object], message: str) -> None:
     with pytest.raises(ValueError, match=message):

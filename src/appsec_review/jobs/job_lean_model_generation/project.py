@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import re
 import shutil
 from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
@@ -29,6 +30,7 @@ NATIVE_TOOL_ID = "tool-native-cpp"
 TARGET = "/target"
 MOUNTS = {"build": "/build", "sysroot": "/sysroot"}
 CONTENT_ALGORITHM = "sha256-bounded-tree-v1"
+OPTIMIZATION = re.compile(r"-O([0-3sgz]|fast)?")
 
 
 @dataclass(frozen=True)
@@ -105,6 +107,12 @@ class Project:
     failed: tuple[CapturedUnit, ...]
 
 
+def without_optimization(argv: Sequence[str]) -> tuple[str, ...]:
+    """The same command without optimization. The compiler follows the last ``-O``, so the original stays visible."""
+    level = next((item for item in reversed(argv) if OPTIMIZATION.fullmatch(item)), "-O0")
+    return tuple(argv) if level == "-O0" else (*argv, "-O0")
+
+
 def open_project(scope: IndexScope, folder: Path) -> Project:
     """Prepare the accepted files of ``scope``. ``folder`` is used only for a project below the target root.
 
@@ -121,7 +129,7 @@ def open_project(scope: IndexScope, folder: Path) -> Project:
     variants: dict[str, dict[tuple[str, tuple[str, ...]], None]] = defaultdict(dict)
     for row in rows:
         path = prefix + row["file"][len(TARGET) + 1:]
-        variants[path][row["directory"], tuple(row["arguments"])] = None
+        variants[path][row["directory"], without_optimization(row["arguments"])] = None
     units, failed = [], []
     for path, commands in sorted(variants.items()):
         directory, argv = next(iter(commands))
@@ -151,7 +159,7 @@ class ContainerTools:
         catalog = _catalog_for_tool(repository_root, NATIVE_TOOL_ID)
         tool: Any = catalog.tool(NATIVE_TOOL_ID)
         self.executor = ContainerExecutor(catalog, run_root)
-        self.image = OutsideSource(f"image {tool.tag}", self.executor.resolve_image(tool).removeprefix("sha256:"))
+        self.image = OutsideSource(tool.tag, self.executor.resolve_image(tool).removeprefix("sha256:"))
 
     def capture(self, project: Project, work: Path) -> Capture:
         return capture(self.executor, project.source_root, project.units, work,

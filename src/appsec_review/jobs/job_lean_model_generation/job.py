@@ -15,7 +15,6 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from appsec_review.container_runtime import ContainerExecutor, load_catalog
 from appsec_review.container_runtime.executor import ImageUnavailableError
 from appsec_review.interchange import GapCode, ProducerStatus
 from appsec_review.jobs.artifacts import (
@@ -34,7 +33,7 @@ from appsec_review.jobs.artifacts import (
 from appsec_review.jobs.cpp_index_scopes import IndexScope, accepted_cpp_scopes
 from appsec_review.lean.determination._fields import plain
 from appsec_review.lean.determination.bundle import RoundBundle, load_bundle
-from appsec_review.lean.determination.changes import rebind_contract
+from appsec_review.lean.determination.changes import ReboundContract, rebind_contract
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.dependencies import DecisionState
 from appsec_review.lean.determination.identity import DocumentRef, Tool
@@ -48,6 +47,7 @@ from appsec_review.lean.extract.library import LeanBuild, LeanBuildError, Librar
 from appsec_review.lean.extract.manifest import ModelPackage, Toolchain, build_manifest
 from appsec_review.lean.extract.translate import Project
 from appsec_review.lean.fault_barrier import record_lean_gap, wrap_non_halting_unit
+from appsec_review.lean.images import lean_toolchain
 from appsec_review.lean.runner import LeanContainerRunner
 from appsec_review.lean.saved_capture import save_capture
 from appsec_review.observability.findings.target_identity import ResolvedTargetIdentity, resolve_target_identity
@@ -65,7 +65,7 @@ from .project import (
     snapshot_of,
     target_names,
 )
-from .rounds import round_items
+from .rounds import outside_digests, round_items
 from .settings import JOB_ID, ModelGenerationSettings
 
 CONSUMES = (REVIEW_INTAKE, CPP_PLAN_AND_SUMMARY, CPP_CASE_MATERIAL)
@@ -96,14 +96,11 @@ class LeanTools:
 
 
 NativeFactory = Callable[[Path, Path], NativeTools]
-LeanFactory = Callable[[Path, Path, ModelGenerationSettings], LeanTools]
+LeanFactory = Callable[[Path, Path, ModelGenerationSettings, Path], LeanTools]
 ScopeLoader = Callable[[Path], tuple[Any, Sequence[IndexScope], Mapping[str, str]]]
 
 
-def container_lean(repository_root: Path, run_root: Path, settings: ModelGenerationSettings) -> LeanTools:
-    catalog = load_catalog(repository_root)
-    entry = catalog.tool(settings.tool_id)
-    digest = ContainerExecutor(catalog, run_root).resolve_image(entry).removeprefix("sha256:")
+def container_lean(repository_root: Path, run_root: Path, settings: ModelGenerationSettings, folder: Path) -> LeanTools:
     resolved = run_root / "data" / "configuration" / "resolved.json"
     runner = LeanContainerRunner(
         repository_root=repository_root,
@@ -116,7 +113,7 @@ def container_lean(repository_root: Path, run_root: Path, settings: ModelGenerat
         lean_memory_mb=settings.lean_memory_mb,
         lean_max_heartbeats=settings.lean_max_heartbeats,
     )
-    return LeanTools(runner, Tool("lean", entry.version, digest))
+    return LeanTools(runner, lean_toolchain(runner, folder))
 
 
 @dataclass(frozen=True)
@@ -251,7 +248,7 @@ class _Generation:
         if len(program.incomplete) == len(captured.units):
             raise ValueError("no compile unit could be compiled")
         if self.lean is None:
-            self.lean = self.lean_factory(self.repository, self.run_root, self.settings)
+            self.lean = self.lean_factory(self.repository, self.run_root, self.settings, self.tool_io / "lean-version")
         ready = _Profile(captured, program, CallGraph(inventory), origins, Toolchain(compiler, self.lean.tool, native.image))
         for contract in contracts:
             self.attempt(f"component {contract.contract_id}", [contract], partial(self.component, contract, ready))
@@ -261,11 +258,10 @@ class _Generation:
     def component(self, contract: ComponentContract, profile: _Profile) -> None:
         started = time.monotonic()
         name, folder = contract.contract_id, self.folder("component", contract.contract_id)
-        rebound = rebind_contract(contract, profile.graph, {})
         boundary = next((row.functions for row in self.settings.boundary_functions if row.contract_id == name), ())
         if boundary:
             profile = replace(profile, program=Program(profile.captured, Project(boundary)))
-        package = self.model(name, folder, rebound.contract, profile)
+        package, rebound = self.model(name, folder, contract, profile)
         manifest = package.manifest
         if problems := check_manifest(manifest, rebound.contract):
             raise ValueError("; ".join(problems))
@@ -295,19 +291,29 @@ class _Generation:
             round=dict(sorted(Counter(f"{row['kind']}:{row['disposition']}"
                                       for row in (items or {}).get("items", ())).items())))
 
-    def model(self, name: str, folder: str, contract: ComponentContract, profile: _Profile) -> ModelPackage:
+    def model(self, name: str, folder: str, contract: ComponentContract,
+              profile: _Profile) -> tuple[ModelPackage, ReboundContract]:
         """Generate the models and compile them. A function Lean rejects is listed as not modeled."""
         assert self.lean is not None
         program = profile.program
-        make = partial(build_manifest, program, profile.graph, contract, profile.chain, profile.origins,
-                       f"manifest:{name}", library=Library(program.project, program.canonical))
-        package = make()
+        library = Library(program.project, program.canonical)
+
+        def make(moved: ComponentContract, **rejected: Mapping[str, str]) -> ModelPackage:
+            return build_manifest(program, profile.graph, moved, profile.chain, profile.origins, f"manifest:{name}",
+                                  library=library, **rejected)
+
+        rebound = rebind_contract(contract, profile.graph, {})
+        package = make(rebound.contract)
+        # Only the generator knows which copy of a library a model uses, so the contract is pinned after it.
+        pinned = rebind_contract(contract, profile.graph, outside_digests(package.manifest))
+        if pinned.contract != rebound.contract:
+            rebound, package = pinned, make(pinned.contract)
         build = LeanBuild(self.lean.runner, self.tool_io / folder / "lean")
         build.add(package.modules)
         rejected = build.compile([*support_modules(), *package.modules])
         if broken := sorted(set(rejected) & set(support_modules())):
             raise ValueError(f"Lean rejects the support library: {broken[0]}: {rejected[broken[0]]}")
-        return make(rejected=rejected) if rejected else package
+        return (make(rebound.contract, rejected=rejected) if rejected else package), rebound
 
     def compare(self, contract: ComponentContract, manifest: ModelManifest,
                 graph: CallGraph) -> dict[str, Any] | None:
@@ -320,7 +326,8 @@ class _Generation:
             try:
                 previous = load_bundle(self.repository / configured.path, configured.sha256)
                 plan = tuple(plan_upkeep(previous, DecisionState(
-                    contract, manifest, graph, {}, self.lean.tool, NOT_A_DECISION, NOT_A_DECISION, {})).items)
+                    contract, manifest, graph, {}, self.lean.tool, NOT_A_DECISION, NOT_A_DECISION),
+                    outside_digests(manifest)).items)
             except (OSError, ValueError) as error:
                 self.gap(f"the previous round of component {contract.contract_id} cannot be used, so there is no "
                          f"record of what changed: {error}", contract.contract_id, GapCode.INPUT_UNAVAILABLE)

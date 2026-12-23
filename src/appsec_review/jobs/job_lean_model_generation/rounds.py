@@ -1,10 +1,11 @@
 """What this round did to every model and assumption, compared with the previous round."""
 from __future__ import annotations
 
-from collections.abc import Collection, Iterator
+from collections.abc import Collection, Iterator, Mapping
 
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.identity import Cost, DocumentRef
+from appsec_review.lean.determination.inventory import CODE_DEPENDENCIES
 from appsec_review.lean.determination.model import ModelManifest
 from appsec_review.lean.determination.bundle import RoundBundle
 from appsec_review.lean.determination.rounds import RoundItem
@@ -19,6 +20,13 @@ DISPOSITIONS = {
     UpkeepAction.REMOVED: Disposition.RETIRED,
     UpkeepAction.UNTRACEABLE: Disposition.UNTRACEABLE,
 }
+
+
+def outside_digests(manifest: ModelManifest) -> Mapping[tuple[str, str], str]:
+    """What ``rebind_contract`` and ``plan_upkeep`` take as measured: the digest of each library, image
+    and tool that the models rest on now. Without it they treat every such dependency as changed."""
+    return {item.key: item.sha256 for row in manifest.generated_assumptions for item in row.describes
+            if item.kind not in CODE_DEPENDENCIES and item.sha256 is not None}
 
 
 def _holders(contract: ComponentContract, manifest: ModelManifest) -> dict[tuple[ItemKind, str], DocumentRef]:
