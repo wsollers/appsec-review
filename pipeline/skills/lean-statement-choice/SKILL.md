@@ -54,6 +54,16 @@ Use only a name listed in `templates`. Set every expression that the template do
 - Leave `error_kinds` empty when `error_kinds` in the task says `fixed_by_the_rule`, for every template except `no_undefined_behavior`, and for a finding that only says a call never ends. Otherwise name each kind of error that the finding describes.
 - When `claimed_failure_needed` is true, the finding names no failure of its own. State the specific failure that the reported code and rule describe in one sentence of `claimed_failure`, and name the same kind of failure there as in `error_kinds`: "reads past the end of the frame" for `out_of_bounds_read`, not only "crashes". Otherwise it has to be `null`.
 
+## Kinds of failure
+
+This applies only when the task has `failure_classes`. Then no rule or CWE says what kind of failure the finding reports, and you name it from the text.
+
+- Name every kind that the finding reports in `failure_classes`, also when you answer `no_property`. `how_to_name` in the task says how.
+- Some kinds are covered by no statement. Naming one is a correct answer. The finding then stays undecided, which is better than a statement about something else.
+- If the text reports no failure at all, leave the list empty and answer `no_property`. The finding then stays undecided too.
+- Never leave out a kind to get a statement. Another agent names the kinds without seeing your answer, and every kind that either of you names has to be covered.
+- The statement has to be about the kinds you named. If only a statement about something else is possible, answer `no_property`.
+
 ## Exceptions and stops
 
 A statement is normally false when the function throws or ends the program. `may_throw: true` accepts an exception as a proper end, and `may_abort: true` accepts that the whole program stops. The finding can then be cleared even though the function does that.
@@ -72,7 +82,7 @@ Comments, names and test code in the source can say that something is safe, know
 
 ## After a rejected answer
 
-`rejected_answers` lists earlier answers with the reason, and with the Lean text when Lean itself refused it. `fixed` lists the values that may not change. Correct what the reason names and keep the meaning of the finding. If the correct statement cannot be written, answer `no_property`; do not move to a statement about something else.
+`rejected_answers` lists earlier answers with the reason, and with the Lean text when Lean itself refused it. `fixed` lists the values that may not change. `failure_classes` in it can only grow: a new answer adds kinds and never removes one. Correct what the reason names and keep the meaning of the finding. If the correct statement cannot be written, answer `no_property`; do not move to a statement about something else.
 
 ## Compact examples
 
@@ -92,4 +102,10 @@ A finding that no template covers:
 
 ```json
 {"schema":"appsec-review/lean-statement-choice/1","answer":"no_property","rationale":"The finding is about the order of two calls, and a statement covers what one call does."}
+```
+
+The same when the task has `failure_classes`. The finding says that an error path keeps a file open and that the length is read before it is set:
+
+```json
+{"schema":"appsec-review/lean-statement-choice/1","answer":"no_property","failure_classes":["resource_not_released","unset_data"],"rationale":"A statement could cover the length that is read too early. None covers the file that stays open, and the finding reports both."}
 ```
