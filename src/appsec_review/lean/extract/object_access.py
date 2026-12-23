@@ -38,6 +38,8 @@ class _Fact:
     objects: dict[FoundObject, None] = field(default_factory=dict)
     ways: dict[str, set[AccessWay]] = field(default_factory=lambda: defaultdict(set))
     reasons: dict[str, set[str]] = field(default_factory=lambda: defaultdict(set))
+    callers: set[str] = field(default_factory=set)
+    called_outside: set[str] = field(default_factory=set)
     ran: bool = False
 
     def answer(self) -> FactAccess:
@@ -51,6 +53,7 @@ class _Fact:
             tuple(sorted(self.objects, key=lambda row: (row.kind, row.name, row.line or 0))),
             tuple(FunctionAccess(key, tuple(sorted(ways)), tuple(sorted(self.reasons[key])))
                   for key, ways in sorted(self.ways.items())),
+            tuple(sorted(self.callers)), tuple(sorted(self.called_outside)),
             tuple(self.obstacles))
 
 
@@ -138,6 +141,9 @@ def _follow(program: Program, inventory: SnapshotInventory, main_path: str | Non
             fact.obstacles[f"the fact cannot be followed: {error}"] = None
             continue
         fact.ran |= bool(rows)
+        listed = {row.key for row in rows}
+        fact.callers |= objects.callers(listed)
+        fact.called_outside |= objects.called_outside(listed)
         _note(fact, found, names)
         for key in found.unreached:
             fact.obstacles[f"in {where}, nothing is known about the object that {inventory_name(inventory, key)} gets"] = None

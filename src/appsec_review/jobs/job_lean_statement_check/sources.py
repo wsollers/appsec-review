@@ -16,12 +16,13 @@ import re
 
 from appsec_review.jobs.job_lean_statement_check.signatures import Signatures
 from appsec_review.lean.determination.claims import Claim
-from appsec_review.lean.determination.component import ComponentContract, ExternalAssumption, FactKeepers, split_name
+from appsec_review.lean.determination.component import ComponentContract, ExternalAssumption, split_name
 from appsec_review.lean.determination.expressions import function_names
 from appsec_review.lean.determination.identity import SourceLocation, lines_sha256
 from appsec_review.lean.determination.intake import SourceTree
 from appsec_review.lean.determination.inventory import CODE_DEPENDENCIES, CallGraph, FunctionFingerprint
 from appsec_review.lean.determination.model import ModelManifest, check_manifest
+from appsec_review.lean.determination.object_access import AccessWay, FactAccess, FunctionAccess, ObjectAccess
 from appsec_review.lean.determination.proposition import FrozenProposition
 from appsec_review.lean.determination.render import version_of
 from appsec_review.lean.determination.statement_check import Excerpt, HarnessReading
@@ -37,6 +38,8 @@ _CALLERS_NAMED = 10
 _LONGEST_LIST = 1900
 _LISTS_IN_FULL = 10
 _CAN_CHANGE = "NOT SHOWN, BUT THEY MAY CHANGE IT"
+_ALL_THAT_CHANGE = "THE ONLY FUNCTIONS THAT CAN CHANGE IT"
+_WAYS = {AccessWay.CREATE: "makes", AccessWay.WRITE: "changes", AccessWay.RELEASE: "frees"}
 _CAN_CALL = "NOT SHOWN, BUT THEY CAN CALL THE FUNCTION"
 _IS_CALLED = "NOT SHOWN, BUT SHOWN CODE CALLS THEM"
 _INCLUDE = re.compile(r'\s*#\s*(?:include|import)\s*(?:"([^"]+)"|<([^>]*/[^>]+)>)')
@@ -100,7 +103,8 @@ class SourceFiles:
 class Code:
     """One model's contract and manifest, with the functions and files of the same snapshot.
 
-    ``limit`` is the number of source characters one request may show.
+    ``limit`` is the number of source characters one request may show. ``access`` says which compiled
+    functions can change the objects that a fact is about.
     """
 
     contract: ComponentContract
@@ -108,6 +112,7 @@ class Code:
     graph: CallGraph
     files: SourceFiles
     limit: int
+    access: ObjectAccess | None = None
     _callees: dict[str, tuple[str, ...]] = field(init=False)
     _written: dict[str, set[int]] = field(init=False)
     _signatures: Signatures | None = field(init=False, default=None)
@@ -120,6 +125,11 @@ class Code:
         inventory = self.graph.inventory
         if inventory.ref != self.manifest.inventory:
             raise ValueError("the model was made from a different inventory")
+        if self.access is not None and self.access.inventory != inventory.ref:
+            raise ValueError("what can change the objects was worked out for a different inventory")
+        if self.access is not None and not {key for fact in self.access.facts for key in (
+                *fact.listed, *fact.callers, *(row.key for row in fact.functions))} <= self.graph.rows.keys():
+            raise ValueError("what can change the objects names a function that the inventory does not have")
         keys = {row.function_id: row.key for row in self.manifest.functions}
         self._callees = {row.key: tuple(keys[name] for name in row.callees if name in keys)
                          for row in self.manifest.functions}
@@ -244,6 +254,7 @@ class _Shown:
         self._deeper: dict[str, None] = {}
         self.sure: dict[str, None] = {}
         self.passed_on: dict[str, None] = {}
+        self.access: FactAccess | None = None
 
     def note(self, text: str) -> None:
         self._notes.setdefault(text[:2000])
@@ -575,9 +586,9 @@ def for_assumption(code: Code, assumption: ExternalAssumption, others: Mapping[s
     shown.declarations()
     groups: list[tuple[str, Callable[[str], bool]]] = []
     if keepers is not None:
-        having = _having(code, shown, keepers, listed)
+        having = _having(code, shown, assumption, listed)
         shown.below(having, "which code that has the object calls, and may hand it to")
-        groups.append(_may_change(code, having))
+        groups += _may_change(code, shown, having)
     direct, every = subjects(kind.DIRECT_CALLERS), subjects(kind.TRANSITIVE_CALLERS)
     shown.callers(direct, all_of_them=False)
     shown.callers(every, all_of_them=True)
@@ -618,11 +629,32 @@ def _names_in(code: Code, assumption: ExternalAssumption, others: Mapping[str, C
             yield from function_names(text)
 
 
-def _having(code: Code, shown: _Shown, keepers: FactKeepers, listed: list[str]) -> set[str]:
-    """Shows and returns the functions that have the object a fact is about, or something it can be reached from."""
-    found = code.signatures()
-    classes = {split_name(name)[1] for name in keepers.classes} - {"(unnamed)"} or found.classes_of(listed)
-    members, using = _members(code, keepers.classes), tuple(found.having(found.leading_to(classes)))
+def _does(code: Code, found: FunctionAccess) -> str:
+    """What a function can do to the object, in words."""
+    row = code.graph.rows[found.key]
+    ways = [text for way, text in _WAYS.items() if way in found.ways]
+    text = " and ".join(filter(None, (", ".join(ways[:-1]), *ways[-1:]))) + " it" if ways else "may change it"
+    if AccessWay.UNCLEAR in found.ways:
+        text += f", and part of it could not be followed ({', '.join(why[:200] for why in found.reasons[:3])})"
+    source = "" if row.in_target and row.source_path else ", which has no source here,"
+    return f"{_place_of(row)}{source} {text}"
+
+
+def _having(code: Code, shown: _Shown, fact: ExternalAssumption, listed: list[str]) -> set[str]:
+    """Shows and returns the functions that have the object a fact is about, or something it can be reached from.
+
+    If the compiled code settles which functions can change the object and which ones call the listed functions,
+    those are enough.
+    """
+    keepers = fact.keepers
+    assert keepers is not None
+    found = code.access.fact(code.contract.contract_id, fact.assumption_id) if code.access else None
+    if found is not None and found.answers(fact.content_sha256, listed):
+        shown.access = found
+        return _settled(code, shown, found, _members(code, keepers.classes))
+    known = code.signatures()
+    classes = {split_name(name)[1] for name in keepers.classes} - {"(unnamed)"} or known.classes_of(listed)
+    members, using = _members(code, keepers.classes), tuple(known.having(known.leading_to(classes)))
     shown.functions(members, "a member of the class in question")
     shown.callers(listed, all_of_them=False)
     shown.functions(using, "which uses the class in question, or something that leads to it")
@@ -630,9 +662,32 @@ def _having(code: Code, shown: _Shown, keepers: FactKeepers, listed: list[str]) 
             *(row for key in listed if key in code.graph.rows for row in code.graph.callers(key))}
 
 
-def _may_change(code: Code, having: set[str]) -> tuple[str, Callable[[str], bool]]:
-    """Of the functions not shown, all but those that clearly handle plain values only."""
-    return _CAN_CHANGE, lambda key: key in having or not code.signatures().clear(key)
+def _settled(code: Code, shown: _Shown, found: FactAccess, members: list[str]) -> set[str]:
+    rows = code.graph.rows
+    keys = tuple(row.key for row in found.functions)
+    shown.functions(keys, "which can change what this is about")
+    shown.functions(members, "a member of the class in question")
+    shown.functions(found.callers, "which calls one of the listed functions")
+    where = " and ".join(found.programs) or "the whole build"
+    for text in (*_listings(f"{_ALL_THAT_CHANGE}. Every pointer in the compiled code of {where} was followed",
+                            [_does(code, row) for row in found.functions] or ["none"]),
+                 *_listings("The listed functions are called only by", [_place_of(rows[key]) for key in found.callers]
+                            + [f"code outside the build, which can call {_name(rows[key])[:300]}"
+                               for key in found.called_outside] or ["nothing"])):
+        shown.note(text)
+    return {*found.listed, *keys}
+
+
+def _may_change(code: Code, shown: _Shown, having: set[str]) -> tuple[tuple[str, Callable[[str], bool]], ...]:
+    """Of the functions not shown, those that can break a fact.
+
+    If the compiled code does not settle which ones can, that is all but those that clearly handle plain values.
+    If it does, a caller can still run the listed functions in the wrong order.
+    """
+    if shown.access is None:
+        return ((_CAN_CHANGE, lambda key: key in having or not code.signatures().clear(key)),)
+    changing = {row.key for row in shown.access.functions}
+    return (_CAN_CHANGE, changing.__contains__), (_CAN_CALL, set(shown.access.callers).__contains__)
 
 
 def _brings(code: Code, shown: _Shown, called: Iterable[str]) -> tuple[tuple[str, Callable[[str], bool]], ...]:
@@ -699,14 +754,14 @@ def for_reported_input(code: Code, claim: Claim, proposition: FrozenProposition,
     if assumption.kind is not AssumptionKind.LIBRARY_BEHAVIOR:
         shown.callers(stated, all_of_them=True)
         if assumption.keepers is not None:
-            having = _having(code, shown, assumption.keepers, listed)
+            having = _having(code, shown, assumption, listed)
         known += [*_nearest_first(known, graph.callers), *having]
     shown.below(known, "which one of these functions calls")
     shown.declarations()
     if assumption.kind is AssumptionKind.LIBRARY_BEHAVIOR:
         return shown.result()
     can_call, is_called = _brings(code, shown, (key for key in stated if key in graph.rows))
-    return shown.result(can_call, *([_may_change(code, having)] if assumption.keepers else ()), is_called)
+    return shown.result(can_call, *(_may_change(code, shown, having) if assumption.keepers else ()), is_called)
 
 
 _STARTS = "which starts a thread or installs a signal handler"

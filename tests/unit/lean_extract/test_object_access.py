@@ -156,3 +156,18 @@ def test_library_code_that_only_outside_code_runs_is_named_itself(tmp_path: Path
                      "main ir call i32 @set(i32 1) ; call void @unknown(ptr @reset) ; ret i32 0\n")}
     [found] = answers(tmp_path, files, stated(tmp_path, files, "a.c"))
     assert {row.key: row.ways for row in found.functions} == {"set": (AccessWay.WRITE,), "reset": (AccessWay.WRITE,)}
+
+
+def test_the_real_callers_of_the_listed_functions_are_named(tmp_path: Path) -> None:
+    files = {
+        "a.c": ("count top global i32 0\nhook top global ptr null\nset ir store i32 1, ptr @count ; ret i32 0\n"
+                "main call direct keep through wraps hands\ndirect call set\nkeep ir store ptr @set, ptr @hook ; ret i32 0\n"
+                "through ir %p = load ptr, ptr @hook ; %r = call i32 %p(i32 %x) ; ret i32 %r\n"
+                "image wrap call set\nwraps call wrap\nhands ir call void @unknown(ptr @set) ; ret i32 0\n"
+                "never_run call set\n"),
+        # The same type of callback in a file that the program does not have.
+        "b.c": "other top global ptr null\nmain ir %p = load ptr, ptr @other ; %r = call i32 %p(i32 %x) ; ret i32 %r\n",
+    }
+    [found] = answers(tmp_path, files, stated(tmp_path, files, "a.c"))
+    assert found.obstacles == () and set(found.callers) == {"direct", "through", "wraps"}
+    assert found.called_outside == ("set",)

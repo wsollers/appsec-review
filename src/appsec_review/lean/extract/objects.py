@@ -1116,6 +1116,15 @@ class Objects:
 
     # -- answers -----------------------------------------------------------------------------
 
+    def callers(self, keys: Collection[str]) -> set[str]:
+        """The functions that call one of these. A call that library code makes counts for the function using it."""
+        return {self.calls[site][0] for site, found in self.targets.items() if not found.isdisjoint(keys)}
+
+    def called_outside(self, keys: Collection[str]) -> set[str]:
+        """Which of these code outside the build can call, because it has their address."""
+        return {key for thing in self.things.values() if thing.escaped and thing.kind in ("function", "versions")
+                for key in (thing.key or "").split("\0") if key in keys}
+
     def single(self, points: Iterable[int]) -> set[int]:
         """These places with every group replaced by its members."""
         out = set()
