@@ -16,6 +16,7 @@ from appsec_review.observability.completion import completion_metrics
 from appsec_review.storage import atomic_json, canonical_json
 from appsec_review.storage import file_sha256
 from appsec_review.observability.debug_symbols import debug_symbol_metrics
+from appsec_review.observability.source_only_judgment import source_only_judgment_metrics
 from appsec_review.observability.triage_reduction import triage_reduction_metrics
 
 
@@ -2099,6 +2100,7 @@ def _aggregate_run_metrics(run_root: Path) -> Mapping[str, Any]:
             "owasp": _owasp_metrics(Path(run_root), records),
             "review_flow": _review_flow_metrics(records),
             "triage_reduction": triage_reduction_metrics(Path(run_root)),
+            "source_only_judgment": source_only_judgment_metrics(Path(run_root)),
             "openvex": openvex,
             "tree_sitter": tree_sitter,
             "native_sbom": native_sbom,

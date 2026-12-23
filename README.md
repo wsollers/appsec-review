@@ -1,7 +1,7 @@
 # appsec-review
 
 Evidence-backed, multi-language application-security review platform. `appsec-review` executes a
-deterministic graph of **53 registered semantic jobs** (`51` `review_graph` declarations—`49`
+deterministic graph of **54 registered semantic jobs** (`52` `review_graph` declarations—`50`
 enabled by default and `2` manual opt-in—plus internal build iteration and standalone threat-feed
 synchronization) against a pinned local checkout or composed multi-repository system.
 
@@ -18,7 +18,9 @@ adversarial Blue falsification (`blue_control`, `blue_reachability`), session-is
 predicate verification (`independent_verifier`), and pure deterministic R5 adjudication
 ([`job_inference_security_review`](docs/architecture/inference-security-review.md)), while forked
 [`job_lean_finding_verification`](docs/architecture/lean-formalization-verification.md) checks
-candidate obligations in offline `tool-lean`. Every job seals
+candidate obligations in offline `tool-lean` and
+[`job_source_only_judgment`](docs/operations/job_source_only_judgment.md) judges each finding from
+its text and the source code alone. Every job seals
 immutable outputs under `runs/<run-id>/jobs/<job_id>/<instance>/attempt_<NNNN>/` and flips an
 atomic `current -> attempt_<NNNN>` symlink on completion ([job interchange](docs/architecture/job-interchange.md)).
 Missing, skipped, or failed coverage is recorded as a named gap in `gaps.jsonl`, never as a clean result.
@@ -70,8 +72,13 @@ Missing, skipped, or failed coverage is recorded as a named gap in `gaps.jsonl`,
   Lane B Hunt units, Blue falsification, and R6 blind verification, paired with dynamic OWASP
   worker batching, verifier-distinct `copilot-prod-hybrid` / `copilot-prod-neon` / `fast-triage` /
   `copilot-fast-triage` profiles, and per-thread warm `CopilotClient` SDK daemons (`worker_scope()`).
+- **Second opinion from the source code alone:**
+  [`job_source_only_judgment`](docs/operations/job_source_only_judgment.md) asks one AI per finding, in a
+  conversation of its own, whether the finding is real, not real or can't be told. The AI sees only the
+  text of the finding and the target's source, never what a tool or a reviewer concluded. The verdict is
+  recorded beside the review and marked in the report where the two differ. It changes no finding.
 - **Global LLM structured-response contracts, input verification & 3-retry remediation:** Every
-  structured LLM request across all 12 model-calling jobs embeds an up-front
+  structured LLM request across all 13 model-calling jobs embeds an up-front
   `appsec-review/llm-response-contract/1` specification compiled by `response_contract.py` (closed
   JSON skeletons, allowed enum values with per-token semantic definitions from `enum_meanings.py`,
   and cross-field/citation relational invariants), verifies and deterministically normalizes
@@ -1221,7 +1228,7 @@ After a batch of merged pull requests, reconcile the docs with the code delta re
 | --- | --- |
 | `appsec-review.toml` | Central typed configuration: jobs, steps, tasks, models, schedules, limits. |
 | `profiles/` | Closed-allowlist runtime model profile overlays (`prod`, `copilot-prod-neon`, `copilot-prod-hybrid`, `copilot-carbon-prod`, `copilot-prod-*`, `copilot-dev-*`, `wsollers1-dev`). |
-| `src/appsec_review/` | The package: CLI, immutable artifact runtime, 53 semantic jobs, `RetrievalCore`, MCP server, Dagster adapter. |
+| `src/appsec_review/` | The package: CLI, immutable artifact runtime, 54 semantic jobs, `RetrievalCore`, MCP server, Dagster adapter. |
 | `scripts/` | Paired Bash/PowerShell operator wrappers (`stack-*`, `review-*`, `run-readiness`, `render-report`, `run-tests`) plus `live-run-report.py`, `smoke-score.py`, and `cell-outcomes.py`. |
 | `containers/` | Base, build-environment, and tool image definitions (`catalog.toml`), pinned asset locks, build launchers, and `containers/tools/codeql/`. |
 | `deploy/dagster/` | Compose stack (`compose.yaml`, `compose.claude.yaml`, `compose.copilot.yaml`, `compose.msvc.yaml`), bootstrap, lifecycle, and verification scripts. |

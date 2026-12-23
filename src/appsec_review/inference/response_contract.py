@@ -168,6 +168,28 @@ def _inner_worker_turn_contract(
     norm_out = str(output_schema or "").strip()
     norm_role = str(role or "").strip()
 
+    if norm_role == "source_only_judge":
+        from appsec_review.jobs.job_source_only_judgment.judge import MAX_PLACES, VERDICTS
+
+        final_shape = {
+            "required": ["verdict", "reason", "places", "missing"],
+            "additionalProperties": False,
+            "skeleton": {
+                "verdict": "|".join(VERDICTS),
+                "reason": "<the facts in the code that decide, in plain sentences>",
+                "places": [{"path": "<path of a target file>", "start_line": 1, "end_line": 1,
+                            "why": "<what these lines show>"}],
+                "missing": "<for cannot_tell: what would settle the question; otherwise an empty text>",
+            },
+        }
+        enums["result.verdict"] = _enum_spec(VERDICTS, field_path="result.verdict", schema_id=norm_out)
+        invariants += [
+            f"places has at most {MAX_PLACES} entries, and at least one when verdict is real or not_real",
+            "every entry of places names lines that an earlier turn has shown you",
+            "missing is not empty when verdict is cannot_tell",
+        ]
+        return final_shape, enums, invariants
+
     if norm_role == "poc_writer" or "poc-writer" in norm_out or "writer-answer" in norm_out:
         final_shape = {
             "oneOf": [

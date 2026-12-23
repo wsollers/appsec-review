@@ -368,6 +368,17 @@ the exact PoC upstream digest without changing frozen settings. A report-only re
 discover or admit later producer output; stale/mixed optional-producer identities fail the gate.
 PoC failure never contradicts the finding, and a compiled PoC cannot upgrade it or alter scores.
 
+### Judgment from the source code alone
+
+When the gate bound the summary of [`job_source_only_judgment`](job_source_only_judgment.md), the Markdown,
+HTML and PDF reports have a section with one row per finding: the review's own state, the verdict from the
+source alone, whether the two are the same, and the reason. Findings on which they differ come first and are
+marked. A finding without a verdict shows why there is none.
+
+The verdict takes part in no decision. `final-report.json` stays an exact projection of the gate and doesn't
+contain it. With the job switched off, the section is one line that says so. With the job on but without an
+accepted summary, the section names that as a gap.
+
 ### Standalone OpenVEX is not a report input
 
 The user selected standalone post-gate export while preserving gate-only reporting.

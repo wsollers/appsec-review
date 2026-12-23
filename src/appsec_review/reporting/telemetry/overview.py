@@ -562,6 +562,7 @@ def _triage_reduction(inputs: TelemetryInputs) -> Box:
 
 # --- independent review club -------------------------------------------------------------------
 
+SOURCE_ONLY_TITLE = "Judgment from the source code alone"
 CLUB_TITLE = "Independent Review Club"
 _CLUB_LIFECYCLE_ORDER = (
     "unstarted",
@@ -593,6 +594,32 @@ def _club_Sub_or_flat(section: Mapping[str, Any], nested_key: str, nested_field:
     if isinstance(nested, Mapping) and nested_field in nested:
         return nested.get(nested_field)
     return section.get(flat_key)
+
+
+def _source_only_judgment(inputs: TelemetryInputs) -> tuple[Block, ...]:
+    section = inputs.summary.get("source_only_judgment")
+    if not isinstance(section, Mapping):
+        return ()
+    if section.get("available") is not True:
+        return (Box(BoxKind.GAP, SOURCE_ONLY_TITLE, meta=fmt.UNAVAILABLE, items=(
+            Para("The run has no accepted verdicts from the source code alone. This is a gap, not agreement."),)),)
+    if section.get("status") == "disabled":
+        return (Box(BoxKind.RESULT, SOURCE_ONLY_TITLE, items=(Para("Switched off for this run."),)),)
+    counts, usage = _mapping(section, "counts"), _mapping(section, "usage")
+    ratio = _number(section.get("agreement_ratio"))
+    return (Box(BoxKind.GAP if section.get("gap_codes") else BoxKind.RESULT, SOURCE_ONLY_TITLE, items=(Fields((
+        Field("Findings", fmt.count(counts.get("findings"))),
+        Field("Judged", fmt.count(counts.get("judged"))),
+        Field("Without a verdict", fmt.count(counts.get("gaps"))),
+        _field("Why without a verdict", _breakdown(section.get("gap_codes"))),
+        Field("Same as the review", fmt.count(counts.get("agree"))),
+        Field("Different from the review", fmt.count(counts.get("differ"))),
+        Field("Not comparable", fmt.count(counts.get("not_comparable"))),
+        Field("Same, of those compared", f"{ratio:.1%}" if ratio is not None else fmt.UNAVAILABLE),
+        _field("Answered by", _breakdown(section.get("answered_by"))),
+        Field("Input tokens", fmt.count(usage.get("input_tokens"))),
+        Field("Output tokens", fmt.count(usage.get("output_tokens"))),
+    )), Para(str(section.get("interpretation") or ""), muted=True))),)
 
 
 def _independent_review_club(inputs: TelemetryInputs) -> tuple[Block, ...]:
@@ -814,6 +841,7 @@ def overview_sections(inputs: TelemetryInputs) -> tuple[Block, ...]:
         _builds_and_findings(inputs),
         _engine_builds(inputs),
         _triage_reduction(inputs),
+        *_source_only_judgment(inputs),
         *_independent_review_club(inputs),
         Heading(2, "Data quality", anchor("telemetry", "quality")),
         _quality(inputs),

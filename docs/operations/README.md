@@ -4,7 +4,7 @@ kind: "generated"
 subsystem: "testing and operations"
 status: "current"
 jobs: []
-last reconciled: "c97f47ad0e9f3c5f115c90eab82dc98e239f2919"
+last reconciled: "5c9ed7fb2b00d37d161e309252a99b0868c28035"
 ---
 
 <!-- generated from: document frontmatter by scripts/generate-docs.py; do not edit -->
@@ -137,6 +137,7 @@ last reconciled: "c97f47ad0e9f3c5f115c90eab82dc98e239f2919"
 | [sanitizer_build](job_sanitizer_build.md) | target acquisition and build | current |
 | [security_tagging](job_security_tagging.md) | review inference and guidance | current |
 | [source_history_analysis](job_source_history_analysis.md) | scanners and evidence collection | current |
+| [Judgment of findings from the source code alone](job_source_only_judgment.md) | review inference and guidance | current |
 | [svf_alias_analysis](job_svf_alias_analysis.md) | code intelligence | current |
 | [Target acquisition](job_target_acquisition.md) | target acquisition and build | current |
 | [target_analysis_plan](job_target_analysis_plan.md) | target acquisition and build | current |

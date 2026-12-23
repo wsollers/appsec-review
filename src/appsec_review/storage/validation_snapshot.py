@@ -33,6 +33,7 @@ POST_GATHER_JOBS = frozenset({
     "job_document_issue_analysis",
     "job_independent_review_club",
     "job_inference_security_review",
+    "job_source_only_judgment",
     "job_lean_finding_verification",
     "job_poc_generation",
     "job_remediation_planning",

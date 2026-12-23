@@ -1097,6 +1097,28 @@ def test_report_fails_on_any_artifact_the_gate_bound_changing(pristine: Chain) -
         assert copy_.pointer_sha(REPORT) == accepted
 
 
+def test_source_only_verdicts_are_bound_by_the_gate_and_shown_beside_the_review(pristine: Chain) -> None:
+    from appsec_review.jobs.source_only_view import SUMMARY_SCHEMA
+    from tests.unit.job_source_only_judgment.support import publish
+
+    row = {"claim_id": "claim-made-up", "statement": "A made-up finding.", "verdict": "not_real",
+           "reason": "The caller checks the length.", "gap": None, "review_state": "supported", "comparison": "differ"}
+    before = report_document(pristine)
+    publish(pristine.run_root, "job_source_only_judgment", {"source_only_judgment_summary/summary.json": {
+        "schema": SUMMARY_SCHEMA, "run_id": pristine.run_root.name, "status": "completed", "findings": [row],
+        "counts": {"findings": 1, "judged": 1, "gaps": 0, "real": 0, "not_real": 1, "cannot_tell": 0, "agree": 0,
+                   "differ": 1, "not_comparable": 0}, "gap_codes": {}, "gaps": [], "model": None}})
+    pristine.run_gate()
+    pristine.run_report()
+    path = "jobs/job_source_only_judgment/default/attempt_0001/out/source_only_judgment_summary/summary.json"
+    assert [ref["path"] for ref in gate_document(pristine)["bindings"] if "source_only" in ref["path"]] == [path]
+    for name in ("final-report.md", "final-report.html"):
+        text = pristine.unit_file(REPORT, "report.render", name).read_text(encoding="utf-8")
+        assert "claim-made-up" in text and "differs" in text and "The caller checks the length." in text, name
+    after = report_document(pristine)
+    assert after["findings"] == before["findings"] and "claim-made-up" not in json.dumps(after)
+
+
 def test_report_fails_when_the_gate_document_or_gate_handoff_changes(pristine: Chain) -> None:
     from appsec_review.runtime.artifacts import unseal_tree
     copy_ = pristine

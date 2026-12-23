@@ -72,7 +72,7 @@ mechanisms:
 | **3. Adversarial Blue falsification** | Dedicated `blue_team_refuter` workers (`blue_control` searching for dominating guards/sanitizers and `blue_reachability` searching for dead-code or build-configuration breaks) actively attempt to falsify every proposed claim before confirmation. | [Review inference & guidance](architecture/review-inference-and-guidance.md) |
 | **4. SAST-blind Independent Hunt Club** | `job_independent_review_club` dissects first-party modules with `sast_blind = true` (zero scanner alerts or lead hints). An `outside_in` caller-contract reader and a specialist `inside_out` state/invariant reader record cryptographically sealed observations (`appsec-review/independent-club-observation/1`) **before** any peer exchange, reconcile through a Team Lead, face an embedded Blue challenger (with no veto), and hand neutral predicate propositions to the blind verifier. | [Independent Review Club](architecture/independent-review-club.md) |
 | **5. Named coverage gaps—never "clean" from silence** | Missing tool images, uncompiled modules, disabled scanners, expired deadlines, or rejected model routes emit structured `appsec-review/producer-gap/1` records to streaming `gaps.jsonl` and mark the instance `COMPLETED_WITH_GAPS`. Unmeasured posture axes remain `null` (**N/A**), never fabricated zero. | [Job interchange](architecture/job-interchange.md), [Runtime interchange](architecture/runtime-interchange.md) |
-| **6. Write-once provenance, 3-retry response contracts & truth-audited deliverables** | Target repositories, retrieved docs, scanner output, and model responses are treated strictly as data—never instructions. Every structured LLM call across all 12 model-calling jobs embeds an up-front `appsec-review/llm-response-contract/1` specification (`response_contract.py` + `enum_meanings.py` closed skeletons, per-enum meanings, and relational invariants) with a bounded 3-attempt validation-feedback repair loop ([LLM response remediation](architecture/llm-response-remediation.md)). Worker prompts assemble only registered runtime fragments hash-pinned under `runs/<run-id>/data/guidance/<bundle-sha256>/`, published job directories seal read-only (`chmod a-w`) via atomic `current -> attempt_<NNNN>` flips, and `reporting/suite/truth_audit.py` enforces zero placeholder/redaction-corruption drift and exact metrics parity across generated HTML reports. | [Worker prompt contracts](architecture/worker-prompt-contracts.md), [LLM response remediation](architecture/llm-response-remediation.md), [Signing](operations/signing.md) |
+| **6. Write-once provenance, 3-retry response contracts & truth-audited deliverables** | Target repositories, retrieved docs, scanner output, and model responses are treated strictly as data—never instructions. Every structured LLM call across all 13 model-calling jobs embeds an up-front `appsec-review/llm-response-contract/1` specification (`response_contract.py` + `enum_meanings.py` closed skeletons, per-enum meanings, and relational invariants) with a bounded 3-attempt validation-feedback repair loop ([LLM response remediation](architecture/llm-response-remediation.md)). Worker prompts assemble only registered runtime fragments hash-pinned under `runs/<run-id>/data/guidance/<bundle-sha256>/`, published job directories seal read-only (`chmod a-w`) via atomic `current -> attempt_<NNNN>` flips, and `reporting/suite/truth_audit.py` enforces zero placeholder/redaction-corruption drift and exact metrics parity across generated HTML reports. | [Worker prompt contracts](architecture/worker-prompt-contracts.md), [LLM response remediation](architecture/llm-response-remediation.md), [Signing](operations/signing.md) |
 
 ---
 
@@ -81,14 +81,14 @@ mechanisms:
 ### Registered Job Inventory and Dispatch Boundaries
 
 The central registry (`src/appsec_review/runtime/registry.py`) and typed configuration
-([`appsec-review.toml`](../appsec-review.toml)) register **53 semantic jobs** across three dispatch
+([`appsec-review.toml`](../appsec-review.toml)) register **54 semantic jobs** across three dispatch
 classes:
 
-- **`review_graph` (51 jobs; 49 enabled by default, 2 manual opt-in):** Projected directly from
+- **`review_graph` (52 jobs; 50 enabled by default, 2 manual opt-in):** Projected directly from
   each job's Python `Artifact` `PRODUCES`/`CONSUMES` declarations and `schedule_after` barriers
   into the composite `wave1_review` DAG (`src/appsec_review/orchestration/topology.py`), including
   asynchronous baseline `job_lean_formalization` and forked post-review
-  `job_lean_finding_verification`. Two legacy C/C++ graph producers—`job_cpg_analysis` (Joern CPG)
+  `job_lean_finding_verification`, and `job_source_only_judgment`. Two legacy C/C++ graph producers—`job_cpg_analysis` (Joern CPG)
   and `job_svf_alias_analysis` (SVF pointer-alias sets)—ship with `enabled = false` because
   universal `job_tree_sitter_ast` CFGs and `job_code_graph_index` Alternate CPG synthesis cover the
   default graph; both remain available for opt-in seeded C/C++ runs (and `job_cbmc_analysis` opts
@@ -103,7 +103,7 @@ In Dagster (`src/appsec_review/orchestration/dagster/adapter.py`), the same cont
 
 | Composite Dagster Job | Scope | When to Use |
 | --- | --- | --- |
-| `wave1_review` | All 49 enabled `review_graph` jobs through final gate, reports, dossiers, and OpenVEX | Standard end-to-end application security review |
+| `wave1_review` | All 50 enabled `review_graph` jobs through final gate, reports, dossiers, and OpenVEX | Standard end-to-end application security review |
 | `wave1_collection` | Deterministic collection prefix ending at `job_review_data_indexing` (`collection_only`) | Build, static/formal/SCA analysis, threat modeling, OWASP workbench, and index assembly without running multi-agent inference review or post-review reporting |
 | `project_build_review` | Gates + intake, catalog, build-env, planning, project/language builds, artifact & debug-symbol indexing, artifact security | Validating target build capture and binary artifact extraction before a full review |
 | `ci_configuration_review` | Gates + intake, catalog, and `job_ci_configuration_analysis` | Fast standalone CI/CD workflow and pipeline posture review |
@@ -180,6 +180,7 @@ flowchart TB
   subgraph S6["Stage 6: Forked Lean Verification, Non-Executing PoC, Validated Remediation, Gate & Deliverables"]
     isr --> leanv["job_lean_finding_verification (forked lean_obligation_writer + tool-lean witnesses & SOURCE_PROPERTY_PROVEN / MODEL_PROVEN)"]
     leanf --> leanv
+    isr --> srcj["job_source_only_judgment (one blind verdict per finding from its text and the source; recorded only)"]
     isr --> poc["job_poc_generation (9-lang AST/policy-checked unit test + compile_check=true replay + slim reproducer)"]
     leanv --> poc
     isr --> remp["job_remediation_planning (4x parallel WireCodec-canonicalized exact byte-offset patches)"]
@@ -193,6 +194,7 @@ flowchart TB
     remv --> gate
     isr --> gate
     leanv --> gate
+    srcj --> gate
     gate --> frep["job_final_report_publication (4x PDFs: Report v4 + truth_audit Workbench/Suite HTML + Candidate A/B/C + SARIF 2.1.0)"]
     leanv --> frep
     gate --> dfr["job_detailed_finding_report (3a taint / 3b fanout / 3c CFG via alternate_cpg + exe_viewer)"]
@@ -328,7 +330,7 @@ verification and deterministic adjudication contract:
   through `CooperatingStagePipeline` and lock-free `AtomicMaildirSpool` across `job_independent_review_club`,
   Lane A (`lead_review`), and multi-area Lane B (`hunt_review`) units while overlapping
   `club_verification`, dynamic OWASP worker batching, and per-thread warm `CopilotClient` SDK
-  daemons (`worker_scope()`). Every structured call across all 12 model-calling jobs carries an
+  daemons (`worker_scope()`). Every structured call across all 13 model-calling jobs carries an
   up-front `appsec-review/llm-response-contract/1` specification (`compile_request_response_contract`
   in `response_contract.py` + per-enum semantic definitions in `enum_meanings.py`) and enters a
   bounded 3-attempt in-place validation-feedback loop (`[turn_limits].response_remediation_attempts = 3`;
@@ -342,6 +344,13 @@ verification and deterministic adjudication contract:
 
 ### Lean 4 Formalization, Forked Finding Verification, Non-Executing PoC & Exact-Patch Remediation (Stage 6)
 
+- **Second Opinion From the Source Code Alone (`job_source_only_judgment`):**
+  After the review, one AI per finding reads the text of the finding and the target's source code and answers
+  *real*, *not real* or *can't tell*, with a reason and the source lines it rests on. It isn't told what any
+  tool, reviewer or proof concluded, nor where the finding came from. The report shows this verdict beside the
+  review's own and marks where the two differ; the run metrics count both. The verdict changes, removes and
+  ranks nothing. The job is on by default; switch it off with `enabled = false` under
+  `[jobs.job_source_only_judgment.settings]` ([operations page](operations/job_source_only_judgment.md)).
 - **Baseline Lean 4 Formalization & Forked Finding Verification (`job_lean_formalization`, `job_lean_finding_verification`):**
   When a target contains a `formalization/` Lake study, `job_lean_formalization` runs asynchronously
   off the indexing critical path, verifying `check-sources.sh` SHA-256 source-excerpt digests in

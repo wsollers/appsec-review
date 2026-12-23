@@ -4,7 +4,7 @@ kind: "generated"
 subsystem: "review inference and guidance"
 status: "current"
 jobs: []
-last reconciled: "c97f47ad0e9f3c5f115c90eab82dc98e239f2919"
+last reconciled: "5c9ed7fb2b00d37d161e309252a99b0868c28035"
 ---
 <!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
 # Model guidance registry
@@ -1016,6 +1016,16 @@ Jobs: No dispatched job declaration.
 }
 ```
 
+## roles source_only_judge
+
+Jobs: `job_source_only_judgment`.
+
+```json
+{
+  "responsibility": "Decide from the text of one finding and the target's source alone whether it is real, not real or cannot be told; recorded only."
+}
+```
+
 ## roles unit_purpose_collator
 
 Jobs: `job_security_tagging`.
@@ -1555,6 +1565,19 @@ Jobs: `job_inference_security_review`, `job_owasp_control_assessment`.
     "job_owasp_control_assessment"
   ],
   "path": "pipeline/skills/predicate-verification/SKILL.md"
+}
+```
+
+## runtime_skills source-only-judgment
+
+Jobs: `job_source_only_judgment`.
+
+```json
+{
+  "jobs": [
+    "job_source_only_judgment"
+  ],
+  "path": "pipeline/skills/source-only-judgment/SKILL.md"
 }
 ```
 

@@ -898,6 +898,16 @@
       "acceptance": [],
       "live": []
     },
+    "job_source_only_judgment": {
+      "unit": [
+        "tests/unit/job_source_only_judgment/test_job.py",
+        "tests/unit/job_source_only_judgment/test_report_and_metrics.py",
+        "tests/unit/job_source_only_judgment/test_source_and_text.py"
+      ],
+      "integration": [],
+      "acceptance": [],
+      "live": []
+    },
     "job_svf_alias_analysis": {
       "unit": [
         "tests/unit/job_svf_alias_analysis/test_contract.py",

@@ -1,0 +1,316 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://appsec-review.local/schemas/source-only-judgment/source-only-judgment.schema.json",
+  "title": "Source-only judgment of one finding",
+  "description": "Record of one finding: the verdict or the gap, what was sent and read, the model, tokens and time.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "claim_id",
+    "status",
+    "verdict",
+    "reason",
+    "places",
+    "missing",
+    "gap",
+    "brief",
+    "model",
+    "usage",
+    "work",
+    "receipts"
+  ],
+  "properties": {
+    "schema": {
+      "const": "appsec-review/source-only-judgment/1"
+    },
+    "claim_id": {
+      "type": "string"
+    },
+    "status": {
+      "enum": [
+        "judged",
+        "gap"
+      ]
+    },
+    "verdict": {
+      "enum": [
+        "real",
+        "not_real",
+        "cannot_tell",
+        null
+      ]
+    },
+    "reason": {
+      "type": "string",
+      "maxLength": 4000
+    },
+    "places": {
+      "type": "array",
+      "maxItems": 12,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "path",
+          "start_line",
+          "end_line",
+          "why",
+          "sha256"
+        ],
+        "properties": {
+          "path": {
+            "type": "string",
+            "maxLength": 512
+          },
+          "start_line": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "end_line": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "why": {
+            "type": "string",
+            "maxLength": 1000
+          },
+          "sha256": {
+            "type": "string",
+            "pattern": "^[0-9a-f]{64}$"
+          }
+        }
+      }
+    },
+    "missing": {
+      "type": "string",
+      "maxLength": 1000
+    },
+    "gap": {
+      "anyOf": [
+        {
+          "type": "null"
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "code",
+            "message"
+          ],
+          "properties": {
+            "code": {
+              "enum": [
+                "refusal",
+                "timeout",
+                "provider_error",
+                "unusable_answer",
+                "limit_reached",
+                "source_unavailable",
+                "not_asked",
+                "internal_error"
+              ]
+            },
+            "message": {
+              "type": "string",
+              "maxLength": 480
+            }
+          }
+        }
+      ]
+    },
+    "brief": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "statement",
+        "preconditions",
+        "violated_property",
+        "weakness",
+        "places"
+      ],
+      "properties": {
+        "statement": {
+          "type": "string"
+        },
+        "preconditions": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "violated_property": {
+          "type": "string"
+        },
+        "weakness": {
+          "type": "string",
+          "pattern": "^(CWE-[0-9]+)?$"
+        },
+        "places": {
+          "type": "array",
+          "maxItems": 24,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "path"
+            ],
+            "properties": {
+              "path": {
+                "type": "string",
+                "maxLength": 512
+              },
+              "start_line": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "end_line": {
+                "type": "integer",
+                "minimum": 1
+              }
+            }
+          }
+        }
+      }
+    },
+    "model": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "requested_provider",
+        "requested_model",
+        "answered_provider",
+        "answered_model",
+        "refusal_fallback"
+      ],
+      "properties": {
+        "requested_provider": {
+          "type": "string"
+        },
+        "requested_model": {
+          "type": "string"
+        },
+        "answered_provider": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "answered_model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "refusal_fallback": {
+          "type": [
+            "object",
+            "null"
+          ]
+        }
+      }
+    },
+    "usage": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "calls",
+        "input_tokens",
+        "output_tokens",
+        "elapsed_ms",
+        "model_ms"
+      ],
+      "properties": {
+        "calls": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "input_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "output_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "elapsed_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "model_ms": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        }
+      }
+    },
+    "work": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "turns",
+        "requests",
+        "denied_requests",
+        "source_shown"
+      ],
+      "properties": {
+        "turns": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "requests": {
+          "type": "array",
+          "items": {
+            "type": "object"
+          }
+        },
+        "denied_requests": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "source_shown": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "path",
+              "lines"
+            ],
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "lines": {
+                "type": "array",
+                "items": {
+                  "type": "array",
+                  "minItems": 2,
+                  "maxItems": 2,
+                  "items": {
+                    "type": "integer",
+                    "minimum": 1
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "receipts": {
+      "type": "array",
+      "items": {
+        "type": "object"
+      }
+    }
+  }
+}
