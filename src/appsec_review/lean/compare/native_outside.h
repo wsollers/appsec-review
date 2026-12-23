@@ -413,8 +413,7 @@ RAW static int put_writes(int r, bool print) {
   int count = 0;
   if (!s.mark) return 0;
   auto unset = [&](size_t i) {
-    uint8_t v = byte(s.r.base, i);
-    return s.r.kind == 's' ? v == 0xaa || v == 0xff : strchr("bvh", s.r.kind) && v == 0xbe;
+    return strchr("bvhs", s.r.kind) && byte(s.r.base, i) == 0xbe;
   };
   for (size_t i = 0; i < s.r.size;) {
     if (s.mark[i] == SAME) {
