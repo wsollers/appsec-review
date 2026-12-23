@@ -279,6 +279,38 @@ most 13% off for those.
 - If one of the versions has no known caller, the question about a reported input is not asked, and a
   finding that needs it stays undecided.
 
+### What a finding reports
+
+Measured with the 40 findings of `tests/unit/lean_determination/indirect_findings.json`, which have
+neither a rule nor a CWE. No statement can cover 20 of them, because they are about leaks, locks,
+waiting or cost. Each was attached to a made-up function for which a statement was possible.
+`claude-opus-5.6` was asked about each once, with one more try for one finding.
+
+| | 20 that no statement covers | 20 that a statement can cover |
+| --- | --- | --- |
+| Named with a fitting kind of failure | 20 | 20 |
+| Got a statement | 0 | 6 |
+| Refused because the finding's words do not name the error | 7 (asked anyway) | 12 |
+| Got a statement with the checks of the words switched off | 0 | 15 |
+
+- **The checks of the words** refuse 12 of 20 findings whose kind of failure was named correctly. They
+  stay until the answer of the checking agent is required.
+- **Without a statement even then:** Two findings about data that was never set need another template,
+  and the next try was not measured. One is about reading past a member inside the same object, which no
+  template covers. Two are about a loop that never ends although it receives data or takes a lock: the
+  author did not know that `no_undefined_behavior` also says that the call ends.
+- **Together with the checking agent:** `claude-sonnet-5.5` named the kinds of failure for the same
+  findings separately. For 32 findings both named the same kinds, and for the other 8 they shared one. The 20
+  stay without a statement. Of the 15 statements 13 remain, because the checking agent named a further
+  kind for two that those statements do not cover.
+- **Cost of one call:** median 8.2 s, on average 16,300 tokens in and 800 out.
+
+Limits of this measurement: Lean was scripted and accepted every statement, the functions are made up,
+and each finding was asked once, so nothing is known about how much the answers vary.
+
+The result holds for the author's instructions and question with these SHA-256 digests: `SKILL.md`
+`0b491242cc12`, `author.py` `79fa0d383dbe`.
+
 ## Settings
 
 | Setting | Meaning |
