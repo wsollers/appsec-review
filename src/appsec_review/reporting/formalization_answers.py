@@ -22,7 +22,7 @@ from appsec_review.lean.determination.identity import Cost, Tool
 from appsec_review.lean.determination.inventory import CallGraph, FunctionFingerprint
 from appsec_review.lean.determination.model import assumption_index
 from appsec_review.lean.determination.proposition import FrozenProposition
-from appsec_review.lean.determination.result import DeterminationResult
+from appsec_review.lean.determination.result import AssumptionUse, DeterminationResult, SharedPart
 from appsec_review.lean.determination.rounds import RoundItem
 from appsec_review.lean.determination.run_record import (
     JobState,
@@ -31,7 +31,8 @@ from appsec_review.lean.determination.run_record import (
     load_run,
     previous_parts,
 )
-from appsec_review.lean.determination.statement_check import index_checks
+from appsec_review.lean.determination.shared import shared_problems
+from appsec_review.lean.determination.statement_check import StatementCheck, index_checks
 from appsec_review.lean.determination.vocabulary import (
     AssumptionKind,
     AssumptionSupport,
@@ -220,58 +221,102 @@ def _worst(answers: Iterable[CheckAnswer | None], otherwise: CheckAnswer | None)
     return min(answers, key=_WORST_FIRST.index, default=otherwise)
 
 
-def _state(bundle: RoundBundle, result: DeterminationResult) -> DecisionState:
-    """The round's own records, with the settings and environment that the result says it used.
+@dataclass(frozen=True, slots=True)
+class _Run:
+    """The parts of one saved run. A decision about one contract can rest on proofs and checks of another."""
 
-    A bundle does not store those two. The checks therefore show that the result agrees with itself on
-    them, not that they were the right ones.
+    parts: tuple[SavedPart, ...]
+    bundles: Mapping[str, RoundBundle]
+    graphs: Mapping[str, CallGraph]
+    checks: Mapping[str, Mapping[str, StatementCheck]]
+    problems: tuple[str, ...]
+
+    @classmethod
+    def of(cls, parts: Sequence[SavedPart]) -> _Run:
+        bundles = {part.contract.contract_id: part for part in parts if isinstance(part, RoundBundle)}
+        named = {use.record for part in bundles.values() for row in part.results
+                 for rows in (row, *row.shared) for use in rows.checks if use.record}
+        agents = {row.checker for part in bundles.values() for row in part.statement_checks if row.ref in named}
+        if len(agents) > 1:
+            raise ValueError(f"{parts[0].round_id} and its run mix the answers of {len(agents)} checking agents")
+        agent = next(iter(agents), None)
+        return cls(tuple(parts), bundles, {name: CallGraph(part.inventory) for name, part in bundles.items()},
+                   {name: index_checks(part.statement_checks, agent) for name, part in bundles.items()},
+                   shared_problems(bundles.values()))
+
+    def state(self, contract_id: str, result: DeterminationResult) -> DecisionState:
+        """The run's own records, with the settings and environment that the result says it used.
+
+        A bundle does not store those two. The checks therefore show that the result agrees with itself on
+        them, not that they were the right ones.
+        """
+        everything, bundles = (result, *result.shared), self.bundles.values()
+        tested = {row.record for part in everything for row in part.correspondence
+                  if row.level is not CorrespondenceLevel.NONE}
+        digests = {row.kind: row.sha256 or "" for rows in (result.depends_on, *(
+            row.depends_on for part in bundles for row in part.correspondences if row.ref in tested))
+            for row in rows if row.kind in (DependencyKind.CHECKER, DependencyKind.SETTINGS, DependencyKind.ENVIRONMENT)}
+        proved = {use.proof for part in everything for use in part.facts if use.proof and use.problem is None}
+        checker = result.proof.checker if result.proof else next(
+            (row.proof.checker for part in bundles for row in part.fact_proofs if row.ref in proved and row.proof), Tool(
+                next((row.subject for row in result.depends_on if row.kind is DependencyKind.CHECKER), "none"), "",
+                digests.get(DependencyKind.CHECKER, "")))
+        states = {name: DecisionState(
+            part.contract, part.manifest, self.graphs[name], {row.function_id: row for row in part.correspondences},
+            checker, digests.get(DependencyKind.SETTINGS, ""), digests.get(DependencyKind.ENVIRONMENT, ""),
+            self.checks[name], index_facts(part.fact_proofs, checker)) for name, part in self.bundles.items()}
+        return replace(states.pop(contract_id), others=states)
+
+    def assumed(self, contract_id: str, result: DeterminationResult) -> Iterable[
+            tuple[RoundBundle, CallGraph, Sequence[AssumptionUse]]]:
+        """The assumptions a result rests on, with the contract that states them."""
+        for name, uses in ((contract_id, result.assumptions),
+                           *((part.contract.id, part.assumptions) for part in result.shared)):
+            if name in self.bundles:  # Without its bundle the result has a problem and decides nothing.
+                yield self.bundles[name], self.graphs[name], uses
+
+
+def _named(row: DeterminationResult | SharedPart) -> set[object]:
+    return {*(use.record for use in row.checks), *(use.assumption_id for use in row.assumptions),
+            *(use.proof for use in row.facts)} - {None}
+
+
+def _shares(run: _Run) -> tuple[list[dict[str, Cost]], Cost, Cost]:
+    """Cost per finding of each part with shared work divided, the cost of no finding, and the build cost.
+
+    A proof or check that decisions about several contracts use is divided among all of them.
     """
-    tested = {row.record for row in result.correspondence if row.level is not CorrespondenceLevel.NONE}
-    digests = {row.kind: row.sha256 or "" for rows in (
-        result.depends_on, *(row.depends_on for row in bundle.correspondences if row.ref in tested))
-        for row in rows if row.kind in (DependencyKind.CHECKER, DependencyKind.SETTINGS, DependencyKind.ENVIRONMENT)}
-    named = {use.record for row in bundle.results for use in row.checks if use.record}
-    agents = {row.checker for row in bundle.statement_checks if row.ref in named}
-    if len(agents) > 1:
-        raise ValueError(f"{bundle.record.round_id} mixes the answers of {len(agents)} checking agents")
-    proved = {use.proof for use in result.facts if use.proof and use.problem is None}
-    checker = result.proof.checker if result.proof else next(
-        (row.proof.checker for row in bundle.fact_proofs if row.ref in proved and row.proof), Tool(
-            next((row.subject for row in result.depends_on if row.kind is DependencyKind.CHECKER), "none"), "",
-            digests.get(DependencyKind.CHECKER, "")))
-    return DecisionState(
-        bundle.contract, bundle.manifest, CallGraph(bundle.inventory),
-        {row.function_id: row for row in bundle.correspondences}, checker,
-        digests.get(DependencyKind.SETTINGS, ""), digests.get(DependencyKind.ENVIRONMENT, ""),
-        index_checks(bundle.statement_checks, next(iter(agents), None)), index_facts(bundle.fact_proofs, checker))
-
-
-def _shares(part: SavedPart) -> tuple[dict[str, Cost], Cost, Cost]:
-    """Cost per finding with shared work divided, the cost no finding can be charged with, and the build cost."""
-    names: dict[str, set[object]] = {
-        row.claim.id: {row.claim.id, row.ref, row.proposition, row.proposition.id if row.proposition else None,
-                       *(use.record for use in row.checks), *(use.assumption_id for use in row.assumptions),
-                       *(use.proof for use in row.facts)} - {None}
-        for row in part.results}
-    shares: dict[str, list[Cost]] = {key: [] for key in names}
-    shared, build = [], []
-    for item in items_of(part):
-        if item.kind in _BUILD:
-            build.append(item.cost)
-            continue
-        users = [key for key, known in names.items() if item.subject in known or item.current in known]
-        if not users:
-            shared.append(item.cost)
-        for key in users:
-            shares[key].append(_part(item.cost, len(users)))
-    return {key: add_costs(rows) for key, rows in shares.items()}, add_costs(shared), add_costs(build)
+    users: list[dict[tuple[int, str], set[object]]] = [{} for _ in run.parts]
+    where = {part.contract.contract_id: at for at, part in enumerate(run.parts) if isinstance(part, RoundBundle)}
+    for at, part in enumerate(run.parts):
+        for row in part.results:
+            key = at, row.claim.id
+            users[at][key] = {row.claim.id, row.ref, *_named(row), *(
+                (row.proposition, row.proposition.id) if row.proposition else ())}
+            for other in row.shared:
+                if other.contract.id in where:
+                    users[where[other.contract.id]][key] = _named(other)
+    shares: list[dict[str, list[Cost]]] = [{row.claim.id: [] for row in part.results} for part in run.parts]
+    spare, build = [], []
+    for part, known in zip(run.parts, users, strict=True):
+        for item in items_of(part):
+            if item.kind in _BUILD:
+                build.append(item.cost)
+                continue
+            using = [key for key, names in known.items() if item.subject in names or item.current in names]
+            if not using:
+                spare.append(item.cost)
+            for at, claim_id in using:
+                shares[at][claim_id].append(_part(item.cost, len(using)))
+    return [{key: add_costs(rows) for key, rows in found.items()} for found in shares], add_costs(spare), add_costs(build)
 
 
 def _part(cost: Cost, among: int) -> Cost:
     return Cost(**{name: value if value is None else value // among for name, value in asdict(cost).items()})
 
 
-def _rests_on(part: SavedPart, result: DeterminationResult, bundled: Sequence[BundledLibrary]) -> dict[str, Any]:
+def _rests_on(run: _Run, part: SavedPart, result: DeterminationResult,
+              bundled: Sequence[BundledLibrary]) -> dict[str, Any]:
     """What a refutation takes from code without a proof, as the labels of an ``Answer``.
 
     A function whose compiled body the models leave out counts as described even if the contract calls its
@@ -282,47 +327,48 @@ def _rests_on(part: SavedPart, result: DeterminationResult, bundled: Sequence[Bu
     """
     if result.outcome is not Outcome.REFUTED or not isinstance(part, RoundBundle):
         return {}
-    known, functions = assumption_index(part.contract, part.manifest), CallGraph(part.inventory).rows
-    left_out = {row.symbol for row in part.manifest.boundary_functions}
-    stops = {(name, row.symbol) for row in part.manifest.boundary_functions if row.never_returns
-             for name in row.said_to_end if known[name].lean_expr is None}
     callers, threads, described, effects, libraries = False, False, set[str](), set[str](), set[str]()
 
-    def sort(row: FunctionFingerprint, item: ExternalAssumption) -> None:
+    def sort(row: FunctionFingerprint, item: ExternalAssumption, only_stops: bool) -> None:
         library = next((copy.library for copy in bundled if copy.has(row)), None)
         if row.in_target and library is None:
             name = f"{row.qualified_name} ({row.source_path or 'source not known'})"
             described.add(name)
-            if (item.assumption_id, row.linkage_name) not in stops:
+            if not only_stops:
                 effects.add(name)
         else:
             libraries.add(library or _library_name(item))
 
-    for use in result.assumptions:
-        item = known.get(use.assumption_id)
-        if item is None or item.internal:
-            continue
-        subjects = {row.subject for row in item.describes}
-        called = {row.subject for row in item.describes if row.kind is DependencyKind.LIBRARY}
-        for symbol in subjects & left_out | called:
-            bodies = [row for row in functions.values() if row.linkage_name == symbol]
-            for row in bodies:
-                sort(row, item)
-            if not bodies and symbol in left_out:
-                described.add(f"{symbol} (source not known)")
-                effects.add(f"{symbol} (source not known)")
-            elif not bodies:
-                libraries.add(_library_name(item))
-        if use.support is not AssumptionSupport.JUDGED:
-            continue
-        if item.kind is AssumptionKind.CONCURRENCY:
-            threads = True
-        elif item.differs_by_program:
-            callers = True
-        else:
-            for key in subjects & functions.keys():
-                if functions[key].in_target:
-                    sort(functions[key], item)
+    for bundle, graph, uses in run.assumed(part.contract.contract_id, result):
+        known, functions = assumption_index(bundle.contract, bundle.manifest), graph.rows
+        left_out = {row.symbol for row in bundle.manifest.boundary_functions}
+        stops = {(name, row.symbol) for row in bundle.manifest.boundary_functions if row.never_returns
+                 for name in row.said_to_end if known[name].lean_expr is None}
+        for use in uses:
+            item = known.get(use.assumption_id)
+            if item is None or item.internal:
+                continue
+            subjects = {row.subject for row in item.describes}
+            called = {row.subject for row in item.describes if row.kind is DependencyKind.LIBRARY}
+            for symbol in subjects & left_out | called:
+                bodies = [row for row in functions.values() if row.linkage_name == symbol]
+                for row in bodies:
+                    sort(row, item, (item.assumption_id, symbol) in stops)
+                if not bodies and symbol in left_out:
+                    described.add(f"{symbol} (source not known)")
+                    effects.add(f"{symbol} (source not known)")
+                elif not bodies:
+                    libraries.add(_library_name(item))
+            if use.support is not AssumptionSupport.JUDGED:
+                continue
+            if item.kind is AssumptionKind.CONCURRENCY:
+                threads = True
+            elif item.differs_by_program:
+                callers = True
+            else:
+                for key in subjects & functions.keys():
+                    if functions[key].in_target:
+                        sort(functions[key], item, (item.assumption_id, functions[key].linkage_name) in stops)
     return {"judged_callers": callers, "judged_threads": threads, "described": tuple(sorted(described)),
             "stops_only": tuple(sorted(described - effects)), "third_party": tuple(sorted(libraries))}
 
@@ -334,19 +380,23 @@ def _library_name(item: ExternalAssumption) -> str:
                 re.split(r"[,;(]|\.\s|\s\d", said)[0].strip())
 
 
-def _answer(part: SavedPart, result: DeterminationResult, proposition: FrozenProposition | None, cost: Cost,
+def _answer(run: _Run, part: SavedPart, result: DeterminationResult, proposition: FrozenProposition | None, cost: Cost,
             bundled: Sequence[BundledLibrary]) -> Answer:
     claim = next(row for row in part.claims.claims if row.claim_id == result.claim.id)
     problems: tuple[str, ...] = ()
     stale = False
     if result.outcome is not Outcome.CODE_REMOVED:  # Reading the run covers removals.
-        state = _state(part, result) if proposition and isinstance(part, RoundBundle) else None
+        state = run.state(part.contract.contract_id, result) if proposition and isinstance(part, RoundBundle) else None
         problems = tuple(row for row in check_determination(result, claim, proposition, state)
-                         if not row.startswith(_NOT_YES) and not row.endswith(_NOT_SUPPORTED))
+                         if not row.startswith(_NOT_YES) and f": {_NOT_YES}" not in row and not row.endswith(_NOT_SUPPORTED))
+        if isinstance(part, RoundBundle):
+            problems += tuple(row for row in run.problems if row.startswith(
+                f"{part.contract.contract_id}: result {result.result_id} "))
         stale = proposition is not None and state is not None and (
             result.checks != check_uses(proposition, state, result.run_use))
     said = {subject: {row.subject_id: row.answer for row in result.checks if row.subject is subject}
             for subject in CheckSubject}
+    relied = (CheckSubject.ASSUMPTION, *((CheckSubject.ASSUMPTION_KIND,) if result.outcome is Outcome.REFUTED else ()))
     tries = [row.attempt for row in part.statement_checks for use in result.checks
              if use.subject is CheckSubject.LEAN_STATEMENT and use.record == row.ref]
     native = result.counterexample.native if result.counterexample else None
@@ -354,15 +404,15 @@ def _answer(part: SavedPart, result: DeterminationResult, proposition: FrozenPro
         result.claim.id, result.outcome.value,
         result.undecided_reason.value if result.undecided_reason else None, problems,
         statement=_worst(said[CheckSubject.LEAN_STATEMENT].values(), None),
-        assumptions=_worst((*said[CheckSubject.ASSUMPTION].values(), *(
-            said[CheckSubject.ASSUMPTION_KIND].values() if result.outcome is Outcome.REFUTED else ())), CheckAnswer.YES),
+        assumptions=_worst((row.answer for rows in (result, *result.shared) for row in rows.checks
+                            if row.subject in relied), CheckAnswer.YES),
         started_at=_STARTED_AT[native.level] if native else None,
         input_limits=_worst(said[CheckSubject.INPUT_LIMITS].values(), None),
         setup=_worst((*(said[CheckSubject.ASSUMPTION].get(name) for name in native.setup),
                       *said[CheckSubject.OUTSIDE_ANSWER].values()), CheckAnswer.YES)
         if native else None, attempt=max(tries, default=1),
         modelled=proposition is not None, basis=result.basis, stale_check=stale,
-        cost=cost, **_rests_on(part, result, bundled))
+        cost=cost, **_rests_on(run, part, result, bundled))
 
 
 def _joined(first: Answer, second: Answer) -> Answer:
@@ -384,33 +434,34 @@ def _upkeep(items: Iterable[RoundItem], never_modelled: set[str]) -> tuple[Mappi
                  for (kind, disposition), costs in sorted(rows.items()))
 
 
-def answers_from_parts(list_id: str, parts: Sequence[SavedPart], lists: Mapping[str, str],
+def answers_from_parts(list_id: str, runs: Iterable[Sequence[SavedPart]], lists: Mapping[str, str],
                        bundled: Sequence[BundledLibrary] = (), jobs: Iterable[JobState] = ()) -> Answers:
     """The pipeline's answers to the findings of some published lists, given as list ID and digest.
 
-    A run has one part per component contract, and one for the claims that no saved round has. ``bundled`` are
+    Each run has one part per component contract, and one for the claims that no saved round has. ``bundled`` are
     the libraries whose copies the target carries. ``jobs`` did work that belongs to no single record.
     """
     rows: dict[str, Answer] = {}
     unshared, build, items = [], [], []
-    for part in parts:
-        sources = {row.source_id: row.sha256 for row in part.claims.sources}
-        wrong = sorted(key for key in sources.keys() & lists.keys() if sources[key] != lists[key])
-        if wrong:
-            raise ValueError(f"{part.round_id} read a different version of {wrong[0]}")
-        asked = {row.claim_id for row in part.claims.claims if row.source_id in lists}
-        propositions = {row.ref: row for row in part.propositions}
-        costs, spare, built = _shares(part)
+    for run in map(_Run.of, runs):
+        costs, spare, built = _shares(run)
         unshared.append(spare)
         build.append(built)
-        items.extend(items_of(part))
-        for result in part.results:
-            key = result.claim.id
-            if key not in asked:
-                continue
-            found = _answer(part, result, propositions[result.proposition] if result.proposition else None,
-                            costs[key], bundled)
-            rows[key] = _joined(rows[key], found) if key in rows else found
+        items.extend(item for part in run.parts for item in items_of(part))
+        for part, shares in zip(run.parts, costs, strict=True):
+            sources = {row.source_id: row.sha256 for row in part.claims.sources}
+            wrong = sorted(key for key in sources.keys() & lists.keys() if sources[key] != lists[key])
+            if wrong:
+                raise ValueError(f"{part.round_id} read a different version of {wrong[0]}")
+            asked = {row.claim_id for row in part.claims.claims if row.source_id in lists}
+            propositions = {row.ref: row for row in part.propositions}
+            for result in part.results:
+                key = result.claim.id
+                if key not in asked:
+                    continue
+                found = _answer(run, part, result, propositions[result.proposition] if result.proposition else None,
+                                shares[key], bundled)
+                rows[key] = _joined(rows[key], found) if key in rows else found
     for job in jobs:
         (build if job.job_id in _BUILD_JOBS else unshared).append(job.shared_cost)
     never = {key for key, row in rows.items() if not row.modelled and row.outcome == UNDECIDED}
@@ -440,7 +491,7 @@ def read_runs(list_id: str, known: Mapping[str, Any], rows: Iterable[Mapping[str
     The digest is that of the run record, which names the digest of every bundle. A run is refused if a bundle
     is missing or differs, if a claim is in no part of it, or if it did not read the list.
     """
-    parts: list[SavedPart] = []
+    runs: list[Sequence[SavedPart]] = []
     jobs: list[JobState] = []
     states = []
     named = {row["run_id"]: row["pipeline_commit"] for row in known.get("runs", [])}
@@ -453,7 +504,7 @@ def read_runs(list_id: str, known: Mapping[str, Any], rows: Iterable[Mapping[str
             raise ValueError(f"{run.record.run_id} is not a run that was named for {list_id}")
         found = previous_parts(run, [load_bundle(
             output / ROUNDS_FOLDER / sanitize_instance_slug(item.contract.id), item.sha256) for item in run.record.rounds])
-        parts.extend(found)
+        runs.append(found)
         jobs.extend(run.record.jobs)
         states.append({**_run_state(run.record, found), "commit": named[run.record.run_id]})
-    return replace(answers_from_parts(list_id, parts, {list_id: known["list_sha256"]}, bundled, jobs), runs=tuple(states))
+    return replace(answers_from_parts(list_id, runs, {list_id: known["list_sha256"]}, bundled, jobs), runs=tuple(states))

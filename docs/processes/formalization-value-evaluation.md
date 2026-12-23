@@ -995,6 +995,10 @@ code from there. Answers from CBMC and ESBMC state them as `judged_callers`, `ju
 `third_party`, which names libraries. `stops_only` names the described functions of which only a checked "never
 returns" is used.
 
+A refutation can rest on a fact that functions of another contract keep as well. The labels, the checks and the
+share of the cost then cover what it uses in both contracts. If the other contract's records are not in the same
+run, or do not say what the refutation claims, it counts as undecided.
+
 The report also counts why findings were left undecided, for each method, and lists who had seen a finding list
 before the pipeline ran on it.
 
@@ -1073,4 +1077,4 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
 | 2026-12-23 | Each verdict now shows three results for described functions instead of two. The new one, (b), leaves out only refutations that use what such a function returns, writes or needs. (a) stays the verdict, and (c) is the comparison registered before. Made at the coordinator's request, after the rule in `3fad59058`. Outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
 | 2026-12-23 | Added a test with planted wrong descriptions of functions as a group of its own, with its size, how the items are made, the mark and what the mark changes. Made at the coordinator's request, after the rule in `3fad59058`, and before any item was written or asked. The limit that nothing measures this is replaced | As above. No pipeline or tool result on any finding existed |
 | 2026-12-23 | **User decision, made before any pipeline or tool result:** "you can axiom 3rd party software. we may need to model it later for reachabilkity etc. But if there was an issue in 3rd party code we'd upgrade or workaround". Bundled libraries no longer count as part of the target. Descriptions of third-party code count in (a), (b) and (c) and are listed by library. This replaces the sentence that called bundled libraries such as zlib part of the target. None of the registered findings is located in third-party code, so no finding counts differently. Outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
-| 2026-12-23 | Fixed which run counts: one that is named before it starts. The scorer now reads whole saved runs instead of single bundles, so claims that no contract covers and work that belongs to no single claim are included. It also reads the check of the compiled code for functions that never return, so (b) can now differ from (c). Outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |
+| 2026-12-23 | Fixed which run counts: one that is named before it starts. The scorer now reads whole saved runs instead of single bundles, so claims that no contract covers and work that belongs to no single claim are included. It also reads the check of the compiled code for functions that never return, so (b) can now differ from (c). Labels, checks and cost follow a fact into every contract that keeps it. Outcomes and thresholds are unchanged | As above. No pipeline or tool result on any finding existed |

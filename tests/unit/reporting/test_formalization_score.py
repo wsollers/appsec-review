@@ -11,9 +11,11 @@ import pytest
 
 from appsec_review.interchange import GapCode, ProducerStatus
 from appsec_review.lean.determination import vocabulary as V
+from appsec_review.lean.determination.acceptance import undecided as without_answer
 from appsec_review.lean.determination.bundle import save_bundle
 from appsec_review.lean.determination.claims import SourceLocation
 from appsec_review.lean.determination.component import ExternalAssumption
+from appsec_review.lean.determination.dependencies import Grounds
 from appsec_review.lean.determination.identity import Cost, Dependency, OutsideSource
 from appsec_review.lean.determination.model import BoundaryBody, BoundaryFunction, ReturnReason
 from appsec_review.lean.determination.result import ScriptedAnswer
@@ -69,8 +71,10 @@ from tests.unit.lean_determination.examples import (
     finished,
     freeze,
     native,
+    part_checks,
     refuted,
     sha,
+    shared,
 )
 from tests.unit.lean_determination.runs import DONE, Decided, make_run, no_contract
 
@@ -502,7 +506,7 @@ def test_bundle_keeps_a_refused_check_apart_from_missing_evidence() -> None:
 
     def read(result: Any, **checks: Any) -> Answer:
         bundle = replace(whole, results=(result,), statement_checks=target.checks(row, proposition, **checks))
-        return answers_from_parts("list-1", [bundle], LISTED).rows["V-1"]
+        return answers_from_parts("list-1", [[bundle]], LISTED).rows["V-1"]
 
     good = read(made)
     assert (good.outcome, good.statement, good.assumptions, good.problems) == ("refuted", YES, YES, ())
@@ -527,7 +531,7 @@ def refutation(target: Target, *functions: BoundaryFunction, bundled: tuple[Bund
     proposition = freeze(target, row)
     whole = finished(target, (row,), (proposition,), (refuted(target, row, proposition),))
     manifest = replace(whole.manifest, boundary_functions=functions)
-    [found] = answers_from_parts("list-1", [replace(whole, manifest=manifest)], LISTED, bundled).rows.values()
+    [found] = answers_from_parts("list-1", [[replace(whole, manifest=manifest)]], LISTED, bundled).rows.values()
     return found
 
 
@@ -579,7 +583,7 @@ def test_bundle_counts_any_judged_fact_about_callers_and_reads_uncovered_program
     whole = finished(target, (row,), (proposition,), (made,))
     contract = replace(whole.contract, assumptions=tuple(
         replace(item, kind=V.AssumptionKind.ENVIRONMENT) for item in whole.contract.assumptions))
-    [found] = answers_from_parts("list-1", [replace(whole, contract=contract)], LISTED).rows.values()
+    [found] = answers_from_parts("list-1", [[replace(whole, contract=contract)]], LISTED).rows.values()
     assert found.judged_callers and not found.described
 
     unknown = Target(programs=())
@@ -590,7 +594,7 @@ def test_bundle_counts_any_judged_fact_about_callers_and_reads_uncovered_program
     for result, problems in ((made, True), (closed(replace(made, outcome=V.Outcome.UNDECIDED, undecided_reason=reason,
                                                            remaining_effects=())), False)):
         bundle = finished(unknown, (row,), (proposition,), (result,))
-        [found] = answers_from_parts("list-1", [bundle], LISTED).rows.values()
+        [found] = answers_from_parts("list-1", [[bundle]], LISTED).rows.values()
         assert (bool(found.problems), settle(found, unasked=False)) == (problems, "undecided")
     assert found.reason == "callers_not_covered"
 
@@ -601,7 +605,7 @@ def test_bundle_confirmation_from_an_internal_function_does_not_count() -> None:
     proposition = freeze(target, row)
     run = native(level=V.ReproductionLevel.FUNCTION_HARNESS)
     bundle = finished(target, (row,), (proposition,), (confirmed(target, row, proposition, run=run),))
-    found = answers_from_parts("list-1", [bundle], LISTED).rows["V-1"]
+    found = answers_from_parts("list-1", [[bundle]], LISTED).rows["V-1"]
     assert found.started_at == "internal"
     assert ["calling a function of the target directly" in item for item in found.problems] == [True]
     assert settle(found, unasked=True) == "undecided"
@@ -622,7 +626,7 @@ def test_bundle_confirmation_needs_the_input_limits_and_what_the_run_set_up(
     made = confirmed(target, row, proposition, run=native(setup=setup), state=target.checked(row, proposition, **answers))
     bundle = replace(finished(target, (row,), (proposition,), (confirmed(target, row, proposition),)),
                      results=(made,), statement_checks=target.checks(row, proposition, **answers))
-    found = answers_from_parts("list-1", [bundle], LISTED).rows["V-1"]
+    found = answers_from_parts("list-1", [[bundle]], LISTED).rows["V-1"]
     assert (found.started_at, found.problems, found.stale_check) == ("entry", (), False)
     assert (found.input_limits, found.setup) == read
     assert settle(found, unasked=False) == counts_as
@@ -633,7 +637,7 @@ def test_bundle_refutation_that_rests_on_a_proved_fact_is_read_without_problems(
     row = claim(target)
     proposition = freeze(target, row)
     whole = finished(target, (row,), (proposition,), (refuted(target, row, proposition),))
-    found = answers_from_parts("list-1", [whole], LISTED).rows["V-1"]
+    found = answers_from_parts("list-1", [[whole]], LISTED).rows["V-1"]
     assert (found.outcome, found.assumptions, found.problems, found.judged_callers) == ("refuted", YES, (), True)
 
 
@@ -644,7 +648,7 @@ def test_bundle_shows_a_duty_that_may_be_object_state_as_an_unsupported_assumpti
     made = refuted(target, row, proposition, state=target.checked(row, proposition, kind=NO))
     bundle = replace(finished(target, (row,), (proposition,), (refuted(target, row, proposition),)),
                      results=(made,), statement_checks=target.checks(row, proposition, kind=NO))
-    found = answers_from_parts("list-1", [bundle], LISTED).rows["V-1"]
+    found = answers_from_parts("list-1", [[bundle]], LISTED).rows["V-1"]
     assert (found.statement, found.assumptions, found.problems) == (YES, NO, ())
     assert settle(found, unasked=False) == "undecided"
 
@@ -661,7 +665,7 @@ def test_bundle_counts_an_impossible_answer_from_outside_against_the_setup() -> 
                      state=replace(target.state, checks=index_checks(checks)))
     bundle = replace(finished(target, (row,), (proposition,), (confirmed(target, row, proposition),)),
                      results=(made,), statement_checks=checks)
-    found = answers_from_parts("list-1", [bundle], LISTED).rows["V-1"]
+    found = answers_from_parts("list-1", [[bundle]], LISTED).rows["V-1"]
     assert (found.input_limits, found.setup, found.problems) == (YES, NO, ())
     assert settle(found, unasked=False) == "undecided"
 
@@ -672,23 +676,53 @@ def test_bundle_shares_the_cost_of_an_assumption_between_its_findings() -> None:
     propositions = tuple(freeze(target, row) for row in claims)
     bundle = finished(target, claims, propositions, tuple(
         refuted(target, row, statement) for row, statement in zip(claims, propositions, strict=True)))
-    shared = RoundItem(V.ItemKind.ASSUMPTION, "caller-length", V.Disposition.GENERATED, "New.", (), None, None, None,
+    common = RoundItem(V.ItemKind.ASSUMPTION, "caller-length", V.Disposition.GENERATED, "New.", (), None, None, None,
                        None, Cost(wall_ms=20, cost_microusd=0))
-    built = replace(shared, kind=V.ItemKind.MODEL, subject="parse", cost=Cost(wall_ms=500, cost_microusd=0))
-    bundle = replace(bundle, record=replace(bundle.record, items=(*bundle.record.items, shared, built)))
-    found = answers_from_parts("list-1", [bundle], LISTED)
+    built = replace(common, kind=V.ItemKind.MODEL, subject="parse", cost=Cost(wall_ms=500, cost_microusd=0))
+    bundle = replace(bundle, record=replace(bundle.record, items=(*bundle.record.items, common, built)))
+    found = answers_from_parts("list-1", [[bundle]], LISTED)
     assert [row.cost.wall_ms for row in found.rows.values()] == [100, 100]
     assert found.total is not None and found.build is not None
     assert (found.total.wall_ms, found.build.wall_ms) == (200, 500)
+
+
+def test_bundle_follows_a_fact_into_the_other_contract_that_keeps_it() -> None:
+    """The buffer's own contract proves part of the fact, with an assumption about a library."""
+    target = shared(buffers={"generated": (("buffer_add", outside_fact("gone")),)})
+    row, other = claim(target), claim(target, claim_id="V-2", source_finding_id="V-2", title="Another read")
+    proposition = freeze(target, row)
+    state = target.checked(row, proposition)
+    part, = Grounds.of(proposition, state).parts
+    answers = part_checks(part)
+    refused = tuple(closed(replace(item, answer=NO)) if item.subject_id == "external:gone" else item for item in answers)
+    theirs = finished(target.beside[0], (other,), (), (
+        without_answer(other, V.UndecidedReason.TOOL_FAILURE, "The prover stopped."),))
+    proof = theirs.fact_proofs[0]
+    work = RoundItem(V.ItemKind.FACT, "buffer-count", V.Disposition.GENERATED, "New.", (), None, proof.ref, None,
+                     None, Cost(wall_ms=20, cost_microusd=0))
+    theirs = replace(theirs, record=replace(theirs.record, items=(*theirs.record.items, work)))
+
+    def read(checks: tuple[Any, ...], *, alone: bool = False) -> Answer:
+        against = replace(state, others={"buffers": replace(state.others["buffers"], checks=index_checks(checks))})
+        ours = finished(target, (row,), (proposition,), (refuted(target, row, proposition, state=against),))
+        return answers_from_parts("list-1", [[ours] if alone else [ours, replace(theirs, statement_checks=checks)]],
+                                  LISTED).rows["V-1"]
+
+    found = read(answers)
+    assert (found.problems, found.assumptions, found.third_party) == ((), YES, ("Packet library",))
+    assert found.cost.wall_ms == 90 + 20
+    unsupported = read(refused)
+    assert (unsupported.problems, unsupported.assumptions) == ((), NO)
+    assert read(answers, alone=True).problems
 
 
 def test_two_components_that_contradict_each_other_settle_nothing() -> None:
     target = Target()
     row = claim(target)
     proposition = freeze(target, row)
-    bundles = [finished(target, (row,), (proposition,), (made,)) for made in (
+    runs = [[finished(target, (row,), (proposition,), (made,))] for made in (
         confirmed(target, row, proposition), refuted(target, row, proposition))]
-    found = answers_from_parts("list-1", bundles, LISTED).rows["V-1"]
+    found = answers_from_parts("list-1", runs, LISTED).rows["V-1"]
     assert found.outcome == "refuted" and settle(found, unasked=True) == "undecided"
     assert wrongly_dismissed(case(pipeline=found), "pipeline")
 
