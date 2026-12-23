@@ -111,10 +111,11 @@ def endCatch (s : Site) (own : Release := fun _ => none) : M Unit := do
       fun m => .ok () { m with caught := rest }
       if c.rethrown then pure () else destroy c.p s own
 
-/-- `__cxa_rethrow`: throw the exception that is being handled again. -/
+/-- `__cxa_rethrow`: throw the exception that is being handled again. Without one the program would end, but
+a caller that the model does not cover may be handling one. -/
 def rethrow (s : Site) : M α := fun m =>
   match m.caught with
-  | [] => .aborted "std::terminate" m
+  | [] => .stuck "`throw;` while the model knows of no exception that is being handled" s
   | c :: rest =>
     if c.rethrown then .stuck "rethrowing an exception that is already leaving its handler" s
     else .threw c.p { m with caught := { c with rethrown := true } :: rest }

@@ -74,6 +74,7 @@ Some exceptions end the model as `stuck`, which decides nothing:
 - one that comes from outside the model, unless it has a class of the standard library;
 - one whose class has several bases or a virtual one, when a handler for another class has to be decided;
 - one whose destructor has no model, when its last handler ends;
+- `throw;` when only a caller can have a handler, as in a function that sorts exceptions for its callers;
 - one that the standard library throws, when a handler reads its text.
 
 ### Numbers with a fraction, atomic accesses and printed text

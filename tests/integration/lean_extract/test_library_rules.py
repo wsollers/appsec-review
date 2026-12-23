@@ -171,7 +171,8 @@ def hi : Mem := mem [text [104, 105, 0]]
 -- A handler inside a handler ends first.
 #guard after (handle raising (fun _ => do swallow raising; Exn.endCatch at') hi) == ([true, false, false, false, false], 0)
 #guard after (handle raising (fun _ => swallow raising) hi) == ([true, true, true, false, false], 1)
-#guard says "aborted" (Exn.rethrow (α := Unit) at' hi) && says "stuck" (Exn.endCatch at' (fun _ => none) hi)
+-- Without a handler in the model, a caller may have one.
+#guard says "stuck" (Exn.rethrow (α := Unit) at' hi) && says "stuck" (Exn.endCatch at' (fun _ => none) hi)
 #guard says "stuck" (Exn.beginCatch (P 0) at' hi)
 -- A destructor without a rule is not skipped. A text is read to its end.
 #guard says "stuck" (swallow (raisingOf (P 0) "_ZN1AD1Ev") hi)
