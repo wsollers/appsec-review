@@ -4192,7 +4192,7 @@ FINAL_REPORT_LEAN_COVERAGE = Artifact(
     authority='producer_evidence',
     sensitivity='internal',
     store='retrieval',
-    query_route=None,
+    query_route='none (the operator reads this file in the finished run)',
     description='Totals and gaps of the Lean coverage index, and which jobs asked for it without permission. No job reads it and no export has it.',
 )
 
@@ -4225,7 +4225,7 @@ DETAILED_REPORT_LEAN_COVERAGE = Artifact(
     authority='producer_evidence',
     sensitivity='internal',
     store='retrieval',
-    query_route=None,
+    query_route='none (the operator reads this file in the finished run)',
     description='What the Lean coverage index has on the functions of each reported finding. No job reads it and no export has it.',
 )
 

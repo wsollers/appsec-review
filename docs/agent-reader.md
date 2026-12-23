@@ -3,7 +3,7 @@ title: "Agent navigation"
 kind: "process"
 subsystem: "testing and operations"
 status: "current"
-jobs: ["job_binary_evidence_indexing", "job_code_graph_index", "job_final_publication_gate", "job_final_report_publication", "job_independent_review_club", "job_lean_claim_intake", "job_lean_determination", "job_lean_finding_verification", "job_lean_formalization", "job_lean_proposition_freeze", "job_lean_statement_check", "job_poc_generation", "job_sanitizer_build", "job_svf_alias_analysis", "job_target_acquisition"]
+jobs: ["job_binary_evidence_indexing", "job_code_graph_index", "job_final_publication_gate", "job_final_report_publication", "job_independent_review_club", "job_lean_claim_intake", "job_lean_coverage_indexing", "job_lean_determination", "job_lean_finding_verification", "job_lean_formalization", "job_lean_proposition_freeze", "job_lean_statement_check", "job_poc_generation", "job_sanitizer_build", "job_svf_alias_analysis", "job_target_acquisition"]
 last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 # Agent navigation
@@ -80,6 +80,8 @@ Relevant bounded procedures and design references:
   that each Lean statement says what its finding claims, and the `appsec-review lean check-statement` command.
 - [`operations/job_lean_determination.md`](operations/job_lean_determination.md) — how each claim is refuted,
   confirmed or left undecided, what the proof writer may see, and where the time and cost of each claim are recorded.
+- [`operations/job_lean_coverage_indexing.md`](operations/job_lean_coverage_indexing.md) — looking up what Lean
+  covers in a finished run and what the shipped programs contain, and who may not read it.
 - [`operations/independent-review-club.md`](operations/independent-review-club.md) — `job_independent_review_club` configuration, profile parity, read-only CLI inspection and telemetry; design in [`architecture/independent-review-club.md`](architecture/independent-review-club.md).
 - [`operations/inference-security-review.md`](operations/inference-security-review.md) — model selection and upgrade, local capacity overlay, and outcomes for the inference security review; design in [`architecture/inference-security-review.md`](architecture/inference-security-review.md).
 - [`operations/lead-severity-triage.md`](operations/lead-severity-triage.md) — deterministic-first severity ordering for scanner leads that reported no severity, its bounded Haiku fallback, audit artifact, and recovery.
