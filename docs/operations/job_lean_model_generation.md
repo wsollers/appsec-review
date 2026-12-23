@@ -591,13 +591,20 @@ it calls. While the list is not empty, no out-of-bounds finding about the functi
 | Access | Not in the list if |
 | --- | --- |
 | `memcpy`, `memcmp` and other library functions with a length, called through a wrapper such as `mem_copy(to, from, n)` | The caller passes an array member itself: the model then takes its size along and reports a longer access as `subobjectOob`. Or the length that the caller passes is constant or bounded, and fits. |
+| The last member of a class that a parameter of the function points to, such as `name` in `rename(Row *row, unsigned i)` | The member ends exactly where the class ends. A proof also covers memory in which only this one object exists, and there the end of the member is the end of the memory. The same goes for a first member and an access before it. |
 | Call through a pointer that gets a part of an object | No function with an assumption and no library rule has the type of the call. A modeled function behind the pointer has a list of its own. Any other address ends in a call without an assumption, about which nothing can be proved. |
+
+The third row holds only while the contract says nothing about bytes outside that one object. So `own_objects`
+in the manifest names each such parameter with the size of its class. If the contract does describe other bytes there, or
+an amount that is not known, no out-of-bounds finding about the function can be refuted either.
 
 These stay in the list even if they are fine:
 
 - a length that may be negative, because it becomes huge as an unsigned number
 - a pointer that was moved before it was passed on, or that points to a member that is no array, if the length is
   not known
+- the last member of a class if padding follows it, because a derived class may use the padding
+- a member of a parameter of a *called* function, because its caller may pass a part of a larger object
 - anything passed on inside functions that call each other in a circle
 
 `uses_stored_pointers` says whether the function, or anything it calls, uses memory through a pointer that it reads
