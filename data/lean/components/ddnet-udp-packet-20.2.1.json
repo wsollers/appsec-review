@@ -1,0 +1,3393 @@
+{
+  "schema": "appsec-review/lean-component-contract/1",
+  "contract_id": "ddnet-udp.packet",
+  "title": "DDNet 20.2.1 UDP stack: packets, chunks, Huffman coding and the token cache",
+  "snapshot": {
+    "target": "ddnet",
+    "snapshot_id": "20.2.1",
+    "content_algorithm": null,
+    "content_sha256": null,
+    "git_sha": "176fc2f9ab85ace703c6ec10da0249b01995ba94"
+  },
+  "build_profile": "linux-x86_64-clang18-relwithdebinfo-server",
+  "functions": [
+    {
+      "function_id": "CompareNodesByFrequencyDesc:2fec127adf",
+      "role": "internal",
+      "qualified_name": "CompareNodesByFrequencyDesc",
+      "linkage_name": "_ZL27CompareNodesByFrequencyDescPK21CHuffmanConstructNodeS1_",
+      "unit": "src/engine/shared/huffman.cpp",
+      "source_path": "src/engine/shared/huffman.cpp",
+      "start_line": 33,
+      "end_line": 35,
+      "preconditions": [
+        {
+          "precondition_id": "nodes",
+          "statement": "`pNode1` and `pNode2` point to live, aligned nodes whose frequencies are initialized.",
+          "lean_expr": "readable(pNode1, 8) ∧ aligned(pNode1, 4) ∧ initialized(pNode1 + 4, 4) ∧ readable(pNode2, 8) ∧ aligned(pNode2, 4) ∧ initialized(pNode2 + 4, 4)",
+          "assumption_ids": [
+            "SORTED-NODES"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CHuffman.SetBitsRecursive:1c6374a6a3",
+      "role": "internal",
+      "qualified_name": "CHuffman::SetBitsRecursive",
+      "linkage_name": "_ZN8CHuffman16SetBitsRecursiveEPNS_5CNodeEij",
+      "unit": null,
+      "source_path": "src/engine/shared/huffman.cpp",
+      "start_line": 38,
+      "end_line": 50,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 16412 live bytes, aligned to 8.",
+          "lean_expr": "writable(this_, 16412) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CHuffman"
+          ]
+        },
+        {
+          "precondition_id": "node",
+          "statement": "`pNode` is aligned and one of the 513 nodes of this coder. All nodes are initialized, and `Depth` is not negative.",
+          "lean_expr": "0 ≤ distance(this_ + 0, pNode) ∧ distance(this_ + 0, pNode) ≤ 512 * 16 ∧ aligned(pNode, 4) ∧ initialized(this_ + 0, 513 * 16) ∧ 0 ≤ Depth.toInt",
+          "assumption_ids": [
+            "HUFFMAN-NODE"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CHuffman.ConstructTree:4243f19c73",
+      "role": "internal",
+      "qualified_name": "CHuffman::ConstructTree",
+      "linkage_name": "_ZN8CHuffman13ConstructTreeEPKj",
+      "unit": null,
+      "source_path": "src/engine/shared/huffman.cpp",
+      "start_line": 52,
+      "end_line": 93,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 16412 live bytes, aligned to 8.",
+          "lean_expr": "writable(this_, 16412) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CHuffman"
+          ]
+        },
+        {
+          "precondition_id": "frequencies",
+          "statement": "`pFrequencies` points to 257 initialized, aligned integers that are not part of the coder. All nodes are initialized.",
+          "lean_expr": "plain(pFrequencies, 257 * 4) ∧ aligned(pFrequencies, 4) ∧ separate(this_, 16416, pFrequencies, 257 * 4) ∧ initialized(this_ + 0, 513 * 16)",
+          "assumption_ids": [
+            "HUFFMAN-FREQUENCIES"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CHuffman.Init:dd6b8a581d",
+      "role": "internal",
+      "qualified_name": "CHuffman::Init",
+      "linkage_name": "_ZN8CHuffman4InitEv",
+      "unit": null,
+      "source_path": "src/engine/shared/huffman.cpp",
+      "start_line": 95,
+      "end_line": 127,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 16412 live bytes, aligned to 8.",
+          "lean_expr": "writable(this_, 16412) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CHuffman"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CHuffman.Compress:1c679603ed",
+      "role": "internal",
+      "qualified_name": "CHuffman::Compress",
+      "linkage_name": "_ZNK8CHuffman8CompressEPKviPvi",
+      "unit": null,
+      "source_path": "src/engine/shared/huffman.cpp",
+      "start_line": 130,
+      "end_line": 222,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 16412 live bytes, aligned to 8.",
+          "lean_expr": "readable(this_, 16412) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CHuffman"
+          ]
+        },
+        {
+          "precondition_id": "buffers",
+          "statement": "`pInput` points to `InputSize` initialized bytes with any values, from 0 to 65536. `pOutput` points to `OutputSize` writable bytes, from 1 to 65536. The two do not overlap, and neither is part of the coder.",
+          "lean_expr": "InputSize.toInt ≤ 65536 ∧ plain(pInput, InputSize.toInt) ∧ 0 < OutputSize.toInt ∧ OutputSize.toInt ≤ 65536 ∧ writable(pOutput, OutputSize.toInt) ∧ separate(pInput, InputSize.toInt, pOutput, OutputSize.toInt) ∧ separate(this_, 16416, pInput, InputSize.toInt) ∧ separate(this_, 16416, pOutput, OutputSize.toInt)",
+          "assumption_ids": [
+            "HUFFMAN-BUFFERS"
+          ]
+        },
+        {
+          "precondition_id": "tables",
+          "statement": "Init was called, so the nodes, the lookup table and the start node are initialized.",
+          "lean_expr": "initialized(this_ + 0, 513 * 16) ∧ initialized(this_ + 8208, 1024 * 8) ∧ initialized(this_ + 16400, 8)",
+          "assumption_ids": [
+            "HUFFMAN-INIT"
+          ]
+        },
+        {
+          "precondition_id": "start",
+          "statement": "The start node is aligned and one of the 513 nodes of this coder.",
+          "lean_expr": "0 ≤ distance(this_ + 0, ptr(this_ + 16400)) ∧ distance(this_ + 0, ptr(this_ + 16400)) ≤ 512 * 16 ∧ aligned(ptr(this_ + 16400), 4)",
+          "assumption_ids": [
+            "HUFFMAN-START"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CHuffman.Decompress:7cfa02ae1c",
+      "role": "internal",
+      "qualified_name": "CHuffman::Decompress",
+      "linkage_name": "_ZNK8CHuffman10DecompressEPKviPvi",
+      "unit": null,
+      "source_path": "src/engine/shared/huffman.cpp",
+      "start_line": 225,
+      "end_line": 315,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 16412 live bytes, aligned to 8.",
+          "lean_expr": "readable(this_, 16412) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CHuffman"
+          ]
+        },
+        {
+          "precondition_id": "buffers",
+          "statement": "`pInput` points to `InputSize` initialized bytes with any values, from 0 to 65536. `pOutput` points to `OutputSize` writable bytes, from 1 to 65536. The two do not overlap, and neither is part of the coder.",
+          "lean_expr": "InputSize.toInt ≤ 65536 ∧ plain(pInput, InputSize.toInt) ∧ 0 < OutputSize.toInt ∧ OutputSize.toInt ≤ 65536 ∧ writable(pOutput, OutputSize.toInt) ∧ separate(pInput, InputSize.toInt, pOutput, OutputSize.toInt) ∧ separate(this_, 16416, pInput, InputSize.toInt) ∧ separate(this_, 16416, pOutput, OutputSize.toInt)",
+          "assumption_ids": [
+            "HUFFMAN-BUFFERS"
+          ]
+        },
+        {
+          "precondition_id": "tables",
+          "statement": "Init was called, so the nodes, the lookup table and the start node are initialized.",
+          "lean_expr": "initialized(this_ + 0, 513 * 16) ∧ initialized(this_ + 8208, 1024 * 8) ∧ initialized(this_ + 16400, 8)",
+          "assumption_ids": [
+            "HUFFMAN-INIT"
+          ]
+        },
+        {
+          "precondition_id": "start",
+          "statement": "The start node is aligned and one of the 513 nodes of this coder.",
+          "lean_expr": "0 ≤ distance(this_ + 0, ptr(this_ + 16400)) ∧ distance(this_ + 0, ptr(this_ + 16400)) ≤ 512 * 16 ∧ aligned(ptr(this_ + 16400), 4)",
+          "assumption_ids": [
+            "HUFFMAN-START"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "ToSecurityToken:bdb5fa7334",
+      "role": "internal",
+      "qualified_name": "ToSecurityToken",
+      "linkage_name": "_Z15ToSecurityTokenPKh",
+      "unit": null,
+      "source_path": "src/engine/shared/network.cpp",
+      "start_line": 21,
+      "end_line": 23,
+      "preconditions": [
+        {
+          "precondition_id": "bytes",
+          "statement": "`pData` points to four initialized bytes with any values.",
+          "lean_expr": "plain(pData, 4)",
+          "assumption_ids": [
+            "TOKEN-BYTES"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "WriteSecurityToken:cb91b257e9",
+      "role": "internal",
+      "qualified_name": "WriteSecurityToken",
+      "linkage_name": "_Z18WriteSecurityTokenPhi",
+      "unit": null,
+      "source_path": "src/engine/shared/network.cpp",
+      "start_line": 26,
+      "end_line": 29,
+      "preconditions": [
+        {
+          "precondition_id": "room",
+          "statement": "`pData` points to four writable bytes.",
+          "lean_expr": "writable(pData, 4)",
+          "assumption_ids": [
+            "TOKEN-ROOM"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CNetChunk.AssertSizeSanity:c4b95a2068",
+      "role": "entry",
+      "qualified_name": "CNetChunk::AssertSizeSanity",
+      "linkage_name": "_ZNK9CNetChunk16AssertSizeSanityEv",
+      "unit": null,
+      "source_path": "src/engine/shared/network.cpp",
+      "start_line": 31,
+      "end_line": 41,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 56 live bytes, aligned to 8.",
+          "lean_expr": "readable(this_, 56) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CNetChunk"
+          ]
+        },
+        {
+          "precondition_id": "fields",
+          "statement": "The flags and the size of the chunk are initialized, and the size is not negative.",
+          "lean_expr": "initialized(this_ + 28, 4) ∧ initialized(this_ + 32, 4) ∧ 0 ≤ i32(this_ + 32)",
+          "assumption_ids": [
+            "CHUNK-FIELDS",
+            "NO-ANTIBOT-CHUNKS"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CPacketChunkUnpacker.FeedPacket:008bd2bcd3",
+      "role": "entry",
+      "qualified_name": "CPacketChunkUnpacker::FeedPacket",
+      "linkage_name": "_ZN20CPacketChunkUnpacker10FeedPacketERK7NETADDRRK19CNetPacketConstructP14CNetConnectioni",
+      "unit": null,
+      "source_path": "src/engine/shared/network.cpp",
+      "start_line": 43,
+      "end_line": 55,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 1472 live bytes, aligned to 8.",
+          "lean_expr": "writable(this_, 1472) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CPacketChunkUnpacker"
+          ]
+        },
+        {
+          "precondition_id": "reference-Addr",
+          "statement": "`Addr` refers to 24 live bytes, aligned to 4.",
+          "lean_expr": "readable(Addr, 24) ∧ aligned(Addr, 4)",
+          "assumption_ids": [
+            "REFERENCE-Addr-24"
+          ]
+        },
+        {
+          "precondition_id": "reference-Packet",
+          "statement": "`Packet` refers to 1420 live bytes, aligned to 4.",
+          "lean_expr": "readable(Packet, 1420) ∧ aligned(Packet, 4)",
+          "assumption_ids": [
+            "REFERENCE-Packet-1420"
+          ]
+        },
+        {
+          "precondition_id": "empty",
+          "statement": "The unpacker holds no packet.",
+          "lean_expr": "initialized(this_ + 0, 1) ∧ u8(this_) = 0",
+          "assumption_ids": [
+            "FEED-ORDER"
+          ]
+        },
+        {
+          "precondition_id": "packet",
+          "statement": "`Packet` belongs to a connection, is not a control packet and has at least one chunk. It has 1 to 1397 initialized bytes of data with any values and is not part of the unpacker.",
+          "lean_expr": "plain(Packet + 16, i32(Packet + 12)) ∧ i32(Packet + 12) ≤ 1397 ∧ 0 ≤ i32(Packet + 4) ∧ i32(Packet + 4) ≤ 1023 ∧ 0 ≤ i32(Packet + 8) ∧ i32(Packet + 8) ≤ 255 ∧ ((i32(Packet) = 4 ∨ i32(Packet) = 20) ∧ i32(Packet + 8) = 0 ∧ 0 < i32(Packet + 12) ∨ (i32(Packet) = 0 ∨ i32(Packet) = 32) ∧ 0 < i32(Packet + 8) ∨ i32(Packet) = 16 ∨ i32(Packet) = 48) ∧ i32(Packet) ≠ 4 ∧ i32(Packet) ≠ 20 ∧ 0 < i32(Packet + 8) ∧ 0 < i32(Packet + 12) ∧ separate(this_, 1472, Packet, 1420)",
+          "assumption_ids": [
+            "FEED-PACKET"
+          ]
+        },
+        {
+          "precondition_id": "connection",
+          "statement": "`pConnection` points to a live, writable, aligned connection that is not part of the unpacker.",
+          "lean_expr": "writable(pConnection, 35152) ∧ aligned(pConnection, 8) ∧ separate(this_, 1472, pConnection, 35152)",
+          "assumption_ids": [
+            "FEED-CONNECTION"
+          ]
+        },
+        {
+          "precondition_id": "address",
+          "statement": "The type, the IP address and the port of `Addr` are initialized. `Addr` is not part of the unpacker.",
+          "lean_expr": "plain(Addr, 20 + 2) ∧ separate(this_, 1472, Addr, 24)",
+          "assumption_ids": [
+            "FEED-ADDRESS"
+          ]
+        },
+        {
+          "precondition_id": "client",
+          "statement": "`ClientId` is from 0 to 127.",
+          "lean_expr": "0 ≤ ClientId.toInt ∧ ClientId.toInt ≤ 127",
+          "assumption_ids": [
+            "FEED-CLIENT"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CPacketChunkUnpacker.UnpackNextChunk:48dca21b34",
+      "role": "entry",
+      "qualified_name": "CPacketChunkUnpacker::UnpackNextChunk",
+      "linkage_name": "_ZN20CPacketChunkUnpacker15UnpackNextChunkEP9CNetChunk",
+      "unit": null,
+      "source_path": "src/engine/shared/network.cpp",
+      "start_line": 57,
+      "end_line": 127,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 1472 live bytes, aligned to 8.",
+          "lean_expr": "writable(this_, 1472) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CPacketChunkUnpacker"
+          ]
+        },
+        {
+          "precondition_id": "stored",
+          "statement": "The unpacker holds no packet, or it holds one that belongs to a connection, is not a control packet and has 1 to 255 chunks and 1 to 1397 initialized bytes with any values. The number of chunks taken is between 0 and the number in the packet, the offset is between 0 and the size of the data, the address is set, and the client ID is from 0 to 127.",
+          "lean_expr": "initialized(this_ + 0, 1) ∧ u8(this_) ≤ 1 ∧ (u8(this_) = 1 → plain(this_ + 68, i32(this_ + 64)) ∧ 0 < i32(this_ + 64) ∧ i32(this_ + 64) ≤ 1397 ∧ 0 < i32(this_ + 60) ∧ i32(this_ + 60) ≤ 255 ∧ (i32(this_ + 52) = 0 ∨ i32(this_ + 52) = 16 ∨ i32(this_ + 52) = 32 ∨ i32(this_ + 52) = 48) ∧ 0 ≤ i32(this_ + 40) ∧ i32(this_ + 40) ≤ i32(this_ + 60) ∧ 0 ≤ i32(this_ + 44) ∧ i32(this_ + 44) ≤ i32(this_ + 64) ∧ plain(this_ + 4, 20 + 2) ∧ 0 ≤ i32(this_ + 48) ∧ i32(this_ + 48) ≤ 127)",
+          "assumption_ids": [
+            "UNPACKER-PACKET"
+          ]
+        },
+        {
+          "precondition_id": "connection",
+          "statement": "If the unpacker holds a packet, its connection is alive, writable, aligned and not part of the unpacker. The connection's acknowledged sequence number, version flag and packet flags are set.",
+          "lean_expr": "u8(this_) = 1 → writable(ptr(this_ + 32), 35152) ∧ aligned(ptr(this_ + 32), 8) ∧ separate(this_, 1472, ptr(this_ + 32), 35152) ∧ initialized(ptr(this_ + 32) + 6, 2) ∧ initialized(ptr(this_ + 32) + 35146, 1) ∧ u8(ptr(this_ + 32) + 35146) ≤ 1 ∧ initialized(ptr(this_ + 32) + 33164, 4)",
+          "assumption_ids": [
+            "CHUNK-CONNECTION"
+          ]
+        },
+        {
+          "precondition_id": "acknowledged",
+          "statement": "If the unpacker holds a packet, the sequence number that its connection acknowledged last is from 0 to 1023.",
+          "lean_expr": "u8(this_) = 1 → u16(ptr(this_ + 32) + 6) ≤ 1023",
+          "assumption_ids": [
+            "CONNECTION-ACK"
+          ]
+        },
+        {
+          "precondition_id": "result",
+          "statement": "`pChunk` points to a writable, aligned chunk object that is not part of the unpacker or of its connection.",
+          "lean_expr": "writable(pChunk, 56) ∧ aligned(pChunk, 8) ∧ separate(this_, 1472, pChunk, 56) ∧ (u8(this_) = 1 → separate(ptr(this_ + 32), 35152, pChunk, 56))",
+          "assumption_ids": [
+            "CHUNK-RESULT"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CPacketChunkUnpacker.Reset:c14b50a24e",
+      "role": "internal",
+      "qualified_name": "CPacketChunkUnpacker::Reset",
+      "linkage_name": "_ZN20CPacketChunkUnpacker5ResetEv",
+      "unit": null,
+      "source_path": "src/engine/shared/network.cpp",
+      "start_line": 129,
+      "end_line": 132,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 1472 live bytes, aligned to 8.",
+          "lean_expr": "writable(this_, 1472) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CPacketChunkUnpacker"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CNetBase.IsValidConnectionOrientedPacket:66725b1484",
+      "role": "internal",
+      "qualified_name": "CNetBase::IsValidConnectionOrientedPacket",
+      "linkage_name": "_ZN8CNetBase31IsValidConnectionOrientedPacketEPK19CNetPacketConstruct",
+      "unit": null,
+      "source_path": "src/engine/shared/network.cpp",
+      "start_line": 134,
+      "end_line": 155,
+      "preconditions": [
+        {
+          "precondition_id": "packet",
+          "statement": "`pPacket` points to an aligned packet whose first four fields are initialized.",
+          "lean_expr": "plain(pPacket, 16) ∧ aligned(pPacket, 4)",
+          "assumption_ids": [
+            "CHECKED-PACKET"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CNetBase.SendPacketConnless:70cc5330fd",
+      "role": "entry",
+      "qualified_name": "CNetBase::SendPacketConnless",
+      "linkage_name": "_ZN8CNetBase18SendPacketConnlessEP18NETSOCKET_INTERNALP7NETADDRPKvibPh",
+      "unit": null,
+      "source_path": "src/engine/shared/network.cpp",
+      "start_line": 159,
+      "end_line": 177,
+      "preconditions": [
+        {
+          "precondition_id": "socket",
+          "statement": "`Socket` points to a live socket object.",
+          "lean_expr": "writable(Socket, 1)",
+          "assumption_ids": [
+            "SEND-SOCKET"
+          ]
+        },
+        {
+          "precondition_id": "address",
+          "statement": "`pAddr` points to an address whose type, IP address and port are initialized.",
+          "lean_expr": "plain(pAddr, 20 + 2)",
+          "assumption_ids": [
+            "SEND-ADDRESS"
+          ]
+        },
+        {
+          "precondition_id": "data",
+          "statement": "`pData` points to `DataSize` initialized bytes with any values, from 0 to 1394.",
+          "lean_expr": "DataSize.toInt ≤ 1394 ∧ plain(pData, DataSize.toInt)",
+          "assumption_ids": [
+            "CONNLESS-DATA"
+          ]
+        },
+        {
+          "precondition_id": "extra",
+          "statement": "If `Extended` is true, `aExtra` points to four initialized bytes with any values.",
+          "lean_expr": "Extended → plain(aExtra, 4)",
+          "assumption_ids": [
+            "CONNLESS-EXTRA"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CNetBase.SendPacketConnlessWithToken7:4f3ea05e14",
+      "role": "entry",
+      "qualified_name": "CNetBase::SendPacketConnlessWithToken7",
+      "linkage_name": "_ZN8CNetBase28SendPacketConnlessWithToken7EP18NETSOCKET_INTERNALP7NETADDRPKviii",
+      "unit": null,
+      "source_path": "src/engine/shared/network.cpp",
+      "start_line": 179,
+      "end_line": 191,
+      "preconditions": [
+        {
+          "precondition_id": "socket",
+          "statement": "`Socket` points to a live socket object.",
+          "lean_expr": "writable(Socket, 1)",
+          "assumption_ids": [
+            "SEND-SOCKET"
+          ]
+        },
+        {
+          "precondition_id": "address",
+          "statement": "`pAddr` points to an address whose type, IP address and port are initialized.",
+          "lean_expr": "plain(pAddr, 20 + 2)",
+          "assumption_ids": [
+            "SEND-ADDRESS"
+          ]
+        },
+        {
+          "precondition_id": "data",
+          "statement": "`pData` points to `DataSize` initialized bytes with any values, from 0 to 1391.",
+          "lean_expr": "DataSize.toInt ≤ 1391 ∧ plain(pData, DataSize.toInt)",
+          "assumption_ids": [
+            "TOKEN7-DATA"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CNetBase.SendPacket:828bfabf1f",
+      "role": "entry",
+      "qualified_name": "CNetBase::SendPacket",
+      "linkage_name": "_ZN8CNetBase10SendPacketEP18NETSOCKET_INTERNALP7NETADDRP19CNetPacketConstructib",
+      "unit": null,
+      "source_path": "src/engine/shared/network.cpp",
+      "start_line": 193,
+      "end_line": 270,
+      "preconditions": [
+        {
+          "precondition_id": "socket",
+          "statement": "`Socket` points to a live socket object.",
+          "lean_expr": "writable(Socket, 1)",
+          "assumption_ids": [
+            "SEND-SOCKET"
+          ]
+        },
+        {
+          "precondition_id": "address",
+          "statement": "`pAddr` points to an address whose type, IP address and port are initialized.",
+          "lean_expr": "plain(pAddr, 20 + 2)",
+          "assumption_ids": [
+            "SEND-ADDRESS"
+          ]
+        },
+        {
+          "precondition_id": "packet",
+          "statement": "`pPacket` points to a writable, aligned packet with 0 to 1393 initialized bytes of data and an acknowledged sequence number from 0 to 1023. Its flags are 4 (control) with data and no chunks, 0 with 1 to 255 chunks, or 16 (resend) with at most 255 chunks. The address and the socket are not part of it.",
+          "lean_expr": "writable(pPacket, 1420) ∧ aligned(pPacket, 4) ∧ plain(pPacket + 16, i32(pPacket + 12)) ∧ i32(pPacket + 12) ≤ 1393 ∧ 0 ≤ i32(pPacket + 4) ∧ i32(pPacket + 4) ≤ 1023 ∧ (i32(pPacket) = 4 ∧ i32(pPacket + 8) = 0 ∧ 0 < i32(pPacket + 12) ∨ i32(pPacket) = 0 ∧ 0 < i32(pPacket + 8) ∧ i32(pPacket + 8) ≤ 255 ∨ i32(pPacket) = 16 ∧ 0 ≤ i32(pPacket + 8) ∧ i32(pPacket + 8) ≤ 255) ∧ separate(pPacket, 1420, pAddr, 24) ∧ separate(pPacket, 1420, Socket, 1)",
+          "assumption_ids": [
+            "SENT-PACKET",
+            "NO-ANTIBOT-PACKETS"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CNetBase.UnpackPacketFlags:746b71403e",
+      "role": "entry",
+      "qualified_name": "CNetBase::UnpackPacketFlags",
+      "linkage_name": "_ZN8CNetBase17UnpackPacketFlagsEPhi",
+      "unit": null,
+      "source_path": "src/engine/shared/network.cpp",
+      "start_line": 272,
+      "end_line": 279,
+      "preconditions": [
+        {
+          "precondition_id": "datagram",
+          "statement": "`pBuffer` points to `Size` initialized bytes with any values, at least 1 and at most 1400.",
+          "lean_expr": "1 ≤ Size.toInt ∧ Size.toInt ≤ 1400 ∧ plain(pBuffer, Size.toInt)",
+          "assumption_ids": [
+            "DATAGRAM"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CNetBase.UnpackPacket:6011705016",
+      "role": "entry",
+      "qualified_name": "CNetBase::UnpackPacket",
+      "linkage_name": "_ZN8CNetBase12UnpackPacketEPhiP19CNetPacketConstructRbbPiS4_Pb",
+      "unit": null,
+      "source_path": "src/engine/shared/network.cpp",
+      "start_line": 282,
+      "end_line": 413,
+      "preconditions": [
+        {
+          "precondition_id": "reference-Sixup",
+          "statement": "`Sixup` refers to 1 live bytes.",
+          "lean_expr": "writable(Sixup, 1)",
+          "assumption_ids": [
+            "REFERENCE-Sixup-1"
+          ]
+        },
+        {
+          "precondition_id": "datagram",
+          "statement": "`pBuffer` points to `Size` initialized bytes with any values, at least 1 and at most 1400.",
+          "lean_expr": "1 ≤ Size.toInt ∧ Size.toInt ≤ 1400 ∧ plain(pBuffer, Size.toInt)",
+          "assumption_ids": [
+            "DATAGRAM"
+          ]
+        },
+        {
+          "precondition_id": "packet",
+          "statement": "`pPacket` points to a writable, aligned packet object with any content.",
+          "lean_expr": "writable(pPacket, 1420) ∧ aligned(pPacket, 4)",
+          "assumption_ids": [
+            "UNPACKED-PACKET"
+          ]
+        },
+        {
+          "precondition_id": "results",
+          "statement": "`Sixup` is set to true or false. `pSecurityToken` and `pResponseToken` point to writable, aligned integers. `pDecompressed` is null or points to a writable `bool`.",
+          "lean_expr": "initialized(Sixup, 1) ∧ u8(Sixup) ≤ 1 ∧ writable(pSecurityToken, 4) ∧ aligned(pSecurityToken, 4) ∧ writable(pResponseToken, 4) ∧ aligned(pResponseToken, 4) ∧ (pDecompressed = null ∨ writable(pDecompressed, 1))",
+          "assumption_ids": [
+            "UNPACK-RESULTS"
+          ]
+        },
+        {
+          "precondition_id": "apart",
+          "statement": "The datagram, the packet object, `Sixup`, the two tokens and `pDecompressed` do not overlap.",
+          "lean_expr": "separate(pPacket, 1420, pBuffer, Size.toInt) ∧ separate(Sixup, 1, pBuffer, Size.toInt) ∧ separate(pSecurityToken, 4, pBuffer, Size.toInt) ∧ separate(pResponseToken, 4, pBuffer, Size.toInt) ∧ separate(pDecompressed, 1, pBuffer, Size.toInt) ∧ separate(pPacket, 1420, Sixup, 1) ∧ separate(pPacket, 1420, pSecurityToken, 4) ∧ separate(pPacket, 1420, pResponseToken, 4) ∧ separate(pPacket, 1420, pDecompressed, 1) ∧ separate(Sixup, 1, pSecurityToken, 4) ∧ separate(Sixup, 1, pResponseToken, 4) ∧ separate(Sixup, 1, pDecompressed, 1) ∧ separate(pSecurityToken, 4, pResponseToken, 4) ∧ separate(pSecurityToken, 4, pDecompressed, 1) ∧ separate(pResponseToken, 4, pDecompressed, 1)",
+          "assumption_ids": [
+            "UNPACK-APART"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CNetBase.SendControlMsg:b16210ba00",
+      "role": "entry",
+      "qualified_name": "CNetBase::SendControlMsg",
+      "linkage_name": "_ZN8CNetBase14SendControlMsgEP18NETSOCKET_INTERNALP7NETADDRiiPKviib",
+      "unit": null,
+      "source_path": "src/engine/shared/network.cpp",
+      "start_line": 415,
+      "end_line": 427,
+      "preconditions": [
+        {
+          "precondition_id": "socket",
+          "statement": "`Socket` points to a live socket object.",
+          "lean_expr": "writable(Socket, 1)",
+          "assumption_ids": [
+            "SEND-SOCKET"
+          ]
+        },
+        {
+          "precondition_id": "address",
+          "statement": "`pAddr` points to an address whose type, IP address and port are initialized.",
+          "lean_expr": "plain(pAddr, 20 + 2)",
+          "assumption_ids": [
+            "SEND-ADDRESS"
+          ]
+        },
+        {
+          "precondition_id": "data",
+          "statement": "`ExtraSize` is from 0 to 512. If it is not 0, `pExtra` points to that many initialized bytes with any values.",
+          "lean_expr": "0 ≤ ExtraSize.toInt ∧ ExtraSize.toInt ≤ 512 ∧ (ExtraSize.toInt = 0 ∨ plain(pExtra, ExtraSize.toInt))",
+          "assumption_ids": [
+            "CONTROL-DATA",
+            "NO-ANTIBOT-REASONS"
+          ]
+        },
+        {
+          "precondition_id": "numbers",
+          "statement": "`Ack` is from 0 to 1023 and `ControlMsg` from 0 to 5.",
+          "lean_expr": "0 ≤ Ack.toInt ∧ Ack.toInt ≤ 1023 ∧ 0 ≤ ControlMsg.toInt ∧ ControlMsg.toInt ≤ 5",
+          "assumption_ids": [
+            "CONTROL-NUMBERS"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CNetBase.SendControlMsgWithToken7:c62d41aac8",
+      "role": "internal",
+      "qualified_name": "CNetBase::SendControlMsgWithToken7",
+      "linkage_name": "_ZN8CNetBase24SendControlMsgWithToken7EP18NETSOCKET_INTERNALP7NETADDRjiijb",
+      "unit": null,
+      "source_path": "src/engine/shared/network.cpp",
+      "start_line": 429,
+      "end_line": 441,
+      "preconditions": [
+        {
+          "precondition_id": "socket",
+          "statement": "`Socket` points to a live socket object.",
+          "lean_expr": "writable(Socket, 1)",
+          "assumption_ids": [
+            "SEND-SOCKET"
+          ]
+        },
+        {
+          "precondition_id": "address",
+          "statement": "`pAddr` points to an address whose type, IP address and port are initialized.",
+          "lean_expr": "plain(pAddr, 20 + 2)",
+          "assumption_ids": [
+            "SEND-ADDRESS"
+          ]
+        },
+        {
+          "precondition_id": "numbers",
+          "statement": "`Ack` is from 0 to 1023 and `ControlMsg` from 0 to 5.",
+          "lean_expr": "0 ≤ Ack.toInt ∧ Ack.toInt ≤ 1023 ∧ 0 ≤ ControlMsg.toInt ∧ ControlMsg.toInt ≤ 5",
+          "assumption_ids": [
+            "CONTROL-NUMBERS"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CNetChunkHeader.Pack:1e6c678a86",
+      "role": "entry",
+      "qualified_name": "CNetChunkHeader::Pack",
+      "linkage_name": "_ZNK15CNetChunkHeader4PackEPhi",
+      "unit": null,
+      "source_path": "src/engine/shared/network.cpp",
+      "start_line": 443,
+      "end_line": 456,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 12 live bytes, aligned to 4.",
+          "lean_expr": "readable(this_, 12) ∧ aligned(this_, 4)",
+          "assumption_ids": [
+            "OBJECT-CNetChunkHeader"
+          ]
+        },
+        {
+          "precondition_id": "room",
+          "statement": "`pData` points to three writable bytes that are not part of the header. `Split` is 4 or 6.",
+          "lean_expr": "writable(pData, 3) ∧ separate(this_, 12, pData, 3) ∧ (Split.toInt = 4 ∨ Split.toInt = 6)",
+          "assumption_ids": [
+            "HEADER-ROOM"
+          ]
+        },
+        {
+          "precondition_id": "fields",
+          "statement": "All three fields of the header are initialized, and the size is from 0 to 1023.",
+          "lean_expr": "initialized(this_, 12) ∧ 0 ≤ i32(this_ + 4) ∧ i32(this_ + 4) ≤ 1023",
+          "assumption_ids": [
+            "HEADER-FIELDS",
+            "NO-ANTIBOT-HEADERS"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CNetChunkHeader.Unpack:5d42620c5f",
+      "role": "entry",
+      "qualified_name": "CNetChunkHeader::Unpack",
+      "linkage_name": "_ZN15CNetChunkHeader6UnpackEPhi",
+      "unit": null,
+      "source_path": "src/engine/shared/network.cpp",
+      "start_line": 458,
+      "end_line": 469,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 12 live bytes, aligned to 4.",
+          "lean_expr": "writable(this_, 12) ∧ aligned(this_, 4)",
+          "assumption_ids": [
+            "OBJECT-CNetChunkHeader"
+          ]
+        },
+        {
+          "precondition_id": "input",
+          "statement": "`pData` points to three readable bytes that are not part of the header. The first two are initialized and have any values. `Split` is 4 or 6.",
+          "lean_expr": "readable(pData, 3) ∧ plain(pData, 2) ∧ separate(this_, 12, pData, 3) ∧ (Split.toInt = 4 ∨ Split.toInt = 6)",
+          "assumption_ids": [
+            "HEADER-BYTES"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CNetBase.IsSeqInBackroom:6afff4d84f",
+      "role": "internal",
+      "qualified_name": "CNetBase::IsSeqInBackroom",
+      "linkage_name": "_ZN8CNetBase15IsSeqInBackroomEii",
+      "unit": null,
+      "source_path": "src/engine/shared/network.cpp",
+      "start_line": 471,
+      "end_line": 488,
+      "preconditions": [
+        {
+          "precondition_id": "numbers",
+          "statement": "`Seq` and `Ack` are from 0 to 1023.",
+          "lean_expr": "0 ≤ Seq.toInt ∧ Seq.toInt ≤ 1023 ∧ 0 ≤ Ack.toInt ∧ Ack.toInt ≤ 1023",
+          "assumption_ids": [
+            "SEQUENCE-NUMBERS"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CNetBase.OpenLog:96c0b9f337",
+      "role": "internal",
+      "qualified_name": "CNetBase::OpenLog",
+      "linkage_name": "_ZN8CNetBase7OpenLogEPvS0_",
+      "unit": null,
+      "source_path": "src/engine/shared/network.cpp",
+      "start_line": 494,
+      "end_line": 515,
+      "preconditions": [
+        {
+          "precondition_id": "files",
+          "statement": "`DataLogSent` and `DataLogRecv` are each null or point to a live file object.",
+          "lean_expr": "(DataLogSent = null ∨ writable(DataLogSent, 1)) ∧ (DataLogRecv = null ∨ writable(DataLogRecv, 1))",
+          "assumption_ids": [
+            "LOG-FILES"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CNetBase.CloseLog:a9d5953afb",
+      "role": "internal",
+      "qualified_name": "CNetBase::CloseLog",
+      "linkage_name": "_ZN8CNetBase8CloseLogEv",
+      "unit": null,
+      "source_path": "src/engine/shared/network.cpp",
+      "start_line": 517,
+      "end_line": 532,
+      "preconditions": []
+    },
+    {
+      "function_id": "CNetBase.Compress:0b161baf34",
+      "role": "entry",
+      "qualified_name": "CNetBase::Compress",
+      "linkage_name": "_ZN8CNetBase8CompressEPKviPvi",
+      "unit": null,
+      "source_path": "src/engine/shared/network.cpp",
+      "start_line": 534,
+      "end_line": 536,
+      "preconditions": [
+        {
+          "precondition_id": "buffers",
+          "statement": "`pData` points to `DataSize` initialized bytes with any values, from 0 to 65536. `pOutput` points to `OutputSize` writable bytes, from 1 to 65536. The two do not overlap.",
+          "lean_expr": "DataSize.toInt ≤ 65536 ∧ plain(pData, DataSize.toInt) ∧ 0 < OutputSize.toInt ∧ OutputSize.toInt ≤ 65536 ∧ writable(pOutput, OutputSize.toInt) ∧ separate(pData, DataSize.toInt, pOutput, OutputSize.toInt)",
+          "assumption_ids": [
+            "HUFFMAN-DATA"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CNetBase.Decompress:96f9e1bfeb",
+      "role": "entry",
+      "qualified_name": "CNetBase::Decompress",
+      "linkage_name": "_ZN8CNetBase10DecompressEPKviPvi",
+      "unit": null,
+      "source_path": "src/engine/shared/network.cpp",
+      "start_line": 539,
+      "end_line": 541,
+      "preconditions": [
+        {
+          "precondition_id": "buffers",
+          "statement": "`pData` points to `DataSize` initialized bytes with any values, from 0 to 65536. `pOutput` points to `OutputSize` writable bytes, from 1 to 65536. The two do not overlap.",
+          "lean_expr": "DataSize.toInt ≤ 65536 ∧ plain(pData, DataSize.toInt) ∧ 0 < OutputSize.toInt ∧ OutputSize.toInt ≤ 65536 ∧ writable(pOutput, OutputSize.toInt) ∧ separate(pData, DataSize.toInt, pOutput, OutputSize.toInt)",
+          "assumption_ids": [
+            "HUFFMAN-DATA"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CNetBase.Init:57e9fac51b",
+      "role": "internal",
+      "qualified_name": "CNetBase::Init",
+      "linkage_name": "_ZN8CNetBase4InitEv",
+      "unit": null,
+      "source_path": "src/engine/shared/network.cpp",
+      "start_line": 544,
+      "end_line": 547,
+      "preconditions": []
+    },
+    {
+      "function_id": "CNetTokenCache.Init:34d8992647",
+      "role": "internal",
+      "qualified_name": "CNetTokenCache::Init",
+      "linkage_name": "_ZN14CNetTokenCache4InitEP18NETSOCKET_INTERNAL",
+      "unit": null,
+      "source_path": "src/engine/shared/network.cpp",
+      "start_line": 549,
+      "end_line": 552,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 56 live bytes, aligned to 8.",
+          "lean_expr": "writable(this_, 56) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CNetTokenCache"
+          ]
+        },
+        {
+          "precondition_id": "socket",
+          "statement": "`Socket` points to a live socket object.",
+          "lean_expr": "writable(Socket, 1)",
+          "assumption_ids": [
+            "SEND-SOCKET"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CNetTokenCache.SendPacketConnless:42844c5a33",
+      "role": "internal",
+      "qualified_name": "CNetTokenCache::SendPacketConnless",
+      "linkage_name": "_ZN14CNetTokenCache18SendPacketConnlessEP9CNetChunk",
+      "unit": null,
+      "source_path": "src/engine/shared/network.cpp",
+      "start_line": 554,
+      "end_line": 586,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 56 live bytes, aligned to 8.",
+          "lean_expr": "writable(this_, 56) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CNetTokenCache"
+          ]
+        },
+        {
+          "precondition_id": "socket",
+          "statement": "The cache holds a pointer to a live socket object.",
+          "lean_expr": "writable(ptr(this_), 1)",
+          "assumption_ids": [
+            "TOKEN-CACHE-SOCKET"
+          ]
+        },
+        {
+          "precondition_id": "chunk",
+          "statement": "`pChunk` points to a live, aligned chunk that is not part of the cache. Its address is set, and it points to 0 to 1391 initialized bytes with any values.",
+          "lean_expr": "readable(pChunk, 56) ∧ aligned(pChunk, 8) ∧ separate(this_, 56, pChunk, 56) ∧ plain(pChunk + 4, 20 + 2) ∧ initialized(pChunk + 32, 4) ∧ i32(pChunk + 32) ≤ 1391 ∧ plain(ptr(pChunk + 40), i32(pChunk + 32))",
+          "assumption_ids": [
+            "TOKEN-CACHE-CHUNK"
+          ]
+        },
+        {
+          "precondition_id": "lists",
+          "statement": "Each of the two lists is empty and owns no memory, or it has live, aligned memory with its entries first and then nothing or room for at least one more.",
+          "lean_expr": "(ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∧ ptr(this_ + 24) = null ∨ 0 ≤ distance(ptr(this_ + 8), ptr(this_ + 16)) ∧ (distance(ptr(this_ + 16), ptr(this_ + 24)) = 0 ∨ 40 ≤ distance(ptr(this_ + 16), ptr(this_ + 24))) ∧ aligned(ptr(this_ + 8), 8) ∧ aligned(ptr(this_ + 16), 8) ∧ writable(ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 24)))) ∧ (ptr(this_ + 32) = null ∧ ptr(this_ + 40) = null ∧ ptr(this_ + 48) = null ∨ 0 ≤ distance(ptr(this_ + 32), ptr(this_ + 40)) ∧ (distance(ptr(this_ + 40), ptr(this_ + 48)) = 0 ∨ 1432 ≤ distance(ptr(this_ + 40), ptr(this_ + 48))) ∧ aligned(ptr(this_ + 32), 8) ∧ aligned(ptr(this_ + 40), 8) ∧ writable(ptr(this_ + 32), distance(ptr(this_ + 32), ptr(this_ + 48))))",
+          "assumption_ids": [
+            "TOKEN-CACHE-LISTS"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "The memory of each list is a block of its own from `operator new`, or the list has none.",
+          "lean_expr": "(ptr(this_ + 8) = null ∨ from_new(ptr(this_ + 8))) ∧ (ptr(this_ + 32) = null ∨ from_new(ptr(this_ + 32))) ∧ separate(ptr(this_ + 8), 1, ptr(this_ + 32), 1)",
+          "assumption_ids": [
+            "TOKEN-CACHE-MEMORY"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CNetTokenCache.SendPacketConnless.-unnamed-.operator:f00aaff1cf",
+      "role": "internal",
+      "qualified_name": "CNetTokenCache::SendPacketConnless::(unnamed)::operator()",
+      "linkage_name": "_ZZN14CNetTokenCache18SendPacketConnlessEP9CNetChunkENK3$_0clEj",
+      "unit": "src/engine/shared/network.cpp",
+      "source_path": "src/engine/shared/network.cpp",
+      "start_line": 574,
+      "end_line": 581,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 24 live bytes, aligned to 8.",
+          "lean_expr": "readable(this_, 24) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CNetTokenCache.SendPacketConnless.inner-24"
+          ]
+        },
+        {
+          "precondition_id": "captured",
+          "statement": "The function holds pointers to an initialized address type, to a writable, aligned packet with an initialized address type, and to the writable, aligned cache. The packet is not part of the cache.",
+          "lean_expr": "initialized(this_, 24) ∧ plain(ptr(this_), 4) ∧ aligned(ptr(this_), 4) ∧ writable(ptr(this_ + 8), 1432) ∧ aligned(ptr(this_ + 8), 8) ∧ initialized(ptr(this_ + 8), 4) ∧ writable(ptr(this_ + 16), 56) ∧ aligned(ptr(this_ + 16), 8) ∧ separate(ptr(this_ + 8), 1432, ptr(this_ + 16), 56)",
+          "assumption_ids": [
+            "SAVED-PACKET"
+          ]
+        },
+        {
+          "precondition_id": "lists",
+          "statement": "The cache's list of saved packets is empty and owns no memory, or it has live, aligned memory with its entries first and then nothing or room for at least one more. This memory is a block of its own from `operator new`.",
+          "lean_expr": "ptr(ptr(this_ + 16) + 32) = null ∧ ptr(ptr(this_ + 16) + 40) = null ∧ ptr(ptr(this_ + 16) + 48) = null ∨ 0 ≤ distance(ptr(ptr(this_ + 16) + 32), ptr(ptr(this_ + 16) + 40)) ∧ (distance(ptr(ptr(this_ + 16) + 40), ptr(ptr(this_ + 16) + 48)) = 0 ∨ 1432 ≤ distance(ptr(ptr(this_ + 16) + 40), ptr(ptr(this_ + 16) + 48))) ∧ aligned(ptr(ptr(this_ + 16) + 32), 8) ∧ aligned(ptr(ptr(this_ + 16) + 40), 8) ∧ writable(ptr(ptr(this_ + 16) + 32), distance(ptr(ptr(this_ + 16) + 32), ptr(ptr(this_ + 16) + 48))) ∧ from_new(ptr(ptr(this_ + 16) + 32))",
+          "assumption_ids": [
+            "TOKEN-CACHE-SAVING"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CNetTokenCache.FetchToken:d527c3ff33",
+      "role": "internal",
+      "qualified_name": "CNetTokenCache::FetchToken",
+      "linkage_name": "_ZN14CNetTokenCache10FetchTokenEP7NETADDR",
+      "unit": null,
+      "source_path": "src/engine/shared/network.cpp",
+      "start_line": 588,
+      "end_line": 591,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 56 live bytes, aligned to 8.",
+          "lean_expr": "writable(this_, 56) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CNetTokenCache"
+          ]
+        },
+        {
+          "precondition_id": "socket",
+          "statement": "The cache holds a pointer to a live socket object.",
+          "lean_expr": "writable(ptr(this_), 1)",
+          "assumption_ids": [
+            "TOKEN-CACHE-SOCKET"
+          ]
+        },
+        {
+          "precondition_id": "address",
+          "statement": "`pAddr` points to an address whose type, IP address and port are initialized.",
+          "lean_expr": "plain(pAddr, 20 + 2)",
+          "assumption_ids": [
+            "TOKEN-CACHE-ADDRESS"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CNetTokenCache.AddToken:214713f4cf",
+      "role": "internal",
+      "qualified_name": "CNetTokenCache::AddToken",
+      "linkage_name": "_ZN14CNetTokenCache8AddTokenEPK7NETADDRj",
+      "unit": null,
+      "source_path": "src/engine/shared/network.cpp",
+      "start_line": 593,
+      "end_line": 622,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 56 live bytes, aligned to 8.",
+          "lean_expr": "writable(this_, 56) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CNetTokenCache"
+          ]
+        },
+        {
+          "precondition_id": "socket",
+          "statement": "The cache holds a pointer to a live socket object.",
+          "lean_expr": "writable(ptr(this_), 1)",
+          "assumption_ids": [
+            "TOKEN-CACHE-SOCKET"
+          ]
+        },
+        {
+          "precondition_id": "address",
+          "statement": "`pAddr` points to an address whose type, IP address and port are initialized.",
+          "lean_expr": "plain(pAddr, 20 + 2)",
+          "assumption_ids": [
+            "TOKEN-CACHE-ADDRESS"
+          ]
+        },
+        {
+          "precondition_id": "lists",
+          "statement": "Each of the two lists is empty and owns no memory, or it has live, aligned memory with its entries first and then nothing or room for at least one more.",
+          "lean_expr": "(ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∧ ptr(this_ + 24) = null ∨ 0 ≤ distance(ptr(this_ + 8), ptr(this_ + 16)) ∧ (distance(ptr(this_ + 16), ptr(this_ + 24)) = 0 ∨ 40 ≤ distance(ptr(this_ + 16), ptr(this_ + 24))) ∧ aligned(ptr(this_ + 8), 8) ∧ aligned(ptr(this_ + 16), 8) ∧ writable(ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 24)))) ∧ (ptr(this_ + 32) = null ∧ ptr(this_ + 40) = null ∧ ptr(this_ + 48) = null ∨ 0 ≤ distance(ptr(this_ + 32), ptr(this_ + 40)) ∧ (distance(ptr(this_ + 40), ptr(this_ + 48)) = 0 ∨ 1432 ≤ distance(ptr(this_ + 40), ptr(this_ + 48))) ∧ aligned(ptr(this_ + 32), 8) ∧ aligned(ptr(this_ + 40), 8) ∧ writable(ptr(this_ + 32), distance(ptr(this_ + 32), ptr(this_ + 48))))",
+          "assumption_ids": [
+            "TOKEN-CACHE-LISTS"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "The memory of each list is a block of its own from `operator new`, or the list has none.",
+          "lean_expr": "(ptr(this_ + 8) = null ∨ from_new(ptr(this_ + 8))) ∧ (ptr(this_ + 32) = null ∨ from_new(ptr(this_ + 32))) ∧ separate(ptr(this_ + 8), 1, ptr(this_ + 32), 1)",
+          "assumption_ids": [
+            "TOKEN-CACHE-MEMORY"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CNetTokenCache.GetToken:5aa7c12ed0",
+      "role": "internal",
+      "qualified_name": "CNetTokenCache::GetToken",
+      "linkage_name": "_ZN14CNetTokenCache8GetTokenEPK7NETADDR",
+      "unit": null,
+      "source_path": "src/engine/shared/network.cpp",
+      "start_line": 624,
+      "end_line": 635,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 56 live bytes, aligned to 8.",
+          "lean_expr": "writable(this_, 56) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CNetTokenCache"
+          ]
+        },
+        {
+          "precondition_id": "address",
+          "statement": "`pAddr` points to an address whose type, IP address and port are initialized.",
+          "lean_expr": "plain(pAddr, 20 + 2)",
+          "assumption_ids": [
+            "TOKEN-CACHE-ADDRESS"
+          ]
+        },
+        {
+          "precondition_id": "lists",
+          "statement": "Each of the two lists is empty and owns no memory, or it has live, aligned memory with its entries first and then nothing or room for at least one more.",
+          "lean_expr": "(ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∧ ptr(this_ + 24) = null ∨ 0 ≤ distance(ptr(this_ + 8), ptr(this_ + 16)) ∧ (distance(ptr(this_ + 16), ptr(this_ + 24)) = 0 ∨ 40 ≤ distance(ptr(this_ + 16), ptr(this_ + 24))) ∧ aligned(ptr(this_ + 8), 8) ∧ aligned(ptr(this_ + 16), 8) ∧ writable(ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 24)))) ∧ (ptr(this_ + 32) = null ∧ ptr(this_ + 40) = null ∧ ptr(this_ + 48) = null ∨ 0 ≤ distance(ptr(this_ + 32), ptr(this_ + 40)) ∧ (distance(ptr(this_ + 40), ptr(this_ + 48)) = 0 ∨ 1432 ≤ distance(ptr(this_ + 40), ptr(this_ + 48))) ∧ aligned(ptr(this_ + 32), 8) ∧ aligned(ptr(this_ + 40), 8) ∧ writable(ptr(this_ + 32), distance(ptr(this_ + 32), ptr(this_ + 48))))",
+          "assumption_ids": [
+            "TOKEN-CACHE-LISTS"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CNetTokenCache.GenerateToken:32d920ea87",
+      "role": "internal",
+      "qualified_name": "CNetTokenCache::GenerateToken",
+      "linkage_name": "_ZN14CNetTokenCache13GenerateTokenEv",
+      "unit": null,
+      "source_path": "src/engine/shared/network.cpp",
+      "start_line": 637,
+      "end_line": 642,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 56 live bytes, aligned to 8.",
+          "lean_expr": "writable(this_, 56) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CNetTokenCache"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CNetTokenCache.Update:6b570a8462",
+      "role": "internal",
+      "qualified_name": "CNetTokenCache::Update",
+      "linkage_name": "_ZN14CNetTokenCache6UpdateEv",
+      "unit": null,
+      "source_path": "src/engine/shared/network.cpp",
+      "start_line": 644,
+      "end_line": 659,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 56 live bytes, aligned to 8.",
+          "lean_expr": "writable(this_, 56) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CNetTokenCache"
+          ]
+        },
+        {
+          "precondition_id": "lists",
+          "statement": "Each of the two lists is empty and owns no memory, or it has live, aligned memory with its entries first and then nothing or room for at least one more.",
+          "lean_expr": "(ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∧ ptr(this_ + 24) = null ∨ 0 ≤ distance(ptr(this_ + 8), ptr(this_ + 16)) ∧ (distance(ptr(this_ + 16), ptr(this_ + 24)) = 0 ∨ 40 ≤ distance(ptr(this_ + 16), ptr(this_ + 24))) ∧ aligned(ptr(this_ + 8), 8) ∧ aligned(ptr(this_ + 16), 8) ∧ writable(ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 24)))) ∧ (ptr(this_ + 32) = null ∧ ptr(this_ + 40) = null ∧ ptr(this_ + 48) = null ∨ 0 ≤ distance(ptr(this_ + 32), ptr(this_ + 40)) ∧ (distance(ptr(this_ + 40), ptr(this_ + 48)) = 0 ∨ 1432 ≤ distance(ptr(this_ + 40), ptr(this_ + 48))) ∧ aligned(ptr(this_ + 32), 8) ∧ aligned(ptr(this_ + 40), 8) ∧ writable(ptr(this_ + 32), distance(ptr(this_ + 32), ptr(this_ + 48))))",
+          "assumption_ids": [
+            "TOKEN-CACHE-LISTS"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CNetTokenCache.Update.-unnamed-.operator:62e7f3a25c",
+      "role": "internal",
+      "qualified_name": "CNetTokenCache::Update::(unnamed)::operator()",
+      "linkage_name": "_ZZN14CNetTokenCache6UpdateEvENK3$_0clERKNS_12CAddressInfoE",
+      "unit": "src/engine/shared/network.cpp",
+      "source_path": "src/engine/shared/network.cpp",
+      "start_line": 649,
+      "end_line": 650,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 8 live bytes, aligned to 8.",
+          "lean_expr": "readable(this_, 8) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CNetTokenCache.Update.inner-8"
+          ]
+        },
+        {
+          "precondition_id": "reference-Info",
+          "statement": "`Info` refers to 40 live bytes, aligned to 8.",
+          "lean_expr": "readable(Info, 40) ∧ aligned(Info, 8)",
+          "assumption_ids": [
+            "REFERENCE-Info-40"
+          ]
+        },
+        {
+          "precondition_id": "times",
+          "statement": "The function holds a pointer to the initialized, aligned current time. The time of `Info` is initialized.",
+          "lean_expr": "plain(ptr(this_), 8) ∧ aligned(ptr(this_), 8) ∧ initialized(Info + 32, 8)",
+          "assumption_ids": [
+            "TOKEN-EXPIRY"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CNetTokenCache.Update.-unnamed-.operator:c5c50096b6",
+      "role": "internal",
+      "qualified_name": "CNetTokenCache::Update::(unnamed)::operator()",
+      "linkage_name": "_ZZN14CNetTokenCache6UpdateEvENK3$_1clERNS_19CConnlessPacketInfoE",
+      "unit": "src/engine/shared/network.cpp",
+      "source_path": "src/engine/shared/network.cpp",
+      "start_line": 655,
+      "end_line": 656,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 8 live bytes, aligned to 8.",
+          "lean_expr": "readable(this_, 8) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CNetTokenCache.Update.inner-8"
+          ]
+        },
+        {
+          "precondition_id": "reference-Packet",
+          "statement": "`Packet` refers to 1432 live bytes, aligned to 8.",
+          "lean_expr": "writable(Packet, 1432) ∧ aligned(Packet, 8)",
+          "assumption_ids": [
+            "REFERENCE-Packet-1432"
+          ]
+        },
+        {
+          "precondition_id": "times",
+          "statement": "The function holds a pointer to the initialized, aligned current time. The time of `Packet` is initialized.",
+          "lean_expr": "plain(ptr(this_), 8) ∧ aligned(ptr(this_), 8) ∧ initialized(Packet + 1424, 8)",
+          "assumption_ids": [
+            "PACKET-EXPIRY"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CPacketChunkUnpacker.CPacketChunkUnpacker:6a5c91f850",
+      "role": "internal",
+      "qualified_name": "CPacketChunkUnpacker::CPacketChunkUnpacker",
+      "linkage_name": "_ZN20CPacketChunkUnpackerC2Ev",
+      "unit": null,
+      "source_path": "src/engine/shared/network.h",
+      "start_line": 407,
+      "end_line": 415,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 1472 live bytes, aligned to 8.",
+          "lean_expr": "writable(this_, 1472) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CPacketChunkUnpacker"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CNetTokenCache.CNetTokenCache:94a3d1fab8",
+      "role": "internal",
+      "qualified_name": "CNetTokenCache::CNetTokenCache",
+      "linkage_name": "_ZN14CNetTokenCacheC2Ev",
+      "unit": null,
+      "source_path": "src/engine/shared/network.h",
+      "start_line": 577,
+      "end_line": 577,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 56 live bytes, aligned to 8.",
+          "lean_expr": "writable(this_, 56) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CNetTokenCache"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CNetTokenCache.-CNetTokenCache:c169737e30",
+      "role": "internal",
+      "qualified_name": "CNetTokenCache::~CNetTokenCache",
+      "linkage_name": "_ZN14CNetTokenCacheD2Ev",
+      "unit": null,
+      "source_path": "src/engine/shared/network.h",
+      "start_line": 577,
+      "end_line": 577,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 56 live bytes, aligned to 8.",
+          "lean_expr": "writable(this_, 56) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CNetTokenCache"
+          ]
+        },
+        {
+          "precondition_id": "lists",
+          "statement": "Each of the two lists is empty and owns no memory, or it has live, aligned memory with its entries first and then nothing or room for at least one more.",
+          "lean_expr": "(ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∧ ptr(this_ + 24) = null ∨ 0 ≤ distance(ptr(this_ + 8), ptr(this_ + 16)) ∧ (distance(ptr(this_ + 16), ptr(this_ + 24)) = 0 ∨ 40 ≤ distance(ptr(this_ + 16), ptr(this_ + 24))) ∧ aligned(ptr(this_ + 8), 8) ∧ aligned(ptr(this_ + 16), 8) ∧ writable(ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 24)))) ∧ (ptr(this_ + 32) = null ∧ ptr(this_ + 40) = null ∧ ptr(this_ + 48) = null ∨ 0 ≤ distance(ptr(this_ + 32), ptr(this_ + 40)) ∧ (distance(ptr(this_ + 40), ptr(this_ + 48)) = 0 ∨ 1432 ≤ distance(ptr(this_ + 40), ptr(this_ + 48))) ∧ aligned(ptr(this_ + 32), 8) ∧ aligned(ptr(this_ + 40), 8) ∧ writable(ptr(this_ + 32), distance(ptr(this_ + 32), ptr(this_ + 48))))",
+          "assumption_ids": [
+            "TOKEN-CACHE-LISTS"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "The memory of each list is a block of its own from `operator new`, or the list has none.",
+          "lean_expr": "(ptr(this_ + 8) = null ∨ from_new(ptr(this_ + 8))) ∧ (ptr(this_ + 32) = null ∨ from_new(ptr(this_ + 32))) ∧ separate(ptr(this_ + 8), 1, ptr(this_ + 32), 1)",
+          "assumption_ids": [
+            "TOKEN-CACHE-MEMORY"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CNetTokenCache.operator:4b018d8a0f",
+      "role": "internal",
+      "qualified_name": "CNetTokenCache::operator=",
+      "linkage_name": "_ZN14CNetTokenCacheaSEOS_",
+      "unit": null,
+      "source_path": "src/engine/shared/network.h",
+      "start_line": 577,
+      "end_line": 577,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 56 live bytes, aligned to 8.",
+          "lean_expr": "writable(this_, 56) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CNetTokenCache"
+          ]
+        },
+        {
+          "precondition_id": "reference-x0",
+          "statement": "`x0` refers to 56 live bytes, aligned to 8.",
+          "lean_expr": "writable(x0, 56) ∧ aligned(x0, 8)",
+          "assumption_ids": [
+            "REFERENCE-x0-56"
+          ]
+        },
+        {
+          "precondition_id": "lists",
+          "statement": "Each of the two lists is empty and owns no memory, or it has live, aligned memory with its entries first and then nothing or room for at least one more.",
+          "lean_expr": "(ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∧ ptr(this_ + 24) = null ∨ 0 ≤ distance(ptr(this_ + 8), ptr(this_ + 16)) ∧ (distance(ptr(this_ + 16), ptr(this_ + 24)) = 0 ∨ 40 ≤ distance(ptr(this_ + 16), ptr(this_ + 24))) ∧ aligned(ptr(this_ + 8), 8) ∧ aligned(ptr(this_ + 16), 8) ∧ writable(ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 24)))) ∧ (ptr(this_ + 32) = null ∧ ptr(this_ + 40) = null ∧ ptr(this_ + 48) = null ∨ 0 ≤ distance(ptr(this_ + 32), ptr(this_ + 40)) ∧ (distance(ptr(this_ + 40), ptr(this_ + 48)) = 0 ∨ 1432 ≤ distance(ptr(this_ + 40), ptr(this_ + 48))) ∧ aligned(ptr(this_ + 32), 8) ∧ aligned(ptr(this_ + 40), 8) ∧ writable(ptr(this_ + 32), distance(ptr(this_ + 32), ptr(this_ + 48))))",
+          "assumption_ids": [
+            "TOKEN-CACHE-LISTS"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "The memory of each list is a block of its own from `operator new`, or the list has none.",
+          "lean_expr": "(ptr(this_ + 8) = null ∨ from_new(ptr(this_ + 8))) ∧ (ptr(this_ + 32) = null ∨ from_new(ptr(this_ + 32))) ∧ separate(ptr(this_ + 8), 1, ptr(this_ + 32), 1)",
+          "assumption_ids": [
+            "TOKEN-CACHE-MEMORY"
+          ]
+        },
+        {
+          "precondition_id": "other",
+          "statement": "The other cache is a different object. Its two lists are empty and own no memory.",
+          "lean_expr": "ptr(x0 + 8) = null ∧ ptr(x0 + 16) = null ∧ ptr(x0 + 24) = null ∧ (ptr(x0 + 32) = null ∧ ptr(x0 + 40) = null ∧ ptr(x0 + 48) = null) ∧ separate(this_, 56, x0, 56)",
+          "assumption_ids": [
+            "TOKEN-CACHE-NEW"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "PacketFlags_SixToSeven:9dfee75f37",
+      "role": "internal",
+      "qualified_name": "PacketFlags_SixToSeven",
+      "linkage_name": "_Z22PacketFlags_SixToSeveni",
+      "unit": null,
+      "source_path": "src/engine/shared/protocolglue.cpp",
+      "start_line": 22,
+      "end_line": 32,
+      "preconditions": []
+    },
+    {
+      "function_id": "PacketFlags_SevenToSix:e98e588930",
+      "role": "internal",
+      "qualified_name": "PacketFlags_SevenToSix",
+      "linkage_name": "_Z22PacketFlags_SevenToSixi",
+      "unit": null,
+      "source_path": "src/engine/shared/protocolglue.cpp",
+      "start_line": 34,
+      "end_line": 44,
+      "preconditions": []
+    },
+    {
+      "function_id": "GameFlags_ClampToSix:da6303aca1",
+      "role": "internal",
+      "qualified_name": "GameFlags_ClampToSix",
+      "linkage_name": "_Z20GameFlags_ClampToSixi",
+      "unit": null,
+      "source_path": "src/engine/shared/protocolglue.cpp",
+      "start_line": 46,
+      "end_line": 54,
+      "preconditions": []
+    },
+    {
+      "function_id": "PlayerFlags_SevenToSix:85209259a1",
+      "role": "internal",
+      "qualified_name": "PlayerFlags_SevenToSix",
+      "linkage_name": "_Z22PlayerFlags_SevenToSixi",
+      "unit": null,
+      "source_path": "src/engine/shared/protocolglue.cpp",
+      "start_line": 56,
+      "end_line": 66,
+      "preconditions": []
+    },
+    {
+      "function_id": "PlayerFlags_SixToSeven:57e632b527",
+      "role": "internal",
+      "qualified_name": "PlayerFlags_SixToSeven",
+      "linkage_name": "_Z22PlayerFlags_SixToSeveni",
+      "unit": null,
+      "source_path": "src/engine/shared/protocolglue.cpp",
+      "start_line": 68,
+      "end_line": 78,
+      "preconditions": []
+    },
+    {
+      "function_id": "PickupType_SevenToSix:d880e72166",
+      "role": "internal",
+      "qualified_name": "PickupType_SevenToSix",
+      "linkage_name": "_Z21PickupType_SevenToSixiRiS_",
+      "unit": null,
+      "source_path": "src/engine/shared/protocolglue.cpp",
+      "start_line": 80,
+      "end_line": 113,
+      "preconditions": [
+        {
+          "precondition_id": "reference-Type6",
+          "statement": "`Type6` refers to 4 live bytes, aligned to 4.",
+          "lean_expr": "writable(Type6, 4) ∧ aligned(Type6, 4)",
+          "assumption_ids": [
+            "REFERENCE-Type6-4"
+          ]
+        },
+        {
+          "precondition_id": "reference-SubType6",
+          "statement": "`SubType6` refers to 4 live bytes, aligned to 4.",
+          "lean_expr": "writable(SubType6, 4) ∧ aligned(SubType6, 4)",
+          "assumption_ids": [
+            "REFERENCE-SubType6-4"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "PickupType_SixToSeven:9c8670ae8a",
+      "role": "internal",
+      "qualified_name": "PickupType_SixToSeven",
+      "linkage_name": "_Z21PickupType_SixToSevenii",
+      "unit": null,
+      "source_path": "src/engine/shared/protocolglue.cpp",
+      "start_line": 115,
+      "end_line": 144,
+      "preconditions": [
+        {
+          "precondition_id": "type",
+          "statement": "`Type6` is from 0 to 8.",
+          "lean_expr": "0 ≤ Type6.toInt ∧ Type6.toInt ≤ 8",
+          "assumption_ids": [
+            "PICKUP-TYPES"
+          ]
+        }
+      ]
+    }
+  ],
+  "interfaces": [
+    {
+      "interface_id": "datagrams",
+      "description": "UDP datagrams from any sender. The server receives them on its socket and takes them apart here. It also sends on to other players what it took from them.",
+      "calls": []
+    },
+    {
+      "interface_id": "demo-files",
+      "description": "Demo files that the server reads back, for example to cut a part out of one.",
+      "calls": []
+    }
+  ],
+  "assumptions": [
+    {
+      "assumption_id": "DATAGRAM",
+      "kind": "caller_obligation",
+      "statement": "UnpackPacketFlags and UnpackPacket get one datagram: `Size` initialized bytes, at least 1 and at most 1400. The values of the bytes are not limited in any way.",
+      "guarantor": "caller",
+      "guarantor_detail": "The server passes what net_udp_recv returned and stops when that is not positive (network_server.cpp:649-652, 672, 708). A datagram has at most 1400 bytes (net.cpp:1163-1240).",
+      "formal_role": "hypothesis",
+      "lean_expr": "1 ≤ Size.toInt ∧ Size.toInt ≤ 1400 ∧ plain(pBuffer, Size.toInt)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network_server.cpp:645-712",
+        "src/base/net.cpp:1163-1240"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN8CNetBase12UnpackPacketEPhiP19CNetPacketConstructRbbPiS4_Pb",
+          "sha256": "95ef008a94ba57ed609aaf76f4d589444d2c471ec08a40071b328d9cde0bc898"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN8CNetBase17UnpackPacketFlagsEPhi",
+          "sha256": "35e2d668dc952fe73885f943ee21ddd7304c8723e23d0166222dfaeb83bb804a"
+        }
+      ]
+    },
+    {
+      "assumption_id": "UNPACKED-PACKET",
+      "kind": "caller_obligation",
+      "statement": "UnpackPacket gets a writable, aligned packet object to fill in. What it held before is not limited in any way.",
+      "guarantor": "caller",
+      "guarantor_detail": "The server passes its member m_RecvBuffer (network_server.cpp:708).",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(pPacket, 1420) ∧ aligned(pPacket, 4)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network_server.cpp:705-712"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN8CNetBase12UnpackPacketEPhiP19CNetPacketConstructRbbPiS4_Pb",
+          "sha256": "95ef008a94ba57ed609aaf76f4d589444d2c471ec08a40071b328d9cde0bc898"
+        }
+      ]
+    },
+    {
+      "assumption_id": "UNPACK-RESULTS",
+      "kind": "caller_obligation",
+      "statement": "`Sixup` is set before UnpackPacket is called. Both token arguments point to writable, aligned integers and are not null. `pDecompressed` points to a writable `bool` or is null.",
+      "guarantor": "caller",
+      "guarantor_detail": "The server passes three local variables, of which Sixup is set at network_server.cpp:680, and the token pointer that it gets itself. PumpNetwork, its only caller, passes a local variable for that one (server.cpp:3042-3056).",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(Sixup, 1) ∧ u8(Sixup) ≤ 1 ∧ writable(pSecurityToken, 4) ∧ aligned(pSecurityToken, 4) ∧ writable(pResponseToken, 4) ∧ aligned(pResponseToken, 4) ∧ (pDecompressed = null ∨ writable(pDecompressed, 1))",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network_server.cpp:676-712",
+        "src/engine/server/server.cpp:3039-3060"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10CNetServer4RecvEP9CNetChunkPi",
+          "sha256": "243d0ed3490c254425ac16af248d7ddaf25050e4e09ee7fb5411dfee51d4f084"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN8CNetBase12UnpackPacketEPhiP19CNetPacketConstructRbbPiS4_Pb",
+          "sha256": "95ef008a94ba57ed609aaf76f4d589444d2c471ec08a40071b328d9cde0bc898"
+        }
+      ]
+    },
+    {
+      "assumption_id": "UNPACK-APART",
+      "kind": "caller_obligation",
+      "statement": "The datagram, the packet object and the four small results of UnpackPacket do not overlap.",
+      "guarantor": "caller",
+      "guarantor_detail": "The datagram is in the socket's receive buffer, the packet object is a member of the server, and the results are different local variables of Recv and PumpNetwork (network_server.cpp:645-712, server.cpp:3042-3056).",
+      "formal_role": "hypothesis",
+      "lean_expr": "separate(pPacket, 1420, pBuffer, Size.toInt) ∧ separate(Sixup, 1, pBuffer, Size.toInt) ∧ separate(pSecurityToken, 4, pBuffer, Size.toInt) ∧ separate(pResponseToken, 4, pBuffer, Size.toInt) ∧ separate(pDecompressed, 1, pBuffer, Size.toInt) ∧ separate(pPacket, 1420, Sixup, 1) ∧ separate(pPacket, 1420, pSecurityToken, 4) ∧ separate(pPacket, 1420, pResponseToken, 4) ∧ separate(pPacket, 1420, pDecompressed, 1) ∧ separate(Sixup, 1, pSecurityToken, 4) ∧ separate(Sixup, 1, pResponseToken, 4) ∧ separate(Sixup, 1, pDecompressed, 1) ∧ separate(pSecurityToken, 4, pResponseToken, 4) ∧ separate(pSecurityToken, 4, pDecompressed, 1) ∧ separate(pResponseToken, 4, pDecompressed, 1)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network_server.cpp:645-712",
+        "src/engine/server/server.cpp:3039-3060",
+        "src/base/net.cpp:1163-1240"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10CNetServer4RecvEP9CNetChunkPi",
+          "sha256": "243d0ed3490c254425ac16af248d7ddaf25050e4e09ee7fb5411dfee51d4f084"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN8CNetBase12UnpackPacketEPhiP19CNetPacketConstructRbbPiS4_Pb",
+          "sha256": "95ef008a94ba57ed609aaf76f4d589444d2c471ec08a40071b328d9cde0bc898"
+        }
+      ]
+    },
+    {
+      "assumption_id": "FEED-ORDER",
+      "kind": "caller_obligation",
+      "statement": "FeedPacket is called only when the unpacker holds no packet, so after UnpackNextChunk returned false or after Reset.",
+      "guarantor": "caller",
+      "guarantor_detail": "Recv starts each round with UnpackNextChunk and leaves when it returns true. Otherwise the unpacker is empty, or Recv calls Reset (network_server.cpp:621-640), and FeedPacket follows once in the same round (762).",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_ + 0, 1) ∧ u8(this_) = 0",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network_server.cpp:619-768"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN20CPacketChunkUnpacker10FeedPacketERK7NETADDRRK19CNetPacketConstructP14CNetConnectioni",
+          "sha256": "bcb65c51d2f6a13610d113d2066eb1eb7abed3ced182d129a45470970521000b"
+        }
+      ]
+    },
+    {
+      "assumption_id": "FEED-PACKET",
+      "kind": "caller_obligation",
+      "statement": "FeedPacket gets a packet that UnpackPacket filled in. It belongs to a connection, is not a control packet and has at least one chunk and one byte of data. It is not part of the unpacker. The values of the data are not limited in any way.",
+      "guarantor": "caller",
+      "guarantor_detail": "Recv unpacks into m_RecvBuffer (network_server.cpp:708) and feeds it only if it is no control packet and both numbers are positive (758-762). In between, CNetConnection::Feed may take four bytes off the end (network_conn.cpp:365-377).",
+      "formal_role": "hypothesis",
+      "lean_expr": "plain(Packet + 16, i32(Packet + 12)) ∧ i32(Packet + 12) ≤ 1397 ∧ 0 ≤ i32(Packet + 4) ∧ i32(Packet + 4) ≤ 1023 ∧ 0 ≤ i32(Packet + 8) ∧ i32(Packet + 8) ≤ 255 ∧ ((i32(Packet) = 4 ∨ i32(Packet) = 20) ∧ i32(Packet + 8) = 0 ∧ 0 < i32(Packet + 12) ∨ (i32(Packet) = 0 ∨ i32(Packet) = 32) ∧ 0 < i32(Packet + 8) ∨ i32(Packet) = 16 ∨ i32(Packet) = 48) ∧ i32(Packet) ≠ 4 ∧ i32(Packet) ≠ 20 ∧ 0 < i32(Packet + 8) ∧ 0 < i32(Packet + 12) ∧ separate(this_, 1472, Packet, 1420)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network_server.cpp:705-768",
+        "src/engine/shared/network_conn.cpp:356-380",
+        "src/engine/shared/network.cpp:282-413"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN20CPacketChunkUnpacker10FeedPacketERK7NETADDRRK19CNetPacketConstructP14CNetConnectioni",
+          "sha256": "bcb65c51d2f6a13610d113d2066eb1eb7abed3ced182d129a45470970521000b"
+        }
+      ]
+    },
+    {
+      "assumption_id": "FEED-CONNECTION",
+      "kind": "caller_obligation",
+      "statement": "FeedPacket gets a live, aligned connection that is not part of the unpacker.",
+      "guarantor": "caller",
+      "guarantor_detail": "Recv passes the connection of a slot (network_server.cpp:762). The slots and the unpacker are different members of the same server.",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(pConnection, 35152) ∧ aligned(pConnection, 8) ∧ separate(this_, 1472, pConnection, 35152)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network_server.cpp:755-768"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN20CPacketChunkUnpacker10FeedPacketERK7NETADDRRK19CNetPacketConstructP14CNetConnectioni",
+          "sha256": "bcb65c51d2f6a13610d113d2066eb1eb7abed3ced182d129a45470970521000b"
+        }
+      ]
+    },
+    {
+      "assumption_id": "FEED-ADDRESS",
+      "kind": "caller_obligation",
+      "statement": "The type, the IP address and the port of the address given to FeedPacket are set. The address is not part of the unpacker.",
+      "guarantor": "caller",
+      "guarantor_detail": "Recv passes a local variable that net_udp_recv filled in (network_server.cpp:645-649, 762).",
+      "formal_role": "hypothesis",
+      "lean_expr": "plain(Addr, 20 + 2) ∧ separate(this_, 1472, Addr, 24)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network_server.cpp:645-655",
+        "src/engine/shared/network_server.cpp:755-768"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN20CPacketChunkUnpacker10FeedPacketERK7NETADDRRK19CNetPacketConstructP14CNetConnectioni",
+          "sha256": "bcb65c51d2f6a13610d113d2066eb1eb7abed3ced182d129a45470970521000b"
+        }
+      ]
+    },
+    {
+      "assumption_id": "FEED-CLIENT",
+      "kind": "caller_obligation",
+      "statement": "The client ID given to FeedPacket is from 0 to 127.",
+      "guarantor": "caller",
+      "guarantor_detail": "Recv passes the slot that GetClientSlot found and leaves out -1 (network_server.cpp:758-762). GetClientSlot returns -1 or the index of a slot (583-595), and there are 128 slots.",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ ClientId.toInt ∧ ClientId.toInt ≤ 127",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network_server.cpp:755-768",
+        "src/engine/shared/network_server.cpp:583-595"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN20CPacketChunkUnpacker10FeedPacketERK7NETADDRRK19CNetPacketConstructP14CNetConnectioni",
+          "sha256": "bcb65c51d2f6a13610d113d2066eb1eb7abed3ced182d129a45470970521000b"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10CNetServer13GetClientSlotERK7NETADDR",
+          "sha256": "33eeb77672c44efe5db9a5b98527b8a55c62c1ced4dcfe0f2f8cae6b6388f884"
+        }
+      ]
+    },
+    {
+      "assumption_id": "UNPACKER-PACKET",
+      "kind": "data_invariant",
+      "statement": "The class keeps this fact: the unpacker holds no packet, or it holds a complete one. Then the stored packet has chunks and no control flag, its data is initialized, the number of chunks taken is between 0 and the number in the packet, and the offset is between 0 and the size of the data. Address and client ID are set. It holds after construction, after Reset, and when FeedPacket returns, if its caller met the conditions on FeedPacket. If it holds before a call of UnpackNextChunk, it holds after that call. In this build, only these functions write CPacketChunkUnpacker.m_Valid, CPacketChunkUnpacker.m_pConnection, CPacketChunkUnpacker.m_CurrentChunk, CPacketChunkUnpacker.m_CurrentOffset, CPacketChunkUnpacker.m_ClientId, CPacketChunkUnpacker.m_Data, CPacketChunkUnpacker.m_Addr: CPacketChunkUnpacker::FeedPacket (network.cpp:43), CPacketChunkUnpacker::UnpackNextChunk (network.cpp:57), CPacketChunkUnpacker::Reset (network.cpp:129), CPacketChunkUnpacker::CPacketChunkUnpacker (network.h:407), CNetClient::Open (network_client.cpp:13), CNetServer::Open (network_server.cpp:45).",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The constructor and Reset only clear the flag (network.h:407-423, network.cpp:129-132). FeedPacket copies everything and starts at 0 (43-55). UnpackNextChunk moves the offset only after it checked that the chunk ends inside the data (75-92), and takes at most as many chunks as there are (68). All members are private.",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_ + 0, 1) ∧ u8(this_) ≤ 1 ∧ (u8(this_) = 1 → plain(this_ + 68, i32(this_ + 64)) ∧ 0 < i32(this_ + 64) ∧ i32(this_ + 64) ≤ 1397 ∧ 0 < i32(this_ + 60) ∧ i32(this_ + 60) ≤ 255 ∧ (i32(this_ + 52) = 0 ∨ i32(this_ + 52) = 16 ∨ i32(this_ + 52) = 32 ∨ i32(this_ + 52) = 48) ∧ 0 ≤ i32(this_ + 40) ∧ i32(this_ + 40) ≤ i32(this_ + 60) ∧ 0 ≤ i32(this_ + 44) ∧ i32(this_ + 44) ≤ i32(this_ + 64) ∧ plain(this_ + 4, 20 + 2) ∧ 0 ≤ i32(this_ + 48) ∧ i32(this_ + 48) ≤ 127)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network.h:400-424",
+        "src/engine/shared/network.cpp:43-132"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "a8f5e6ee8b55ba7e2d2cd762e1637d8d8b271489cf576a35cadfddb4aac9c004"
+        }
+      ]
+    },
+    {
+      "assumption_id": "CHUNK-CONNECTION",
+      "kind": "caller_obligation",
+      "statement": "While the unpacker holds a packet, the connection given to FeedPacket stays alive and is not part of the unpacker. Its acknowledged sequence number, its version flag and the flags of the packet it is building are set.",
+      "guarantor": "caller",
+      "guarantor_detail": "The unpacker and the connections are members of the same server, so they live equally long. Every connection is initialized when the server opens its socket (network_server.cpp:67-68), and Reset sets these members (network_conn.cpp:52-79).",
+      "formal_role": "hypothesis",
+      "lean_expr": "u8(this_) = 1 → writable(ptr(this_ + 32), 35152) ∧ aligned(ptr(this_ + 32), 8) ∧ separate(this_, 1472, ptr(this_ + 32), 35152) ∧ initialized(ptr(this_ + 32) + 6, 2) ∧ initialized(ptr(this_ + 32) + 35146, 1) ∧ u8(ptr(this_ + 32) + 35146) ≤ 1 ∧ initialized(ptr(this_ + 32) + 33164, 4)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network_server.cpp:45-71",
+        "src/engine/shared/network_server.cpp:619-640",
+        "src/engine/shared/network_conn.cpp:52-99"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN20CPacketChunkUnpacker15UnpackNextChunkEP9CNetChunk",
+          "sha256": "289e797c15fa344e974c43b7a37b283443e0a65eafbdf491204034fc85c7c8c9"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN14CNetConnection5ResetEv",
+          "sha256": "a6cf9467cfd952d881f9fc9dae92150a535622c7923c3619bf031398a7ebe37d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "CONNECTION-ACK",
+      "kind": "data_invariant",
+      "statement": "CNetConnection and the unpacker keep this fact about a connection: the sequence number it acknowledged last is from 0 to 1023. It holds when CNetConnection::Reset returns. If it holds before a call of any other method of the two classes, it holds after that call. In this build, only these functions write CNetConnection.m_Ack: CPacketChunkUnpacker::UnpackNextChunk (network.cpp:57), CNetClient::Open (network_client.cpp:13), CNetConnection::Reset (network_conn.cpp:52), CNetConnection::ResumeConnection (network_conn.cpp:579).",
+      "guarantor": "component_owner",
+      "guarantor_detail": "Reset sets it to 0 (network_conn.cpp:55). UnpackNextChunk stores the sequence number of a chunk header, which has 10 bits (network.cpp:103, 458-469). ResumeConnection stores the number of another connection (network_conn.cpp:584, network_server.cpp:825).",
+      "formal_role": "hypothesis",
+      "lean_expr": "u8(this_) = 1 → u16(ptr(this_ + 32) + 6) ≤ 1023",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network_conn.cpp:52-79",
+        "src/engine/shared/network_conn.cpp:580-600",
+        "src/engine/shared/network.cpp:93-117",
+        "src/engine/shared/network.cpp:458-469",
+        "src/engine/shared/network_server.cpp:820-830"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "a8f5e6ee8b55ba7e2d2cd762e1637d8d8b271489cf576a35cadfddb4aac9c004"
+        }
+      ]
+    },
+    {
+      "assumption_id": "CHUNK-RESULT",
+      "kind": "caller_obligation",
+      "statement": "UnpackNextChunk gets a writable, aligned chunk object that is not part of the unpacker or of the connection.",
+      "guarantor": "caller",
+      "guarantor_detail": "Recv passes on the pointer it gets, which leads to a local variable of PumpNetwork (network_server.cpp:624, server.cpp:3041-3056).",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(pChunk, 56) ∧ aligned(pChunk, 8) ∧ separate(this_, 1472, pChunk, 56) ∧ (u8(this_) = 1 → separate(ptr(this_ + 32), 35152, pChunk, 56))",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network_server.cpp:619-640",
+        "src/engine/server/server.cpp:3039-3060"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10CNetServer4RecvEP9CNetChunkPi",
+          "sha256": "243d0ed3490c254425ac16af248d7ddaf25050e4e09ee7fb5411dfee51d4f084"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN20CPacketChunkUnpacker15UnpackNextChunkEP9CNetChunk",
+          "sha256": "289e797c15fa344e974c43b7a37b283443e0a65eafbdf491204034fc85c7c8c9"
+        }
+      ]
+    },
+    {
+      "assumption_id": "HEADER-BYTES",
+      "kind": "caller_obligation",
+      "statement": "CNetChunkHeader::Unpack gets a pointer into the data of a live packet object, with at least three bytes of the object from there on. At least the first two of them are initialized, with any values. The header is not part of them. The split is 4 or 6.",
+      "guarantor": "caller",
+      "guarantor_detail": "Both callers check the size of the data that is left and pass a local header (network.cpp:75-84, network_server.cpp:470-478). The object's members are at network.h:180-188. UnpackNextChunk chooses 6 or 4, OnPreConnMsg uses the default 4 (network.h:163-164).",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(pData, 3) ∧ plain(pData, 2) ∧ separate(this_, 12, pData, 3) ∧ (Split.toInt = 4 ∨ Split.toInt = 6)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network.cpp:57-92",
+        "src/engine/shared/network_server.cpp:470-486",
+        "src/engine/shared/network.h:156-190"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN15CNetChunkHeader6UnpackEPhi",
+          "sha256": "fa9d23303af969b60e59d2833f93791401c678256c1b8558d6b22795e49895f7"
+        }
+      ]
+    },
+    {
+      "assumption_id": "TOKEN-BYTES",
+      "kind": "caller_obligation",
+      "statement": "ToSecurityToken gets four initialized bytes with any values.",
+      "guarantor": "caller",
+      "guarantor_detail": "Every caller that reads received data checked before that enough of it is there (network.cpp:282-413, network_server.cpp:544-549, 597-614, 699-700, network_conn.cpp:365-374, 461-463). GetToken passes a 32-byte hash (network_server.cpp:153-161).",
+      "formal_role": "hypothesis",
+      "lean_expr": "plain(pData, 4)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network.cpp:282-413",
+        "src/engine/shared/network_server.cpp:153-161",
+        "src/engine/shared/network_server.cpp:513-552",
+        "src/engine/shared/network_server.cpp:597-614",
+        "src/engine/shared/network_server.cpp:695-702",
+        "src/engine/shared/network_server.cpp:740-755",
+        "src/engine/shared/network_conn.cpp:365-377",
+        "src/engine/shared/network_conn.cpp:458-465"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_Z15ToSecurityTokenPKh",
+          "sha256": "62756666d14a535b709f40b4b101065048ae506f3b238aaae6b6291df248a3d6"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10CNetServer14OnTokenCtrlMsgER7NETADDRiRK19CNetPacketConstructi",
+          "sha256": "954b0a00e14f2f3298afe1899fad62f8bf08ab676399e8f19e092d9a609109d7"
+        }
+      ]
+    },
+    {
+      "assumption_id": "SEND-SOCKET",
+      "kind": "caller_obligation",
+      "statement": "Every function that sends gets a socket that was opened and not closed yet. CNetTokenCache::Init gets one too.",
+      "guarantor": "caller",
+      "guarantor_detail": "The server refuses to open without a socket and gives the same one to all its connections (network_server.cpp:45-71). It closes it only when it shuts down (91-99). CNetConnection stores what it is given (network_conn.cpp:96).",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(Socket, 1)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network_server.cpp:45-99",
+        "src/engine/shared/network_conn.cpp:80-100",
+        "src/engine/shared/network_client.cpp:13-46"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN14CNetTokenCache4InitEP18NETSOCKET_INTERNAL",
+          "sha256": "faec124c15f16e8045931b3ab2d7f0d7be638ac30673da22156c9d94bfe59d5d"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN8CNetBase10SendPacketEP18NETSOCKET_INTERNALP7NETADDRP19CNetPacketConstructib",
+          "sha256": "73661863a70096735763bde08b42edee439aa2e4692afc67652e0a5388267860"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN8CNetBase14SendControlMsgEP18NETSOCKET_INTERNALP7NETADDRiiPKviib",
+          "sha256": "571e8b0e10c95d4bc91da0aea32a42072d5277f119ad99e5143c6666ae4a4a06"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN8CNetBase18SendPacketConnlessEP18NETSOCKET_INTERNALP7NETADDRPKvibPh",
+          "sha256": "b764d94a24e83a73bae02bb796b42e17388c6edb29e249f0e1a546b9899c4b83"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN8CNetBase24SendControlMsgWithToken7EP18NETSOCKET_INTERNALP7NETADDRjiijb",
+          "sha256": "5244cf7eb79ac20a9742ad32795831850e5b2ff0e9a5d78d6f0f2e9c70b26c28"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN8CNetBase28SendPacketConnlessWithToken7EP18NETSOCKET_INTERNALP7NETADDRPKviii",
+          "sha256": "7c376d113bea9987b31c54a22ab1b2a5799ad01d78cf239cf90a962e4f7ba9be"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10CNetServer4OpenE7NETADDRP7CNetBanii",
+          "sha256": "ba325f9caccee27ec541d6b017f73c766b447987d81ad85f24f1910ba426051b"
+        }
+      ]
+    },
+    {
+      "assumption_id": "SEND-ADDRESS",
+      "kind": "caller_obligation",
+      "statement": "The type, the IP address and the port of the address to send to are set.",
+      "guarantor": "caller",
+      "guarantor_detail": "The addresses are those that net_udp_recv filled in, copies of them (network_server.cpp:645-649, server.cpp:2742-2794), or the peer address of a connection, which SetPeerAddr and ClearPeerAddr set completely (network_conn.cpp:31-43).",
+      "formal_role": "hypothesis",
+      "lean_expr": "plain(pAddr, 20 + 2)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network_server.cpp:645-655",
+        "src/engine/server/server.cpp:2742-2794",
+        "src/engine/shared/network_conn.cpp:31-43",
+        "src/engine/shared/network_conn.cpp:204-220"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN8CNetBase10SendPacketEP18NETSOCKET_INTERNALP7NETADDRP19CNetPacketConstructib",
+          "sha256": "73661863a70096735763bde08b42edee439aa2e4692afc67652e0a5388267860"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN8CNetBase14SendControlMsgEP18NETSOCKET_INTERNALP7NETADDRiiPKviib",
+          "sha256": "571e8b0e10c95d4bc91da0aea32a42072d5277f119ad99e5143c6666ae4a4a06"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN8CNetBase18SendPacketConnlessEP18NETSOCKET_INTERNALP7NETADDRPKvibPh",
+          "sha256": "b764d94a24e83a73bae02bb796b42e17388c6edb29e249f0e1a546b9899c4b83"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN8CNetBase24SendControlMsgWithToken7EP18NETSOCKET_INTERNALP7NETADDRjiijb",
+          "sha256": "5244cf7eb79ac20a9742ad32795831850e5b2ff0e9a5d78d6f0f2e9c70b26c28"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN8CNetBase28SendPacketConnlessWithToken7EP18NETSOCKET_INTERNALP7NETADDRPKviii",
+          "sha256": "7c376d113bea9987b31c54a22ab1b2a5799ad01d78cf239cf90a962e4f7ba9be"
+        }
+      ]
+    },
+    {
+      "assumption_id": "CONNLESS-DATA",
+      "kind": "caller_obligation",
+      "statement": "SendPacketConnless gets `DataSize` initialized bytes, from 0 to 1394. The values are not limited in any way.",
+      "guarantor": "caller",
+      "guarantor_detail": "CNetServer::Send checks the size of a connectionless chunk right before (network_server.cpp:770-778, network.cpp:31-41). The only such chunk is made by SendServerInfo from the data and the size of a local packer (server.cpp:2742-2794).",
+      "formal_role": "hypothesis",
+      "lean_expr": "DataSize.toInt ≤ 1394 ∧ plain(pData, DataSize.toInt)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network_server.cpp:770-785",
+        "src/engine/shared/network.cpp:31-41",
+        "src/engine/server/server.cpp:2742-2794"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10CNetServer4SendEP9CNetChunk",
+          "sha256": "0a4fc04a1480e36aee3397af391445ff6b7f39506485b89b51dd288cec0ae774"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN8CNetBase18SendPacketConnlessEP18NETSOCKET_INTERNALP7NETADDRPKvibPh",
+          "sha256": "b764d94a24e83a73bae02bb796b42e17388c6edb29e249f0e1a546b9899c4b83"
+        }
+      ]
+    },
+    {
+      "assumption_id": "CONNLESS-EXTRA",
+      "kind": "caller_obligation",
+      "statement": "If SendPacketConnless is asked for an extended packet, the four extra bytes are initialized.",
+      "guarantor": "caller",
+      "guarantor_detail": "The server never asks for one: SendServerInfo sets only the connectionless flag (server.cpp:2758-2793), and Send derives `Extended` from another one (network_server.cpp:777-778).",
+      "formal_role": "hypothesis",
+      "lean_expr": "Extended → plain(aExtra, 4)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network_server.cpp:770-785",
+        "src/engine/server/server.cpp:2742-2794"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10CNetServer4SendEP9CNetChunk",
+          "sha256": "0a4fc04a1480e36aee3397af391445ff6b7f39506485b89b51dd288cec0ae774"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN8CNetBase18SendPacketConnlessEP18NETSOCKET_INTERNALP7NETADDRPKvibPh",
+          "sha256": "b764d94a24e83a73bae02bb796b42e17388c6edb29e249f0e1a546b9899c4b83"
+        }
+      ]
+    },
+    {
+      "assumption_id": "TOKEN7-DATA",
+      "kind": "caller_obligation",
+      "statement": "SendPacketConnlessWithToken7 gets `DataSize` initialized bytes, from 0 to 1391. The values are not limited in any way.",
+      "guarantor": "caller",
+      "guarantor_detail": "PumpNetwork passes a local packer (server.cpp:3100-3105). It holds a message ID, one integer and a cached part that CacheServerInfoSixup limits to 1266 bytes when it contains players (server.cpp:2719-2733). Without players it holds six integers and five strings of at most 272 bytes together (2673-2703).",
+      "formal_role": "hypothesis",
+      "lean_expr": "DataSize.toInt ≤ 1391 ∧ plain(pData, DataSize.toInt)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/server/server.cpp:3095-3108",
+        "src/engine/server/server.cpp:2631-2740",
+        "src/engine/server/server.cpp:2796-2800"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN8CNetBase28SendPacketConnlessWithToken7EP18NETSOCKET_INTERNALP7NETADDRPKviii",
+          "sha256": "7c376d113bea9987b31c54a22ab1b2a5799ad01d78cf239cf90a962e4f7ba9be"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN7CServer20CacheServerInfoSixupEPNS_6CCacheEbi",
+          "sha256": "275e8ebfa0e880cb7e39e5f16be7b8bfc9f52dccc186e7dd12f01eed32f7be51"
+        }
+      ]
+    },
+    {
+      "assumption_id": "SENT-PACKET",
+      "kind": "caller_obligation",
+      "statement": "SendPacket gets a writable packet with at most 1393 initialized bytes of data and an acknowledged sequence number from 0 to 1023. It is a control packet with data and no chunks, a packet with 1 to 255 chunks, or a packet with at most 255 chunks that asks for a resend. No other flag is set. The address and the socket are not part of the packet.",
+      "guarantor": "caller",
+      "guarantor_detail": "SendControlMsg builds 1 to 513 bytes (network.cpp:415-427). SendMsgs builds small fixed messages and asserts 1 to 255 of them (network_server.cpp:316-339, 404-460). Flush sends only with a chunk or the resend flag (network_conn.cpp:121-141). QueueChunkEx flushes first if a chunk of up to 1023 bytes would not fit into 1393 bytes, or if the packet already has 255 chunks (143-155, network.h:83).",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(pPacket, 1420) ∧ aligned(pPacket, 4) ∧ plain(pPacket + 16, i32(pPacket + 12)) ∧ i32(pPacket + 12) ≤ 1393 ∧ 0 ≤ i32(pPacket + 4) ∧ i32(pPacket + 4) ≤ 1023 ∧ (i32(pPacket) = 4 ∧ i32(pPacket + 8) = 0 ∧ 0 < i32(pPacket + 12) ∨ i32(pPacket) = 0 ∧ 0 < i32(pPacket + 8) ∧ i32(pPacket + 8) ≤ 255 ∨ i32(pPacket) = 16 ∧ 0 ≤ i32(pPacket + 8) ∧ i32(pPacket + 8) ≤ 255) ∧ separate(pPacket, 1420, pAddr, 24) ∧ separate(pPacket, 1420, Socket, 1)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network.cpp:415-427",
+        "src/engine/shared/network_server.cpp:316-339",
+        "src/engine/shared/network_server.cpp:404-460",
+        "src/engine/shared/network_conn.cpp:115-195",
+        "src/engine/shared/network.h:83"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10CNetServer8SendMsgsER7NETADDRPPK7CPackeri",
+          "sha256": "41efb2128cfcf245d972e6939187280e10642401f6b68795392f6e39ae7c3030"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN8CNetBase10SendPacketEP18NETSOCKET_INTERNALP7NETADDRP19CNetPacketConstructib",
+          "sha256": "73661863a70096735763bde08b42edee439aa2e4692afc67652e0a5388267860"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN14CNetConnection12QueueChunkExEiiPKvi",
+          "sha256": "247d69a12408de7ed3c2247aa81b769ab23c6b4c49544b5117277570caec7765"
+        }
+      ]
+    },
+    {
+      "assumption_id": "CONTROL-DATA",
+      "kind": "caller_obligation",
+      "statement": "SendControlMsg gets from 0 to 512 initialized bytes to append. The values are not limited in any way.",
+      "guarantor": "caller",
+      "guarantor_detail": "Its callers pass nothing, a token of 4 bytes, 4 or 512 bytes of a zeroed array of that size (network.cpp:434-440, network_server.cpp:807-810), a literal, or a text with its end from an array of at most 256 bytes. Texts come from network_server.cpp:101-133, 238-283, 665 and server.cpp:520-539, 2108-2137, 3769-3782.",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ ExtraSize.toInt ∧ ExtraSize.toInt ≤ 512 ∧ (ExtraSize.toInt = 0 ∨ plain(pExtra, ExtraSize.toInt))",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network.cpp:429-441",
+        "src/engine/shared/network_server.cpp:101-133",
+        "src/engine/shared/network_server.cpp:233-290",
+        "src/engine/shared/network_server.cpp:655-668",
+        "src/engine/shared/network_server.cpp:805-811",
+        "src/engine/shared/network_conn.cpp:204-220",
+        "src/engine/shared/network_conn.cpp:311-335",
+        "src/engine/server/server.cpp:520-539",
+        "src/engine/server/server.cpp:2100-2140",
+        "src/engine/server/server.cpp:3765-3785"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10CNetServer11SendControlER7NETADDRiPKvii",
+          "sha256": "f5cf3205aebd1b23a3d21fbdff3f32ec291ca09f57a113fc01937acf3534408f"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10CNetServer4DropEiPKc",
+          "sha256": "31ca5b4865b7533fbe90fbfc20d42ce3fd2006a4bc6f8bd723f4f3065ac23dc3"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN14CNetConnection10DisconnectEPKc",
+          "sha256": "76164f9dca1591a28df14d0a66829f75a1bc0695fe30ce96f90279a86e4f665b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN14CNetConnection11SendControlEiPKvi",
+          "sha256": "9259d16c5f0548fc86fae015f64bd3269ac241252929598a7cdafa7e26e75557"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN7CServer4KickEiPKc",
+          "sha256": "a8f5e6ee8b55ba7e2d2cd762e1637d8d8b271489cf576a35cadfddb4aac9c004"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN8CNetBase14SendControlMsgEP18NETSOCKET_INTERNALP7NETADDRiiPKviib",
+          "sha256": "571e8b0e10c95d4bc91da0aea32a42072d5277f119ad99e5143c6666ae4a4a06"
+        }
+      ]
+    },
+    {
+      "assumption_id": "CONTROL-NUMBERS",
+      "kind": "caller_obligation",
+      "statement": "A control message has a number from 0 to 5, and it acknowledges a sequence number from 0 to 1023.",
+      "guarantor": "caller",
+      "guarantor_detail": "All callers pass one of the message constants (network.h:97-101, protocol7.h:59-64), and as acknowledged number 0 or the one of the connection (network_conn.cpp:210, 218, 271), which stays below 1024 (network.cpp:103).",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ Ack.toInt ∧ Ack.toInt ≤ 1023 ∧ 0 ≤ ControlMsg.toInt ∧ ControlMsg.toInt ≤ 5",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network.h:95-103",
+        "src/engine/shared/protocol7.h:57-66",
+        "src/engine/shared/network_conn.cpp:204-220",
+        "src/engine/shared/network_conn.cpp:267-272",
+        "src/engine/shared/network_server.cpp:175-180"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10CNetServer11SendControlER7NETADDRiPKvii",
+          "sha256": "f5cf3205aebd1b23a3d21fbdff3f32ec291ca09f57a113fc01937acf3534408f"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN14CNetConnection11SendControlEiPKvi",
+          "sha256": "9259d16c5f0548fc86fae015f64bd3269ac241252929598a7cdafa7e26e75557"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN14CNetConnection21SendControlWithToken7Eii",
+          "sha256": "fd60184231b61ffdf67fc357d6648b67d6556b5655340ceebad5938789b6ea30"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN8CNetBase14SendControlMsgEP18NETSOCKET_INTERNALP7NETADDRiiPKviib",
+          "sha256": "571e8b0e10c95d4bc91da0aea32a42072d5277f119ad99e5143c6666ae4a4a06"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN8CNetBase24SendControlMsgWithToken7EP18NETSOCKET_INTERNALP7NETADDRjiijb",
+          "sha256": "5244cf7eb79ac20a9742ad32795831850e5b2ff0e9a5d78d6f0f2e9c70b26c28"
+        }
+      ]
+    },
+    {
+      "assumption_id": "HEADER-ROOM",
+      "kind": "caller_obligation",
+      "statement": "CNetChunkHeader::Pack gets a pointer to at least three writable bytes that are not part of the header. The split is 4 or 6.",
+      "guarantor": "caller",
+      "guarantor_detail": "QueueChunkEx makes sure that the chunk and three more bytes fit into the packet (network_conn.cpp:151-163). SendMsgs writes a few small messages into an empty one (network_server.cpp:320-335). Both use a local header.",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(pData, 3) ∧ separate(this_, 12, pData, 3) ∧ (Split.toInt = 4 ∨ Split.toInt = 6)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network_conn.cpp:143-175",
+        "src/engine/shared/network_server.cpp:316-339",
+        "src/engine/shared/network.h:156-170"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10CNetServer8SendMsgsER7NETADDRPPK7CPackeri",
+          "sha256": "41efb2128cfcf245d972e6939187280e10642401f6b68795392f6e39ae7c3030"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK15CNetChunkHeader4PackEPhi",
+          "sha256": "74d7a3584cb154a3c6b8584165ad0a1dbc96a6c9451b66e476d66a58192e4aa2"
+        }
+      ]
+    },
+    {
+      "assumption_id": "HEADER-FIELDS",
+      "kind": "caller_obligation",
+      "statement": "The three fields of a chunk header are set before Pack is called, and the size is from 0 to 1023.",
+      "guarantor": "caller",
+      "guarantor_detail": "Both callers set all three (network_conn.cpp:158-163, network_server.cpp:327-331). CNetServer::Send checks the size of a chunk before it queues it (network_server.cpp:772), a chunk sent again was checked then (network_conn.cpp:221-225), and the messages of SendMsgs are at most a few hundred bytes long (network_server.cpp:404-460).",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_, 12) ∧ 0 ≤ i32(this_ + 4) ∧ i32(this_ + 4) ≤ 1023",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network_conn.cpp:143-225",
+        "src/engine/shared/network_server.cpp:316-339",
+        "src/engine/shared/network_server.cpp:404-460",
+        "src/engine/shared/network_server.cpp:770-803",
+        "src/engine/shared/network.cpp:31-41"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK15CNetChunkHeader4PackEPhi",
+          "sha256": "74d7a3584cb154a3c6b8584165ad0a1dbc96a6c9451b66e476d66a58192e4aa2"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN14CNetConnection12QueueChunkExEiiPKvi",
+          "sha256": "a8f5e6ee8b55ba7e2d2cd762e1637d8d8b271489cf576a35cadfddb4aac9c004"
+        }
+      ]
+    },
+    {
+      "assumption_id": "CHUNK-FIELDS",
+      "kind": "caller_obligation",
+      "statement": "The flags and the size of a chunk are set before AssertSizeSanity is called, and the size is not negative.",
+      "guarantor": "caller",
+      "guarantor_detail": "CNetServer::Send passes on its chunk (network_server.cpp:772). SendMsg and SendServerInfo fill in both fields, the size from a local packer (server.cpp:930-1005, 2742-2794).",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_ + 28, 4) ∧ initialized(this_ + 32, 4) ∧ 0 ≤ i32(this_ + 32)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network_server.cpp:770-775",
+        "src/engine/server/server.cpp:930-1005",
+        "src/engine/server/server.cpp:2742-2794"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10CNetServer4SendEP9CNetChunk",
+          "sha256": "0a4fc04a1480e36aee3397af391445ff6b7f39506485b89b51dd288cec0ae774"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK9CNetChunk16AssertSizeSanityEv",
+          "sha256": "f160b27c22f9b0723b2440d3a38180c4930b7c3e8aca9c67783bbe409d947931"
+        }
+      ]
+    },
+    {
+      "assumption_id": "NO-ANTIBOT-PACKETS",
+      "kind": "environment",
+      "statement": "The server is built without an antibot module, so no module adds messages of its own to the packets that SendPacket gets.",
+      "guarantor": "deployment",
+      "guarantor_detail": "CMakeLists.txt:123 turns the ANTIBOT option off by default. Then CAntibot is the empty version, which hands no functions to a module (antibot.cpp:202-266). The functions a module could call are those at antibot.cpp:29-58.",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(pPacket, 1420) ∧ aligned(pPacket, 4) ∧ plain(pPacket + 16, i32(pPacket + 12)) ∧ i32(pPacket + 12) ≤ 1393 ∧ 0 ≤ i32(pPacket + 4) ∧ i32(pPacket + 4) ≤ 1023 ∧ (i32(pPacket) = 4 ∧ i32(pPacket + 8) = 0 ∧ 0 < i32(pPacket + 12) ∨ i32(pPacket) = 0 ∧ 0 < i32(pPacket + 8) ∧ i32(pPacket + 8) ≤ 255 ∨ i32(pPacket) = 16 ∧ 0 ≤ i32(pPacket + 8) ∧ i32(pPacket + 8) ≤ 255) ∧ separate(pPacket, 1420, pAddr, 24) ∧ separate(pPacket, 1420, Socket, 1)",
+      "origin": "model",
+      "source_refs": [
+        "CMakeLists.txt:123",
+        "src/engine/server/antibot.cpp:20-62",
+        "src/engine/server/antibot.cpp:202-266"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN8CAntibot29OnEngineSimulateClientMessageEPiPviS0_S0_",
+          "sha256": "c1729a9102ed3d6f9e92d341544fd8b1405ca7fbd04352d56fc3af1f8b546742"
+        }
+      ]
+    },
+    {
+      "assumption_id": "NO-ANTIBOT-REASONS",
+      "kind": "environment",
+      "statement": "The server is built without an antibot module, so no module gives the reason for a disconnect that SendControlMsg sends.",
+      "guarantor": "deployment",
+      "guarantor_detail": "CMakeLists.txt:123 turns the ANTIBOT option off by default. Then CAntibot is the empty version, which hands no functions to a module (antibot.cpp:202-266). The functions a module could call are those at antibot.cpp:29-58.",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ ExtraSize.toInt ∧ ExtraSize.toInt ≤ 512 ∧ (ExtraSize.toInt = 0 ∨ plain(pExtra, ExtraSize.toInt))",
+      "origin": "model",
+      "source_refs": [
+        "CMakeLists.txt:123",
+        "src/engine/server/antibot.cpp:20-62",
+        "src/engine/server/antibot.cpp:202-266"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN8CAntibot29OnEngineSimulateClientMessageEPiPviS0_S0_",
+          "sha256": "c1729a9102ed3d6f9e92d341544fd8b1405ca7fbd04352d56fc3af1f8b546742"
+        }
+      ]
+    },
+    {
+      "assumption_id": "NO-ANTIBOT-HEADERS",
+      "kind": "environment",
+      "statement": "The server is built without an antibot module, so no module chooses the size in a chunk header that Pack writes.",
+      "guarantor": "deployment",
+      "guarantor_detail": "CMakeLists.txt:123 turns the ANTIBOT option off by default. Then CAntibot is the empty version, which hands no functions to a module (antibot.cpp:202-266). The functions a module could call are those at antibot.cpp:29-58.",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_, 12) ∧ 0 ≤ i32(this_ + 4) ∧ i32(this_ + 4) ≤ 1023",
+      "origin": "model",
+      "source_refs": [
+        "CMakeLists.txt:123",
+        "src/engine/server/antibot.cpp:20-62",
+        "src/engine/server/antibot.cpp:202-266"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN8CAntibot29OnEngineSimulateClientMessageEPiPviS0_S0_",
+          "sha256": "c1729a9102ed3d6f9e92d341544fd8b1405ca7fbd04352d56fc3af1f8b546742"
+        }
+      ]
+    },
+    {
+      "assumption_id": "NO-ANTIBOT-CHUNKS",
+      "kind": "environment",
+      "statement": "The server is built without an antibot module, so no module chooses the size of a chunk that AssertSizeSanity checks.",
+      "guarantor": "deployment",
+      "guarantor_detail": "CMakeLists.txt:123 turns the ANTIBOT option off by default. Then CAntibot is the empty version, which hands no functions to a module (antibot.cpp:202-266). The functions a module could call are those at antibot.cpp:29-58.",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_ + 28, 4) ∧ initialized(this_ + 32, 4) ∧ 0 ≤ i32(this_ + 32)",
+      "origin": "model",
+      "source_refs": [
+        "CMakeLists.txt:123",
+        "src/engine/server/antibot.cpp:20-62",
+        "src/engine/server/antibot.cpp:202-266"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN8CAntibot29OnEngineSimulateClientMessageEPiPviS0_S0_",
+          "sha256": "c1729a9102ed3d6f9e92d341544fd8b1405ca7fbd04352d56fc3af1f8b546742"
+        }
+      ]
+    },
+    {
+      "assumption_id": "TOKEN-ROOM",
+      "kind": "caller_obligation",
+      "statement": "WriteSecurityToken gets a pointer to four writable bytes.",
+      "guarantor": "caller",
+      "guarantor_detail": "SendPacketConnlessWithToken7 passes positions in a local packet buffer, and SendPacket one behind at most 1393 bytes of data in an array of 1397 (network.cpp:179-223). SendTokenSixup passes a local array of 512 bytes (network_server.cpp:807-808).",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(pData, 4)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network.cpp:179-223",
+        "src/engine/shared/network_server.cpp:805-811"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_Z18WriteSecurityTokenPhi",
+          "sha256": "ed521a640de05dd6a56f27778b3ca64cd64b50f1205d233c8336800557d87530"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN8CNetBase10SendPacketEP18NETSOCKET_INTERNALP7NETADDRP19CNetPacketConstructib",
+          "sha256": "73661863a70096735763bde08b42edee439aa2e4692afc67652e0a5388267860"
+        }
+      ]
+    },
+    {
+      "assumption_id": "CHECKED-PACKET",
+      "kind": "caller_obligation",
+      "statement": "IsValidConnectionOrientedPacket gets a packet whose flags, acknowledged number, number of chunks and size are set.",
+      "guarantor": "caller",
+      "guarantor_detail": "SendPacket passes on its packet (network.cpp:195). UnpackPacket set all four before (network.cpp:349-412).",
+      "formal_role": "hypothesis",
+      "lean_expr": "plain(pPacket, 16) ∧ aligned(pPacket, 4)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network.cpp:134-155",
+        "src/engine/shared/network.cpp:193-197",
+        "src/engine/shared/network.cpp:282-413"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN8CNetBase10SendPacketEP18NETSOCKET_INTERNALP7NETADDRP19CNetPacketConstructib",
+          "sha256": "73661863a70096735763bde08b42edee439aa2e4692afc67652e0a5388267860"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN8CNetBase31IsValidConnectionOrientedPacketEPK19CNetPacketConstruct",
+          "sha256": "243b56bb3550c4c760d34e96bf0bf1dfa03905ecf1b3aeb72691093a715897b1"
+        }
+      ]
+    },
+    {
+      "assumption_id": "SEQUENCE-NUMBERS",
+      "kind": "caller_obligation",
+      "statement": "IsSeqInBackroom gets two sequence numbers from 0 to 1023.",
+      "guarantor": "caller",
+      "guarantor_detail": "UnpackNextChunk passes the number of a chunk header, which has 10 bits, and that of the connection (network.cpp:108, 458-469). AckChunks passes the number of a queued chunk, kept below 1024 (network_conn.cpp:197-201), and the 10-bit number of an unpacked packet (network_conn.cpp:101-112, network.cpp:351).",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ Seq.toInt ∧ Seq.toInt ≤ 1023 ∧ 0 ≤ Ack.toInt ∧ Ack.toInt ≤ 1023",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network.cpp:93-117",
+        "src/engine/shared/network.cpp:345-355",
+        "src/engine/shared/network.cpp:458-469",
+        "src/engine/shared/network_conn.cpp:101-112",
+        "src/engine/shared/network_conn.cpp:197-201"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN14CNetConnection9AckChunksEi",
+          "sha256": "6b99c22e1927d61f4f6a3fb6d2d357d100e45410ad3be46ae6b11d7cc8e9cab6"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN8CNetBase15IsSeqInBackroomEii",
+          "sha256": "0d68475de3fda80a98a94cd4bbeb290f20f745d7e282c2a518262f443d6e5232"
+        }
+      ]
+    },
+    {
+      "assumption_id": "HUFFMAN-DATA",
+      "kind": "caller_obligation",
+      "statement": "CNetBase::Compress and CNetBase::Decompress get two separate buffers with their true sizes, at most 64 KiB each. The source bytes are initialized, and there may be none. The destination has at least one byte. The values are not limited in any way.",
+      "guarantor": "caller",
+      "guarantor_detail": "CDemoRecorder::Write passes two local arrays of 64 KiB and the size that CVariableInt::Compress returned after rejecting a negative one (demo.cpp:258-282). CDemoPlayer::DoTick passes two members and the size of a chunk that it read completely (demo.cpp:666-680).",
+      "formal_role": "hypothesis",
+      "lean_expr": "DataSize.toInt ≤ 65536 ∧ plain(pData, DataSize.toInt) ∧ 0 < OutputSize.toInt ∧ OutputSize.toInt ≤ 65536 ∧ writable(pOutput, OutputSize.toInt) ∧ separate(pData, DataSize.toInt, pOutput, OutputSize.toInt)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/demo.cpp:258-284",
+        "src/engine/shared/demo.cpp:660-682",
+        "src/engine/shared/demo.h:122-133"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN8CNetBase10DecompressEPKviPvi",
+          "sha256": "38ac6c6f574b8dccbb18b6f76cad1113c2498c3de6c0af4a228d7a2c9e24a4da"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN8CNetBase8CompressEPKviPvi",
+          "sha256": "74f33327a6f547ca695a481ff0e09b5361d39402914c40aabb5cf373b6d9dbf6"
+        }
+      ]
+    },
+    {
+      "assumption_id": "HUFFMAN-BUFFERS",
+      "kind": "caller_obligation",
+      "statement": "CHuffman::Compress and CHuffman::Decompress get two separate buffers with their true sizes, at most 64 KiB each, that are not part of the coder. The source bytes are initialized, and there may be none. The destination has at least one byte.",
+      "guarantor": "caller",
+      "guarantor_detail": "CNetBase::Compress and Decompress pass on what they get (network.cpp:534-542). SendPacket passes a packet's data and the rest of a local buffer (network.cpp:225-230). UnpackPacket passes the rest of the datagram and the packet's data array (network.cpp:357-392). The coder is a global object.",
+      "formal_role": "hypothesis",
+      "lean_expr": "InputSize.toInt ≤ 65536 ∧ plain(pInput, InputSize.toInt) ∧ 0 < OutputSize.toInt ∧ OutputSize.toInt ≤ 65536 ∧ writable(pOutput, OutputSize.toInt) ∧ separate(pInput, InputSize.toInt, pOutput, OutputSize.toInt) ∧ separate(this_, 16416, pInput, InputSize.toInt) ∧ separate(this_, 16416, pOutput, OutputSize.toInt)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network.cpp:193-232",
+        "src/engine/shared/network.cpp:355-395",
+        "src/engine/shared/network.cpp:490-492",
+        "src/engine/shared/network.cpp:534-547"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN8CNetBase10DecompressEPKviPvi",
+          "sha256": "38ac6c6f574b8dccbb18b6f76cad1113c2498c3de6c0af4a228d7a2c9e24a4da"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN8CNetBase8CompressEPKviPvi",
+          "sha256": "74f33327a6f547ca695a481ff0e09b5361d39402914c40aabb5cf373b6d9dbf6"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK8CHuffman10DecompressEPKviPvi",
+          "sha256": "fef82874b008af9b40e29c8aec6e584c8062e5a5e564d3a383ca188a880bd0a3"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK8CHuffman8CompressEPKviPvi",
+          "sha256": "7d478e4fc2a8072b7c40bbfceb213d2b587ac53f3af1f702ffaa5ec2a5e78f47"
+        }
+      ]
+    },
+    {
+      "assumption_id": "HUFFMAN-INIT",
+      "kind": "caller_obligation",
+      "statement": "CHuffman::Init is called before Compress and Decompress, so the nodes, the lookup table and the start node are set.",
+      "guarantor": "caller",
+      "guarantor_detail": "The constructor of CEngine calls CNetBase::Init (engine.cpp:60-76), which calls CHuffman::Init (network.cpp:544-547). The server creates its engine before it opens a socket or a demo file.",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_ + 0, 513 * 16) ∧ initialized(this_ + 8208, 1024 * 8) ∧ initialized(this_ + 16400, 8)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/engine.cpp:56-88",
+        "src/engine/shared/network.cpp:544-547",
+        "src/engine/shared/huffman.cpp:95-127"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN8CNetBase4InitEv",
+          "sha256": "861e1fc60a2757beb3bd7955abc5f6787b9a9ec9b3dca3095a5551109fd8ace7"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK8CHuffman10DecompressEPKviPvi",
+          "sha256": "fef82874b008af9b40e29c8aec6e584c8062e5a5e564d3a383ca188a880bd0a3"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK8CHuffman8CompressEPKviPvi",
+          "sha256": "7d478e4fc2a8072b7c40bbfceb213d2b587ac53f3af1f702ffaa5ec2a5e78f47"
+        }
+      ]
+    },
+    {
+      "assumption_id": "HUFFMAN-START",
+      "kind": "data_invariant",
+      "statement": "The class keeps this fact: the start node is one of the 513 nodes of the same coder. It holds when Init returns. If it holds before a call of Compress or Decompress, it holds after that call. In this build, only these functions write CHuffman.m_pStartNode: CHuffman::ConstructTree (huffman.cpp:52), CHuffman::Init (huffman.cpp:95).",
+      "guarantor": "component_owner",
+      "guarantor_detail": "ConstructTree sets it to the last node it created (huffman.cpp:52-93), and only Init calls ConstructTree (95-104). Compress and Decompress write only to their destination (130-222, 225-300). The members are private (huffman.h:12-39).",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ distance(this_ + 0, ptr(this_ + 16400)) ∧ distance(this_ + 0, ptr(this_ + 16400)) ≤ 512 * 16 ∧ aligned(ptr(this_ + 16400), 4)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/huffman.h:10-75",
+        "src/engine/shared/huffman.cpp:52-300"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "a8f5e6ee8b55ba7e2d2cd762e1637d8d8b271489cf576a35cadfddb4aac9c004"
+        }
+      ]
+    },
+    {
+      "assumption_id": "HUFFMAN-NODE",
+      "kind": "caller_obligation",
+      "statement": "SetBitsRecursive gets one of the 513 nodes of its own coder. All nodes are set, and the depth is not negative.",
+      "guarantor": "caller",
+      "guarantor_detail": "ConstructTree passes the start node with depth 0 after it filled in the tree (huffman.cpp:52-93). SetBitsRecursive passes the children of its node and a depth one greater (huffman.cpp:38-50).",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ distance(this_ + 0, pNode) ∧ distance(this_ + 0, pNode) ≤ 512 * 16 ∧ aligned(pNode, 4) ∧ initialized(this_ + 0, 513 * 16) ∧ 0 ≤ Depth.toInt",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/huffman.cpp:38-93",
+        "src/engine/shared/huffman.h:10-40"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN8CHuffman16SetBitsRecursiveEPNS_5CNodeEij",
+          "sha256": "93a0e525623cc53adf6b01da8dc623829c3891a3b3e9cc9ff15be2ae357e4ba9"
+        }
+      ]
+    },
+    {
+      "assumption_id": "HUFFMAN-FREQUENCIES",
+      "kind": "caller_obligation",
+      "statement": "ConstructTree gets an aligned table of 257 initialized integers that is not part of the coder. All nodes were set to zero before.",
+      "guarantor": "caller",
+      "guarantor_detail": "Init passes the constant table of the class right after it cleared the nodes (huffman.cpp:11-24, 95-104).",
+      "formal_role": "hypothesis",
+      "lean_expr": "plain(pFrequencies, 257 * 4) ∧ aligned(pFrequencies, 4) ∧ separate(this_, 16416, pFrequencies, 257 * 4) ∧ initialized(this_ + 0, 513 * 16)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/huffman.cpp:11-24",
+        "src/engine/shared/huffman.cpp:95-104"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN8CHuffman13ConstructTreeEPKj",
+          "sha256": "0e2639318d0e66f822b9d5e6c43f9909d0fe2f1dd1c7ccf8b8113bbbda560389"
+        }
+      ]
+    },
+    {
+      "assumption_id": "SORTED-NODES",
+      "kind": "caller_obligation",
+      "statement": "CompareNodesByFrequencyDesc gets two live, aligned nodes whose frequencies are set.",
+      "guarantor": "caller",
+      "guarantor_detail": "ConstructTree sorts pointers to the first nodes of a local array, and it set the frequency of each of them before (huffman.cpp:52-80).",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(pNode1, 8) ∧ aligned(pNode1, 4) ∧ initialized(pNode1 + 4, 4) ∧ readable(pNode2, 8) ∧ aligned(pNode2, 4) ∧ initialized(pNode2 + 4, 4)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/huffman.cpp:26-36",
+        "src/engine/shared/huffman.cpp:52-93"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN8CHuffman13ConstructTreeEPKj",
+          "sha256": "48ca738d13eaf5183e32f3c9901f6d55c812d29b34783e52633ee50a587d3dfe"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "a8f5e6ee8b55ba7e2d2cd762e1637d8d8b271489cf576a35cadfddb4aac9c004"
+        }
+      ]
+    },
+    {
+      "assumption_id": "LOG-FILES",
+      "kind": "caller_obligation",
+      "statement": "Each of the two files given to OpenLog is null or was opened and not closed yet.",
+      "guarantor": "caller",
+      "guarantor_detail": "Con_DbgLognetwork opens both right before. The storage returns null if a file cannot be opened (engine.cpp:33-53).",
+      "formal_role": "hypothesis",
+      "lean_expr": "(DataLogSent = null ∨ writable(DataLogSent, 1)) ∧ (DataLogRecv = null ∨ writable(DataLogRecv, 1))",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/engine.cpp:33-53",
+        "src/engine/shared/network.cpp:494-532"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN8CNetBase7OpenLogEPvS0_",
+          "sha256": "c0ddcfccaf26284be6a448cf92d8c2d472d06417758fe5bd8dd209e2e89fc5b7"
+        }
+      ]
+    },
+    {
+      "assumption_id": "PICKUP-TYPES",
+      "kind": "caller_obligation",
+      "statement": "PickupType_SixToSeven gets one of the nine pickup types, from 0 to 8.",
+      "guarantor": "caller",
+      "guarantor_detail": "SnapPickup passes on a type from CPickup::Snap (pickup.cpp:188) or from CCharacter::Snap (character.cpp:1297-1300), or replaces it with a constant (gamecontext.cpp:593-606). OnEntity creates every pickup with one of the constants (gamecontroller.cpp:275-309, 391-394).",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ Type6.toInt ∧ Type6.toInt ≤ 8",
+      "origin": "model",
+      "source_refs": [
+        "src/game/server/gamecontext.cpp:593-637",
+        "src/game/server/entities/pickup.cpp:14-30",
+        "src/game/server/entities/pickup.cpp:168-189",
+        "src/game/server/entities/character.cpp:1290-1302",
+        "src/game/server/gamecontroller.cpp:270-400"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_Z21PickupType_SixToSevenii",
+          "sha256": "9d2300ae751ec920d587cef46a3710632af248277cae82361bb8af86e8fe024d"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12CGameContext10SnapPickupERK12CSnapContextiRK12vector2_baseIfEiiii",
+          "sha256": "8bf3b9b348fc5050b457a717727a96710428f965959f640a60e4ae31b7332c0f"
+        }
+      ]
+    },
+    {
+      "assumption_id": "TOKEN-CACHE-SOCKET",
+      "kind": "caller_obligation",
+      "statement": "CNetTokenCache::Init was called, and the socket it stored is still open.",
+      "guarantor": "caller",
+      "guarantor_detail": "CNetClient::Open calls Init right after it opened the socket, and Close closes the socket (network_client.cpp:13-46).",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(ptr(this_), 1)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network_client.cpp:13-46",
+        "src/engine/shared/network.cpp:549-552"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN14CNetTokenCache10FetchTokenEP7NETADDR",
+          "sha256": "2628c7427347d732e8e2760fb9148765c28828d71bf31866c7a2be4dadec002f"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN14CNetTokenCache18SendPacketConnlessEP9CNetChunk",
+          "sha256": "44a09f6aaf5c4dfe68fc10751f3f3f9ecc05cb9868c7f6754c26de683953e5d1"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN14CNetTokenCache4InitEP18NETSOCKET_INTERNAL",
+          "sha256": "faec124c15f16e8045931b3ab2d7f0d7be638ac30673da22156c9d94bfe59d5d"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN14CNetTokenCache8AddTokenEPK7NETADDRj",
+          "sha256": "e2f4f81787066ee7d35e4f302e37945c09b7f099cafd6e7c9db01a570978c78c"
+        }
+      ]
+    },
+    {
+      "assumption_id": "TOKEN-CACHE-CHUNK",
+      "kind": "caller_obligation",
+      "statement": "CNetTokenCache::SendPacketConnless gets a live, aligned chunk with an address and from 0 to 1391 initialized bytes. The chunk is not part of the cache.",
+      "guarantor": "caller",
+      "guarantor_detail": "CNetClient::Send passes on its connectionless chunks for 0.7 addresses (network_client.cpp:159-170). The client's server browser makes them, with at most 13 bytes (serverbrowser.cpp:1031-1060, 1125-1151).",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(pChunk, 56) ∧ aligned(pChunk, 8) ∧ separate(this_, 56, pChunk, 56) ∧ plain(pChunk + 4, 20 + 2) ∧ initialized(pChunk + 32, 4) ∧ i32(pChunk + 32) ≤ 1391 ∧ plain(ptr(pChunk + 40), i32(pChunk + 32))",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network_client.cpp:159-190",
+        "src/engine/client/serverbrowser.cpp:1031-1060",
+        "src/engine/client/serverbrowser.cpp:1125-1151"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN14CNetTokenCache18SendPacketConnlessEP9CNetChunk",
+          "sha256": "44a09f6aaf5c4dfe68fc10751f3f3f9ecc05cb9868c7f6754c26de683953e5d1"
+        }
+      ]
+    },
+    {
+      "assumption_id": "TOKEN-CACHE-ADDRESS",
+      "kind": "caller_obligation",
+      "statement": "The type, the IP address and the port of the address given to the token cache are set.",
+      "guarantor": "caller",
+      "guarantor_detail": "SendPacketConnless passes the address of its chunk (network.cpp:556, 564). CNetClient::Recv passes an address that net_udp_recv filled in (network_client.cpp:77-141).",
+      "formal_role": "hypothesis",
+      "lean_expr": "plain(pAddr, 20 + 2)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network.cpp:554-586",
+        "src/engine/shared/network_client.cpp:77-141"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN14CNetTokenCache10FetchTokenEP7NETADDR",
+          "sha256": "2628c7427347d732e8e2760fb9148765c28828d71bf31866c7a2be4dadec002f"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN14CNetTokenCache8AddTokenEPK7NETADDRj",
+          "sha256": "e2f4f81787066ee7d35e4f302e37945c09b7f099cafd6e7c9db01a570978c78c"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN14CNetTokenCache8GetTokenEPK7NETADDR",
+          "sha256": "a5bd5eb78982ae230ecb780c875ae9fbd959a53cfec85ee1cefc6d1fa6372c8d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "TOKEN-CACHE-LISTS",
+      "kind": "data_invariant",
+      "statement": "The class keeps this fact: each of the two lists owns no memory, or it has live, aligned memory with its entries first and then nothing or room for at least one more. It holds after construction. If it holds before a call of any method, it holds after that call. In this build, only these functions write CNetTokenCache.m_TokenCache, CNetTokenCache.m_ConnlessPackets: CNetTokenCache::SendPacketConnless::(unnamed)::operator() (network.cpp:574), CNetTokenCache::AddToken (network.cpp:593), CNetTokenCache::Update (network.cpp:644), CNetTokenCache::CNetTokenCache (network.h:577), CNetTokenCache::~CNetTokenCache (network.h:577), CNetTokenCache::operator= (network.h:577), CNetClient::Open (network_client.cpp:13).",
+      "guarantor": "component_owner",
+      "guarantor_detail": "Both members are private vectors with the default allocator, and only methods of the class change them (network.h:577-610, network.cpp:549-659).",
+      "formal_role": "hypothesis",
+      "lean_expr": "(ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null ∧ ptr(this_ + 24) = null ∨ 0 ≤ distance(ptr(this_ + 8), ptr(this_ + 16)) ∧ (distance(ptr(this_ + 16), ptr(this_ + 24)) = 0 ∨ 40 ≤ distance(ptr(this_ + 16), ptr(this_ + 24))) ∧ aligned(ptr(this_ + 8), 8) ∧ aligned(ptr(this_ + 16), 8) ∧ writable(ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 24)))) ∧ (ptr(this_ + 32) = null ∧ ptr(this_ + 40) = null ∧ ptr(this_ + 48) = null ∨ 0 ≤ distance(ptr(this_ + 32), ptr(this_ + 40)) ∧ (distance(ptr(this_ + 40), ptr(this_ + 48)) = 0 ∨ 1432 ≤ distance(ptr(this_ + 40), ptr(this_ + 48))) ∧ aligned(ptr(this_ + 32), 8) ∧ aligned(ptr(this_ + 40), 8) ∧ writable(ptr(this_ + 32), distance(ptr(this_ + 32), ptr(this_ + 48))))",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network.h:577-610",
+        "src/engine/shared/network.cpp:549-659"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "a8f5e6ee8b55ba7e2d2cd762e1637d8d8b271489cf576a35cadfddb4aac9c004"
+        }
+      ]
+    },
+    {
+      "assumption_id": "TOKEN-CACHE-MEMORY",
+      "kind": "data_invariant",
+      "statement": "The class keeps this fact: the memory of each list is one block from `operator new` that nothing else owns, or the list has none. It holds after construction. If it holds before a call of any method, it holds after that call. In this build, only these functions write CNetTokenCache.m_TokenCache, CNetTokenCache.m_ConnlessPackets: CNetTokenCache::SendPacketConnless::(unnamed)::operator() (network.cpp:574), CNetTokenCache::AddToken (network.cpp:593), CNetTokenCache::Update (network.cpp:644), CNetTokenCache::CNetTokenCache (network.h:577), CNetTokenCache::~CNetTokenCache (network.h:577), CNetTokenCache::operator= (network.h:577), CNetClient::Open (network_client.cpp:13).",
+      "guarantor": "component_owner",
+      "guarantor_detail": "std::vector with the default allocator gets its memory from `operator new`, and no other code touches the two private members (network.h:577-610).",
+      "formal_role": "hypothesis",
+      "lean_expr": "(ptr(this_ + 8) = null ∨ from_new(ptr(this_ + 8))) ∧ (ptr(this_ + 32) = null ∨ from_new(ptr(this_ + 32))) ∧ separate(ptr(this_ + 8), 1, ptr(this_ + 32), 1)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network.h:577-610",
+        "src/engine/shared/network.cpp:549-659"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "a8f5e6ee8b55ba7e2d2cd762e1637d8d8b271489cf576a35cadfddb4aac9c004"
+        }
+      ]
+    },
+    {
+      "assumption_id": "TOKEN-CACHE-SAVING",
+      "kind": "data_invariant",
+      "statement": "The class keeps the facts in TOKEN-CACHE-LISTS and TOKEN-CACHE-MEMORY about the list of saved packets also inside SendPacketConnless, before and after each call of the inner function that saves a packet. In this build, only these functions write CNetTokenCache.m_ConnlessPackets: CNetTokenCache::SendPacketConnless::(unnamed)::operator() (network.cpp:574), CNetTokenCache::AddToken (network.cpp:593), CNetTokenCache::Update (network.cpp:644), CNetTokenCache::CNetTokenCache (network.h:577), CNetTokenCache::~CNetTokenCache (network.h:577), CNetTokenCache::operator= (network.h:577), CNetClient::Open (network_client.cpp:13).",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The inner function only appends to this list (network.cpp:574-582). Between its calls, SendPacketConnless leaves it alone (566-585).",
+      "formal_role": "hypothesis",
+      "lean_expr": "ptr(ptr(this_ + 16) + 32) = null ∧ ptr(ptr(this_ + 16) + 40) = null ∧ ptr(ptr(this_ + 16) + 48) = null ∨ 0 ≤ distance(ptr(ptr(this_ + 16) + 32), ptr(ptr(this_ + 16) + 40)) ∧ (distance(ptr(ptr(this_ + 16) + 40), ptr(ptr(this_ + 16) + 48)) = 0 ∨ 1432 ≤ distance(ptr(ptr(this_ + 16) + 40), ptr(ptr(this_ + 16) + 48))) ∧ aligned(ptr(ptr(this_ + 16) + 32), 8) ∧ aligned(ptr(ptr(this_ + 16) + 40), 8) ∧ writable(ptr(ptr(this_ + 16) + 32), distance(ptr(ptr(this_ + 16) + 32), ptr(ptr(this_ + 16) + 48))) ∧ from_new(ptr(ptr(this_ + 16) + 32))",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network.h:577-610",
+        "src/engine/shared/network.cpp:554-586"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "a8f5e6ee8b55ba7e2d2cd762e1637d8d8b271489cf576a35cadfddb4aac9c004"
+        }
+      ]
+    },
+    {
+      "assumption_id": "TOKEN-CACHE-NEW",
+      "kind": "caller_obligation",
+      "statement": "A token cache is only assigned from a new one, whose lists own no memory.",
+      "guarantor": "caller",
+      "guarantor_detail": "CNetClient::Open assigns a new CNetClient to itself (network_client.cpp:22). Nothing else assigns a client or a cache.",
+      "formal_role": "hypothesis",
+      "lean_expr": "ptr(x0 + 8) = null ∧ ptr(x0 + 16) = null ∧ ptr(x0 + 24) = null ∧ (ptr(x0 + 32) = null ∧ ptr(x0 + 40) = null ∧ ptr(x0 + 48) = null) ∧ separate(this_, 56, x0, 56)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network_client.cpp:13-31"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN14CNetTokenCacheaSEOS_",
+          "sha256": "cf3ad89f06e8fec2e1516b5c790e94bba658a92c17237d73b0151d8d83978199"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10CNetClient4OpenE7NETADDR",
+          "sha256": "f6e45cd20a0a461d9b0258b082b6f7697764d4232431c4ea02ebc042e0a41090"
+        }
+      ]
+    },
+    {
+      "assumption_id": "SAVED-PACKET",
+      "kind": "caller_obligation",
+      "statement": "The function that saves a packet for one address type runs only inside SendPacketConnless, while its local variables and the cache are alive. The packet's address type is set.",
+      "guarantor": "caller",
+      "guarantor_detail": "SendPacketConnless makes this function and calls it twice before it returns (network.cpp:566-585).",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_, 24) ∧ plain(ptr(this_), 4) ∧ aligned(ptr(this_), 4) ∧ writable(ptr(this_ + 8), 1432) ∧ aligned(ptr(this_ + 8), 8) ∧ initialized(ptr(this_ + 8), 4) ∧ writable(ptr(this_ + 16), 56) ∧ aligned(ptr(this_ + 16), 8) ∧ separate(ptr(this_ + 8), 1432, ptr(this_ + 16), 56)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network.cpp:554-586"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN14CNetTokenCache18SendPacketConnlessEP9CNetChunkENK3$_0clEj@src/engine/shared/network.cpp",
+          "sha256": "bf8334e8d8bfd8142a92716cc9da887b8b16a44f9a01a075146e35162e71c8dc"
+        }
+      ]
+    },
+    {
+      "assumption_id": "TOKEN-EXPIRY",
+      "kind": "caller_obligation",
+      "statement": "The function that compares a token's time with the current time runs only inside Update, and both times are set.",
+      "guarantor": "caller",
+      "guarantor_detail": "Update sets the current time, makes this function and gives it to std::remove_if for the entries of the list (network.cpp:644-650). AddToken sets the time of every entry (593-622).",
+      "formal_role": "hypothesis",
+      "lean_expr": "plain(ptr(this_), 8) ∧ aligned(ptr(this_), 8) ∧ initialized(Info + 32, 8)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network.cpp:593-659"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN14CNetTokenCache6UpdateEv",
+          "sha256": "eb7f6edae5727e07f8e5fe30016fc0933c8beb280a997d0974b9037664139b74"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "a8f5e6ee8b55ba7e2d2cd762e1637d8d8b271489cf576a35cadfddb4aac9c004"
+        }
+      ]
+    },
+    {
+      "assumption_id": "PACKET-EXPIRY",
+      "kind": "caller_obligation",
+      "statement": "The function that compares a saved packet's time with the current time runs only inside Update, and both times are set.",
+      "guarantor": "caller",
+      "guarantor_detail": "Update sets the current time, makes this function and gives it to std::remove_if for the entries of the list (network.cpp:644-659). SendPacketConnless sets the time of every entry (566-585).",
+      "formal_role": "hypothesis",
+      "lean_expr": "plain(ptr(this_), 8) ∧ aligned(ptr(this_), 8) ∧ initialized(Packet + 1424, 8)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/network.cpp:554-586",
+        "src/engine/shared/network.cpp:644-659"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN14CNetTokenCache6UpdateEv",
+          "sha256": "eb7f6edae5727e07f8e5fe30016fc0933c8beb280a997d0974b9037664139b74"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "a8f5e6ee8b55ba7e2d2cd762e1637d8d8b271489cf576a35cadfddb4aac9c004"
+        }
+      ]
+    },
+    {
+      "assumption_id": "OBJECT-CHuffman",
+      "kind": "caller_obligation",
+      "statement": "A CHuffman method is only called on a live object of that class. The object has 16412 live bytes, aligned to 8, and it stays alive until the method returns. It may be written unless the method is const.",
+      "guarantor": "caller",
+      "guarantor_detail": "C++ requires it of every call. The callers use members of longer-lived objects or their own local variables.",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 16412) ∧ aligned(this_, 8)",
+      "origin": "model",
+      "source_refs": [],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN8CHuffman13ConstructTreeEPKj",
+          "sha256": "0e2639318d0e66f822b9d5e6c43f9909d0fe2f1dd1c7ccf8b8113bbbda560389"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN8CHuffman16SetBitsRecursiveEPNS_5CNodeEij",
+          "sha256": "93a0e525623cc53adf6b01da8dc623829c3891a3b3e9cc9ff15be2ae357e4ba9"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN8CHuffman4InitEv",
+          "sha256": "58b2be835364dea483182f367e295aa3e83eafeb9c80f03b03d03148de6f22f4"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK8CHuffman10DecompressEPKviPvi",
+          "sha256": "fef82874b008af9b40e29c8aec6e584c8062e5a5e564d3a383ca188a880bd0a3"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK8CHuffman8CompressEPKviPvi",
+          "sha256": "7d478e4fc2a8072b7c40bbfceb213d2b587ac53f3af1f702ffaa5ec2a5e78f47"
+        }
+      ]
+    },
+    {
+      "assumption_id": "OBJECT-CNetChunk",
+      "kind": "caller_obligation",
+      "statement": "A CNetChunk method is only called on a live object of that class. The object has 56 live bytes, aligned to 8, and it stays alive until the method returns. It may be written unless the method is const.",
+      "guarantor": "caller",
+      "guarantor_detail": "C++ requires it of every call. The callers use members of longer-lived objects or their own local variables.",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(this_, 56) ∧ aligned(this_, 8)",
+      "origin": "model",
+      "source_refs": [],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK9CNetChunk16AssertSizeSanityEv",
+          "sha256": "f160b27c22f9b0723b2440d3a38180c4930b7c3e8aca9c67783bbe409d947931"
+        }
+      ]
+    },
+    {
+      "assumption_id": "OBJECT-CPacketChunkUnpacker",
+      "kind": "caller_obligation",
+      "statement": "A CPacketChunkUnpacker method is only called on a live object of that class. The object has 1472 live bytes, aligned to 8, and it stays alive until the method returns. It may be written unless the method is const.",
+      "guarantor": "caller",
+      "guarantor_detail": "C++ requires it of every call. The callers use members of longer-lived objects or their own local variables.",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 1472) ∧ aligned(this_, 8)",
+      "origin": "model",
+      "source_refs": [],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN20CPacketChunkUnpacker10FeedPacketERK7NETADDRRK19CNetPacketConstructP14CNetConnectioni",
+          "sha256": "bcb65c51d2f6a13610d113d2066eb1eb7abed3ced182d129a45470970521000b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN20CPacketChunkUnpacker15UnpackNextChunkEP9CNetChunk",
+          "sha256": "289e797c15fa344e974c43b7a37b283443e0a65eafbdf491204034fc85c7c8c9"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN20CPacketChunkUnpacker5ResetEv",
+          "sha256": "219c04656943d40f6eda5293f483502d6a57992e068b773db7f6f8f84518bef3"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN20CPacketChunkUnpackerC2Ev",
+          "sha256": "879f0bfa636ef42678011ec61c70fe020e8281384cef87113dc11d250793643a"
+        }
+      ]
+    },
+    {
+      "assumption_id": "REFERENCE-Addr-24",
+      "kind": "caller_obligation",
+      "statement": "The reference argument `Addr` always refers to a live object. The object has 24 live bytes, aligned to 4, and it stays alive until the function returns. It may be written unless the reference is to const.",
+      "guarantor": "caller",
+      "guarantor_detail": "C++ requires it of every call. The callers use members of longer-lived objects or their own local variables.",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(Addr, 24) ∧ aligned(Addr, 4)",
+      "origin": "model",
+      "source_refs": [],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN20CPacketChunkUnpacker10FeedPacketERK7NETADDRRK19CNetPacketConstructP14CNetConnectioni",
+          "sha256": "bcb65c51d2f6a13610d113d2066eb1eb7abed3ced182d129a45470970521000b"
+        }
+      ]
+    },
+    {
+      "assumption_id": "REFERENCE-Packet-1420",
+      "kind": "caller_obligation",
+      "statement": "The reference argument `Packet` always refers to a live object. The object has 1420 live bytes, aligned to 4, and it stays alive until the function returns. It may be written unless the reference is to const.",
+      "guarantor": "caller",
+      "guarantor_detail": "C++ requires it of every call. The callers use members of longer-lived objects or their own local variables.",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(Packet, 1420) ∧ aligned(Packet, 4)",
+      "origin": "model",
+      "source_refs": [],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN20CPacketChunkUnpacker10FeedPacketERK7NETADDRRK19CNetPacketConstructP14CNetConnectioni",
+          "sha256": "bcb65c51d2f6a13610d113d2066eb1eb7abed3ced182d129a45470970521000b"
+        }
+      ]
+    },
+    {
+      "assumption_id": "REFERENCE-Sixup-1",
+      "kind": "caller_obligation",
+      "statement": "The reference argument `Sixup` always refers to a live object. The object has 1 live bytes, and it stays alive until the function returns. It may be written unless the reference is to const.",
+      "guarantor": "caller",
+      "guarantor_detail": "C++ requires it of every call. The callers use members of longer-lived objects or their own local variables.",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(Sixup, 1)",
+      "origin": "model",
+      "source_refs": [],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN8CNetBase12UnpackPacketEPhiP19CNetPacketConstructRbbPiS4_Pb",
+          "sha256": "95ef008a94ba57ed609aaf76f4d589444d2c471ec08a40071b328d9cde0bc898"
+        }
+      ]
+    },
+    {
+      "assumption_id": "OBJECT-CNetChunkHeader",
+      "kind": "caller_obligation",
+      "statement": "A CNetChunkHeader method is only called on a live object of that class. The object has 12 live bytes, aligned to 4, and it stays alive until the method returns. It may be written unless the method is const.",
+      "guarantor": "caller",
+      "guarantor_detail": "C++ requires it of every call. The callers use members of longer-lived objects or their own local variables.",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 12) ∧ aligned(this_, 4)",
+      "origin": "model",
+      "source_refs": [],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN15CNetChunkHeader6UnpackEPhi",
+          "sha256": "fa9d23303af969b60e59d2833f93791401c678256c1b8558d6b22795e49895f7"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK15CNetChunkHeader4PackEPhi",
+          "sha256": "74d7a3584cb154a3c6b8584165ad0a1dbc96a6c9451b66e476d66a58192e4aa2"
+        }
+      ]
+    },
+    {
+      "assumption_id": "OBJECT-CNetTokenCache",
+      "kind": "caller_obligation",
+      "statement": "A CNetTokenCache method is only called on a live object of that class. The object has 56 live bytes, aligned to 8, and it stays alive until the method returns. It may be written unless the method is const.",
+      "guarantor": "caller",
+      "guarantor_detail": "C++ requires it of every call. The callers use members of longer-lived objects or their own local variables.",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 56) ∧ aligned(this_, 8)",
+      "origin": "model",
+      "source_refs": [],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN14CNetTokenCache10FetchTokenEP7NETADDR",
+          "sha256": "2628c7427347d732e8e2760fb9148765c28828d71bf31866c7a2be4dadec002f"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN14CNetTokenCache13GenerateTokenEv",
+          "sha256": "b3b8fb008a77d45ceb22e3affebd09acf67f800b9a13a31c7974d664454b00c8"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN14CNetTokenCache18SendPacketConnlessEP9CNetChunk",
+          "sha256": "44a09f6aaf5c4dfe68fc10751f3f3f9ecc05cb9868c7f6754c26de683953e5d1"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN14CNetTokenCache4InitEP18NETSOCKET_INTERNAL",
+          "sha256": "faec124c15f16e8045931b3ab2d7f0d7be638ac30673da22156c9d94bfe59d5d"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN14CNetTokenCache6UpdateEv",
+          "sha256": "7e802ccb62519bfde810d2d6b038d6d70d2a92c394df6ddb91e890dccfbd2106"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN14CNetTokenCache8AddTokenEPK7NETADDRj",
+          "sha256": "e2f4f81787066ee7d35e4f302e37945c09b7f099cafd6e7c9db01a570978c78c"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN14CNetTokenCache8GetTokenEPK7NETADDR",
+          "sha256": "a5bd5eb78982ae230ecb780c875ae9fbd959a53cfec85ee1cefc6d1fa6372c8d"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN14CNetTokenCacheC2Ev",
+          "sha256": "905e2c510e32328607d482437117787bc9de1c50181b613bd83c92e482b1e636"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN14CNetTokenCacheD2Ev",
+          "sha256": "04c86ffd730d7685ab76fbc63cdd41213e710c27856929280f41d77823b14e40"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN14CNetTokenCacheaSEOS_",
+          "sha256": "cf3ad89f06e8fec2e1516b5c790e94bba658a92c17237d73b0151d8d83978199"
+        }
+      ]
+    },
+    {
+      "assumption_id": "OBJECT-CNetTokenCache.SendPacketConnless.inner-24",
+      "kind": "caller_obligation",
+      "statement": "An inner function of CNetTokenCache.SendPacketConnless is only called while the object with its captured variables is alive. The object has 24 live bytes, aligned to 8.",
+      "guarantor": "caller",
+      "guarantor_detail": "C++ requires it of every call. The callers use members of longer-lived objects or their own local variables.",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(this_, 24) ∧ aligned(this_, 8)",
+      "origin": "model",
+      "source_refs": [],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN14CNetTokenCache18SendPacketConnlessEP9CNetChunkENK3$_0clEj@src/engine/shared/network.cpp",
+          "sha256": "bf8334e8d8bfd8142a92716cc9da887b8b16a44f9a01a075146e35162e71c8dc"
+        }
+      ]
+    },
+    {
+      "assumption_id": "OBJECT-CNetTokenCache.Update.inner-8",
+      "kind": "caller_obligation",
+      "statement": "An inner function of CNetTokenCache.Update is only called while the object with its captured variables is alive. The object has 8 live bytes, aligned to 8.",
+      "guarantor": "caller",
+      "guarantor_detail": "C++ requires it of every call. The callers use members of longer-lived objects or their own local variables.",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(this_, 8) ∧ aligned(this_, 8)",
+      "origin": "model",
+      "source_refs": [],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN14CNetTokenCache6UpdateEvENK3$_0clERKNS_12CAddressInfoE@src/engine/shared/network.cpp",
+          "sha256": "6d95c7867458324795f33dcbe73e86e811a15277ee8f6d93b73f3345cd64a1c1"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN14CNetTokenCache6UpdateEvENK3$_1clERNS_19CConnlessPacketInfoE@src/engine/shared/network.cpp",
+          "sha256": "e9aece078c513b1d12092628d15486a4dacdf43b0e200df404cd3f8fdc3df9db"
+        }
+      ]
+    },
+    {
+      "assumption_id": "REFERENCE-Info-40",
+      "kind": "caller_obligation",
+      "statement": "The reference argument `Info` always refers to a live object. The object has 40 live bytes, aligned to 8, and it stays alive until the function returns. It may be written unless the reference is to const.",
+      "guarantor": "caller",
+      "guarantor_detail": "C++ requires it of every call. The callers use members of longer-lived objects or their own local variables.",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(Info, 40) ∧ aligned(Info, 8)",
+      "origin": "model",
+      "source_refs": [],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN14CNetTokenCache6UpdateEvENK3$_0clERKNS_12CAddressInfoE@src/engine/shared/network.cpp",
+          "sha256": "6d95c7867458324795f33dcbe73e86e811a15277ee8f6d93b73f3345cd64a1c1"
+        }
+      ]
+    },
+    {
+      "assumption_id": "REFERENCE-Packet-1432",
+      "kind": "caller_obligation",
+      "statement": "The reference argument `Packet` always refers to a live object. The object has 1432 live bytes, aligned to 8, and it stays alive until the function returns. It may be written unless the reference is to const.",
+      "guarantor": "caller",
+      "guarantor_detail": "C++ requires it of every call. The callers use members of longer-lived objects or their own local variables.",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(Packet, 1432) ∧ aligned(Packet, 8)",
+      "origin": "model",
+      "source_refs": [],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN14CNetTokenCache6UpdateEvENK3$_1clERNS_19CConnlessPacketInfoE@src/engine/shared/network.cpp",
+          "sha256": "e9aece078c513b1d12092628d15486a4dacdf43b0e200df404cd3f8fdc3df9db"
+        }
+      ]
+    },
+    {
+      "assumption_id": "REFERENCE-x0-56",
+      "kind": "caller_obligation",
+      "statement": "The reference argument `x0` always refers to a live object. The object has 56 live bytes, aligned to 8, and it stays alive until the function returns. It may be written unless the reference is to const.",
+      "guarantor": "caller",
+      "guarantor_detail": "C++ requires it of every call. The callers use members of longer-lived objects or their own local variables.",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(x0, 56) ∧ aligned(x0, 8)",
+      "origin": "model",
+      "source_refs": [],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN14CNetTokenCacheaSEOS_",
+          "sha256": "cf3ad89f06e8fec2e1516b5c790e94bba658a92c17237d73b0151d8d83978199"
+        }
+      ]
+    },
+    {
+      "assumption_id": "REFERENCE-Type6-4",
+      "kind": "caller_obligation",
+      "statement": "The reference argument `Type6` always refers to a live object. The object has 4 live bytes, aligned to 4, and it stays alive until the function returns. It may be written unless the reference is to const.",
+      "guarantor": "caller",
+      "guarantor_detail": "C++ requires it of every call. The callers use members of longer-lived objects or their own local variables.",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(Type6, 4) ∧ aligned(Type6, 4)",
+      "origin": "model",
+      "source_refs": [],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_Z21PickupType_SevenToSixiRiS_",
+          "sha256": "79cbc0452583404cd21dd25445677c7c3c9d05ab7ef42a1cbe96a87a4acca824"
+        }
+      ]
+    },
+    {
+      "assumption_id": "REFERENCE-SubType6-4",
+      "kind": "caller_obligation",
+      "statement": "The reference argument `SubType6` always refers to a live object. The object has 4 live bytes, aligned to 4, and it stays alive until the function returns. It may be written unless the reference is to const.",
+      "guarantor": "caller",
+      "guarantor_detail": "C++ requires it of every call. The callers use members of longer-lived objects or their own local variables.",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(SubType6, 4) ∧ aligned(SubType6, 4)",
+      "origin": "model",
+      "source_refs": [],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_Z21PickupType_SevenToSixiRiS_",
+          "sha256": "79cbc0452583404cd21dd25445677c7c3c9d05ab7ef42a1cbe96a87a4acca824"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:_Z12net_udp_sendP18NETSOCKET_INTERNALPK7NETADDRPKvi",
+      "kind": "library_behavior",
+      "statement": "`net_udp_send` reads `size` bytes from `data` and the address, changes no memory of the UDP code, and returns -1 or the number of bytes sent. The socket has to be a live object. A datagram that was sent may be lost, repeated or reordered on the way. Two calls with the same arguments and the same memory behind them can have different results.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "src/base/net.cpp:1038-1161 passes the bytes to sendto and counts statistics.",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires writable(arg1, 1) ∧ plain(arg2, 20 + 2) ∧ plain(arg3, arg4.toInt); ensures -1 ≤ result.toInt ∧ result.toInt ≤ arg4.toInt",
+      "origin": "model",
+      "source_refs": [
+        "src/base/net.cpp:1038-1161"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z12net_udp_sendP18NETSOCKET_INTERNALPK7NETADDRPKvi",
+          "sha256": "247d69a12408de7ed3c2247aa81b769ab23c6b4c49544b5117277570caec7765"
+        },
+        {
+          "kind": "library",
+          "subject": "sendto",
+          "sha256": "45d2d3938749d864eb4b463e9df7a446fdc96ab3577a010ceba78a068ca27155"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:_Z18secure_random_fillPvj",
+      "kind": "library_behavior",
+      "statement": "`secure_random_fill` fills exactly `length` bytes with random values and changes nothing else, or stops the process. Nobody outside the process can predict the values. Two calls with the same arguments and the same memory behind them can have different results.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "src/base/secure.cpp:83-95 reads /dev/urandom and asserts that the read was complete.",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; changes arg1, arg2.toNat; ensures plain(arg1, arg2.toNat)",
+      "origin": "model",
+      "source_refs": [
+        "src/base/secure.cpp:83-95"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z18secure_random_fillPvj",
+          "sha256": "247d69a12408de7ed3c2247aa81b769ab23c6b4c49544b5117277570caec7765"
+        },
+        {
+          "kind": "library",
+          "subject": "_Z18secure_random_fillPvj",
+          "sha256": "247d69a12408de7ed3c2247aa81b769ab23c6b4c49544b5117277570caec7765"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:_Z7dbg_msgPKcS0_z",
+      "kind": "library_behavior",
+      "statement": "`dbg_msg` returns nothing and changes no memory of the UDP code. The system name, the format string and every pointer after them have to be zero-terminated strings. This covers a server without a logged-in remote administrator or a connected console client. With one, the server's logger sends the line on during the call, through the UDP or console code.",
+      "guarantor": "library",
+      "guarantor_detail": "dbg.cpp:57-63 and log.cpp:76-140 build the line in a local buffer and hand it to the installed logger. On the main thread CServerLogger::Log calls CServer::SendLogLine (server_logger.cpp:14-42), which sends it to administrators and console clients (server.cpp:660-670, 1496-1515). A nested log call does nothing.",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; requires terminated(arg1) ∧ terminated(arg2)",
+      "origin": "model",
+      "source_refs": [
+        "src/base/dbg.cpp:57-63",
+        "src/base/log.cpp:76-140",
+        "src/engine/server/server_logger.cpp:14-42",
+        "src/engine/server/server.cpp:660-670",
+        "src/engine/server/server.cpp:1496-1515"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z7dbg_msgPKcS0_z",
+          "sha256": "247d69a12408de7ed3c2247aa81b769ab23c6b4c49544b5117277570caec7765"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN13CServerLogger3LogEPK11CLogMessage",
+          "sha256": "247d69a12408de7ed3c2247aa81b769ab23c6b4c49544b5117277570caec7765"
+        },
+        {
+          "kind": "library",
+          "subject": "_Z7dbg_msgPKcS0_z",
+          "sha256": "247d69a12408de7ed3c2247aa81b769ab23c6b4c49544b5117277570caec7765"
+        }
+      ]
+    },
+    {
+      "assumption_id": "external:_Z8time_getv",
+      "kind": "library_behavior",
+      "statement": "`time_get` returns a number that is not negative and changes no memory of the UDP code. Two calls with the same arguments and the same memory behind them can have different results.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "src/base/time.cpp:20-45 returns nanoseconds of std::chrono::steady_clock since the process started. The result is also never smaller than an earlier one, but no condition can say so. Once ticks are used, it stays the same until the next tick starts.",
+      "formal_role": "hypothesis",
+      "lean_expr": "returns; ensures 0 ≤ result.toInt",
+      "origin": "model",
+      "source_refs": [
+        "src/base/time.cpp:20-45"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_Z8time_getv",
+          "sha256": "d341637eb4f0f4436f3d5964b58dc9f3c132c5924c57f32af9e633e533ec470f"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt6chrono3_V212steady_clock3nowEv",
+          "sha256": "45d2d3938749d864eb4b463e9df7a446fdc96ab3577a010ceba78a068ca27155"
+        }
+      ]
+    }
+  ],
+  "exclusions": [
+    {
+      "subject": "Callers in the game client and in the tools",
+      "reason": "Dedicated server only: what this contract says about callers covers the dedicated server and no other program. The game client and the tools of DDNet also use the UDP code, but they are not compiled here."
+    },
+    {
+      "subject": "Limits on arguments that no condition states",
+      "reason": "The conditions state only what was checked in the source. An argument, or a part of one, that no condition mentions may have any value."
+    },
+    {
+      "subject": "Inline functions of the UDP headers that no file of the server calls",
+      "reason": "The compiler produces no code for them, so there is nothing to model."
+    },
+    {
+      "subject": "Windows, macOS, 32-bit and websocket builds",
+      "reason": "The compiled code comes from one x86-64 Linux build without websockets."
+    },
+    {
+      "subject": "What the Huffman tree and the lookup table contain",
+      "reason": "This includes the depth of the tree and which node each entry leads to. No condition can speak about every node. Init builds both from a constant table when the server creates its engine, before it receives anything."
+    },
+    {
+      "subject": "What the global objects of CNetBase hold when its functions run",
+      "reason": "A condition can only name what an argument leads to. The Huffman coder and the two log files are global objects, so the conditions on CHuffman's own functions do not carry over to CNetBase."
+    },
+    {
+      "subject": "What single entries of the token cache's lists hold, and how many whole entries fit into them",
+      "reason": "No condition can speak about every entry of a list. The statements about these functions stop where that matters."
+    },
+    {
+      "subject": "Calls of the token cache",
+      "reason": "Only the client uses it. This build compiles CNetClient, but nothing in it calls that class, so no function of the token cache is an entry."
+    },
+    {
+      "subject": "Calls of PlayerFlags_SixToSeven and PickupType_SevenToSix",
+      "reason": "Nothing in this build calls them, so they are not entries, and they have no conditions of their own."
+    },
+    {
+      "subject": "Pointer arithmetic that leaves a buffer without reading or writing there",
+      "reason": "The compiled code marks additions to a pointer as in bounds, and the model checks that. This contract leaves open whether such an addition alone counts as a failure."
+    }
+  ]
+}

@@ -28,9 +28,12 @@ structure Site where
   id : Nat
 deriving DecidableEq, Repr, Inhabited
 
+/-- An allocation, a constant, or a function. A function has an address, but a program that reads
+or writes its code is outside this library. -/
 inductive BlockId where
   | dyn (n : Nat)
   | glob (g : String)
+  | code (f : String)
 deriving DecidableEq, Repr, Inhabited
 
 /-- A pointer is null or an offset into one allocation. Addresses are not modelled. -/
@@ -221,6 +224,7 @@ namespace Mem
 def block? (m : Mem) : BlockId → Option Block
   | .dyn n => m.dyn[n]?
   | .glob g => m.glob.lookup g
+  | .code _ => none
 
 def setGlob (g : String) (bl : Block) : List (String × Block) → List (String × Block)
   | [] => []
@@ -230,12 +234,20 @@ def setBlock (m : Mem) (b : BlockId) (bl : Block) : Mem :=
   match b with
   | .dyn n => { m with dyn := m.dyn.setIfInBounds n bl }
   | .glob g => { m with glob := setGlob g bl m.glob }
+  | .code _ => m
 
 /-- Apply `f` to one block in place. -/
 def modifyBlock (m : Mem) (b : BlockId) (f : Block → Block) : Mem :=
   match b with
   | .dyn n => { m with dyn := m.dyn.modify n f }
   | .glob g => { m with glob := m.glob.map fun (k, bl) => if k == g then (k, f bl) else (k, bl) }
+  | .code _ => m
+
+/-- The size of what `b` names, if this library or the memory describes it. A function counts as one
+object that is not empty, so two functions have different addresses. -/
+def extent? (m : Mem) : BlockId → Option Nat
+  | .code _ => some 1
+  | b => (m.block? b).map (·.data.size)
 
 /-- Append a block and return its pointer. -/
 def push (m : Mem) (bl : Block) : Ptr × Mem :=
@@ -402,11 +414,12 @@ def ptrEq (p q : Ptr) (s : Site) : M Bool := fun m =>
   | .null, .null => .ok true m
   | .loc b i, .loc c j =>
     if b == c then .ok (i == j) m
-    else
-      let size (x : BlockId) : Int := match m.block? x with | some bl => bl.data.size | none => 0
-      if (i == size b && j == 0) || (j == size c && i == 0) then
-        .stuck "equality of one-past-the-end and unrelated pointers is unspecified" s
-      else .ok false m
+    else match m.extent? b, m.extent? c with
+      | some n, some k =>
+        if (i == n && j == 0) || (j == k && i == 0) then
+          .stuck "equality of one-past-the-end and unrelated pointers is unspecified" s
+        else .ok false m
+      | _, _ => .stuck "comparison with storage the initial memory does not describe" s
   | _, _ => .ok false m
 
 /-- A stored truth value is the byte 0 or 1. -/
@@ -461,6 +474,20 @@ def copyParam (p : Ptr) (n al : Nat) (s : Site) : M Ptr := do
 def Block.ofNats (align : Nat) (vs : List Nat) : Block :=
   { kind := .const, align,
     data := (vs.map fun v => if v < 256 then Byte.val (BitVec.ofNat 8 v) else .undef).toArray }
+
+/-- Part of a constant: byte values as in `Block.ofNats`, or a stored address. -/
+inductive Part where
+  | bytes (vs : List Nat)
+  | ptr (p : Ptr)
+deriving Repr, Inhabited
+
+def Part.data : Part → List Byte
+  | .bytes vs => vs.map fun v => if v < 256 then Byte.val (BitVec.ofNat 8 v) else .undef
+  | .ptr p => ptrBytes p
+
+/-- Constant storage that holds addresses, such as a table of virtual functions. -/
+def Block.ofParts (align : Nat) (ps : List Part) : Block :=
+  { kind := .const, align, data := (ps.flatMap Part.data).toArray }
 
 inductive Val where
   | int (w : Nat) (v : BitVec w)
