@@ -60,7 +60,7 @@ from appsec_review.storage.atomic import canonical_json_sha256
 
 from .answers import Answers, Kept, Written, answer_all, check_file, reply_files
 from .asking import RESPONSE_SCHEMA, Checker, Reply
-from .questions import Questions, questions_about
+from .questions import Component as Asked, Questions, questions_for
 from .records import QuestionResult, QuestionRow, StatementCheckRoundItems
 from .settings import JOB_ID, StatementCheckSettings
 from .sources import Code, SourceFiles
@@ -121,12 +121,11 @@ def _questions(job: JobContext, settings: StatementCheckSettings, components: tu
         statements[proposition.contract.id].append(proposition)
     known = {row.claim_id: row for row in claims.claims}
     files = SourceFiles(job.target_root)
-    checked = []
-    for row in components:
-        code = Code(row.contract, row.manifest, row.graph, files, settings.max_source_characters)
-        given = sorted(statements[row.contract.contract_id], key=lambda item: item.proposition_id)
-        checked.append(_Checked(row, questions_about(code, known, given)))
-    return tuple(checked)
+    questions = questions_for([Asked(
+        Code(row.contract, row.manifest, row.graph, files, settings.max_source_characters),
+        tuple(sorted(statements[row.contract.contract_id], key=lambda item: item.proposition_id)))
+        for row in components], known)
+    return tuple(_Checked(row, questions[row.contract.contract_id]) for row in components)
 
 
 class _SameFinding:
