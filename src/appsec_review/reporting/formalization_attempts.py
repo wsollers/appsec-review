@@ -67,6 +67,19 @@ def read_attempts(rounds: Sequence[Path], jobs: Iterable[str] = ()) -> tuple[Att
                          f"because the attempts that ended are {', '.join(row.name for row in ended) or 'none'}")
     used = [_behind(folder) for folder in rounds]
     names = {folder.parents[1].name for part in used for folder in part} | {row for row in jobs if row.startswith(_LEAN)}
+    return _listed(root, names, used)
+
+
+def attempts_without_round(run: Path) -> tuple[Attempt, ...]:
+    """Every attempt of the Lean jobs of a run that saved no round. None of them left a decision that counts."""
+    root = run / "jobs"
+    if any(_status(folder).get("terminal_status") in ENDED and (folder / "out/lean_run_record/run.json").is_file()
+           for folder in (root / ROUND_JOB).glob("*/attempt_*")):
+        raise ValueError(f"{run.name} has a saved round, so its answers come from there")
+    return _listed(root, {folder.name for folder in root.glob(f"{_LEAN}*")}, ())
+
+
+def _listed(root: Path, names: Iterable[str], used: Sequence[set[Path]]) -> tuple[Attempt, ...]:
     calls = _model_calls(root.parent / _EVENTS)
     return tuple(_attempt(folder, used, calls) for name in sorted(names) if (root / name).is_dir()
                  for instance in sorted((root / name).iterdir()) if instance.is_dir() for folder in _attempts(instance))
@@ -101,7 +114,7 @@ def _attempt(folder: Path, used: Sequence[set[Path]], calls: Mapping[tuple[str, 
     return Attempt(
         job_id, folder.parent.name, folder.name, status.get("terminal_status"), (status.get("error") or {}).get("type"),
         status.get("duration_ms"),
-        ALL_CLAIMS if folder in used[0] else STOPPED_CLAIMS if any(folder in part for part in used) else NO_CLAIM,
+        ALL_CLAIMS if used and folder in used[0] else STOPPED_CLAIMS if any(folder in part for part in used) else NO_CLAIM,
         *((None, 0, None, None) if spent is None else (
             max(spent["started"], spent["measured"]), max(spent["started"] - spent["measured"], 0),
             spent["input_tokens"], spent["output_tokens"])))
