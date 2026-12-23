@@ -13,7 +13,7 @@ import pytest
 from appsec_review.lean.compare import floats
 from appsec_review.lean.compare.calls import native_shims
 from appsec_review.lean.compare.inputs import Generator
-from appsec_review.lean.compare.judge import ATOMIC, PRINTED, PRINTING, Case, Run, judge, parse, same_outcome
+from appsec_review.lean.compare.judge import ATOMIC, PRINTED, PRINTING, Case, Run, judge, parse, same_outcome, same_path
 from appsec_review.lean.compare.run import Comparer, Comparison, _Plan
 from appsec_review.lean.extract.library import Library
 from tests.unit.lean_extract.programs import project
@@ -198,3 +198,10 @@ def test_a_wrong_model_that_stops_on_the_same_line_is_not_a_difference() -> None
     a, b = run("1.0.0 ub floatCast 0.f 4"), run("1.0.0 ub floatCast 0.f 5")
     assert same_outcome(a, b, lambda site: ("/target/a.c", 7))
     assert not same_outcome(a, b, lambda site: ("/target/a.c", site[1]))
+
+
+@pytest.mark.parametrize(("result", "seen", "same"), [("0", "i 0", True), ("8000000000000000", "i 1", True),
+                                                      ("0", "i 1", False)])
+def test_the_memory_build_only_says_whether_a_number_is_zero(result: str, seen: str, same: bool) -> None:
+    run = parse(f"1.0 ok f 64 {result} R 0 b 2 1 0102 ]")[1]
+    assert same_path(run, parse(f"1.0 ok {seen}")[1]) is same

@@ -479,8 +479,8 @@ static void run_case() {
     // Enough to see whether this build ran the same code: storage and other values may differ here.
     __msan_unpoison(result, sizeof result);
     for (int k = 0; f.result[k]; k++) {
-      if (f.result[k] == 'i') put(" i %d", result[k].i != 0);
-      else put(result[k].p ? " x" : " n");
+      if (f.result[k] == 'p') put(result[k].p ? " x" : " n");
+      else put(" i %d", result[k].i != 0);
     }
     finish();
 #endif
