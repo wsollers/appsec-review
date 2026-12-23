@@ -105,6 +105,12 @@ def test_a_fact_that_something_unknown_could_break_cannot_be_proved(target: Targ
     assert problem in str(open_needs[0].problem)
 
 
+@pytest.mark.parametrize("receives, demanded", [(True, True), (None, True), (False, False)])
+def test_a_member_may_be_left_out_only_if_it_is_known_to_receive_no_object(receives: bool | None, demanded: bool) -> None:
+    unlisted = function("buffer_max", 61, "max", qualified_name="net::Buffer::max", receives_object=receives)
+    assert any("net::Buffer::max" in str(row.problem) for row in needs(buffered(unlisted))) is demanded
+
+
 def test_a_proof_that_uses_another_fact_needs_that_fact_too() -> None:
     size = replace(FACT, assumption_id="buffer-size", statement="A buffer's size is at most nine.",
                    lean_expr="u32(p) ≤ 9")

@@ -8,7 +8,7 @@ import pytest
 from appsec_review.lean.determination import stated
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.expressions import condition, lean_condition
-from appsec_review.lean.determination.model import ModelVariable
+from appsec_review.lean.determination.model import ModelVariable, RegisterLayout, RegisterMember
 from appsec_review.lean.determination.proposition import Property
 from appsec_review.lean.determination.vocabulary import PropertyTemplate
 from tests.unit.lean_determination.boxes import box
@@ -58,6 +58,21 @@ def test_an_address_of_a_variable_is_read_but_not_that_of_errno() -> None:
     def leaves(t: stated.Node) -> set[tuple[str, object]]:
         return {(t.op, t.value)} if not t.args else {x for a in t.args for x in leaves(a)}
     assert all(("variable", "tries@src/a-1.cpp") in leaves(t) for t in said.allowed)
+
+
+@pytest.mark.parametrize("need, member", (
+    ("mark.at.toNat = 5", stated.Node("member", value=("mark", 4, 2))), ("is_set(mark.at)", stated.Node("isSet", value=("mark", 4, 2))),
+    ("mark.at.toInt < -5", stated.Node("signed", (stated.Node("get", (stated.Node("member", value=("mark", 4, 2)),)),), 16)),
+    ("is_set(mark)", stated.Node("isSet", value=("mark", 0, 1)))), ids=("unsigned", "one set", "signed", "all set"))
+def test_a_member_of_a_structure_in_a_register_is_read(need: str, member: stated.Node) -> None:
+    layout = RegisterLayout("mark", 8, (RegisterMember("on", "bool", 0, 1, False), RegisterMember("at", "short", 4, 2, False)))
+    scene = Scene.of(need, parameters=(("mark", "Mark", "Held 8"),), result="Unit", registers=(layout,))
+    statement = scene.statement(NO_UB)
+    said = stated.read(statement, statement.constant.rpartition(".")[0])
+
+    def parts(t: stated.Node) -> list[stated.Node]:
+        return [t, *(x for a in t.args for x in parts(a))]
+    assert len(said.allowed) == 1 and not said.unread and member in parts(said.allowed[0])
 
 
 @pytest.mark.parametrize("old, new", (("readable'", "odd'"), ("8", "8 - 2 - 1"), ("8", "other")))

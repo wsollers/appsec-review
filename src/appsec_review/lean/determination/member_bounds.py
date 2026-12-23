@@ -9,7 +9,8 @@ can be excluded:
 - The model lost track itself. The generator lists those places in ``ModelFunction.unchecked_limits``.
 - The pointer came from outside the model. Then the proof covers memory in which the object ends right
   after the bytes that the contract promises, and there the same access is an error. This fails when a
-  condition ties the pointer to a larger object, as in ``arg2 = arg1 + 16``.
+  condition ties the pointer to a larger object, as in ``arg2 = arg1 + 16``. Ties between a parameter and
+  pointers that are kept in memory do no harm if nothing is reached through those: see ``stored_ties``.
 
 Whether a claim is about such an access is decided by its rule and its words. Unclear words count.
 """
@@ -24,6 +25,7 @@ from .blind_spots import NAMES_NO_FAILURE, failure_of, hint_of, rule_of, words_o
 from .claims import Claim
 from .expressions import Sort, Term, alternatives, required, show
 from .model import ModelFunction, UncheckedLimit
+from .stored_ties import harmless_ties, leaves_object, plain
 from .vocabulary import ModelErrorKind, PropertyTemplate
 
 if TYPE_CHECKING:
@@ -154,19 +156,27 @@ def _places(rows: Collection[UncheckedLimit], most: int = 5) -> str:
 def unseen(question: Question, *, only_past_end: bool) -> tuple[str, ...]:
     """Why an access outside an array could be there although the statement is true. Empty if it cannot.
 
+    The generator can leave an access out because a parameter leads to one object of a class and the access would
+    leave that object too. This holds only while the contract says nothing about bytes outside that object.
+
     ``only_past_end`` is for a claim that is only about accesses behind the last byte. A string keeps a
     short text inside itself, at its end. An access behind that text leaves the string, so the model
     reports it. One before the text reaches the length of the string.
     """
     texts = [row.name for row in question.inputs if _STRING.fullmatch(row.source_type)]
-    tied, inline = _tied(question.allowed, texts)
+    tied, inline = _tied(
+        question.allowed, texts, harmless_ties(question.allowed) if question.function.uses_stored_pointers is False else ())
     found = [f"The contract says {row}" for row in tied]
     for item in question.outside:
         if item.ensures is not None and _SAME_ARRAY.fullmatch(item.symbol) is None:
             found.extend(f"The contract says about {item.symbol} that {row}" for row in _tied((item.ensures,), ())[0])
     lost = lost_track(question.function)
+    larger = [row for row in question.function.own_objects if leaves_object(question.allowed, row.parameter, row.size)]
     return tuple(dict.fromkeys((
         *(() if lost is None else (lost,)),
+        *(f"The parameter {row.parameter} leads to one object of {row.size} bytes, but the contract describes other bytes "
+          "there too, or a number of bytes that is not known. The model does not report an access that leaves its part of "
+          "the object and ends in those bytes." for row in larger),
         *(f"{row}. That can put a pointer inside a larger object, and then the model does not report an access that "
           "leaves its part of it." for row in found),
         *(f"The contract says that the text of {name} is stored inside the string itself. The model does not report an "
@@ -236,12 +246,15 @@ class _Link:
         return self.size is None and self.leaf.op in ("=", "≠") and self.leaf.args[0].sort is Sort.POINTER
 
 
-def _tied(terms: Collection[Term], texts: Collection[str]) -> tuple[list[str], tuple[str, ...]]:
+def _tied(terms: Collection[Term], texts: Collection[str],
+          harmless: Collection[Term] = ()) -> tuple[list[str], tuple[str, ...]]:
     problems: list[str] = []
     inline: dict[Term, list[Term]] = {}
     links: list[_Link] = []
     rows = [row for term in terms for row in _said(term)]
     for leaf, holds in rows:
+        if plain(leaf) in harmless:
+            continue
         links.extend(_Link(leaf, holds, *item.args) for item in leaf.walk() if item.name == "distance")
         if leaf.name in ("separate", "different_objects") and not holds:
             problems.append(f"that {show(leaf)} is false")
@@ -309,9 +322,6 @@ def _groups(links: Iterable[_Link]) -> list[list[_Link]]:
 
 def _name(pointer: Term) -> Term:
     """The pointer that offsets are added to, whether it was read before or after the call."""
-    def plain(term: Term) -> Term:
-        return replace(term, before=True, args=tuple(plain(row) for row in term.args))
-
     return plain(_root(pointer)[0])
 
 

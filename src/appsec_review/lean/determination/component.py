@@ -132,6 +132,7 @@ class FactKeepers:
     ``ended_by`` it is no longer claimed: destructors, and a constructor that leaves the object
     unusable until an establishing function has run. ``classes`` are the qualified names of the
     classes whose members can reach the object, so that a member missing from the lists is noticed.
+    A static member function may be missing: it receives no object.
     A fact that no function in the contract establishes stays unproved.
 
     ``wordings`` has an entry for each function whose parameters do not name the object as the fact's
