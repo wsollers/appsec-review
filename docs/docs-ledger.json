@@ -2684,6 +2684,14 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "operations",
+      "path": "docs/operations/job_lean_coverage_indexing.md",
+      "reason": "Canonical operational job contract for job_lean_coverage_indexing.",
+      "subsystem": "scanners and evidence collection"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "operations",
       "path": "docs/operations/job_lean_determination.md",
       "reason": "Canonical operational job contract for job_lean_determination.",
       "subsystem": "review inference and guidance"

@@ -18,7 +18,9 @@ from typing import Any, Callable, Mapping
 
 from jsonschema import Draft202012Validator
 
+from appsec_review import private_index
 from appsec_review.jobs.artifacts import OWASP_DOCUMENTS, REVIEW_INDEX_MANIFEST
+from appsec_review.lean.coverage.query import LOOKUP_ONLY, LeanCoverage, access_issues
 from appsec_review.mcp.adapter import RetrievalMcpAdapter
 from appsec_review.mcp.operator_schema import ACCEPTED_OPERATOR_TOOLS, OPERATOR_TOOLS
 from appsec_review.mcp.schema import TOOLS
@@ -326,6 +328,33 @@ class OperatorMcpAdapter:
             if offset + len(page) < len(names) else None
         return self._response(tool, [{field: name} for name in page],
                               gaps=() if page else ("no_matching_job_or_attempt",), cursor=cursor)
+
+    def query_lean_coverage(self, **arguments: Any) -> dict[str, Any]:
+        tool = private_index.TOOL
+        mode, limit = arguments["mode"], int(arguments.get("limit", 20))  # JSON Schema admits 1.0.
+        filters = {key: int(value) if key.endswith("_line") else value for key, value in arguments.items()
+                   if key not in ("mode", "limit", "cursor")}
+        scope = self._scope(tool, arguments)
+        position = self.cursors.decode(arguments["cursor"], scope) if "cursor" in arguments else {"offset": 0}
+        offset = position["offset"]
+        if mode == "issues":
+            if filters:
+                raise ValueError("issues takes no filter")
+            found, notes = access_issues(self._root())
+            snapshot, rows, more = "issues", found[offset:offset + limit], len(found) > offset + limit
+        else:
+            index = LeanCoverage.of_run(self._root(), reader=private_index.OPERATOR)
+            if index is None:
+                return self._response(tool, [], gaps=("lean_coverage_index_unavailable",))
+            snapshot = hashlib.sha256(_json(index.manifest)).hexdigest()
+            rows, more = index.query(mode, limit=limit, offset=offset, **filters)
+            notes = index.gap_notes(mode)
+        if position.get("snapshot", snapshot) != snapshot:
+            raise ValueError("the Lean coverage index changed; restart pagination")
+        while len(rows) > 1 and len(_json(rows)) > MAX_DOCUMENT_BYTES // 3:  # the transport sends rows twice
+            rows, more = rows[:len(rows) // 2], True
+        cursor = self.cursors.encode(scope, {"offset": offset + len(rows), "snapshot": snapshot}) if more else None
+        return {**self._response(tool, rows, gaps=notes, cursor=cursor), "note": LOOKUP_ONLY}
 
     def list_jobs(self, **arguments: Any) -> dict[str, Any]:
         rel = "jobs" if safe_path(self._root(), "jobs").is_dir() else "data/jobs"

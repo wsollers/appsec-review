@@ -95,6 +95,7 @@ absent. Network access occurs only when that tool is called, not at registration
 | `inspect_attempt` | Exact job/attempt status, failure class, status-byte identity and protected failure references. |
 | `read_logs` | Bounded structural events with exact job/attempt/level/event-type filters and byte/hash references. |
 | `inspect_recovery_plan` | An exact recorded `RESUME_PLANNED` event selected by the log reference's `offset` and `sha256`. |
+| `query_lean_coverage` | What Lean covers in this run and what the shipped programs contain. Lookup only. |
 | `inspect_dagster` | Exact UUID at the startup-configured endpoint, with independently verified application binding. |
 
 Accepted artifact discovery and coverage use the existing `query_artifacts`, `coverage` and
@@ -120,10 +121,19 @@ read-only planning path suppresses the planner event, so calling it does not cre
 event rather than invoking that CLI. Recipe replay, promotion, job execution and restarts remain
 separately authorized manual operations.
 
+`query_lean_coverage` reads the private index of
+[`job_lean_coverage_indexing`](job_lean_coverage_indexing.md). Its `mode` is `summary`, `functions`,
+`function`, `assumptions`, `assumption_users`, `findings`, `earlier_jobs`, `binaries`, `gaps` or `issues`.
+Each row names the artifact it came from. Check a decision against that artifact, never against the
+index. `issues` lists the jobs that asked for the index without permission. Only this operator service
+offers the tool: the servers that review jobs use do not list it and answer it like an unknown tool.
+Do not use it in a session that reviews findings or writes, checks or proves Lean statements.
+
 Development procedures are canonical in
 [`run-triage-and-repair`](../../.claude/skills/run-triage-and-repair/SKILL.md),
 [`add-a-job-contract`](../../.claude/skills/add-a-job-contract/SKILL.md),
-[`add-runtime-guidance`](../../.claude/skills/add-runtime-guidance/SKILL.md), and
+[`add-runtime-guidance`](../../.claude/skills/add-runtime-guidance/SKILL.md),
+[`inspect-lean-coverage`](../../.claude/skills/inspect-lean-coverage/SKILL.md), and
 [`codeql-release-recompile`](../../.claude/skills/codeql-release-recompile/SKILL.md).
 They reuse existing coordination/docs procedures. They are never runtime-worker guidance.
 
