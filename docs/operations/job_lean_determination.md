@@ -30,7 +30,11 @@ component contract.
 > ([model comparison](job_lean_correspondence.md)). Until that is solved, use results for measurement
 > only.
 
-## What happens to a claim
+## Process
+
+### `publish`
+
+The job has one step, `publish.decisions`.
 
 1. **Earlier rounds:** A decision stays when nothing it rests on has changed. If only the model or the
    checker changed, the old proof or failing input is tried again. Otherwise the claim starts over.
@@ -50,10 +54,29 @@ component contract.
 Two kernels must accept each proof. A proof that adds axioms or uses `sorry`,
 `native_decide` or `bv_decide` is refused.
 
-## What the model that writes proofs sees
+## Dataflow
 
-It sees the Lean statement and its plain-language reading, the Lean model, the support library, the
-checker's errors, and an earlier proof of the same statement if there is one. It is never shown:
+```mermaid
+flowchart LR
+  claims["job_lean_claim_intake<br/>claims"] --> job["job_lean_determination"]
+  models["job_lean_model_generation<br/>models, contracts, inventory"] --> job
+  compared["job_lean_correspondence<br/>model compared with compiled code"] --> job
+  frozen["job_lean_proposition_freeze<br/>statements"] --> job
+  checked["job_lean_statement_check<br/>answers about statements"] --> job
+  job --> facts["Facts about objects<br/>proved once"]
+  facts --> search["Search for a failing input<br/>Lean and native build"]
+  search --> proof["Proof search<br/>model writes, proof checker examines"]
+  proof --> results["One result for each claim"]
+```
+
+## Model usage
+
+One model writes proofs. Role: `lean_proof_writer`; skill: `lean-proof-search`. Each statement gets its
+own session, which is never the statement checker's. The model's word counts for nothing: only the
+proof checker accepts a proof.
+
+The model sees the Lean statement and its plain-language reading, the Lean model, the support library,
+the checker's errors, and an earlier proof of the same statement if there is one. It is never shown:
 
 - where the claim came from, its label or its earlier decisions;
 - results of scanners, reviewers or other checkers;
@@ -103,15 +126,39 @@ Earlier rounds, the Lean image and its limits come from the settings of
 
 Every model call is also in the run's telemetry as `MODEL_CALL_COMPLETED`, with its tokens.
 
-## When something fails
+## Gaps
+
+The job ends with gaps that name each claim and fact that a failure or a limit left open.
 
 - **A model call, a proof check or a container fails:** Only that claim or fact is affected. The claim
-  is undecided because of `tool_failure` and the job goes on. When `total_seconds` is over, the reason is
-  `resource_limit`. The job ends with gaps that name each one. A claim that rests on an unproved fact is undecided
-  because of `internal_fact_not_proved`.
+  is undecided because of `tool_failure` and the job goes on. A claim that rests on an unproved fact is
+  undecided because of `internal_fact_not_proved`.
+- **`total_seconds` is over:** Claims and facts that have not started are undecided because of
+  `resource_limit`.
 - **The Lean image cannot be started at all:** The job fails.
-- **The job is interrupted:** It starts over as a whole in a new attempt, like every other job. Nothing
-  is read from the old attempt, but its model calls stay in the telemetry.
+
+An `undecided` result alone is not a gap. The result names its reasons.
+
+## Acceptance
+
+1. **A. Inputs:** Each result names the claim, statement, model, contract and checker by hash. Compare
+   them with the accepted outputs of the five jobs above.
+2. **B. Independent comparison:** Count the claims in the claim set and the results: every claim has
+   exactly one. For each `refuted` result, find its proof in `lean_proof_source` and check it again
+   with the Lean image. For each `confirmed` result, run its input in the native build again.
+3. **C. Gaps:** Compare the gaps with the claims that ended with `tool_failure` or `resource_limit`,
+   and with the facts whose record says `unfinished`.
+4. **D. Baseline:** Keep the results and `lean-determination-round-items.json` of the accepted run.
+   Compare outcomes, reasons, time and model use with the next run.
+
+## Resume and invalidation
+
+An interrupted job starts over as a whole in a new attempt, like every other job. Nothing is read from
+the old attempt, but its model calls stay in the telemetry. A finished job is reused while its inputs,
+settings and code stay the same.
+
+A new run can keep decisions from an earlier round, as described under [Process](#process). Those come
+from the saved round that `job_lean_model_generation` names, not from an earlier attempt.
 
 <!-- generated:begin job=job_lean_determination -->
 <!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->

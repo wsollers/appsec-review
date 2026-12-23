@@ -4548,6 +4548,14 @@
       "decision_record": false,
       "disposition": "keep",
       "kind": "schema",
+      "path": "docs/schemas/lean/lean-proof-answer.schema.json",
+      "reason": "Closed JSON Schema contract (lean-proof-answer.schema.json) for one answer of the Lean proof writer.",
+      "subsystem": "review inference and guidance"
+    },
+    {
+      "decision_record": false,
+      "disposition": "keep",
+      "kind": "schema",
       "path": "docs/schemas/lean/lean-statement-choice.schema.json",
       "reason": "Closed JSON Schema contract (lean-statement-choice.schema.json) for choosing the Lean statement of a claim.",
       "subsystem": "review inference and guidance"
