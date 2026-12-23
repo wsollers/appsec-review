@@ -52,12 +52,47 @@ extern "C" int order_string(const char *p, const char *q) {
 }
 extern "C" unsigned long length(const std::string &s) { return s.size(); }
 unsigned long smaller(unsigned long a, unsigned long b) { return std::min(a, b); }
+extern "C" bool freed_block(unsigned char n) {
+  char *p = static_cast<char *>(malloc(16 + n % 4));
+  free(p);
+  char *q = static_cast<char *>(malloc(16 + n % 4));
+  bool same = p == q;
+  free(q);
+  return same;
+}
+extern "C" bool block_end(unsigned char n) {
+  char *p = static_cast<char *>(malloc(16)), *q = static_cast<char *>(malloc(16 + n % 4));
+  bool same = p + 16 == q || q + 16 + n % 4 == p;
+  free(p);
+  free(q);
+  return same;
+}
+extern "C" bool array_end(unsigned char n) {
+  char a[16], b[16];
+  a[n % 16] = b[n % 16] = 0;
+  char *p = a, *q = b;
+  return p + 16 == q || q + 16 == p;
+}
+extern "C" bool two_texts(unsigned char n) {
+  const char *p = n % 2 ? "same end" : "other", *q = "end";
+  return p + 5 == q;
+}
+static const int FIRST[] = {1, 2}, SECOND[] = {1, 2};
+extern "C" bool two_tables(unsigned char n) {
+  const int *p = FIRST, *q = SECOND;
+  return p + n % 2 == q + n % 2;
+}
+extern "C" int is_known(int x) { return __builtin_constant_p(x) ? 1 : 2; }
+extern "C" void refuse(const char *message) { std::__throw_length_error(message); }
 """
 MIN = "_ZSt3minImERKT_S2_S2_"
 NEXT = "_ZN3Box4nextEm"
 SIGNS = ("order", "order_text", "digit", "order_string")
-NAMES = ("by_malloc", "by_new", "too_much", "first_of_new", "far_read", "far_write", *SIGNS, MIN, NEXT)
-IDS = ("malloc", "new", "refused", "access", "read", "write", *SIGNS, "min", "inline")
+#: Answers that C++ leaves open. A run of the model picks "no" for each.
+OPEN = ("freed_block", "block_end", "array_end", "two_texts", "two_tables", "is_known")
+NAMES = ("by_malloc", "by_new", "too_much", "first_of_new", "far_read", "far_write", *SIGNS, *OPEN, "refuse", MIN,
+         NEXT)
+IDS = ("malloc", "new", "refused", "access", "read", "write", *SIGNS, *OPEN, "refuse", "min", "inline")
 
 
 @pytest.fixture(scope="module")
@@ -114,6 +149,10 @@ def test_a_result_that_cpp_leaves_open_is_the_one_the_model_picks(results: dict[
     """Without that, 39 from memcmp and 1 from the model count as different."""
     r = results[name]
     assert r.agreed > sum(r.errors.values())
+
+
+def test_an_undefined_byte_in_the_message_of_an_exception_is_seen(results: dict[str, Comparison]) -> None:
+    assert results["refuse"].errors["uninitRead"] > 0
 
 
 def test_an_undefined_length_of_a_string_is_seen(results: dict[str, Comparison]) -> None:
