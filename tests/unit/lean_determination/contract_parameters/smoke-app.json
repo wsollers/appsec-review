@@ -78,6 +78,7 @@
   },
   "outside": {
     "getenv": "ptr (ptr)",
-    "atoi": "i32 (ptr)"
+    "atoi": "i32 (ptr)",
+    "_ZNSt13runtime_errorC2EPKc": "void (ptr, ptr)"
   }
 }

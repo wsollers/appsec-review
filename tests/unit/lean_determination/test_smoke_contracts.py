@@ -55,11 +55,16 @@ def test_every_outside_function_is_described_exactly(contract: ComponentContract
 
 @contracts
 def test_every_assumption_is_formal_pinned_and_used(contract: ComponentContract) -> None:
-    """An ambient or unpinned assumption would weigh on every finding, and an unused one supports none."""
+    """An ambient or unpinned assumption would weigh on every finding, and an unused one supports none.
+
+    A duty that only makes a fact true from the start is used by that fact, and may be stated in words alone.
+    """
     needed = {name for row in contract.functions for need in row.preconditions for name in need.assumption_ids}
-    assert needed == {row.assumption_id for row in contract.assumptions if not row.assumption_id.startswith(PREFIX)}
+    starts = {row.keepers.starts_by for row in contract.assumptions if row.keepers is not None} - {None}
+    assert needed | starts == {row.assumption_id for row in contract.assumptions if not row.assumption_id.startswith(PREFIX)}
     for row in contract.assumptions:
-        assert row.formal_role is V.FormalRole.HYPOTHESIS and row.pinned and row.source_refs, row.assumption_id
+        assert row.formal_role is V.FormalRole.HYPOTHESIS or row.assumption_id in starts - needed, row.assumption_id
+        assert row.pinned and row.source_refs, row.assumption_id
         assert row.origin is V.AuthorKind.MODEL, row.assumption_id
 
 

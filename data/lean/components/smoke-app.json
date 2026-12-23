@@ -4802,9 +4802,13 @@
         "wordings": [
           {
             "function_id": "anonymous-namespace-.optional_subject:30a7969734",
-            "lean_expr": "initialized(require_subject + 16, 16) ∧ ptr(require_subject + 16) ≠ null ∧ ptr(require_subject + 24) ≠ null"
+            "lean_expr": "initialized(require_subject + 16, 16) ∧ ptr(require_subject + 16) ≠ null ∧ ptr(require_subject + 24) ≠ null",
+            "object": null,
+            "apart_by": null
           }
-        ]
+        ],
+        "contracts": [],
+        "starts_by": null
       }
     },
     {
