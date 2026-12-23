@@ -24,13 +24,16 @@ memory before the call. In ``ensures``, ``effect`` or ``measure`` they describe 
 the place of an element follows from its number. It cannot describe a linked list or the entries of a
 ``std::map``: there the next place is found only by following pointers, and how many there are is open.
 
+A contract that uses a described library adds words of its own, for the objects of that library. They come
+with ``Scope.words``, and ``library_words.py`` says what they mean.
+
 Reading a number or pointer that is not there makes the surrounding condition false, whichever way
 round the condition is written. It never yields a default value.
 """
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator
-from dataclasses import dataclass, replace
+from collections.abc import Callable, Iterable, Iterator, Mapping
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from itertools import product
 import re
@@ -56,6 +59,9 @@ class Sort(StrEnum):
     POINTER = "a pointer"
     BITS = "a machine integer"
     PAIR = "a pair"
+    TEXT = "a text"
+    CHOICE = "a named answer"
+    LIBRARY = "a value of a library's type"
 
 
 C, N, P = Sort.CONDITION, Sort.NUMBER, Sort.POINTER
@@ -66,6 +72,7 @@ class Term:
     """One node. ``before`` is set on a memory fact that describes memory before the call.
 
     ``every`` has its index in ``name`` and the count in ``value``. Inside it, the index is a term of its own.
+    ``meaning`` is set on a fact that is not in ``FACTS`` but comes from ``Scope.words``.
     """
 
     op: str
@@ -76,6 +83,7 @@ class Term:
     before: bool = True
     low: int | None = None
     high: int | None = None
+    meaning: Fact | None = field(default=None, repr=False)
 
     def walk(self) -> Iterator[Term]:
         yield self
@@ -85,7 +93,11 @@ class Term:
 
 @dataclass(frozen=True, slots=True)
 class Fact:
-    """``lean`` and ``defined`` use {m} for the memory and {0}, {1} for the arguments."""
+    """``lean`` and ``defined`` use {m} for the memory and {0}, {1} for the arguments.
+
+    The last three are for facts from ``Scope.words``: how the fact is written, the Lean type of a value that
+    only values of the same type can be compared with, and the names such a value can have.
+    """
 
     takes: tuple[Sort, ...]
     gives: Sort
@@ -98,6 +110,9 @@ class Fact:
     high: int | None = None
     memory: bool = True
     after_only: bool = False
+    shown: str = ""
+    kind: str = ""
+    names: tuple[str, ...] = ()
 
 
 # Lean definitions a statement may need, in the order they are printed. Each is copied into the
@@ -313,10 +328,15 @@ EVERY = ("C holds for each whole number i from 0 to n - 1. If C reads something 
 
 @dataclass(frozen=True, slots=True)
 class Scope:
-    """What an expression may name. ``result`` is a Lean type, or None before the call."""
+    """What an expression may name. ``result`` is a Lean type, or None before the call.
+
+    Each of ``words`` reads what follows ``word(``, up to and with the closing bracket. If the word was written
+    behind a value, as in ``result.word``, it is given that value instead.
+    """
 
     parameters: tuple[tuple[str, str], ...]
     result: str | None = None
+    words: Mapping[str, Callable[[_Parser, Term | None], Term]] = field(default_factory=dict, compare=False, repr=False)
 
     @property
     def after(self) -> bool:
@@ -340,6 +360,7 @@ _TOKEN = re.compile(r"\s*(?:(0[xX][0-9a-fA-F]+|[0-9]+)(?![A-Za-z0-9_])|([A-Za-z_
                     r"|(->|→|\\/|∨|/\\|∧|!=|≠|<=|≤|>=|≥|[!¬=<>+\-*().,]))")
 _SPELLING = MappingProxyType({"->": "→", "\\/": "∨", "/\\": "∧", "!": "¬", "!=": "≠", "<=": "≤", ">=": "≥"})
 _COMPARE = ("=", "≠", "<", "≤", ">", "≥")
+_OPAQUE = (Sort.TEXT, Sort.CHOICE, Sort.LIBRARY)
 _OPPOSITE = MappingProxyType({"=": "≠", "≠": "=", "<": "≥", "≥": "<", ">": "≤", "≤": ">"})
 _KEYWORDS = ("result", "null", "old")
 
@@ -418,14 +439,36 @@ class _Parser:
         sign = self.take(*_COMPARE)
         if sign is None:
             return left
-        right = self.total()
+        right = self.answer(left) or self.total()
         if self.take(*_COMPARE):
             raise ExpressionError("comparisons cannot be chained; join two with ∧")
+        if left.sort in _OPAQUE:
+            return self.alike(left, sign, right)
         if left.sort is Sort.POINTER and sign in ("=", "≠"):
             return self.make(sign, C, (left, self.want(right, P)))
         if left.sort is Sort.POINTER:
             raise ExpressionError(f"pointers can be compared only with = and ≠, not {sign}")
         return self.make(sign, C, (self.want(left, N), self.want(right, N)))
+
+    def answer(self, asked: Term) -> Term | None:
+        """One of the names that a question can be answered with. They mean something only beside that question."""
+        (kind, name), after = self.rows[self.at], self.rows[min(self.at + 1, len(self.rows) - 1)]
+        if asked.meaning is None or kind != "name" or name not in asked.meaning.names or after == ("sign", "("):
+            return None
+        self.at += 1
+        of = asked.meaning.kind
+        return self.make("fact", Sort.CHOICE, name=name, meaning=Fact(
+            (), Sort.CHOICE, f"{of}.{name}'", name, "", memory=False, shown=name, kind=of, names=asked.meaning.names))
+
+    def alike(self, left: Term, sign: str, right: Term) -> Term:
+        if sign not in ("=", "≠"):
+            raise ExpressionError(f"{show(left)} is {left.sort.value}, which can be compared only with = and ≠, not {sign}")
+        one, other = ("" if row.meaning is None else row.meaning.kind for row in (left, right))
+        if left.sort is not right.sort or one != other:
+            names = left.meaning.names if left.meaning is not None else ()
+            raise ExpressionError(f"{show(left)} cannot be compared with {show(right)}" + (
+                f"; it is one of {', '.join(names)}" if names else ""))
+        return self.make(sign, C, (left, right))
 
     def total(self) -> Term:
         left = self.term()
@@ -490,7 +533,8 @@ class _Parser:
         self.at += 1
         if kind != "name":
             raise ExpressionError(f"every(i, n, C) starts with a name for the index, not {name!r}")
-        if name in self.types or name in self.indices or name in FACTS or name in (*_KEYWORDS, "every"):
+        if name in self.types or name in self.indices or name in FACTS or name in (
+                *_KEYWORDS, "every", *self.scope.words):
             raise ExpressionError(f"{name} already has a meaning here, so every(...) needs another name for its index")
         if not name[0].isalpha():
             raise ExpressionError(f"the index of every(...) has to start with a letter, not {name}")
@@ -516,9 +560,12 @@ class _Parser:
         return self.make("every", C, (body,), name=name, value=count.value)
 
     def fact(self, name: str) -> Term:
+        if name in self.scope.words:
+            return self.scope.words[name](self, None)
         fact = FACTS.get(name)
         if fact is None:
-            raise ExpressionError(f"{name}(...) is not a known fact; known are {', '.join(sorted((*FACTS, 'every')))}")
+            raise ExpressionError(f"{name}(...) is not a known fact; known are "
+                                  + ", ".join(sorted((*FACTS, "every", *self.scope.words))))
         if fact.after_only and self.before:
             raise ExpressionError(f"{name}(...) describes the call, so it cannot be used about memory before it")
         args: list[Term] = []
@@ -564,6 +611,9 @@ class _Parser:
                 self.at += 1
                 part = self.rows[self.at - 1][1]
                 return self.read(self.make("result", _TYPES[types[int(part) - 1]], name=part), types[int(part) - 1])
+            if self.rows[self.at - 1] == ("sign", ".") and self.rows[self.at][1] in self.scope.words:
+                self.at -= 1
+                return self.read(self.make("result", Sort.PAIR), self.scope.result)
             raise ExpressionError("the function returns two values; write result.1 or result.2")
         if name not in self.types:
             raise ExpressionError(f"{name} is not a parameter; the parameters are {', '.join(self.types) or 'none'}")
@@ -579,6 +629,8 @@ class _Parser:
         self.at += 1
         kind, text = self.rows[self.at]
         self.at += 1
+        if kind == "name" and text in self.scope.words:
+            return self.scope.words[text](self, term)
         if term.sort is not Sort.BITS or kind != "name" or text not in ("toNat", "toInt"):
             raise ExpressionError(f"{show(term)}.{text} has no meaning here")
         bits = int(lean_type.split()[1])
@@ -695,8 +747,12 @@ def _start(term: Term) -> Term:
     return _start(term.args[0]) if term.op.startswith("move") else term
 
 
+def _fact(term: Term) -> Fact:
+    return term.meaning or FACTS[term.name]
+
+
 def _is_memory(term: Term) -> bool:
-    return term.op == "fact" and FACTS[term.name].memory
+    return term.op == "fact" and _fact(term).memory
 
 
 def has_output(term: Term) -> bool:
@@ -986,7 +1042,7 @@ def _computed(term: Term, known: dict[str, int]) -> int:
 def _outcomes(left: Term, right: Term) -> tuple[int, ...]:
     if left == right:
         return (0,)
-    if left.sort is P:
+    if left.sort is not N:
         return (0, 1)
     below = left.low is None or right.high is None or left.low < right.high
     above = left.high is None or right.low is None or left.high > right.low
@@ -1022,7 +1078,8 @@ def show(term: Term, before: bool = True) -> str:
     if term.op == "fact":
         if _is_memory(term) and term.before and not before:
             return f"old({show(term, True)})"
-        return f"{term.name}({', '.join(show(row, before) for row in term.args)})"
+        args = [show(row, before) for row in term.args]
+        return _fact(term).shown.format(*args) if _fact(term).shown else f"{term.name}({', '.join(args)})"
     if term.op == "¬":
         return f"¬{part(term.args[0], 6 if term.args[0].op in _COMPARE else 4)}"
     level = _LEVEL[term.op]
@@ -1049,7 +1106,7 @@ def lean(term: Term) -> str:
     if term.op == "signed":
         return f"(BitVec.toInt {args[0]})"
     if term.op == "fact":
-        return FACTS[term.name].lean.format(*args, m=BEFORE if term.before else AFTER, before=BEFORE)
+        return _fact(term).lean.format(*args, m=BEFORE if term.before else AFTER, before=BEFORE)
     if term.op == "¬":
         return f"(¬{args[0]})"
     if term.op.startswith("move"):
@@ -1080,7 +1137,7 @@ def defined(term: Term) -> str | None:
     if term.op == "every":
         inside = defined(term.args[0])
         return None if inside is None else _repeated(term, inside)
-    own = FACTS[term.name].defined if term.op == "fact" else ""
+    own = _fact(term).defined if term.op == "fact" else ""
     return _all(*(defined(row) for row in term.args),
                 own.format(*(lean(row) for row in term.args), m=BEFORE if term.before else AFTER) if own else None)
 
@@ -1107,7 +1164,7 @@ def helpers(terms: Iterable[Term], also: Iterable[str] = ()) -> tuple[str, ...]:
     """The Lean definitions the terms use, and those named in ``also``, in a fixed order."""
     wanted = {*also, *(name for term in terms for row in term.walk()
                        for name in (("moved'",) if row.op.startswith("move") else
-                                    FACTS[row.name].needs if row.op == "fact" else ()))}
+                                    _fact(row).needs if row.op == "fact" else ()))}
     pending = list(wanted)
     while pending:
         for name in HELPERS[pending.pop()][1]:
@@ -1146,8 +1203,8 @@ def say(term: Term, before: bool = True) -> str:
     if term.op in ("signed", "unsigned"):
         return f"{args[0]} ({term.op})"
     if term.op == "fact":
-        text = FACTS[term.name].words.format(*args).replace("the the ", "the ")
-        if before or not _is_memory(term) or FACTS[term.name].after_only:
+        text = _fact(term).words.format(*args).replace("the the ", "the ")
+        if before or not _is_memory(term) or _fact(term).after_only:
             return text
         return f"{text} ({'before' if term.before else 'after'} the call)"
     if _is_some(term):
