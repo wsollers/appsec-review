@@ -18,10 +18,11 @@ from appsec_review.lean.extract import library
 from appsec_review.runtime.oom_guard import MemorySnapshot
 
 ROOT = Path(__file__).resolve().parents[3]
+GB = 1024**3
 SOON = 8.0
 A_WHILE = 0.3
 HOLD = "from appsec_review.lean.extract import library as l; from pathlib import Path; import sys, time\n" \
-       "l.LOCK = Path(sys.argv[1]); l.SPARE_BYTES = int(sys.argv[2])\n" \
+       "l.LOCK = Path(sys.argv[1]); l.SPARE_BYTES = int(sys.argv[2]); l.CONTAINER_GROUP = l.LOCK.parent / 'group'\n" \
        "with l.lean_lock():\n    print('held', flush=True); time.sleep(60)\n"
 
 
@@ -53,11 +54,20 @@ class Host:
     def __init__(self, folder: Path) -> None:
         self.first, self.second = folder / "lean.lock", folder / "lean-2.lock"
         self.available: int | None = library.SPARE_BYTES
+        self.group = folder / "group"
         self.holders: list[Holder] = []
 
     def holder(self) -> Holder:
         self.holders.append(Holder())
         return self.holders[-1]
+
+    def limit_containers(self, limit: int | str, used: int, cache: int) -> None:
+        self.group.mkdir(exist_ok=True)
+        files = {"memory.max": f"{limit}\n", "memory.current": f"{used}\n",
+                 "memory.stat": f"anon {used - cache}\nfile {cache}\ninactive_file {cache - 1}\nactive_file 1\n"}
+        for name, text in files.items():
+            (self.group / "new").write_text(text)
+            (self.group / "new").replace(self.group / name)
 
     def waiting(self) -> int:
         """How many wait for the first file in the kernel's queue."""
@@ -83,6 +93,7 @@ def is_free(path: Path) -> bool:
 def host(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Host]:
     made = Host(tmp_path)
     monkeypatch.setattr(library, "LOCK", made.first)
+    monkeypatch.setattr(library, "CONTAINER_GROUP", made.group)
     monkeypatch.setattr(library, "POLL_SECONDS", 0.02)
     monkeypatch.setattr(library, "sample_memory_telemetry", lambda: MemorySnapshot(mem_available_bytes=made.available))
     monkeypatch.delenv(library.CONTAINERS_ENVIRONMENT, raising=False)
@@ -112,6 +123,29 @@ def test_the_second_slot_waits_for_memory(host: Host, available: int | None) -> 
     assert not other.holds(A_WHILE)
     host.available = library.SPARE_BYTES
     assert other.holds() and not is_free(host.second)
+
+
+def test_the_second_slot_waits_for_memory_in_the_group_of_the_containers(host: Host) -> None:
+    host.limit_containers(limit=10 * GB, used=8 * GB, cache=4 * GB - 1)
+    assert host.holder().holds()
+    other = host.holder()
+    assert not other.holds(A_WHILE)
+    host.limit_containers(limit=10 * GB, used=8 * GB, cache=4 * GB)
+    assert other.holds() and not is_free(host.second)
+
+
+def test_room_in_the_group_does_not_replace_memory_of_the_host(host: Host) -> None:
+    host.limit_containers(limit=10 * GB, used=GB, cache=GB)
+    host.available = library.SPARE_BYTES - 1
+    assert host.holder().holds() and not host.holder().holds(A_WHILE)
+
+
+@pytest.mark.parametrize("missing", ["limit", "memory.max", "memory.current", "memory.stat"])
+def test_a_group_without_a_limit_or_a_file_leaves_the_check_of_the_host(host: Host, missing: str) -> None:
+    host.limit_containers(limit="max" if missing == "limit" else 10 * GB, used=9 * GB, cache=GB)
+    if missing != "limit":
+        (host.group / missing).unlink()
+    assert host.holder().holds() and host.holder().holds()
 
 
 def test_with_little_memory_the_next_gets_the_first_slot(host: Host) -> None:
