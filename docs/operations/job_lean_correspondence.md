@@ -61,9 +61,24 @@ comparison records what each call read, wrote, created, released and returned. T
 the same order. A different call, or a different number of calls, is a disagreement. `replaced` in the
 record lists the functions that answered and how often.
 
-Some functions are never run, because they use the network, start programs or end the process. A function
-that calls one of them by name stays at `none` with that reason. If only a pointer can lead there, the function
-is compared, and an input that takes it there says nothing.
+Some functions are never run, because they use the network, files or time, start programs or end the process.
+If a function calls one of them by name, all its outside functions get **chosen answers** instead:
+
+- The model runs first. For each call it picks an answer that the assumption about that function allows: a
+  result, changes to the memory it may write, new objects, a release, or the end of the program. Success and
+  failure both occur.
+- In the compiled program a stand-in takes the place of the real function. It checks that the call is the same
+  as in the model and gives the same answer. The wrong models get these answers too.
+- `replaced` counts these answers as `chosen` and not as `recorded`.
+
+Such a record says that the model and the code agree when the outside functions behave as the assumptions say. It
+says nothing about whether they really do, so their descriptions keep `not_run`. Three things are never chosen: an
+exception, an object that a library keeps for itself, and what a call reads. An input is inconclusive if no
+allowed answer is found or a run makes more than 64 calls. A function stays at `none`, with the reason, if one of
+its outside functions has no description that this works with.
+
+If only a pointer can lead to a function that is never run, the comparison uses the real answers, and an input
+that takes it there says nothing.
 
 If the function asks for `errno`, every input sets it first, and both sides must leave the same value. That
 last value is not compared if the function also calls a library function whose real code may set `errno`,
@@ -278,8 +293,9 @@ again everything that used the old one.
 
 A new or changed assumption does not change a record. For a kept record, the job also keeps what its calls said
 about the same assumption. If that is missing from the saved round, the function is compared again, because a
-missing result does not mean that the calls fit. The record stays as it was, unless this time the model and
-the code disagree.
+missing result does not mean that the calls fit. The record stays as it was in all but two cases: the model and
+the code disagree this time, or the function could not be compared before and now can. The second case happens
+when a new assumption makes chosen answers possible.
 
 `correspondence-round-items.json` lists what happened to every record and why. The transcript behind a
 kept record stays with the run that made it.
