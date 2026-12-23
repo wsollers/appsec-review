@@ -185,6 +185,9 @@ class Runs(Comparer):
         for line in lines:
             cid, room, n = read(line)
             rows[cid] = self.build.runner.native(plans[0].translated.symbol, room, n)  # type: ignore[attr-defined]
+        # The real build raises unless its output has every case of the plan under these numbers.
+        if list(rows) != [f"0.{i}" for i in range(len(plans[0].cases))]:
+            raise RuntimeError("the native address build stopped early")
         for name in ("address", "address.out"):
             (folder / name).write_text(f"{name} {plans[0].translated.symbol}")
         return rows, None
@@ -310,6 +313,16 @@ def test_a_failure_the_native_code_does_not_show_is_not_as_claimed(tmp_path: Pat
     assert result.counterexample is not None and result.counterexample.native is not None
     assert (result.as_claimed, result.counterexample.native.reproduced) == (False, False)
     assert result.disagreements
+
+
+def stopped(*_: object) -> Run:
+    raise RuntimeError("the native address build answered 3 of 60 cases.")
+
+
+def test_a_native_build_that_stops_early_gives_only_a_reason(tmp_path: Path) -> None:
+    result = search(question(tmp_path, native=stopped), FEW)
+    assert "answered 3 of 60" in result.reason
+    assert (result.counterexample, result.as_claimed, result.satisfiability) == (None, False, None)
 
 
 @pytest.mark.parametrize("change", ({"kind": K.OUT_OF_BOUNDS_WRITE}, {"line": 7}), ids=("kind", "place"))
@@ -463,8 +476,9 @@ def test_a_variant_that_fails_natively_runs_the_same_statement(tmp_path: Path, c
     (FAR, {"lean": lambda *_: (True, True, "ok i 0")}, "statement holds"),
     (FAR, {"lean": lambda *_: (True, False, "fuel")}, "no answer from Lean"),
     (FAR, {"native": lambda *_: Run("ok", values=[("i", 0)])}, "not reproduced as claimed"),
+    (FAR, {"native": stopped}, "no answer from the native build"),
     (FAR, {"kind": K.OUT_OF_BOUNDS_WRITE}, "fails elsewhere"),
-), ids=("same", "holds", "no-answer", "model-only", "other-kind"))
+), ids=("same", "holds", "no-answer", "model-only", "native-stopped", "other-kind"))
 def test_a_variant_without_the_claimed_failure_gives_no_check(tmp_path: Path, compiled: Any, ir: str,
                                                               settings: dict[str, Any], why: str) -> None:
     compiled(ir)
