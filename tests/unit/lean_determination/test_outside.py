@@ -282,6 +282,12 @@ def test_reading_says_what_a_function_releases(needs: str, warned: bool) -> None
     assert "false, and so does this call if the pointer is null, was already released or is not the start of" in text
     assert "It creates no new objects and releases none." in text
     assert any("where the object that close releases comes from" in line for line in reading.warnings) is warned
+    # Said even when the source is required, because what is left out has to be seen without knowing the finding.
+    assert "an object that close releases came from the function that belongs to this one is not checked" in text
+
+
+def test_reading_says_nothing_about_releases_when_nothing_is_released() -> None:
+    assert "belongs to this one" not in "\n".join(calling(RECV).frozen(claim(Target())).reading)
 
 
 def test_reading_does_not_list_functions_that_cannot_be_called() -> None:

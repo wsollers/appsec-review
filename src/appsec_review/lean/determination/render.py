@@ -881,6 +881,9 @@ def _left_out(question: Question, proposition: FrozenProposition, claim: Claim, 
         yield (f"What {_symbols(question)} may do outside the program's memory, such as to "
                "files, the network or a clock. Whether the assumptions about this are true, also for code that calls "
                "back into the program or keeps a pointer for later, is checked separately.")
+    if releasing := dict.fromkeys(row.symbol for row in question.outside if row.releases is not None):
+        yield (f"Whether an object that {_and(releasing)} releases came from the function that belongs to this one is not "
+               "checked. The statement does not answer a finding about that, whatever words the finding uses for it.")
     yield "Other threads, signals, timing, and undefined behaviour that the model does not check for."
     if question.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR:
         yield "Results that are wrong but well defined, such as an unsigned number that wrapped around."
