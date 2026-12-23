@@ -9,7 +9,7 @@
     "content_sha256": null,
     "git_sha": "176fc2f9ab85ace703c6ec10da0249b01995ba94"
   },
-  "build_profile": "linux-x86_64-clang18-relwithdebinfo-server",
+  "build_profile": "linux-x86_64-clang18-relwithdebinfo",
   "functions": [
     {
       "function_id": "CompareNodesByFrequencyDesc:2fec127adf",
@@ -1599,12 +1599,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase12UnpackPacketEPhiP19CNetPacketConstructRbbPiS4_Pb",
-          "sha256": "8531b7fe0b1cf1f16e4c18ec21075ed5df0570ee129719d1aeb6ab94e27a6364"
+          "sha256": "e08e2de6328b31f7d48886f7ec53185e0cac0116a36068f556c1e1939550c75c"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase17UnpackPacketFlagsEPhi",
-          "sha256": "51445d09fb5f9fd6b2b647f8b3ae07fc7e2699945ebabca81a69535ababa70dc"
+          "sha256": "ce3d628bb2916f1fb1649ba2c1e7b47a5aeba71071f9962324591bbfa6b5a03b"
         }
       ],
       "keepers": null
@@ -1625,7 +1625,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase12UnpackPacketEPhiP19CNetPacketConstructRbbPiS4_Pb",
-          "sha256": "8531b7fe0b1cf1f16e4c18ec21075ed5df0570ee129719d1aeb6ab94e27a6364"
+          "sha256": "e08e2de6328b31f7d48886f7ec53185e0cac0116a36068f556c1e1939550c75c"
         }
       ],
       "keepers": null
@@ -1647,12 +1647,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetServer4RecvEP9CNetChunkPi",
-          "sha256": "1c4ab6bc7c31a2e87d44007cbecc64a8b258cc721a9daa83d284edd4c86e3733"
+          "sha256": "0e81b8074df32b194340fc3d40eaf974a6deb314b53b9a364e49bd08bac13591"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase12UnpackPacketEPhiP19CNetPacketConstructRbbPiS4_Pb",
-          "sha256": "8531b7fe0b1cf1f16e4c18ec21075ed5df0570ee129719d1aeb6ab94e27a6364"
+          "sha256": "e08e2de6328b31f7d48886f7ec53185e0cac0116a36068f556c1e1939550c75c"
         }
       ],
       "keepers": null
@@ -1675,12 +1675,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetServer4RecvEP9CNetChunkPi",
-          "sha256": "1c4ab6bc7c31a2e87d44007cbecc64a8b258cc721a9daa83d284edd4c86e3733"
+          "sha256": "0e81b8074df32b194340fc3d40eaf974a6deb314b53b9a364e49bd08bac13591"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase12UnpackPacketEPhiP19CNetPacketConstructRbbPiS4_Pb",
-          "sha256": "8531b7fe0b1cf1f16e4c18ec21075ed5df0570ee129719d1aeb6ab94e27a6364"
+          "sha256": "e08e2de6328b31f7d48886f7ec53185e0cac0116a36068f556c1e1939550c75c"
         }
       ],
       "keepers": null
@@ -1701,7 +1701,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN20CPacketChunkUnpacker10FeedPacketERK7NETADDRRK19CNetPacketConstructP14CNetConnectioni",
-          "sha256": "b21b334df25681d4aa23c7f73490dcc8a711400bf6639d641029722c30236b26"
+          "sha256": "b89947366d6a5790dcf876a31ece84b65f3063b07fca5501ba126a8f74318378"
         }
       ],
       "keepers": null
@@ -1724,7 +1724,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN20CPacketChunkUnpacker10FeedPacketERK7NETADDRRK19CNetPacketConstructP14CNetConnectioni",
-          "sha256": "b21b334df25681d4aa23c7f73490dcc8a711400bf6639d641029722c30236b26"
+          "sha256": "b89947366d6a5790dcf876a31ece84b65f3063b07fca5501ba126a8f74318378"
         }
       ],
       "keepers": null
@@ -1745,7 +1745,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN20CPacketChunkUnpacker10FeedPacketERK7NETADDRRK19CNetPacketConstructP14CNetConnectioni",
-          "sha256": "b21b334df25681d4aa23c7f73490dcc8a711400bf6639d641029722c30236b26"
+          "sha256": "b89947366d6a5790dcf876a31ece84b65f3063b07fca5501ba126a8f74318378"
         }
       ],
       "keepers": null
@@ -1767,7 +1767,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN20CPacketChunkUnpacker10FeedPacketERK7NETADDRRK19CNetPacketConstructP14CNetConnectioni",
-          "sha256": "b21b334df25681d4aa23c7f73490dcc8a711400bf6639d641029722c30236b26"
+          "sha256": "b89947366d6a5790dcf876a31ece84b65f3063b07fca5501ba126a8f74318378"
         }
       ],
       "keepers": null
@@ -1789,7 +1789,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN20CPacketChunkUnpacker10FeedPacketERK7NETADDRRK19CNetPacketConstructP14CNetConnectioni",
-          "sha256": "b21b334df25681d4aa23c7f73490dcc8a711400bf6639d641029722c30236b26"
+          "sha256": "b89947366d6a5790dcf876a31ece84b65f3063b07fca5501ba126a8f74318378"
         },
         {
           "kind": "function_closure",
@@ -1816,7 +1816,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "0952685f2eb7072e3b87824ffffd0a42761bc854e2c695ac98716f0b40402fa1"
+          "sha256": "ed868e46cd466bdec5af443d7818066bb453de80aef94760cdff9c6c6936b1eb"
         }
       ],
       "keepers": {
@@ -1853,7 +1853,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN20CPacketChunkUnpacker15UnpackNextChunkEP9CNetChunk",
-          "sha256": "10b56ec8232721c43b8586efa4b56b2bc790e5984bc376a60c26a22c736975af"
+          "sha256": "d0cad608001e6a2d4ef2f36cc8d6570bddf4ce8a46a480e46bd29f574a970004"
         },
         {
           "kind": "function_closure",
@@ -1883,7 +1883,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "0952685f2eb7072e3b87824ffffd0a42761bc854e2c695ac98716f0b40402fa1"
+          "sha256": "ed868e46cd466bdec5af443d7818066bb453de80aef94760cdff9c6c6936b1eb"
         }
       ],
       "keepers": {
@@ -1920,12 +1920,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetServer4RecvEP9CNetChunkPi",
-          "sha256": "1c4ab6bc7c31a2e87d44007cbecc64a8b258cc721a9daa83d284edd4c86e3733"
+          "sha256": "0e81b8074df32b194340fc3d40eaf974a6deb314b53b9a364e49bd08bac13591"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN20CPacketChunkUnpacker15UnpackNextChunkEP9CNetChunk",
-          "sha256": "10b56ec8232721c43b8586efa4b56b2bc790e5984bc376a60c26a22c736975af"
+          "sha256": "d0cad608001e6a2d4ef2f36cc8d6570bddf4ce8a46a480e46bd29f574a970004"
         }
       ],
       "keepers": null
@@ -1948,7 +1948,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN15CNetChunkHeader6UnpackEPhi",
-          "sha256": "46b6353f4e7519a04610b9dd9241d4250f1201cd51e18304de016897d8252eed"
+          "sha256": "bc9396323f304a42f0c7e0a0ab3c75a6946e31c79bca8d226d641cb5541947ef"
         }
       ],
       "keepers": null
@@ -1976,12 +1976,12 @@
         {
           "kind": "direct_callers",
           "subject": "_Z15ToSecurityTokenPKh",
-          "sha256": "eacb7014b28dbcff57a0ef8b3383f09c9d6be0a2d4ea5bae9ec61c61c63274ed"
+          "sha256": "e6daa789fbfa6436737db96f0528487a1641bba5d37c19cec4e02cf9a199625c"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetServer14OnTokenCtrlMsgER7NETADDRiRK19CNetPacketConstructi",
-          "sha256": "33424110156a827888a808c58e949ffc23d552aa540dbb47090ca7af583d014a"
+          "sha256": "4037f1f2e8072e0e30ea4ddb8f0a1afce9fde3022e575fcb9223743811338906"
         }
       ],
       "keepers": null
@@ -2004,37 +2004,37 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetTokenCache4InitEP18NETSOCKET_INTERNAL",
-          "sha256": "4a9cbab0347971cfcb8f0353e80ccdc38d9b7953ca175050ea95be3338ee0b1b"
+          "sha256": "6ecd23cc7e74e10efb6262696f774cfbdfe9a043e4b8fcde7874ee1c27358511"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase10SendPacketEP18NETSOCKET_INTERNALP7NETADDRP19CNetPacketConstructib",
-          "sha256": "cdc3b615e6cc499b74bfa4f6a9aecea83979747c3e4d10abc915671c3c35610f"
+          "sha256": "321fc45e20550919299e5bd8cc82ac0bddc4c409df490815868f94440a9616d0"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase14SendControlMsgEP18NETSOCKET_INTERNALP7NETADDRiiPKviib",
-          "sha256": "b696c401a0fed07f074fd0f47c7f17865ad17eef8f4230d02f3ecb964e3998d3"
+          "sha256": "7d2664636531c84ffc3f87df3e56a4d3c1016aa035612b8ea08dc8dd32675d97"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase18SendPacketConnlessEP18NETSOCKET_INTERNALP7NETADDRPKvibPh",
-          "sha256": "575b109cef2e5cac090f9ecf007e882ec786664eb7d3d9a6e77797773345c658"
+          "sha256": "dc0c0fa10ccb20a0eec18d3b6dd100cbe947b10ff078f23e1e13798bbd6aa75d"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase24SendControlMsgWithToken7EP18NETSOCKET_INTERNALP7NETADDRjiijb",
-          "sha256": "80fab8efe4b62f68eae6a1fcbea636129ec55afcf104b06f695a959f65a9ee1d"
+          "sha256": "550e9370c87ee0088b11953f68e241d283d80c01adfbd12e13f6c2bf72e3f63e"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase28SendPacketConnlessWithToken7EP18NETSOCKET_INTERNALP7NETADDRPKviii",
-          "sha256": "9f93863df49afab009209f9662759074c4ec6aae585aac5098dc249e2f42eb87"
+          "sha256": "f821824b3116df15ce1b262edb240b878b4ee5fa588b2185636e32bd3044071e"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN10CNetServer4OpenE7NETADDRP7CNetBanii",
-          "sha256": "459e01e860568a6bf938139038ef2303f1fec3fd30310042fd6616cf3805ebf6"
+          "sha256": "6dab80a68a4e006f06fa9fd0af01108442c50516d0787c114c7b3405d237a4d7"
         }
       ],
       "keepers": null
@@ -2058,27 +2058,27 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase10SendPacketEP18NETSOCKET_INTERNALP7NETADDRP19CNetPacketConstructib",
-          "sha256": "cdc3b615e6cc499b74bfa4f6a9aecea83979747c3e4d10abc915671c3c35610f"
+          "sha256": "321fc45e20550919299e5bd8cc82ac0bddc4c409df490815868f94440a9616d0"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase14SendControlMsgEP18NETSOCKET_INTERNALP7NETADDRiiPKviib",
-          "sha256": "b696c401a0fed07f074fd0f47c7f17865ad17eef8f4230d02f3ecb964e3998d3"
+          "sha256": "7d2664636531c84ffc3f87df3e56a4d3c1016aa035612b8ea08dc8dd32675d97"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase18SendPacketConnlessEP18NETSOCKET_INTERNALP7NETADDRPKvibPh",
-          "sha256": "575b109cef2e5cac090f9ecf007e882ec786664eb7d3d9a6e77797773345c658"
+          "sha256": "dc0c0fa10ccb20a0eec18d3b6dd100cbe947b10ff078f23e1e13798bbd6aa75d"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase24SendControlMsgWithToken7EP18NETSOCKET_INTERNALP7NETADDRjiijb",
-          "sha256": "80fab8efe4b62f68eae6a1fcbea636129ec55afcf104b06f695a959f65a9ee1d"
+          "sha256": "550e9370c87ee0088b11953f68e241d283d80c01adfbd12e13f6c2bf72e3f63e"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase28SendPacketConnlessWithToken7EP18NETSOCKET_INTERNALP7NETADDRPKviii",
-          "sha256": "9f93863df49afab009209f9662759074c4ec6aae585aac5098dc249e2f42eb87"
+          "sha256": "f821824b3116df15ce1b262edb240b878b4ee5fa588b2185636e32bd3044071e"
         }
       ],
       "keepers": null
@@ -2101,12 +2101,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetServer4SendEP9CNetChunk",
-          "sha256": "684332ceb4c44bfdeb564791f3e3fb484092af14bb378daadc588f0c3809b3fe"
+          "sha256": "633e4072ed4a456eb1286840d20d85d8ce6f556559b835797018abbbbd876766"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase18SendPacketConnlessEP18NETSOCKET_INTERNALP7NETADDRPKvibPh",
-          "sha256": "575b109cef2e5cac090f9ecf007e882ec786664eb7d3d9a6e77797773345c658"
+          "sha256": "dc0c0fa10ccb20a0eec18d3b6dd100cbe947b10ff078f23e1e13798bbd6aa75d"
         }
       ],
       "keepers": null
@@ -2128,12 +2128,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetServer4SendEP9CNetChunk",
-          "sha256": "684332ceb4c44bfdeb564791f3e3fb484092af14bb378daadc588f0c3809b3fe"
+          "sha256": "633e4072ed4a456eb1286840d20d85d8ce6f556559b835797018abbbbd876766"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase18SendPacketConnlessEP18NETSOCKET_INTERNALP7NETADDRPKvibPh",
-          "sha256": "575b109cef2e5cac090f9ecf007e882ec786664eb7d3d9a6e77797773345c658"
+          "sha256": "dc0c0fa10ccb20a0eec18d3b6dd100cbe947b10ff078f23e1e13798bbd6aa75d"
         }
       ],
       "keepers": null
@@ -2156,12 +2156,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase28SendPacketConnlessWithToken7EP18NETSOCKET_INTERNALP7NETADDRPKviii",
-          "sha256": "9f93863df49afab009209f9662759074c4ec6aae585aac5098dc249e2f42eb87"
+          "sha256": "f821824b3116df15ce1b262edb240b878b4ee5fa588b2185636e32bd3044071e"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN7CServer20CacheServerInfoSixupEPNS_6CCacheEbi",
-          "sha256": "2a90cc8adf4f6f9d680344a797e85d8389c1195821380ce83f0f87c31d8182fb"
+          "sha256": "07680c175caed8dafb60185778d029251fd9cbabf2c1adaab69719bfff66d0dd"
         }
       ],
       "keepers": null
@@ -2186,17 +2186,17 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetServer8SendMsgsER7NETADDRPPK7CPackeri",
-          "sha256": "ee55f411d7e56a1b6540fabf03adb49973b455f1839f0c644ff1827b4d8c681f"
+          "sha256": "c8cf288c1a2d1355b0f001de75da268f617726647fd6ec3b814826cf7ebbb9a9"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase10SendPacketEP18NETSOCKET_INTERNALP7NETADDRP19CNetPacketConstructib",
-          "sha256": "cdc3b615e6cc499b74bfa4f6a9aecea83979747c3e4d10abc915671c3c35610f"
+          "sha256": "321fc45e20550919299e5bd8cc82ac0bddc4c409df490815868f94440a9616d0"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN14CNetConnection12QueueChunkExEiiPKvi",
-          "sha256": "3889b1cb7384d948a3aa53c10bf39c4cccdd1f29c644e59e869a5a033d3a7546"
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
         }
       ],
       "keepers": null
@@ -2226,32 +2226,32 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetServer11SendControlER7NETADDRiPKvii",
-          "sha256": "1d86f723179334da5ebc2cd380e19513a25ed9be1c0d9ca1d5fe8fed41817b2a"
+          "sha256": "a0bc7799dc16f966afcb73ca788f4804bfaeb4b13f598224b941853e864853ad"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetServer4DropEiPKc",
-          "sha256": "10904ea6bcf37e949c8c070141b437e0c94be06d7c96ff69edc6823454370baa"
+          "sha256": "4525a1d61e85bd7705958b1998a527f019f6c65a67d2eb7cc8f2317ee84ce0c2"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetConnection10DisconnectEPKc",
-          "sha256": "7056c63ed1f18a4d806ecb585282765be4b7482226baa504221e28654e97b387"
+          "sha256": "e7e4cc4e5195d9c4e57f07daa96665e5b4ed38b73f48c3f48b36ba9317dbe6bd"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetConnection11SendControlEiPKvi",
-          "sha256": "b3e2fea9e77cac8aeb110f550493deb7463d6a0207f28047a2fd84fa41e4d324"
+          "sha256": "078616b87beffd87d7d3694e82999cc4252bfac6f6521b82079d429de2a45ecb"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN7CServer4KickEiPKc",
-          "sha256": "0952685f2eb7072e3b87824ffffd0a42761bc854e2c695ac98716f0b40402fa1"
+          "sha256": "ed868e46cd466bdec5af443d7818066bb453de80aef94760cdff9c6c6936b1eb"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase14SendControlMsgEP18NETSOCKET_INTERNALP7NETADDRiiPKviib",
-          "sha256": "b696c401a0fed07f074fd0f47c7f17865ad17eef8f4230d02f3ecb964e3998d3"
+          "sha256": "7d2664636531c84ffc3f87df3e56a4d3c1016aa035612b8ea08dc8dd32675d97"
         }
       ],
       "keepers": null
@@ -2276,27 +2276,27 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetServer11SendControlER7NETADDRiPKvii",
-          "sha256": "1d86f723179334da5ebc2cd380e19513a25ed9be1c0d9ca1d5fe8fed41817b2a"
+          "sha256": "a0bc7799dc16f966afcb73ca788f4804bfaeb4b13f598224b941853e864853ad"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetConnection11SendControlEiPKvi",
-          "sha256": "b3e2fea9e77cac8aeb110f550493deb7463d6a0207f28047a2fd84fa41e4d324"
+          "sha256": "078616b87beffd87d7d3694e82999cc4252bfac6f6521b82079d429de2a45ecb"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetConnection21SendControlWithToken7Eii",
-          "sha256": "38a6fdb9f828a34e4a8897b0e3fb4457477a8369759d23705efb89808d563033"
+          "sha256": "845d153b758902c21cbc33b15979a7b988a912dba88c01fa133de73b425a964b"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase14SendControlMsgEP18NETSOCKET_INTERNALP7NETADDRiiPKviib",
-          "sha256": "b696c401a0fed07f074fd0f47c7f17865ad17eef8f4230d02f3ecb964e3998d3"
+          "sha256": "7d2664636531c84ffc3f87df3e56a4d3c1016aa035612b8ea08dc8dd32675d97"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase24SendControlMsgWithToken7EP18NETSOCKET_INTERNALP7NETADDRjiijb",
-          "sha256": "80fab8efe4b62f68eae6a1fcbea636129ec55afcf104b06f695a959f65a9ee1d"
+          "sha256": "550e9370c87ee0088b11953f68e241d283d80c01adfbd12e13f6c2bf72e3f63e"
         }
       ],
       "keepers": null
@@ -2319,12 +2319,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetServer8SendMsgsER7NETADDRPPK7CPackeri",
-          "sha256": "ee55f411d7e56a1b6540fabf03adb49973b455f1839f0c644ff1827b4d8c681f"
+          "sha256": "c8cf288c1a2d1355b0f001de75da268f617726647fd6ec3b814826cf7ebbb9a9"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK15CNetChunkHeader4PackEPhi",
-          "sha256": "f5843bb7fdef619613dc01d0f4a1e2f5461446945222c9b7bf31cbef6de1395f"
+          "sha256": "748d0eeb4e9b285eda104556b258ee88cd6b7c17f0dac0e670ee7f311b3fa7b0"
         }
       ],
       "keepers": null
@@ -2349,12 +2349,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK15CNetChunkHeader4PackEPhi",
-          "sha256": "f5843bb7fdef619613dc01d0f4a1e2f5461446945222c9b7bf31cbef6de1395f"
+          "sha256": "748d0eeb4e9b285eda104556b258ee88cd6b7c17f0dac0e670ee7f311b3fa7b0"
         },
         {
           "kind": "transitive_callers",
           "subject": "_ZN14CNetConnection12QueueChunkExEiiPKvi",
-          "sha256": "0952685f2eb7072e3b87824ffffd0a42761bc854e2c695ac98716f0b40402fa1"
+          "sha256": "ed868e46cd466bdec5af443d7818066bb453de80aef94760cdff9c6c6936b1eb"
         }
       ],
       "keepers": null
@@ -2377,12 +2377,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN10CNetServer4SendEP9CNetChunk",
-          "sha256": "684332ceb4c44bfdeb564791f3e3fb484092af14bb378daadc588f0c3809b3fe"
+          "sha256": "633e4072ed4a456eb1286840d20d85d8ce6f556559b835797018abbbbd876766"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CNetChunk16AssertSizeSanityEv",
-          "sha256": "328f903c1afd9c696b5d0cedaec7b5be4d3f5c6d3c765575216e75537436685b"
+          "sha256": "3dddab3593f6316da89cb3f67d99b0d0393a9eaa3765b152dce8f7dc44597f3a"
         }
       ],
       "keepers": null
@@ -2496,12 +2496,12 @@
         {
           "kind": "direct_callers",
           "subject": "_Z18WriteSecurityTokenPhi",
-          "sha256": "b4ca99ad1ba6ad1fc86006ba4f7b8e6e2e4bcbe7177bc25e2848df05d087bcdd"
+          "sha256": "af4d51f7124c9f047b7dd926fd7d42cdb41c702ff79999483dbf771ef15747af"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase10SendPacketEP18NETSOCKET_INTERNALP7NETADDRP19CNetPacketConstructib",
-          "sha256": "cdc3b615e6cc499b74bfa4f6a9aecea83979747c3e4d10abc915671c3c35610f"
+          "sha256": "321fc45e20550919299e5bd8cc82ac0bddc4c409df490815868f94440a9616d0"
         }
       ],
       "keepers": null
@@ -2524,12 +2524,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase10SendPacketEP18NETSOCKET_INTERNALP7NETADDRP19CNetPacketConstructib",
-          "sha256": "cdc3b615e6cc499b74bfa4f6a9aecea83979747c3e4d10abc915671c3c35610f"
+          "sha256": "321fc45e20550919299e5bd8cc82ac0bddc4c409df490815868f94440a9616d0"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase31IsValidConnectionOrientedPacketEPK19CNetPacketConstruct",
-          "sha256": "096218d5d2d59c60463e750e847c2bbd17b26ba5fee3b507bce61ce378f016dd"
+          "sha256": "9f33a31e62b723adbf9fc2eacfd18b1515b13b3e4bddf9426ff180e38329c026"
         }
       ],
       "keepers": null
@@ -2554,12 +2554,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetConnection9AckChunksEi",
-          "sha256": "a20ce73b60d50e63b64bad1f14223fce9fcbf6e785febaa9737899de3d23ca95"
+          "sha256": "eced4e6e2ccf36ad71ca438440fdd16d60521a6b9a54381d40803e72759a8a76"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase15IsSeqInBackroomEii",
-          "sha256": "c24ee22a13f314f9dd173a38a3ee98f51687519135d7d7f39173b9343a67c7e2"
+          "sha256": "d07a8e3d433195d2180a44358d25c93bc3c8aa7be4e96e5db751bf11d7db87da"
         }
       ],
       "keepers": null
@@ -2582,12 +2582,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase10DecompressEPKviPvi",
-          "sha256": "1b2296953eda40d880af2eb618459abbfc276df8a36abca46eb67b34467da2e4"
+          "sha256": "bc79d26b6f34bab6fb33540088cbd59e600cae5afe015ab86605ef17c94f8b40"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase8CompressEPKviPvi",
-          "sha256": "a0c1a22c359ba7e17710956859392f1eca7a10dd9e494df06a64d427b1cae49b"
+          "sha256": "ecbb886a9a68327f1ea6b45bd34f9dde72765f09bec15b77a7b36732107161c8"
         }
       ],
       "keepers": null
@@ -2611,22 +2611,22 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase10DecompressEPKviPvi",
-          "sha256": "1b2296953eda40d880af2eb618459abbfc276df8a36abca46eb67b34467da2e4"
+          "sha256": "bc79d26b6f34bab6fb33540088cbd59e600cae5afe015ab86605ef17c94f8b40"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase8CompressEPKviPvi",
-          "sha256": "a0c1a22c359ba7e17710956859392f1eca7a10dd9e494df06a64d427b1cae49b"
+          "sha256": "ecbb886a9a68327f1ea6b45bd34f9dde72765f09bec15b77a7b36732107161c8"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK8CHuffman10DecompressEPKviPvi",
-          "sha256": "c8be005a691c60baf153303e9f2f45e686a3deca9d0f0023aa8aff77a266623c"
+          "sha256": "1deb5f9fb04ee2b5ea33176085b62f0230fbd5e547c9530390a219500fd85c86"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK8CHuffman8CompressEPKviPvi",
-          "sha256": "6499873da4e9c21564ea7c85da9b6541dfc224e00fb3482e47fc029fea72173c"
+          "sha256": "c53d0dea4e165317e0658677f9da7bd9e9b2789ca758006b2f354722e27ae832"
         }
       ],
       "keepers": null
@@ -2649,17 +2649,17 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase4InitEv",
-          "sha256": "671b15a54f24306a7832b53810d12264fd14d8f5ce37c8f55f7ba051dacfde94"
+          "sha256": "77fd521c4449068f7af3a1b7808ef56d59cba3e0661395c5e12526c3d421f8ee"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK8CHuffman10DecompressEPKviPvi",
-          "sha256": "c8be005a691c60baf153303e9f2f45e686a3deca9d0f0023aa8aff77a266623c"
+          "sha256": "1deb5f9fb04ee2b5ea33176085b62f0230fbd5e547c9530390a219500fd85c86"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK8CHuffman8CompressEPKviPvi",
-          "sha256": "6499873da4e9c21564ea7c85da9b6541dfc224e00fb3482e47fc029fea72173c"
+          "sha256": "c53d0dea4e165317e0658677f9da7bd9e9b2789ca758006b2f354722e27ae832"
         }
       ],
       "keepers": null
@@ -2681,7 +2681,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "0952685f2eb7072e3b87824ffffd0a42761bc854e2c695ac98716f0b40402fa1"
+          "sha256": "ed868e46cd466bdec5af443d7818066bb453de80aef94760cdff9c6c6936b1eb"
         }
       ],
       "keepers": {
@@ -2718,7 +2718,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN8CHuffman16SetBitsRecursiveEPNS_5CNodeEij",
-          "sha256": "2f16f8e4ca31c9b2d6b2f4a800fcfc48ea9a6c5c66d1aef4c92c979d8dd75347"
+          "sha256": "0ba8ec088f5cfcad8457f93a90ea1260700718594200edf7acb15a40d30196b6"
         }
       ],
       "keepers": null
@@ -2762,12 +2762,12 @@
         {
           "kind": "function_closure",
           "subject": "_ZN8CHuffman13ConstructTreeEPKj",
-          "sha256": "3e47bcb043c8c0ff875dbee940fe063ca62c7de7696b8df154cbd89383863c78"
+          "sha256": "364ed303d43b9d238c02c26e35788e5dd4a5c17029d5fc26abadf55b3686a6dc"
         },
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "0952685f2eb7072e3b87824ffffd0a42761bc854e2c695ac98716f0b40402fa1"
+          "sha256": "ed868e46cd466bdec5af443d7818066bb453de80aef94760cdff9c6c6936b1eb"
         }
       ],
       "keepers": null
@@ -2789,7 +2789,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase7OpenLogEPvS0_",
-          "sha256": "9f15221e9938958b3f4b2c83e0d57577ce1f574e40974f5640a63616da45fb2d"
+          "sha256": "91bd467326bf3c635392f904c81b25aafef80e1a934a7c05a872b2cd7761c7e5"
         }
       ],
       "keepers": null
@@ -2814,12 +2814,12 @@
         {
           "kind": "direct_callers",
           "subject": "_Z21PickupType_SixToSevenii",
-          "sha256": "b5f85c45d5ee009946754b63e77cb46b42e28f5a0b47a6998ff403020d897f9e"
+          "sha256": "fca9135af910aed77d5f2cb609e13112d4b22b94a5cac64ae6fc574bae4a1fa2"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK12CGameContext10SnapPickupERK12CSnapContextiRK12vector2_baseIfEiiii",
-          "sha256": "a9ed148d6aa7198aeb427c55bd83cc6ce5e01a0267a73c1f1e6df8bb0935588d"
+          "sha256": "deade4493cdce28fa3aa06a2994ccad919fee4ed4671194fc07a0675d34e7a46"
         }
       ],
       "keepers": null
@@ -2841,22 +2841,22 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetTokenCache10FetchTokenEP7NETADDR",
-          "sha256": "88c162540d9218aed48d8c5c78e0cb989837f78d74d8f7553653d48d61075868"
+          "sha256": "05cb76b19296df75c8b9e0b70418b4deb6e472d47202c7cec2ca4ca6507e206b"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetTokenCache18SendPacketConnlessEP9CNetChunk",
-          "sha256": "98fdacfa59a1c2df953bd567fde34dbe0a7f7066a12a0ecb034982ffdb6a4b25"
+          "sha256": "79bae055d3c51c1abe16c6a2531b1a98e2a39b8ca4f4acb521d1456e96e087d9"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetTokenCache4InitEP18NETSOCKET_INTERNAL",
-          "sha256": "4a9cbab0347971cfcb8f0353e80ccdc38d9b7953ca175050ea95be3338ee0b1b"
+          "sha256": "6ecd23cc7e74e10efb6262696f774cfbdfe9a043e4b8fcde7874ee1c27358511"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetTokenCache8AddTokenEPK7NETADDRj",
-          "sha256": "9a4cd14d3cbd2ab01678d1e96dd508fa0956cb5fdc2e23d569a50c8dc3b4d33e"
+          "sha256": "22010955abf60091411fb1537a6d271b21cf59b304fadc74530cc58580c413af"
         }
       ],
       "keepers": null
@@ -2879,7 +2879,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetTokenCache18SendPacketConnlessEP9CNetChunk",
-          "sha256": "98fdacfa59a1c2df953bd567fde34dbe0a7f7066a12a0ecb034982ffdb6a4b25"
+          "sha256": "79bae055d3c51c1abe16c6a2531b1a98e2a39b8ca4f4acb521d1456e96e087d9"
         }
       ],
       "keepers": null
@@ -2901,17 +2901,17 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetTokenCache10FetchTokenEP7NETADDR",
-          "sha256": "88c162540d9218aed48d8c5c78e0cb989837f78d74d8f7553653d48d61075868"
+          "sha256": "05cb76b19296df75c8b9e0b70418b4deb6e472d47202c7cec2ca4ca6507e206b"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetTokenCache8AddTokenEPK7NETADDRj",
-          "sha256": "9a4cd14d3cbd2ab01678d1e96dd508fa0956cb5fdc2e23d569a50c8dc3b4d33e"
+          "sha256": "22010955abf60091411fb1537a6d271b21cf59b304fadc74530cc58580c413af"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetTokenCache8GetTokenEPK7NETADDR",
-          "sha256": "b648f0d41ad6cd38782e95fe61ea5e9f7a69513e159333bd0df40148f0b30ce3"
+          "sha256": "005f7cc45de5642018460f676e3aed4b5ba74c2539eb9d967c37ce109151b085"
         }
       ],
       "keepers": null
@@ -2933,7 +2933,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "0952685f2eb7072e3b87824ffffd0a42761bc854e2c695ac98716f0b40402fa1"
+          "sha256": "ed868e46cd466bdec5af443d7818066bb453de80aef94760cdff9c6c6936b1eb"
         }
       ],
       "keepers": {
@@ -2976,7 +2976,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "0952685f2eb7072e3b87824ffffd0a42761bc854e2c695ac98716f0b40402fa1"
+          "sha256": "ed868e46cd466bdec5af443d7818066bb453de80aef94760cdff9c6c6936b1eb"
         }
       ],
       "keepers": {
@@ -3019,7 +3019,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "0952685f2eb7072e3b87824ffffd0a42761bc854e2c695ac98716f0b40402fa1"
+          "sha256": "ed868e46cd466bdec5af443d7818066bb453de80aef94760cdff9c6c6936b1eb"
         }
       ],
       "keepers": {
@@ -3050,12 +3050,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetTokenCacheaSEOS_",
-          "sha256": "c4ca3a4d119eb2f9f970ca7c4e57ddd19d14a5b182a6286f64de3fb7605ff21f"
+          "sha256": "26f1e75f2eb0829ac1f985ce815ba91f347bebd92478427f95c435d3bade5b81"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN10CNetClient4OpenE7NETADDR",
-          "sha256": "63a9da426877e12002ee4b8ca623c2eee9e77d56d27ff4ef252605de0c15d03b"
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
         }
       ],
       "keepers": null
@@ -3076,7 +3076,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZZN14CNetTokenCache18SendPacketConnlessEP9CNetChunkENK3$_0clEj@src/engine/shared/network.cpp",
-          "sha256": "883e1ae27ed614777da86046fc891229e98db73a1ec16ccadd814adeb6539288"
+          "sha256": "892953cad449c89e02d21e8653d21865f12d351862ac24d5599016d5784eee60"
         }
       ],
       "keepers": null
@@ -3102,7 +3102,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "0952685f2eb7072e3b87824ffffd0a42761bc854e2c695ac98716f0b40402fa1"
+          "sha256": "ed868e46cd466bdec5af443d7818066bb453de80aef94760cdff9c6c6936b1eb"
         }
       ],
       "keepers": null
@@ -3129,7 +3129,7 @@
         {
           "kind": "program",
           "subject": "program",
-          "sha256": "0952685f2eb7072e3b87824ffffd0a42761bc854e2c695ac98716f0b40402fa1"
+          "sha256": "ed868e46cd466bdec5af443d7818066bb453de80aef94760cdff9c6c6936b1eb"
         }
       ],
       "keepers": null
@@ -3153,7 +3153,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN8CHuffman16SetBitsRecursiveEPNS_5CNodeEij",
-          "sha256": "2f16f8e4ca31c9b2d6b2f4a800fcfc48ea9a6c5c66d1aef4c92c979d8dd75347"
+          "sha256": "0ba8ec088f5cfcad8457f93a90ea1260700718594200edf7acb15a40d30196b6"
         },
         {
           "kind": "direct_callers",
@@ -3163,12 +3163,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK8CHuffman10DecompressEPKviPvi",
-          "sha256": "c8be005a691c60baf153303e9f2f45e686a3deca9d0f0023aa8aff77a266623c"
+          "sha256": "1deb5f9fb04ee2b5ea33176085b62f0230fbd5e547c9530390a219500fd85c86"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK8CHuffman8CompressEPKviPvi",
-          "sha256": "6499873da4e9c21564ea7c85da9b6541dfc224e00fb3482e47fc029fea72173c"
+          "sha256": "c53d0dea4e165317e0658677f9da7bd9e9b2789ca758006b2f354722e27ae832"
         }
       ],
       "keepers": null
@@ -3187,7 +3187,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZNK9CNetChunk16AssertSizeSanityEv",
-          "sha256": "328f903c1afd9c696b5d0cedaec7b5be4d3f5c6d3c765575216e75537436685b"
+          "sha256": "3dddab3593f6316da89cb3f67d99b0d0393a9eaa3765b152dce8f7dc44597f3a"
         }
       ],
       "keepers": null
@@ -3206,17 +3206,17 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN20CPacketChunkUnpacker10FeedPacketERK7NETADDRRK19CNetPacketConstructP14CNetConnectioni",
-          "sha256": "b21b334df25681d4aa23c7f73490dcc8a711400bf6639d641029722c30236b26"
+          "sha256": "b89947366d6a5790dcf876a31ece84b65f3063b07fca5501ba126a8f74318378"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN20CPacketChunkUnpacker15UnpackNextChunkEP9CNetChunk",
-          "sha256": "10b56ec8232721c43b8586efa4b56b2bc790e5984bc376a60c26a22c736975af"
+          "sha256": "d0cad608001e6a2d4ef2f36cc8d6570bddf4ce8a46a480e46bd29f574a970004"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN20CPacketChunkUnpacker5ResetEv",
-          "sha256": "d49be8380b4737d92d8f5a31584e4e9b2a8e6f756e35b03f53019db0b2924ea1"
+          "sha256": "8c9efc8eff428fa98eb750a45ef4a4de4b846634b8f47d30f2bc37a8b1b30d91"
         },
         {
           "kind": "direct_callers",
@@ -3240,7 +3240,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN20CPacketChunkUnpacker10FeedPacketERK7NETADDRRK19CNetPacketConstructP14CNetConnectioni",
-          "sha256": "b21b334df25681d4aa23c7f73490dcc8a711400bf6639d641029722c30236b26"
+          "sha256": "b89947366d6a5790dcf876a31ece84b65f3063b07fca5501ba126a8f74318378"
         }
       ],
       "keepers": null
@@ -3259,7 +3259,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN20CPacketChunkUnpacker10FeedPacketERK7NETADDRRK19CNetPacketConstructP14CNetConnectioni",
-          "sha256": "b21b334df25681d4aa23c7f73490dcc8a711400bf6639d641029722c30236b26"
+          "sha256": "b89947366d6a5790dcf876a31ece84b65f3063b07fca5501ba126a8f74318378"
         }
       ],
       "keepers": null
@@ -3278,7 +3278,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN8CNetBase12UnpackPacketEPhiP19CNetPacketConstructRbbPiS4_Pb",
-          "sha256": "8531b7fe0b1cf1f16e4c18ec21075ed5df0570ee129719d1aeb6ab94e27a6364"
+          "sha256": "e08e2de6328b31f7d48886f7ec53185e0cac0116a36068f556c1e1939550c75c"
         }
       ],
       "keepers": null
@@ -3297,12 +3297,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN15CNetChunkHeader6UnpackEPhi",
-          "sha256": "46b6353f4e7519a04610b9dd9241d4250f1201cd51e18304de016897d8252eed"
+          "sha256": "bc9396323f304a42f0c7e0a0ab3c75a6946e31c79bca8d226d641cb5541947ef"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZNK15CNetChunkHeader4PackEPhi",
-          "sha256": "f5843bb7fdef619613dc01d0f4a1e2f5461446945222c9b7bf31cbef6de1395f"
+          "sha256": "748d0eeb4e9b285eda104556b258ee88cd6b7c17f0dac0e670ee7f311b3fa7b0"
         }
       ],
       "keepers": null
@@ -3321,37 +3321,37 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetTokenCache10FetchTokenEP7NETADDR",
-          "sha256": "88c162540d9218aed48d8c5c78e0cb989837f78d74d8f7553653d48d61075868"
+          "sha256": "05cb76b19296df75c8b9e0b70418b4deb6e472d47202c7cec2ca4ca6507e206b"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetTokenCache13GenerateTokenEv",
-          "sha256": "92567eb0aec0c0a77c70f1f04898e4fa063b5b1631bf2d17dda2216cf5823dc0"
+          "sha256": "c3993831355aa9f4e219612572501741f6e208642eaa855008986c1988913eb8"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetTokenCache18SendPacketConnlessEP9CNetChunk",
-          "sha256": "98fdacfa59a1c2df953bd567fde34dbe0a7f7066a12a0ecb034982ffdb6a4b25"
+          "sha256": "79bae055d3c51c1abe16c6a2531b1a98e2a39b8ca4f4acb521d1456e96e087d9"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetTokenCache4InitEP18NETSOCKET_INTERNAL",
-          "sha256": "4a9cbab0347971cfcb8f0353e80ccdc38d9b7953ca175050ea95be3338ee0b1b"
+          "sha256": "6ecd23cc7e74e10efb6262696f774cfbdfe9a043e4b8fcde7874ee1c27358511"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetTokenCache6UpdateEv",
-          "sha256": "c67f51ffd0ebbdc68f707bfba6a7978268771fd5fadc37539e6fb6e6a417aa8e"
+          "sha256": "0fee5d70a7b0232eac2ebe381a27a669f72806ea9fd48b7b14a602145ce073fd"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetTokenCache8AddTokenEPK7NETADDRj",
-          "sha256": "9a4cd14d3cbd2ab01678d1e96dd508fa0956cb5fdc2e23d569a50c8dc3b4d33e"
+          "sha256": "22010955abf60091411fb1537a6d271b21cf59b304fadc74530cc58580c413af"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetTokenCache8GetTokenEPK7NETADDR",
-          "sha256": "b648f0d41ad6cd38782e95fe61ea5e9f7a69513e159333bd0df40148f0b30ce3"
+          "sha256": "005f7cc45de5642018460f676e3aed4b5ba74c2539eb9d967c37ce109151b085"
         },
         {
           "kind": "direct_callers",
@@ -3361,12 +3361,12 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetTokenCacheD2Ev",
-          "sha256": "2f8825d9c395e4bc90ee16dd7e9eaee786ce5b0cf38a7563e7a67db7498907c8"
+          "sha256": "c0c007312a15ea4110957097c130507b8a9482e8396100ea1a22cdc38bc092af"
         },
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetTokenCacheaSEOS_",
-          "sha256": "c4ca3a4d119eb2f9f970ca7c4e57ddd19d14a5b182a6286f64de3fb7605ff21f"
+          "sha256": "26f1e75f2eb0829ac1f985ce815ba91f347bebd92478427f95c435d3bade5b81"
         }
       ],
       "keepers": null
@@ -3385,7 +3385,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZZN14CNetTokenCache18SendPacketConnlessEP9CNetChunkENK3$_0clEj@src/engine/shared/network.cpp",
-          "sha256": "883e1ae27ed614777da86046fc891229e98db73a1ec16ccadd814adeb6539288"
+          "sha256": "892953cad449c89e02d21e8653d21865f12d351862ac24d5599016d5784eee60"
         }
       ],
       "keepers": null
@@ -3466,7 +3466,7 @@
         {
           "kind": "direct_callers",
           "subject": "_ZN14CNetTokenCacheaSEOS_",
-          "sha256": "c4ca3a4d119eb2f9f970ca7c4e57ddd19d14a5b182a6286f64de3fb7605ff21f"
+          "sha256": "26f1e75f2eb0829ac1f985ce815ba91f347bebd92478427f95c435d3bade5b81"
         }
       ],
       "keepers": null
@@ -3485,7 +3485,7 @@
         {
           "kind": "direct_callers",
           "subject": "_Z21PickupType_SevenToSixiRiS_",
-          "sha256": "79cbc0452583404cd21dd25445677c7c3c9d05ab7ef42a1cbe96a87a4acca824"
+          "sha256": "249ed0da8393a62a9b2325ce3f2212f1e13a6a1947d7df6e3f605069d69bde81"
         }
       ],
       "keepers": null
@@ -3504,7 +3504,7 @@
         {
           "kind": "direct_callers",
           "subject": "_Z21PickupType_SevenToSixiRiS_",
-          "sha256": "79cbc0452583404cd21dd25445677c7c3c9d05ab7ef42a1cbe96a87a4acca824"
+          "sha256": "249ed0da8393a62a9b2325ce3f2212f1e13a6a1947d7df6e3f605069d69bde81"
         }
       ],
       "keepers": null
@@ -3525,12 +3525,12 @@
         {
           "kind": "function_closure",
           "subject": "_Z12net_udp_sendP18NETSOCKET_INTERNALPK7NETADDRPKvi",
-          "sha256": "3889b1cb7384d948a3aa53c10bf39c4cccdd1f29c644e59e869a5a033d3a7546"
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
         },
         {
           "kind": "library",
           "subject": "sendto",
-          "sha256": "45d2d3938749d864eb4b463e9df7a446fdc96ab3577a010ceba78a068ca27155"
+          "sha256": "f769d2ff6d102a44d965fd01bed6dbcaf990ff194c2ff1dc022b241eb65b347c"
         }
       ],
       "keepers": null
@@ -3551,12 +3551,12 @@
         {
           "kind": "function_closure",
           "subject": "_Z18secure_random_fillPvj",
-          "sha256": "3889b1cb7384d948a3aa53c10bf39c4cccdd1f29c644e59e869a5a033d3a7546"
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
         },
         {
           "kind": "library",
           "subject": "_Z18secure_random_fillPvj",
-          "sha256": "3889b1cb7384d948a3aa53c10bf39c4cccdd1f29c644e59e869a5a033d3a7546"
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
         }
       ],
       "keepers": null
@@ -3581,17 +3581,17 @@
         {
           "kind": "function_closure",
           "subject": "_Z7dbg_msgPKcS0_z",
-          "sha256": "3889b1cb7384d948a3aa53c10bf39c4cccdd1f29c644e59e869a5a033d3a7546"
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
         },
         {
           "kind": "function_closure",
           "subject": "_ZN13CServerLogger3LogEPK11CLogMessage",
-          "sha256": "3889b1cb7384d948a3aa53c10bf39c4cccdd1f29c644e59e869a5a033d3a7546"
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
         },
         {
           "kind": "library",
           "subject": "_Z7dbg_msgPKcS0_z",
-          "sha256": "3889b1cb7384d948a3aa53c10bf39c4cccdd1f29c644e59e869a5a033d3a7546"
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
         }
       ],
       "keepers": null
@@ -3617,7 +3617,7 @@
         {
           "kind": "library",
           "subject": "_ZNSt6chrono3_V212steady_clock3nowEv",
-          "sha256": "45d2d3938749d864eb4b463e9df7a446fdc96ab3577a010ceba78a068ca27155"
+          "sha256": "f769d2ff6d102a44d965fd01bed6dbcaf990ff194c2ff1dc022b241eb65b347c"
         }
       ],
       "keepers": null
@@ -3639,12 +3639,12 @@
         {
           "kind": "function_closure",
           "subject": "dbg_assert_imp",
-          "sha256": "3889b1cb7384d948a3aa53c10bf39c4cccdd1f29c644e59e869a5a033d3a7546"
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
         },
         {
           "kind": "library",
           "subject": "dbg_assert_imp",
-          "sha256": "3889b1cb7384d948a3aa53c10bf39c4cccdd1f29c644e59e869a5a033d3a7546"
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
         }
       ],
       "keepers": null
@@ -3666,12 +3666,12 @@
         {
           "kind": "function_closure",
           "subject": "dbg_assert_imp",
-          "sha256": "3889b1cb7384d948a3aa53c10bf39c4cccdd1f29c644e59e869a5a033d3a7546"
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
         },
         {
           "kind": "library",
           "subject": "dbg_assert_imp",
-          "sha256": "3889b1cb7384d948a3aa53c10bf39c4cccdd1f29c644e59e869a5a033d3a7546"
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
         }
       ],
       "keepers": null
@@ -3693,12 +3693,12 @@
         {
           "kind": "function_closure",
           "subject": "dbg_assert_imp",
-          "sha256": "3889b1cb7384d948a3aa53c10bf39c4cccdd1f29c644e59e869a5a033d3a7546"
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
         },
         {
           "kind": "library",
           "subject": "dbg_assert_imp",
-          "sha256": "3889b1cb7384d948a3aa53c10bf39c4cccdd1f29c644e59e869a5a033d3a7546"
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
         }
       ],
       "keepers": null
@@ -3720,12 +3720,12 @@
         {
           "kind": "function_closure",
           "subject": "dbg_assert_imp",
-          "sha256": "3889b1cb7384d948a3aa53c10bf39c4cccdd1f29c644e59e869a5a033d3a7546"
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
         },
         {
           "kind": "library",
           "subject": "dbg_assert_imp",
-          "sha256": "3889b1cb7384d948a3aa53c10bf39c4cccdd1f29c644e59e869a5a033d3a7546"
+          "sha256": "5756caa39c0e3545d6c2a9c78de6f97308f10dcd54bc17768921888d8ada6872"
         }
       ],
       "keepers": null
@@ -3734,14 +3734,18 @@
   "exclusions": [
     {
       "subject": "Callers in the game client and in the tools",
-      "reason": "Dedicated server only: what this contract says about callers covers the dedicated server and no other program. The game client and the tools of DDNet also use the UDP code, but they are not compiled here."
+      "reason": "Dedicated server only: what this contract says about callers was checked for the dedicated server and for no other program. The game client and the tools of DDNet also use the UDP code."
+    },
+    {
+      "subject": "Rust code and the tool map_render",
+      "reason": "Neither is compiled here, so neither is in the call graph. The bindings of the Rust code reach only IConsole and dbg_assert_imp, and none of map_render's own files refers to a function of the UDP code."
     },
     {
       "subject": "Limits on arguments that no condition states",
       "reason": "The conditions state only what was checked in the source. An argument, or a part of one, that no condition mentions may have any value."
     },
     {
-      "subject": "Inline functions of the UDP headers that no file of the server calls",
+      "subject": "Inline functions of the UDP headers that no compiled file calls",
       "reason": "The compiler produces no code for them, so there is nothing to model."
     },
     {
@@ -3773,6 +3777,161 @@
       "reason": "The compiled code marks additions to a pointer as in bounds, and the model checks that. This contract leaves open whether such an addition alone counts as a failure."
     }
   ],
-  "differences": [],
-  "programs": []
+  "differences": [
+    {
+      "difference_id": "compiler",
+      "analysed": "Clang 18 without optimization, with DDNet's other options for the build type RelWithDebInfo.",
+      "deployed": "DDNet does not fix the compiler. Whoever builds or packages it chooses one, normally with -O2 and _FORTIFY_SOURCE.",
+      "assumptions": [],
+      "source_paths": []
+    },
+    {
+      "difference_id": "platform",
+      "analysed": "Linux on 64-bit x86.",
+      "deployed": "DDNet also runs on Windows, macOS, Android and other processors, where other code replaces parts of src/base.",
+      "assumptions": [],
+      "source_paths": []
+    },
+    {
+      "difference_id": "build-options",
+      "analysed": "MYSQL, UPNP, WEBSOCKETS, ANTIBOT, AUTOUPDATE, STEAM and DISCORD are off, which is the default in CMakeLists.txt.",
+      "deployed": "A build can switch each of them on, which adds or replaces code around the UDP code.",
+      "assumptions": [],
+      "source_paths": []
+    }
+  ],
+  "programs": [
+    {
+      "program_id": "DDNet",
+      "main_path": "src/engine/client/client.cpp",
+      "callers_checked": false,
+      "function_ids": null
+    },
+    {
+      "program_id": "DDNet-Server",
+      "main_path": "src/engine/server/main.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    },
+    {
+      "program_id": "config_retrieve",
+      "main_path": "src/tools/config_retrieve.cpp",
+      "callers_checked": false,
+      "function_ids": null
+    },
+    {
+      "program_id": "config_store",
+      "main_path": "src/tools/config_store.cpp",
+      "callers_checked": false,
+      "function_ids": null
+    },
+    {
+      "program_id": "crapnet",
+      "main_path": "src/tools/crapnet.cpp",
+      "callers_checked": false,
+      "function_ids": null
+    },
+    {
+      "program_id": "demo_extract_chat",
+      "main_path": "src/tools/demo_extract_chat.cpp",
+      "callers_checked": false,
+      "function_ids": null
+    },
+    {
+      "program_id": "dilate",
+      "main_path": "src/tools/dilate.cpp",
+      "callers_checked": false,
+      "function_ids": null
+    },
+    {
+      "program_id": "dummy_map",
+      "main_path": "src/tools/dummy_map.cpp",
+      "callers_checked": false,
+      "function_ids": null
+    },
+    {
+      "program_id": "map_convert_07",
+      "main_path": "src/tools/map_convert_07.cpp",
+      "callers_checked": false,
+      "function_ids": null
+    },
+    {
+      "program_id": "map_diff",
+      "main_path": "src/tools/map_diff.cpp",
+      "callers_checked": false,
+      "function_ids": null
+    },
+    {
+      "program_id": "map_extract",
+      "main_path": "src/tools/map_extract.cpp",
+      "callers_checked": false,
+      "function_ids": null
+    },
+    {
+      "program_id": "map_find_env",
+      "main_path": "src/tools/map_find_env.cpp",
+      "callers_checked": false,
+      "function_ids": null
+    },
+    {
+      "program_id": "map_optimize",
+      "main_path": "src/tools/map_optimize.cpp",
+      "callers_checked": false,
+      "function_ids": null
+    },
+    {
+      "program_id": "map_replace_area",
+      "main_path": "src/tools/map_replace_area.cpp",
+      "callers_checked": false,
+      "function_ids": null
+    },
+    {
+      "program_id": "map_replace_image",
+      "main_path": "src/tools/map_replace_image.cpp",
+      "callers_checked": false,
+      "function_ids": null
+    },
+    {
+      "program_id": "map_resave",
+      "main_path": "src/tools/map_resave.cpp",
+      "callers_checked": false,
+      "function_ids": null
+    },
+    {
+      "program_id": "map_test",
+      "main_path": "src/tools/map_test.cpp",
+      "callers_checked": false,
+      "function_ids": null
+    },
+    {
+      "program_id": "packetgen",
+      "main_path": "src/tools/packetgen.cpp",
+      "callers_checked": false,
+      "function_ids": null
+    },
+    {
+      "program_id": "stun",
+      "main_path": "src/tools/stun.cpp",
+      "callers_checked": false,
+      "function_ids": null
+    },
+    {
+      "program_id": "twping",
+      "main_path": "src/tools/twping.cpp",
+      "callers_checked": false,
+      "function_ids": null
+    },
+    {
+      "program_id": "unicode_confusables",
+      "main_path": "src/tools/unicode_confusables.cpp",
+      "callers_checked": false,
+      "function_ids": null
+    },
+    {
+      "program_id": "uuid",
+      "main_path": "src/tools/uuid.cpp",
+      "callers_checked": false,
+      "function_ids": null
+    }
+  ]
 }
