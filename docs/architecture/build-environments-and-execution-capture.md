@@ -334,8 +334,11 @@ Where the host writes into a folder that the container can also write to, which 
 `container_runtime/output_files.py`. That replaces whatever already has an output's name and never
 follows a link below the mount point. Receipt hashes describe the captured bytes.
 
-CodeQL's query and export steps work in the folder that a scope's database step wrote to. If that step
-leaves a link at a name they use, the scope fails with a gap that names it, and they are skipped.
+CodeQL's query and export steps work in the folder that a scope's database step wrote to, and they
+accept only what our own steps wrote there. The folder is cleared before a database is created. If
+the database step then leaves anything at a name that only later steps write, the scope fails with a
+gap that names it, and its query and export steps are skipped. Other leftovers are removed. A reused
+database clears nothing, so an interrupted scope keeps its finished query and export results.
 
 The plain executor defaults to expecting only exit `0`. Remediation alone opts into `{0, 1}`:
 compiler rejection is comparison data, not a successful check or a first-error trigger.

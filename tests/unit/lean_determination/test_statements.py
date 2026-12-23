@@ -54,10 +54,13 @@ def test_spelling_does_not_change_the_statement() -> None:
     ("p < out ∧ result.toNat = 1", "pointers"),
     ("distance(ptr(p), ptr(p) + 4) = 4", "fixed"),
     ("distance(old(ptr(p)), out) = 0", "write old(distance(ptr(p), out))"),
+    ("lacks(out, 0)", "from 1 to 255"),
+    ("lacks(out, 256)", "from 1 to 255"),
+    ("lacks(out, result.toNat)", "from 1 to 255"),
 ], ids=["unknown-name", "extra-command", "separator", "quantifier", "literal", "no-signedness", "same-sides",
         "type-minimum", "type-maximum", "over-maximum", "excluded-middle", "times-zero", "minus-itself",
         "input-only", "impossible-case", "chain", "pointer-order", "distance-from-one-pointer",
-        "distance-fixed-before-the-call"])
+        "distance-fixed-before-the-call", "lacks-the-end", "lacks-no-byte", "lacks-an-unknown-byte"])
 def test_expression_that_is_not_a_checkable_claim_is_refused(text: str, why: str) -> None:
     with pytest.raises(NotRendered) as refused:
         Scene.of(*NEEDS).statement(ensures(text))
@@ -118,6 +121,11 @@ def test_reading_memory_that_is_not_there_does_not_meet_a_claim() -> None:
     assert "isSome = true" in claimed
     allowed = definition(Scene.of("p = null ∨ u8(p) > 3").statement(NO_UB).source, "Allowed")
     assert "isSome = true" in allowed
+
+
+def test_a_string_that_does_not_end_neither_has_nor_lacks_a_byte() -> None:
+    allowed = definition(Scene.of("¬lacks(p, 0x25)").statement(NO_UB).source, "Allowed")
+    assert "¬(lacks' mem' p (37 : Int) = true)" in allowed and "((length' mem' p).isSome = true)" in allowed
 
 
 def test_reading_says_which_inputs_a_distance_leaves_out() -> None:

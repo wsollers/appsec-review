@@ -922,28 +922,52 @@ def _preflight_runtime_environments(unit: UnitContext, scopes: Sequence[CodeQLSc
         f"(preinstalled_undeclared={settings.preinstalled_undeclared}): " + "; ".join(entries))
 
 
-# Names in a scope's scratch folder that the steps after the database step create, read or delete,
-# and how many folder levels below each one they use by name.
-_LATER_STEP_NAMES = {"database-checkpoint.json": 0, "executions": 1, "export": 0,
-                     "export-checkpoint.json": 0, "exports": 0, "queries": 2}
+# Every step of a scope works in one scratch folder, and the database container, which runs the
+# target's build, can write there. Later steps accept only what our own steps wrote, so nothing may
+# be at the names below when the database container ends. "executions" then holds only "database".
+_LATER_STEP_NAMES = (".codeql-home", "database-checkpoint.json", "export", "export-checkpoint.json",
+                     "exports", "queries")
+# What a new database step keeps, and what stays once it succeeded. CodeQL reads settings from the
+# folders above a query pack, so anything else the build wrote beside its workspace is removed. No
+# later step reads "workspace", which is removed as far as its permissions allow.
+_KEPT_BEFORE_DATABASE = frozenset({".codeql-cache", "image.json"})
+_KEPT_AFTER_DATABASE = _KEPT_BEFORE_DATABASE | {
+    "database", "database-summary.json", "executions", "protected-replay.json", "workspace"}
 
 
-def _linked_step_names(scope_root: Path) -> list[str]:
-    """Names of later steps where the database container, which can write here too, left a link.
+def _discard(path: Path) -> None:
+    """Remove a file, a link itself, or a folder, including folders a build made read-only."""
+    if path.is_symlink() or not path.is_dir():
+        path.unlink(missing_ok=True)
+        return
+    pending = [os.fspath(path)]
+    while pending:
+        folder = pending.pop()
+        os.chmod(folder, 0o700)
+        with os.scandir(folder) as entries:
+            pending += [entry.path for entry in entries if entry.is_dir(follow_symlinks=False)]
+    shutil.rmtree(path)
 
-    A folder that cannot be listed counts too, because a link inside it would go unseen.
-    """
-    def linked(path: Path, levels: int) -> bool:
-        if path.is_symlink():
-            return True
-        if not levels or not path.is_dir():
-            return False
-        try:
-            return any(linked(child, levels - 1) for child in path.iterdir())
-        except PermissionError:
-            return True
 
-    return [name for name, levels in _LATER_STEP_NAMES.items() if linked(scope_root / name, levels)]
+def _keep_only(scope_root: Path, names: frozenset[str]) -> None:
+    try:
+        for path in list(scope_root.iterdir()):
+            if path.name not in names:
+                _discard(path)
+    except OSError as exc:
+        raise RuntimeError("CodeQL scope folder could not be cleared") from exc
+
+
+def _later_step_entries(scope_root: Path) -> list[str]:
+    """Names reserved for later steps where the database container left anything at all."""
+    executions = scope_root / "executions"
+    try:
+        present = {path.name for path in scope_root.iterdir()}
+        others = executions.is_symlink() or executions.is_dir() and any(
+            path.name != "database" for path in executions.iterdir())
+    except OSError as exc:
+        raise RuntimeError("CodeQL scope folder could not be listed") from exc
+    return [name for name in _LATER_STEP_NAMES if name in present] + (["executions"] if others else [])
 
 
 def _database_one(unit: UnitContext, scope: CodeQLScope,
@@ -972,6 +996,10 @@ def _database_one(unit: UnitContext, scope: CodeQLScope,
     identity = _database_identity(unit, scope, image_identity=image.identity, replay=replay,
                                   settings=settings, asset_lock=asset_lock)
     checkpoint_path = root / "database-checkpoint.json"
+    if not db_dir.is_dir():
+        # Our own step publishes the database, where no build can write, before its checkpoint, so
+        # without one no result in the scratch folder is ours.
+        _keep_only(root, _KEPT_BEFORE_DATABASE)
     pred_root = unit.job.run_root / "data" / "codeql" / "attempts" / unit.job.attempt_id / "scopes" / scope.scope_id
     active_cp = checkpoint_path if checkpoint_path.is_file() or not (pred_root / "database-checkpoint.json").is_file() else (pred_root / "database-checkpoint.json")
     existing = _eligible_checkpoint(unit, active_cp, identity, DATABASE_CHECKPOINT_SCHEMA,
@@ -1005,9 +1033,10 @@ def _database_one(unit: UnitContext, scope: CodeQLScope,
                 "database_tree_sha256": None, "database_reused": True,
                 "image": image_artifact, "gaps": [],
                 **({"predecessor_import": imported} if imported is not None else {})}
-    for path in (db_dir, root / "database", root / "workspace", root / "executions" / "database"):
-        if path.is_dir():
-            shutil.rmtree(path)
+    # A new database makes every earlier result of this scope stale.
+    _keep_only(root, _KEPT_BEFORE_DATABASE)
+    if db_dir.is_dir():
+        shutil.rmtree(db_dir)
     with operation_span(unit.job.events, "codeql.prepare.target", unit_id=unit.unit_id,
                         scope_id=scope.scope_id, tool_invocation_id=invocation):
         _stage_workspace(unit, scope, receipt, root / "workspace")
@@ -1025,13 +1054,16 @@ def _database_one(unit: UnitContext, scope: CodeQLScope,
     result = executor.execute("database", tuple(argv), scratch_root=root)
     shutil.rmtree(root / "workspace", ignore_errors=True)
     failed = result.timed_out or result.exit_code != 0
-    linked = [] if failed else _linked_step_names(root)
-    safety.failed_result(failed or bool(linked),
+    left = [] if failed else _later_step_entries(root)
+    if not failed and not left:
+        _keep_only(root, _KEPT_AFTER_DATABASE)
+    safety.failed_result(failed or bool(left),
                          "CodeQL database creation failed", action="codeql.database")
-    status = "FAILED" if failed or linked else "SUCCEEDED"
+    status = "FAILED" if failed or left else "SUCCEEDED"
     gaps = (["CodeQL database creation timed out"] if result.timed_out else
             [f"CodeQL database creation exited {result.exit_code}"] if result.exit_code != 0 else
-            [f"CodeQL database creation left a link or unreadable folder at {name}" for name in linked])
+            [f"CodeQL database creation left an entry at {name}, which only later steps may write"
+             for name in left])
     execution = _execution_artifact(unit, root, "database")
     unit.job.events.write("TOOL_INVOCATION_COMPLETED", unit_id=unit.unit_id, tool_id="codeql", tool_invocation_id=invocation,
                           **_metrics_scope(scope), action="database",
