@@ -232,10 +232,24 @@ def test_a_resume_does_not_repeat_a_saved_round(tmp_path: Path) -> None:
     assert resumed(tmp_path) == ((), made.folder.parent.resolve().name)
 
 
-def test_a_run_without_any_model_fails_and_starts_again(tmp_path: Path) -> None:
-    refused(tmp_path, Upstream(ONE, ALL, failed=(ONE, serving(ONE))),
-            "no contract got a model, so there is no round to save: packet: Clang ran out of memory")
-    assert resumed(tmp_path) == (("no completed current attempt",), None)
+NO_BUILD: dict[str, Any] = {"real": lambda _: {A.LEAN_SNAPSHOT_INVENTORY: {}}}
+
+
+@pytest.mark.parametrize("build", [{}, NO_BUILD], ids=["measured", "no build"])
+def test_a_run_without_any_model_saves_nothing_and_says_why(tmp_path: Path, build: dict[str, Any]) -> None:
+    status = record(tmp_path, Upstream(ONE, ALL, failed=(ONE, serving(ONE)), **build))
+    assert not isinstance(status, Outcome) and status["terminal_status"] == "COMPLETED_WITH_GAPS"
+    assert status["gaps"] == [(name, f"{name} got no model: Clang ran out of memory.") for name in ("packet", "serving")]
+    assert resumed(tmp_path)[0] == ()
+
+
+def test_the_earlier_run_still_starts_the_next_one_when_nothing_was_saved(tmp_path: Path) -> None:
+    before = saved(tmp_path, first_run())
+    status = record(tmp_path, Upstream(TWO, later(*ALL), failed=(TWO, serving(TWO))), before)
+    assert not isinstance(status, Outcome) and status["terminal_status"] == "COMPLETED_WITH_GAPS"
+    now = saved(tmp_path, next_run(before, (TWO, serving(TWO)), still_open(TWO, later(FIRST)[0]),
+                                   still_open(serving(TWO), later(SECOND)[0]), loose(later(SCRIPT)[0])), before)
+    assert now.run.record.previous_run == before.run.record.ref
 
 
 def test_an_unanswered_claim_names_its_contract_without_a_model(tmp_path: Path) -> None:
@@ -248,8 +262,9 @@ def test_an_unanswered_claim_names_its_contract_without_a_model(tmp_path: Path) 
     assert "Contract packet got no model in this run" in first.explanation
 
 
-def test_nothing_to_save(tmp_path: Path) -> None:
-    status = record(tmp_path, Upstream(ONE, ALL))
+@pytest.mark.parametrize("build", [{}, NO_BUILD], ids=["measured", "no build"])
+def test_nothing_to_save(tmp_path: Path, build: dict[str, Any]) -> None:
+    status = record(tmp_path, Upstream(ONE, ALL, **build))
     assert not isinstance(status, Outcome) and status["terminal_status"] == "NOT_APPLICABLE"
     before = saved(tmp_path, first_run())
     refused(tmp_path, Upstream(TWO, later(*ALL)), "no contract is for this target", before)

@@ -220,7 +220,7 @@ def _documents(up: Upstream, run_id: str) -> dict[str, list[tuple[Artifact, str,
 
 def record(root: Path, up: Upstream, previous: Outcome | None = None, *, enabled: bool = True,
            continues: Mapping[str, Any] | None = None) -> Outcome | Mapping[str, Any]:
-    """The outcome, or only the job's status when it did not apply."""
+    """The outcome, or only the job's status when it saved nothing."""
     settings = {INTAKE: {"enabled": True, "run_findings": True, "run_states": [], "lists": [], "sarif": []},
                 MODEL: {"enabled": True, "target": "demo", **(previous.settings if previous else {}), **(continues or {})},
                 COMPARE: {"enabled": False}, JOB_ID: {"enabled": enabled}}
@@ -254,8 +254,9 @@ def record(root: Path, up: Upstream, previous: Outcome | None = None, *, enabled
     outcome = runner.run(build_job(), run_id=run_id, target_root=root,
                          source_fingerprint=up.target.snapshot.content_sha256 or "")
     folder = current_link_path(loaded.runtime.runs_dir / outcome["run_id"], JOB_ID) / "out"
-    if outcome["status"]["terminal_status"] == "NOT_APPLICABLE":
-        return outcome["status"]
+    if not (folder / A.LEAN_RUN_RECORD.name).is_dir():
+        assert not any(folder.glob("*/*"))
+        return {**outcome["status"], "gaps": [(row.scope_id, row.reason) for row in iter_instance_gaps(folder.parent)]}
     rounds = folder / A.LEAN_ROUND_BUNDLE.name
     run, bundles = read_saved(folder / A.LEAN_RUN_RECORD.name, rounds if rounds.is_dir() else None)
 

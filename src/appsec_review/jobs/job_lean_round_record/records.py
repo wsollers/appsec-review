@@ -34,7 +34,9 @@ def read_saved(run_folder: Path, rounds_folder: Path | None) -> tuple[SavedRun, 
 
 
 def published_run(context: JobContext) -> tuple[SavedRun, tuple[RoundBundle, ...]] | None:
-    """What ``job_lean_round_record`` published in this run, or nothing if it did not apply.
+    """What ``job_lean_round_record`` published in this run, or nothing if it saved no run.
+
+    Its status then says why: no contract is for the target, or none got a model.
 
     A later run uses the digests in its settings instead, through ``load_previous``.
     """

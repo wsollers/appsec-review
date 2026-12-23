@@ -24,7 +24,7 @@ from appsec_review.lean.extract.inventory import printable
 from appsec_review.runtime import Job, JobContext, TargetAccess, Unit, UnitContext, UnitExecutor
 
 from .assemble import assemble
-from .inputs import CONSUMES, continues_earlier, load_published, model_summary
+from .inputs import CONSUMES, continues_earlier, load_published, model_summary, nothing_modeled
 from .records import JOB_ID, SETTINGS_NAME, next_run_settings, read_saved, round_folder
 from .settings import RoundRecordSettings
 
@@ -48,20 +48,22 @@ def _located(context: JobContext, folder: Path) -> PurePosixPath:
     return PurePosixPath((found.relative_to(root) if found.is_relative_to(root) else found).as_posix())
 
 
-def _gaps(run: SavedRun, unanswered: int) -> list[dict[str, Any]]:
-    """What the saved run lacks. None is retryable: a repeat would save a second round over the same decisions."""
-    def gap(code: GapCode, reason: str, scope: str) -> dict[str, Any]:
-        return producer_gap(code, printable(reason), unit_id=UNIT_ID, scope_id=scope, retryable=False)
+def _gap(code: GapCode, reason: str, scope: str) -> dict[str, Any]:
+    """Never retryable. A repeat with the same inputs would save the same again, or again nothing."""
+    return producer_gap(code, printable(reason), unit_id=UNIT_ID, scope_id=scope, retryable=False)
 
+
+def _gaps(run: SavedRun, unanswered: int) -> list[dict[str, Any]]:
+    """What the saved run lacks."""
     record = run.record
-    found = [gap(GapCode.INPUT_UNAVAILABLE, f"{row.contract.id} has no round in this run: {row.explanation}", row.contract.id)
-             for row in record.without_round]
-    found += [gap(GapCode.INPUT_UNAVAILABLE, f"{row.job_id} did not finish" if row.status is None else
-                  f"{row.job_id} ended {row.status.value} with {sum(item.count for item in row.gaps)} gaps", row.job_id)
+    found = [_gap(GapCode.INPUT_UNAVAILABLE, f"{row.contract.id} has no round in this run: {row.explanation}",
+                  row.contract.id) for row in record.without_round]
+    found += [_gap(GapCode.INPUT_UNAVAILABLE, f"{row.job_id} did not finish" if row.status is None else
+                   f"{row.job_id} ended {row.status.value} with {sum(item.count for item in row.gaps)} gaps", row.job_id)
               for row in record.jobs if not row.finished]
     if unanswered:
-        found.append(gap(GapCode.PRODUCER_REPORTED_GAP, f"{unanswered} claims are undecided because a tool failed or "
-                         "stopped, not because of what the code does", "claims"))
+        found.append(_gap(GapCode.PRODUCER_REPORTED_GAP, f"{unanswered} claims are undecided because a tool failed or "
+                          "stopped, not because of what the code does", "claims"))
     return found
 
 
@@ -73,10 +75,12 @@ def record_round(unit: UnitContext) -> dict[str, Any]:
             raise ValueError("an earlier run is configured, but no contract is for this target, so its claims would "
                              "have no round to follow it")
         return {"terminal_status": ProducerStatus.NOT_APPLICABLE.value, "gaps": []}
+    if lost := nothing_modeled(context, summary):
+        # Nothing was judged, so there is nothing to save. The model job asks for the retry if one can help.
+        return {"terminal_status": ProducerStatus.COMPLETED_WITH_GAPS.value, "rounds": 0, "gaps": [
+            _gap(GapCode.INPUT_UNAVAILABLE, f"{row.contract.id} got no model: {row.explanation}", row.contract.id)
+            for row in lost]}
     made = assemble(context.run_id, load_published(context, summary))
-    if not made.rounds:
-        raise ValueError("no contract got a model, so there is no round to save: " + "; ".join(
-            f"{row.contract.id}: {printable(row.explanation)}" for row in made.run.record.without_round))
     for row in made.rounds:
         folder = round_folder(row.contract_id)
         save_bundle(context.output_dir(LEAN_ROUND_BUNDLE) / folder, row)
@@ -108,7 +112,7 @@ def build_job(*, repository_root: Path = ROOT) -> Job:
     def validate_output(context: JobContext, result: Mapping[str, Any] | None) -> None:
         """Read everything back the way a later run does."""
         output = (result or {})["outputs"][UNIT_ID]
-        if output["terminal_status"] == ProducerStatus.NOT_APPLICABLE:
+        if "run_record_sha256" not in output:
             return
         run, bundles = read_saved(context.output_dir(LEAN_RUN_RECORD), context.output_dir(LEAN_ROUND_BUNDLE))
         if run.ref.sha256 != output["run_record_sha256"] or run.record.run_id != context.run_id:
