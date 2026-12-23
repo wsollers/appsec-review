@@ -19,6 +19,7 @@ from appsec_review.lean.extract.translate import Project, Translated
 LETTERS = {"ptr": "p", "i1": "b", "i8": "c", "i16": "s", "i32": "i", "i64": "l"}
 #: Library functions that may run on made-up arguments: they only touch memory they are given, their own
 #: state, or the clock. Everything else could reach files, processes or the network, or stop the run.
+#: ``_exit`` and its kind may, because the runtime keeps the memory of a run that ends there.
 REAL = re.compile(
     r"getenv|ato(i|l|ll)|(__isoc23_)?strto(l|ul|ll|ull)|mem(chr|rchr|mem)|str(cspn|spn|pbrk|str|ncmp|casecmp|ncasecmp"
     r"|ncat|cat|ncpy|cpy|nlen|rchr|chr)|v?snprintf|inet_(ntop|pton)|[hn]to[hn][sl]|__errno_location|strerror"
@@ -27,7 +28,7 @@ REAL = re.compile(
     r"|_ZSt11_Hash_bytesPKvmm|_ZSt\d+__throw_\w+|_ZSt18_Rb_tree_(in|de)crementP\w+|_ZSt29_Rb_tree_insert_and_rebalance\w+"
     r"|_ZNK?St7__cxx1112basic_stringI\w+|_ZNSt6chrono3_V21[23](system|steady)_clock3nowEv"
     r"|_ZNK?St(9exception|9bad_alloc|11logic_error|12length_error|12out_of_range|13runtime_error|16invalid_argument)\w+"
-    r"|_ZNKSt8__detail20_Prime_rehash_policy\w+"
+    r"|_ZNKSt8__detail20_Prime_rehash_policy\w+|_exit|_Exit|quick_exit"
 )
 #: What compiled C++ refers to besides the functions it calls: tables, and the runtime for exceptions.
 RUNTIME = re.compile(
