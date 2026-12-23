@@ -1124,7 +1124,9 @@
     },
     "job_lean_proposition_freeze": {
       "unit": [
-        "tests/unit/job_lean_proposition_freeze/test_contract.py"
+        "tests/unit/job_lean_proposition_freeze/test_contract.py",
+        "tests/unit/job_lean_proposition_freeze/test_rounds.py",
+        "tests/unit/job_lean_proposition_freeze/test_statements.py"
       ],
       "integration": [],
       "acceptance": [],

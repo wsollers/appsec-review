@@ -1,0 +1,249 @@
+"""How a claim gets a frozen statement, or why it gets none."""
+from __future__ import annotations
+
+from collections.abc import Callable
+import json
+from pathlib import Path
+import re
+from typing import Any
+
+from jsonschema import Draft202012Validator
+import pytest
+
+from appsec_review.jobs.artifacts import (
+    LEAN_FREEZE_ROUND_ITEMS,
+    LEAN_FROZEN_PROPOSITION,
+    LEAN_PROPOSITION_FREEZE_TOOL_IO,
+)
+from appsec_review.jobs.job_lean_proposition_freeze import job as freeze_job
+from appsec_review.lean.determination.claims import Alert, Claim
+from appsec_review.lean.determination.identity import DocumentRef, NamedValue
+from appsec_review.lean.determination.render import describe
+from appsec_review.lean.determination.vocabulary import ClaimSourceKind
+from tests.unit.lean_determination.examples import claim, lead, sha
+
+from .run import NOTHING_FITS, Bench, Lean, Model, Outcome, answer
+
+ROOT = Path(__file__).resolve().parents[3]
+WRAPS: dict[str, Any] = {"cwe": "CWE-190", "hint": None, "title": "The size wraps around",
+                         "statement": "parse returns a size that is smaller than the exact one."}
+
+
+def ensures(text: str, **changes: Any) -> dict[str, Any]:
+    return answer(template="postcondition", ensures=text, **changes)
+
+
+def tries(outcome: Outcome) -> list[tuple[str, bool]]:
+    return [(row.result.value, bool(row.may_throw)) for row in outcome.row().tries]
+
+
+def rejecting(reason: str, *names: str) -> Callable[[], Lean]:
+    return lambda: Lean(refuse=lambda name, text: reason if name.startswith(names) else None)
+
+
+def test_code_writes_the_statement_from_the_choice_and_every_step_is_stored(repository: Bench) -> None:
+    target, model, lean = repository.target(), Model([answer()]), Lean()
+    outcome = repository.freeze(target, [claim(target)], model, lean)
+    assert outcome.status["terminal_status"] == "SUCCEEDED" and outcome.unfrozen == {}
+    frozen, row = outcome.frozen["V-1"], outcome.row()
+    assert frozen.statement.module in lean.compiled and row.record == frozen.ref
+    assert frozen.mapping.author.name == "statement-author" and frozen.mapping.author.model
+    assert (row.cost.model_calls, row.cost.input_tokens, row.cost.output_tokens) == (1, 900, 60)
+    (once,) = row.tries
+    assert once.folder is not None
+    assert outcome.stored(once.folder, "statement.lean") == frozen.statement.source
+    assert outcome.stored(once.folder, "answer.json") and outcome.stored(once.folder, "request.json")
+    receipts = [path for path in (outcome.folder / LEAN_PROPOSITION_FREEZE_TOOL_IO.name).rglob("receipt.json")]
+    assert receipts and all(json.loads(path.read_text())["schema"] == LEAN_PROPOSITION_FREEZE_TOOL_IO.schema
+                            for path in receipts)
+
+
+@pytest.mark.parametrize("changes, settings, lean, reason, text, status", [
+    ({"cwe": "CWE-862", "hint": None}, {}, Lean, "rule_not_mapped", "CWE-862 has no template", "SUCCEEDED"),
+    ({"snapshot": None}, {}, Lean, "incomplete_claim", "", "SUCCEEDED"),
+    ({}, {"needs": ("readable p",)}, Lean, "property_not_expressible", "", "SUCCEEDED"),
+    ({}, {}, rejecting("error: bad model", "Model.t.parse"), "tool_failure",
+     "the generated model of parse was rejected by Lean: error: bad model", "COMPLETED_WITH_GAPS"),
+    ({}, {}, lambda: Lean(stop="timeout"), "resource_limit", "", "COMPLETED_WITH_GAPS"),
+], ids=["no-template", "no-version", "unreadable-condition", "bad-model", "timeout"])
+def test_no_model_is_asked_when_no_answer_could_be_used(
+        repository: Bench, changes: dict[str, Any], settings: dict[str, Any], lean: Callable[[], Lean], reason: str,
+        text: str, status: str) -> None:
+    target, model = repository.target(**settings), Model([answer()])
+    outcome = repository.freeze(target, [claim(target, **changes)], model, lean())
+    result = outcome.unfrozen["V-1"]
+    assert model.asked == [] and outcome.frozen == {}
+    assert (result.undecided_reason, outcome.status["terminal_status"]) == (reason, status)
+    assert text in result.explanation and result.explanation == outcome.row().explanation
+
+
+def test_a_target_without_a_contract_is_not_applicable_and_a_missing_model_is_a_gap(repository: Bench) -> None:
+    target = repository.target()
+    outcome = repository.freeze(target, [claim(target)], contracted=False)
+    assert outcome.status["terminal_status"] == "NOT_APPLICABLE"
+    assert (outcome.items, outcome.frozen, outcome.unfrozen) == (None, {}, {})
+    outcome = repository.freeze(target, [claim(target)], modeled=False)
+    assert outcome.status["terminal_status"] == "COMPLETED_WITH_GAPS"
+    assert outcome.unfrozen["V-1"].undecided_reason == "tool_failure"
+
+
+def test_the_job_fails_without_a_claim_set(repository: Bench) -> None:
+    with pytest.raises(Exception, match="lean_claim_set"):
+        repository.freeze(repository.target(), None)
+
+
+@pytest.mark.parametrize("changes, answers, settings, results, reason", [
+    (WRAPS, [ensures("result.toNat = foo"), ensures("result.toNat = n.toNat * 2")], {}, ["refused", "frozen"], None),
+    ({}, [{"x": 1}, answer()], {}, ["bad_answer", "frozen"], None),
+    ({}, [RuntimeError("down"), answer()], {}, ["model_failed", "frozen"], None),
+    ({}, [RuntimeError("down")], {}, ["model_failed"] * 3, "tool_failure"),
+    ({}, [answer("read_u16")], {}, ["bad_answer"] * 3, "tool_failure"),
+    ({}, [NOTHING_FITS], {}, ["no_property"], "property_not_expressible"),
+    (WRAPS, [answer()], {"max_statement_tries": 2}, ["refused"] * 2, "property_not_expressible"),
+], ids=["expression", "unreadable", "recovers", "down", "other-function", "nothing-fits", "wrong-template"])
+def test_every_try_is_recorded_and_their_number_is_limited(
+        repository: Bench, changes: dict[str, Any], answers: list[Any], settings: dict[str, Any], results: list[str],
+        reason: str | None) -> None:
+    target, model = repository.target(), Model(answers)
+    outcome = repository.freeze(target, [claim(target, **changes)], model, **settings)
+    row = outcome.row()
+    assert ([item.result for item in row.tries], row.undecided_reason) == (results, reason)
+    assert len(model.asked) == len(results) == row.cost.model_calls
+    assert ("V-1" in outcome.frozen) == (reason is None) != ("V-1" in outcome.unfrozen)
+
+
+def test_after_lean_rejects_a_statement_only_its_expression_may_change(repository: Bench) -> None:
+    target = repository.target()
+    model = Model([ensures("result.toNat = n.toNat * 2"),
+                   answer(template="bounded_output", measure="result.toNat", bound="n.toNat"),
+                   ensures("result.toNat = n.toNat * 2", may_throw=True),
+                   ensures("result.toNat = n.toNat * 3")])
+    lean = Lean(refuse=lambda name, text: "error: no such term" if name.startswith("Determination") and "3" not in
+                text.split("def statement", 1)[-1] else None)
+    outcome = repository.freeze(target, [claim(target, **WRAPS)], model, lean, max_statement_tries=4)
+    assert [row.result for row in outcome.row().tries] == ["compile_failed", "refused", "refused", "frozen"]
+    assert "n.toNat * 3" in str(outcome.frozen["V-1"].property.ensures)
+    second = model.asked[1].summary
+    assert second["fixed"]["template"] == "postcondition" and second["fixed"]["may_throw"] is False
+    assert "error: no such term" in json.dumps(second["rejected_answers"])
+
+
+def test_a_claim_whose_statement_never_compiles_is_undecided(repository: Bench) -> None:
+    target = repository.target()
+    outcome = repository.freeze(target, [claim(target)], Model([answer()]), rejecting("error: no", "Determination")())
+    assert [row.result for row in outcome.row().tries] == ["compile_failed"] * 3 and outcome.frozen == {}
+    assert outcome.unfrozen["V-1"].explanation == "Lean rejected the statement: error: no"
+
+
+def test_an_exception_is_not_accepted_as_an_end_when_the_finding_is_about_one(repository: Bench) -> None:
+    target = repository.target()
+    row = claim(target, title="An uncaught exception ends the server")
+    model = Model([answer(may_throw=True), answer(may_throw=True), answer()])
+    outcome = repository.freeze(target, [row], model)
+    assert tries(outcome) == [("refused", True), ("refused", True), ("frozen", False)]
+    assert model.asked[1].summary["fixed"] == {"may_throw": False}
+    assert outcome.frozen["V-1"].property.may_throw is False
+
+
+def test_a_wrong_accepted_exception_that_no_word_gives_away_is_left_to_the_statement_check(repository: Bench) -> None:
+    """The finding is the exception itself, in words the statement library does not look for.
+
+    The statement is wrong for it, and only the statement check can say so. It must therefore be told
+    what the statement leaves out.
+    """
+    target = repository.target()
+    row = claim(target, cwe="CWE-190", hint=None, title="One bad packet stops the service",
+                statement="A short packet makes parse unwind out of the request loop, and no later packet is served.")
+    outcome = repository.freeze(target, [row], Model([ensures("result.toNat = n.toNat", may_throw=True)]))
+    frozen = outcome.frozen["V-1"]
+    assert frozen.property.may_throw
+    reading = "\n".join(describe(frozen, row, target.contract, target.manifest).lines)
+    assert "Any exception that leaves the function is accepted" in reading
+    assert "If the finding is about the exception itself" in reading
+
+
+def test_a_claim_that_names_no_failure_keeps_the_first_one_that_was_stated(repository: Bench) -> None:
+    target, kinds = repository.target(), {"error_kinds": ["out_of_bounds_read"]}
+    model = Model([answer(), ensures("result.toNat = foo", claimed_failure="parse reads past the end", **kinds),
+                   answer(claimed_failure="parse returns too much", **kinds)])
+    outcome = repository.freeze(target, [lead(target)], model)
+    assert [row.result for row in outcome.row().tries] == ["bad_answer", "refused", "frozen"]
+    assert model.asked[2].summary["fixed"] == {"claimed_failure": "parse reads past the end"}
+    assert outcome.frozen["V-1"].mapping.derived_failure == "parse reads past the end"
+
+
+def test_the_author_sees_the_finding_and_nothing_that_suggests_an_outcome(repository: Bench) -> None:
+    target = repository.target()
+    hidden = Alert("CodeQL", "2.20.0", "secret-suite", (), "secret-category", "cpp/overrun-write",
+                   "Overrun", "error", (NamedValue("primary", "secret-print"),), "https://example.test/secret", True, ())
+    rows = [claim(target, claim_id="secret-1", source_id="secret-list", source_finding_id="secret-finding",
+                  upstream_state="secret-state", upstream_refs=(DocumentRef("secret-ref", sha("ref")),)),
+            claim(target, claim_id="secret-2", source_id="secret-sarif", source_kind=ClaimSourceKind.SARIF,
+                  title="Another", alert=hidden)]
+    model = Model([answer()])
+    repository.freeze(target, rows, model)
+    shown = [json.dumps(row.summary) for row in model.asked]
+    assert len(shown) == 2 and all("parse reads one byte past a short packet." in row for row in shown)
+    for word in ("secret", "suppressed", "2.20.0", "a" * 40, "confirmed", "refuted", "undecided", "vulnerability_list"):
+        assert not any(word in row for row in shown), word
+
+
+def test_one_broken_claim_does_not_stop_the_others(repository: Bench) -> None:
+    target = repository.target()
+
+    def reply(request: Any) -> dict[str, Any]:
+        if "number 2" in json.dumps(request.summary):
+            raise RuntimeError("down")
+        return answer()
+
+    rows: list[Claim] = [claim(target, claim_id=f"V-{number}", source_finding_id=f"V-{number}", title=f"number {number}")
+                         for number in range(1, 6)]
+    outcome = repository.freeze(target, rows, Model([reply]), workers=4)
+    assert outcome.items is not None and [row.claim.id for row in outcome.items.claims] == [row.claim_id for row in rows]
+    assert set(outcome.frozen) == {"V-1", "V-3", "V-4", "V-5"} and set(outcome.unfrozen) == {"V-2"}
+    assert outcome.unfrozen["V-2"].undecided_reason == "tool_failure"
+    assert len({row.ref.sha256 for row in outcome.frozen.values()}) == 4
+
+
+def _loses_a_record(folder: Path, document: dict[str, Any]) -> None:
+    next((folder / LEAN_FROZEN_PROPOSITION.name).glob("*.json")).unlink()
+
+
+def _changes_the_items(folder: Path, document: dict[str, Any]) -> None:
+    path = folder / LEAN_FREEZE_ROUND_ITEMS.name / LEAN_FREEZE_ROUND_ITEMS.pattern
+    path.write_text(json.dumps({**document, "claims": []}))
+
+
+def _renames_a_record(folder: Path, document: dict[str, Any]) -> None:
+    path = next((folder / LEAN_FROZEN_PROPOSITION.name).glob("*.json"))
+    path.rename(path.with_name(f"{sha('other')}.json"))
+
+
+@pytest.mark.parametrize("damage, error", [
+    (_loses_a_record, "a claim does not have exactly one record"),
+    (_changes_the_items, "the round items changed after they were written"),
+    (_renames_a_record, "is not named after its record"),
+], ids=["lost", "changed", "renamed"])
+def test_incomplete_or_changed_output_is_not_published(
+        repository: Bench, monkeypatch: pytest.MonkeyPatch, damage: Callable[[Path, dict[str, Any]], None],
+        error: str) -> None:
+    publish = freeze_job._publish
+
+    def damaged(unit: Any, *rest: Any) -> dict[str, Any]:
+        document = publish(unit, *rest)
+        damage(unit.job.output_dir(LEAN_FROZEN_PROPOSITION).parent, document)
+        return document
+
+    monkeypatch.setattr(freeze_job, "_publish", damaged)
+    target = repository.target()
+    with pytest.raises(ValueError, match=error):
+        repository.freeze(target, [claim(target)], Model([answer()]))
+
+
+def test_the_examples_in_the_guidance_are_valid_answers() -> None:
+    schema = json.loads((ROOT / "docs/schemas/lean/lean-statement-choice.schema.json").read_text("utf-8"))
+    guidance = (ROOT / "pipeline/skills/lean-statement-choice/SKILL.md").read_text("utf-8")
+    examples = re.findall(r"```json\n(.*?)\n```", guidance, re.S)
+    assert len(examples) == 3
+    for text in examples:
+        Draft202012Validator(schema).validate(json.loads(text))
