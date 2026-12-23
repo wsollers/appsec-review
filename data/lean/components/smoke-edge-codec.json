@@ -748,5 +748,12 @@
       "callers_checked": true,
       "function_ids": null
     }
+  ],
+  "libraries": [
+    {
+      "library_id": "glibc-2.39",
+      "sha256": "83468d044374b4478bd4fba011d9314c3306e59120f799a063b0c7c84a459bb2",
+      "sizes": []
+    }
   ]
 }
