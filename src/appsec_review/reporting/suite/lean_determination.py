@@ -356,6 +356,19 @@ REASONS: Mapping[UndecidedReason, ReasonText] = {
     _R.STACK_USE_NOT_MODELED: ReasonText(
         "The models do not measure the stack",
         "The finding is or may be about running out of stack space, and no proof here would notice that."),
+    _R.RELEASE_NOT_MODELED: ReasonText(
+        "The models do not show what is never released",
+        "The finding is or may be about something that is never given back, and no proof here would notice that."),
+    _R.CONCURRENCY_NOT_MODELED: ReasonText(
+        "The models show one thread",
+        "The finding is or may be about locks, signals or other threads, and no proof here would notice that."),
+    _R.COST_NOT_MODELED: ReasonText(
+        "The models do not measure time or resources",
+        "The finding is or may be about how long a call takes, whether it waits forever or how much it uses."),
+    _R.MEMBER_BOUNDS_NOT_CHECKED: ReasonText(
+        "The model may miss an access past a part of an object",
+        "The finding is or may be about leaving an array or a member. The model does not report every access that ends "
+        "in the next part of the same object, so it can confirm this finding but not refute it."),
     _R.DISPUTED_ASSUMPTION: ReasonText(
         "The finding disputes an assumption", "The statement takes for granted what the finding questions."),
     _R.INPUT_NOT_RULED_OUT: ReasonText(
