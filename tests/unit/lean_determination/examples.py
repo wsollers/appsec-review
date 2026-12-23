@@ -20,7 +20,7 @@ from appsec_review.lean.determination.acceptance import (
     derived,
     result_id,
 )
-from appsec_review.lean.determination.bundle import RoundBundle, complete_bundle
+from appsec_review.lean.determination.bundle import RoundBundle, SavedPart, complete_bundle
 from appsec_review.lean.determination.claims import (
     Claim,
     ClaimSet,
@@ -95,6 +95,7 @@ from appsec_review.lean.determination.result import (
 )
 from appsec_review.lean.determination.reuse import follow_on
 from appsec_review.lean.determination.rounds import (
+    ClaimMove,
     MaintenanceRound,
     RefutationCount,
     RoundItem,
@@ -191,7 +192,7 @@ class Target:
     facts: tuple[ExternalAssumption, ...] = ()
     on_entry: tuple[Precondition, ...] = ()
     proved: bool = True
-    contract_id: str = "packet"
+    component: str = "packet"
     beside: tuple[Target, ...] = ()
 
     def changed(self, name: str, *changed: FunctionFingerprint, removed: tuple[str, ...] = (),
@@ -227,7 +228,7 @@ class Target:
         needs = (Precondition("length", "n bytes can be read at p", "plain(p, n.toNat)", ("caller-length",)),)
         rows = {row.linkage_name: row for row in self.functions}
         return closed(ComponentContract(
-            self.contract_id, "Packet parsing", self.snapshot, "release",
+            self.component, "Packet parsing", self.snapshot, "release",
             tuple(ContractFunction(name, V.FunctionRole.INTERNAL if index else V.FunctionRole.ENTRY,
                                    rows[name].qualified_name, name, None, PATH, rows[name].start_line, rows[name].end_line,
                                    () if index else (*needs, *self.on_entry))
@@ -285,7 +286,7 @@ class Target:
             None, None, correspondence_dependencies(row.function_id, bare), Cost(container_ms=50)))
             for row in manifest.functions if row.modeled and row.function_id not in records}
         return replace(bare, correspondences=records, facts=index_facts(self.fact_proofs, self.checker),
-                       others={row.contract_id: row.state for row in self.beside})
+                       others={row.component: row.state for row in self.beside})
 
     @property
     def fact_statements(self) -> tuple[FactStatement, ...]:
@@ -364,7 +365,7 @@ def shared(*functions: FunctionFingerprint, packet: Mapping[str, Any] | None = N
     rows = {row.linkage_name: row for row in (*FUNCTIONS, *BUFFER, *functions)}
     theirs = replace(FACT, **{"keepers": FactKeepers(
         ("net::Buffer",), ("buffer_new",), ("buffer_add",), ("buffer_free",), contracts=("packet",)), **(fact or {})})
-    second = Target(functions=tuple(rows.values()), facts=(theirs,), contract_id="buffers",
+    second = Target(functions=tuple(rows.values()), facts=(theirs,), component="buffers",
                     scope=("buffer_add", "buffer_new", "buffer_free"), called=("buffer_add",))
     ours = replace(FACT, keepers=FactKeepers(("net::Buffer",), (), ("parse",), (), contracts=("buffers",)))
     return replace(Target(functions=tuple(rows.values()), facts=(ours,), on_entry=(HOLDS,),
@@ -483,17 +484,25 @@ def follows(result: DeterminationResult, previous: RoundBundle,
 
 def finished(target: Target, claims: tuple[Claim, ...], propositions: tuple[FrozenProposition, ...],
              results: tuple[DeterminationResult, ...], previous: RoundBundle | None = None,
-             ended: tuple[RoundItem, ...] = ()) -> RoundBundle:
-    """The bundle of a round that made these records, with what it still needs from the previous one."""
-    state, listed = target.state, claim_set(target, *claims)
+             ended: tuple[RoundItem, ...] = (), *, whole: ClaimSet | None = None,
+             moves: tuple[ClaimMove, ...] = (), elsewhere: tuple[SavedPart, ...] = ()) -> RoundBundle:
+    """The bundle of a round that made these records, with what it still needs from the previous one.
+
+    Give ``whole`` when the round has only some claims of its run. ``elsewhere`` are the parts of the
+    previous run that claims moved here from.
+    """
+    state = target.state
+    listed = claim_set(target, *claims) if whole is None else closed(
+        whole.part(f"claims-{target.component}", [row.claim_id for row in claims]))
     known = {row.claim_id: row for row in claims}
     items = (*(RoundItem.for_decision(row) for row in results), *ended)
     before = previous.inventory if previous else None
     record = closed(MaintenanceRound(
-        f"round-{target.name}", "demo", before.snapshot if before else None, target.snapshot,
+        f"round-{target.name}" + f"-{target.component}" * (whole is not None), "demo", before.snapshot if before else None, target.snapshot,
         state.contract.ref,
         before.ref if before else None, target.graph.inventory.ref, previous.claims.ref if previous else None,
-        listed.ref, 0, (), items, count_items(items), total_cost(items), RefutationCount.of(results)))
+        listed.ref, 0, (), items, count_items(items), total_cost(items), RefutationCount.of(results),
+        moves=moves))
     checks = {item.check_id: item for row in propositions if row.claim.id in known
               for item in target.checks(known[row.claim.id], row)}
     proofs = target.fact_proofs
@@ -502,7 +511,8 @@ def finished(target: Target, claims: tuple[Claim, ...], propositions: tuple[Froz
     return complete_bundle(RoundBundle(
         record, state.contract, target.graph.inventory, state.manifest, listed, tuple(state.correspondences.values()),
         propositions, results, statement_checks=tuple(checks.values()),
-        fact_statements=target.fact_statements if proofs else (), fact_proofs=proofs, sources=sources), previous)
+        fact_statements=target.fact_statements if proofs else (), fact_proofs=proofs, sources=sources), previous,
+        elsewhere)
 
 
 def dependency(rows: tuple[Dependency, ...], kind: V.DependencyKind) -> Dependency:

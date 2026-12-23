@@ -31,8 +31,6 @@ from appsec_review.jobs.job_lean_proposition_freeze.inputs import (
     load_claims,
     load_contracts,
     load_rounds,
-    previous_rounds,
-    resolved_configuration,
 )
 from appsec_review.lean.determination.claims import Claim, ClaimSet
 from appsec_review.lean.determination.identity import Cost, DocumentRef
@@ -218,7 +216,7 @@ def _round_items(job: JobContext, claims: ClaimSet, checker: Checker, checked: t
     result = {}
     for row in checked:
         contract = row.component.contract
-        earlier = tuple(item for item in rounds if item.bundle.contract.contract_id == contract.contract_id)
+        earlier = tuple(item for item in rounds if item.contract_id == contract.contract_id)
         entries = []
         for task in row.questions.tasks:
             digest = task.subject_sha256
@@ -226,7 +224,7 @@ def _round_items(job: JobContext, claims: ClaimSet, checker: Checker, checked: t
             counted.setdefault(digest, contract.contract_id)
         result[contract.contract_id] = StatementCheckRoundItems(
             job.run_id, claims.ref, contract.ref, row.component.manifest.ref, checker.agent,
-            tuple(item.bundle.record.round_id for item in earlier),
+            tuple(item.round_id for item in earlier),
             tuple(item for item, _ in entries if item is not None),
             (*(question for _, question in entries), *(
                 QuestionRow(item.kind, item.subject, None, QuestionResult.NOT_ASKED, None, None, "not_asked",
@@ -250,8 +248,7 @@ def _unit(repository_root: Path, infer: Infer) -> Callable[[UnitContext], Mappin
                              unit_id=unit.unit_id)]}
         settings = StatementCheckSettings.from_mapping(job.config.settings)
         components = _components(job)
-        rounds = load_rounds(repository_root, previous_rounds(resolved_configuration(job.run_root)), claims,
-                             components)
+        rounds = load_rounds(job, repository_root, claims, components)
         checked = _questions(job, settings, components, claims)
         checker = Checker.configured(settings, repository_root)
         pin_bundle(job.run_root, checker.bundle)

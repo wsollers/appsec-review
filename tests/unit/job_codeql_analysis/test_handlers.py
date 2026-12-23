@@ -60,6 +60,7 @@ from appsec_review.jobs.job_codeql_analysis.job import (
 from appsec_review.jobs.job_codeql_analysis.planning import CodeQLPlan, CodeQLScope, PLAN_SCHEMA, SCOPE_SCHEMA
 from appsec_review.retrieval import IndexBuilder, IndexIdentity, write_manifest
 from appsec_review.storage import atomic_json, canonical_json, file_sha256
+from tests.codeql_database_support import archive_workspace
 from tests.handoff_fixture import write_fixture_handoff
 
 
@@ -687,6 +688,7 @@ def test_build_job_plan_execute_scopes_and_publish_handlers_end_to_end(
                 db_dir = scratch_root / "database"
                 db_dir.mkdir(parents=True, exist_ok=True)
                 (db_dir / "codeql-database.yml").write_text("primaryLanguage: python\n", encoding="utf-8")
+                archive_workspace(scratch_root)
             elif action == "query":
                 sarif_dir = scratch_root / "sarif"
                 sarif_dir.mkdir(parents=True, exist_ok=True)
@@ -810,6 +812,9 @@ def test_build_job_plan_execute_scopes_and_publish_handlers_end_to_end(
         assert pub_out["terminal_status"] == exec_out["terminal_status"]
         assert pub_out["item_count"] == 1
         assert pub_out["scope_count"] == 1
+        summary = json.loads(next(run_root.glob(
+            "jobs/job_codeql_analysis/*/*/out/codeql_plan_and_summary/summary.json")).read_text(encoding="utf-8"))
+        assert [item["source_coverage"]["status"] for item in summary["scopes"]] == ["complete"]
 
 
 def test_build_job_plan_runtime_failure_and_admitted_recovery(

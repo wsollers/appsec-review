@@ -496,7 +496,7 @@ def test_cpp_compiled_deduplicates_identical_compilations_across_duplicate_build
         cataloged_b = base._store["catalog.projects"]["projects"]["build-unit-2ece1c"]
         # Clear checkpoints so replay runs through dedup scope
         for cid in ("build-unit-b9c931", "build-unit-2ece1c"):
-            shutil.rmtree(cpp_job._case_root(base, cid) / "checkpoints", ignore_errors=True)
+            shutil.rmtree(cpp_job._checkpoint_root(base, cid), ignore_errors=True)
         factory = lambda _u: executor
         executor.calls.clear()
         cpp_job._run_replay_with_dedup(

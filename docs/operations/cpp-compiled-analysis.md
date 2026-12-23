@@ -42,6 +42,16 @@ Compiler logs are not heuristically parsed. Normalization accepts only bounded c
 semantics needed by Clang replay, removes output/dependency-generation actions, maps source paths,
 and binds every unit to the case, source snapshot, command hash, compiler image, and source hash.
 
+Normalization also removes options that make a compiler load or run something the build supplied:
+compiler plugins, configuration, specs and response files, `-mllvm`, and replacements for the
+compiler's own programs (`-B`, `-wrapper`). `compiler_options.py` holds the list. Each dropped option
+is recorded once per project, with the number of commands that had it, under
+`dropped_compiler_options` in `cpp-compiled-summary.json`; the project catalog has the same record.
+The record lists at most 50 options and cuts long ones, and `distinct_options` keeps the full count.
+A dropped option is not a gap by itself. If a source file cannot be replayed without it, that file
+gets the usual replay gap. The seeded replays, Infer, Clang static analysis, clangd and Joern all
+use the normalized commands.
+
 Compiles captured from other families (phpize under `buildenv-php`, setuptools under
 `buildenv-python`) keep their absolute system include directories, such as
 `/usr/include/php/20230831/main` and `/usr/include/python3.12`. `tool-native-cpp` installs the same
@@ -181,8 +191,9 @@ accepted-attempt reuse. Checkpointable seeded coverage limitations remain reusab
 disposition map is unchanged.
 
 Use the admitted recovery path for the same frozen application run. Re-executing preparation
-recreates the case root, including its local branch checkpoints; branch reuse therefore depends on
-the prepared case surviving. The [canonical job page](job_cpp_compiled_analysis.md) records these
+recreates the case root and the project's local branch checkpoints; branch reuse therefore depends on
+the prepared case surviving. Checkpoints are kept in the attempt's `checkpoints/<project>/` folder,
+outside the case root that the tool containers can write to. The [canonical job page](job_cpp_compiled_analysis.md) records these
 selective boundaries and the distinction between branch-declared gaps and shard coverage.
 Generic build reuse is decided upstream from source, recipe, dependency, image, probe,
 executor, capture, and handoff identities. An Infer image or adapter change affects Infer

@@ -46,8 +46,6 @@ from .inputs import (
     load_components,
     load_contracts,
     load_rounds,
-    previous_rounds,
-    resolved_configuration,
 )
 from .records import FreezeRoundItems
 from .settings import JOB_ID, PropositionFreezeSettings
@@ -153,8 +151,8 @@ def _gaps(unit: UnitContext, inputs: Inputs, done: tuple[Done, ...]) -> list[Any
     """What this run could not examine because something was missing or broke."""
     rows = [(GapCode.INPUT_UNAVAILABLE, row.contract_id, f"no model of {row.contract_id} was published")
             for row in inputs.unmodeled]
-    rows += [(GapCode.INPUT_UNAVAILABLE, row.bundle.record.round_id,
-              f"this run has no model of {row.bundle.contract.contract_id}, so its earlier statements were not reused")
+    rows += [(GapCode.INPUT_UNAVAILABLE, row.round_id,
+              f"this run has no model of {row.contract_id}, so its earlier statements were not reused")
              for row in inputs.rounds if row.plan is None]
     rows += [(GapCode.PRODUCER_REPORTED_GAP, row.row.claim.sha256, row.row.explanation[:480])
              for row in done if row.row.undecided_reason in _FAILED]
@@ -171,7 +169,7 @@ def _publish(unit: UnitContext, inputs: Inputs, done: tuple[Done, ...], spent: C
         tuple(row.ref for row in sorted((*(item.contract for item in inputs.components), *inputs.unmodeled),
                                         key=lambda row: row.contract_id)),
         tuple(row.manifest.ref for row in inputs.components),
-        tuple(row.bundle.record.round_id for row in inputs.rounds), spent,
+        tuple(row.round_id for row in inputs.rounds), spent,
         (*(row.item for row in done if row.item is not None), *freezer.ended(inputs.claims.claims)),
         tuple(row.row for row in done)).to_dict()
     job.write_json(LEAN_FREEZE_ROUND_ITEMS, LEAN_FREEZE_ROUND_ITEMS.pattern, document)
@@ -190,8 +188,7 @@ def _unit(repository_root: Path, infer: Infer,
         if claims is None:
             raise ValueError("no lean_claim_set was published")
         components, unmodeled = load_components(job, contracts)
-        rounds = load_rounds(repository_root, previous_rounds(resolved_configuration(job.run_root)), claims,
-                             components)
+        rounds = load_rounds(job, repository_root, claims, components)
         inputs = Inputs(claims, components, unmodeled, rounds)
         done, spent, freezer = _freeze_all(unit, settings, inputs, repository_root, infer, runner_factory)
         document = _publish(unit, inputs, done, spent, freezer)

@@ -16,7 +16,7 @@ from types import MappingProxyType
 from typing import Any
 
 from .acceptance import undecided
-from .bundle import DECIDED, ClaimHistory, RoundBundle, by_ref, is_located
+from .bundle import DECIDED, ClaimHistory, RoundBundle, SavedPart, by_ref, is_located
 from .changes import rebind_contract
 from .claims import Claim
 from .component import ExternalAssumption
@@ -31,7 +31,7 @@ from .dependencies import (
     proposition_dependencies,
 )
 from .facts import FactProof, FactStatement, index_facts
-from .identity import Agent, DocumentRef
+from .identity import Agent, DocumentRef, SnapshotRef
 from .inventory import CODE_DEPENDENCIES, CallGraph, SnapshotInventory
 from .model import FunctionCorrespondence, ModelFunction, assumption_index, check_manifest
 from .proposition import FrozenProposition
@@ -346,7 +346,7 @@ def _replaced(followed: FollowedClaim, code: _Code) -> FollowedClaim:
 
 
 @dataclass(frozen=True, slots=True)
-class _Case:
+class ClaimCase:
     """One earlier claim in the new snapshot, and the inventories it was compared in."""
 
     row: DeterminationResult
@@ -354,39 +354,105 @@ class _Case:
     followed: FollowedClaim
     code: _Code | None
 
+    @property
+    def before(self) -> SnapshotInventory | None:
+        """The last inventory that had the code, or None when the claim could not be compared."""
+        return self.code.old.inventory if self.code else None
 
-def _follow(claim: Claim, row: DeterminationResult, history: ClaimHistory | None, previous: RoundBundle,
-            code: _Code) -> _Case:
-    """Follow the claim from the last inventory that had its code, which may be older than the previous one."""
-    if not is_located(claim, code.old):
-        last = history.inventory if history else None
-        found = next((item for item in previous.kept_inventories if last and item.ref == last), None)
-        if found is None:
-            return _Case(row, history, FollowedClaim(
-                claim, TraceStatus.UNKNOWN, (), "the claim was never matched to compiled code of the target"), None)
-        code = _Code(CallGraph(found), code.new)
+    @property
+    def after(self) -> SnapshotInventory | None:
+        return self.code.new.inventory if self.code else None
+
+
+_NEVER_MATCHED = "the claim was never matched to compiled code of the target"
+
+
+def _untraceable(claim: Claim, snapshot: SnapshotRef, reason: str) -> FollowedClaim:
+    """The old places are kept, so the next round can look for the code again."""
+    return FollowedClaim(replace(claim, snapshot=snapshot).with_gaps(ClaimGap.LOCATION_NOT_IN_SNAPSHOT),
+                         TraceStatus.UNKNOWN, (), reason)
+
+
+def _follow(claim: Claim, code: _Code) -> FollowedClaim:
     followed = _replaced(follow_claim(claim, code.old, code.new), code)
-    if followed.status is TraceStatus.UNKNOWN:
-        # The old places are kept, so the next round can look for the code again.
-        gone = replace(claim, snapshot=code.new.inventory.snapshot).with_gaps(ClaimGap.LOCATION_NOT_IN_SNAPSHOT)
-        followed = replace(followed, claim=gone)
-    return _Case(row, history, followed, code)
+    return (_untraceable(claim, code.new.inventory.snapshot, followed.reason)
+            if followed.status is TraceStatus.UNKNOWN else followed)
 
 
-def _cases(previous: RoundBundle, code: _Code) -> list[_Case]:
+def _cases(previous: RoundBundle, code: _Code) -> list[ClaimCase]:
+    """Each claim from the last inventory that had its code, which may be older than the previous one."""
     history = {row.claim_id: row for row in previous.history}
     decided = {row.claim.id: row for row in previous.results}
-    return [_follow(row, decided[row.claim_id], history.get(row.claim_id), previous, code)
-            for row in previous.claims.claims]
+    kept = {row.ref: row for row in previous.kept_inventories}
+    older: dict[DocumentRef, _Code] = {}
+
+    def case(claim: Claim) -> ClaimCase:
+        row, last, used = decided[claim.claim_id], history.get(claim.claim_id), code
+        if not is_located(claim, code.old):
+            if last is None or last.inventory not in kept:
+                return ClaimCase(row, last, FollowedClaim(claim, TraceStatus.UNKNOWN, (), _NEVER_MATCHED), None)
+            if last.inventory not in older:
+                older[last.inventory] = _Code(CallGraph(kept[last.inventory]), code.new)
+            used = older[last.inventory]
+        return ClaimCase(row, last, _follow(claim, used), used)
+
+    return [case(row) for row in previous.claims.claims]
+
+
+def claim_cases(previous: RoundBundle, graph: CallGraph) -> dict[str, ClaimCase]:
+    """Each claim of the previous round, by ID, in the code ``graph`` describes."""
+    return {row.followed.claim.claim_id: row for row in _cases(previous, _Code(CallGraph(previous.inventory), graph))}
 
 
 def follow_claims(previous: RoundBundle, graph: CallGraph) -> dict[str, FollowedClaim]:
-    """Each claim of the previous round, by ID, in the code ``graph`` describes.
+    """``plan_upkeep`` works out the same claims, so a claim set made from these must hold them unchanged."""
+    return {key: row.followed for key, row in claim_cases(previous, graph).items()}
 
-    ``plan_upkeep`` works out the same claims, so a claim set made from these must hold them unchanged.
+
+def uncovered_cases(previous: SavedPart, graphs: Iterable[CallGraph]) -> dict[str, ClaimCase]:
+    """Each claim that no saved round had, by ID, in the builds that ``graphs`` describes.
+
+    Several builds can have the code of a claim. They are compared by build profile in the order of
+    their names, and the first that still has the code is used. The code counts as removed only
+    when every build that had it is measured again and no build has it now.
     """
-    code = _Code(CallGraph(previous.inventory), graph)
-    return {row.claim_id: case.followed for row, case in zip(previous.claims.claims, _cases(previous, code))}
+    now = {row.inventory.build_profile: row for row in sorted(graphs, key=lambda row: row.inventory.build_profile)}
+    old = [CallGraph(row) for row in sorted(previous.inventories, key=lambda row: row.build_profile)]
+    kept = {row.ref: CallGraph(row) for row in previous.kept_inventories}
+    history = {row.claim_id: row for row in previous.history}
+    decided = {row.claim.id: row for row in previous.results}
+    # Compared once per inventory. Hashing a large one for every claim would take too long.
+    pairs = {id(graph): _Code(graph, now[graph.inventory.build_profile]) for graph in (*old, *kept.values())
+             if graph.inventory.build_profile in now}
+
+    def case(claim: Claim) -> ClaimCase:
+        row, last = decided[claim.claim_id], history.get(claim.claim_id)
+        had = [graph for graph in old if is_located(claim, graph)]
+        if not had and last is not None and last.inventory in kept:
+            had = [kept[last.inventory]]
+        if not had or not now:
+            return ClaimCase(row, last, FollowedClaim(
+                claim, TraceStatus.UNKNOWN, (), "the run has no function inventory" if had else _NEVER_MATCHED), None)
+        found = [ClaimCase(row, last, _follow(claim, pairs[id(graph)]), pairs[id(graph)]) for graph in had
+                 if id(graph) in pairs]
+        for wanted in ((TraceStatus.PRESENT, TraceStatus.MOVED), (TraceStatus.UNKNOWN,)):
+            for item in found:
+                if item.followed.status in wanted:
+                    return item
+        snapshot = next(iter(now.values())).inventory.snapshot
+        for graph in had:
+            if (profile := graph.inventory.build_profile) not in now:
+                return ClaimCase(row, last, _untraceable(
+                    claim, snapshot, f"the run has no function inventory of build profile {profile}, "
+                    "which had the claimed code"), None)
+        first = found[0]
+        for profile, graph in now.items():
+            if any(key in graph.rows for key in first.followed.functions):
+                return replace(first, followed=_untraceable(
+                    claim, snapshot, f"the claimed code is no longer in the build that had it, but {profile} has it"))
+        return first
+
+    return {row.claim_id: case(row) for row in previous.claims.claims}
 
 
 def _can_run_again(result: DeterminationResult, sources: Mapping[str, bytes]) -> bool:
@@ -457,11 +523,21 @@ def _compare(base: DeterminationResult, proposition: FrozenProposition, followed
     return _Comparison(changes, reopened, lost, _plan_statement(proposition, followed, keys, code, state, changes), reason)
 
 
-def _plan_claim(case: _Case, previous: RoundBundle, state: DecisionState, assumptions: Mapping[str, UpkeepItem],
+def _old_statement(proposition: FrozenProposition, code: _Code, reason: str) -> UpkeepItem:
+    """A statement from before no saved round had the claim. The changes say whether its code is still the same."""
+    recorded = tuple(row for row in proposition.depends_on if row.kind in CODE_DEPENDENCIES)
+    found = compare_dependencies(recorded, tuple(code.new.dependency(row.kind, row.subject) for row in recorded))
+    return UpkeepItem(ItemKind.PROPOSITION, proposition.proposition_id, UpkeepAction.REDO, reason,
+                      code.changes(found, [row.subject for row in recorded]), proposition.ref)
+
+
+def _plan_claim(case: ClaimCase, previous: SavedPart, state: DecisionState | None,
+                assumptions: Mapping[str, UpkeepItem], repeated: frozenset[str],
                 propositions: Mapping[DocumentRef, FrozenProposition],
-                results: Mapping[DocumentRef, DeterminationResult], repeated: frozenset[str]) -> ClaimUpkeep:
+                results: Mapping[DocumentRef, DeterminationResult]) -> ClaimUpkeep:
+    """``state`` is None for a claim that no saved round had. Nothing was decided about it then."""
     row, followed, code, claim = case.row, case.followed, case.code, case.followed.claim
-    round_id = previous.record.round_id
+    round_id = previous.round_id
     earlier = EarlierDecision.of(row, round_id)
     # Decisions with a statement: the previous one, and the last one before the claim lost it.
     bases = [(row, earlier)] if row.proposition else []
@@ -485,6 +561,9 @@ def _plan_claim(case: _Case, previous: RoundBundle, state: DecisionState, assump
                     result=follow_on(undecided(claim, why, followed.reason), earlier, followed.reason))
     if followed.status is TraceStatus.REMOVED:
         return plan(UpkeepAction.REMOVED, f"{followed.reason}; the source must be searched to confirm it")
+    if state is None:
+        reason = "no saved round had the claim, so it is decided anew"
+        return plan(UpkeepAction.REDO, reason, statement=_old_statement(stated[0][2], code, reason) if stated else None)
     for settled in triage((claim,), (ModeledComponent(state.contract, state.manifest, state.graph),)).results:
         return plan(UpkeepAction.REDO, settled.explanation, result=follow_on(settled, earlier, settled.explanation))
     if not stated:
@@ -604,5 +683,17 @@ def plan_upkeep(previous: RoundBundle, current: DecisionState,
     kept = records.state.correspondences
     return UpkeepPlan(
         (*models, *records.correspondences, *records.facts, *assumptions.values()),
-        tuple(_plan_claim(row, previous, records.state, assumptions, propositions, results, repeated) for row in cases),
+        tuple(_plan_claim(row, previous, records.state, assumptions, repeated, propositions, results) for row in cases),
         tuple(kept[key] for key in sorted(kept)), records.proved)
+
+
+def plan_uncovered(previous: SavedPart, graphs: Iterable[CallGraph]) -> UpkeepPlan:
+    """``plan_upkeep`` for the claims that no saved round had. Each is decided anew where it is now.
+
+    ``graphs`` has the current inventory of every build profile. The plan keeps no decision and no
+    statement: an earlier one that is still on file was made in a round that the claim has left.
+    """
+    evidence = by_ref(previous.propositions), by_ref(previous.kept_results, previous.results)
+    return UpkeepPlan((), tuple(
+        _plan_claim(row, previous, None, {}, frozenset(), *evidence)
+        for row in uncovered_cases(previous, graphs).values()), ())

@@ -529,12 +529,51 @@
         }
       }
     },
+    "compiled_body": {
+      "type": "object",
+      "description": "One compiled version of a function: its key in the snapshot inventory and the file it was written in. outside is null when the file is part of the target, whoever wrote it.",
+      "additionalProperties": false,
+      "required": [
+        "key",
+        "source_path",
+        "outside"
+      ],
+      "properties": {
+        "key": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 5000,
+          "pattern": "\\S"
+        },
+        "source_path": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "minLength": 1,
+          "maxLength": 512,
+          "pattern": "^(?!/)(?!.*(?:^|/)\\.{1,2}(?:/|$))(?!.*//)[^\\\\:\\u0000-\\u001f]*[^\\\\:/\\u0000-\\u001f]$"
+        },
+        "outside": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/outside_source"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
     "boundary_function": {
       "type": "object",
       "additionalProperties": false,
       "required": [
         "symbol",
-        "source"
+        "source",
+        "assumption_ids",
+        "bodies"
       ],
       "properties": {
         "symbol": {
@@ -547,6 +586,25 @@
             "contract",
             "setting"
           ]
+        },
+        "assumption_ids": {
+          "type": "array",
+          "description": "Every assumption about what the function does, in the contract or generated. Empty only when the setting names a function that no model calls.",
+          "maxItems": 1024,
+          "items": {
+            "type": "string",
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$"
+          },
+          "uniqueItems": true
+        },
+        "bodies": {
+          "type": "array",
+          "description": "The code that the assumptions replace.",
+          "minItems": 1,
+          "maxItems": 1024,
+          "items": {
+            "$ref": "#/$defs/compiled_body"
+          }
         }
       }
     },

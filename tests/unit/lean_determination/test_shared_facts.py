@@ -115,7 +115,7 @@ def test_facts_of_two_contracts_must_not_each_need_the_other_first() -> None:
         return replace(fact, keepers=FactKeepers(("net::Buffer",), made, kept, (), contracts=(other,)))
 
     rows = {row.linkage_name: row for row in (*Target().functions, *BUFFER)}
-    theirs = Target(functions=tuple(rows.values()), contract_id=both[1], scope=("buffer_add",), on_entry=(first,),
+    theirs = Target(functions=tuple(rows.values()), component=both[1], scope=("buffer_add",), on_entry=(first,),
                     facts=(stated(FACT, both[0], (), ("buffer_add",)), stated(size, both[0], ("buffer_add",), ())))
     ours = Target(functions=tuple(rows.values()), on_entry=(second,), beside=(theirs,),
                   facts=(stated(FACT, both[1], ("parse",), ()), stated(size, both[1], (), ("parse",))))
@@ -129,7 +129,7 @@ def test_a_change_in_one_contract_reopens_what_rests_on_it_in_the_other() -> Non
                    buffers={"name": "two"})
 
     def plan(target: Target) -> Any:
-        bare = {row.contract_id: replace(row.state, correspondences={}, facts={}) for row in (target, *target.beside)}
+        bare = {row.component: replace(row.state, correspondences={}, facts={}) for row in (target, *target.beside)}
         others = {"buffers": kept_state(buffers, bare["buffers"])}
         return plan_upkeep(packet, replace(bare["packet"], others=others)).claims[0]
 

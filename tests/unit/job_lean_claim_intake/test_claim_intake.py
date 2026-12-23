@@ -13,6 +13,7 @@ from appsec_review.lean.claim_intake_settings import LeanClaimIntakeSettings
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.runtime.artifacts import unseal_tree
 from tests.unit.lean_determination.examples import sha
+from tests.unit.lean_determination.runs import Decided, Run, make_run, no_contract
 
 from .review import COMMIT, PARSE, READ, SERVE, SOURCE, Review, code, finding, listed, published, scan
 
@@ -178,6 +179,40 @@ def test_an_earlier_round_of_something_else_is_refused(review: Review) -> None:
     refused("no function inventory of build profile release", inventories=[])
     refused("must be outside the target", rounds=[{**saved, "path": str(target.root.relative_to(review.root))}])
     refused("bundle.json was changed", rounds=[{**saved, "sha256": sha("another round")}])
+
+
+def first_run(review: Review, *covered: str) -> tuple[Run, dict[str, Any]]:
+    """A saved run about parse, serve and a script, and the settings that continue from it."""
+    script = finding("V-3", 3, "main")
+    script["locations"][0]["path"] = "deploy/run.py"
+    target = review.checkout(others={"deploy/run.py": "import os\n\nos.system(name)\n"})
+    claims = review.run(target, lists=[review.supply("list.json", listed(
+        finding(), finding("V-2", 23, "serve"), script))]).claims.claims
+    rows = {row.claim_id: no_contract(row) for row in claims}
+    decided = (Decided(target, tuple(rows[name] for name in covered)),) if covered else ()
+    run = make_run(target, claims, decided, tuple(row for name, row in rows.items() if name not in covered))
+    rounds, record = review.save_run(run)
+    return run, {"rounds": rounds, "previous_run": record}
+
+
+@pytest.mark.parametrize("covered", [(), ("V-1",)], ids=["no-contract", "one-contract"])
+def test_claims_without_a_contract_reach_the_next_run(review: Review, covered: tuple[str, ...]) -> None:
+    before, settings = first_run(review, *covered)
+    found = review.run(review.checkout(READ + PARSE, others={"deploy/run.py": "import os\n"}, commit=OTHER), **settings)
+    assert found.origins == {"V-1": "carried", "V-2": "carried", "V-3": "carried"}
+    assert found.document["previous_run"] == {"id": before.saved.record.run_id, "sha256": before.saved.ref.sha256}
+    assert {name: found.row(name)["followed"]["status"] for name in ("V-1", "V-2", "V-3")} == {
+        "V-1": "present", "V-2": "removed", "V-3": "unknown"}
+    assert found.claim("V-3").locations == before.saved.claims.claims[2].locations
+
+
+def test_a_round_without_the_rest_of_its_run_is_refused(review: Review) -> None:
+    _, settings = first_run(review, "V-1")
+    target = review.checkout()
+    with pytest.raises(RuntimeError, match="only some claims"):
+        review.run(target, rounds=settings["rounds"])
+    with pytest.raises(RuntimeError, match="is missing"):
+        review.run(target, previous_run=settings["previous_run"])
 
 
 def test_an_inventory_of_other_code_is_refused(review: Review) -> None:
