@@ -106,6 +106,8 @@ theorem wp_ok {x : M α} (h : x m = .ok a m') : wp x Q E m = Q a m' := by simp o
 /-- A step whose outcome is known, for `refine`. -/
 theorem wp_of_ok {x : M α} (h : x m = .ok a m') (q : Q a m') : wp x Q E m := by rw [wp_ok h]; exact q
 
+theorem wp_getMem {Q : Mem → Mem → Prop} (q : Q m m) : wp M.getMem Q E m := q
+
 /-- A check for undefined behavior that passes. -/
 theorem wp_guardUB {c : Bool} (hc : c = false) (q : Q () m) : wp (guardUB c k s) Q E m := by
   subst hc; exact q
