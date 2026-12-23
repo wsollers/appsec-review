@@ -325,6 +325,7 @@
     "tool-hadolint": "scanner_observations",
     "tool-infer": "scanner_observations",
     "tool-joern": "dataflow",
+    "tool-klee": "scanner_observations",
     "tool-lean": "review_products",
     "tool-mobsfscan": "scanner_observations",
     "tool-native-cpp": "build_and_deployment",
