@@ -79,17 +79,25 @@
         }
       }
     },
-    "disputed_assumption_ids": {
+    "assumptions": {
+      "description": "Whether each condition in answer_for of the chosen function, and any other assumption for which it is true, excludes what the finding reports.",
       "type": "array",
-      "maxItems": 32,
-      "uniqueItems": true,
-      "items": {"type": "string", "minLength": 1, "maxLength": 512}
+      "maxItems": 256,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["assumption_id", "excludes_finding"],
+        "properties": {
+          "assumption_id": {"type": "string", "minLength": 1, "maxLength": 512},
+          "excludes_finding": {"type": "boolean"}
+        }
+      }
     },
     "rationale": {"type": "string", "minLength": 1, "maxLength": 2000}
   },
   "if": {"properties": {"answer": {"const": "property"}}},
   "then": {
-    "required": ["function_id", "property", "claimed_failure", "error_kinds", "disputed_assumption_ids"]
+    "required": ["function_id", "property", "claimed_failure", "error_kinds", "assumptions"]
   },
   "else": {
     "properties": {
@@ -97,7 +105,7 @@
       "property": false,
       "claimed_failure": false,
       "error_kinds": false,
-      "disputed_assumption_ids": false
+      "assumptions": false
     }
   },
   "$defs": {

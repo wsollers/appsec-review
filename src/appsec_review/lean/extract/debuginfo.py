@@ -157,6 +157,16 @@ def source_type(module: Module, ref: int | None, scope: Callable[[object], str],
     return f"{inner}{'' if inner.endswith(('*', '&')) else ' '}{mark}"
 
 
+def variable_text(module: Module, symbol: str, scope: Callable[[object], str]) -> tuple[str, str]:
+    """The C++ name and type of a variable, or its linkage name without debug information."""
+    g = module.global_var(symbol)
+    d = (module.di(((module.di(g.dbg) or {}) if g else {}).get("var")) or {}) if g else {}
+    if "name" not in d:
+        return symbol, "type not recorded"
+    member = module.di(d.get("declaration"))  # a static member is defined outside its class
+    return scope((member or d).get("scope")) + str(d["name"]), source_type(module, d.get("type"), scope)
+
+
 def parameter_types(module: Module, layout: Layout, fn: Function, scope: Callable[[object], str]) -> list[str]:
     """One description per compiled parameter, saying how the source value is passed."""
     try:

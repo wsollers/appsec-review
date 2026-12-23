@@ -291,6 +291,8 @@ class _Generation:
         manifest = package.manifest
         if problems := check_manifest(manifest, rebound.contract):
             raise ValueError("; ".join(problems))
+        document = manifest.to_dict()
+        ModelManifest.from_mapping(document)  # Later jobs read it like this, so an error has to show here.
         items = self.compare(rebound.contract, manifest, profile.graph)
 
         job = self.job
@@ -299,7 +301,7 @@ class _Generation:
         job.write_json(LEAN_COMPONENT_CONTRACT, f"{folder}/component-contract.json", rebound.contract.to_dict())
         job.write_json(LEAN_MODEL_SOURCE_MAP, f"{folder}/model-source-map.json", {
             "schema": LEAN_MODEL_SOURCE_MAP.schema, "manifest": plain(manifest.ref), "sites": plain(package.sites)})
-        job.write_json(LEAN_MODEL_MANIFEST, f"{folder}/model-manifest.json", manifest.to_dict())
+        job.write_json(LEAN_MODEL_MANIFEST, f"{folder}/model-manifest.json", document)
         if items is not None:
             job.write_json(LEAN_MODEL_ROUND_ITEMS, f"{folder}/model-round-items.json", items)
 
