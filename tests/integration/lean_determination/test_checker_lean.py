@@ -30,7 +30,7 @@ from appsec_review.lean.determination.checker import (
 from appsec_review.lean.determination.dependencies import proposition_dependencies
 from appsec_review.lean.determination.identity import Cost, Tool
 from appsec_review.lean.determination.model import LeanModule
-from appsec_review.lean.determination.proposition import LeanStatement
+from appsec_review.lean.determination.proposition import LeanStatement, StatementModule
 from appsec_review.lean.determination.result import ProofPart, SatisfiabilityCheck
 from appsec_review.lean.extract.library import support_digest
 from appsec_review.lean.proof_library import proof_library_digest
@@ -520,3 +520,26 @@ def {name}.run (_p : Ptr) (_n : BitVec 64) : M (BitVec 32) := pure 0#32
             assert (refused.evidence, refused.refusal) == (None, refusal), (key, refused.detail)
         with pytest.raises(ValueError, match="not of the frozen statement"):
             checker.fact_proof(facts[key], done, None, sha("settings"), Cost())
+
+
+def test_a_statement_about_no_function_is_checked_with_its_own_modules_alone(tmp_path: Path) -> None:
+    checker = ProofChecker(ROOT, tmp_path / "run")
+    library = StatementModule("Library.box", """import CxxModel
+def Library.box.Lawful (count : CxxModel.Ptr → Nat) : Prop := count .null = 1
+""")
+    statement = LeanStatement("StandIn.box", "StandIn.box.statement", ("CxxModel", library.name),
+                              "def StandIn.box.statement : Prop := ∃ count, Library.box.Lawful count\n", (library,))
+    question = checker.prepare_alone(statement)
+    lemma = ProofModule("AppsecReviewProof.One", "import Library.box\nimport CxxProof\n"
+                        "theorem one : Library.box.Lawful fun _ => 1 := rfl\n")
+
+    def check(proof: str) -> ProofCheck:
+        return checker.check(question, THEOREM, (lemma, ProofModule("AppsecReviewProof", (
+            "import StandIn.box\nimport AppsecReviewProof.One\n"
+            f"theorem {THEOREM} : StandIn.box.statement := {proof}\n"))))
+
+    done = check("⟨fun _ => 1, one⟩")
+    assert done.evidence is not None, done.detail
+    assert done.evidence.problems(statement.sha256_with(support_digest()), checker.tool, proof_library_digest()) == ()
+    assert check("⟨fun _ => 1, sorry⟩").refusal is Refusal.AXIOM_NOT_ALLOWED
+    assert check("⟨fun _ => 2, one⟩").refusal is Refusal.DOES_NOT_COMPILE

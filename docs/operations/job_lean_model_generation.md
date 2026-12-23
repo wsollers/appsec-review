@@ -24,7 +24,8 @@ similar target name, it reports a gap instead, because the setting [`target`](#s
 
 One unit, `generate.component_models`, does all of the work:
 
-1. Read the contracts about the target and the shared library descriptions.
+1. Take the target's name and commit from the run: from its acquisition record or, without one, from its source
+   history. Then read the contracts about this target and the shared library descriptions.
 2. Find the C++ project of each contract. Components of the same build profile share one build, so they have
    to be in the same project.
 3. For each build profile, compile every file of the project to unoptimized LLVM IR with the build's own
@@ -41,6 +42,7 @@ One unit, `generate.component_models`, does all of the work:
 ```mermaid
 flowchart LR
   build["job_cpp_compiled_analysis: C++ build"] --> job["job_lean_model_generation"]
+  history["job_source_history_analysis: commit of the target"] --> job
   contracts["Component contracts"] --> job
   libraries["Shared library descriptions"] --> job
   saved["Saved earlier rounds"] --> job
@@ -553,13 +555,14 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L537) |
+| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L538) |
 
 ### Accepted input declarations
 
 | Producer | Dataset | Schema | Channel | Availability | Missing policy |
 | --- | --- | --- | --- | --- | --- |
 | `job_review_intake` | `review_intake` | `appsec-review/review-intake/1` | current_out | required | reject |
+| `job_source_history_analysis` | `history_documents` | `appsec-review/source-history-analysis/2` | current_out | required | reject |
 | `job_cpp_compiled_analysis` | `cpp_plan_and_summary` | `appsec-review/cpp-compiled-analysis/2` | current_out | required | reject |
 | `job_cpp_compiled_analysis` | `cpp_case_material` | `application/octet-stream` | current_out | optional | gap |
 
@@ -608,16 +611,21 @@ flowchart LR
   input_schema0["appsec-review/review-intake/1"]
   producer0 --> input0 --> job
   input0 -. schema .-> input_schema0
-  producer1["job_cpp_compiled_analysis"]
-  input1["cpp_plan_and_summary"]
-  input_schema1["appsec-review/cpp-compiled-analysis/2"]
+  producer1["job_source_history_analysis"]
+  input1["history_documents"]
+  input_schema1["appsec-review/source-history-analysis/2"]
   producer1 --> input1 --> job
   input1 -. schema .-> input_schema1
   producer2["job_cpp_compiled_analysis"]
-  input2["cpp_case_material"]
-  input_schema2["application/octet-stream"]
+  input2["cpp_plan_and_summary"]
+  input_schema2["appsec-review/cpp-compiled-analysis/2"]
   producer2 --> input2 --> job
   input2 -. schema .-> input_schema2
+  producer3["job_cpp_compiled_analysis"]
+  input3["cpp_case_material"]
+  input_schema3["application/octet-stream"]
+  producer3 --> input3 --> job
+  input3 -. schema .-> input_schema3
   output0["lean_component_contract"]
   output_schema0["appsec-review/lean-component-contract/1"]
   job --> output0

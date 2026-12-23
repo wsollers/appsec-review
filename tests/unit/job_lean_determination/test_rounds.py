@@ -5,9 +5,11 @@ import json
 from dataclasses import fields, replace
 from functools import cached_property
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
+from appsec_review.jobs.job_lean_determination import decide
 from appsec_review.lean.determination.acceptance import undecided
 from appsec_review.lean.determination.component import ComponentContract, Precondition
 from appsec_review.lean.determination.vocabulary import DecisionBasis, DependencyKind, UndecidedReason
@@ -57,6 +59,17 @@ def test_a_decision_is_kept_when_nothing_it_rests_on_changed(tmp_path: Path, nam
     result, old = done.results["V-1"], before.results["V-1"]
     assert (result.basis, result.previous.result, result.proof) == (DecisionBasis.CARRIED_OVER, old.ref, old.proof)
     assert (done.row().route.value, done.row().cost.wall_ms) == ("kept", 0)
+
+
+def test_a_claim_that_the_time_was_too_short_for_is_decided_in_the_next_run(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    with monkeypatch.context() as over:
+        over.setattr(decide, "time", SimpleNamespace(monotonic=lambda: float("inf")))
+        before = first(tmp_path)
+    assert before.decided == {"V-1": ("undecided", "not_reached")}
+    done = run(tmp_path, kept(before, edited(before.given.target, "unrelated")), name="run-2",
+               previous=[before.as_round()])
+    assert done.decided == REFUTED
 
 
 def test_another_checker_checks_the_old_proof_without_a_model_call(tmp_path: Path) -> None:

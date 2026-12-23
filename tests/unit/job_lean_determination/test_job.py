@@ -1,6 +1,7 @@
 """The job from published inputs to checked output: what is run for a claim, and what is decided."""
 from __future__ import annotations
 
+import hashlib
 import json
 from dataclasses import replace
 from functools import partial
@@ -206,8 +207,16 @@ def test_what_a_proof_would_have_needed_is_reported(tmp_path: Path) -> None:
 def test_when_the_time_is_over_no_claim_is_started(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(decide, "time", SimpleNamespace(monotonic=lambda: float("inf")))
     done = run(tmp_path, one())
-    assert done.decided == {"V-1": ("undecided", "resource_limit")} and not done.bench.used
+    assert done.decided == {"V-1": ("undecided", "not_reached")} and not done.bench.used
     assert done.unit["terminal_status"] == "COMPLETED_WITH_GAPS"
+
+
+def test_who_reported_a_claim_does_not_decide_when_it_is_its_turn(tmp_path: Path) -> None:
+    place = target()
+    done = run(tmp_path, Given.of(place, *(finding(place, number) for number in range(1, 7))))
+    names = [f"V-{number}" for number in range(1, 7)]
+    assert done.used("search") == sorted(names, key=lambda name: hashlib.sha256(name.encode()).digest()) != names
+    assert [row.claim.id for row in done.items.claims] == names
 
 
 # -- who sees what
