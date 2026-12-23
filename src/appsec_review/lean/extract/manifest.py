@@ -416,7 +416,8 @@ class _Outside:
         return _assumption(
             _external_id("external", symbol),
             AssumptionKind.LIBRARY_BEHAVIOR,
-            f"{symbol}, compiled as {signature}, ends the program. It never returns and never throws.",
+            f"{symbol}, compiled as {signature}, ends the program. It never returns and never throws."
+            + contracts.AT_EXIT.get(symbol, ""),
             Guarantor.LIBRARY,
             f"The code declares it as a function that does not return. {detail}",
             rows,
