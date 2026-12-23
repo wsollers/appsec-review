@@ -58,6 +58,9 @@ class FunctionFingerprint:
     function without any compiled body is named in ``external_callees`` instead.
     ``compiler_generated`` marks a function nobody wrote, such as an implicit destructor.
 
+    ``unit`` is set when the linkage name alone is ambiguous. It is a compiled file, or the header of a
+    function that every unit has its own equal copy of.
+
     ``interface_sha256`` covers the data that conditions about the function can name: the types of its
     parameters, its result and the variables that it uses, with the names and places of the members.
     Pointers count as far as what they point to. A different one does not change the function itself,

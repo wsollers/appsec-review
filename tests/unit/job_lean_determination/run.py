@@ -44,7 +44,7 @@ from appsec_review.lean.determination.facts import FactProof, FactStatement
 from appsec_review.lean.determination.finding_words import FindingWords
 from appsec_review.lean.determination.identity import Cost, SourceLocation, Tool
 from appsec_review.lean.determination.inventory import CallGraph, SnapshotInventory
-from appsec_review.lean.determination.model import ModelManifest
+from appsec_review.lean.determination.model import ModelDisagreement, ModelManifest
 from appsec_review.lean.determination.proposition import FrozenProposition
 from appsec_review.lean.determination.result import (
     Counterexample,
@@ -524,6 +524,10 @@ class Ran:
         return self._records(A.LEAN_FACT_PROOF, FactProof)
 
     @property
+    def disagreements(self) -> list[ModelDisagreement]:
+        return self._records(A.LEAN_MODEL_DISAGREEMENT, ModelDisagreement)
+
+    @property
     def facts(self) -> tuple[FactRow, ...]:
         return tuple(row for record in self._records(A.LEAN_FACT_ROUND_ITEMS, FactRoundItems) for row in record.facts)
 
@@ -585,7 +589,9 @@ class Ran:
             self.given.statements if mine else (), results, statement_checks=self.given.checks,
             fact_statements=tuple(row for row in self._records(A.LEAN_FACT_STATEMENT, FactStatement) if row.ref in named),
             fact_proofs=tuple(proofs), sources={name: data for name, data in self.sources.items() if name in used},
-            description_tests=place.documents), previous, compared=others)
+            description_tests=place.documents,
+            disagreements=tuple(row for row in self.disagreements if row.contract_id == place.component)),
+            previous, compared=others)
 
     def as_run(self) -> dict[str, Any]:
         """The same for every contract, with the record of the whole run, as arguments of the next ``run``."""

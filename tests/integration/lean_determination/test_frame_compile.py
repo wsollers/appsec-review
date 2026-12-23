@@ -125,13 +125,13 @@ theorem taken_same {x m : Mem} (h : Same x m) (g : String) (n : Int) : Same (tak
     | none => rfl
     | some o =>
       simp only [Option.map_some, bytes', object', Mem.block?, hb]
-      obtain ⟨kind, align, live, data, release⟩ := o
+      obtain ⟨kind, align, live, data, release, named⟩ := o
       cases live
       · rfl
       · have := writeAt_self n.toNat data 0
         simp only [← List.range_eq_range'] at this
         show some (Block.mk kind align true
-          (Mem.writeAt data 0 ((List.range n.toNat).map fun k => data.getD (0 + k) .undef)) release) = _
+          (Mem.writeAt data 0 ((List.range n.toNat).map fun k => data.getD (0 + k) .undef)) release named) = _
         simp only [Nat.zero_add, this]
   · rfl
 
@@ -211,18 +211,19 @@ def Good (m : Mem) (g : String) : Prop :=
   Storage.present m { name := g, align := 4, size := 4 } = true ∧ plain' m (at' g) 4 = true
 
 theorem four {m : Mem} {g : String} (h : Storage.present m { name := g, align := 4, size := 4 } = true) :
-    ∃ r b0 b1 b2 b3, m.glob.lookup g = some { kind := .global, align := 4, data := #[b0, b1, b2, b3], release := r } := by
-  obtain ⟨⟨kind, align, live, ⟨data⟩, release⟩, hb, hl, hk, ha, hz⟩ := Storage.present_iff.mp h
+    ∃ r u b0 b1 b2 b3, m.glob.lookup g =
+      some { kind := .global, align := 4, data := #[b0, b1, b2, b3], release := r, named := u } := by
+  obtain ⟨⟨kind, align, live, ⟨data⟩, release, named⟩, hb, hl, hk, ha, hz⟩ := Storage.present_iff.mp h
   dsimp only at hl ha
   have hk : kind = .global := hk
   have hz : data.length = 4 := hz
   subst hl hk ha
   match data, hz with
-  | [b0, b1, b2, b3], _ => exact ⟨release, b0, b1, b2, b3, hb⟩
+  | [b0, b1, b2, b3], _ => exact ⟨release, named, b0, b1, b2, b3, hb⟩
 
 section
-variable {m : Mem} {g : String} {r : Ptr} {b0 b1 b2 b3 : Byte}
-  (hb : m.glob.lookup g = some { kind := .global, align := 4, data := #[b0, b1, b2, b3], release := r })
+variable {m : Mem} {g : String} {r : Ptr} {u : Bool} {b0 b1 b2 b3 : Byte}
+  (hb : m.glob.lookup g = some { kind := .global, align := 4, data := #[b0, b1, b2, b3], release := r, named := u })
 include hb
 
 theorem bytes_four : bytes' m (at' g) 4 = [b0, b1, b2, b3] := by
@@ -237,7 +238,7 @@ end
 
 theorem loaded {m : Mem} {g : String} (h : Good m g) (s : Site) : loadInt 4 (at' g) 4 s m = .ok (number m g) m := by
   obtain ⟨hs, hp⟩ := h
-  obtain ⟨r, b0, b1, b2, b3, hb⟩ := four hs
+  obtain ⟨r, u, b0, b1, b2, b3, hb⟩ := four hs
   have val {b : Byte} (h : (match b with | .val _ => true | _ => false) = true) : ∃ v, b = .val v := by
     cases b <;> first | exact ⟨_, rfl⟩ | cases h
   simp only [plain', bytes_four hb, List.all_cons, List.all_nil, Bool.and_eq_true] at hp
@@ -310,9 +311,9 @@ theorem quiet_possible {m : Mem} (hg : Good m errno) :
 
 theorem stored {m : Mem} (hg : Good m errno) (s : Site) :
     ∃ t, storeInt 4 (at' errno) 0#32 4 s m = .ok () t ∧ Good t errno ∧ number t errno = 0#32 := by
-  obtain ⟨r, _, _, _, _, hb⟩ := four hg.1
+  obtain ⟨r, u, _, _, _, _, hb⟩ := four hg.1
   have hw : (m.write (.glob errno) 0 (leBytes 4 0#32)).glob.lookup errno = some
-      { kind := .global, align := 4, data := #[.val 0#8, .val 0#8, .val 0#8, .val 0#8], release := r } := by
+      { kind := .global, align := 4, data := #[.val 0#8, .val 0#8, .val 0#8, .val 0#8], release := r, named := u } := by
     rw [lookup_write, ite_eq_left rfl, hb]; rfl
   refine ⟨m.write (.glob errno) 0 (leBytes 4 0#32), ?_, ⟨present_write hg.1 errno 0 _, ?_⟩, ?_⟩
   · simp only [storeInt, writeBytes, show (leBytes 4 0#32).length = 4 from rfl, access_four hb]

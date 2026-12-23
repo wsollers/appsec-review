@@ -103,7 +103,7 @@ Which run this one continues from is a setting of
 | Artifact | Files |
 | --- | --- |
 | `lean_run_record` | `run.json`, and the documents and proof sources of the uncovered claims in `documents/` and `sources/` |
-| `lean_round_bundle` | `<contract>/bundle.json`, with its documents and proof sources in `documents/` and `sources/`. The documents include `lean_description_tests`: what the comparison found about the contract's assumptions, which it does not test again for an unchanged function. `kept_description_tests` in `bundle.json` lists records of earlier rounds, of any contract, whose contradictions still count. They stay even while no function uses the description, because a later round can use it again |
+| `lean_round_bundle` | `<contract>/bundle.json`, with its documents and proof sources in `documents/` and `sources/`. The documents include `lean_description_tests`: what the comparison found about the contract's assumptions, which it does not test again for an unchanged function. `kept_description_tests` in `bundle.json` lists records of earlier rounds, of any contract, whose contradictions still count. They stay even while no function uses the description, because a later round can use it again. The documents also include `lean_model_disagreement`: where a search showed that a model is wrong. `kept_disagreements` lists those of earlier rounds, of any contract, that no comparison has settled |
 | `lean_maintenance_round` | `<contract>.json`: what was kept or done again in that round, and what it cost |
 | `lean_next_run_settings` | `next-run.toml` |
 
@@ -221,6 +221,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 | `job_lean_fact_proof` | `lean_fact_proof_source` | `appsec-review/lean-proof-source/1` | current_out | optional | gap |
 | `job_lean_fact_proof` | `lean_fact_round_items` | `appsec-review/lean-fact-round-items/1` | current_out | optional | gap |
 | `job_lean_determination` | `lean_determination_result` | `appsec-review/lean-determination-result/1` | current_out | optional | gap |
+| `job_lean_determination` | `lean_model_disagreement` | `appsec-review/lean-model-disagreement/1` | current_out | optional | gap |
 | `job_lean_determination` | `lean_proof_source` | `appsec-review/lean-proof-source/1` | current_out | optional | gap |
 | `job_lean_determination` | `lean_determination_round_items` | `appsec-review/lean-determination-round-items/1` | current_out | optional | gap |
 
@@ -360,15 +361,20 @@ flowchart LR
   producer19 --> input19 --> job
   input19 -. schema .-> input_schema19
   producer20["job_lean_determination"]
-  input20["lean_proof_source"]
-  input_schema20["appsec-review/lean-proof-source/1"]
+  input20["lean_model_disagreement"]
+  input_schema20["appsec-review/lean-model-disagreement/1"]
   producer20 --> input20 --> job
   input20 -. schema .-> input_schema20
   producer21["job_lean_determination"]
-  input21["lean_determination_round_items"]
-  input_schema21["appsec-review/lean-determination-round-items/1"]
+  input21["lean_proof_source"]
+  input_schema21["appsec-review/lean-proof-source/1"]
   producer21 --> input21 --> job
   input21 -. schema .-> input_schema21
+  producer22["job_lean_determination"]
+  input22["lean_determination_round_items"]
+  input_schema22["appsec-review/lean-determination-round-items/1"]
+  producer22 --> input22 --> job
+  input22 -. schema .-> input_schema22
   output0["lean_maintenance_round"]
   output_schema0["appsec-review/lean-maintenance-round/1"]
   job --> output0

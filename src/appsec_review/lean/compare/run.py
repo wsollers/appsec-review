@@ -50,7 +50,7 @@ from .descriptions import (
 from .inputs import Case as Input
 from .inputs import Generator, NoGenerator
 from .judge import ATOMIC, PRINTING, Case, Run, Verdict, judge, native_kind, parse, same_outcome, visible
-from .outside_calls import NotRecorded, Outside, chosen_calls, native_outside, outside_calls, refused, wrappers
+from .outside_calls import NotRecorded, Outside, chosen_calls, native_outside, outside_calls, refused, unanswered, wrappers
 from .pointees import Pointees
 
 #: A constant or function in the text of a model. Names of other shapes are not compared by address.
@@ -223,7 +223,8 @@ class Comparison:
     failed: Counter[str] = field(default_factory=Counter)
     mismatches: list[tuple[str, str]] = field(default_factory=list)
     mismatch_count: int = 0
-    #: How often each function outside the model answered in the cases that agree.
+    #: How often each function outside the model answered in the cases that agree. One that the model can
+    #: call has a zero if it never did.
     recorded: Counter[str] = field(default_factory=Counter)
     #: The same for answers that the model chose from what an assumption allows. The function itself never ran.
     chosen: Counter[str] = field(default_factory=Counter)
@@ -282,7 +283,12 @@ class Comparison:
     @property
     def unexercised(self) -> list[str]:
         """Rules whose change went unseen because no case depended on it."""
-        return [c.name for c in self.controls if not c.differs]
+        return [c.name for c in self.controls if not c.differs and not c.unseen]
+
+    @property
+    def unjudged(self) -> list[str]:
+        """Wrong models that behaved differently, but only where the native run could not tell."""
+        return [c.name for c in self.controls if c.unseen]
 
 
 @dataclass(frozen=True)
@@ -316,6 +322,9 @@ class _Plan:
     outside: tuple[Outside, ...] = ()
     #: The functions behind pointers that end a native run, because none may call them.
     refused: frozenset[str] = frozenset()
+    #: The other functions behind pointers whose calls get no answer. They end a run only where the model
+    #: would make the call.
+    unrecorded: frozenset[str] = frozenset()
     #: By the number of a case, why the model chose no answer for its last call.
     unanswered: dict[int, str] = field(default_factory=dict)
 
@@ -440,7 +449,8 @@ class Comparer:
             variants.append((name, print_closed(library, key, table, raws[-1]) if table else raws[-1]))
         if not variants:
             variants = wrong_outcomes(t, module)[:controls]
-        return _Plan(result, t, module, cases, variants, library, raws, outside, refused(library, key))
+        return _Plan(result, t, module, cases, variants, library, raws, outside, refused(library, key),
+                     unanswered(library, key, outside))
 
     def _translated(self, key: Key) -> Translated:
         t = self.library.translated(key)
@@ -499,13 +509,16 @@ class Comparer:
         layout = project.units[unit].layout
         shims = native_shims([(t.function, layout, project.registers(unit, t.symbol)) for t in (p.translated for p in plans)])
         calls = [p.outside for p in plans]
-        scopes = [sorted({k[1] for k in p.library.closure(p.result.key)}) if p.outside else [] for p in plans]
         stopped = frozenset().union(*(p.refused for p in plans))
-        numbers = wrappers(calls, stopped)
-        recorded = {s: n for s, n in numbers.items() if s not in stopped}
+        # A function that only its own file knows cannot get a wrapper, because the compiler links its calls.
+        ends = [{name for name in p.unrecorded if project.statics.home(name)[1] == name} for p in plans]
+        scopes = [sorted({k[1] for k in p.library.closure(p.result.key)}) if p.outside or last else []
+                  for p, last in zip(plans, ends, strict=True)]
+        numbers = wrappers(calls, stopped, ends)
+        recorded = {c.symbol for row in calls for c in row} - stopped
         chosen = {c.symbol for row in calls for c in row if c.chosen}
         (folder / CALLS).write_text(
-            f"{shims}{native_outside(calls, scopes, stopped)}{native_symbols(symbols, numbers)}"
+            f"{shims}{native_outside(calls, scopes, stopped, ends)}{native_symbols(symbols, numbers)}"
             f"{variables.native_variables(state, hidden)}"
             f"const bool lx_signs = {'true' if signs else 'false'};\n")
         for file in RUNTIME:
@@ -785,14 +798,16 @@ class Comparer:
         shutil.rmtree(folder, ignore_errors=True)
         folder.mkdir(parents=True)
         start = time.monotonic()
-        self.choose(plans)
+        with self.build.one_turn():
+            self.choose(plans)
         lines = [c.line(f"{n}.{i}", n) for n, p in enumerate(plans) for i, c in enumerate(p.cases)]
         native, coverage = self.native(unit, plans, folder, lines, signs=True)
         for n, p in enumerate(plans):
             if p.chosen:
                 continue
             p.cases = [replace(c, answers=recorded(native[f"{n}.{i}"])) for i, c in enumerate(p.cases)]
-        model, rejected = self.model(plans, folder)
+        with self.build.one_turn():
+            model, rejected = self.model(plans, folder)
         seconds = (time.monotonic() - start) / len(plans)
         binaries = binary_digests(folder)
         locate, blind = self.locate(plans), (self.unwatched(plans), self.prints(plans))
@@ -836,6 +851,8 @@ class Comparer:
         unseen: set[int] = set()
         detected: dict[int, str] = {}
         counted: list[str] = []
+        answered = r.chosen if p.chosen else r.recorded
+        answered.update(dict.fromkeys([*(c.name for c in p.outside), *p.unrecorded], 0))
         for i, case in enumerate(p.cases):
             there = native.get(f"{n}.{i}", missing)
             private = frozenset(b for b, x in enumerate(case.buffers) if x.private)
@@ -880,7 +897,7 @@ class Comparer:
             # Only agreement is evidence, so no other case adds to the coverage.
             if v.result in ("value", "error"):
                 counted.append(f"{n}.{i}")
-                (r.chosen if p.chosen else r.recorded).update(c.detail.split()[0] for c in there.calls if c.answer)
+                answered.update(c.detail.split()[0] for c in there.calls if c.answer)
             for k in [k for k in range(1, len(p.variants) + 1) if k not in detected]:
                 shown = [visible(model.get(cid, missing), model.get(cid + "~")) for cid in (f"{n}.{i}.0", f"{n}.{i}.{k}")]
                 # Two models can stop at bad pointers on one line and still differ in what follows.
@@ -942,7 +959,7 @@ def describe(r: Comparison) -> dict:
         "controls": [len(r.wrong_models), sum(c.detected for c in r.wrong_models)],
         "missed": [c.name for c in r.wrong_models if not c.detected],
         "unexercised": r.unexercised,
-        "unseen": [c.name for c in r.controls if c.unseen],
+        "unseen": r.unjudged,
         "coverage": [r.covered, r.regions],
         **({"recorded": dict(sorted(r.recorded.items()))} if r.recorded else {}),
         **({"chosen": dict(sorted(r.chosen.items()))} if r.chosen else {}),

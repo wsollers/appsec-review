@@ -33,13 +33,11 @@ def end_ (t : Ptr) (s : Site) : M Ptr := do
   let p ← data t s
   ptrAdd p n.toNat s
 
-/-- `operator[]`: the position may equal the size, which names the terminator. -/
-def index (t : Ptr) (pos : BitVec 64) (s : Site) : M Ptr := do
-  let n ← size t s
-  let p ← data t s
-  let m ← M.getMem
-  if m.strict && n.toNat < pos.toNat then M.ub .libPrecondition s
-  else ptrAdd p pos.toInt s
+/-- `operator[]`: the position may equal the size, which names the terminator. The library does not
+look at the size. -/
+def index (t : Ptr) (pos : BitVec 64) (s : Site) : M Ptr :=
+  requiring (do if (← size t s).toNat < pos.toNat then M.ub .libPrecondition s)
+    (do ptrAdd (← data t s) pos.toInt s) s
 
 /-- Whether the text at `p` is kept inside the object. libstdc++ relies on its length fitting there. -/
 def isLocal (t p : Ptr) (s : Site) : M Bool :=
@@ -273,12 +271,15 @@ def ctorFill (t : Ptr) (n : BitVec 64) (c : BitVec 8) (s : Site) : M Unit := do
   bindInline t s
   constructFill t n c s
 
-/-- Move construction leaves the source empty. -/
+/-- Move construction leaves the source empty. A short text is copied together with the zero after it. That is
+always more than the text, so the library never loads a single character of it, and no check sees one that
+was never set. The zero is no part of the text and needn't be set. -/
 def ctorMove (t o : Ptr) (s : Site) : M Unit := do
   let p ← data o s
   let n ← size o s
   if ← isLocal o p s then
     let bs ← readBytes p (n.toNat + 1) 1 s
+    if (← M.getMem).strict && (bs.take n.toNat).any (· matches .undef) then M.ub .libPrecondition s
     let buf ← ptrAdd t 16 s
     storePtr t buf 8 s
     writeBytes buf 1 bs s
