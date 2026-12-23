@@ -75,7 +75,6 @@
     "camera.register_game_routes.-unnamed-.operator:173b8f3479": "this_:Ptr req:Ptr res:Ptr"
   },
   "outside": {
-    "getenv": "ptr (ptr)",
-    "atoi": "i32 (ptr)"
+    "getenv": "ptr (ptr)"
   }
 }

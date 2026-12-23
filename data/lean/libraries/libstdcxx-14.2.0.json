@@ -21,6 +21,10 @@
       "sha256": "2d67eacaf1c34dad0d25475dac84128f2d3b45ab3260bb0e9973b2d1949d7e59"
     },
     {
+      "path": "usr/include/c++/13/bits/hashtable_policy.h",
+      "sha256": "c0fcc494a20e6474d2f096c3cef0b63fec6391ff88b688b2b41e1715a131c9e7"
+    },
+    {
       "path": "usr/include/c++/13/bits/shared_ptr_atomic.h",
       "sha256": "d3809ec09a8429a18e33b59ec34f7d3304193b5cfb0aa01a697f6bc53c2dd1b1"
     },
@@ -62,6 +66,30 @@
       "documentation": "https://github.com/gcc-mirror/gcc/blob/releases/gcc-14.2.0/libstdc%2B%2B-v3/libsupc%2B%2B/hash_bytes.h, https://github.com/gcc-mirror/gcc/blob/releases/gcc-14.2.0/libstdc%2B%2B-v3/libsupc%2B%2B/hash_bytes.cc"
     },
     {
+      "entry_id": "hash-table-need-to-grow",
+      "symbols": [
+        {
+          "symbol": "_ZNKSt8__detail20_Prime_rehash_policy14_M_need_rehashEmmm",
+          "compiled": "{i8, i64} (ptr, i64, i64, i64)"
+        }
+      ],
+      "statement": "std::unordered_map and its relatives call this function before they add arg4 elements to arg3 elements in arg2 buckets. It returns two values. The first one is 1 if the container needs more buckets, and the second one is then their number, which is never 0. Otherwise both are 0. The object at arg1 is a part of the container: the greatest load factor, a float at offset 0, and the number of elements up to which the size is enough, at offset 8. The load factor has to be positive and finite. Only the number at offset 8 can change, and afterwards it can be any number. Calls with the same arguments and the same memory behind them always have the same result.",
+      "lean_expr": "returns; requires aligned(arg1, 8) ∧ plain(arg1, 4) ∧ 0 < u32(arg1) ∧ u32(arg1) < 0x7f800000 ∧ plain(arg1 + 8, 8) ∧ writable(arg1 + 8, 8); changes arg1 + 8, 8; ensures ((result.1.toNat = 0 ∧ result.2.toNat = 0) ∨ (result.1.toNat = 1 ∧ 1 ≤ result.2.toNat)) ∧ plain(arg1 + 8, 8)",
+      "documentation": "https://timsong-cpp.github.io/cppwp/n4868/unord.req, https://github.com/gcc-mirror/gcc/blob/releases/gcc-14.2.0/libstdc%2B%2B-v3/include/bits/hashtable_policy.h, https://github.com/gcc-mirror/gcc/blob/releases/gcc-14.2.0/libstdc%2B%2B-v3/src/c%2B%2B11/hashtable_c%2B%2B0x.cc"
+    },
+    {
+      "entry_id": "hash-table-next-size",
+      "symbols": [
+        {
+          "symbol": "_ZNKSt8__detail20_Prime_rehash_policy11_M_next_bktEm",
+          "compiled": "i64 (ptr, i64)"
+        }
+      ],
+      "statement": "std::unordered_map and its relatives call this function to choose their number of buckets. It returns a number of at least arg2, or the largest one that the library uses, 18446744073709551557, if arg2 is greater. It never returns 0. The object at arg1 is a part of the container: the greatest load factor, a float at offset 0, and the number of elements up to which the size is enough, at offset 8. The load factor has to be positive and finite. Only the number at offset 8 can change, and afterwards it can be any number. Calls with the same arguments and the same memory behind them always have the same result.",
+      "lean_expr": "returns; requires aligned(arg1, 8) ∧ plain(arg1, 4) ∧ 0 < u32(arg1) ∧ u32(arg1) < 0x7f800000 ∧ plain(arg1 + 8, 8) ∧ writable(arg1 + 8, 8); changes arg1 + 8, 8; ensures 1 ≤ result.toNat ∧ (arg2.toNat ≤ 18446744073709551557 → arg2.toNat ≤ result.toNat) ∧ plain(arg1 + 8, 8)",
+      "documentation": "https://timsong-cpp.github.io/cppwp/n4868/unord.req, https://github.com/gcc-mirror/gcc/blob/releases/gcc-14.2.0/libstdc%2B%2B-v3/include/bits/hashtable_policy.h, https://github.com/gcc-mirror/gcc/blob/releases/gcc-14.2.0/libstdc%2B%2B-v3/src/c%2B%2B11/hashtable_c%2B%2B0x.cc"
+    },
+    {
       "entry_id": "out-of-range-from-string",
       "symbols": [
         {
@@ -100,25 +128,6 @@
       ]
     },
     {
-      "entry_id": "runtime-error-from-text",
-      "symbols": [
-        {
-          "symbol": "_ZNSt13runtime_errorC1EPKc",
-          "compiled": "void (ptr, ptr)"
-        },
-        {
-          "symbol": "_ZNSt13runtime_errorC2EPKc",
-          "compiled": "void (ptr, ptr)"
-        }
-      ],
-      "statement": "This constructor of std::runtime_error makes the exception object in the 16 bytes at arg1 and copies the zero-terminated text at arg2 into new memory. It changes no other memory. It can throw std::bad_alloc instead. The text must not overlap the object. Both compiled forms do the same: one makes a whole object, the other the runtime_error part of a derived class.",
-      "lean_expr": "returns or throws; requires writable(arg1, 16) ∧ aligned(arg1, 8) ∧ terminated(arg2) ∧ separate(arg1, 16, arg2, strlen(arg2) + 1); changes arg1, 16; creates",
-      "documentation": "https://timsong-cpp.github.io/cppwp/n4868/runtime.error, https://github.com/gcc-mirror/gcc/blob/releases/gcc-14.2.0/libstdc%2B%2B-v3/src/c%2B%2B11/cow-stdexcept.cc",
-      "limits": [
-        "no-new-handler"
-      ]
-    },
-    {
       "entry_id": "shared-ptr-lock",
       "symbols": [
         {
@@ -149,18 +158,6 @@
       "statement": "The destructor of std::_Sp_locker releases the mutexes that its constructor has locked. Their numbers, 0 to 15, are the two bytes of the object at arg1. The functions of the library that make such an object keep it in a local variable, so it is destroyed once and still holds its mutexes then. It changes nothing that a program uses. Both compiled forms do the same.",
       "lean_expr": "returns; requires initialized(arg1, 2) ∧ u8(arg1) ≤ 15 ∧ u8(arg1 + 1) ≤ 15",
       "documentation": "https://github.com/gcc-mirror/gcc/blob/releases/gcc-14.2.0/libstdc%2B%2B-v3/include/bits/shared_ptr_atomic.h, https://github.com/gcc-mirror/gcc/blob/releases/gcc-14.2.0/libstdc%2B%2B-v3/src/c%2B%2B11/shared_ptr.cc"
-    },
-    {
-      "entry_id": "string-to-string-view",
-      "symbols": [
-        {
-          "symbol": "_ZNKSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEcvSt17basic_string_viewIcS2_EEv",
-          "compiled": "{i64, ptr} (ptr)"
-        }
-      ],
-      "statement": "This conversion makes a std::string_view of the std::string at arg1. It returns the length, which it reads at offset 8 of the string, and the pointer to the characters, which it reads at offset 0. It changes no memory. Calls with the same arguments and the same memory behind them always have the same result.",
-      "lean_expr": "returns; requires aligned(arg1, 8) ∧ initialized(arg1, 16); ensures result.1.toNat = u64(arg1 + 8) ∧ result.2 = ptr(arg1)",
-      "documentation": "https://timsong-cpp.github.io/cppwp/n4868/string.accessors, https://github.com/gcc-mirror/gcc/blob/releases/gcc-14.2.0/libstdc%2B%2B-v3/include/bits/basic_string.h"
     },
     {
       "entry_id": "system-clock-now",
