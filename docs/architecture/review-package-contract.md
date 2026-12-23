@@ -92,10 +92,12 @@ wiring, `review/units.py` also emits `test_coverage`, `profile_hotspot`, `depend
 `review/units.py::SIGNAL_CONTEXT_ROLES`, and `review-packages.schema.json` enumerates them for
 `inference_context.role`; `tests/review/test_packages.py` keeps the two in step.
 
-The `bounded_analysis` role carries conditional CBMC `review_signal` context, not another scanner
-lead. `review/bounded_analysis.py` joins a result only to its exact accepted seed observation,
+The `bounded_analysis` role carries conditional ESBMC and CBMC `review_signal` context, not another
+scanner lead. `review/bounded_analysis.py` joins a result only to its exact accepted seed observation,
 path, file hash and line span. The view retains assumptions, property/trace bounds and
-`counterexample_candidate`, `bounded_pass`, `inconclusive` or `not_attempted` judgments.
+`counterexample_candidate`, `bounded_pass`, `inconclusive` or `not_attempted` judgments. An ESBMC
+entry also names its engine, the bounds, the branches reached and the stubs; a pass carries the
+conditions under which ESBMC can miss a bug, such as an overrun from one struct member into another.
 Missing exact-seed results are gaps, never a safe verdict; this context cannot itself confirm a
 finding or satisfy an unrestricted runtime claim. On hunt partitions, unit-wide `bounded_analysis`
 entries live in `unit_context` while each partition's `coverage_gaps` carries only the

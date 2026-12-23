@@ -1,6 +1,6 @@
 """Compiler admission and bounded native CBMC JSON, independent of Docker and the runtime."""
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 import json
 from pathlib import PurePosixPath
@@ -69,6 +69,39 @@ class OutputRejected(ValueError):
     """The native output is incomplete, inconsistent or outside its declared bounds."""
 
 
+@dataclass(frozen=True, slots=True)
+class Frontend:
+    """What one model checker's C/C++ front end accepts, and how it is invoked.
+
+    ``command`` receives the source and the admitted flags. It returns the native argument vector and
+    the admitted flags the checker has no equivalent for. ``searches_forced_includes`` leaves a
+    relative ``-include`` name for the checker to look up in its working directory and include paths,
+    as a compiler does.
+    """
+
+    label: str
+    cpp_standard: re.Pattern[str]
+    cpp_standards_text: str
+    missing_cpp_standard: str | None
+    extra_flags: re.Pattern[str] | None
+    command: Callable[[str, Sequence[str]], tuple[tuple[str, ...], tuple[str, ...]]]
+    searches_forced_includes: bool = False
+
+
+CBMC_FRONTEND = Frontend(
+    label="CBMC goto-cc",
+    cpp_standard=re.compile(r"-std=(?:c|gnu)\+\+(?:98|03)"),
+    cpp_standards_text="C++98/03",
+    missing_cpp_standard=(
+        "C++ translation unit omits explicit -std=c++98/-std=c++03 and defaults to modern C++17, "
+        "which CBMC goto-cc does not support"
+    ),
+    extra_flags=None,
+    command=lambda source, admitted: (
+        ("/usr/bin/goto-cc", "-c", *admitted, source, "-o", "/scratch/unit.goto"), ()),
+)
+
+
 def compile_working_directory(row: Mapping[str, Any]) -> str:
     raw = row.get("directory", "/target/source")
     if (not isinstance(raw, str) or not raw or "\\" in raw
@@ -106,7 +139,8 @@ def _matches_selected_source(token: str, source: str, working_directory: str) ->
     return posixpath.normpath(f"{working_directory}/{token}") == source
 
 
-def compile_argv(row: Mapping[str, Any]) -> tuple[tuple[str, ...], tuple[str, ...]]:
+def _admit(row: Mapping[str, Any], frontend: Frontend) -> tuple[str, tuple[str, ...], tuple[str, ...]]:
+    """The accepted source, the flags that affect meaning, and the flags that are replaced."""
     working_directory = compile_working_directory(row)
     source_raw = row.get("file")
     if (not isinstance(source_raw, str) or "\\" in source_raw
@@ -150,7 +184,12 @@ def compile_argv(row: Mapping[str, Any]) -> tuple[tuple[str, ...], tuple[str, ..
                 raise CompileRejected(f"{value} has no operand")
             operand = arguments[position]
             position += 1
-            admitted.extend((value, operand if value in {"-D", "-U"} else _include(operand, working_directory)))
+            if value not in {"-D", "-U"}:
+                resolved = _include(operand, working_directory)
+                if not (value == "-include" and frontend.searches_forced_includes
+                        and not operand.startswith("/") and ".." not in PurePosixPath(operand).parts):
+                    operand = resolved
+            admitted.extend((value, operand))
         elif value.startswith(("-D", "-U")) and len(value) > 2:
             admitted.append(value)
         elif value.startswith("-I") and len(value) > 2:
@@ -167,12 +206,13 @@ def compile_argv(row: Mapping[str, Any]) -> tuple[tuple[str, ...], tuple[str, ..
             else:
                 std_value = "-std=" + value.split("=", 1)[1]
             if is_cpp:
-                if re.fullmatch(r"-std=(?:c|gnu)\+\+(?:98|03)", std_value):
+                if frontend.cpp_standard.fullmatch(std_value):
                     cpp_std = std_value
                     admitted.append(std_value)
                 else:
                     raise CompileRejected(
-                        f"unsupported C++ language standard for CBMC goto-cc (only C++98/03 is supported): {std_value[:160]}"
+                        f"unsupported C++ language standard for {frontend.label} "
+                        f"(only {frontend.cpp_standards_text} is supported): {std_value[:160]}"
                     )
             elif re.fullmatch(
                 r"-std=(?:c|gnu)(?:89|90|99|11|17|18|2x|23)|-std=iso9899:(?:1990|199409|1999|2011|2017|2018)",
@@ -180,19 +220,24 @@ def compile_argv(row: Mapping[str, Any]) -> tuple[tuple[str, ...], tuple[str, ..
             ):
                 admitted.append(std_value)
             else:
-                raise CompileRejected(f"unsupported C language standard for CBMC goto-cc: {std_value[:160]}")
-        elif value in _BENIGN_COMPILE_FLAGS or _BENIGN_COMPILE_PATTERN.fullmatch(value):
+                raise CompileRejected(f"unsupported C language standard for {frontend.label}: {std_value[:160]}")
+        elif (value in _BENIGN_COMPILE_FLAGS or _BENIGN_COMPILE_PATTERN.fullmatch(value)
+              or (frontend.extra_flags is not None and frontend.extra_flags.fullmatch(value))):
             admitted.append(value)
         else:
             raise CompileRejected(f"unsupported semantic compiler argument: {value[:160]}")
     if sources != 1:
         raise CompileRejected("compile command must name exactly the selected source")
-    if is_cpp and cpp_std is None:
-        raise CompileRejected(
-            "C++ translation unit omits explicit -std=c++98/-std=c++03 and defaults to modern C++17, "
-            "which CBMC goto-cc does not support"
-        )
-    return ("/usr/bin/goto-cc", "-c", *admitted, source, "-o", "/scratch/unit.goto"), tuple(replaced)
+    if is_cpp and cpp_std is None and frontend.missing_cpp_standard is not None:
+        raise CompileRejected(frontend.missing_cpp_standard)
+    return source, tuple(admitted), tuple(replaced)
+
+
+def compile_argv(row: Mapping[str, Any], *,
+                 frontend: Frontend = CBMC_FRONTEND) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    source, admitted, replaced = _admit(row, frontend)
+    argv, ignored = frontend.command(source, admitted)
+    return argv, (*replaced, *ignored)
 
 
 @dataclass(frozen=True, slots=True)
@@ -224,13 +269,15 @@ def _normalize_admitted_include(path_value: str, prefix: str, *, is_file: bool) 
     return path_value, None, False
 
 
-def preflight_compile_row(row: Mapping[str, Any], *, project_root: str = "") -> CompilePreflight:
+def preflight_compile_row(row: Mapping[str, Any], *, project_root: str = "",
+                          frontend: Frontend = CBMC_FRONTEND) -> CompilePreflight:
     working_directory = compile_working_directory(row)
-    argv, replaced = compile_argv(row)
+    source, admitted, replaced = _admit(row, frontend)
+    argv, ignored = frontend.command(source, admitted)
+    replaced = (*replaced, *ignored)
     prefix = _project_prefix(project_root)
-    rel_source = argv[-3].removeprefix("/target/source/")
+    rel_source = source.removeprefix("/target/source/")
     target_source = posixpath.normpath(f"{prefix}{rel_source}") if (prefix or rel_source) else ""
-    admitted = argv[2:-3]
     normalized: list[str] = []
     source_includes: list[str] = []
     uses_build = False

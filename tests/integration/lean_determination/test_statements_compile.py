@@ -137,6 +137,13 @@ def reader(*needs: str) -> Scene:
     return Scene.of(*needs, parameters=(("r", "reader *", "Ptr"),), result="Unit", model="Model.t.next")
 
 
+
+
+def long(start: int) -> str:
+    """A condition about as long as one may be."""
+    return " ∧ ".join(f"i32(p + {4 * number}) ≤ {number}" for number in range(start, start + 27))
+
+
 STATEMENTS = {
     "SAFE": Scene.of(*NEEDS, model="Model.t.checked").statement(NO_UB),
     "FAULTY": Scene.of(parameters=COPY, model="Model.t.unchecked").statement(NO_UB),
@@ -152,6 +159,8 @@ STATEMENTS = {
         Property(T.BOUNDED_OUTPUT, measure="allocated()", bound="100")),
     "FACTS": Scene.of(EVERY_FACT, model="Model.t.checked").statement(
         ensures(f"({EVERY_FACT}) ∨ allocated() = n.toNat")),
+    "LONG": Scene.of(*map(long, range(7)), model="Model.t.checked").statement(
+        Property(T.GUARDED_EFFECT, effect=long(0), guard=long(3))),
     "STRICT": REJECTS.statement(NO_UB),
     "THROWS": REJECTS.statement(THROWS),
     "STORED": REJECTS.statement(replace(ensures("u8(out) = old(u8(p))"), may_throw=True)),
@@ -181,6 +190,7 @@ STATEMENTS = {
     "ENDSONLY": Scene.of(parameters=COPY, model="Model.t.ends").ending("assert_failed").statement(STOPS),
 }
 VERDICTS = """
+set_option maxRecDepth 10000
 open CxxModel
 def bytes (l : List Nat) (k : Kind := .malloc) : Block :=
   { kind := k, data := (l.map fun b => Byte.val (BitVec.ofNat 8 b)).toArray }
@@ -201,6 +211,11 @@ example : ¬ SAFE.Allowed { real with strict := false } (P 0) 4#64 (P 1) 3#64 :=
 example : ¬ SAFE.Allowed real (P 0) 5#64 (P 1) 3#64 := by decide
 example : ¬ SAFE.Allowed (mem [bytes [2, 0, 7, 8], bytes [0, 0, 0] .const] tab) (P 0) 4#64 (P 1) 3#64 := by decide
 example : ¬ SAFE.Allowed (mem [bytes [2, 0, 7, 8, 9]] tab) (P 0) 4#64 (P 0 3) 2#64 := by decide
+
+-- All conditions of a long statement count.
+example : LONG.Allowed (mem [bytes (List.replicate 132 0)] tab) (P 0) 4#64 (P 0) 3#64 := by decide
+example : ¬ LONG.Allowed (mem [bytes (List.replicate 128 0 ++ [33, 0, 0, 0])] tab) (P 0) 4#64 (P 0) 3#64 := by decide
+example : ¬ LONG.Allowed (mem [bytes (List.replicate 128 0)] tab) (P 0) 4#64 (P 0) 3#64 := by decide
 
 -- A copy that is both out of bounds and overlapping is reported as out of bounds. One only overlaps.
 example : ¬ FAULTY.Holds 0 (mem [bytes [1, 2, 3, 4]]) (P 0) 4#64 (P 0 1) 4#64 := by decide

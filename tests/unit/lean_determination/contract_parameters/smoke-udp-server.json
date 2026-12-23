@@ -1,0 +1,19 @@
+{
+  "sources": ["gameserver/src/udp_server.cpp"],
+  "parameters": {
+    "(anonymous namespace)::CameraRig::CameraRig": "this_:Ptr",
+    "(anonymous namespace)::CameraRig::~CameraRig": "this_:Ptr",
+    "(anonymous namespace)::SessionState::SessionState": "this_:Ptr",
+    "(anonymous namespace)::SessionState::~SessionState": "this_:Ptr",
+    "(anonymous namespace)::StudioUdpServer::StudioUdpServer": "this_:Ptr storage_host:Ptr storage_port:Ptr",
+    "(anonymous namespace)::StudioUdpServer::~StudioUdpServer": "this_:Ptr",
+    "(anonymous namespace)::StudioUdpServer::handle_datagram": "agg_result:Ptr this_:Ptr data:Ptr len:64 peer_endpoint:Ptr",
+    "(anonymous namespace)::StudioUdpServer::ensure_session": "this_:Ptr req:Ptr sequence:32 peer_endpoint:Ptr",
+    "(anonymous namespace)::StudioUdpServer::on_client_join": "agg_result:Ptr this_:Ptr req:Ptr sequence:32 peer_endpoint:Ptr",
+    "(anonymous namespace)::StudioUdpServer::on_ticket_join": "agg_result:Ptr this_:Ptr req:Ptr sequence:32 peer_endpoint:Ptr op_name:Ptr",
+    "(anonymous namespace)::StudioUdpServer::on_state_tick": "agg_result:Ptr this_:Ptr req:Ptr sequence:32 peer_endpoint:Ptr",
+    "(anonymous namespace)::StudioUdpServer::on_camera_sync": "agg_result:Ptr this_:Ptr req:Ptr sequence:32 peer_endpoint:Ptr",
+    "(anonymous namespace)::StudioUdpServer::on_diag_console": "agg_result:Ptr this_:Ptr req:Ptr"
+  },
+  "outside": {}
+}
