@@ -96,6 +96,26 @@ def test_call_may_change_variables_and_errno_like_every_other_call() -> None:
         call(f"{text}; ensures unchanged(variable(misses), 4)")
 
 
+def _ways(text: str) -> dict[str, str]:
+    """What a stand-in has to show about how the calls can end: name to the line with the conditions."""
+    return {name: source.splitlines()[3] for name, source in read(text).possible(3)}
+
+
+def test_function_that_may_throw_has_to_be_able_to_end_either_way() -> None:
+    assert _ways("returns; alters box(arg1)") == {}
+    ways = _ways("returns or throws; alters box(arg1); ensures count(arg1) = 1; thrown box(arg1)")
+    assert set(ways) == {"Returns3", "Throws3"} and not any("count'" in row for row in ways.values())
+    # Nothing is said about the state after an exception, so nothing there can contradict itself.
+    assert set(_ways("returns or throws; makes box(arg1)")) == {"Returns3"}
+
+
+def test_a_call_need_not_return_where_the_description_rules_it_out() -> None:
+    ways = _ways("returns or throws; requires box(arg1); ensures kind(arg1) = paper; thrown kind(arg1) = wood")
+    assert "kind' mem' arg1) = " in ways["Returns3"] and "paper'" in ways["Returns3"] and "wood'" in ways["Throws3"]
+    ways = _ways("returns or throws; alters box(arg1); ensures old(kind(arg1)) = paper ∧ kind(arg1) = wood")
+    assert "paper'" in ways["Returns3"] and "wood'" not in ways["Returns3"]
+
+
 def test_text_that_only_has_to_be_there() -> None:
     call = read("returns; requires has_text(arg1) ∧ has_c_text(arg2)")
     assert show(call.covered) == "has_text(arg1) ∧ has_c_text(arg2)" and call.unclear == ()

@@ -40,6 +40,7 @@ from typing import TYPE_CHECKING
 from .expressions import (
     AFTER,
     BEFORE,
+    FACTS,
     MEM,
     RESULT,
     ExpressionError,
@@ -53,6 +54,7 @@ from .expressions import (
     lean_condition,
     parameters_of,
     pins_output,
+    reads_memory_after,
     region,
     required,
     say,
@@ -61,7 +63,7 @@ from .expressions import (
     writable,
 )
 from .frame import Code, Frame
-from .library_words import LibraryWords, Thing, number, under
+from .library_words import LibraryWords, Thing, number, renamed, under
 from .outside import BROKEN, EXT, READS_SET, Outside, Signature, clause, decidable, encoded, lean_type, only_written
 from .vocabulary import ModelErrorKind
 
@@ -275,6 +277,41 @@ class LibraryCall:
             f"    Answer{number}{on} (ext' {named} [{values}] {BEFORE})",
         )
 
+    def possible(self, number: int) -> tuple[tuple[str, str], ...]:
+        """Name and Lean text of what a stand-in has to show besides ``Outside<number>``, after ``definitions``.
+
+        A function that returns or throws meets a description that contradicts itself about the return, by never
+        returning. A statement would then hold for code that is wrong after the return. So every covered call must be
+        able to end either way, unless a condition on the call itself rules that out, such as ``old(kind(arg1)) = array``.
+        """
+        if not (self.throws or self.ends):
+            return ()
+        words = self.words
+        taken = "".join(f" ({name} : {lean_type(kind)})" for name, kind in self.signature.parameters)
+        pointer = lean_type("Ptr")
+        some = f" ∀{''.join(f' ({name} : {pointer})' for name, _ in self.some)}," if self.some else ""
+        on = f" {words.variable} {BEFORE}" + "".join(f" {name}" for name, _ in (*self.signature.parameters, *self.some))
+        value, free = ("value'", "(value' : CxxModel.Val) ") if self.signature.result != "Unit" else (".unit", "")
+        rows = []
+        for name, term, way, left, answer in (
+                ("Returns", self.ensures, "return", f"{free}({AFTER} : {MEM})", f".ok {value} {AFTER}"),
+                ("Throws", self.thrown, "throw", f"(place' : {pointer}) ({AFTER} : {MEM})", f".threw place' {AFTER}")):
+            if term is None:
+                continue
+            known = self._about_the_call(term)
+            rows.append((f"{name}{number}", (
+                f"/-- Each covered call can {way}{', if what the description says about the call itself is true' if known else ''}. -/\n"
+                f"def {name}{number} ({words.variable} : {words.module}.Meaning) : Prop :=\n"
+                f"  ∀ ({BEFORE} : {MEM}){taken}, ∃ {left},{some}\n    Covered{number}{on} →"
+                + (f" {lean_condition(both(*known))} →" if known else "") + f"\n    Answer{number}{on} ({answer})")))
+        return tuple(rows)
+
+    def _about_the_call(self, term: Term) -> tuple[Term, ...]:
+        """The parts of a condition that the call cannot influence, as conditions on the memory before it."""
+        keeps = not (self.changes or self.made or self.altered or self.ended)
+        return tuple(under(tuple(renamed(item, True) for item in given), renamed(row, True)) for given, row in _told(term)
+                     if not any(_needs_the_call(item) or reads_memory_after(item) and not keeps for item in (*given, row)))
+
     def _memory(self, creates: bool) -> str:
         """The memory before the call, with everything the call may change taken from the memory after it."""
         memory = BEFORE
@@ -404,6 +441,11 @@ def _told(term: Term, given: tuple[Term, ...] = ()) -> Iterator[tuple[tuple[Term
             yield from _told(row.args[1], (*given, *required(row.args[0])))
         else:
             yield given, row
+
+
+def _needs_the_call(term: Term) -> bool:
+    """Whether it is about the result, or compares memory before and after the call."""
+    return any(row.op == "result" or row.op == "fact" and (row.meaning or FACTS[row.name]).after_only for row in term.walk())
 
 
 def _joined(words: LibraryWords, there: Mapping[Thing, tuple[Term, ...]], kept: tuple[Term, ...],

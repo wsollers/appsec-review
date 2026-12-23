@@ -1,0 +1,3027 @@
+{
+  "schema": "appsec-review/lean-component-contract/1",
+  "contract_id": "smoke-app-camera-path",
+  "title": "Smoke C++ camera path preview (app/src/camera_path.cpp)",
+  "snapshot": {
+    "target": "appsec-review-smoke-cpp",
+    "snapshot_id": "944563fb01bcb4861e6f8dd0e39fb18a4af96bb6",
+    "content_algorithm": null,
+    "content_sha256": null,
+    "git_sha": "944563fb01bcb4861e6f8dd0e39fb18a4af96bb6"
+  },
+  "build_profile": "debug-o0",
+  "functions": [
+    {
+      "function_id": "anonymous-namespace-.DollyTrack.advance:7839601dcb",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::DollyTrack::advance",
+      "linkage_name": "_ZN12_GLOBAL__N_110DollyTrack7advanceEi",
+      "unit": "app/src/camera_path.cpp",
+      "source_path": "app/src/camera_path.cpp",
+      "start_line": 119,
+      "end_line": 122,
+      "preconditions": [
+        {
+          "precondition_id": "track-storage",
+          "statement": "this_ is live storage for one DollyTrack.",
+          "lean_expr": "writable(this_, 8) ∧ aligned(this_, 4)",
+          "assumption_ids": [
+            "track-storage"
+          ]
+        },
+        {
+          "precondition_id": "track-set",
+          "statement": "Both numbers of the track are set.",
+          "lean_expr": "initialized(this_, 8)",
+          "assumption_ids": [
+            "track-set"
+          ]
+        },
+        {
+          "precondition_id": "dolly-step",
+          "statement": "step is from -1048576 to 1048576.",
+          "lean_expr": "-1048576 ≤ step.toInt ∧ step.toInt ≤ 1048576",
+          "assumption_ids": [
+            "dolly-step"
+          ]
+        },
+        {
+          "precondition_id": "steps-so-far",
+          "statement": "At most 2047 steps have been made on this track.",
+          "lean_expr": "-2146435072 ≤ i32(this_) ∧ i32(this_) ≤ 2146435072 ∧ 0 ≤ i32(this_ + 4) ∧ i32(this_ + 4) ≤ 2146435072 ∧ i32(this_) ≤ i32(this_ + 4)",
+          "assumption_ids": [
+            "steps-so-far"
+          ],
+          "confirms_only": true
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.DollyTrack.DollyTrack:2b62511848",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::DollyTrack::DollyTrack",
+      "linkage_name": "_ZN12_GLOBAL__N_110DollyTrackC2Ev",
+      "unit": "app/src/camera_path.cpp",
+      "source_path": "app/src/camera_path.cpp",
+      "start_line": 117,
+      "end_line": 129,
+      "preconditions": [
+        {
+          "precondition_id": "track-storage",
+          "statement": "this_ is live storage for one DollyTrack.",
+          "lean_expr": "writable(this_, 8) ∧ aligned(this_, 4)",
+          "assumption_ids": [
+            "track-storage"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.PathEditor.undo:d5fd621b8d",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::PathEditor::undo",
+      "linkage_name": "_ZN12_GLOBAL__N_110PathEditor4undoEv",
+      "unit": "app/src/camera_path.cpp",
+      "source_path": "app/src/camera_path.cpp",
+      "start_line": 90,
+      "end_line": 94,
+      "preconditions": [
+        {
+          "precondition_id": "editor-storage",
+          "statement": "this_ is live storage for one PathEditor.",
+          "lean_expr": "writable(this_, 64) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "editor-storage"
+          ]
+        },
+        {
+          "precondition_id": "editor-keys",
+          "statement": "The editor holds a sound list of keys.",
+          "lean_expr": "initialized(this_, 57) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 64, ptr(this_), distance(ptr(this_), ptr(this_ + 16))))) ∧ u8(this_ + 56) ≤ 1",
+          "assumption_ids": [
+            "editor-keys"
+          ]
+        },
+        {
+          "precondition_id": "editor-previous",
+          "statement": "The editor holds a sound list of the keys before the last edit.",
+          "lean_expr": "((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ aligned(ptr(this_ + 24), 8) ∧ aligned(ptr(this_ + 24 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 64, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))))) ∧ (ptr(this_ + 24) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
+          "assumption_ids": [
+            "editor-previous"
+          ]
+        },
+        {
+          "precondition_id": "edits-so-far",
+          "statement": "At most 255 edits have been made on this editor.",
+          "lean_expr": "(ptr(this_) = null ∨ distance(ptr(this_), ptr(this_ + 8)) ≤ 2040) ∧ (ptr(this_ + 24) = null ∨ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ 2040) ∧ (u64(this_ + 48) = 0 ∨ (ptr(this_) ≠ null ∧ 8 * u64(this_ + 48) < distance(ptr(this_), ptr(this_ + 8))) ∨ (ptr(this_ + 24) ≠ null ∧ 8 * u64(this_ + 48) < distance(ptr(this_ + 24), ptr(this_ + 32)))) ∧ (u8(this_ + 56) = 1 ∨ (ptr(this_) = null ∧ ptr(this_ + 24) = null ∧ u64(this_ + 48) = 0))",
+          "assumption_ids": [
+            "edits-so-far"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "keys-in-range",
+          "statement": "The keys in both lists have times and values in range.",
+          "lean_expr": "(ptr(this_) = ptr(this_ + 8) ∨ every(i, 256, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → 0 ≤ i32(ptr(this_) + 8 * i) ∧ i32(ptr(this_) + 8 * i) ≤ 600000 ∧ -100000 ≤ i32(ptr(this_) + 8 * i + 4) ∧ i32(ptr(this_) + 8 * i + 4) ≤ 100000)) ∧ (ptr(this_ + 24) = ptr(this_ + 24 + 8) ∨ every(i, 256, 8 * i < distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) → 0 ≤ i32(ptr(this_ + 24) + 8 * i) ∧ i32(ptr(this_ + 24) + 8 * i) ≤ 600000 ∧ -100000 ≤ i32(ptr(this_ + 24) + 8 * i + 4) ∧ i32(ptr(this_ + 24) + 8 * i + 4) ≤ 100000))",
+          "assumption_ids": [
+            "keys-in-range"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "keys-in-order",
+          "statement": "The keys in both lists are in the order of their times.",
+          "lean_expr": "(ptr(this_) = ptr(this_ + 8) ∨ every(i, 255, 8 * i + 8 < distance(ptr(this_), ptr(this_ + 8)) → i32(ptr(this_) + 8 * i) ≤ i32(ptr(this_) + 8 * i + 8))) ∧ (ptr(this_ + 24) = ptr(this_ + 24 + 8) ∨ every(i, 255, 8 * i + 8 < distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) → i32(ptr(this_ + 24) + 8 * i) ≤ i32(ptr(this_ + 24) + 8 * i + 8)))",
+          "assumption_ids": [
+            "keys-in-order"
+          ],
+          "confirms_only": true
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.PathEditor.commit:c1ffc30548",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::PathEditor::commit",
+      "linkage_name": "_ZN12_GLOBAL__N_110PathEditor6commitESt6vectorINS_7PathKeyESaIS2_EE",
+      "unit": "app/src/camera_path.cpp",
+      "source_path": "app/src/camera_path.cpp",
+      "start_line": 105,
+      "end_line": 109,
+      "preconditions": [
+        {
+          "precondition_id": "editor-storage",
+          "statement": "this_ is live storage for one PathEditor.",
+          "lean_expr": "writable(this_, 64) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "editor-storage"
+          ]
+        },
+        {
+          "precondition_id": "editor-keys",
+          "statement": "The editor holds a sound list of keys.",
+          "lean_expr": "initialized(this_, 57) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 64, ptr(this_), distance(ptr(this_), ptr(this_ + 16))))) ∧ u8(this_ + 56) ≤ 1",
+          "assumption_ids": [
+            "editor-keys"
+          ]
+        },
+        {
+          "precondition_id": "editor-previous",
+          "statement": "The editor holds a sound list of the keys before the last edit.",
+          "lean_expr": "((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ aligned(ptr(this_ + 24), 8) ∧ aligned(ptr(this_ + 24 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 64, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))))) ∧ (ptr(this_ + 24) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
+          "assumption_ids": [
+            "editor-previous"
+          ]
+        },
+        {
+          "precondition_id": "edits-so-far",
+          "statement": "At most 255 edits have been made on this editor.",
+          "lean_expr": "(ptr(this_) = null ∨ distance(ptr(this_), ptr(this_ + 8)) ≤ 2040) ∧ (ptr(this_ + 24) = null ∨ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ 2040) ∧ (u64(this_ + 48) = 0 ∨ (ptr(this_) ≠ null ∧ 8 * u64(this_ + 48) < distance(ptr(this_), ptr(this_ + 8))) ∨ (ptr(this_ + 24) ≠ null ∧ 8 * u64(this_ + 48) < distance(ptr(this_ + 24), ptr(this_ + 32)))) ∧ (u8(this_ + 56) = 1 ∨ (ptr(this_) = null ∧ ptr(this_ + 24) = null ∧ u64(this_ + 48) = 0))",
+          "assumption_ids": [
+            "edits-so-far"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "keys-in-range",
+          "statement": "The keys in both lists have times and values in range.",
+          "lean_expr": "(ptr(this_) = ptr(this_ + 8) ∨ every(i, 256, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → 0 ≤ i32(ptr(this_) + 8 * i) ∧ i32(ptr(this_) + 8 * i) ≤ 600000 ∧ -100000 ≤ i32(ptr(this_) + 8 * i + 4) ∧ i32(ptr(this_) + 8 * i + 4) ≤ 100000)) ∧ (ptr(this_ + 24) = ptr(this_ + 24 + 8) ∨ every(i, 256, 8 * i < distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) → 0 ≤ i32(ptr(this_ + 24) + 8 * i) ∧ i32(ptr(this_ + 24) + 8 * i) ≤ 600000 ∧ -100000 ≤ i32(ptr(this_ + 24) + 8 * i + 4) ∧ i32(ptr(this_ + 24) + 8 * i + 4) ≤ 100000))",
+          "assumption_ids": [
+            "keys-in-range"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "keys-in-order",
+          "statement": "The keys in both lists are in the order of their times.",
+          "lean_expr": "(ptr(this_) = ptr(this_ + 8) ∨ every(i, 255, 8 * i + 8 < distance(ptr(this_), ptr(this_ + 8)) → i32(ptr(this_) + 8 * i) ≤ i32(ptr(this_) + 8 * i + 8))) ∧ (ptr(this_ + 24) = ptr(this_ + 24 + 8) ∨ every(i, 255, 8 * i + 8 < distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) → i32(ptr(this_ + 24) + 8 * i) ≤ i32(ptr(this_ + 24) + 8 * i + 8)))",
+          "assumption_ids": [
+            "keys-in-order"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "next-keys",
+          "statement": "next is a sound list of keys apart from the editor and its lists.",
+          "lean_expr": "writable(next, 24) ∧ aligned(next, 8) ∧ initialized(next, 24) ∧ separate(this_, 64, next, 24) ∧ ((ptr(next) = null ∧ ptr(next + 8) = null ∧ ptr(next + 16) = null) ∨ (from_new(ptr(next)) ∧ aligned(ptr(next), 8) ∧ aligned(ptr(next + 8), 8) ∧ 0 ≤ distance(ptr(next), ptr(next + 8)) ∧ distance(ptr(next), ptr(next + 8)) ≤ distance(ptr(next), ptr(next + 16)) ∧ plain(ptr(next), distance(ptr(next), ptr(next + 8))))) ∧ (ptr(next) = null ∨ (ptr(next) ≠ ptr(this_) ∧ ptr(next) ≠ ptr(this_ + 24)))",
+          "assumption_ids": [
+            "next-keys"
+          ]
+        },
+        {
+          "precondition_id": "next-size",
+          "statement": "next has at most 256 entries, in order and in range.",
+          "lean_expr": "(ptr(next) = null ∨ distance(ptr(next), ptr(next + 8)) ≤ 2048) ∧ (ptr(next) = ptr(next + 8) ∨ every(i, 256, 8 * i < distance(ptr(next), ptr(next + 8)) → 0 ≤ i32(ptr(next) + 8 * i) ∧ i32(ptr(next) + 8 * i) ≤ 600000 ∧ -100000 ≤ i32(ptr(next) + 8 * i + 4) ∧ i32(ptr(next) + 8 * i + 4) ≤ 100000)) ∧ (ptr(next) = ptr(next + 8) ∨ every(i, 255, 8 * i + 8 < distance(ptr(next), ptr(next + 8)) → i32(ptr(next) + 8 * i) ≤ i32(ptr(next) + 8 * i + 8)))",
+          "assumption_ids": [
+            "next-size"
+          ],
+          "confirms_only": true
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.PathEditor.insert:2a5508215a",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::PathEditor::insert",
+      "linkage_name": "_ZN12_GLOBAL__N_110PathEditor6insertERKNS_7PathKeyE",
+      "unit": "app/src/camera_path.cpp",
+      "source_path": "app/src/camera_path.cpp",
+      "start_line": 58,
+      "end_line": 70,
+      "preconditions": [
+        {
+          "precondition_id": "editor-storage",
+          "statement": "this_ is live storage for one PathEditor.",
+          "lean_expr": "writable(this_, 64) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "editor-storage"
+          ]
+        },
+        {
+          "precondition_id": "editor-keys",
+          "statement": "The editor holds a sound list of keys.",
+          "lean_expr": "initialized(this_, 57) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 64, ptr(this_), distance(ptr(this_), ptr(this_ + 16))))) ∧ u8(this_ + 56) ≤ 1",
+          "assumption_ids": [
+            "editor-keys"
+          ]
+        },
+        {
+          "precondition_id": "editor-previous",
+          "statement": "The editor holds a sound list of the keys before the last edit.",
+          "lean_expr": "((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ aligned(ptr(this_ + 24), 8) ∧ aligned(ptr(this_ + 24 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 64, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))))) ∧ (ptr(this_ + 24) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
+          "assumption_ids": [
+            "editor-previous"
+          ]
+        },
+        {
+          "precondition_id": "edits-so-far",
+          "statement": "At most 255 edits have been made on this editor.",
+          "lean_expr": "(ptr(this_) = null ∨ distance(ptr(this_), ptr(this_ + 8)) ≤ 2040) ∧ (ptr(this_ + 24) = null ∨ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ 2040) ∧ (u64(this_ + 48) = 0 ∨ (ptr(this_) ≠ null ∧ 8 * u64(this_ + 48) < distance(ptr(this_), ptr(this_ + 8))) ∨ (ptr(this_ + 24) ≠ null ∧ 8 * u64(this_ + 48) < distance(ptr(this_ + 24), ptr(this_ + 32)))) ∧ (u8(this_ + 56) = 1 ∨ (ptr(this_) = null ∧ ptr(this_ + 24) = null ∧ u64(this_ + 48) = 0))",
+          "assumption_ids": [
+            "edits-so-far"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "keys-in-range",
+          "statement": "The keys in both lists have times and values in range.",
+          "lean_expr": "(ptr(this_) = ptr(this_ + 8) ∨ every(i, 256, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → 0 ≤ i32(ptr(this_) + 8 * i) ∧ i32(ptr(this_) + 8 * i) ≤ 600000 ∧ -100000 ≤ i32(ptr(this_) + 8 * i + 4) ∧ i32(ptr(this_) + 8 * i + 4) ≤ 100000)) ∧ (ptr(this_ + 24) = ptr(this_ + 24 + 8) ∨ every(i, 256, 8 * i < distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) → 0 ≤ i32(ptr(this_ + 24) + 8 * i) ∧ i32(ptr(this_ + 24) + 8 * i) ≤ 600000 ∧ -100000 ≤ i32(ptr(this_ + 24) + 8 * i + 4) ∧ i32(ptr(this_ + 24) + 8 * i + 4) ≤ 100000))",
+          "assumption_ids": [
+            "keys-in-range"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "keys-in-order",
+          "statement": "The keys in both lists are in the order of their times.",
+          "lean_expr": "(ptr(this_) = ptr(this_ + 8) ∨ every(i, 255, 8 * i + 8 < distance(ptr(this_), ptr(this_ + 8)) → i32(ptr(this_) + 8 * i) ≤ i32(ptr(this_) + 8 * i + 8))) ∧ (ptr(this_ + 24) = ptr(this_ + 24 + 8) ∨ every(i, 255, 8 * i + 8 < distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) → i32(ptr(this_ + 24) + 8 * i) ≤ i32(ptr(this_ + 24) + 8 * i + 8)))",
+          "assumption_ids": [
+            "keys-in-order"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "new-key",
+          "statement": "key is a live PathKey with a time and a value in range, apart from the editor.",
+          "lean_expr": "readable(key, 8) ∧ aligned(key, 4) ∧ initialized(key, 8) ∧ 0 ≤ i32(key) ∧ i32(key) ≤ 600000 ∧ -100000 ≤ i32(key + 4) ∧ i32(key + 4) ≤ 100000 ∧ separate(this_, 64, key, 8)",
+          "assumption_ids": [
+            "new-key"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "request-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.PathEditor.remove:ee493d14ce",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::PathEditor::remove",
+      "linkage_name": "_ZN12_GLOBAL__N_110PathEditor6removeEv",
+      "unit": "app/src/camera_path.cpp",
+      "source_path": "app/src/camera_path.cpp",
+      "start_line": 72,
+      "end_line": 82,
+      "preconditions": [
+        {
+          "precondition_id": "editor-storage",
+          "statement": "this_ is live storage for one PathEditor.",
+          "lean_expr": "writable(this_, 64) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "editor-storage"
+          ]
+        },
+        {
+          "precondition_id": "editor-keys",
+          "statement": "The editor holds a sound list of keys.",
+          "lean_expr": "initialized(this_, 57) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 64, ptr(this_), distance(ptr(this_), ptr(this_ + 16))))) ∧ u8(this_ + 56) ≤ 1",
+          "assumption_ids": [
+            "editor-keys"
+          ]
+        },
+        {
+          "precondition_id": "editor-previous",
+          "statement": "The editor holds a sound list of the keys before the last edit.",
+          "lean_expr": "((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ aligned(ptr(this_ + 24), 8) ∧ aligned(ptr(this_ + 24 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 64, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))))) ∧ (ptr(this_ + 24) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
+          "assumption_ids": [
+            "editor-previous"
+          ]
+        },
+        {
+          "precondition_id": "edits-so-far",
+          "statement": "At most 255 edits have been made on this editor.",
+          "lean_expr": "(ptr(this_) = null ∨ distance(ptr(this_), ptr(this_ + 8)) ≤ 2040) ∧ (ptr(this_ + 24) = null ∨ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ 2040) ∧ (u64(this_ + 48) = 0 ∨ (ptr(this_) ≠ null ∧ 8 * u64(this_ + 48) < distance(ptr(this_), ptr(this_ + 8))) ∨ (ptr(this_ + 24) ≠ null ∧ 8 * u64(this_ + 48) < distance(ptr(this_ + 24), ptr(this_ + 32)))) ∧ (u8(this_ + 56) = 1 ∨ (ptr(this_) = null ∧ ptr(this_ + 24) = null ∧ u64(this_ + 48) = 0))",
+          "assumption_ids": [
+            "edits-so-far"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "keys-in-range",
+          "statement": "The keys in both lists have times and values in range.",
+          "lean_expr": "(ptr(this_) = ptr(this_ + 8) ∨ every(i, 256, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → 0 ≤ i32(ptr(this_) + 8 * i) ∧ i32(ptr(this_) + 8 * i) ≤ 600000 ∧ -100000 ≤ i32(ptr(this_) + 8 * i + 4) ∧ i32(ptr(this_) + 8 * i + 4) ≤ 100000)) ∧ (ptr(this_ + 24) = ptr(this_ + 24 + 8) ∨ every(i, 256, 8 * i < distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) → 0 ≤ i32(ptr(this_ + 24) + 8 * i) ∧ i32(ptr(this_ + 24) + 8 * i) ≤ 600000 ∧ -100000 ≤ i32(ptr(this_ + 24) + 8 * i + 4) ∧ i32(ptr(this_ + 24) + 8 * i + 4) ≤ 100000))",
+          "assumption_ids": [
+            "keys-in-range"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "keys-in-order",
+          "statement": "The keys in both lists are in the order of their times.",
+          "lean_expr": "(ptr(this_) = ptr(this_ + 8) ∨ every(i, 255, 8 * i + 8 < distance(ptr(this_), ptr(this_ + 8)) → i32(ptr(this_) + 8 * i) ≤ i32(ptr(this_) + 8 * i + 8))) ∧ (ptr(this_ + 24) = ptr(this_ + 24 + 8) ∨ every(i, 255, 8 * i + 8 < distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) → i32(ptr(this_ + 24) + 8 * i) ≤ i32(ptr(this_ + 24) + 8 * i + 8)))",
+          "assumption_ids": [
+            "keys-in-order"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "request-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.PathEditor.select:95b82369cd",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::PathEditor::select",
+      "linkage_name": "_ZN12_GLOBAL__N_110PathEditor6selectEm",
+      "unit": "app/src/camera_path.cpp",
+      "source_path": "app/src/camera_path.cpp",
+      "start_line": 84,
+      "end_line": 88,
+      "preconditions": [
+        {
+          "precondition_id": "editor-storage",
+          "statement": "this_ is live storage for one PathEditor.",
+          "lean_expr": "writable(this_, 64) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "editor-storage"
+          ]
+        },
+        {
+          "precondition_id": "editor-keys",
+          "statement": "The editor holds a sound list of keys.",
+          "lean_expr": "initialized(this_, 57) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 64, ptr(this_), distance(ptr(this_), ptr(this_ + 16))))) ∧ u8(this_ + 56) ≤ 1",
+          "assumption_ids": [
+            "editor-keys"
+          ]
+        },
+        {
+          "precondition_id": "editor-previous",
+          "statement": "The editor holds a sound list of the keys before the last edit.",
+          "lean_expr": "((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ aligned(ptr(this_ + 24), 8) ∧ aligned(ptr(this_ + 24 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 64, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))))) ∧ (ptr(this_ + 24) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
+          "assumption_ids": [
+            "editor-previous"
+          ]
+        },
+        {
+          "precondition_id": "edits-so-far",
+          "statement": "At most 255 edits have been made on this editor.",
+          "lean_expr": "(ptr(this_) = null ∨ distance(ptr(this_), ptr(this_ + 8)) ≤ 2040) ∧ (ptr(this_ + 24) = null ∨ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ 2040) ∧ (u64(this_ + 48) = 0 ∨ (ptr(this_) ≠ null ∧ 8 * u64(this_ + 48) < distance(ptr(this_), ptr(this_ + 8))) ∨ (ptr(this_ + 24) ≠ null ∧ 8 * u64(this_ + 48) < distance(ptr(this_ + 24), ptr(this_ + 32)))) ∧ (u8(this_ + 56) = 1 ∨ (ptr(this_) = null ∧ ptr(this_ + 24) = null ∧ u64(this_ + 48) = 0))",
+          "assumption_ids": [
+            "edits-so-far"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "keys-in-range",
+          "statement": "The keys in both lists have times and values in range.",
+          "lean_expr": "(ptr(this_) = ptr(this_ + 8) ∨ every(i, 256, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → 0 ≤ i32(ptr(this_) + 8 * i) ∧ i32(ptr(this_) + 8 * i) ≤ 600000 ∧ -100000 ≤ i32(ptr(this_) + 8 * i + 4) ∧ i32(ptr(this_) + 8 * i + 4) ≤ 100000)) ∧ (ptr(this_ + 24) = ptr(this_ + 24 + 8) ∨ every(i, 256, 8 * i < distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) → 0 ≤ i32(ptr(this_ + 24) + 8 * i) ∧ i32(ptr(this_ + 24) + 8 * i) ≤ 600000 ∧ -100000 ≤ i32(ptr(this_ + 24) + 8 * i + 4) ∧ i32(ptr(this_ + 24) + 8 * i + 4) ≤ 100000))",
+          "assumption_ids": [
+            "keys-in-range"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "keys-in-order",
+          "statement": "The keys in both lists are in the order of their times.",
+          "lean_expr": "(ptr(this_) = ptr(this_ + 8) ∨ every(i, 255, 8 * i + 8 < distance(ptr(this_), ptr(this_ + 8)) → i32(ptr(this_) + 8 * i) ≤ i32(ptr(this_) + 8 * i + 8))) ∧ (ptr(this_ + 24) = ptr(this_ + 24 + 8) ∨ every(i, 255, 8 * i + 8 < distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) → i32(ptr(this_ + 24) + 8 * i) ≤ i32(ptr(this_ + 24) + 8 * i + 8)))",
+          "assumption_ids": [
+            "keys-in-order"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "selected-index",
+          "statement": "index is at most 100000.",
+          "lean_expr": "0 ≤ index.toNat ∧ index.toNat ≤ 100000",
+          "assumption_ids": [
+            "selected-index"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.PathEditor.PathEditor:3afbc0b511",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::PathEditor::PathEditor",
+      "linkage_name": "_ZN12_GLOBAL__N_110PathEditorC2Ev",
+      "unit": "app/src/camera_path.cpp",
+      "source_path": "app/src/camera_path.cpp",
+      "start_line": 56,
+      "end_line": 114,
+      "preconditions": [
+        {
+          "precondition_id": "editor-storage",
+          "statement": "this_ is live storage for one PathEditor.",
+          "lean_expr": "writable(this_, 64) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "editor-storage"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.PathEditor.-PathEditor:584a342559",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::PathEditor::~PathEditor",
+      "linkage_name": "_ZN12_GLOBAL__N_110PathEditorD2Ev",
+      "unit": "app/src/camera_path.cpp",
+      "source_path": "app/src/camera_path.cpp",
+      "start_line": 56,
+      "end_line": 56,
+      "preconditions": [
+        {
+          "precondition_id": "editor-storage",
+          "statement": "this_ is live storage for one PathEditor.",
+          "lean_expr": "writable(this_, 64) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "editor-storage"
+          ]
+        },
+        {
+          "precondition_id": "editor-keys",
+          "statement": "The editor holds a sound list of keys.",
+          "lean_expr": "initialized(this_, 57) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 64, ptr(this_), distance(ptr(this_), ptr(this_ + 16))))) ∧ u8(this_ + 56) ≤ 1",
+          "assumption_ids": [
+            "editor-keys"
+          ]
+        },
+        {
+          "precondition_id": "editor-previous",
+          "statement": "The editor holds a sound list of the keys before the last edit.",
+          "lean_expr": "((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ aligned(ptr(this_ + 24), 8) ∧ aligned(ptr(this_ + 24 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 64, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))))) ∧ (ptr(this_ + 24) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
+          "assumption_ids": [
+            "editor-previous"
+          ]
+        },
+        {
+          "precondition_id": "edits-done",
+          "statement": "At most 256 edits have been made on this editor.",
+          "lean_expr": "(ptr(this_) = null ∨ distance(ptr(this_), ptr(this_ + 8)) ≤ 2048) ∧ (ptr(this_ + 24) = null ∨ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ 2048) ∧ (u64(this_ + 48) = 0 ∨ (ptr(this_) ≠ null ∧ 8 * u64(this_ + 48) < distance(ptr(this_), ptr(this_ + 8))) ∨ (ptr(this_ + 24) ≠ null ∧ 8 * u64(this_ + 48) < distance(ptr(this_ + 24), ptr(this_ + 32)))) ∧ (u8(this_ + 56) = 1 ∨ (ptr(this_) = null ∧ ptr(this_ + 24) = null ∧ u64(this_ + 48) = 0))",
+          "assumption_ids": [
+            "edits-done"
+          ],
+          "confirms_only": true
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.PathTiming.PathTiming:0c3cecb2d8",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::PathTiming::PathTiming",
+      "linkage_name": "_ZN12_GLOBAL__N_110PathTimingC2Ev",
+      "unit": "app/src/camera_path.cpp",
+      "source_path": "app/src/camera_path.cpp",
+      "start_line": 20,
+      "end_line": 22,
+      "preconditions": [
+        {
+          "precondition_id": "new-timing",
+          "statement": "this_ has aligned storage for one PathTiming.",
+          "lean_expr": "writable(this_, 8) ∧ aligned(this_, 4)",
+          "assumption_ids": [
+            "new-timing"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.frames_for:2de6b2fbb6",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::frames_for",
+      "linkage_name": "_ZN12_GLOBAL__N_110frames_forEii",
+      "unit": "app/src/camera_path.cpp",
+      "source_path": "app/src/camera_path.cpp",
+      "start_line": 25,
+      "end_line": 26,
+      "preconditions": [
+        {
+          "precondition_id": "frame-inputs",
+          "statement": "The time is from 0 to 600000 ms and the frame rate from 1 to 240.",
+          "lean_expr": "0 ≤ duration_ms.toInt ∧ duration_ms.toInt ≤ 600000 ∧ 1 ≤ fps.toInt ∧ fps.toInt ≤ 240",
+          "assumption_ids": [
+            "frame-inputs"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.put_symbol:fdbbe15135",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::put_symbol",
+      "linkage_name": "_ZN12_GLOBAL__N_110put_symbolERNS_9ShareCodeEji",
+      "unit": "app/src/camera_path.cpp",
+      "source_path": "app/src/camera_path.cpp",
+      "start_line": 142,
+      "end_line": 146,
+      "preconditions": [
+        {
+          "precondition_id": "code-storage",
+          "statement": "code has aligned storage for one ShareCode.",
+          "lean_expr": "writable(code, 48) ∧ aligned(code, 8)",
+          "assumption_ids": [
+            "code-storage"
+          ]
+        },
+        {
+          "precondition_id": "code-length-set",
+          "statement": "The length of the code is set.",
+          "lean_expr": "initialized(code, 8)",
+          "assumption_ids": [
+            "code-length-set"
+          ]
+        },
+        {
+          "precondition_id": "symbol-inputs",
+          "statement": "position is at most 25 and symbol at most 1048560.",
+          "lean_expr": "0 ≤ position.toInt ∧ position.toInt ≤ 25 ∧ symbol.toNat ≤ 1048560",
+          "assumption_ids": [
+            "symbol-inputs"
+          ]
+        },
+        {
+          "precondition_id": "symbols-so-far",
+          "statement": "The code holds the symbols before this position and their dashes.",
+          "lean_expr": "(position.toNat = 0 ∧ u64(code) = 0) ∨ (4 * (u64(code) - position.toNat) < position.toNat ∧ position.toNat ≤ 4 * (u64(code) - position.toNat) + 4)",
+          "assumption_ids": [
+            "symbols-so-far"
+          ],
+          "confirms_only": true
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.plan_timing:9c5afb3c24",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::plan_timing",
+      "linkage_name": "_ZN12_GLOBAL__N_111plan_timingEiiiRNS_10PathTimingE",
+      "unit": "app/src/camera_path.cpp",
+      "source_path": "app/src/camera_path.cpp",
+      "start_line": 29,
+      "end_line": 34,
+      "preconditions": [
+        {
+          "precondition_id": "path-numbers",
+          "statement": "The times and the frame rate are in their ranges.",
+          "lean_expr": "1 ≤ duration_ms.toInt ∧ duration_ms.toInt ≤ 600000 ∧ 0 ≤ lead_in_ms.toInt ∧ lead_in_ms.toInt ≤ 600000 ∧ 1 ≤ fps.toInt ∧ fps.toInt ≤ 240",
+          "assumption_ids": [
+            "path-numbers"
+          ]
+        },
+        {
+          "precondition_id": "timing-storage",
+          "statement": "timing has aligned storage for one PathTiming.",
+          "lean_expr": "writable(timing, 8) ∧ aligned(timing, 4)",
+          "assumption_ids": [
+            "timing-storage"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.encode_share:a0e152c991",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::encode_share",
+      "linkage_name": "_ZN12_GLOBAL__N_112encode_shareERKSt6vectorIhSaIhEERNS_9ShareCodeE",
+      "unit": "app/src/camera_path.cpp",
+      "source_path": "app/src/camera_path.cpp",
+      "start_line": 148,
+      "end_line": 166,
+      "preconditions": [
+        {
+          "precondition_id": "code-storage",
+          "statement": "code has aligned storage for one ShareCode.",
+          "lean_expr": "writable(code, 48) ∧ aligned(code, 8)",
+          "assumption_ids": [
+            "code-storage"
+          ]
+        },
+        {
+          "precondition_id": "seed-bytes",
+          "statement": "seed is a live std::vector with 1 to 1572864 bytes, apart from code.",
+          "lean_expr": "readable(seed, 24) ∧ aligned(seed, 8) ∧ initialized(seed, 24) ∧ 1 ≤ distance(ptr(seed), ptr(seed + 8)) ∧ distance(ptr(seed), ptr(seed + 8)) ≤ 1572864 ∧ plain(ptr(seed), distance(ptr(seed), ptr(seed + 8))) ∧ separate(code, 48, seed, 24) ∧ separate(code, 48, ptr(seed), distance(ptr(seed), ptr(seed + 8)))",
+          "assumption_ids": [
+            "seed-bytes"
+          ]
+        },
+        {
+          "precondition_id": "new-code",
+          "statement": "code is as its constructor made it.",
+          "lean_expr": "initialized(code, 8) ∧ u64(code) = 0 ∧ initialized(code + 40, 1) ∧ u8(code + 40) = 0",
+          "assumption_ids": [
+            "new-code"
+          ],
+          "confirms_only": true
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.seed_from_hex:067153e93f",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::seed_from_hex",
+      "linkage_name": "_ZN12_GLOBAL__N_113seed_from_hexERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+      "unit": "app/src/camera_path.cpp",
+      "source_path": "app/src/camera_path.cpp",
+      "start_line": 175,
+      "end_line": 185,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one std::vector.",
+          "lean_expr": "writable(agg_result, 24) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "vector-result"
+          ]
+        },
+        {
+          "precondition_id": "seed-text",
+          "statement": "text is a live std::string of 1 byte to 3 MiB, apart from the result.",
+          "lean_expr": "aligned(text, 8) ∧ u64(text + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(text), u64(text + 8) + 1) ∧ 1 ≤ u64(text + 8) ∧ u64(text + 8) ≤ 0x300000 ∧ separate(agg_result, 24, text, 32) ∧ separate(agg_result, 24, ptr(text), u64(text + 8) + 1)",
+          "assumption_ids": [
+            "seed-text"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "request-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.ease_per_frame:3ecae5f814",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::ease_per_frame",
+      "linkage_name": "_ZN12_GLOBAL__N_114ease_per_frameERKNS_10PathTimingEi",
+      "unit": "app/src/camera_path.cpp",
+      "source_path": "app/src/camera_path.cpp",
+      "start_line": 36,
+      "end_line": 37,
+      "preconditions": [
+        {
+          "precondition_id": "planned-timing",
+          "statement": "timing holds the frames of a planned path, and range is within its limits.",
+          "lean_expr": "readable(timing, 8) ∧ aligned(timing, 4) ∧ initialized(timing, 8) ∧ 0 ≤ i32(timing) ∧ i32(timing) ≤ 144000 ∧ 0 ≤ i32(timing + 4) ∧ i32(timing + 4) ≤ 144000 ∧ i32(timing) + i32(timing + 4) ≤ 144000 ∧ -100000 ≤ range.toInt ∧ range.toInt ≤ 100000",
+          "assumption_ids": [
+            "planned-timing"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.path_positions:1b703f22ec",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::path_positions",
+      "linkage_name": "_ZN12_GLOBAL__N_114path_positionsERKNS_10PathTimingEi",
+      "unit": "app/src/camera_path.cpp",
+      "source_path": "app/src/camera_path.cpp",
+      "start_line": 40,
+      "end_line": 49,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one std::vector.",
+          "lean_expr": "writable(agg_result, 24) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "vector-result"
+          ]
+        },
+        {
+          "precondition_id": "planned-timing",
+          "statement": "timing holds the frames of a planned path, and range is within its limits.",
+          "lean_expr": "readable(timing, 8) ∧ aligned(timing, 4) ∧ initialized(timing, 8) ∧ 0 ≤ i32(timing) ∧ i32(timing) ≤ 144000 ∧ 0 ≤ i32(timing + 4) ∧ i32(timing + 4) ≤ 144000 ∧ i32(timing) + i32(timing + 4) ≤ 144000 ∧ -100000 ≤ range.toInt ∧ range.toInt ≤ 100000",
+          "assumption_ids": [
+            "planned-timing"
+          ]
+        },
+        {
+          "precondition_id": "timing-apart",
+          "statement": "timing does not overlap the result.",
+          "lean_expr": "separate(agg_result, 24, timing, 8)",
+          "assumption_ids": [
+            "timing-apart"
+          ]
+        },
+        {
+          "precondition_id": "memory",
+          "statement": "Every request for memory succeeds.",
+          "lean_expr": "allocations_succeed",
+          "assumption_ids": [
+            "request-memory"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.PathKey.PathKey:b357aae421",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::PathKey::PathKey",
+      "linkage_name": "_ZN12_GLOBAL__N_17PathKeyC2Ev",
+      "unit": "app/src/camera_path.cpp",
+      "source_path": "app/src/camera_path.cpp",
+      "start_line": 51,
+      "end_line": 53,
+      "preconditions": [
+        {
+          "precondition_id": "new-path-key",
+          "statement": "this_ has aligned storage for one PathKey.",
+          "lean_expr": "writable(this_, 8) ∧ aligned(this_, 4)",
+          "assumption_ids": [
+            "new-path-key"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.key_json:38b3cf44de",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::key_json",
+      "linkage_name": "_ZN12_GLOBAL__N_18key_jsonERKNS_7PathKeyE",
+      "unit": "app/src/camera_path.cpp",
+      "source_path": "app/src/camera_path.cpp",
+      "start_line": 187,
+      "end_line": 189,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one JSON value.",
+          "lean_expr": "writable(agg_result, 136) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "json-result"
+          ]
+        },
+        {
+          "precondition_id": "key-to-show",
+          "statement": "key is a live PathKey apart from the result.",
+          "lean_expr": "readable(key, 8) ∧ aligned(key, 4) ∧ initialized(key, 8) ∧ separate(agg_result, 136, key, 8)",
+          "assumption_ids": [
+            "key-to-show"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.put_char:93dcc24944",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::put_char",
+      "linkage_name": "_ZN12_GLOBAL__N_18put_charERNS_9ShareCodeEc",
+      "unit": "app/src/camera_path.cpp",
+      "source_path": "app/src/camera_path.cpp",
+      "start_line": 138,
+      "end_line": 140,
+      "preconditions": [
+        {
+          "precondition_id": "code-storage",
+          "statement": "code has aligned storage for one ShareCode.",
+          "lean_expr": "writable(code, 48) ∧ aligned(code, 8)",
+          "assumption_ids": [
+            "code-storage"
+          ]
+        },
+        {
+          "precondition_id": "code-length-set",
+          "statement": "The length of the code is set.",
+          "lean_expr": "initialized(code, 8)",
+          "assumption_ids": [
+            "code-length-set"
+          ]
+        },
+        {
+          "precondition_id": "code-characters",
+          "statement": "value is a character of a share code or a zero byte.",
+          "lean_expr": "(value.toNat = 0 ∨ value.toNat = 45 ∨ (50 ≤ value.toNat ∧ value.toNat ≤ 57) ∨ (65 ≤ value.toNat ∧ value.toNat ≤ 90))",
+          "assumption_ids": [
+            "code-characters"
+          ]
+        },
+        {
+          "precondition_id": "characters-so-far",
+          "statement": "At most 32 characters have been written.",
+          "lean_expr": "u64(code) ≤ 32",
+          "assumption_ids": [
+            "characters-so-far"
+          ],
+          "confirms_only": true
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.ShareCode.ShareCode:bbe8496689",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::ShareCode::ShareCode",
+      "linkage_name": "_ZN12_GLOBAL__N_19ShareCodeC2Ev",
+      "unit": "app/src/camera_path.cpp",
+      "source_path": "app/src/camera_path.cpp",
+      "start_line": 132,
+      "end_line": 135,
+      "preconditions": [
+        {
+          "precondition_id": "new-share-code",
+          "statement": "this_ has aligned storage for one ShareCode.",
+          "lean_expr": "writable(this_, 48) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "new-share-code"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.edit_keys:9ed747212b",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::edit_keys",
+      "linkage_name": "_ZN12_GLOBAL__N_19edit_keysERKN8nlohmann4jsonE",
+      "unit": "app/src/camera_path.cpp",
+      "source_path": "app/src/camera_path.cpp",
+      "start_line": 191,
+      "end_line": 220,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one JSON value.",
+          "lean_expr": "writable(agg_result, 136) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "json-result"
+          ]
+        },
+        {
+          "precondition_id": "edit-list",
+          "statement": "edits is a live JSON array of 1 to 256 entries apart from the result.",
+          "lean_expr": "readable(edits, 136) ∧ aligned(edits, 8) ∧ initialized(edits, 4) ∧ initialized(edits + 8, 24) ∧ u32(edits) = 2 ∧ 136 ≤ distance(ptr(edits + 64), ptr(edits + 72)) ∧ distance(ptr(edits + 64), ptr(edits + 72)) ≤ 34816 ∧ separate(agg_result, 136, edits, 136)",
+          "assumption_ids": [
+            "edit-list"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.hex_digit:ee3717fb1e",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::hex_digit",
+      "linkage_name": "_ZN12_GLOBAL__N_19hex_digitEc",
+      "unit": "app/src/camera_path.cpp",
+      "source_path": "app/src/camera_path.cpp",
+      "start_line": 168,
+      "end_line": 173,
+      "preconditions": []
+    },
+    {
+      "function_id": "anonymous-namespace-.run_dolly:2f7274d1eb",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::run_dolly",
+      "linkage_name": "_ZN12_GLOBAL__N_19run_dollyERKN8nlohmann4jsonE",
+      "unit": "app/src/camera_path.cpp",
+      "source_path": "app/src/camera_path.cpp",
+      "start_line": 222,
+      "end_line": 228,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one JSON value.",
+          "lean_expr": "writable(agg_result, 136) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "json-result"
+          ]
+        },
+        {
+          "precondition_id": "step-list",
+          "statement": "steps is a live JSON array of 1 to 2048 entries apart from the result.",
+          "lean_expr": "readable(steps, 136) ∧ aligned(steps, 8) ∧ initialized(steps, 4) ∧ initialized(steps + 8, 24) ∧ u32(steps) = 2 ∧ 136 ≤ distance(ptr(steps + 64), ptr(steps + 72)) ∧ distance(ptr(steps + 64), ptr(steps + 72)) ≤ 278528 ∧ separate(agg_result, 136, steps, 136)",
+          "assumption_ids": [
+            "step-list"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.preview_camera_path:d103f6718c",
+      "role": "entry",
+      "qualified_name": "camera::preview_camera_path",
+      "linkage_name": "_ZN6camera19preview_camera_pathERKN8nlohmann4jsonE",
+      "source_path": "app/src/camera_path.cpp",
+      "start_line": 234,
+      "end_line": 263,
+      "preconditions": [
+        {
+          "precondition_id": "result-storage",
+          "statement": "The result has aligned storage for one JSON value.",
+          "lean_expr": "writable(agg_result, 136) ∧ aligned(agg_result, 8)",
+          "assumption_ids": [
+            "json-result"
+          ]
+        },
+        {
+          "precondition_id": "body-object",
+          "statement": "body is a live JSON object apart from the result.",
+          "lean_expr": "readable(body, 136) ∧ aligned(body, 8) ∧ initialized(body, 4) ∧ initialized(body + 8, 24) ∧ u32(body) = 1 ∧ separate(agg_result, 136, body, 136)",
+          "assumption_ids": [
+            "path-body"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.DollyTrack.offset:6ed011375a",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::DollyTrack::offset",
+      "linkage_name": "_ZNK12_GLOBAL__N_110DollyTrack6offsetEv",
+      "unit": "app/src/camera_path.cpp",
+      "source_path": "app/src/camera_path.cpp",
+      "start_line": 124,
+      "end_line": 124,
+      "preconditions": [
+        {
+          "precondition_id": "track-storage",
+          "statement": "this_ is live storage for one DollyTrack.",
+          "lean_expr": "writable(this_, 8) ∧ aligned(this_, 4)",
+          "assumption_ids": [
+            "track-storage"
+          ]
+        },
+        {
+          "precondition_id": "track-set",
+          "statement": "Both numbers of the track are set.",
+          "lean_expr": "initialized(this_, 8)",
+          "assumption_ids": [
+            "track-set"
+          ]
+        },
+        {
+          "precondition_id": "steps-done",
+          "statement": "furthest_ is the largest offset so far.",
+          "lean_expr": "0 ≤ i32(this_ + 4) ∧ i32(this_) ≤ i32(this_ + 4)",
+          "assumption_ids": [
+            "steps-done"
+          ],
+          "confirms_only": true
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.DollyTrack.furthest:d595c2f59f",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::DollyTrack::furthest",
+      "linkage_name": "_ZNK12_GLOBAL__N_110DollyTrack8furthestEv",
+      "unit": "app/src/camera_path.cpp",
+      "source_path": "app/src/camera_path.cpp",
+      "start_line": 125,
+      "end_line": 125,
+      "preconditions": [
+        {
+          "precondition_id": "track-storage",
+          "statement": "this_ is live storage for one DollyTrack.",
+          "lean_expr": "writable(this_, 8) ∧ aligned(this_, 4)",
+          "assumption_ids": [
+            "track-storage"
+          ]
+        },
+        {
+          "precondition_id": "track-set",
+          "statement": "Both numbers of the track are set.",
+          "lean_expr": "initialized(this_, 8)",
+          "assumption_ids": [
+            "track-set"
+          ]
+        },
+        {
+          "precondition_id": "steps-done",
+          "statement": "furthest_ is the largest offset so far.",
+          "lean_expr": "0 ≤ i32(this_ + 4) ∧ i32(this_) ≤ i32(this_ + 4)",
+          "assumption_ids": [
+            "steps-done"
+          ],
+          "confirms_only": true
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.PathEditor.keys:34f148f084",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::PathEditor::keys",
+      "linkage_name": "_ZNK12_GLOBAL__N_110PathEditor4keysEv",
+      "unit": "app/src/camera_path.cpp",
+      "source_path": "app/src/camera_path.cpp",
+      "start_line": 102,
+      "end_line": 102,
+      "preconditions": [
+        {
+          "precondition_id": "editor-storage",
+          "statement": "this_ is live storage for one PathEditor.",
+          "lean_expr": "writable(this_, 64) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "editor-storage"
+          ]
+        },
+        {
+          "precondition_id": "editor-keys",
+          "statement": "The editor holds a sound list of keys.",
+          "lean_expr": "initialized(this_, 57) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 64, ptr(this_), distance(ptr(this_), ptr(this_ + 16))))) ∧ u8(this_ + 56) ≤ 1",
+          "assumption_ids": [
+            "editor-keys"
+          ]
+        },
+        {
+          "precondition_id": "editor-previous",
+          "statement": "The editor holds a sound list of the keys before the last edit.",
+          "lean_expr": "((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ aligned(ptr(this_ + 24), 8) ∧ aligned(ptr(this_ + 24 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 64, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))))) ∧ (ptr(this_ + 24) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
+          "assumption_ids": [
+            "editor-previous"
+          ]
+        },
+        {
+          "precondition_id": "edits-done",
+          "statement": "At most 256 edits have been made on this editor.",
+          "lean_expr": "(ptr(this_) = null ∨ distance(ptr(this_), ptr(this_ + 8)) ≤ 2048) ∧ (ptr(this_ + 24) = null ∨ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ 2048) ∧ (u64(this_ + 48) = 0 ∨ (ptr(this_) ≠ null ∧ 8 * u64(this_ + 48) < distance(ptr(this_), ptr(this_ + 8))) ∨ (ptr(this_ + 24) ≠ null ∧ 8 * u64(this_ + 48) < distance(ptr(this_ + 24), ptr(this_ + 32)))) ∧ (u8(this_ + 56) = 1 ∨ (ptr(this_) = null ∧ ptr(this_ + 24) = null ∧ u64(this_ + 48) = 0))",
+          "assumption_ids": [
+            "edits-done"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "keys-in-range",
+          "statement": "The keys in both lists have times and values in range.",
+          "lean_expr": "(ptr(this_) = ptr(this_ + 8) ∨ every(i, 256, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → 0 ≤ i32(ptr(this_) + 8 * i) ∧ i32(ptr(this_) + 8 * i) ≤ 600000 ∧ -100000 ≤ i32(ptr(this_) + 8 * i + 4) ∧ i32(ptr(this_) + 8 * i + 4) ≤ 100000)) ∧ (ptr(this_ + 24) = ptr(this_ + 24 + 8) ∨ every(i, 256, 8 * i < distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) → 0 ≤ i32(ptr(this_ + 24) + 8 * i) ∧ i32(ptr(this_ + 24) + 8 * i) ≤ 600000 ∧ -100000 ≤ i32(ptr(this_ + 24) + 8 * i + 4) ∧ i32(ptr(this_ + 24) + 8 * i + 4) ≤ 100000))",
+          "assumption_ids": [
+            "keys-in-range"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "keys-in-order",
+          "statement": "The keys in both lists are in the order of their times.",
+          "lean_expr": "(ptr(this_) = ptr(this_ + 8) ∨ every(i, 255, 8 * i + 8 < distance(ptr(this_), ptr(this_ + 8)) → i32(ptr(this_) + 8 * i) ≤ i32(ptr(this_) + 8 * i + 8))) ∧ (ptr(this_ + 24) = ptr(this_ + 24 + 8) ∨ every(i, 255, 8 * i + 8 < distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) → i32(ptr(this_ + 24) + 8 * i) ≤ i32(ptr(this_ + 24) + 8 * i + 8)))",
+          "assumption_ids": [
+            "keys-in-order"
+          ],
+          "confirms_only": true
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.PathEditor.selected:e0a6846549",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::PathEditor::selected",
+      "linkage_name": "_ZNK12_GLOBAL__N_110PathEditor8selectedERNS_7PathKeyE",
+      "unit": "app/src/camera_path.cpp",
+      "source_path": "app/src/camera_path.cpp",
+      "start_line": 96,
+      "end_line": 100,
+      "preconditions": [
+        {
+          "precondition_id": "editor-storage",
+          "statement": "this_ is live storage for one PathEditor.",
+          "lean_expr": "writable(this_, 64) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "editor-storage"
+          ]
+        },
+        {
+          "precondition_id": "editor-keys",
+          "statement": "The editor holds a sound list of keys.",
+          "lean_expr": "initialized(this_, 57) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 64, ptr(this_), distance(ptr(this_), ptr(this_ + 16))))) ∧ u8(this_ + 56) ≤ 1",
+          "assumption_ids": [
+            "editor-keys"
+          ]
+        },
+        {
+          "precondition_id": "editor-previous",
+          "statement": "The editor holds a sound list of the keys before the last edit.",
+          "lean_expr": "((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ aligned(ptr(this_ + 24), 8) ∧ aligned(ptr(this_ + 24 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 64, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))))) ∧ (ptr(this_ + 24) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
+          "assumption_ids": [
+            "editor-previous"
+          ]
+        },
+        {
+          "precondition_id": "edits-done",
+          "statement": "At most 256 edits have been made on this editor.",
+          "lean_expr": "(ptr(this_) = null ∨ distance(ptr(this_), ptr(this_ + 8)) ≤ 2048) ∧ (ptr(this_ + 24) = null ∨ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ 2048) ∧ (u64(this_ + 48) = 0 ∨ (ptr(this_) ≠ null ∧ 8 * u64(this_ + 48) < distance(ptr(this_), ptr(this_ + 8))) ∨ (ptr(this_ + 24) ≠ null ∧ 8 * u64(this_ + 48) < distance(ptr(this_ + 24), ptr(this_ + 32)))) ∧ (u8(this_ + 56) = 1 ∨ (ptr(this_) = null ∧ ptr(this_ + 24) = null ∧ u64(this_ + 48) = 0))",
+          "assumption_ids": [
+            "edits-done"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "keys-in-range",
+          "statement": "The keys in both lists have times and values in range.",
+          "lean_expr": "(ptr(this_) = ptr(this_ + 8) ∨ every(i, 256, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → 0 ≤ i32(ptr(this_) + 8 * i) ∧ i32(ptr(this_) + 8 * i) ≤ 600000 ∧ -100000 ≤ i32(ptr(this_) + 8 * i + 4) ∧ i32(ptr(this_) + 8 * i + 4) ≤ 100000)) ∧ (ptr(this_ + 24) = ptr(this_ + 24 + 8) ∨ every(i, 256, 8 * i < distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) → 0 ≤ i32(ptr(this_ + 24) + 8 * i) ∧ i32(ptr(this_ + 24) + 8 * i) ≤ 600000 ∧ -100000 ≤ i32(ptr(this_ + 24) + 8 * i + 4) ∧ i32(ptr(this_ + 24) + 8 * i + 4) ≤ 100000))",
+          "assumption_ids": [
+            "keys-in-range"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "keys-in-order",
+          "statement": "The keys in both lists are in the order of their times.",
+          "lean_expr": "(ptr(this_) = ptr(this_ + 8) ∨ every(i, 255, 8 * i + 8 < distance(ptr(this_), ptr(this_ + 8)) → i32(ptr(this_) + 8 * i) ≤ i32(ptr(this_) + 8 * i + 8))) ∧ (ptr(this_ + 24) = ptr(this_ + 24 + 8) ∨ every(i, 255, 8 * i + 8 < distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) → i32(ptr(this_ + 24) + 8 * i) ≤ i32(ptr(this_ + 24) + 8 * i + 8)))",
+          "assumption_ids": [
+            "keys-in-order"
+          ],
+          "confirms_only": true
+        },
+        {
+          "precondition_id": "selected-storage",
+          "statement": "out has aligned storage for one PathKey, apart from the editor.",
+          "lean_expr": "writable(out, 8) ∧ aligned(out, 4) ∧ separate(this_, 64, out, 8)",
+          "assumption_ids": [
+            "selected-storage"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "anonymous-namespace-.PathEditor.insert.-unnamed-.operator:3e9a9756e8",
+      "role": "internal",
+      "qualified_name": "(anonymous namespace)::PathEditor::insert::(unnamed)::operator()",
+      "linkage_name": "_ZZN12_GLOBAL__N_110PathEditor6insertERKNS_7PathKeyEENKUlS3_S3_E_clES3_S3_",
+      "unit": "app/src/camera_path.cpp",
+      "source_path": "app/src/camera_path.cpp",
+      "start_line": 59,
+      "end_line": 60,
+      "preconditions": [
+        {
+          "precondition_id": "compared-keys",
+          "statement": "a and b are live PathKeys.",
+          "lean_expr": "readable(this_, 1) ∧ readable(a, 8) ∧ aligned(a, 4) ∧ initialized(a, 8) ∧ readable(b, 8) ∧ aligned(b, 4) ∧ initialized(b, 8)",
+          "assumption_ids": [
+            "compared-keys"
+          ]
+        },
+        {
+          "precondition_id": "compared-ranges",
+          "statement": "The times and values are in range.",
+          "lean_expr": "0 ≤ i32(a) ∧ i32(a) ≤ 600000 ∧ -100000 ≤ i32(a + 4) ∧ i32(a + 4) ≤ 100000 ∧ 0 ≤ i32(b) ∧ i32(b) ≤ 600000 ∧ -100000 ≤ i32(b + 4) ∧ i32(b + 4) ≤ 100000",
+          "assumption_ids": [
+            "compared-ranges"
+          ],
+          "confirms_only": true
+        }
+      ]
+    }
+  ],
+  "interfaces": [
+    {
+      "interface_id": "camera-path-request",
+      "description": "A request to POST /api/camera/path on the server's HTTPS port 8443. Its handler in app/src/studio_routes.cpp parses the body as a JSON object and passes it to preview_camera_path. The client chooses the body. No login is needed.",
+      "calls": []
+    }
+  ],
+  "assumptions": [
+    {
+      "assumption_id": "json-result",
+      "kind": "caller_obligation",
+      "statement": "The returned JSON value of 136 bytes is built in live, aligned storage that the compiler reserves in the caller for this one result.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(agg_result, 136) ∧ aligned(agg_result, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/camera_path.cpp: the callers of camera::preview_camera_path, edit_keys, key_json, run_dolly"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_18key_jsonERKNS_7PathKeyE@app/src/camera_path.cpp",
+          "sha256": "78483c47bc601d79f7f3f7e1b904523a9e5483427626ca5c75b1743e11912d59"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19edit_keysERKN8nlohmann4jsonE@app/src/camera_path.cpp",
+          "sha256": "bee85674896c0207e3951dd124cbcf3ed2b796bd3a5516c035506d951f0907b2"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19run_dollyERKN8nlohmann4jsonE@app/src/camera_path.cpp",
+          "sha256": "3855f250a3b0cec8b996066118133d25bcd93720a0f7934b3fe693e379c67673"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera19preview_camera_pathERKN8nlohmann4jsonE",
+          "sha256": "0273a0e4ea6b6830ef6aa953f1b97babee4fb9fa234d40e3070ea84745491c0f"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_18key_jsonERKNS_7PathKeyE@app/src/camera_path.cpp",
+          "sha256": "41f6e23affd2fc6ca9700c9b3c556fbb0722ac3b3fc437edfa95ef87617cdfa9"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19edit_keysERKN8nlohmann4jsonE@app/src/camera_path.cpp",
+          "sha256": "fc01caa44e8324591368523ca967b6a26d51e4959d96a7bf004c4d37ac4cb0b9"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19run_dollyERKN8nlohmann4jsonE@app/src/camera_path.cpp",
+          "sha256": "12e5a6a350ef77773a959d9e89da9cb0662f48c83223e87bfebac2ee6de66151"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera19preview_camera_pathERKN8nlohmann4jsonE",
+          "sha256": "cb1e12f00fe09bf187a99c2befcd504466785771f756e3c13412084e60d2f9d2"
+        }
+      ]
+    },
+    {
+      "assumption_id": "vector-result",
+      "kind": "caller_obligation",
+      "statement": "The returned std::vector of 24 bytes is built in live, aligned storage that the compiler reserves in the caller for this one result.",
+      "guarantor": "toolchain",
+      "guarantor_detail": "The compiler, which provides the storage of a returned object in every caller",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(agg_result, 24) ∧ aligned(agg_result, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/camera_path.cpp: the callers of path_positions, seed_from_hex"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_113seed_from_hexERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/camera_path.cpp",
+          "sha256": "1548ad33082aa19bf78724a7f135bd72c6781325b3066429540547efdc63dc1b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_114path_positionsERKNS_10PathTimingEi@app/src/camera_path.cpp",
+          "sha256": "3ff348f4eb4c1a336e85fc66a066e3db757e2ba4c32ad71b3c3a480632da0be1"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_113seed_from_hexERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/camera_path.cpp",
+          "sha256": "8f2441a8df5b9a366cc14b549cd9ed9e6c46524d81bf9fd6337965c0281a6bb8"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_114path_positionsERKNS_10PathTimingEi@app/src/camera_path.cpp",
+          "sha256": "dc99c713073871342bb97571338bc05443cfd85b6997f16fbcb2883d7929ea77"
+        }
+      ]
+    },
+    {
+      "assumption_id": "path-body",
+      "kind": "caller_obligation",
+      "statement": "body is a live JSON object that does not overlap the result. The analysed build keeps a JSON value in 136 bytes, starting with its type, where 1 is an object and 2 an array. The handler passes the value that parse_json_object made from the request body, which throws for anything but an object. The client chooses all of its members, their types and their values. The test program passes constant objects. The value is valid inside as well, which no expression can say.",
+      "guarantor": "caller",
+      "guarantor_detail": "The camera path handler and the test program",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(body, 136) ∧ aligned(body, 8) ∧ initialized(body, 4) ∧ initialized(body + 8, 24) ∧ u32(body) = 1 ∧ separate(agg_result, 136, body, 136)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/studio_routes.cpp: register_studio_routes, parse_json_object",
+        "app/src/camera_tools_test.cpp: main",
+        "third_party/studio_compat/nlohmann/json.hpp: class json"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera19preview_camera_pathERKN8nlohmann4jsonE",
+          "sha256": "0273a0e4ea6b6830ef6aa953f1b97babee4fb9fa234d40e3070ea84745491c0f"
+        }
+      ]
+    },
+    {
+      "assumption_id": "frame-inputs",
+      "kind": "caller_obligation",
+      "statement": "duration_ms is from 0 to 600000 and fps from 1 to 240. Only plan_timing calls frames_for, with the lead-in and the duration of the path. preview_camera_path has limited these numbers to that range.",
+      "guarantor": "caller",
+      "guarantor_detail": "plan_timing, for the numbers of preview_camera_path",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ duration_ms.toInt ∧ duration_ms.toInt ≤ 600000 ∧ 1 ≤ fps.toInt ∧ fps.toInt ≤ 240",
+      "origin": "model",
+      "source_refs": [
+        "app/src/camera_path.cpp: plan_timing, preview_camera_path",
+        "app/src/json_fields.hpp: clamped_field",
+        "app/src/camera_path.hpp: kMaxPathMs, kMaxPathFps"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110frames_forEii@app/src/camera_path.cpp",
+          "sha256": "3fc284299d67a58884d5f4529f2c4ce3a8bc2e22750131a88670d1945e0bfdcb"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111plan_timingEiiiRNS_10PathTimingE@app/src/camera_path.cpp",
+          "sha256": "c824e33cec893bb85f5e1bd4c179d73f8d6e2c9610bf6b4b266786fc217cf5ce"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111plan_timingEiiiRNS_10PathTimingE@app/src/camera_path.cpp",
+          "sha256": "2f9ce08344880f48acfc1204a7ca39dc9d75ae5e1c57097d9c90fc4f7b5f7685"
+        }
+      ]
+    },
+    {
+      "assumption_id": "path-numbers",
+      "kind": "caller_obligation",
+      "statement": "duration_ms is from 1 to 600000, lead_in_ms from 0 to 600000 and fps from 1 to 240. Only preview_camera_path calls plan_timing. It limits each number of the client to its range with clamped_field.",
+      "guarantor": "caller",
+      "guarantor_detail": "preview_camera_path",
+      "formal_role": "hypothesis",
+      "lean_expr": "1 ≤ duration_ms.toInt ∧ duration_ms.toInt ≤ 600000 ∧ 0 ≤ lead_in_ms.toInt ∧ lead_in_ms.toInt ≤ 600000 ∧ 1 ≤ fps.toInt ∧ fps.toInt ≤ 240",
+      "origin": "model",
+      "source_refs": [
+        "app/src/camera_path.cpp: preview_camera_path",
+        "app/src/json_fields.hpp: clamped_field",
+        "app/src/camera_path.hpp: kMaxPathMs, kMaxPathFps"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111plan_timingEiiiRNS_10PathTimingE@app/src/camera_path.cpp",
+          "sha256": "c824e33cec893bb85f5e1bd4c179d73f8d6e2c9610bf6b4b266786fc217cf5ce"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera19preview_camera_pathERKN8nlohmann4jsonE",
+          "sha256": "cb1e12f00fe09bf187a99c2befcd504466785771f756e3c13412084e60d2f9d2"
+        }
+      ]
+    },
+    {
+      "assumption_id": "timing-storage",
+      "kind": "caller_obligation",
+      "statement": "timing is the local PathTiming of preview_camera_path, 8 bytes, live during the call.",
+      "guarantor": "caller",
+      "guarantor_detail": "preview_camera_path",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(timing, 8) ∧ aligned(timing, 4)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/camera_path.cpp: preview_camera_path, PathTiming"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_111plan_timingEiiiRNS_10PathTimingE@app/src/camera_path.cpp",
+          "sha256": "c824e33cec893bb85f5e1bd4c179d73f8d6e2c9610bf6b4b266786fc217cf5ce"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111plan_timingEiiiRNS_10PathTimingE@app/src/camera_path.cpp",
+          "sha256": "2f9ce08344880f48acfc1204a7ca39dc9d75ae5e1c57097d9c90fc4f7b5f7685"
+        }
+      ]
+    },
+    {
+      "assumption_id": "planned-timing",
+      "kind": "caller_obligation",
+      "statement": "timing is the local PathTiming of preview_camera_path, which plan_timing has filled for this path before the call. Each of its two numbers of frames is from 0 to 144000, and so is their sum: 600000 ms at 240 frames a second. range is from -100000 to 100000. Only preview_camera_path calls path_positions, and only path_positions calls ease_per_frame.",
+      "guarantor": "caller",
+      "guarantor_detail": "preview_camera_path, after plan_timing",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(timing, 8) ∧ aligned(timing, 4) ∧ initialized(timing, 8) ∧ 0 ≤ i32(timing) ∧ i32(timing) ≤ 144000 ∧ 0 ≤ i32(timing + 4) ∧ i32(timing + 4) ≤ 144000 ∧ i32(timing) + i32(timing + 4) ≤ 144000 ∧ -100000 ≤ range.toInt ∧ range.toInt ≤ 100000",
+      "origin": "model",
+      "source_refs": [
+        "app/src/camera_path.cpp: preview_camera_path, plan_timing, frames_for, path_positions",
+        "app/src/json_fields.hpp: clamped_field"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_114ease_per_frameERKNS_10PathTimingEi@app/src/camera_path.cpp",
+          "sha256": "e86195677537268e523850cddf11076993fff0583d24aeeaf6917ab9e7b73dc2"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_114path_positionsERKNS_10PathTimingEi@app/src/camera_path.cpp",
+          "sha256": "3ff348f4eb4c1a336e85fc66a066e3db757e2ba4c32ad71b3c3a480632da0be1"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_111plan_timingEiiiRNS_10PathTimingE@app/src/camera_path.cpp",
+          "sha256": "2f9ce08344880f48acfc1204a7ca39dc9d75ae5e1c57097d9c90fc4f7b5f7685"
+        }
+      ]
+    },
+    {
+      "assumption_id": "timing-apart",
+      "kind": "caller_obligation",
+      "statement": "timing does not overlap the storage for the result. It is a named variable of preview_camera_path.",
+      "guarantor": "caller",
+      "guarantor_detail": "preview_camera_path",
+      "formal_role": "hypothesis",
+      "lean_expr": "separate(agg_result, 24, timing, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/camera_path.cpp: preview_camera_path"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_114path_positionsERKNS_10PathTimingEi@app/src/camera_path.cpp",
+          "sha256": "3ff348f4eb4c1a336e85fc66a066e3db757e2ba4c32ad71b3c3a480632da0be1"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_114path_positionsERKNS_10PathTimingEi@app/src/camera_path.cpp",
+          "sha256": "dc99c713073871342bb97571338bc05443cfd85b6997f16fbcb2883d7929ea77"
+        }
+      ]
+    },
+    {
+      "assumption_id": "editor-storage",
+      "kind": "caller_obligation",
+      "statement": "this_ is the storage of the local PathEditor of edit_keys, 64 bytes, live during the call. commit is only called by insert and remove, on the same editor.",
+      "guarantor": "caller",
+      "guarantor_detail": "edit_keys",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 64) ∧ aligned(this_, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/camera_path.cpp: edit_keys, PathEditor"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor4undoEv@app/src/camera_path.cpp",
+          "sha256": "dd603e147eb01a98853c9d2857f82b359fb5a48c574a3b1a9e3aa3177f75f222"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor6commitESt6vectorINS_7PathKeyESaIS2_EE@app/src/camera_path.cpp",
+          "sha256": "b5cc6f5ff8b16745b38c866a8cf619adc9aef2477aba3fc745ed5044714c6115"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor6insertERKNS_7PathKeyE@app/src/camera_path.cpp",
+          "sha256": "5978875daefe53f06b6320be1a44267e999f5ac967596f95806261157dc56b44"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor6removeEv@app/src/camera_path.cpp",
+          "sha256": "ad2b02e03067a372eaa5b201c85d26298d03379c40d27bf12a46b2c25d1db0bc"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor6selectEm@app/src/camera_path.cpp",
+          "sha256": "e2608570810eaa8f68012573b92d15db8802597947608b885f9fab4b1dbc909f"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110PathEditorC2Ev@app/src/camera_path.cpp",
+          "sha256": "08d59e3e3b814d821ed826419f17c96f5489320c74e782731493d9a38ebde803"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110PathEditorD2Ev@app/src/camera_path.cpp",
+          "sha256": "802cc644d45d58f8f3e7ff7d777fc00b75c4225dcd54d2e10fd7baf43f0c19a5"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19edit_keysERKN8nlohmann4jsonE@app/src/camera_path.cpp",
+          "sha256": "bee85674896c0207e3951dd124cbcf3ed2b796bd3a5516c035506d951f0907b2"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_110PathEditor4keysEv@app/src/camera_path.cpp",
+          "sha256": "b7efb8c0e8838c9d477aa70452a11f044a263ae59c9dfcd713638bf8dbda3266"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_110PathEditor8selectedERNS_7PathKeyE@app/src/camera_path.cpp",
+          "sha256": "320d545267b78025c7b91819ab6737e7db858ed6ab33b698602275d01880e87a"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110PathEditorC2Ev@app/src/camera_path.cpp",
+          "sha256": "da3bb0846a53044a9bf7d9a0c3636bff49621f2cef71cf0e1dadcaf7a003ed88"
+        }
+      ]
+    },
+    {
+      "assumption_id": "editor-keys",
+      "kind": "data_invariant",
+      "statement": "Every PathEditor holds its keys in a std::vector that has either no memory or a block of its own from new, whose used part is set and ends inside the block. The cursor is set, and can_undo_ is 0 or 1.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The member functions of PathEditor. Its data is private",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_, 57) ∧ ((ptr(this_) = null ∧ ptr(this_ + 8) = null ∧ ptr(this_ + 16) = null) ∨ (from_new(ptr(this_)) ∧ aligned(ptr(this_), 8) ∧ aligned(ptr(this_ + 8), 8) ∧ 0 ≤ distance(ptr(this_), ptr(this_ + 8)) ∧ distance(ptr(this_), ptr(this_ + 8)) ≤ distance(ptr(this_), ptr(this_ + 16)) ∧ plain(ptr(this_), distance(ptr(this_), ptr(this_ + 8))) ∧ separate(this_, 64, ptr(this_), distance(ptr(this_), ptr(this_ + 16))))) ∧ u8(this_ + 56) ≤ 1",
+      "origin": "model",
+      "source_refs": [
+        "app/src/camera_path.cpp: PathEditor, PathEditor::commit",
+        "C++17 [vector.cons]: a moved-from vector is empty()"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor4undoEv@app/src/camera_path.cpp",
+          "sha256": "dd603e147eb01a98853c9d2857f82b359fb5a48c574a3b1a9e3aa3177f75f222"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor6commitESt6vectorINS_7PathKeyESaIS2_EE@app/src/camera_path.cpp",
+          "sha256": "b5cc6f5ff8b16745b38c866a8cf619adc9aef2477aba3fc745ed5044714c6115"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor6insertERKNS_7PathKeyE@app/src/camera_path.cpp",
+          "sha256": "5978875daefe53f06b6320be1a44267e999f5ac967596f95806261157dc56b44"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor6removeEv@app/src/camera_path.cpp",
+          "sha256": "ad2b02e03067a372eaa5b201c85d26298d03379c40d27bf12a46b2c25d1db0bc"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor6selectEm@app/src/camera_path.cpp",
+          "sha256": "e2608570810eaa8f68012573b92d15db8802597947608b885f9fab4b1dbc909f"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110PathEditorC2Ev@app/src/camera_path.cpp",
+          "sha256": "08d59e3e3b814d821ed826419f17c96f5489320c74e782731493d9a38ebde803"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110PathEditorD2Ev@app/src/camera_path.cpp",
+          "sha256": "802cc644d45d58f8f3e7ff7d777fc00b75c4225dcd54d2e10fd7baf43f0c19a5"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_110PathEditor4keysEv@app/src/camera_path.cpp",
+          "sha256": "b7efb8c0e8838c9d477aa70452a11f044a263ae59c9dfcd713638bf8dbda3266"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_110PathEditor8selectedERNS_7PathKeyE@app/src/camera_path.cpp",
+          "sha256": "320d545267b78025c7b91819ab6737e7db858ed6ab33b698602275d01880e87a"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor4undoEv@app/src/camera_path.cpp",
+          "sha256": "a10aac431c72f1ab43854133df5ea345487b8671ca57a9df95b881ca985862b9"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor6commitESt6vectorINS_7PathKeyESaIS2_EE@app/src/camera_path.cpp",
+          "sha256": "4f3dcef38be66b5480dc4c256be00f5c7bf4ad4d65c5c3cfb12914ae14b32ae0"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor6insertERKNS_7PathKeyE@app/src/camera_path.cpp",
+          "sha256": "8dbaf10b22e5faa49f4ca03f7752ff04a70d3e227d2a840f8b8ddfa70ce81645"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor6removeEv@app/src/camera_path.cpp",
+          "sha256": "de4ff7a53320c34b5e25f9b72d1266981b70b9db68dbccf448ba62618403a496"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor6selectEm@app/src/camera_path.cpp",
+          "sha256": "81defc06cfe629a9acd48b39664ea19d750c3565b1bdf1bc47dc98caf0d8d346"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110PathEditorC2Ev@app/src/camera_path.cpp",
+          "sha256": "da3bb0846a53044a9bf7d9a0c3636bff49621f2cef71cf0e1dadcaf7a003ed88"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110PathEditorD2Ev@app/src/camera_path.cpp",
+          "sha256": "e84989fa7865c3ffb0eb752f028013ca13b66563f17319f41455f60b05d23185"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_110PathEditor4keysEv@app/src/camera_path.cpp",
+          "sha256": "9da88bf825f3320beb5d4dbde8e5bfd5f8c7621b3c0b1662ee232088b2f93811"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_110PathEditor8selectedERNS_7PathKeyE@app/src/camera_path.cpp",
+          "sha256": "5809d77c2df54bcaa7344e2b3a70f390a159bc0252c3d9956fbe3bfc04a0a8f2"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::PathEditor"
+        ],
+        "established_by": [
+          "anonymous-namespace-.PathEditor.PathEditor:3afbc0b511"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.PathEditor.insert:2a5508215a",
+          "anonymous-namespace-.PathEditor.remove:ee493d14ce",
+          "anonymous-namespace-.PathEditor.select:95b82369cd",
+          "anonymous-namespace-.PathEditor.undo:d5fd621b8d",
+          "anonymous-namespace-.PathEditor.selected:e0a6846549",
+          "anonymous-namespace-.PathEditor.keys:34f148f084",
+          "anonymous-namespace-.PathEditor.commit:c1ffc30548"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.PathEditor.-PathEditor:584a342559"
+        ],
+        "wordings": [],
+        "contracts": [],
+        "starts_by": null
+      }
+    },
+    {
+      "assumption_id": "editor-previous",
+      "kind": "data_invariant",
+      "statement": "Every PathEditor holds the keys before the last edit in a second std::vector. It has either no memory or a block of its own from new, whose used part is set and ends inside the block. The two lists never share a block.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The member functions of PathEditor. Its data is private",
+      "formal_role": "hypothesis",
+      "lean_expr": "((ptr(this_ + 24) = null ∧ ptr(this_ + 24 + 8) = null ∧ ptr(this_ + 24 + 16) = null) ∨ (from_new(ptr(this_ + 24)) ∧ aligned(ptr(this_ + 24), 8) ∧ aligned(ptr(this_ + 24 + 8), 8) ∧ 0 ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ∧ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ distance(ptr(this_ + 24), ptr(this_ + 24 + 16)) ∧ plain(ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 8))) ∧ separate(this_, 64, ptr(this_ + 24), distance(ptr(this_ + 24), ptr(this_ + 24 + 16))))) ∧ (ptr(this_ + 24) = null ∨ ptr(this_) ≠ ptr(this_ + 24))",
+      "origin": "model",
+      "source_refs": [
+        "app/src/camera_path.cpp: PathEditor, PathEditor::commit, PathEditor::undo",
+        "C++17 [vector.cons]: a moved-from vector is empty()"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor4undoEv@app/src/camera_path.cpp",
+          "sha256": "dd603e147eb01a98853c9d2857f82b359fb5a48c574a3b1a9e3aa3177f75f222"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor6commitESt6vectorINS_7PathKeyESaIS2_EE@app/src/camera_path.cpp",
+          "sha256": "b5cc6f5ff8b16745b38c866a8cf619adc9aef2477aba3fc745ed5044714c6115"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor6insertERKNS_7PathKeyE@app/src/camera_path.cpp",
+          "sha256": "5978875daefe53f06b6320be1a44267e999f5ac967596f95806261157dc56b44"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor6removeEv@app/src/camera_path.cpp",
+          "sha256": "ad2b02e03067a372eaa5b201c85d26298d03379c40d27bf12a46b2c25d1db0bc"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor6selectEm@app/src/camera_path.cpp",
+          "sha256": "e2608570810eaa8f68012573b92d15db8802597947608b885f9fab4b1dbc909f"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110PathEditorC2Ev@app/src/camera_path.cpp",
+          "sha256": "08d59e3e3b814d821ed826419f17c96f5489320c74e782731493d9a38ebde803"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110PathEditorD2Ev@app/src/camera_path.cpp",
+          "sha256": "802cc644d45d58f8f3e7ff7d777fc00b75c4225dcd54d2e10fd7baf43f0c19a5"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_110PathEditor4keysEv@app/src/camera_path.cpp",
+          "sha256": "b7efb8c0e8838c9d477aa70452a11f044a263ae59c9dfcd713638bf8dbda3266"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_110PathEditor8selectedERNS_7PathKeyE@app/src/camera_path.cpp",
+          "sha256": "320d545267b78025c7b91819ab6737e7db858ed6ab33b698602275d01880e87a"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor4undoEv@app/src/camera_path.cpp",
+          "sha256": "a10aac431c72f1ab43854133df5ea345487b8671ca57a9df95b881ca985862b9"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor6commitESt6vectorINS_7PathKeyESaIS2_EE@app/src/camera_path.cpp",
+          "sha256": "4f3dcef38be66b5480dc4c256be00f5c7bf4ad4d65c5c3cfb12914ae14b32ae0"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor6insertERKNS_7PathKeyE@app/src/camera_path.cpp",
+          "sha256": "8dbaf10b22e5faa49f4ca03f7752ff04a70d3e227d2a840f8b8ddfa70ce81645"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor6removeEv@app/src/camera_path.cpp",
+          "sha256": "de4ff7a53320c34b5e25f9b72d1266981b70b9db68dbccf448ba62618403a496"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor6selectEm@app/src/camera_path.cpp",
+          "sha256": "81defc06cfe629a9acd48b39664ea19d750c3565b1bdf1bc47dc98caf0d8d346"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110PathEditorC2Ev@app/src/camera_path.cpp",
+          "sha256": "da3bb0846a53044a9bf7d9a0c3636bff49621f2cef71cf0e1dadcaf7a003ed88"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110PathEditorD2Ev@app/src/camera_path.cpp",
+          "sha256": "e84989fa7865c3ffb0eb752f028013ca13b66563f17319f41455f60b05d23185"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_110PathEditor4keysEv@app/src/camera_path.cpp",
+          "sha256": "9da88bf825f3320beb5d4dbde8e5bfd5f8c7621b3c0b1662ee232088b2f93811"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_110PathEditor8selectedERNS_7PathKeyE@app/src/camera_path.cpp",
+          "sha256": "5809d77c2df54bcaa7344e2b3a70f390a159bc0252c3d9956fbe3bfc04a0a8f2"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::PathEditor"
+        ],
+        "established_by": [
+          "anonymous-namespace-.PathEditor.PathEditor:3afbc0b511"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.PathEditor.insert:2a5508215a",
+          "anonymous-namespace-.PathEditor.remove:ee493d14ce",
+          "anonymous-namespace-.PathEditor.select:95b82369cd",
+          "anonymous-namespace-.PathEditor.undo:d5fd621b8d",
+          "anonymous-namespace-.PathEditor.selected:e0a6846549",
+          "anonymous-namespace-.PathEditor.keys:34f148f084",
+          "anonymous-namespace-.PathEditor.commit:c1ffc30548"
+        ],
+        "ended_by": [
+          "anonymous-namespace-.PathEditor.-PathEditor:584a342559"
+        ],
+        "wordings": [],
+        "contracts": [],
+        "starts_by": null
+      }
+    },
+    {
+      "assumption_id": "edits-so-far",
+      "kind": "caller_obligation",
+      "statement": "preview_camera_path accepts at most 256 edits, and edit_keys applies each once to a new editor. So at most 255 edits came before this one, and since an edit adds at most one key, each list has at most 255 entries. The cursor is 0 or below the number of entries of one of the two lists. Before the first edit that changes the keys, both lists have no memory, the cursor is 0 and can_undo_ is 0.",
+      "guarantor": "caller",
+      "guarantor_detail": "edit_keys, for at most 256 edits",
+      "formal_role": "hypothesis",
+      "lean_expr": "(ptr(this_) = null ∨ distance(ptr(this_), ptr(this_ + 8)) ≤ 2040) ∧ (ptr(this_ + 24) = null ∨ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ 2040) ∧ (u64(this_ + 48) = 0 ∨ (ptr(this_) ≠ null ∧ 8 * u64(this_ + 48) < distance(ptr(this_), ptr(this_ + 8))) ∨ (ptr(this_ + 24) ≠ null ∧ 8 * u64(this_ + 48) < distance(ptr(this_ + 24), ptr(this_ + 32)))) ∧ (u8(this_ + 56) = 1 ∨ (ptr(this_) = null ∧ ptr(this_ + 24) = null ∧ u64(this_ + 48) = 0))",
+      "origin": "model",
+      "source_refs": [
+        "app/src/camera_path.cpp: edit_keys, preview_camera_path, PathEditor",
+        "app/src/camera_path.hpp: kMaxPathEdits"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor4undoEv@app/src/camera_path.cpp",
+          "sha256": "dd603e147eb01a98853c9d2857f82b359fb5a48c574a3b1a9e3aa3177f75f222"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor6commitESt6vectorINS_7PathKeyESaIS2_EE@app/src/camera_path.cpp",
+          "sha256": "b5cc6f5ff8b16745b38c866a8cf619adc9aef2477aba3fc745ed5044714c6115"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor6insertERKNS_7PathKeyE@app/src/camera_path.cpp",
+          "sha256": "5978875daefe53f06b6320be1a44267e999f5ac967596f95806261157dc56b44"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor6removeEv@app/src/camera_path.cpp",
+          "sha256": "ad2b02e03067a372eaa5b201c85d26298d03379c40d27bf12a46b2c25d1db0bc"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor6selectEm@app/src/camera_path.cpp",
+          "sha256": "e2608570810eaa8f68012573b92d15db8802597947608b885f9fab4b1dbc909f"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19edit_keysERKN8nlohmann4jsonE@app/src/camera_path.cpp",
+          "sha256": "bee85674896c0207e3951dd124cbcf3ed2b796bd3a5516c035506d951f0907b2"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19edit_keysERKN8nlohmann4jsonE@app/src/camera_path.cpp",
+          "sha256": "fc01caa44e8324591368523ca967b6a26d51e4959d96a7bf004c4d37ac4cb0b9"
+        }
+      ]
+    },
+    {
+      "assumption_id": "edits-done",
+      "kind": "caller_obligation",
+      "statement": "edit_keys calls this function, or ends the life of the editor, after all of its edits. There are at most 256, and an edit adds at most one key, so each list has at most 256 entries. The cursor is 0 or below the number of entries of one of the two lists. Before the first edit that changes the keys, both lists have no memory, the cursor is 0 and can_undo_ is 0.",
+      "guarantor": "caller",
+      "guarantor_detail": "edit_keys, for at most 256 edits",
+      "formal_role": "hypothesis",
+      "lean_expr": "(ptr(this_) = null ∨ distance(ptr(this_), ptr(this_ + 8)) ≤ 2048) ∧ (ptr(this_ + 24) = null ∨ distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) ≤ 2048) ∧ (u64(this_ + 48) = 0 ∨ (ptr(this_) ≠ null ∧ 8 * u64(this_ + 48) < distance(ptr(this_), ptr(this_ + 8))) ∨ (ptr(this_ + 24) ≠ null ∧ 8 * u64(this_ + 48) < distance(ptr(this_ + 24), ptr(this_ + 32)))) ∧ (u8(this_ + 56) = 1 ∨ (ptr(this_) = null ∧ ptr(this_ + 24) = null ∧ u64(this_ + 48) = 0))",
+      "origin": "model",
+      "source_refs": [
+        "app/src/camera_path.cpp: edit_keys, preview_camera_path, PathEditor",
+        "app/src/camera_path.hpp: kMaxPathEdits"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110PathEditorD2Ev@app/src/camera_path.cpp",
+          "sha256": "802cc644d45d58f8f3e7ff7d777fc00b75c4225dcd54d2e10fd7baf43f0c19a5"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19edit_keysERKN8nlohmann4jsonE@app/src/camera_path.cpp",
+          "sha256": "bee85674896c0207e3951dd124cbcf3ed2b796bd3a5516c035506d951f0907b2"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_110PathEditor4keysEv@app/src/camera_path.cpp",
+          "sha256": "b7efb8c0e8838c9d477aa70452a11f044a263ae59c9dfcd713638bf8dbda3266"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_110PathEditor8selectedERNS_7PathKeyE@app/src/camera_path.cpp",
+          "sha256": "320d545267b78025c7b91819ab6737e7db858ed6ab33b698602275d01880e87a"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19edit_keysERKN8nlohmann4jsonE@app/src/camera_path.cpp",
+          "sha256": "fc01caa44e8324591368523ca967b6a26d51e4959d96a7bf004c4d37ac4cb0b9"
+        }
+      ]
+    },
+    {
+      "assumption_id": "keys-in-range",
+      "kind": "caller_obligation",
+      "statement": "edit_keys gives the editor every key that is in its two lists. It limits each time to 0 to 600000 ms and each value to -100000 to 100000, and it makes at most 256 edits.",
+      "guarantor": "caller",
+      "guarantor_detail": "edit_keys, for the edits of the client",
+      "formal_role": "hypothesis",
+      "lean_expr": "(ptr(this_) = ptr(this_ + 8) ∨ every(i, 256, 8 * i < distance(ptr(this_), ptr(this_ + 8)) → 0 ≤ i32(ptr(this_) + 8 * i) ∧ i32(ptr(this_) + 8 * i) ≤ 600000 ∧ -100000 ≤ i32(ptr(this_) + 8 * i + 4) ∧ i32(ptr(this_) + 8 * i + 4) ≤ 100000)) ∧ (ptr(this_ + 24) = ptr(this_ + 24 + 8) ∨ every(i, 256, 8 * i < distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) → 0 ≤ i32(ptr(this_ + 24) + 8 * i) ∧ i32(ptr(this_ + 24) + 8 * i) ≤ 600000 ∧ -100000 ≤ i32(ptr(this_ + 24) + 8 * i + 4) ∧ i32(ptr(this_ + 24) + 8 * i + 4) ≤ 100000))",
+      "origin": "model",
+      "source_refs": [
+        "app/src/camera_path.cpp: edit_keys, PathEditor",
+        "app/src/json_fields.hpp: clamped_field"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor4undoEv@app/src/camera_path.cpp",
+          "sha256": "dd603e147eb01a98853c9d2857f82b359fb5a48c574a3b1a9e3aa3177f75f222"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor6commitESt6vectorINS_7PathKeyESaIS2_EE@app/src/camera_path.cpp",
+          "sha256": "b5cc6f5ff8b16745b38c866a8cf619adc9aef2477aba3fc745ed5044714c6115"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor6insertERKNS_7PathKeyE@app/src/camera_path.cpp",
+          "sha256": "5978875daefe53f06b6320be1a44267e999f5ac967596f95806261157dc56b44"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor6removeEv@app/src/camera_path.cpp",
+          "sha256": "ad2b02e03067a372eaa5b201c85d26298d03379c40d27bf12a46b2c25d1db0bc"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor6selectEm@app/src/camera_path.cpp",
+          "sha256": "e2608570810eaa8f68012573b92d15db8802597947608b885f9fab4b1dbc909f"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19edit_keysERKN8nlohmann4jsonE@app/src/camera_path.cpp",
+          "sha256": "bee85674896c0207e3951dd124cbcf3ed2b796bd3a5516c035506d951f0907b2"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_110PathEditor4keysEv@app/src/camera_path.cpp",
+          "sha256": "b7efb8c0e8838c9d477aa70452a11f044a263ae59c9dfcd713638bf8dbda3266"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_110PathEditor8selectedERNS_7PathKeyE@app/src/camera_path.cpp",
+          "sha256": "320d545267b78025c7b91819ab6737e7db858ed6ab33b698602275d01880e87a"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19edit_keysERKN8nlohmann4jsonE@app/src/camera_path.cpp",
+          "sha256": "fc01caa44e8324591368523ca967b6a26d51e4959d96a7bf004c4d37ac4cb0b9"
+        }
+      ]
+    },
+    {
+      "assumption_id": "keys-in-order",
+      "kind": "caller_obligation",
+      "statement": "After any sequence of at most 256 edits that edit_keys makes, both lists are in the order of the times. insert puts a key after the last one that is not later, and remove, select and undo do not change the order.",
+      "guarantor": "caller",
+      "guarantor_detail": "edit_keys, for the edits of the client",
+      "formal_role": "hypothesis",
+      "lean_expr": "(ptr(this_) = ptr(this_ + 8) ∨ every(i, 255, 8 * i + 8 < distance(ptr(this_), ptr(this_ + 8)) → i32(ptr(this_) + 8 * i) ≤ i32(ptr(this_) + 8 * i + 8))) ∧ (ptr(this_ + 24) = ptr(this_ + 24 + 8) ∨ every(i, 255, 8 * i + 8 < distance(ptr(this_ + 24), ptr(this_ + 24 + 8)) → i32(ptr(this_ + 24) + 8 * i) ≤ i32(ptr(this_ + 24) + 8 * i + 8)))",
+      "origin": "model",
+      "source_refs": [
+        "app/src/camera_path.cpp: edit_keys, PathEditor"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor4undoEv@app/src/camera_path.cpp",
+          "sha256": "dd603e147eb01a98853c9d2857f82b359fb5a48c574a3b1a9e3aa3177f75f222"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor6commitESt6vectorINS_7PathKeyESaIS2_EE@app/src/camera_path.cpp",
+          "sha256": "b5cc6f5ff8b16745b38c866a8cf619adc9aef2477aba3fc745ed5044714c6115"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor6insertERKNS_7PathKeyE@app/src/camera_path.cpp",
+          "sha256": "5978875daefe53f06b6320be1a44267e999f5ac967596f95806261157dc56b44"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor6removeEv@app/src/camera_path.cpp",
+          "sha256": "ad2b02e03067a372eaa5b201c85d26298d03379c40d27bf12a46b2c25d1db0bc"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor6selectEm@app/src/camera_path.cpp",
+          "sha256": "e2608570810eaa8f68012573b92d15db8802597947608b885f9fab4b1dbc909f"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19edit_keysERKN8nlohmann4jsonE@app/src/camera_path.cpp",
+          "sha256": "bee85674896c0207e3951dd124cbcf3ed2b796bd3a5516c035506d951f0907b2"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_110PathEditor4keysEv@app/src/camera_path.cpp",
+          "sha256": "b7efb8c0e8838c9d477aa70452a11f044a263ae59c9dfcd713638bf8dbda3266"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_110PathEditor8selectedERNS_7PathKeyE@app/src/camera_path.cpp",
+          "sha256": "320d545267b78025c7b91819ab6737e7db858ed6ab33b698602275d01880e87a"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor4undoEv@app/src/camera_path.cpp",
+          "sha256": "a10aac431c72f1ab43854133df5ea345487b8671ca57a9df95b881ca985862b9"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor6insertERKNS_7PathKeyE@app/src/camera_path.cpp",
+          "sha256": "8dbaf10b22e5faa49f4ca03f7752ff04a70d3e227d2a840f8b8ddfa70ce81645"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor6removeEv@app/src/camera_path.cpp",
+          "sha256": "de4ff7a53320c34b5e25f9b72d1266981b70b9db68dbccf448ba62618403a496"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19edit_keysERKN8nlohmann4jsonE@app/src/camera_path.cpp",
+          "sha256": "fc01caa44e8324591368523ca967b6a26d51e4959d96a7bf004c4d37ac4cb0b9"
+        }
+      ]
+    },
+    {
+      "assumption_id": "new-key",
+      "kind": "caller_obligation",
+      "statement": "key is a local PathKey of edit_keys, 8 bytes, apart from the editor. edit_keys has set its time to 0 to 600000 ms and its value to -100000 to 100000 for this call.",
+      "guarantor": "caller",
+      "guarantor_detail": "edit_keys",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(key, 8) ∧ aligned(key, 4) ∧ initialized(key, 8) ∧ 0 ≤ i32(key) ∧ i32(key) ≤ 600000 ∧ -100000 ≤ i32(key + 4) ∧ i32(key + 4) ≤ 100000 ∧ separate(this_, 64, key, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/camera_path.cpp: edit_keys",
+        "app/src/json_fields.hpp: clamped_field"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor6insertERKNS_7PathKeyE@app/src/camera_path.cpp",
+          "sha256": "5978875daefe53f06b6320be1a44267e999f5ac967596f95806261157dc56b44"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19edit_keysERKN8nlohmann4jsonE@app/src/camera_path.cpp",
+          "sha256": "fc01caa44e8324591368523ca967b6a26d51e4959d96a7bf004c4d37ac4cb0b9"
+        }
+      ]
+    },
+    {
+      "assumption_id": "selected-index",
+      "kind": "caller_obligation",
+      "statement": "index is from 0 to 100000. edit_keys limits the client's number to that range.",
+      "guarantor": "caller",
+      "guarantor_detail": "edit_keys",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ index.toNat ∧ index.toNat ≤ 100000",
+      "origin": "model",
+      "source_refs": [
+        "app/src/camera_path.cpp: edit_keys",
+        "app/src/json_fields.hpp: clamped_field"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor6selectEm@app/src/camera_path.cpp",
+          "sha256": "e2608570810eaa8f68012573b92d15db8802597947608b885f9fab4b1dbc909f"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19edit_keysERKN8nlohmann4jsonE@app/src/camera_path.cpp",
+          "sha256": "fc01caa44e8324591368523ca967b6a26d51e4959d96a7bf004c4d37ac4cb0b9"
+        }
+      ]
+    },
+    {
+      "assumption_id": "selected-storage",
+      "kind": "caller_obligation",
+      "statement": "out is a local PathKey of edit_keys, 8 bytes, live during the call and apart from the editor.",
+      "guarantor": "caller",
+      "guarantor_detail": "edit_keys",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(out, 8) ∧ aligned(out, 4) ∧ separate(this_, 64, out, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/camera_path.cpp: edit_keys"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_110PathEditor8selectedERNS_7PathKeyE@app/src/camera_path.cpp",
+          "sha256": "320d545267b78025c7b91819ab6737e7db858ed6ab33b698602275d01880e87a"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_110PathEditor8selectedERNS_7PathKeyE@app/src/camera_path.cpp",
+          "sha256": "5809d77c2df54bcaa7344e2b3a70f390a159bc0252c3d9956fbe3bfc04a0a8f2"
+        }
+      ]
+    },
+    {
+      "assumption_id": "next-keys",
+      "kind": "caller_obligation",
+      "statement": "next is a live std::vector of PathKey, 24 bytes, which the compiler makes for this call from a local vector of insert or remove. That local vector was filled just before. next has no memory or a block of its own from new, which neither list of the editor uses.",
+      "guarantor": "caller",
+      "guarantor_detail": "PathEditor::insert and PathEditor::remove",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(next, 24) ∧ aligned(next, 8) ∧ initialized(next, 24) ∧ separate(this_, 64, next, 24) ∧ ((ptr(next) = null ∧ ptr(next + 8) = null ∧ ptr(next + 16) = null) ∨ (from_new(ptr(next)) ∧ aligned(ptr(next), 8) ∧ aligned(ptr(next + 8), 8) ∧ 0 ≤ distance(ptr(next), ptr(next + 8)) ∧ distance(ptr(next), ptr(next + 8)) ≤ distance(ptr(next), ptr(next + 16)) ∧ plain(ptr(next), distance(ptr(next), ptr(next + 8))))) ∧ (ptr(next) = null ∨ (ptr(next) ≠ ptr(this_) ∧ ptr(next) ≠ ptr(this_ + 24)))",
+      "origin": "model",
+      "source_refs": [
+        "app/src/camera_path.cpp: PathEditor::insert, PathEditor::remove, PathEditor::commit"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor6commitESt6vectorINS_7PathKeyESaIS2_EE@app/src/camera_path.cpp",
+          "sha256": "b5cc6f5ff8b16745b38c866a8cf619adc9aef2477aba3fc745ed5044714c6115"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor6insertERKNS_7PathKeyE@app/src/camera_path.cpp",
+          "sha256": "8dbaf10b22e5faa49f4ca03f7752ff04a70d3e227d2a840f8b8ddfa70ce81645"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor6removeEv@app/src/camera_path.cpp",
+          "sha256": "de4ff7a53320c34b5e25f9b72d1266981b70b9db68dbccf448ba62618403a496"
+        }
+      ]
+    },
+    {
+      "assumption_id": "next-size",
+      "kind": "caller_obligation",
+      "statement": "next has at most 256 entries. The editor has at most 255 before an edit, and an edit adds at most one. The entries are keys of earlier edits and the new one. Their times and values are in range, and they are in the order of their times.",
+      "guarantor": "caller",
+      "guarantor_detail": "edit_keys, for at most 256 edits",
+      "formal_role": "hypothesis",
+      "lean_expr": "(ptr(next) = null ∨ distance(ptr(next), ptr(next + 8)) ≤ 2048) ∧ (ptr(next) = ptr(next + 8) ∨ every(i, 256, 8 * i < distance(ptr(next), ptr(next + 8)) → 0 ≤ i32(ptr(next) + 8 * i) ∧ i32(ptr(next) + 8 * i) ≤ 600000 ∧ -100000 ≤ i32(ptr(next) + 8 * i + 4) ∧ i32(ptr(next) + 8 * i + 4) ≤ 100000)) ∧ (ptr(next) = ptr(next + 8) ∨ every(i, 255, 8 * i + 8 < distance(ptr(next), ptr(next + 8)) → i32(ptr(next) + 8 * i) ≤ i32(ptr(next) + 8 * i + 8)))",
+      "origin": "model",
+      "source_refs": [
+        "app/src/camera_path.cpp: PathEditor::insert, PathEditor::remove, edit_keys, preview_camera_path"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor6commitESt6vectorINS_7PathKeyESaIS2_EE@app/src/camera_path.cpp",
+          "sha256": "b5cc6f5ff8b16745b38c866a8cf619adc9aef2477aba3fc745ed5044714c6115"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor6insertERKNS_7PathKeyE@app/src/camera_path.cpp",
+          "sha256": "5978875daefe53f06b6320be1a44267e999f5ac967596f95806261157dc56b44"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor6removeEv@app/src/camera_path.cpp",
+          "sha256": "ad2b02e03067a372eaa5b201c85d26298d03379c40d27bf12a46b2c25d1db0bc"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19edit_keysERKN8nlohmann4jsonE@app/src/camera_path.cpp",
+          "sha256": "bee85674896c0207e3951dd124cbcf3ed2b796bd3a5516c035506d951f0907b2"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19edit_keysERKN8nlohmann4jsonE@app/src/camera_path.cpp",
+          "sha256": "fc01caa44e8324591368523ca967b6a26d51e4959d96a7bf004c4d37ac4cb0b9"
+        }
+      ]
+    },
+    {
+      "assumption_id": "compared-keys",
+      "kind": "caller_obligation",
+      "statement": "a is the key that insert was given and b an entry of the list of keys. insert passes this comparison only to std::upper_bound, which calls it with those two. Both are live PathKeys of 8 bytes. An entry is set when it is copied into the list. this_ is the comparison object, which has no data.",
+      "guarantor": "caller",
+      "guarantor_detail": "std::upper_bound, for the list and the key of PathEditor::insert",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(this_, 1) ∧ readable(a, 8) ∧ aligned(a, 4) ∧ initialized(a, 8) ∧ readable(b, 8) ∧ aligned(b, 4) ∧ initialized(b, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/camera_path.cpp: PathEditor::insert",
+        "C++17 [upper.bound]: comp(value, *j) for each j it looks at"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN12_GLOBAL__N_110PathEditor6insertERKNS_7PathKeyEENKUlS3_S3_E_clES3_S3_@app/src/camera_path.cpp",
+          "sha256": "7916a9147e323b03a7c8b9b0611155cae7343820d6be1006b605313b82e998d8"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor6insertERKNS_7PathKeyE@app/src/camera_path.cpp",
+          "sha256": "8dbaf10b22e5faa49f4ca03f7752ff04a70d3e227d2a840f8b8ddfa70ce81645"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZZN12_GLOBAL__N_110PathEditor6insertERKNS_7PathKeyEENKUlS3_S3_E_clES3_S3_@app/src/camera_path.cpp",
+          "sha256": "77e90a221075c4ca931d9b4d3d883ffc891001b36f6ac48663460888cf82b964"
+        }
+      ]
+    },
+    {
+      "assumption_id": "compared-ranges",
+      "kind": "caller_obligation",
+      "statement": "Each key has a time from 0 to 600000 ms and a value from -100000 to 100000. edit_keys limits both before it inserts a key.",
+      "guarantor": "caller",
+      "guarantor_detail": "edit_keys",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ i32(a) ∧ i32(a) ≤ 600000 ∧ -100000 ≤ i32(a + 4) ∧ i32(a + 4) ≤ 100000 ∧ 0 ≤ i32(b) ∧ i32(b) ≤ 600000 ∧ -100000 ≤ i32(b + 4) ∧ i32(b + 4) ≤ 100000",
+      "origin": "model",
+      "source_refs": [
+        "app/src/camera_path.cpp: edit_keys, PathEditor::insert",
+        "app/src/json_fields.hpp: clamped_field"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN12_GLOBAL__N_110PathEditor6insertERKNS_7PathKeyEENKUlS3_S3_E_clES3_S3_@app/src/camera_path.cpp",
+          "sha256": "7916a9147e323b03a7c8b9b0611155cae7343820d6be1006b605313b82e998d8"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19edit_keysERKN8nlohmann4jsonE@app/src/camera_path.cpp",
+          "sha256": "fc01caa44e8324591368523ca967b6a26d51e4959d96a7bf004c4d37ac4cb0b9"
+        }
+      ]
+    },
+    {
+      "assumption_id": "track-storage",
+      "kind": "caller_obligation",
+      "statement": "this_ is the storage of the local DollyTrack of run_dolly, 8 bytes, live during the call.",
+      "guarantor": "caller",
+      "guarantor_detail": "run_dolly",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 8) ∧ aligned(this_, 4)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/camera_path.cpp: run_dolly, DollyTrack"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110DollyTrack7advanceEi@app/src/camera_path.cpp",
+          "sha256": "bcc2baf936fcdc822256550a3e1522af1a8fd475874002cac4f37668778da20d"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110DollyTrackC2Ev@app/src/camera_path.cpp",
+          "sha256": "20eaafb5f198d9d4ecf67fb68077ccd77e0e784c3dbb7a686a683f9960825073"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_110DollyTrack6offsetEv@app/src/camera_path.cpp",
+          "sha256": "1baf6e6052d964d855152f2b404163ee8771ba4ccc50b429425c614256e10e1b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_110DollyTrack8furthestEv@app/src/camera_path.cpp",
+          "sha256": "9c5dfae99f5962dd2697b527f0d5b73a6c434687977a16c5737ba6fe14a0920a"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110DollyTrackC2Ev@app/src/camera_path.cpp",
+          "sha256": "6948253b82711242527a022e63bd05e37ca33f4a684ef872cd7bc5335ac565e6"
+        }
+      ]
+    },
+    {
+      "assumption_id": "track-set",
+      "kind": "data_invariant",
+      "statement": "Both numbers of every DollyTrack are set.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The constructor and the member functions of DollyTrack. Its data is private",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/camera_path.cpp: DollyTrack"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110DollyTrack7advanceEi@app/src/camera_path.cpp",
+          "sha256": "bcc2baf936fcdc822256550a3e1522af1a8fd475874002cac4f37668778da20d"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110DollyTrackC2Ev@app/src/camera_path.cpp",
+          "sha256": "20eaafb5f198d9d4ecf67fb68077ccd77e0e784c3dbb7a686a683f9960825073"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_110DollyTrack6offsetEv@app/src/camera_path.cpp",
+          "sha256": "1baf6e6052d964d855152f2b404163ee8771ba4ccc50b429425c614256e10e1b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_110DollyTrack8furthestEv@app/src/camera_path.cpp",
+          "sha256": "9c5dfae99f5962dd2697b527f0d5b73a6c434687977a16c5737ba6fe14a0920a"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110DollyTrack7advanceEi@app/src/camera_path.cpp",
+          "sha256": "32e0d5db9564d7297d7527f9fcf968a7eba5d07f5ee37b7129fc4379bb1f1c6c"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110DollyTrackC2Ev@app/src/camera_path.cpp",
+          "sha256": "6948253b82711242527a022e63bd05e37ca33f4a684ef872cd7bc5335ac565e6"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_110DollyTrack6offsetEv@app/src/camera_path.cpp",
+          "sha256": "3e89f64b8ae9d2a2aa425e13b88dd13638cf60e7c561a27a77b854165ef9a781"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZNK12_GLOBAL__N_110DollyTrack8furthestEv@app/src/camera_path.cpp",
+          "sha256": "d6385af07c54b028deae33499501c0da3be47572036937e5c63cd53c093300bc"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "(anonymous namespace)::DollyTrack"
+        ],
+        "established_by": [
+          "anonymous-namespace-.DollyTrack.DollyTrack:2b62511848"
+        ],
+        "kept_by": [
+          "anonymous-namespace-.DollyTrack.advance:7839601dcb",
+          "anonymous-namespace-.DollyTrack.offset:6ed011375a",
+          "anonymous-namespace-.DollyTrack.furthest:d595c2f59f"
+        ],
+        "ended_by": [],
+        "wordings": [],
+        "contracts": [],
+        "starts_by": null
+      }
+    },
+    {
+      "assumption_id": "dolly-step",
+      "kind": "caller_obligation",
+      "statement": "step is from -1048576 to 1048576. run_dolly limits each number of the client to that range.",
+      "guarantor": "caller",
+      "guarantor_detail": "run_dolly",
+      "formal_role": "hypothesis",
+      "lean_expr": "-1048576 ≤ step.toInt ∧ step.toInt ≤ 1048576",
+      "origin": "model",
+      "source_refs": [
+        "app/src/camera_path.cpp: run_dolly",
+        "app/src/json_fields.hpp: clamped_item"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110DollyTrack7advanceEi@app/src/camera_path.cpp",
+          "sha256": "bcc2baf936fcdc822256550a3e1522af1a8fd475874002cac4f37668778da20d"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19run_dollyERKN8nlohmann4jsonE@app/src/camera_path.cpp",
+          "sha256": "12e5a6a350ef77773a959d9e89da9cb0662f48c83223e87bfebac2ee6de66151"
+        }
+      ]
+    },
+    {
+      "assumption_id": "steps-so-far",
+      "kind": "caller_obligation",
+      "statement": "preview_camera_path accepts at most 2048 steps, and run_dolly applies each once to a new track. So at most 2047 steps of at most 1048576 came before this one. Before the call offset_ is from -2146435072 to 2146435072. furthest_ is the largest offset so far, starting with 0.",
+      "guarantor": "caller",
+      "guarantor_detail": "run_dolly, for at most 2048 steps",
+      "formal_role": "hypothesis",
+      "lean_expr": "-2146435072 ≤ i32(this_) ∧ i32(this_) ≤ 2146435072 ∧ 0 ≤ i32(this_ + 4) ∧ i32(this_ + 4) ≤ 2146435072 ∧ i32(this_) ≤ i32(this_ + 4)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/camera_path.cpp: run_dolly, preview_camera_path, DollyTrack",
+        "app/src/camera_path.hpp: kMaxDollySteps"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110DollyTrack7advanceEi@app/src/camera_path.cpp",
+          "sha256": "bcc2baf936fcdc822256550a3e1522af1a8fd475874002cac4f37668778da20d"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19run_dollyERKN8nlohmann4jsonE@app/src/camera_path.cpp",
+          "sha256": "3855f250a3b0cec8b996066118133d25bcd93720a0f7934b3fe693e379c67673"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19run_dollyERKN8nlohmann4jsonE@app/src/camera_path.cpp",
+          "sha256": "12e5a6a350ef77773a959d9e89da9cb0662f48c83223e87bfebac2ee6de66151"
+        }
+      ]
+    },
+    {
+      "assumption_id": "steps-done",
+      "kind": "caller_obligation",
+      "statement": "run_dolly reads the two numbers after all of its steps. furthest_ is the largest offset so far, starting with 0, so it is not negative and not below offset_.",
+      "guarantor": "caller",
+      "guarantor_detail": "run_dolly",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ i32(this_ + 4) ∧ i32(this_) ≤ i32(this_ + 4)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/camera_path.cpp: run_dolly, DollyTrack"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19run_dollyERKN8nlohmann4jsonE@app/src/camera_path.cpp",
+          "sha256": "3855f250a3b0cec8b996066118133d25bcd93720a0f7934b3fe693e379c67673"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_110DollyTrack6offsetEv@app/src/camera_path.cpp",
+          "sha256": "1baf6e6052d964d855152f2b404163ee8771ba4ccc50b429425c614256e10e1b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK12_GLOBAL__N_110DollyTrack8furthestEv@app/src/camera_path.cpp",
+          "sha256": "9c5dfae99f5962dd2697b527f0d5b73a6c434687977a16c5737ba6fe14a0920a"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19run_dollyERKN8nlohmann4jsonE@app/src/camera_path.cpp",
+          "sha256": "12e5a6a350ef77773a959d9e89da9cb0662f48c83223e87bfebac2ee6de66151"
+        }
+      ]
+    },
+    {
+      "assumption_id": "code-storage",
+      "kind": "caller_obligation",
+      "statement": "code is the local ShareCode of preview_camera_path, 48 bytes with its padding, live during the call. encode_share passes it on to put_symbol and put_char.",
+      "guarantor": "caller",
+      "guarantor_detail": "preview_camera_path",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(code, 48) ∧ aligned(code, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/camera_path.cpp: preview_camera_path, encode_share, put_symbol, ShareCode"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110put_symbolERNS_9ShareCodeEji@app/src/camera_path.cpp",
+          "sha256": "07b8dde9e7dd955314c957dcc09ee52874c67416acfa2a3eea7019c77a259c2f"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112encode_shareERKSt6vectorIhSaIhEERNS_9ShareCodeE@app/src/camera_path.cpp",
+          "sha256": "94df1a1ce682e4fca7718a3418d63c685a5c4a242dc39a528f039d01d35f3524"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_18put_charERNS_9ShareCodeEc@app/src/camera_path.cpp",
+          "sha256": "d3f9d017449cb718d70996e84069ce1bc3c937ad737773814ace5e72c911e338"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110put_symbolERNS_9ShareCodeEji@app/src/camera_path.cpp",
+          "sha256": "095ff9ec92e463df9a3a6e8669fc5fc3a3de8a0863d49c8bb97e53a92fdca827"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_18put_charERNS_9ShareCodeEc@app/src/camera_path.cpp",
+          "sha256": "a78cd82a350b6c357db624a725a8933f4a5e4261c70d14db1ee8101d35686c9f"
+        }
+      ]
+    },
+    {
+      "assumption_id": "code-length-set",
+      "kind": "caller_obligation",
+      "statement": "The length of the code is set. encode_share, the function that makes these calls, sets it to 0 before the first of them.",
+      "guarantor": "caller",
+      "guarantor_detail": "encode_share",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(code, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/camera_path.cpp: encode_share, put_symbol"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110put_symbolERNS_9ShareCodeEji@app/src/camera_path.cpp",
+          "sha256": "07b8dde9e7dd955314c957dcc09ee52874c67416acfa2a3eea7019c77a259c2f"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112encode_shareERKSt6vectorIhSaIhEERNS_9ShareCodeE@app/src/camera_path.cpp",
+          "sha256": "94df1a1ce682e4fca7718a3418d63c685a5c4a242dc39a528f039d01d35f3524"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_18put_charERNS_9ShareCodeEc@app/src/camera_path.cpp",
+          "sha256": "d3f9d017449cb718d70996e84069ce1bc3c937ad737773814ace5e72c911e338"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112encode_shareERKSt6vectorIhSaIhEERNS_9ShareCodeE@app/src/camera_path.cpp",
+          "sha256": "3dcf169e750138e14730868ebbf16331e8e805ae3fdfb334d5cb3b2b602c8ff7"
+        }
+      ]
+    },
+    {
+      "assumption_id": "code-characters",
+      "kind": "caller_obligation",
+      "statement": "value is a capital letter, a digit from 2 to 9, a dash or a zero byte. put_symbol passes a dash or an entry of its constant table, and encode_share a zero byte.",
+      "guarantor": "caller",
+      "guarantor_detail": "put_symbol and encode_share",
+      "formal_role": "hypothesis",
+      "lean_expr": "(value.toNat = 0 ∨ value.toNat = 45 ∨ (50 ≤ value.toNat ∧ value.toNat ≤ 57) ∨ (65 ≤ value.toNat ∧ value.toNat ≤ 90))",
+      "origin": "model",
+      "source_refs": [
+        "app/src/camera_path.cpp: put_symbol, encode_share"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_18put_charERNS_9ShareCodeEc@app/src/camera_path.cpp",
+          "sha256": "d3f9d017449cb718d70996e84069ce1bc3c937ad737773814ace5e72c911e338"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112encode_shareERKSt6vectorIhSaIhEERNS_9ShareCodeE@app/src/camera_path.cpp",
+          "sha256": "3dcf169e750138e14730868ebbf16331e8e805ae3fdfb334d5cb3b2b602c8ff7"
+        }
+      ]
+    },
+    {
+      "assumption_id": "characters-so-far",
+      "kind": "caller_obligation",
+      "statement": "encode_share accepts at most 16 bytes of seed, which give at most 26 symbols, at the positions 0 to 25. A dash comes before every fourth position except 0. So at most 32 characters came before this one.",
+      "guarantor": "caller",
+      "guarantor_detail": "encode_share, for at most 16 bytes of seed",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(code) ≤ 32",
+      "origin": "model",
+      "source_refs": [
+        "app/src/camera_path.cpp: encode_share, put_symbol",
+        "app/src/camera_path.hpp: kMaxSeedBytes"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110put_symbolERNS_9ShareCodeEji@app/src/camera_path.cpp",
+          "sha256": "07b8dde9e7dd955314c957dcc09ee52874c67416acfa2a3eea7019c77a259c2f"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112encode_shareERKSt6vectorIhSaIhEERNS_9ShareCodeE@app/src/camera_path.cpp",
+          "sha256": "94df1a1ce682e4fca7718a3418d63c685a5c4a242dc39a528f039d01d35f3524"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_18put_charERNS_9ShareCodeEc@app/src/camera_path.cpp",
+          "sha256": "d3f9d017449cb718d70996e84069ce1bc3c937ad737773814ace5e72c911e338"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112encode_shareERKSt6vectorIhSaIhEERNS_9ShareCodeE@app/src/camera_path.cpp",
+          "sha256": "3dcf169e750138e14730868ebbf16331e8e805ae3fdfb334d5cb3b2b602c8ff7"
+        }
+      ]
+    },
+    {
+      "assumption_id": "symbol-inputs",
+      "kind": "caller_obligation",
+      "statement": "position is from 0 to 25: encode_share counts the symbols, and 16 bytes of seed give at most 26. symbol is at most 1048560, a number of 16 bits that is shifted left by at most 4.",
+      "guarantor": "caller",
+      "guarantor_detail": "encode_share",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ position.toInt ∧ position.toInt ≤ 25 ∧ symbol.toNat ≤ 1048560",
+      "origin": "model",
+      "source_refs": [
+        "app/src/camera_path.cpp: encode_share",
+        "app/src/camera_path.hpp: kMaxSeedBytes"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110put_symbolERNS_9ShareCodeEji@app/src/camera_path.cpp",
+          "sha256": "07b8dde9e7dd955314c957dcc09ee52874c67416acfa2a3eea7019c77a259c2f"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112encode_shareERKSt6vectorIhSaIhEERNS_9ShareCodeE@app/src/camera_path.cpp",
+          "sha256": "3dcf169e750138e14730868ebbf16331e8e805ae3fdfb334d5cb3b2b602c8ff7"
+        }
+      ]
+    },
+    {
+      "assumption_id": "symbols-so-far",
+      "kind": "caller_obligation",
+      "statement": "encode_share accepts at most 16 bytes of seed, which give at most 26 symbols, at the positions 0 to 25. A dash comes before every fourth position except 0. So before this call the code holds one character for each earlier position and the dashes among them.",
+      "guarantor": "caller",
+      "guarantor_detail": "encode_share",
+      "formal_role": "hypothesis",
+      "lean_expr": "(position.toNat = 0 ∧ u64(code) = 0) ∨ (4 * (u64(code) - position.toNat) < position.toNat ∧ position.toNat ≤ 4 * (u64(code) - position.toNat) + 4)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/camera_path.cpp: encode_share, put_symbol"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110put_symbolERNS_9ShareCodeEji@app/src/camera_path.cpp",
+          "sha256": "07b8dde9e7dd955314c957dcc09ee52874c67416acfa2a3eea7019c77a259c2f"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112encode_shareERKSt6vectorIhSaIhEERNS_9ShareCodeE@app/src/camera_path.cpp",
+          "sha256": "94df1a1ce682e4fca7718a3418d63c685a5c4a242dc39a528f039d01d35f3524"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_112encode_shareERKSt6vectorIhSaIhEERNS_9ShareCodeE@app/src/camera_path.cpp",
+          "sha256": "3dcf169e750138e14730868ebbf16331e8e805ae3fdfb334d5cb3b2b602c8ff7"
+        }
+      ]
+    },
+    {
+      "assumption_id": "seed-bytes",
+      "kind": "caller_obligation",
+      "statement": "seed is a live std::vector, 24 bytes, apart from code. preview_camera_path passes the result of seed_from_hex for a text that is not empty. That gives one byte for every two characters. The text comes from a body of at most 3 MiB, so there are 1 to 1572864 bytes. The client chooses them.",
+      "guarantor": "caller",
+      "guarantor_detail": "preview_camera_path, within the server's limits",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(seed, 24) ∧ aligned(seed, 8) ∧ initialized(seed, 24) ∧ 1 ≤ distance(ptr(seed), ptr(seed + 8)) ∧ distance(ptr(seed), ptr(seed + 8)) ≤ 1572864 ∧ plain(ptr(seed), distance(ptr(seed), ptr(seed + 8))) ∧ separate(code, 48, seed, 24) ∧ separate(code, 48, ptr(seed), distance(ptr(seed), ptr(seed + 8)))",
+      "origin": "model",
+      "source_refs": [
+        "app/src/camera_path.cpp: preview_camera_path, seed_from_hex",
+        "third_party/studio_compat/httplib.h: Server::handle_connection",
+        "app/src/api.cpp: main, set_payload_max_length",
+        "app/src/media.hpp: archive_limit"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112encode_shareERKSt6vectorIhSaIhEERNS_9ShareCodeE@app/src/camera_path.cpp",
+          "sha256": "94df1a1ce682e4fca7718a3418d63c685a5c4a242dc39a528f039d01d35f3524"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_113seed_from_hexERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/camera_path.cpp",
+          "sha256": "8f2441a8df5b9a366cc14b549cd9ed9e6c46524d81bf9fd6337965c0281a6bb8"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "new-code",
+      "kind": "caller_obligation",
+      "statement": "code is new: preview_camera_path makes one for each call. Its length and its number of seed bytes are still 0.",
+      "guarantor": "caller",
+      "guarantor_detail": "preview_camera_path",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(code, 8) ∧ u64(code) = 0 ∧ initialized(code + 40, 1) ∧ u8(code + 40) = 0",
+      "origin": "model",
+      "source_refs": [
+        "app/src/camera_path.cpp: preview_camera_path, ShareCode"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_112encode_shareERKSt6vectorIhSaIhEERNS_9ShareCodeE@app/src/camera_path.cpp",
+          "sha256": "94df1a1ce682e4fca7718a3418d63c685a5c4a242dc39a528f039d01d35f3524"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19ShareCodeC2Ev@app/src/camera_path.cpp",
+          "sha256": "3f49eb8ca60579a2aaeda93ae3d1d57f39256816ebc4a859f107ab1995235048"
+        }
+      ]
+    },
+    {
+      "assumption_id": "seed-text",
+      "kind": "caller_obligation",
+      "statement": "text is a live std::string apart from the result, with 1 byte to 3 MiB. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. preview_camera_path passes the member seed of the client's body if it is not empty, and the HTTP server refuses a body above 3 MiB. The client chooses every byte.",
+      "guarantor": "caller",
+      "guarantor_detail": "preview_camera_path, within the server's limits",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(text, 8) ∧ u64(text + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(text), u64(text + 8) + 1) ∧ 1 ≤ u64(text + 8) ∧ u64(text + 8) ≤ 0x300000 ∧ separate(agg_result, 24, text, 32) ∧ separate(agg_result, 24, ptr(text), u64(text + 8) + 1)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/camera_path.cpp: preview_camera_path",
+        "third_party/studio_compat/httplib.h: Server::handle_connection",
+        "app/src/api.cpp: main, set_payload_max_length",
+        "app/src/media.hpp: archive_limit"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_113seed_from_hexERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/camera_path.cpp",
+          "sha256": "1548ad33082aa19bf78724a7f135bd72c6781325b3066429540547efdc63dc1b"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "key-to-show",
+      "kind": "caller_obligation",
+      "statement": "key is a live PathKey of 8 bytes apart from the result. edit_keys passes each entry of the finished list and the local copy of the selected one.",
+      "guarantor": "caller",
+      "guarantor_detail": "edit_keys",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(key, 8) ∧ aligned(key, 4) ∧ initialized(key, 8) ∧ separate(agg_result, 136, key, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/camera_path.cpp: edit_keys"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_18key_jsonERKNS_7PathKeyE@app/src/camera_path.cpp",
+          "sha256": "78483c47bc601d79f7f3f7e1b904523a9e5483427626ca5c75b1743e11912d59"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19edit_keysERKN8nlohmann4jsonE@app/src/camera_path.cpp",
+          "sha256": "fc01caa44e8324591368523ca967b6a26d51e4959d96a7bf004c4d37ac4cb0b9"
+        }
+      ]
+    },
+    {
+      "assumption_id": "edit-list",
+      "kind": "caller_obligation",
+      "statement": "edits is a live JSON array of 1 to 256 entries that does not overlap the result. The analysed build keeps a JSON value in 136 bytes, starting with its type, where 1 is an object and 2 an array. preview_camera_path passes the member edits of the body after it has checked that it is an array and how long it is. The client chooses the type and the value of every entry. The value is valid inside as well, which no expression can say.",
+      "guarantor": "caller",
+      "guarantor_detail": "preview_camera_path",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(edits, 136) ∧ aligned(edits, 8) ∧ initialized(edits, 4) ∧ initialized(edits + 8, 24) ∧ u32(edits) = 2 ∧ 136 ≤ distance(ptr(edits + 64), ptr(edits + 72)) ∧ distance(ptr(edits + 64), ptr(edits + 72)) ≤ 34816 ∧ separate(agg_result, 136, edits, 136)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/camera_path.cpp: preview_camera_path",
+        "app/src/json_fields.hpp: list_length",
+        "app/src/camera_path.hpp: kMaxPathEdits, kMaxDollySteps",
+        "third_party/studio_compat/nlohmann/json.hpp: class json"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19edit_keysERKN8nlohmann4jsonE@app/src/camera_path.cpp",
+          "sha256": "bee85674896c0207e3951dd124cbcf3ed2b796bd3a5516c035506d951f0907b2"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera19preview_camera_pathERKN8nlohmann4jsonE",
+          "sha256": "cb1e12f00fe09bf187a99c2befcd504466785771f756e3c13412084e60d2f9d2"
+        }
+      ]
+    },
+    {
+      "assumption_id": "step-list",
+      "kind": "caller_obligation",
+      "statement": "steps is a live JSON array of 1 to 2048 entries that does not overlap the result. The analysed build keeps a JSON value in 136 bytes, starting with its type, where 1 is an object and 2 an array. preview_camera_path passes the member dolly of the body after it has checked that it is an array and how long it is. The client chooses the type and the value of every entry. The value is valid inside as well, which no expression can say.",
+      "guarantor": "caller",
+      "guarantor_detail": "preview_camera_path",
+      "formal_role": "hypothesis",
+      "lean_expr": "readable(steps, 136) ∧ aligned(steps, 8) ∧ initialized(steps, 4) ∧ initialized(steps + 8, 24) ∧ u32(steps) = 2 ∧ 136 ≤ distance(ptr(steps + 64), ptr(steps + 72)) ∧ distance(ptr(steps + 64), ptr(steps + 72)) ≤ 278528 ∧ separate(agg_result, 136, steps, 136)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/camera_path.cpp: preview_camera_path",
+        "app/src/json_fields.hpp: list_length",
+        "app/src/camera_path.hpp: kMaxPathEdits, kMaxDollySteps",
+        "third_party/studio_compat/nlohmann/json.hpp: class json"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19run_dollyERKN8nlohmann4jsonE@app/src/camera_path.cpp",
+          "sha256": "3855f250a3b0cec8b996066118133d25bcd93720a0f7934b3fe693e379c67673"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera19preview_camera_pathERKN8nlohmann4jsonE",
+          "sha256": "cb1e12f00fe09bf187a99c2befcd504466785771f756e3c13412084e60d2f9d2"
+        }
+      ]
+    },
+    {
+      "assumption_id": "new-timing",
+      "kind": "caller_obligation",
+      "statement": "this_ is the storage of a local PathTiming of preview_camera_path, 8 bytes. The compiler reserves it before it calls the constructor.",
+      "guarantor": "caller",
+      "guarantor_detail": "preview_camera_path",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 8) ∧ aligned(this_, 4)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/camera_path.cpp: preview_camera_path, PathTiming"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110PathTimingC2Ev@app/src/camera_path.cpp",
+          "sha256": "f4dbb1e9f4f72325a564bd97898b6bd7c416458c3a99b8cd97e0fa8dfb04e38e"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110PathTimingC2Ev@app/src/camera_path.cpp",
+          "sha256": "a92c7b54efb0e5cb1e6a209f9123d62304ea387e29c5827584dfd5bc70e0ff7d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "new-path-key",
+      "kind": "caller_obligation",
+      "statement": "this_ is the storage of a local PathKey of edit_keys, 8 bytes. The compiler reserves it before it calls the constructor.",
+      "guarantor": "caller",
+      "guarantor_detail": "edit_keys",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 8) ∧ aligned(this_, 4)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/camera_path.cpp: edit_keys, PathKey"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_17PathKeyC2Ev@app/src/camera_path.cpp",
+          "sha256": "227b90828dda79a34cc328a4d064a4140daf8a0d5a9870bcf52b3489fa813144"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_17PathKeyC2Ev@app/src/camera_path.cpp",
+          "sha256": "854f13dbbe4076a5f823f1d268b70370606cda44e33a78853f3609046dcc545a"
+        }
+      ]
+    },
+    {
+      "assumption_id": "new-share-code",
+      "kind": "caller_obligation",
+      "statement": "this_ is the storage of a local ShareCode of preview_camera_path, 48 bytes. The compiler reserves it before it calls the constructor.",
+      "guarantor": "caller",
+      "guarantor_detail": "preview_camera_path",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 48) ∧ aligned(this_, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/camera_path.cpp: preview_camera_path, ShareCode"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19ShareCodeC2Ev@app/src/camera_path.cpp",
+          "sha256": "99649bbaefc0bf1e28a543a8e6a215e3261f1a021cbc77da7b6be64f622690c4"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_19ShareCodeC2Ev@app/src/camera_path.cpp",
+          "sha256": "3f49eb8ca60579a2aaeda93ae3d1d57f39256816ebc4a859f107ab1995235048"
+        }
+      ]
+    },
+    {
+      "assumption_id": "request-memory",
+      "kind": "environment",
+      "statement": "Every request for memory during the call succeeds. path_positions makes at most 120 numbers, an edit copies at most 256 keys of 8 bytes, and seed_from_hex makes at most 1.5 MiB from a text of at most 3 MiB. None of them parses JSON, so a call needs a few megabytes at most. A 64-bit Linux process has far more addresses than that. With the default overcommit setting, Linux ends a process when memory runs out instead of refusing such a request, and no deployment file sets a limit that would change this.",
+      "guarantor": "operating_system",
+      "guarantor_detail": "64-bit Linux with default overcommit, for a few megabytes",
+      "formal_role": "hypothesis",
+      "lean_expr": "allocations_succeed",
+      "origin": "model",
+      "source_refs": [
+        "app/src/camera_path.cpp: path_positions, PathEditor, seed_from_hex, preview_camera_path",
+        "third_party/studio_compat/httplib.h: Server::handle_connection",
+        "app/src/api.cpp: main, set_payload_max_length",
+        "app/src/media.hpp: archive_limit",
+        "deploy/k8s/backend.yaml",
+        "compose.yaml"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor6insertERKNS_7PathKeyE@app/src/camera_path.cpp",
+          "sha256": "5978875daefe53f06b6320be1a44267e999f5ac967596f95806261157dc56b44"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor6removeEv@app/src/camera_path.cpp",
+          "sha256": "ad2b02e03067a372eaa5b201c85d26298d03379c40d27bf12a46b2c25d1db0bc"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_113seed_from_hexERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/camera_path.cpp",
+          "sha256": "1548ad33082aa19bf78724a7f135bd72c6781325b3066429540547efdc63dc1b"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_114path_positionsERKNS_10PathTimingEi@app/src/camera_path.cpp",
+          "sha256": "3ff348f4eb4c1a336e85fc66a066e3db757e2ba4c32ad71b3c3a480632da0be1"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12_GLOBAL__N_19edit_keysERKN8nlohmann4jsonE@app/src/camera_path.cpp",
+          "sha256": "bee85674896c0207e3951dd124cbcf3ed2b796bd3a5516c035506d951f0907b2"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor6insertERKNS_7PathKeyE@app/src/camera_path.cpp",
+          "sha256": "8dbaf10b22e5faa49f4ca03f7752ff04a70d3e227d2a840f8b8ddfa70ce81645"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_110PathEditor6removeEv@app/src/camera_path.cpp",
+          "sha256": "de4ff7a53320c34b5e25f9b72d1266981b70b9db68dbccf448ba62618403a496"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_113seed_from_hexERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE@app/src/camera_path.cpp",
+          "sha256": "8f2441a8df5b9a366cc14b549cd9ed9e6c46524d81bf9fd6337965c0281a6bb8"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN12_GLOBAL__N_114path_positionsERKNS_10PathTimingEi@app/src/camera_path.cpp",
+          "sha256": "dc99c713073871342bb97571338bc05443cfd85b6997f16fbcb2883d7929ea77"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ]
+    }
+  ],
+  "exclusions": [
+    {
+      "subject": "the build that was analysed",
+      "reason": "The models come from an unoptimised debug build with Clang 18 for x86-64 Linux. app/Dockerfile builds the server that is deployed on Debian 12 with GCC and the Release setting. A result holds for the analysed build. It does not carry over by itself to the deployed one, whose compiler, optimisation, libraries and object sizes differ."
+    },
+    {
+      "subject": "the stand-in libraries of the analysed build (third_party/studio_compat)",
+      "reason": "The analysed build uses small replacements for cpp-httplib, OpenSSL and nlohmann-json. The deployed server uses the real Debian packages. A statement about code that includes library code holds only for the replacements. This also covers every object size above, the numbers of the JSON types, the limit of 70000 bytes for headers, and the way the limit of 3 MiB for a body is enforced."
+    },
+    {
+      "subject": "HTTP clients (httplib::SSLServer in app/src/api.cpp)",
+      "reason": "preview_camera_path gets the body of a request to POST /api/camera/path, which needs no login. Everything in it comes from the client, and identical requests can arrive in any number and order. The analysed build handles one request at a time. The deployed server asks for two worker threads, so two requests can be handled at once. The functions here keep no data from one request to the next."
+    },
+    {
+      "subject": "the JSON library (nlohmann::json)",
+      "reason": "preview_camera_path, edit_keys, run_dolly and key_json rely on the library to report the real type and number of entries of a value, to find a member by its exact name, and to build complete values. Clients choose the values, including how deeply they are nested. Identical calls give identical results."
+    },
+    {
+      "subject": "memory while JSON is built or copied",
+      "reason": "No assumption says that memory requests succeed in preview_camera_path, edit_keys, run_dolly and key_json. A JSON body of 3 MiB can grow to more than 400 MiB of values in the analysed build."
+    },
+    {
+      "subject": "functions that the compiler writes",
+      "reason": "The constructors and destructors of the classes defined in this file are in scope. Those of the library's classes are not."
+    },
+    {
+      "subject": "the exception handler of the server (app/src/api.cpp)",
+      "reason": "preview_camera_path and seed_from_hex throw camera::Problem on purpose for bad input. They rely on the server to catch it and on the handler that main registers to turn it into its status. A statement that they throw nothing is false by design."
+    },
+    {
+      "subject": "what the preview shows",
+      "reason": "Nothing here says that the frames, the keys or the share code are the ones a user expects. That is a question about the design, which no memory or number condition answers."
+    }
+  ],
+  "differences": [
+    {
+      "difference_id": "libraries",
+      "analysed": "Small replacements for cpp-httplib, OpenSSL and nlohmann-json from third_party/studio_compat. Their objects have other sizes and layouts. The HTTP server stops reading headers before 70000 bytes, enforces the limit of 3 MiB for a body itself, and starts every response with status 200.",
+      "deployed": "app/Dockerfile builds the server with the Debian 12 packages libcpp-httplib-dev, libssl-dev and nlohmann-json3-dev.",
+      "assumptions": [
+        "path-body",
+        "edit-list",
+        "step-list"
+      ],
+      "source_paths": [
+        "third_party/studio_compat"
+      ]
+    },
+    {
+      "difference_id": "compiler",
+      "analysed": "Clang 18 without optimisation on x86-64 Linux.",
+      "deployed": "app/Dockerfile builds the server on Debian 12 with GCC and the Release setting.",
+      "assumptions": [],
+      "source_paths": []
+    },
+    {
+      "difference_id": "worker-threads",
+      "analysed": "The server handles one request at a time.",
+      "deployed": "The server asks for two worker threads, so two handlers can run at once.",
+      "assumptions": [
+        "model:one-thread"
+      ],
+      "source_paths": []
+    }
+  ],
+  "programs": [
+    {
+      "program_id": "camera-api",
+      "main_path": "app/src/api.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    }
+  ],
+  "libraries": [
+    {
+      "library_id": "libstdcxx-14.2.0",
+      "sha256": "267548ee919ecb2c2a90f349561bc0784c2b4b4f24e76cf9101ca12e7eb04f40",
+      "sizes": []
+    }
+  ]
+}

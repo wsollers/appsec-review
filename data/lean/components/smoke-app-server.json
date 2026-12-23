@@ -297,7 +297,7 @@
     {
       "assumption_id": "login-request",
       "kind": "caller_obligation",
-      "statement": "req is a live httplib::Request, 224 bytes in the analysed build, that does not overlap the result. Its method, path and body are live strings. handle calls subject directly. The other files call it from route handlers and from their optional_subject functions, through the std::function that main gives to the four register functions. Each call passes the request that the HTTP server gave to the handler. The client chooses all of it, including how many Authorization headers there are and what they contain. The analysed build limits the headers to fewer than 70000 bytes and the body to 3 MiB. The containers inside are valid as well, which no expression can say.",
+      "statement": "req is a live httplib::Request, 224 bytes in the analysed build, that does not overlap the result. Its method, path and body are live strings. handle calls subject directly. The other files call it from route handlers and from helper functions such as optional_subject, through the std::function that main gives to each register function. Each call passes the request that the HTTP server gave to the handler. The client chooses all of it, including how many Authorization headers there are and what they contain. The analysed build limits the headers to fewer than 70000 bytes and the body to 3 MiB. The containers inside are valid as well, which no expression can say.",
       "guarantor": "caller",
       "guarantor_detail": "The route handlers of all files, with the request that the HTTP server gave them",
       "formal_role": "hypothesis",
@@ -769,7 +769,7 @@
     },
     {
       "subject": "the routes that main registers from other files",
-      "reason": "main calls register_game_routes, register_economy_routes, register_save_crash_routes and register_matchmaking_routes. Those functions and their handlers have contracts of their own, smoke-app-games, smoke-app and smoke-app-saves."
+      "reason": "main calls one register function for each of the other source files with routes, for example register_game_routes. Those functions and their handlers have contracts of their own, such as smoke-app-games, smoke-app and smoke-app-saves."
     },
     {
       "subject": "the login service (http://127.0.0.1:8091/internal/introspect)",
