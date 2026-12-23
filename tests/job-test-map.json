@@ -1130,7 +1130,9 @@
         "tests/unit/job_lean_proposition_freeze/test_rounds.py",
         "tests/unit/job_lean_proposition_freeze/test_statements.py"
       ],
-      "integration": [],
+      "integration": [
+        "tests/integration/job_lean_proposition_freeze/test_freeze_in_container.py"
+      ],
       "acceptance": [],
       "live": []
     }

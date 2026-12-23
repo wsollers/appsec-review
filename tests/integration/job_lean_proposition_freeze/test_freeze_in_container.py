@@ -49,6 +49,9 @@ READ = "\ndef Model.t.read_u16.run (p : Ptr) : M (BitVec 32) := do pure 0#32\n"
 SERVE = "\ndef Model.t.serve.run (p : Ptr) : M (BitVec 32) := missing p\n"
 COPIED = "result.toInt >= 0 -> result.toNat = old(u16(p)) /\\ same(out, p + 2, result.toNat)"
 
+WRAPS: dict[str, Any] = {"cwe": "CWE-190", "hint": None, "title": "The size wraps around",
+                         "statement": "The size that parse returns wraps around, so it is smaller than the data."}
+
 
 def model_of(name: str) -> str:
     short = name.rsplit(".", 1)[1]
@@ -75,20 +78,20 @@ def test_every_claim_ends_with_what_lean_said(repository: run.Bench) -> None:
         pytest.skip(f"the Lean image {LEAN_IMAGE_TAG_DEFAULT} is not on this machine")
     if not (ROOT / "deploy/dagster/host-pins.toml").is_file():
         pytest.skip("this checkout has no deploy/dagster/host-pins.toml, which pins the Lean image")
-    target = repository.target(needs=NEEDS)
+    target = repository.target(needs=NEEDS, scope=("parse", "read_u16", "serve"))
     lean: Any = LeanContainerRunner(repository_root=ROOT, run_root=repository.root)
-    serve = SourceLocation(PATH, 24, None, None, "serve", sha("line"))
+    reads, serves = (SourceLocation(PATH, line, None, None, name, sha("line"))
+                     for line, name in ((4, "read_u16"), (24, "serve")))
     outcome = repository.freeze(
         target, [claim(target), *(claim(target, claim_id=name, source_finding_id=name, **changes) for name, changes in (
-            ("V-2", {}), ("V-3", {}), ("V-4", {"locations": (serve,)})))],
+            ("V-2", WRAPS), ("V-3", {"locations": (reads,)}), ("V-4", {"locations": (serves,)})))],
         run.Model([run.answer(), run.answer(template="postcondition", ensures=COPIED), run.answer("read_u16")]), lean,
         workers=1)
     assert set(outcome.frozen) == {"V-1", "V-2"}
     assert outcome.unfrozen["V-3"].undecided_reason == "property_not_expressible"
     refused = outcome.row("V-3").tries
-    assert [row.result.value for row in refused] == ["did_not_compile"] * 3
-    assert "Application type mismatch" in outcome.unfrozen["V-3"].explanation or "Function expected" in (
-        outcome.unfrozen["V-3"].explanation)
+    assert [row.result.value for row in refused] == ["compile_failed"] * 3
+    assert "Application type mismatch" in outcome.unfrozen["V-3"].explanation
     assert outcome.unfrozen["V-4"].undecided_reason == "tool_failure"
     assert "missing" in outcome.unfrozen["V-4"].explanation and outcome.row("V-4").tries == ()
     assert outcome.status["terminal_status"] == "COMPLETED_WITH_GAPS"
