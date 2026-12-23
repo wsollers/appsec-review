@@ -22,6 +22,7 @@ from appsec_review.storage.atomic import canonical_json_sha256
 from ._fields import Document, Fields, plain, read_lines
 from .claims import Claim, FlowStep, read_flow
 from .component import ComponentContract, ContractFunction, ExternalAssumption, OutsideInterface
+from .facts import Modeled
 from .identity import Agent, Cost, Dependency, DocumentRef, SourceLocation, read_cost, read_ref
 from .inventory import CallGraph
 from .model import ModelManifest, assumption_index
@@ -58,11 +59,14 @@ _NOTHING_LEFT_OUT = ("Do the listed conditions rule out every call that the prog
                      "of global data, the configuration, and the calls that always come before it.")
 _POSSIBLE = ("Can the program, as the source shown builds and runs it, really be in this state when the "
              "call starts?")
+_NOTHING_ELSE = ("copy, move, change or end what it speaks of, or if anything uses it after an ending function and "
+                 "before a function makes it true again. Answer no as well if a wording listed for one function says "
+                 "something else than the condition does, or says it of another object.")
 _KEPT_BY_THESE = ("Between calls, is this condition always true because of the listed functions alone? Answer no if "
-                  "anything else in the source shown can create, copy, move, change or end what it speaks of, or if "
-                  "anything uses it after an ending function and before a function makes it true again. Answer no as "
-                  "well if a wording listed for one function says something else than the condition does, or says it "
-                  "of another object.")
+                  f"anything else in the source shown can create, {_NOTHING_ELSE}")
+_KEPT_FROM_A_START = ("Between calls, is this condition always true because whoever creates the object makes it true, "
+                      "as the text after \"True from the start\" says, and because of the listed functions? Answer no if "
+                      f"anything else in the source shown can {_NOTHING_ELSE}")
 _NOT_OBJECT_STATE = ("Take the listed facts about objects as given. Does the guarantor alone then make every part of "
                      "the first condition true, by what it passes, by what it prepares for this one call, or by when "
                      "it calls? Answer no if a part is true only because one function of this program stored something "
@@ -397,9 +401,46 @@ def statement_task(claim: Claim, proposition: FrozenProposition, contract: Compo
             tuple(excerpts), tuple(omitted)))
 
 
+def _duties(fact: ExternalAssumption, contract: ComponentContract) -> dict[str, ExternalAssumption]:
+    """What a fact leaves to callers: who creates its object, and what is not part of it."""
+    keepers = fact.keepers
+    names = {keepers.starts_by, *(row.apart_by for row in keepers.wordings)} if keepers is not None else set()
+    return {row.assumption_id: row for row in contract.assumptions if row.assumption_id in names}
+
+
+def _statements(fact: ExternalAssumption, contract: ComponentContract, others: Mapping[str, Modeled],
+                ) -> dict[str, tuple[ExternalAssumption, ComponentContract] | None]:
+    """How each other contract that keeps the same fact states it."""
+    found: dict[str, tuple[ExternalAssumption, ComponentContract] | None] = {}
+    for name in fact.keepers.contracts if fact.keepers is not None else ():
+        other = others[name].contract if name in others else None
+        said = other.assumption(fact.assumption_id) if other is not None else None
+        found[name] = (said, other) if said is not None and other is not None else None
+    return found
+
+
+def assumption_sha256(assumption: ExternalAssumption, contract: ComponentContract,
+                      others: Mapping[str, Modeled] = {}) -> str:
+    """What an answer about an assumption is for: its content, and whatever else the question quotes.
+
+    That is more only for a fact about an object that names callers' duties or other contracts.
+    """
+    duties = _duties(assumption, contract)
+    if not duties and (assumption.keepers is None or not assumption.keepers.contracts):
+        return assumption.content_sha256
+
+    def texts(rows: Mapping[str, ExternalAssumption]) -> dict[str, str]:
+        return {name: row.text_sha256 for name, row in rows.items()}
+
+    return canonical_json_sha256({
+        "subject": CheckSubject.ASSUMPTION.value, "assumption": assumption.content_sha256, "duties": texts(duties),
+        "contracts": {name: [said[0].text_sha256, texts(_duties(*said))] if said is not None else None
+                      for name, said in _statements(assumption, contract, others).items()}})
+
+
 def _question(assumption: ExternalAssumption) -> str:
-    if assumption.internal:
-        return _KEPT_BY_THESE
+    if assumption.keepers is not None:
+        return _KEPT_BY_THESE if assumption.keepers.starts_by is None else _KEPT_FROM_A_START
     if assumption.kind in _IN_SOURCE:
         return _ESTABLISHED
     wrapped = assumption.kind is AssumptionKind.LIBRARY_BEHAVIOR and any(
@@ -408,7 +449,8 @@ def _question(assumption: ExternalAssumption) -> str:
 
 
 def assumption_task(assumption: ExternalAssumption, excerpts: Iterable[Excerpt], omitted: Iterable[str] = (),
-                    author: Agent | None = None, *, manifest: ModelManifest | None = None) -> CheckTask:
+                    author: Agent | None = None, *, manifest: ModelManifest | None = None,
+                    contract: ComponentContract | None = None, others: Mapping[str, Modeled] = {}) -> CheckTask:
     """Ask about one assumption, once for every finding that relies on it.
 
     A condition the target has to establish must follow from its source. One about a library, the
@@ -417,31 +459,61 @@ def assumption_task(assumption: ExternalAssumption, excerpts: Iterable[Excerpt],
     fact about an object, proofs cover the listed functions, so the question is what else could break it.
 
     With the ``manifest``, an assumption about a function outside the model also gets a reading of its
-    formal text, because its author's words may promise less than a statement takes from it.
+    formal text, because its author's words may promise less than a statement takes from it. A fact that
+    names a caller's duty or other contracts needs its own ``contract``, and ``others`` with the rest.
     """
     if not assumption.pinned:
         raise ValueError(f"assumption {assumption.assumption_id} does not name the code it is about")
+    keepers = assumption.keepers
+    if contract is None and keepers is not None and (
+            keepers.contracts or keepers.starts_by or any(row.apart_by for row in keepers.wordings)):
+        raise ValueError(f"asking about {assumption.assumption_id} requires its contract, which states what it names")
+    missing = [name for name in keepers.contracts if name not in others] if keepers is not None else []
+    if missing:
+        raise ValueError(f"asking about {assumption.assumption_id} requires contract {missing[0]}, which keeps it too")
     return CheckTask(
-        CheckSubject.ASSUMPTION, assumption.assumption_id, assumption.content_sha256, None,
+        CheckSubject.ASSUMPTION, assumption.assumption_id,
+        assumption.content_sha256 if contract is None else assumption_sha256(assumption, contract, others), None,
         author or Agent(assumption.origin, "assumption-author"), StatementCheckRequest(
             CheckSubject.ASSUMPTION, _question(assumption), None, None, (),
-            (*_keepers(assumption, manifest),
+            (*_keepers(assumption, manifest, contract, others),
              *(describe_outside(assumption, manifest) if manifest is not None else ())),
             (ConditionText.of(assumption),), tuple(excerpts), tuple(omitted)))
 
 
-def _keepers(assumption: ExternalAssumption, manifest: ModelManifest | None) -> tuple[str, ...]:
+def _keepers(assumption: ExternalAssumption, manifest: ModelManifest | None, contract: ComponentContract | None,
+             others: Mapping[str, Modeled]) -> tuple[str, ...]:
+    """The functions of every contract that keeps the fact, as one list, and what each says about it."""
     if assumption.keepers is None:
         return ()
+    makes, keeps, ends, starts, words = [], [], [], [], []
+    parts = [(assumption, contract, manifest)]
+    if contract is not None:
+        parts += [(*said, others[name].manifest) for name, said in _statements(assumption, contract, others).items()
+                  if said is not None]
+    for fact, where, model in parts:
+        keepers, duties = fact.keepers, _duties(fact, where) if where is not None else {}
+        if keepers is None:
+            continue
 
-    def named(ids: tuple[str, ...]) -> str:
-        rows = [manifest.function(item) if manifest is not None else None for item in ids]
-        return ", ".join(row.qualified_name if row else item for item, row in zip(ids, rows)) or "none is listed"
+        def named(item: str) -> str:
+            row = model.function(item) if model is not None else None
+            return row.qualified_name if row else item
 
-    return (f"Makes it true: {named(assumption.keepers.established_by)}",
-            f"Keeps it true: {named(assumption.keepers.kept_by)}",
-            f"Ends it: {named(assumption.keepers.ended_by)}",
-            *(f"In the words of {named((row.function_id,))}: {row.lean_expr}" for row in assumption.keepers.wordings))
+        makes += map(named, keepers.established_by)
+        keeps += map(named, keepers.kept_by)
+        ends += map(named, keepers.ended_by)
+        if keepers.starts_by is not None:
+            starts.append(f"True from the start: {duties[keepers.starts_by].statement}")
+        for row in keepers.wordings:
+            text = f"In the words of {named(row.function_id)}: {row.lean_expr}"
+            if row.apart_by is not None:
+                text += (f". This function does not receive the object: {row.object} stands for any such object, and what "
+                         f"the function writes is taken not to be part of it: {duties[row.apart_by].statement}")
+            words.append(text)
+    return (f"Makes it true: {', '.join(makes) or 'none is listed'}", *starts,
+            f"Keeps it true: {', '.join(keeps) or 'none is listed'}",
+            f"Ends it: {', '.join(ends) or 'none is listed'}", *words)
 
 
 def _given(assumption: ExternalAssumption, contract: ComponentContract) -> tuple[ExternalAssumption, ...]:
