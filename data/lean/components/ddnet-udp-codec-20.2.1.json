@@ -1243,7 +1243,7 @@
     {
       "assumption_id": "UNPACKER-STATE",
       "kind": "data_invariant",
-      "statement": "The class keeps this fact: start ≤ current ≤ end, all three point into the same buffer or just past its end, start and end are at most 2 GiB apart, and the error flag is 0 or 1. It holds when Reset returns. If it holds before a call of any other method, it holds after that call. Start and end are those that Reset stored for the live buffer it was given. In this build, only these functions write CUnpacker.m_pStart, CUnpacker.m_pCurrent, CUnpacker.m_pEnd, CUnpacker.m_Error: CUnpacker::Reset (packer.cpp:96), CUnpacker::GetInt (packer.cpp:104), CUnpacker::GetUncompressedInt (packer.cpp:139), CUnpacker::GetString (packer.cpp:169), CUnpacker::GetRaw (packer.cpp:206).",
+      "statement": "The class keeps this fact: start ≤ current ≤ end, all three point into the same buffer or just past its end, start and end are at most 2 GiB apart, and the error flag is 0 or 1. It holds when Reset returns. If it holds before a call of any other method, it holds after that call. Start and end are those that Reset stored for the live buffer it was given. In this build, only these functions write CUnpacker.m_pStart, CUnpacker.m_pCurrent, CUnpacker.m_pEnd, CUnpacker.m_Error through a pointer, reference or object of the class: CUnpacker::Reset (packer.cpp:96), CUnpacker::GetInt (packer.cpp:104), CUnpacker::GetUncompressedInt (packer.cpp:139), CUnpacker::GetString (packer.cpp:169), CUnpacker::GetRaw (packer.cpp:206).",
       "guarantor": "component_owner",
       "guarantor_detail": "Reset stores the buffer's start, start plus an `int`, and a cleared flag (packer.cpp:96-102). The getters only move the current position, forward and no further than the end, and only set the flag (packer.cpp:104-222). The four fields are private, and the class has no friend and no subclass (packer.h:53-79).",
       "formal_role": "hypothesis",
@@ -1403,7 +1403,7 @@
     {
       "assumption_id": "PACKER-STATE",
       "kind": "data_invariant",
-      "statement": "The class keeps this fact: buffer ≤ current ≤ end, the end is the buffer plus its size, and the error flag is 0 or 1. It holds when Reset returns, and AddInt keeps it. AddRaw keeps it if `Size` is not negative, and AddString if at least one byte of the buffer is free when it is called. The buffer and its size are those that the constructor stored. In this build, only these functions write CAbstractPacker.m_pBuffer, CAbstractPacker.m_BufferSize, CAbstractPacker.m_pCurrent, CAbstractPacker.m_pEnd, CAbstractPacker.m_Error: CAbstractPacker::CAbstractPacker (packer.cpp:10), CAbstractPacker::Reset (packer.cpp:16), CAbstractPacker::AddInt (packer.cpp:23), CAbstractPacker::AddString (packer.cpp:37), CAbstractPacker::AddRaw (packer.cpp:81).",
+      "statement": "The class keeps this fact: buffer ≤ current ≤ end, the end is the buffer plus its size, and the error flag is 0 or 1. It holds when Reset returns, and AddInt keeps it. AddRaw keeps it if `Size` is not negative, and AddString if at least one byte of the buffer is free when it is called. The buffer and its size are those that the constructor stored. In this build, only these functions write CAbstractPacker.m_pBuffer, CAbstractPacker.m_BufferSize, CAbstractPacker.m_pCurrent, CAbstractPacker.m_pEnd, CAbstractPacker.m_Error through a pointer, reference or object of the class: CAbstractPacker::CAbstractPacker (packer.cpp:10), CAbstractPacker::Reset (packer.cpp:16), CAbstractPacker::AddInt (packer.cpp:23), CAbstractPacker::AddString (packer.cpp:37), CAbstractPacker::AddRaw (packer.cpp:81).",
       "guarantor": "component_owner",
       "guarantor_detail": "The constructor stores the buffer and its size in const fields (packer.cpp:10-14), and Reset sets the other three (packer.cpp:16-21). The Add methods compare with the end before they move the position forward (packer.cpp:23-94). All fields are private, so the two subclasses cannot write them either (packer.h:11-32).",
       "formal_role": "hypothesis",
@@ -1685,5 +1685,6 @@
       "reason": "Not established from the source, so no condition mentions it."
     }
   ],
-  "differences": []
+  "differences": [],
+  "programs": []
 }

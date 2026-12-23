@@ -42,7 +42,13 @@ from appsec_review.lean.determination.proposition import FrozenProposition
 from appsec_review.lean.determination.rounds import RoundItem
 from appsec_review.lean.determination.statement_check import CheckTask, StatementCheck, StatementCheckRequest
 from appsec_review.lean.determination.tracing import TraceStatus
-from appsec_review.lean.determination.vocabulary import CheckAnswer, DependencyKind, Disposition, ItemKind
+from appsec_review.lean.determination.vocabulary import (
+    CheckAnswer,
+    CheckSubject,
+    DependencyKind,
+    Disposition,
+    ItemKind,
+)
 from appsec_review.runtime import (
     DispatchClass,
     Job,
@@ -170,12 +176,17 @@ def _why_asked(task: CheckTask, last: StatementCheck | None) -> str:
     return "the earlier answer came from another agent, model or prompt"
 
 
+def _item_name(subject: CheckSubject, subject_id: str) -> str:
+    """Round items and gaps go by name, and two questions can be about the same assumption."""
+    return f"{subject.value}:{subject_id}" if subject is CheckSubject.ASSUMPTION_KIND else subject_id
+
+
 def _entry(task: CheckTask, found: Kept | Reply, last: StatementCheck | None,
            counted_under: str | None) -> tuple[RoundItem | None, QuestionRow]:
     def item(disposition: Disposition, reason: str, previous: DocumentRef | None, current: DocumentRef | None,
              cost: Cost) -> RoundItem:
-        return RoundItem(ItemKind.STATEMENT_CHECK, task.subject_id, disposition, reason, (), None, None, previous,
-                         current, cost)
+        return RoundItem(ItemKind.STATEMENT_CHECK, _item_name(task.subject, task.subject_id), disposition, reason,
+                         (), None, None, previous, current, cost)
 
     if isinstance(found, Kept):
         ref = found.check.ref
@@ -261,12 +272,14 @@ def _unit(repository_root: Path, infer: Infer) -> Callable[[UnitContext], Mappin
 
         given = [row.check for row in (*answers.kept, *answers.replies) if row.check is not None]
         gaps = [producer_gap(
-            GapCode.PRODUCER_REPORTED_GAP, f"no answer about {row.task.subject_id}: {row.problem}"[:480],
-            unit_id=unit.unit_id, scope_id=row.task.subject_id, retryable=row.category in _MAY_WORK_LATER)
-            for row in answers.replies if row.check is None]
+            GapCode.PRODUCER_REPORTED_GAP, f"no answer about {name}: {row.problem}"[:480],
+            unit_id=unit.unit_id, scope_id=name, retryable=row.category in _MAY_WORK_LATER)
+            for row in answers.replies if row.check is None
+            for name in (_item_name(row.task.subject, row.task.subject_id),)]
         gaps += [producer_gap(
-            GapCode.PRODUCER_REPORTED_GAP, f"could not ask about {row.subject}: {row.reason}"[:480],
-            unit_id=unit.unit_id, scope_id=row.subject) for part in checked for row in part.questions.unasked]
+            GapCode.PRODUCER_REPORTED_GAP, f"could not ask about {name}: {row.reason}"[:480],
+            unit_id=unit.unit_id, scope_id=name) for part in checked for row in part.questions.unasked
+            for name in (_item_name(row.kind, row.subject),)]
         return {
             "terminal_status": (ProducerStatus.COMPLETED_WITH_GAPS if gaps else ProducerStatus.SUCCEEDED).value,
             "sha256": _items_digest(documents), "asked": len(answers.replies), "kept": len(answers.kept),

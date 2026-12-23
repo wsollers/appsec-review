@@ -1605,7 +1605,7 @@
     {
       "assumption_id": "NAMES-STATE",
       "kind": "data_invariant",
-      "statement": "The class keeps this fact: the list of names is empty and owns no memory, or it lies in live memory. Then its entries come first and are initialized, and behind them is nothing or room for at least one more. It holds after construction. If it and the other facts about the lists hold before a call of any method, it holds after that call. In this build, only these functions write CUuidManager.m_vNames: CUuidManager::RegisterName (uuid_manager.cpp:142), CUuidManager::CUuidManager (uuid_manager.h:75), CUuidManager::~CUuidManager (uuid_manager.h:75).",
+      "statement": "The class keeps this fact: the list of names is empty and owns no memory, or it lies in live memory. Then its entries come first and are initialized, and behind them is nothing or room for at least one more. It holds after construction. If it and the other facts about the lists hold before a call of any method, it holds after that call. In this build, only these functions write CUuidManager.m_vNames through a pointer, reference or object of the class: CUuidManager::RegisterName (uuid_manager.cpp:142), CUuidManager::CUuidManager (uuid_manager.h:75), CUuidManager::~CUuidManager (uuid_manager.h:75).",
       "guarantor": "component_owner",
       "guarantor_detail": "It is a private std::vector (uuid_manager.h:77), and the class has no friend and no subclass. Only RegisterName changes it, by adding one entry (uuid_manager.cpp:150). The other methods are const.",
       "formal_role": "hypothesis",
@@ -1649,7 +1649,7 @@
     {
       "assumption_id": "INDEX-STATE",
       "kind": "data_invariant",
-      "statement": "The class keeps this fact: the sorted index is empty and owns no memory, or it lies in live memory. Then its entries come first and are initialized, and behind them is nothing or room for at least one more. It holds after construction. If it and the other facts about the lists hold before a call of any method, it holds after that call. In this build, only these functions write CUuidManager.m_vNamesSorted: CUuidManager::RegisterName (uuid_manager.cpp:142), CUuidManager::CUuidManager (uuid_manager.h:75), CUuidManager::~CUuidManager (uuid_manager.h:75).",
+      "statement": "The class keeps this fact: the sorted index is empty and owns no memory, or it lies in live memory. Then its entries come first and are initialized, and behind them is nothing or room for at least one more. It holds after construction. If it and the other facts about the lists hold before a call of any method, it holds after that call. In this build, only these functions write CUuidManager.m_vNamesSorted through a pointer, reference or object of the class: CUuidManager::RegisterName (uuid_manager.cpp:142), CUuidManager::CUuidManager (uuid_manager.h:75), CUuidManager::~CUuidManager (uuid_manager.h:75).",
       "guarantor": "component_owner",
       "guarantor_detail": "It is a private std::vector (uuid_manager.h:78), and the class has no friend and no subclass. Only RegisterName changes it, by adding one entry (uuid_manager.cpp:155). The other methods are const.",
       "formal_role": "hypothesis",
@@ -1693,7 +1693,7 @@
     {
       "assumption_id": "EQUAL-LENGTHS",
       "kind": "data_invariant",
-      "statement": "The class keeps this fact: the list of names and the sorted index have the same number of entries. It holds after construction. If it and the other facts about the lists hold before a call of any method, it holds after that call. In this build, only these functions write CUuidManager.m_vNames, CUuidManager.m_vNamesSorted: CUuidManager::RegisterName (uuid_manager.cpp:142), CUuidManager::CUuidManager (uuid_manager.h:75), CUuidManager::~CUuidManager (uuid_manager.h:75).",
+      "statement": "The class keeps this fact: the list of names and the sorted index have the same number of entries. It holds after construction. If it and the other facts about the lists hold before a call of any method, it holds after that call. In this build, only these functions write CUuidManager.m_vNames, CUuidManager.m_vNamesSorted through a pointer, reference or object of the class: CUuidManager::RegisterName (uuid_manager.cpp:142), CUuidManager::CUuidManager (uuid_manager.h:75), CUuidManager::~CUuidManager (uuid_manager.h:75).",
       "guarantor": "component_owner",
       "guarantor_detail": "Both are private (uuid_manager.h:77-78). Only RegisterName changes them, and it adds one entry to each (uuid_manager.cpp:142-156). An exception for lack of memory between the two additions ends the process, because names are registered before main.",
       "formal_role": "hypothesis",
@@ -1737,7 +1737,7 @@
     {
       "assumption_id": "MANAGER-MEMORY",
       "kind": "data_invariant",
-      "statement": "The class keeps this fact: unless both are empty, the list of names and the sorted index each own one block from `operator new`, and the two blocks are different. In this build, only these functions write CUuidManager.m_vNames, CUuidManager.m_vNamesSorted: CUuidManager::RegisterName (uuid_manager.cpp:142), CUuidManager::CUuidManager (uuid_manager.h:75), CUuidManager::~CUuidManager (uuid_manager.h:75).",
+      "statement": "The class keeps this fact: unless both are empty, the list of names and the sorted index each own one block from `operator new`, and the two blocks are different. In this build, only these functions write CUuidManager.m_vNames, CUuidManager.m_vNamesSorted through a pointer, reference or object of the class: CUuidManager::RegisterName (uuid_manager.cpp:142), CUuidManager::CUuidManager (uuid_manager.h:75), CUuidManager::~CUuidManager (uuid_manager.h:75).",
       "guarantor": "component_owner",
       "guarantor_detail": "std::vector with the default allocator gets its memory from `operator new`, and no other code touches the two private members (uuid_manager.h:77-78). The manager is returned from its creating function as the same object or by a move (global_uuid_manager.cpp:7-16).",
       "formal_role": "hypothesis",
@@ -2197,5 +2197,6 @@
       "reason": "Nothing in this build calls this overload, so no caller supports the conditions on it."
     }
   ],
-  "differences": []
+  "differences": [],
+  "programs": []
 }

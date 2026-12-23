@@ -59,7 +59,9 @@ the inventory and the correspondence records, and does not check the rest of the
 | `controls` | The most wrong models tried for each function. |
 
 Changing `cases`, `seed` or `controls` makes every earlier record out of date. The Lean image and its
-limits come from the settings of `job_lean_model_generation`.
+limits come from the settings of `job_lean_model_generation`. The compiled functions that an assumption
+describes instead of a model come from `boundary_functions` in the manifest, so both jobs always use the
+same ones.
 
 ### Time and size to expect
 
@@ -112,7 +114,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `compare` | `compare.function_correspondence` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_correspondence/job.py#L211) |
+| `compare` | `compare.function_correspondence` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_correspondence/job.py#L208) |
 
 ### Accepted input declarations
 

@@ -8,7 +8,7 @@ from appsec_review.storage.atomic import canonical_json_sha256
 
 from ._fields import Fields
 from .claims import Claim
-from .component import ComponentContract
+from .component import ComponentContract, Program
 from .facts import NOT_ATTEMPTED, FactNeed, FactProof, fact_needs, relied_assumptions, relied_functions
 from .identity import Dependency, Tool
 from .inventory import CallGraph
@@ -215,6 +215,44 @@ def _claimed_code(claim: Claim, manifest: ModelManifest, graph: CallGraph) -> De
          "generated": may_be_generated(place, graph)} for place in claim.locations]))
 
 
+def containing_programs(claim: Claim, proposition: FrozenProposition, state: DecisionState) -> tuple[Program, ...]:
+    """The programs of the contract that contain the claimed code or a function the statement is about.
+
+    The contract cannot say which programs contain a function outside it, so for one every program counts.
+    """
+    here = {key for place in claim.locations for key in functions_at(place, state.graph)}
+    names = {*proposition.stated_functions,
+             *(row.function_id for row in state.manifest.functions if row.key in here)}
+    outside = any(state.contract.function(item) is None for item in names)
+    return tuple(row for row in state.contract.programs
+                 if outside or row.function_ids is None or not names.isdisjoint(row.function_ids))
+
+
+def callers_unseen(program: Program, graph: CallGraph) -> str | None:
+    """Why the analysed build does not show everything in this program that calls the component."""
+    if not program.callers_checked:
+        return "its callers were not checked"
+    if not any(row.linkage_name == "main" and row.in_target and row.source_path == program.main_path
+               for row in graph.inventory.functions):
+        return f"the analysed build has no main function in {program.main_path}"
+    return None
+
+
+def rests_on_callers(ground: Grounds, state: DecisionState) -> bool:
+    """Whether the decision relies on something that another program with the same functions could break."""
+    known = assumption_index(state.contract, state.manifest)
+    return any(known[item].differs_by_program for item in ground.assumption_ids if item in known)
+
+
+def _caller_coverage(claim: Claim, proposition: FrozenProposition, ground: Grounds,
+                     state: DecisionState) -> list[Dependency]:
+    if not rests_on_callers(ground, state):
+        return []
+    return [Dependency(K.CALLER_COVERAGE, "programs", canonical_json_sha256([
+        [row.program_id, row.main_path, callers_unseen(row, state.graph)]
+        for row in containing_programs(claim, proposition, state)]))]
+
+
 def questions(proposition: FrozenProposition, state: DecisionState,
               used: RunUse = RunUse()) -> tuple[tuple[CheckSubject, str, str | None], ...]:
     """What the independent check has to answer for this decision, with the digest each answer is for.
@@ -290,6 +328,7 @@ def decision_dependencies(claim: Claim, proposition: FrozenProposition, state: D
     extra.extend(Dependency(K.CORRESPONDENCE, item, record.identity_sha256 if (
         record := state.correspondences.get(item)) else None) for item in ground.functions)
     extra.extend(_fact_dependencies(ground))
+    extra.extend(_caller_coverage(claim, proposition, ground, state))
     extra.extend((
         _claimed_code(claim, state.manifest, state.graph),
         _tool(K.SUPPORT_LIBRARY, state.manifest.support_library),

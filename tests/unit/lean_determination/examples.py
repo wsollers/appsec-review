@@ -36,6 +36,7 @@ from appsec_review.lean.determination.component import (
     FactKeepers,
     OutsideInterface,
     Precondition,
+    Program,
 )
 from appsec_review.lean.determination.dependencies import (
     DecisionState,
@@ -155,6 +156,7 @@ def agent(name: str, model: str = "model-a", prompt: str = "prompt") -> Agent:
 AUTHOR, CHECKER = agent("statement-author"), agent("statement-checker", "model-b")
 FUNCTIONS = (function("read_u16", 1, "read"), function("parse", 11, "parse", ("read_u16",)),
              function("serve", 21, "serve", ("parse",)))
+MAIN = function("main", 201, "main", source_text_sha256=None)
 CLAIM_PLACE = SourceLocation(PATH, 14, None, None, "parse", sha("line"))
 BUFFER = (function("buffer_new", 31, "new", qualified_name="net::Buffer::Buffer"),
           function("buffer_add", 41, "add", qualified_name="net::Buffer::add"),
@@ -183,6 +185,7 @@ class Target:
     rewritten: tuple[str, ...] = ()
     generated: tuple[tuple[str, ExternalAssumption], ...] = ()
     differences: tuple[BuildDifference, ...] = ()
+    programs: tuple[Program, ...] = (Program("server", PATH, True, None),)
     facts: tuple[ExternalAssumption, ...] = ()
     on_entry: tuple[Precondition, ...] = ()
     proved: bool = True
@@ -200,9 +203,11 @@ class Target:
 
     @property
     def graph(self) -> CallGraph:
+        """Every program has a ``main``, so one that calls nothing is added unless the target has its own."""
+        own = any(row.linkage_name == "main" for row in self.functions)
         return CallGraph(closed(SnapshotInventory(
             f"inventory-{self.name}", self.snapshot, "release", V.RepresentationKind.LLVM_IR, "rules-1",
-            tool("extractor"), self.functions, self.incomplete)))
+            tool("extractor"), self.functions if own else (*self.functions, MAIN), self.incomplete)))
 
     @property
     def assumption(self) -> ExternalAssumption:
@@ -226,7 +231,7 @@ class Target:
             (OutsideInterface("network", "A packet from any host on the network.",
                               tuple(name for name in self.called if name in rows and name in self.scope)),),
             (self.assumption, *(replace(row, describes=(self.graph.dependency(V.DependencyKind.PROGRAM, "program"),))
-                                for row in self.facts)), (), self.differences))
+                                for row in self.facts)), (), self.differences, self.programs))
 
     @property
     def manifest(self) -> ModelManifest:

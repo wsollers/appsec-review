@@ -1,7 +1,9 @@
 """A small C-like language, and a compiler and a Lean for it that need no container.
 
 Each line of a source file is one function of one argument: ``low and 1``, ``next call low``,
-``print call puts``, or ``wait asm``. A file whose first word is ``error`` does not compile.
+``print call puts``, or ``wait asm``. ``both call low puts`` calls one after the other, ``near alias low``
+is a second name for ``low``, and ``local`` in front keeps a function to its own file. A file whose first
+word is ``error`` does not compile.
 """
 from __future__ import annotations
 
@@ -42,25 +44,38 @@ DEBUG = """!llvm.dbg.cu = !{{!0}}
 """
 
 
+def calls(names: Sequence[str], place: int) -> str:
+    values = ["%x", *(f"%r{n}" for n in range(1, len(names))), "%r"]
+    return "".join(f"  {values[n + 1]} = call i32 @{name}(i32 noundef {values[n]}), !dbg !{place}\n"
+                   for n, name in enumerate(names))
+
+
 def compiled_form(path: str, text: str) -> str:
     """The front-end IR of one source file."""
-    rows = [(line, *words.split(maxsplit=2)) for line, words in enumerate(text.splitlines(), 1) if words.strip()]
+    rows = [(line, *words.removeprefix("local ").split(maxsplit=2))
+            for line, words in enumerate(text.splitlines(), 1) if words.strip()]
+    local = {words.split()[1] for words in text.splitlines() if words.startswith("local ")}
     here = {name for _, name, *_ in rows}
     body, debug = [HEAD], [DEBUG.format(path=path)]
     for line, name, kind, *rest in rows:
+        if kind == "alias":
+            body.append(f"@{name} = dso_local alias i32 (i32), ptr @{rest[0]}\n")
+            continue
         scope, place = 100 + 2 * line, 101 + 2 * line
         steps = {
             "and": lambda: f"  %r = and i32 %x, {rest[0]}, !dbg !{place}\n",
-            "call": lambda: f"  %r = call i32 @{rest[0]}(i32 noundef %x), !dbg !{place}\n",
+            "call": lambda: calls(rest[0].split(), place),
+            "read": lambda: f"  %r = load i32, ptr @{rest[0]}, align 4, !dbg !{place}\n",
             "asm": lambda: f'  %r = call i32 asm "nop", "=r,r"(i32 %x), !dbg !{place}\n',
         }
-        body.append(f"define dso_local i32 @{name}(i32 noundef %x) !dbg !{scope} {{\nentry:\n{steps[kind]()}"
+        body.append(f"define {'internal' if name in local else 'dso_local'} i32 @{name}(i32 noundef %x) !dbg !{scope} {{\nentry:\n{steps[kind]()}"
                     f"  ret i32 %r, !dbg !{place}\n}}\n")
         debug.append(f'!{scope} = distinct !DISubprogram(name: "{name}", scope: !1, file: !1, line: {line}, type: !3, '
                      f"scopeLine: {line}, spFlags: DISPFlagDefinition, unit: !0)\n"
                      f"!{place} = !DILocation(line: {line}, column: 1, scope: !{scope})\n")
-    outside = sorted({rest[0] for _, _, kind, *rest in rows if kind == "call"} - here)
+    outside = sorted({called for _, _, kind, *rest in rows if kind == "call" for called in rest[0].split()} - here)
     body.extend(f"declare i32 @{name}(i32 noundef)\n" for name in outside)
+    body.extend(f"@{rest[0]} = dso_local constant i32 7, align 4\n" for _, _, kind, *rest in rows if kind == "read")
     return "\n".join([*body, *debug])
 
 
@@ -134,12 +149,28 @@ def scopes(files: Mapping[str, str], flags: Sequence[str] = (), unavailable: Map
     return lambda run_root: (None, [project_in(run_root / "data" / "case", files, flags)], unavailable or {})
 
 
-def contract_for(folder: Path, files: Mapping[str, str], entries: Collection[str], name: str = "packets") -> dict[str, Any]:
-    """A contract without assumptions for the functions ``entries`` of a project."""
+def compiled(folder: Path, files: Mapping[str, str]) -> tuple[Program, CallGraph]:
+    """A project's code and its inventory, read as the job reads them."""
     project = open_project(project_in(folder / "draft", files), folder / "draft-tool-io")
     program = Program(compile_project(FakeNative(), project, folder / "draft-work"))
     snapshot = SnapshotRef.from_mapping({"target": TARGET, "snapshot_id": COMMIT, "content_algorithm": None,
                                          "content_sha256": None, "git_sha": COMMIT})
-    graph = CallGraph(build_inventory(program, snapshot, PROFILE, origins_of(project, IMAGE), "draft"))
+    return program, CallGraph(build_inventory(program, snapshot, PROFILE, origins_of(project, IMAGE), "draft"))
+
+
+def draft(graph: CallGraph, entries: Collection[str], name: str = "packets") -> dict[str, Any]:
     keys = [key for key, row in graph.rows.items() if row.linkage_name in entries and row.outside is None]
-    return draft_contract(name, "Packet helpers", snapshot, PROFILE, graph, keys).to_dict()
+    return draft_contract(name, "Packet helpers", graph.inventory.snapshot, PROFILE, graph, keys).to_dict()
+
+
+def contract_for(folder: Path, files: Mapping[str, str], entries: Collection[str], name: str = "packets") -> dict[str, Any]:
+    """A contract without assumptions for the functions ``entries`` of a project."""
+    return draft(compiled(folder, files)[1], entries, name)
+
+
+def describing(contract: Mapping[str, Any], *names: str) -> dict[str, Any]:
+    """The contract with one more assumption ``external:<name>`` for each name."""
+    return {**contract, "assumptions": [*contract["assumptions"], *({
+        "assumption_id": f"external:{name}", "kind": "library_behavior", "statement": f"{name} returns.",
+        "guarantor": "library", "guarantor_detail": "its author", "formal_role": "hypothesis", "lean_expr": "True",
+        "origin": "model", "source_refs": [f"a.c: {name}"], "describes": []} for name in names)]}
