@@ -79,6 +79,7 @@ from appsec_review.lean.determination.model import (
     TranslationUnit,
     UncaughtException,
     UncaughtReason,
+    UncheckedLimit,
     assumption_index,
 )
 from appsec_review.lean.determination.proposition import (
@@ -208,6 +209,7 @@ class Target:
     proved: bool = True
     component: str = "packet"
     beside: tuple[Target, ...] = ()
+    limits: tuple[UncheckedLimit, ...] | None = ()
     uncaught: tuple[ProgramExceptions, ...] = ()
 
     def changed(self, name: str, *changed: FunctionFingerprint, removed: tuple[str, ...] = (),
@@ -274,7 +276,8 @@ class Target:
                 row.callees, tuple(item.assumption_id for name, item in self.generated if name == key),
                 (V.ModelErrorKind.OUT_OF_BOUNDS_READ,),
                 None if modeled else V.NotModeledReason.INLINE_ASSEMBLY, None if modeled else "asm at line 3",
-                model_dependencies(row.key, (), contract, graph, self.translator, self.support)))
+                model_dependencies(row.key, (), contract, graph, self.translator, self.support),
+                unchecked_limits=(self.limits if key == self.scope[0] else ()) if modeled else None))
         return closed(ModelManifest(
             f"model-{self.name}", self.snapshot, contract.ref, graph.inventory.ref, V.ModelGeneration.MECHANICAL,
             V.RepresentationKind.LLVM_IR,

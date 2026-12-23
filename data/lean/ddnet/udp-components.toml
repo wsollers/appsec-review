@@ -475,13 +475,65 @@ symbol = "strncat"
 library = true
 guarantor = "library"
 repeated = "same"
-statement = """`strncat` appends at most `n` bytes of the source string and a zero byte to the destination string, returns the
-destination, and changes nothing else. Both have to be zero-terminated strings that do not overlap, with `n` + 1 writable
-bytes from the end of the destination string."""
-why = "C standard library. str_copy and str_append of the headers call it with the size of the destination."
-lean = """returns; requires terminated(arg1) ∧ terminated(arg2)
-∧ separate(arg1, strlen(arg1) + arg3.toNat + 1, arg2, strlen(arg2) + 1); changes arg1 + strlen(arg1), arg3.toNat + 1;
+statement = """`strncat` appends at most `n` bytes of the source and a zero byte to the destination string, returns the destination, and
+changes nothing else. It stops at the first zero byte of the source and reads at most `n` bytes of it. The destination has to
+be a zero-terminated string with `n` + 1 writable bytes from its end. The source has to be a zero-terminated string or have
+`n` bytes with values, and must not overlap the destination."""
+why = """C standard library (C17 7.24.3.2). str_copy and str_append of the headers call it with the size of the destination.
+CNetConnection::Feed copies a part of a packet with it (network_conn.cpp:415)."""
+lean = """returns; requires terminated(arg1)
+∧ ((terminated(arg2) ∧ separate(arg1, strlen(arg1) + arg3.toNat + 1, arg2, strlen(arg2) + 1))
+  ∨ (plain(arg2, arg3.toNat) ∧ separate(arg1, strlen(arg1) + arg3.toNat + 1, arg2, arg3.toNat)));
+changes arg1 + strlen(arg1), arg3.toNat + 1;
 ensures result = arg1 ∧ terminated(arg1) ∧ strlen(arg1) ≤ old(strlen(arg1)) + arg3.toNat"""
+
+[[outside]]
+symbol = "fwrite"
+library = true
+guarantor = "operating_system"
+repeated = "differs"
+statement = """`fwrite` writes `count` items of `size` bytes to an open stream and returns how many whole items it wrote.
+The items must have values and must not overlap the `FILE` object. The call changes only that object, and the stream stays
+open. It can also allocate a buffer that belongs to the stream. A failed write can end the program with a signal instead
+(SIGPIPE, SIGXFSZ). A `FILE` of the GNU C library has 216 bytes. The upper half of its first four bytes is 0xFBAD while the
+stream is open."""
+why = """C standard library (C17 7.21.8.2), and the GNU C library of the build for the `FILE` object. io_write calls it
+(src/base/io.cpp:212-215). CNetBase writes the sizes and bytes of packets with it while the network log is on."""
+refs = ["src/base/io.cpp:212-215", "src/engine/shared/network.cpp:202-209", "src/engine/shared/network.cpp:402-409"]
+lean = """returns or ends; requires 0xFBAD0000 ≤ u32(arg4) ∧ u32(arg4) ≤ 0xFBADFFFF
+∧ initialized(arg1, arg2.toNat * arg3.toNat) ∧ separate(arg1, arg2.toNat * arg3.toNat, arg4, 216);
+changes arg4, 216; creates;
+ensures result.toNat ≤ arg3.toNat ∧ 0xFBAD0000 ≤ u32(arg4) ∧ u32(arg4) ≤ 0xFBADFFFF"""
+
+[[outside]]
+symbol = "fflush"
+library = true
+guarantor = "operating_system"
+repeated = "differs"
+statement = """`fflush` hands what an open stream has kept to the operating system and returns 0 or `EOF`, which is -1. It
+changes only the `FILE` object, and the stream stays open. A failed write can end the program with a signal instead
+(SIGPIPE, SIGXFSZ). This covers no call with a null pointer. A `FILE` of the GNU C library has 216 bytes. The upper half of
+its first four bytes is 0xFBAD while the stream is open."""
+why = """C standard library (C17 7.21.5.2), and the GNU C library of the build for the `FILE` object. io_flush calls it
+(src/base/io.cpp:231-234). CNetBase does so after each packet that it logs."""
+refs = ["src/base/io.cpp:231-234", "src/engine/shared/network.cpp:202-209", "src/engine/shared/network.cpp:402-409"]
+lean = """returns or ends; requires 0xFBAD0000 ≤ u32(arg1) ∧ u32(arg1) ≤ 0xFBADFFFF; changes arg1, 216;
+ensures (result.toInt = 0 ∨ result.toInt = -1) ∧ 0xFBAD0000 ≤ u32(arg1) ∧ u32(arg1) ≤ 0xFBADFFFF"""
+
+[[outside]]
+symbol = "fclose"
+library = true
+guarantor = "operating_system"
+repeated = "differs"
+statement = """`fclose` ends an open stream, releases its `FILE` object and returns 0 or `EOF`, which is -1. The object is
+released even if it returns `EOF`. A `FILE` of the GNU C library has 216 bytes and is the start of a block from malloc.
+While the stream is open, the upper half of its first four bytes is 0xFBAD. A failed write of the rest can end the program
+with a signal instead (SIGPIPE, SIGXFSZ)."""
+why = """C standard library (C17 7.21.5.1), and the GNU C library of the build for the `FILE` object. io_close calls it
+(src/base/io.cpp:226-229). CNetBase::CloseLog closes the two files of the network log with it (network.cpp:517-532)."""
+refs = ["src/base/io.cpp:226-229", "src/engine/shared/network.cpp:517-532"]
+lean = """returns or ends; requires from_heap(arg1) ∧ writable(arg1, 216) ∧ 0xFBAD0000 ≤ u32(arg1) ∧ u32(arg1) ≤ 0xFBADFFFF;
+changes arg1, 216; releases arg1; ensures result.toInt = 0 ∨ result.toInt = -1"""
 
 # ------------------------------------------------------------- how a deployed DDNet can differ from this build
 #
@@ -526,6 +578,11 @@ dbg_assert_imp, and none of map_render's own files refers to a function of the U
 subject = "Limits on arguments that no condition states"
 reason = """The conditions state only what was checked in the source. An argument, or a part of one, that no condition mentions
 may have any value."""
+
+[[exclusion]]
+subject = "What the global variables hold that these functions read"
+reason = """A condition cannot name a global variable. So no condition says which values the configuration (g_Config) has or
+whether the two files of the network log are open."""
 
 [[exclusion]]
 subject = "Inline functions of the UDP headers that no compiled file calls"

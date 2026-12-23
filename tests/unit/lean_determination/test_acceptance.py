@@ -417,7 +417,7 @@ def test_a_refutation_that_relies_on_callers_needs_them_checked_in_every_program
     assert check_determination(confirmed(target, row, proposition), row, proposition, state) == ()
     open_ = reopened(result, R.CALLERS_NOT_COVERED, subject, remaining_effects=())
     assert check_determination(closed(open_), row, proposition, state) == (
-        () if problem else ("nothing shows that None is callers_not_covered",))
+        () if problem else ("nothing shows that the finding is callers_not_covered",))
 
 
 def test_a_refutation_that_relies_on_no_caller_holds_in_every_program() -> None:

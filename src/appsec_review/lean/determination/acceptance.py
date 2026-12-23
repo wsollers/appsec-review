@@ -35,9 +35,10 @@ from .dependencies import (
 from .facts import entry_problems, misfiled_state, relying_on_facts
 from .identity import Cost, Dependency, DocumentRef, SourceLocation
 from .inventory import CallGraph
+from .member_bounds import MEMBER_ASSUMPTION, only_past_the_end, unseen, why_out_of_bounds
 from .model import FunctionCorrespondence, assumption_index
 from .proposition import FrozenProposition, check_coverage, check_proposition
-from .render import describe
+from .render import describe, stated_questions
 from .result import (
     AssumptionUse,
     BuildUse,
@@ -52,6 +53,7 @@ from .result import (
 )
 from .statement_check import has_known_caller, input_limits_sha256, reported_inputs, start_problem
 from .tracing import follow_claim, functions_at, may_be_generated, removal_neighbours
+from .unmodeled import NOT_NAMED, may_wait, names_fault, never_ends, not_modeled, why_may_wait
 from .vocabulary import (
     AssumptionKind,
     AssumptionSupport,
@@ -102,10 +104,12 @@ def _within(site: SourceLocation, places: Iterable[SourceLocation]) -> bool:
 
 
 def _kind_matches(proposition: FrozenProposition, error: ModelErrorKind | None) -> bool:
-    """Whether a failure is the one the claim is about, not another fault in the same function."""
+    """Whether a failure is the one the claim is about, not another fault in the same function.
+
+    A claim without a kind of fault is about a call that never ends, which no counterexample shows.
+    """
     if proposition.property.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR:
-        return error is not None and (not proposition.claimed_error_kinds
-                                      or error in proposition.claimed_error_kinds)
+        return error in proposition.claimed_error_kinds
     return error is None or error in proposition.claimed_error_kinds
 
 
@@ -321,7 +325,7 @@ def refutation_obstacles(claim: Claim, proposition: FrozenProposition, state: De
         found.extend(_shared_obstacles(part))
     found.extend(_left_out_stops(claim, proposition, ground, state))
     found.extend(_unseen_callers(claim, proposition, ground, state))
-    found.extend(_blind_spots(claim, proposition))
+    found.extend(_blind_spots(claim, proposition, state))
     if not claim.locations:
         found.append(Obstacle(R.CODE_NOT_TRACEABLE, None,
                               "the claim names no location, so nothing shows the proof covers it"))
@@ -338,9 +342,33 @@ def refutation_obstacles(claim: Claim, proposition: FrozenProposition, state: De
     return tuple(found)
 
 
-def _blind_spots(claim: Claim, proposition: FrozenProposition) -> Iterable[Obstacle]:
-    if why := out_of_stack(claim, proposition.mapping.derived_failure):
+def _blind_spots(claim: Claim, proposition: FrozenProposition, state: DecisionState) -> Iterable[Obstacle]:
+    """Failures that the model does not show, or not in this function."""
+    failure = proposition.mapping.derived_failure
+    if why := out_of_stack(claim, failure):
         yield Obstacle(UndecidedReason.STACK_USE_NOT_MODELED, STACK_ASSUMPTION, why)
+    if about := not_modeled(claim, failure):
+        yield Obstacle(about.reason, None, about.text)
+    kinds = proposition.claimed_error_kinds
+    if kinds and proposition.property.template is PropertyTemplate.NO_UNDEFINED_BEHAVIOR and not names_fault(
+            claim, kinds, failure):
+        yield Obstacle(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE, None, f"{NOT_NAMED}: {', '.join(kinds)}")
+    why, endless = why_out_of_bounds(claim, kinds, failure), never_ends(claim, failure)
+    if why is None and not endless:
+        return
+    try:
+        questions = stated_questions(proposition, state.contract, state.manifest)
+    except ValueError as error:
+        yield Obstacle(UndecidedReason.TOOL_FAILURE, None, f"the statement does not follow from its parts: {error}")
+        return
+    if why is not None:
+        texts = [text for row in questions for text in unseen(row, only_past_end=only_past_the_end(claim, failure))]
+        for text in dict.fromkeys(texts):
+            yield Obstacle(UndecidedReason.MEMBER_BOUNDS_NOT_CHECKED, MEMBER_ASSUMPTION, f"{why}. {text}")
+    if endless:
+        waiting = {part.assumption_id: part.symbol for row in questions for part in row.outside if may_wait(part.symbol)}
+        for name, symbol in waiting.items():
+            yield Obstacle(UndecidedReason.CONCURRENCY_NOT_MODELED, name, why_may_wait(symbol))
 
 
 def _may_be_caught(ground: Grounds, state: DecisionState) -> Iterable[tuple[str, str]]:
@@ -495,11 +523,13 @@ def _undecided_problems(result: DeterminationResult, claim: Claim, proposition: 
     reason, example = result.undecided_reason, result.counterexample
     if reason in (UndecidedReason.OBJECT_STATE_ASSUMED, UndecidedReason.INTERNAL_FACT_NOT_PROVED,
                   UndecidedReason.CALLERS_NOT_COVERED, UndecidedReason.STACK_USE_NOT_MODELED,
-                  UndecidedReason.DISPUTED_ASSUMPTION, UndecidedReason.ASSUMPTION_UNCONFIRMED,
+                  UndecidedReason.DISPUTED_ASSUMPTION, UndecidedReason.MEMBER_BOUNDS_NOT_CHECKED,
+                  UndecidedReason.RELEASE_NOT_MODELED, UndecidedReason.CONCURRENCY_NOT_MODELED,
+                  UndecidedReason.COST_NOT_MODELED, UndecidedReason.ASSUMPTION_UNCONFIRMED,
                   UndecidedReason.STOP_NOT_ACCEPTED) and not any(
             (row.reason, row.subject) == (reason, result.undecided_subject)
             for row in refutation_obstacles(claim, proposition, state)):
-        yield f"nothing shows that {result.undecided_subject} is {reason.value}"
+        yield f"nothing shows that {result.undecided_subject or 'the finding'} is {reason.value}"
     if (refused := _REFUSED.get(reason) if reason else None) and not _not_accepted(result, refused):
         yield f"the independent check accepted every {refused.value}"
     if reason is UndecidedReason.INPUT_LIMITS_NOT_ACCEPTED:
