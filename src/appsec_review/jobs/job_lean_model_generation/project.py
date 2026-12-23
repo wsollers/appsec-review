@@ -1,12 +1,13 @@
 """What to model and from which code: the contracts, the source state, and the compiled project."""
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import shutil
 from collections import defaultdict
 from collections.abc import Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Protocol
 
@@ -20,8 +21,15 @@ from appsec_review.jobs.cpp_index_scopes import (
 )
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.identity import OutsideSource, SnapshotRef
-from appsec_review.lean.extract.capture import Capture, CapturedUnit, CompileUnit, capture
-from appsec_review.lean.extract.inventory import Origins
+from appsec_review.lean.extract.capture import (
+    Capture,
+    CaptureError,
+    CapturedUnit,
+    CompileUnit,
+    base_arguments,
+    capture,
+)
+from appsec_review.lean.extract.inventory import Origins, code_arguments
 from appsec_review.lean.extract.regions import SourceRegions, source_regions
 from appsec_review.lean.saved_capture import folder_sha256
 from appsec_review.observability.findings.target_identity import ResolvedTargetIdentity
@@ -31,6 +39,7 @@ TARGET = "/target"
 MOUNTS = {"build": "/build", "sysroot": "/sysroot"}
 CONTENT_ALGORITHM = "sha256-bounded-tree-v1"
 OPTIMIZATION = re.compile(r"-O([0-3sgz]|fast)?")
+SHOWN_OPTIONS = 8
 
 
 @dataclass(frozen=True)
@@ -58,6 +67,12 @@ def select_contracts(folder: Path, targets: Collection[str]) -> Selection:
         else:
             contracts[contract.contract_id] = contract
     return Selection(tuple(contracts[key] for key in sorted(contracts)), tuple(others), tuple(problems))
+
+
+def folder_identity(folder: Path) -> str:
+    """A digest of the contract files, to be compared between runs of the job."""
+    rows = [(path.name, hashlib.sha256(path.read_bytes()).hexdigest()) for path in sorted(folder.glob("*.json"))]
+    return hashlib.sha256(json.dumps(rows).encode()).hexdigest()
 
 
 def target_names(identity: ResolvedTargetIdentity, configured: str | None) -> tuple[str, ...]:
@@ -98,13 +113,17 @@ def choose_scope(scopes: Sequence[IndexScope], contract: ComponentContract) -> I
 
 @dataclass(frozen=True)
 class Project:
-    """A C++ project ready to compile. Every path below ``source_root`` is relative to the target."""
+    """A C++ project ready to compile. Every path below ``source_root`` is relative to the target.
+
+    ``repeats`` has the further commands of files that the build compiles more than once.
+    """
 
     source_root: Path
     recorded: Mapping[str, str]
     mounts: Mapping[Path, str]
     units: tuple[CompileUnit, ...]
     failed: tuple[CapturedUnit, ...]
+    repeats: Mapping[str, tuple[CompileUnit, ...]] = field(default_factory=dict)
 
 
 def without_optimization(argv: Sequence[str]) -> tuple[str, ...]:
@@ -113,11 +132,23 @@ def without_optimization(argv: Sequence[str]) -> tuple[str, ...]:
     return tuple(argv) if level == "-O0" else (*argv, "-O0")
 
 
+def distinct_commands(units: Collection[CompileUnit], recorded: Mapping[str, str]) -> tuple[CompileUnit, ...]:
+    """The commands of one file that may give different code, in an order that does not depend on the build's."""
+    found: dict[tuple[str, tuple[str, ...]], CompileUnit] = {}
+    for unit in sorted(units, key=lambda unit: (unit.directory, unit.argv)):
+        try:
+            argv = base_arguments(unit, recorded)
+        except CaptureError:
+            argv = unit.argv
+        found.setdefault((unit.directory, argv), unit)
+    return tuple(found.values())
+
+
 def open_project(scope: IndexScope, folder: Path) -> Project:
     """Prepare the accepted files of ``scope``. ``folder`` is used only for a project below the target root.
 
-    A unit that cannot be compiled once with one set of arguments is returned as failed, because
-    the inventory must not describe the project as complete without it.
+    A file that is not C or C++ is returned as failed, because the inventory must not describe the
+    project as complete without it.
     """
     prefix = project_prefix(scope.root)
     source = scope.case_root / "source"
@@ -126,22 +157,16 @@ def open_project(scope: IndexScope, folder: Path) -> Project:
         source = folder / "source"
     supported, unsupported = partition_compile_commands(scope.compile_commands)
     rows = container_compile_database(scope.root, supported, TARGET, case_root=scope.case_root)
-    variants: dict[str, dict[tuple[str, tuple[str, ...]], None]] = defaultdict(dict)
+    recorded = {TARGET: f"{TARGET}/{prefix}".rstrip("/")}
+    commands: dict[str, list[CompileUnit]] = defaultdict(list)
     for row in rows:
         path = prefix + row["file"][len(TARGET) + 1:]
-        variants[path][row["directory"], without_optimization(row["arguments"])] = None
-    units, failed = [], []
-    for path, commands in sorted(variants.items()):
-        directory, argv = next(iter(commands))
-        if len(commands) == 1:
-            units.append(CompileUnit(path, directory, argv))
-        else:
-            failed.append(CapturedUnit(path, argv, directory, None, None,
-                                       f"compiled {len(commands)} times with different arguments"))
-    failed.extend(CapturedUnit(row.path, (), TARGET, None, None, f"not C or C++: {row.reason}")
-                  for row in unsupported)
+        commands[path].append(CompileUnit(path, row["directory"], without_optimization(row["arguments"])))
+    units = {path: distinct_commands(found, recorded) for path, found in sorted(commands.items())}
+    failed = tuple(CapturedUnit(row.path, (), TARGET, None, None, f"not C or C++: {row.reason}") for row in unsupported)
     mounts = {scope.case_root / name: target for name, target in MOUNTS.items() if (scope.case_root / name).is_dir()}
-    return Project(source, {TARGET: f"{TARGET}/{prefix}".rstrip("/")}, mounts, tuple(units), tuple(failed))
+    return Project(source, recorded, mounts, tuple(found[0] for found in units.values()), failed,
+                   {path: found[1:] for path, found in units.items() if len(found) > 1})
 
 
 class NativeTools(Protocol):
@@ -169,11 +194,40 @@ class ContainerTools:
         return source_regions(self.executor, captured, work)
 
 
+def compared(first: CapturedUnit, other: CapturedUnit) -> CapturedUnit:
+    """``first``, or a failed unit when the other command for the same file gives other code."""
+    def code(unit: CapturedUnit) -> tuple[object, ...]:
+        return unit.ir_sha256, unit.argv[0], code_arguments(unit.argv, unit.path)
+
+    if other.error:
+        reason = f"compiled more than once, and one of the commands fails: {other.error}"
+    elif code(first) == code(other):
+        return first
+    else:
+        options = sorted({*first.argv} ^ {*other.argv})
+        shown = [*options[:SHOWN_OPTIONS], *["..."] * (len(options) > SHOWN_OPTIONS),
+                 *["the folder they run in"] * (first.cwd != other.cwd)]
+        reason = ("compiled more than once with different results; the commands differ in "
+                  + (", ".join(shown) or "the order of their options"))
+    return replace(first, ir_sha256=None, ir_path=None, error=reason)
+
+
 def compile_project(tools: NativeTools, project: Project, work: Path) -> Capture:
-    """Compile every unit. The result names each one that failed and why."""
+    """Compile every unit. The result names each one that failed and why.
+
+    A file that the build compiles more than once is one unit if every command gives the same code.
+    Otherwise its functions have several versions and no source line tells which one is meant.
+    """
     work.mkdir(parents=True, exist_ok=True)
     captured = (tools.capture(project, work) if project.units
                 else Capture(project.source_root, {}, {}, {str(host): target for host, target in project.mounts.items()}))
+    for number in range(max(map(len, project.repeats.values()), default=0)):
+        layer = tuple(found[number] for found in project.repeats.values() if len(found) > number)
+        folder = work / f"again-{number}"
+        for path, other in tools.capture(replace(project, units=layer), folder).units.items():
+            if not captured.units[path].error:
+                captured.units[path] = compared(captured.units[path], other)
+        shutil.rmtree(folder)
     captured.units.update({unit.path: unit for unit in project.failed})
     return captured
 

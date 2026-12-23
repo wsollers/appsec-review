@@ -31,8 +31,6 @@ from appsec_review.jobs.job_lean_proposition_freeze.inputs import (
     load_claims,
     load_contracts,
     load_rounds,
-    previous_rounds,
-    resolved_configuration,
 )
 from appsec_review.lean.determination.claims import Claim, ClaimSet
 from appsec_review.lean.determination.identity import Cost, DocumentRef
@@ -42,7 +40,13 @@ from appsec_review.lean.determination.proposition import FrozenProposition
 from appsec_review.lean.determination.rounds import RoundItem
 from appsec_review.lean.determination.statement_check import CheckTask, StatementCheck, StatementCheckRequest
 from appsec_review.lean.determination.tracing import TraceStatus
-from appsec_review.lean.determination.vocabulary import CheckAnswer, DependencyKind, Disposition, ItemKind
+from appsec_review.lean.determination.vocabulary import (
+    CheckAnswer,
+    CheckSubject,
+    DependencyKind,
+    Disposition,
+    ItemKind,
+)
 from appsec_review.runtime import (
     DispatchClass,
     Job,
@@ -170,12 +174,17 @@ def _why_asked(task: CheckTask, last: StatementCheck | None) -> str:
     return "the earlier answer came from another agent, model or prompt"
 
 
+def _item_name(subject: CheckSubject, subject_id: str) -> str:
+    """Round items and gaps go by name, and two questions can be about the same assumption."""
+    return f"{subject.value}:{subject_id}" if subject is CheckSubject.ASSUMPTION_KIND else subject_id
+
+
 def _entry(task: CheckTask, found: Kept | Reply, last: StatementCheck | None,
            counted_under: str | None) -> tuple[RoundItem | None, QuestionRow]:
     def item(disposition: Disposition, reason: str, previous: DocumentRef | None, current: DocumentRef | None,
              cost: Cost) -> RoundItem:
-        return RoundItem(ItemKind.STATEMENT_CHECK, task.subject_id, disposition, reason, (), None, None, previous,
-                         current, cost)
+        return RoundItem(ItemKind.STATEMENT_CHECK, _item_name(task.subject, task.subject_id), disposition, reason,
+                         (), None, None, previous, current, cost)
 
     if isinstance(found, Kept):
         ref = found.check.ref
@@ -207,7 +216,7 @@ def _round_items(job: JobContext, claims: ClaimSet, checker: Checker, checked: t
     result = {}
     for row in checked:
         contract = row.component.contract
-        earlier = tuple(item for item in rounds if item.bundle.contract.contract_id == contract.contract_id)
+        earlier = tuple(item for item in rounds if item.contract_id == contract.contract_id)
         entries = []
         for task in row.questions.tasks:
             digest = task.subject_sha256
@@ -215,7 +224,7 @@ def _round_items(job: JobContext, claims: ClaimSet, checker: Checker, checked: t
             counted.setdefault(digest, contract.contract_id)
         result[contract.contract_id] = StatementCheckRoundItems(
             job.run_id, claims.ref, contract.ref, row.component.manifest.ref, checker.agent,
-            tuple(item.bundle.record.round_id for item in earlier),
+            tuple(item.round_id for item in earlier),
             tuple(item for item, _ in entries if item is not None),
             (*(question for _, question in entries), *(
                 QuestionRow(item.kind, item.subject, None, QuestionResult.NOT_ASKED, None, None, "not_asked",
@@ -239,8 +248,7 @@ def _unit(repository_root: Path, infer: Infer) -> Callable[[UnitContext], Mappin
                              unit_id=unit.unit_id)]}
         settings = StatementCheckSettings.from_mapping(job.config.settings)
         components = _components(job)
-        rounds = load_rounds(repository_root, previous_rounds(resolved_configuration(job.run_root)), claims,
-                             components)
+        rounds = load_rounds(job, repository_root, claims, components)
         checked = _questions(job, settings, components, claims)
         checker = Checker.configured(settings, repository_root)
         pin_bundle(job.run_root, checker.bundle)
@@ -261,12 +269,14 @@ def _unit(repository_root: Path, infer: Infer) -> Callable[[UnitContext], Mappin
 
         given = [row.check for row in (*answers.kept, *answers.replies) if row.check is not None]
         gaps = [producer_gap(
-            GapCode.PRODUCER_REPORTED_GAP, f"no answer about {row.task.subject_id}: {row.problem}"[:480],
-            unit_id=unit.unit_id, scope_id=row.task.subject_id, retryable=row.category in _MAY_WORK_LATER)
-            for row in answers.replies if row.check is None]
+            GapCode.PRODUCER_REPORTED_GAP, f"no answer about {name}: {row.problem}"[:480],
+            unit_id=unit.unit_id, scope_id=name, retryable=row.category in _MAY_WORK_LATER)
+            for row in answers.replies if row.check is None
+            for name in (_item_name(row.task.subject, row.task.subject_id),)]
         gaps += [producer_gap(
-            GapCode.PRODUCER_REPORTED_GAP, f"could not ask about {row.subject}: {row.reason}"[:480],
-            unit_id=unit.unit_id, scope_id=row.subject) for part in checked for row in part.questions.unasked]
+            GapCode.PRODUCER_REPORTED_GAP, f"could not ask about {name}: {row.reason}"[:480],
+            unit_id=unit.unit_id, scope_id=name) for part in checked for row in part.questions.unasked
+            for name in (_item_name(row.kind, row.subject),)]
         return {
             "terminal_status": (ProducerStatus.COMPLETED_WITH_GAPS if gaps else ProducerStatus.SUCCEEDED).value,
             "sha256": _items_digest(documents), "asked": len(answers.replies), "kept": len(answers.kept),

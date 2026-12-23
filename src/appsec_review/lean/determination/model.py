@@ -25,6 +25,7 @@ from .identity import (
     symbol_key,
 )
 from .vocabulary import (
+    BoundarySource,
     CorrespondenceLevel,
     FunctionModelStatus,
     ModelErrorKind,
@@ -166,8 +167,64 @@ class ModelFunction:
 
 
 @dataclass(frozen=True, slots=True)
+class CompiledBody:
+    """One compiled version of a function: its key in the inventory, and the file it was written in.
+
+    ``outside`` is null when the file is part of the target, whoever wrote it. ``source_path`` is
+    null only when the compiler made the function up and names no file.
+    """
+
+    key: str
+    source_path: str | None
+    outside: OutsideSource | None
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> CompiledBody:
+        read = Fields(raw, where)
+        result = cls(read.text("key", 5000), read.optional("source_path", read.path), read.optional(
+            "outside", lambda name: OutsideSource.from_mapping(read.take(name), f"{where}.{name}")))
+        if result.source_path is None and result.outside is not None:
+            raise read.fail("source_path", "is required with outside")
+        read.done()
+        return result
+
+
+@dataclass(frozen=True, slots=True)
+class BoundaryFunction:
+    """A function the build compiles and the models leave to an assumption.
+
+    ``assumption_ids`` are all assumptions about what it does, in the contract or generated. There are
+    none only when the setting names a function that no model calls. ``bodies`` shows whose code they
+    replace.
+    """
+
+    symbol: str
+    source: BoundarySource
+    assumption_ids: tuple[str, ...]
+    bodies: tuple[CompiledBody, ...]
+
+    @classmethod
+    def from_mapping(cls, raw: object, where: str) -> BoundaryFunction:
+        read = Fields(raw, where)
+        result = cls(read.symbol("symbol"), read.enum("source", BoundarySource),
+                     read.scalars("assumption_ids", "identifier"),
+                     read.items("bodies", CompiledBody.from_mapping, minimum=1))
+        read.done()
+        unique_by(result.bodies, lambda row: row.key, f"{where}.bodies")
+        return result
+
+    @property
+    def in_target(self) -> bool:
+        """Whether the assumption replaces code of the target itself."""
+        return any(body.outside is None for body in self.bodies)
+
+
+@dataclass(frozen=True, slots=True)
 class ModelManifest(Document):
-    """What one translator run produced for one contract, snapshot and build."""
+    """What one translator run produced for one contract, snapshot and build.
+
+    ``boundary_functions`` is left out of the document when there are none.
+    """
 
     SCHEMA: ClassVar[str] = MODEL_MANIFEST_SCHEMA
 
@@ -185,6 +242,7 @@ class ModelManifest(Document):
     functions: tuple[ModelFunction, ...]
     generated_assumptions: tuple[ExternalAssumption, ...]
     cost: Cost
+    boundary_functions: tuple[BoundaryFunction, ...] = ()
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> ModelManifest:
@@ -199,12 +257,14 @@ class ModelManifest(Document):
             read.items("modules", LeanModule.from_mapping),
             read.items("functions", ModelFunction.from_mapping, limit=100_000, minimum=1),
             read.items("generated_assumptions", ExternalAssumption.from_mapping), read_cost(read),
+            read.optional("boundary_functions", lambda name: read.items(name, BoundaryFunction.from_mapping)) or (),
         )
         read.done()
         unique_by(result.modules, lambda row: row.module, "manifest.modules")
         unique_by(result.functions, lambda row: row.key, "manifest.functions")
         functions = unique_by(result.functions, lambda row: row.function_id, "manifest.functions")
         unique_by(result.generated_assumptions, lambda row: row.assumption_id, "manifest.generated_assumptions")
+        unique_by(result.boundary_functions, lambda row: row.symbol, "manifest.boundary_functions")
         for row in result.functions:
             for callee in row.callees:
                 if callee not in functions:
@@ -212,6 +272,12 @@ class ModelManifest(Document):
                 if row.modeled and not functions[callee].modeled:
                     raise ValueError(f"manifest function {row.function_id} is modeled but calls "
                                      f"{callee}, which is not")
+        return result
+
+    def to_dict(self) -> dict[str, Any]:
+        result = Document.to_dict(self)
+        if not self.boundary_functions:
+            del result["boundary_functions"]
         return result
 
     @property
@@ -264,12 +330,17 @@ def check_manifest(manifest: ModelManifest, contract: ComponentContract) -> tupl
         elif scoped.unit is None and versions > 1:
             problems.append(f"contract function {scoped.function_id} has {versions} compiled versions, "
                             "so its unit has to be named")
+    boundary = {row.symbol for row in manifest.boundary_functions}
+    problems.extend(f"contract function {row.function_id} is left to an assumption instead of a model"
+                    for row in contract.functions if row.linkage_name in boundary)
     unused = {row.assumption_id for row in manifest.generated_assumptions} - {
         item for row in manifest.functions for item in row.assumption_ids}
     problems.extend(f"no function names the generated assumption {item}" for item in sorted(unused))
     known = assumption_index(contract, manifest)
     problems.extend(f"function {row.function_id} uses unknown assumption {item}"
                     for row in manifest.functions for item in row.assumption_ids if item not in known)
+    problems.extend(f"boundary function {row.symbol} names unknown assumption {item}"
+                    for row in manifest.boundary_functions for item in row.assumption_ids if item not in known)
     return tuple(problems)
 
 
