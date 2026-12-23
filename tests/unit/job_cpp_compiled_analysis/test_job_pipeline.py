@@ -1561,6 +1561,42 @@ def test_catalog_records_skipped_generated_build_tus_without_failing_unit(tmp_pa
     assert any(ev == "CPP_GENERATED_COMPILE_UNITS_SKIPPED" for ev, _ in unit.job.events.records)
 
 
+def test_replay_that_may_lack_macros_is_partial_and_the_summary_says_so(tmp_path: Path) -> None:
+    unit, handlers = _prepared_catalog_inputs(tmp_path)
+    receipt = unit._store["prepare.projects"]["projects"]["proj-app"]["build_receipt"]
+    raw = cpp_job._raw_compile_db(cpp_job._case_root(unit, "proj-app"))
+    rows = json.loads(raw.read_text(encoding="utf-8"))
+    ordinary = handlers["catalog.projects"](unit)["projects"]["proj-app"]
+    assert ordinary["gaps"] == [] and not any("dropped_options" in row for row in ordinary["compile_commands"])
+
+    rows[0]["arguments"][1:1] = ["@flags.rsp"]
+    raw.write_text(json.dumps(rows), encoding="utf-8")
+    receipt["fingerprint"] = "0" * 64
+    project = handlers["catalog.projects"](unit)["projects"]["proj-app"]
+    gap = "1 of 2 compile command(s) are replayed without an option that can set macros or include paths"
+    assert project["terminal_status"] == "SUCCEEDED" and project["checkpointable"]
+    assert len(project["gaps"]) == 1 and project["gaps"][0].startswith(gap)
+    assert [row["dropped_options"] for row in project["compile_commands"] if "dropped_options" in row] == [
+        ["@flags.rsp"]]
+    assert ({row["command_sha256"] for row in project["compile_commands"]}
+            == {row["command_sha256"] for row in ordinary["compile_commands"]})
+
+    unit._store["catalog.projects"] = {"projects": {"proj-app": project}}
+    unit._store.update({f"{name}.projects": {"projects": {}} for name in cpp_job.BRANCHES})
+    unit._store["compiled.projects"] = compiled = handlers["compiled.projects"](unit)
+    import sqlite3
+    with sqlite3.connect(unit.job.run_root / compiled["projects"]["proj-app"]["artifact"]["path"]) as db:
+        status, text = db.execute("select status, gap from coverage where area = 'compile-and-link'").fetchone()
+    assert status == "partial" and gap in text
+    upstream = unit.job.run_root / "upstream.json"
+    write_manifest(upstream, run_id=unit.job.run_id, target_snapshot=unit.job.source_fingerprint,
+                   target_root=unit.job.target_root, indexes=[])
+    unit.job.input_manifest_path, unit.job.input_manifest_sha256 = upstream, file_sha256(upstream)
+    published = handlers["acceptance.publish_handoff"](unit)
+    summary = json.loads((unit.job.run_root / published["artifact"]["path"]).read_text(encoding="utf-8"))
+    assert summary["completion_status"] == "COMPLETED_WITH_GAPS" and project["gaps"][0] in summary["gaps"]
+
+
 def test_catalog_drops_and_records_code_loading_options(tmp_path: Path) -> None:
     unit = _make_unit(tmp_path, repository_root=tmp_path / "empty-repo")
     staged = _stage_language_build(unit.job.run_root, unit.job.target_root, unit.job.source_fingerprint)
@@ -1568,7 +1604,8 @@ def test_catalog_drops_and_records_code_loading_options(tmp_path: Path) -> None:
     document = json.loads(compile_db.read_text(encoding="utf-8"))
     for entry in document["entries"]:
         entry["arguments"][1:1] = ["-fplugin=/workspace/build/lint.so", "-Wp,-D_FORTIFY_SOURCE=2"]
-    document["entries"][0]["arguments"][1:1] = ["-specs=" + "s" * 400]
+    long_option = "-fplugin-arg-lint-text=" + "s" * 400
+    document["entries"][0]["arguments"][1:1] = [long_option]
     compile_db.write_text(json.dumps(document), encoding="utf-8")
     summary = json.loads((unit.job.run_root / "data/language_build/summary.json").read_text())
     summary["receipts"][0]["native_compile_database"] = {
@@ -1587,10 +1624,13 @@ def test_catalog_drops_and_records_code_loading_options(tmp_path: Path) -> None:
     assert project["terminal_status"] == "SUCCEEDED" and len(commands) == len(document["entries"]) == 2
     for command in commands:
         assert "-Wp,-D_FORTIFY_SOURCE=2" in command["arguments"]
-        assert not [value for value in command["arguments"] if value.startswith(("-fplugin", "-specs"))]
+        assert not [value for value in command["arguments"] if value.startswith("-fplugin")]
+        assert "-fplugin=/workspace/build/lint.so" in command["dropped_options"]
+    assert sum(long_option in command["dropped_options"] for command in commands) == 1
+    assert project["gaps"] == []
     record = {"distinct_options": 2, "options": [
         {"option": "-fplugin=/workspace/build/lint.so", "compile_units": 2},
-        {"option": "-specs=" + "s" * 293, "compile_units": 1}]}
+        {"option": long_option[:300], "compile_units": 1}]}
     assert project["dropped_compiler_options"] == record
     assert [fields for event, fields in unit.job.events.records if event == "CPP_COMPILER_OPTIONS_DROPPED"] == [
         {"project_key": "proj-app", "distinct_options": 2}]

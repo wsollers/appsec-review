@@ -99,6 +99,19 @@ class FunctionRole(StrEnum):
     INTERNAL = "internal"
 
 
+class TypeForm(StrEnum):
+    """How a library's type behaves. An object is made and destroyed and can own memory."""
+
+    OBJECT = "object"
+    VALUE = "value"
+
+
+class AnswerKind(StrEnum):
+    TRUTH = "truth"
+    NUMBER = "number"
+    POINTER = "pointer"
+
+
 class BoundarySource(StrEnum):
     """What says that an assumption describes a compiled function instead of a model."""
 

@@ -575,6 +575,18 @@ def test_bundle_takes_a_stop_only_from_the_check_of_the_compiled_code() -> None:
     assert refutation(more, left_out("read_u16", name)).stops_only == ()
 
 
+@pytest.mark.parametrize("unit", (PATH, None), ids=("not-exported", "several-versions"))
+def test_bundle_finds_a_described_function_by_the_key_of_its_compiled_version(unit: str | None) -> None:
+    key, plain = f"read_u16@{PATH}", Target()
+    target = replace(plain, scope=("parse",), generated=(("parse", outside_fact(key)),), functions=tuple(
+        replace(row, unit=PATH) if row.linkage_name == "read_u16" else
+        replace(row, callees=()) if row.linkage_name == "parse" else row for row in plain.functions))
+    said = (f"external:{key}",)
+    found = refutation(target, BoundaryFunction.of(
+        "read_u16", V.BoundarySource.CONTRACT, said, (BoundaryBody(key, PATH, None, True, (), ()),), said, unit))
+    assert found.described == found.stops_only == (f"read_u16 ({PATH})",) and found.third_party == ()
+
+
 def test_bundle_counts_any_judged_fact_about_callers_and_reads_uncovered_programs_as_undecided() -> None:
     target = Target()
     row = claim(target)
