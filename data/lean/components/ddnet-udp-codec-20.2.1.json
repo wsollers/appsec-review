@@ -1,0 +1,1492 @@
+{
+  "schema": "appsec-review/lean-component-contract/1",
+  "contract_id": "ddnet-udp.codec",
+  "title": "DDNet 20.2.1 UDP stack: variable-length integers, packer and unpacker",
+  "snapshot": {
+    "target": "ddnet",
+    "snapshot_id": "20.2.1",
+    "content_algorithm": null,
+    "content_sha256": null,
+    "git_sha": "176fc2f9ab85ace703c6ec10da0249b01995ba94"
+  },
+  "build_profile": "linux-x86_64-clang18-relwithdebinfo-server",
+  "functions": [
+    {
+      "function_id": "CVariableInt.Unpack:823170c21c",
+      "role": "internal",
+      "qualified_name": "CVariableInt::Unpack",
+      "linkage_name": "_ZN12CVariableInt6UnpackEPKhPii",
+      "source_path": "src/engine/shared/compression.cpp",
+      "start_line": 9,
+      "end_line": 35,
+      "preconditions": [
+        {
+          "precondition_id": "input",
+          "statement": "If `SrcSize` is positive, `pSrc` points to `SrcSize` initialized bytes with any values.",
+          "lean_expr": "0 < SrcSize.toInt → plain(pSrc, SrcSize.toInt)",
+          "assumption_ids": [
+            "UNPACK-BYTES"
+          ]
+        },
+        {
+          "precondition_id": "result",
+          "statement": "If `SrcSize` is positive, `pInOut` points to an aligned, writable `int` that is not part of the input.",
+          "lean_expr": "0 < SrcSize.toInt → writable(pInOut, 4) ∧ aligned(pInOut, 4) ∧ separate(pSrc, SrcSize.toInt, pInOut, 4)",
+          "assumption_ids": [
+            "UNPACK-RESULT"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CVariableInt.Decompress:d5733e60ba",
+      "role": "entry",
+      "qualified_name": "CVariableInt::Decompress",
+      "linkage_name": "_ZN12CVariableInt10DecompressEPKviPvi",
+      "source_path": "src/engine/shared/compression.cpp",
+      "start_line": 37,
+      "end_line": 55,
+      "preconditions": [
+        {
+          "precondition_id": "buffers",
+          "statement": "`pSrc` points to `SrcSize` initialized bytes, `pDst` to `DstSize` writable bytes, and the two do not overlap. Neither size is negative.",
+          "lean_expr": "plain(pSrc, SrcSize.toInt) ∧ writable(pDst, DstSize.toInt) ∧ separate(pSrc, SrcSize.toInt, pDst, DstSize.toInt)",
+          "assumption_ids": [
+            "CONVERSION-BUFFERS"
+          ]
+        },
+        {
+          "precondition_id": "integers",
+          "statement": "`pDst` is aligned to 4 bytes and `DstSize` is a multiple of 4, so the destination ends at an aligned position too.",
+          "lean_expr": "aligned(pDst, 4) ∧ aligned(pDst + DstSize.toInt, 4)",
+          "assumption_ids": [
+            "DECOMPRESS-INTEGERS"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CVariableInt.Compress:556bb699a2",
+      "role": "entry",
+      "qualified_name": "CVariableInt::Compress",
+      "linkage_name": "_ZN12CVariableInt8CompressEPKviPvi",
+      "source_path": "src/engine/shared/compression.cpp",
+      "start_line": 57,
+      "end_line": 74,
+      "preconditions": [
+        {
+          "precondition_id": "buffers",
+          "statement": "`pSrc` points to `SrcSize` initialized bytes, `pDst` to `DstSize` writable bytes, and the two do not overlap. Neither size is negative.",
+          "lean_expr": "plain(pSrc, SrcSize.toInt) ∧ writable(pDst, DstSize.toInt) ∧ separate(pSrc, SrcSize.toInt, pDst, DstSize.toInt)",
+          "assumption_ids": [
+            "CONVERSION-BUFFERS"
+          ]
+        },
+        {
+          "precondition_id": "integers",
+          "statement": "`pSrc` is aligned to 4 bytes and `SrcSize` is a multiple of 4, so the source ends at an aligned position too.",
+          "lean_expr": "aligned(pSrc, 4) ∧ aligned(pSrc + SrcSize.toInt, 4)",
+          "assumption_ids": [
+            "COMPRESS-INTEGERS"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CVariableInt.Pack:8b06061119",
+      "role": "entry",
+      "qualified_name": "CVariableInt::Pack",
+      "linkage_name": "_ZN12CVariableInt4PackEPhii",
+      "source_path": "src/engine/shared/compression.h",
+      "start_line": 17,
+      "end_line": 45,
+      "preconditions": [
+        {
+          "precondition_id": "room",
+          "statement": "If `DstSize` is positive, `pDst` points to `DstSize` writable bytes.",
+          "lean_expr": "0 < DstSize.toInt → writable(pDst, DstSize.toInt)",
+          "assumption_ids": [
+            "PACK-ROOM"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CAbstractPacker.CAbstractPacker:ddbcded241",
+      "role": "internal",
+      "qualified_name": "CAbstractPacker::CAbstractPacker",
+      "linkage_name": "_ZN15CAbstractPackerC2EPhm",
+      "source_path": "src/engine/shared/packer.cpp",
+      "start_line": 10,
+      "end_line": 14,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 33 live bytes, aligned to 8.",
+          "lean_expr": "writable(this_, 33) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CAbstractPacker"
+          ]
+        },
+        {
+          "precondition_id": "buffer",
+          "statement": "`pBuffer` points to `Size` writable bytes, fewer than 2 GiB, that do not overlap the packer's own fields.",
+          "lean_expr": "Size.toNat ≤ 2147483647 ∧ writable(pBuffer, Size.toNat) ∧ separate(this_, 32 + 1, pBuffer, Size.toNat)",
+          "assumption_ids": [
+            "PACKER-BUFFER"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CAbstractPacker.Reset:e4cf5d6626",
+      "role": "internal",
+      "qualified_name": "CAbstractPacker::Reset",
+      "linkage_name": "_ZN15CAbstractPacker5ResetEv",
+      "source_path": "src/engine/shared/packer.cpp",
+      "start_line": 16,
+      "end_line": 21,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 33 live bytes, aligned to 8.",
+          "lean_expr": "writable(this_, 33) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CAbstractPacker"
+          ]
+        },
+        {
+          "precondition_id": "buffer",
+          "statement": "The packer was constructed. Its buffer has the recorded size, is writable and does not overlap the packer's own fields.",
+          "lean_expr": "u64(this_ + 8) ≤ 2147483647 ∧ writable(ptr(this_ + 0), u64(this_ + 8)) ∧ separate(this_, 32 + 1, ptr(this_ + 0), u64(this_ + 8))",
+          "assumption_ids": [
+            "PACKER-LIFETIME"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CAbstractPacker.AddInt:c9e7f02842",
+      "role": "entry",
+      "qualified_name": "CAbstractPacker::AddInt",
+      "linkage_name": "_ZN15CAbstractPacker6AddIntEi",
+      "source_path": "src/engine/shared/packer.cpp",
+      "start_line": 23,
+      "end_line": 35,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 33 live bytes, aligned to 8.",
+          "lean_expr": "writable(this_, 33) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CAbstractPacker"
+          ]
+        },
+        {
+          "precondition_id": "buffer",
+          "statement": "The packer was constructed. Its buffer has the recorded size, is writable and does not overlap the packer's own fields.",
+          "lean_expr": "u64(this_ + 8) ≤ 2147483647 ∧ writable(ptr(this_ + 0), u64(this_ + 8)) ∧ separate(this_, 32 + 1, ptr(this_ + 0), u64(this_ + 8))",
+          "assumption_ids": [
+            "PACKER-LIFETIME"
+          ]
+        },
+        {
+          "precondition_id": "reset",
+          "statement": "Reset was called, so the current position, the end and the error flag are set.",
+          "lean_expr": "initialized(this_ + 16, 32 + 1 - 16)",
+          "assumption_ids": [
+            "PACKER-RESET"
+          ]
+        },
+        {
+          "precondition_id": "position",
+          "statement": "The end is the buffer plus its size, and the current position is in the buffer or at its end. The error flag is 0 or 1.",
+          "lean_expr": "u8(this_ + 32) ≤ 1 ∧ ptr(this_ + 24) = ptr(this_ + 0) + u64(this_ + 8) ∧ 0 ≤ distance(ptr(this_ + 0), ptr(this_ + 16)) ∧ 0 ≤ distance(ptr(this_ + 16), ptr(this_ + 24))",
+          "assumption_ids": [
+            "PACKER-STATE"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CAbstractPacker.AddString:182a0b46d5",
+      "role": "entry",
+      "qualified_name": "CAbstractPacker::AddString",
+      "linkage_name": "_ZN15CAbstractPacker9AddStringEPKcib",
+      "source_path": "src/engine/shared/packer.cpp",
+      "start_line": 37,
+      "end_line": 79,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 33 live bytes, aligned to 8.",
+          "lean_expr": "writable(this_, 33) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CAbstractPacker"
+          ]
+        },
+        {
+          "precondition_id": "buffer",
+          "statement": "The packer was constructed. Its buffer has the recorded size, is writable and does not overlap the packer's own fields.",
+          "lean_expr": "u64(this_ + 8) ≤ 2147483647 ∧ writable(ptr(this_ + 0), u64(this_ + 8)) ∧ separate(this_, 32 + 1, ptr(this_ + 0), u64(this_ + 8))",
+          "assumption_ids": [
+            "PACKER-LIFETIME"
+          ]
+        },
+        {
+          "precondition_id": "reset",
+          "statement": "Reset was called, so the current position, the end and the error flag are set.",
+          "lean_expr": "initialized(this_ + 16, 32 + 1 - 16)",
+          "assumption_ids": [
+            "PACKER-RESET"
+          ]
+        },
+        {
+          "precondition_id": "position",
+          "statement": "The end is the buffer plus its size, and the current position is in the buffer or at its end. The error flag is 0 or 1.",
+          "lean_expr": "u8(this_ + 32) ≤ 1 ∧ ptr(this_ + 24) = ptr(this_ + 0) + u64(this_ + 8) ∧ 0 ≤ distance(ptr(this_ + 0), ptr(this_ + 16)) ∧ 0 ≤ distance(ptr(this_ + 16), ptr(this_ + 24))",
+          "assumption_ids": [
+            "PACKER-STATE"
+          ]
+        },
+        {
+          "precondition_id": "string",
+          "statement": "`pStr` is a zero-terminated string that is not part of the packer or its buffer. `Limit` has any value.",
+          "lean_expr": "terminated(pStr) ∧ separate(pStr, strlen(pStr) + 1, ptr(this_ + 0), u64(this_ + 8)) ∧ separate(pStr, strlen(pStr) + 1, this_, 32 + 1)",
+          "assumption_ids": [
+            "ADDED-STRING"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CAbstractPacker.AddRaw:05f1bdc5b2",
+      "role": "entry",
+      "qualified_name": "CAbstractPacker::AddRaw",
+      "linkage_name": "_ZN15CAbstractPacker6AddRawEPKvi",
+      "source_path": "src/engine/shared/packer.cpp",
+      "start_line": 81,
+      "end_line": 94,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 33 live bytes, aligned to 8.",
+          "lean_expr": "writable(this_, 33) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CAbstractPacker"
+          ]
+        },
+        {
+          "precondition_id": "buffer",
+          "statement": "The packer was constructed. Its buffer has the recorded size, is writable and does not overlap the packer's own fields.",
+          "lean_expr": "u64(this_ + 8) ≤ 2147483647 ∧ writable(ptr(this_ + 0), u64(this_ + 8)) ∧ separate(this_, 32 + 1, ptr(this_ + 0), u64(this_ + 8))",
+          "assumption_ids": [
+            "PACKER-LIFETIME"
+          ]
+        },
+        {
+          "precondition_id": "reset",
+          "statement": "Reset was called, so the current position, the end and the error flag are set.",
+          "lean_expr": "initialized(this_ + 16, 32 + 1 - 16)",
+          "assumption_ids": [
+            "PACKER-RESET"
+          ]
+        },
+        {
+          "precondition_id": "position",
+          "statement": "The end is the buffer plus its size, and the current position is in the buffer or at its end. The error flag is 0 or 1.",
+          "lean_expr": "u8(this_ + 32) ≤ 1 ∧ ptr(this_ + 24) = ptr(this_ + 0) + u64(this_ + 8) ∧ 0 ≤ distance(ptr(this_ + 0), ptr(this_ + 16)) ∧ 0 ≤ distance(ptr(this_ + 16), ptr(this_ + 24))",
+          "assumption_ids": [
+            "PACKER-STATE"
+          ]
+        },
+        {
+          "precondition_id": "data",
+          "statement": "`Size` is not negative. If it is positive, `pData` points to `Size` readable bytes that are not part of the packer's buffer.",
+          "lean_expr": "0 ≤ Size.toInt ∧ (0 < Size.toInt → readable(pData, Size.toInt) ∧ separate(pData, Size.toInt, ptr(this_ + 0), u64(this_ + 8)))",
+          "assumption_ids": [
+            "ADDED-DATA"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CUnpacker.Reset:6214f845f5",
+      "role": "entry",
+      "qualified_name": "CUnpacker::Reset",
+      "linkage_name": "_ZN9CUnpacker5ResetEPKvi",
+      "source_path": "src/engine/shared/packer.cpp",
+      "start_line": 96,
+      "end_line": 102,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 25 live bytes, aligned to 8.",
+          "lean_expr": "writable(this_, 25) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CUnpacker"
+          ]
+        },
+        {
+          "precondition_id": "buffer",
+          "statement": "`pData` points to `Size` initialized, writable bytes with any values, and `Size` is not negative. The unpacker itself is not part of them.",
+          "lean_expr": "plain(pData, Size.toInt) ∧ writable(pData, Size.toInt) ∧ separate(this_, 32, pData, Size.toInt)",
+          "assumption_ids": [
+            "UNPACKER-INPUT",
+            "NO-ANTIBOT-MODULE"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CUnpacker.GetInt:6ca4ed891a",
+      "role": "entry",
+      "qualified_name": "CUnpacker::GetInt",
+      "linkage_name": "_ZN9CUnpacker6GetIntEv",
+      "source_path": "src/engine/shared/packer.cpp",
+      "start_line": 104,
+      "end_line": 124,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 25 live bytes, aligned to 8.",
+          "lean_expr": "writable(this_, 25) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CUnpacker"
+          ]
+        },
+        {
+          "precondition_id": "reset",
+          "statement": "Reset was called, so all four fields are set.",
+          "lean_expr": "initialized(this_, 24 + 1)",
+          "assumption_ids": [
+            "UNPACKER-RESET"
+          ]
+        },
+        {
+          "precondition_id": "position",
+          "statement": "The start, the current position and the end point into one live buffer or just past its end, in this order and at most 2 GiB apart. The error flag is 0 or 1.",
+          "lean_expr": "u8(this_ + 24) ≤ 1 ∧ 0 ≤ distance(ptr(this_ + 0), ptr(this_ + 8)) ∧ 0 ≤ distance(ptr(this_ + 8), ptr(this_ + 16)) ∧ distance(ptr(this_ + 0), ptr(this_ + 16)) ≤ 2147483647",
+          "assumption_ids": [
+            "UNPACKER-STATE"
+          ]
+        },
+        {
+          "precondition_id": "bytes",
+          "statement": "All bytes from the current position to the end are initialized, have any values and may be written. The unpacker itself is not part of them.",
+          "lean_expr": "plain(ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ writable(ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ separate(this_, 32, ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16)))",
+          "assumption_ids": [
+            "UNPACKER-LIFETIME"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CUnpacker.GetIntOrDefault:6d4890e5c1",
+      "role": "entry",
+      "qualified_name": "CUnpacker::GetIntOrDefault",
+      "linkage_name": "_ZN9CUnpacker15GetIntOrDefaultEi",
+      "source_path": "src/engine/shared/packer.cpp",
+      "start_line": 126,
+      "end_line": 137,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 25 live bytes, aligned to 8.",
+          "lean_expr": "writable(this_, 25) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CUnpacker"
+          ]
+        },
+        {
+          "precondition_id": "reset",
+          "statement": "Reset was called, so all four fields are set.",
+          "lean_expr": "initialized(this_, 24 + 1)",
+          "assumption_ids": [
+            "UNPACKER-RESET"
+          ]
+        },
+        {
+          "precondition_id": "position",
+          "statement": "The start, the current position and the end point into one live buffer or just past its end, in this order and at most 2 GiB apart. The error flag is 0 or 1.",
+          "lean_expr": "u8(this_ + 24) ≤ 1 ∧ 0 ≤ distance(ptr(this_ + 0), ptr(this_ + 8)) ∧ 0 ≤ distance(ptr(this_ + 8), ptr(this_ + 16)) ∧ distance(ptr(this_ + 0), ptr(this_ + 16)) ≤ 2147483647",
+          "assumption_ids": [
+            "UNPACKER-STATE"
+          ]
+        },
+        {
+          "precondition_id": "bytes",
+          "statement": "All bytes from the current position to the end are initialized, have any values and may be written. The unpacker itself is not part of them.",
+          "lean_expr": "plain(ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ writable(ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ separate(this_, 32, ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16)))",
+          "assumption_ids": [
+            "UNPACKER-LIFETIME"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CUnpacker.GetUncompressedInt:ce2ba7ad80",
+      "role": "internal",
+      "qualified_name": "CUnpacker::GetUncompressedInt",
+      "linkage_name": "_ZN9CUnpacker18GetUncompressedIntEv",
+      "source_path": "src/engine/shared/packer.cpp",
+      "start_line": 139,
+      "end_line": 154,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 25 live bytes, aligned to 8.",
+          "lean_expr": "writable(this_, 25) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CUnpacker"
+          ]
+        },
+        {
+          "precondition_id": "reset",
+          "statement": "Reset was called, so all four fields are set.",
+          "lean_expr": "initialized(this_, 24 + 1)",
+          "assumption_ids": [
+            "UNPACKER-RESET"
+          ]
+        },
+        {
+          "precondition_id": "position",
+          "statement": "The start, the current position and the end point into one live buffer or just past its end, in this order and at most 2 GiB apart. The error flag is 0 or 1.",
+          "lean_expr": "u8(this_ + 24) ≤ 1 ∧ 0 ≤ distance(ptr(this_ + 0), ptr(this_ + 8)) ∧ 0 ≤ distance(ptr(this_ + 8), ptr(this_ + 16)) ∧ distance(ptr(this_ + 0), ptr(this_ + 16)) ≤ 2147483647",
+          "assumption_ids": [
+            "UNPACKER-STATE"
+          ]
+        },
+        {
+          "precondition_id": "bytes",
+          "statement": "All bytes from the current position to the end are initialized, have any values and may be written. The unpacker itself is not part of them.",
+          "lean_expr": "plain(ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ writable(ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ separate(this_, 32, ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16)))",
+          "assumption_ids": [
+            "UNPACKER-LIFETIME"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CUnpacker.GetUncompressedIntOrDefault:c7d99da1b5",
+      "role": "internal",
+      "qualified_name": "CUnpacker::GetUncompressedIntOrDefault",
+      "linkage_name": "_ZN9CUnpacker27GetUncompressedIntOrDefaultEi",
+      "source_path": "src/engine/shared/packer.cpp",
+      "start_line": 156,
+      "end_line": 167,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 25 live bytes, aligned to 8.",
+          "lean_expr": "writable(this_, 25) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CUnpacker"
+          ]
+        },
+        {
+          "precondition_id": "reset",
+          "statement": "Reset was called, so all four fields are set.",
+          "lean_expr": "initialized(this_, 24 + 1)",
+          "assumption_ids": [
+            "UNPACKER-RESET"
+          ]
+        },
+        {
+          "precondition_id": "position",
+          "statement": "The start, the current position and the end point into one live buffer or just past its end, in this order and at most 2 GiB apart. The error flag is 0 or 1.",
+          "lean_expr": "u8(this_ + 24) ≤ 1 ∧ 0 ≤ distance(ptr(this_ + 0), ptr(this_ + 8)) ∧ 0 ≤ distance(ptr(this_ + 8), ptr(this_ + 16)) ∧ distance(ptr(this_ + 0), ptr(this_ + 16)) ≤ 2147483647",
+          "assumption_ids": [
+            "UNPACKER-STATE"
+          ]
+        },
+        {
+          "precondition_id": "bytes",
+          "statement": "All bytes from the current position to the end are initialized, have any values and may be written. The unpacker itself is not part of them.",
+          "lean_expr": "plain(ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ writable(ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ separate(this_, 32, ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16)))",
+          "assumption_ids": [
+            "UNPACKER-LIFETIME"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CUnpacker.GetString:869ff499c3",
+      "role": "entry",
+      "qualified_name": "CUnpacker::GetString",
+      "linkage_name": "_ZN9CUnpacker9GetStringEi",
+      "source_path": "src/engine/shared/packer.cpp",
+      "start_line": 169,
+      "end_line": 204,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 25 live bytes, aligned to 8.",
+          "lean_expr": "writable(this_, 25) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CUnpacker"
+          ]
+        },
+        {
+          "precondition_id": "reset",
+          "statement": "Reset was called, so all four fields are set.",
+          "lean_expr": "initialized(this_, 24 + 1)",
+          "assumption_ids": [
+            "UNPACKER-RESET"
+          ]
+        },
+        {
+          "precondition_id": "position",
+          "statement": "The start, the current position and the end point into one live buffer or just past its end, in this order and at most 2 GiB apart. The error flag is 0 or 1.",
+          "lean_expr": "u8(this_ + 24) ≤ 1 ∧ 0 ≤ distance(ptr(this_ + 0), ptr(this_ + 8)) ∧ 0 ≤ distance(ptr(this_ + 8), ptr(this_ + 16)) ∧ distance(ptr(this_ + 0), ptr(this_ + 16)) ≤ 2147483647",
+          "assumption_ids": [
+            "UNPACKER-STATE"
+          ]
+        },
+        {
+          "precondition_id": "bytes",
+          "statement": "All bytes from the current position to the end are initialized, have any values and may be written. The unpacker itself is not part of them.",
+          "lean_expr": "plain(ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ writable(ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ separate(this_, 32, ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16)))",
+          "assumption_ids": [
+            "UNPACKER-LIFETIME"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CUnpacker.GetRaw:51ac302703",
+      "role": "entry",
+      "qualified_name": "CUnpacker::GetRaw",
+      "linkage_name": "_ZN9CUnpacker6GetRawEi",
+      "source_path": "src/engine/shared/packer.cpp",
+      "start_line": 206,
+      "end_line": 222,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 25 live bytes, aligned to 8.",
+          "lean_expr": "writable(this_, 25) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CUnpacker"
+          ]
+        },
+        {
+          "precondition_id": "reset",
+          "statement": "Reset was called, so all four fields are set.",
+          "lean_expr": "initialized(this_, 24 + 1)",
+          "assumption_ids": [
+            "UNPACKER-RESET"
+          ]
+        },
+        {
+          "precondition_id": "position",
+          "statement": "The start, the current position and the end point into one live buffer or just past its end, in this order and at most 2 GiB apart. The error flag is 0 or 1.",
+          "lean_expr": "u8(this_ + 24) ≤ 1 ∧ 0 ≤ distance(ptr(this_ + 0), ptr(this_ + 8)) ∧ 0 ≤ distance(ptr(this_ + 8), ptr(this_ + 16)) ∧ distance(ptr(this_ + 0), ptr(this_ + 16)) ≤ 2147483647",
+          "assumption_ids": [
+            "UNPACKER-STATE"
+          ]
+        },
+        {
+          "precondition_id": "bytes",
+          "statement": "All bytes from the current position to the end are initialized, have any values and may be written. The unpacker itself is not part of them.",
+          "lean_expr": "plain(ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ writable(ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ separate(this_, 32, ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16)))",
+          "assumption_ids": [
+            "UNPACKER-LIFETIME"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CAbstractPacker.Size:d4479b4a42",
+      "role": "internal",
+      "qualified_name": "CAbstractPacker::Size",
+      "linkage_name": "_ZNK15CAbstractPacker4SizeEv",
+      "source_path": "src/engine/shared/packer.h",
+      "start_line": 29,
+      "end_line": 29,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 33 live bytes, aligned to 8.",
+          "lean_expr": "readable(this_, 33) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CAbstractPacker"
+          ]
+        },
+        {
+          "precondition_id": "buffer",
+          "statement": "The packer was constructed. Its buffer has the recorded size, is writable and does not overlap the packer's own fields.",
+          "lean_expr": "u64(this_ + 8) ≤ 2147483647 ∧ writable(ptr(this_ + 0), u64(this_ + 8)) ∧ separate(this_, 32 + 1, ptr(this_ + 0), u64(this_ + 8))",
+          "assumption_ids": [
+            "PACKER-LIFETIME"
+          ]
+        },
+        {
+          "precondition_id": "reset",
+          "statement": "Reset was called, so the current position, the end and the error flag are set.",
+          "lean_expr": "initialized(this_ + 16, 32 + 1 - 16)",
+          "assumption_ids": [
+            "PACKER-RESET"
+          ]
+        },
+        {
+          "precondition_id": "position",
+          "statement": "The end is the buffer plus its size, and the current position is in the buffer or at its end. The error flag is 0 or 1.",
+          "lean_expr": "u8(this_ + 32) ≤ 1 ∧ ptr(this_ + 24) = ptr(this_ + 0) + u64(this_ + 8) ∧ 0 ≤ distance(ptr(this_ + 0), ptr(this_ + 16)) ∧ 0 ≤ distance(ptr(this_ + 16), ptr(this_ + 24))",
+          "assumption_ids": [
+            "PACKER-STATE"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CAbstractPacker.Data:55eefd7821",
+      "role": "internal",
+      "qualified_name": "CAbstractPacker::Data",
+      "linkage_name": "_ZNK15CAbstractPacker4DataEv",
+      "source_path": "src/engine/shared/packer.h",
+      "start_line": 30,
+      "end_line": 30,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 33 live bytes, aligned to 8.",
+          "lean_expr": "readable(this_, 33) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CAbstractPacker"
+          ]
+        },
+        {
+          "precondition_id": "buffer",
+          "statement": "The packer was constructed. Its buffer has the recorded size, is writable and does not overlap the packer's own fields.",
+          "lean_expr": "u64(this_ + 8) ≤ 2147483647 ∧ writable(ptr(this_ + 0), u64(this_ + 8)) ∧ separate(this_, 32 + 1, ptr(this_ + 0), u64(this_ + 8))",
+          "assumption_ids": [
+            "PACKER-LIFETIME"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CAbstractPacker.Error:daa316ffc9",
+      "role": "internal",
+      "qualified_name": "CAbstractPacker::Error",
+      "linkage_name": "_ZNK15CAbstractPacker5ErrorEv",
+      "source_path": "src/engine/shared/packer.h",
+      "start_line": 31,
+      "end_line": 31,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 33 live bytes, aligned to 8.",
+          "lean_expr": "readable(this_, 33) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CAbstractPacker"
+          ]
+        },
+        {
+          "precondition_id": "reset",
+          "statement": "Reset was called, so the current position, the end and the error flag are set.",
+          "lean_expr": "initialized(this_ + 16, 32 + 1 - 16)",
+          "assumption_ids": [
+            "PACKER-RESET"
+          ]
+        },
+        {
+          "precondition_id": "position",
+          "statement": "The end is the buffer plus its size, and the current position is in the buffer or at its end. The error flag is 0 or 1.",
+          "lean_expr": "u8(this_ + 32) ≤ 1 ∧ ptr(this_ + 24) = ptr(this_ + 0) + u64(this_ + 8) ∧ 0 ≤ distance(ptr(this_ + 0), ptr(this_ + 16)) ∧ 0 ≤ distance(ptr(this_ + 16), ptr(this_ + 24))",
+          "assumption_ids": [
+            "PACKER-STATE"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CPacker.CPacker:dec3f88f27",
+      "role": "internal",
+      "qualified_name": "CPacker::CPacker",
+      "linkage_name": "_ZN7CPackerC2Ev",
+      "source_path": "src/engine/shared/packer.h",
+      "start_line": 44,
+      "end_line": 47,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 2081 live bytes, aligned to 8.",
+          "lean_expr": "writable(this_, 2081) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CPacker"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CUnpacker.Error:f95120f315",
+      "role": "internal",
+      "qualified_name": "CUnpacker::Error",
+      "linkage_name": "_ZNK9CUnpacker5ErrorEv",
+      "source_path": "src/engine/shared/packer.h",
+      "start_line": 75,
+      "end_line": 75,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 25 live bytes, aligned to 8.",
+          "lean_expr": "readable(this_, 25) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CUnpacker"
+          ]
+        },
+        {
+          "precondition_id": "reset",
+          "statement": "Reset was called, so all four fields are set.",
+          "lean_expr": "initialized(this_, 24 + 1)",
+          "assumption_ids": [
+            "UNPACKER-RESET"
+          ]
+        },
+        {
+          "precondition_id": "position",
+          "statement": "The start, the current position and the end point into one live buffer or just past its end, in this order and at most 2 GiB apart. The error flag is 0 or 1.",
+          "lean_expr": "u8(this_ + 24) ≤ 1 ∧ 0 ≤ distance(ptr(this_ + 0), ptr(this_ + 8)) ∧ 0 ≤ distance(ptr(this_ + 8), ptr(this_ + 16)) ∧ distance(ptr(this_ + 0), ptr(this_ + 16)) ≤ 2147483647",
+          "assumption_ids": [
+            "UNPACKER-STATE"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CUnpacker.CompleteSize:e3a29ca4cc",
+      "role": "internal",
+      "qualified_name": "CUnpacker::CompleteSize",
+      "linkage_name": "_ZNK9CUnpacker12CompleteSizeEv",
+      "source_path": "src/engine/shared/packer.h",
+      "start_line": 77,
+      "end_line": 77,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 25 live bytes, aligned to 8.",
+          "lean_expr": "readable(this_, 25) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CUnpacker"
+          ]
+        },
+        {
+          "precondition_id": "reset",
+          "statement": "Reset was called, so all four fields are set.",
+          "lean_expr": "initialized(this_, 24 + 1)",
+          "assumption_ids": [
+            "UNPACKER-RESET"
+          ]
+        },
+        {
+          "precondition_id": "position",
+          "statement": "The start, the current position and the end point into one live buffer or just past its end, in this order and at most 2 GiB apart. The error flag is 0 or 1.",
+          "lean_expr": "u8(this_ + 24) ≤ 1 ∧ 0 ≤ distance(ptr(this_ + 0), ptr(this_ + 8)) ∧ 0 ≤ distance(ptr(this_ + 8), ptr(this_ + 16)) ∧ distance(ptr(this_ + 0), ptr(this_ + 16)) ≤ 2147483647",
+          "assumption_ids": [
+            "UNPACKER-STATE"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "CUnpacker.CompleteData:6d03328961",
+      "role": "internal",
+      "qualified_name": "CUnpacker::CompleteData",
+      "linkage_name": "_ZNK9CUnpacker12CompleteDataEv",
+      "source_path": "src/engine/shared/packer.h",
+      "start_line": 78,
+      "end_line": 78,
+      "preconditions": [
+        {
+          "precondition_id": "object",
+          "statement": "`this` points to 25 live bytes, aligned to 8.",
+          "lean_expr": "readable(this_, 25) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "OBJECT-CUnpacker"
+          ]
+        },
+        {
+          "precondition_id": "reset",
+          "statement": "Reset was called, so all four fields are set.",
+          "lean_expr": "initialized(this_, 24 + 1)",
+          "assumption_ids": [
+            "UNPACKER-RESET"
+          ]
+        }
+      ]
+    }
+  ],
+  "assumptions": [
+    {
+      "assumption_id": "PACK-ROOM",
+      "kind": "caller_obligation",
+      "statement": "The size passed to `CVariableInt::Pack` is the number of bytes left in the destination, or not positive if none is left.",
+      "guarantor": "caller",
+      "guarantor_detail": "AddInt and Compress pass end minus position (packer.cpp:28, compression.cpp:67). UndiffItem passes the size of a local buffer (snapshot.cpp:258).",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 < DstSize.toInt → writable(pDst, DstSize.toInt)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/packer.cpp:23-35",
+        "src/engine/shared/compression.cpp:57-74",
+        "src/engine/shared/snapshot.cpp:246-296"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12CVariableInt4PackEPhii",
+          "sha256": "4cc7f1d1689d771e9f50867d9c43e56298c18751b37efad67f42b6cf374c9725"
+        }
+      ]
+    },
+    {
+      "assumption_id": "UNPACK-BYTES",
+      "kind": "caller_obligation",
+      "statement": "The size passed to `CVariableInt::Unpack` is the number of initialized bytes left in the source, or not positive if none is left. The values of the bytes are not limited in any way.",
+      "guarantor": "caller",
+      "guarantor_detail": "GetInt and Decompress pass end minus position (packer.cpp:116, compression.cpp:49).",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 < SrcSize.toInt → plain(pSrc, SrcSize.toInt)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/packer.cpp:104-124",
+        "src/engine/shared/compression.cpp:37-55"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12CVariableInt6UnpackEPKhPii",
+          "sha256": "693082ee0c97cf8641561e5f19e49a5b1f7d5628f3bdf584442dc9e231075e88"
+        }
+      ]
+    },
+    {
+      "assumption_id": "UNPACK-RESULT",
+      "kind": "caller_obligation",
+      "statement": "`CVariableInt::Unpack` stores its result in an aligned `int` that is not part of the source.",
+      "guarantor": "caller",
+      "guarantor_detail": "GetInt passes a local variable (packer.cpp:115-116). Decompress passes the next element of its destination, which is an array of `int` apart from the source (compression.cpp:46-49).",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 < SrcSize.toInt → writable(pInOut, 4) ∧ aligned(pInOut, 4) ∧ separate(pSrc, SrcSize.toInt, pInOut, 4)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/packer.cpp:104-124",
+        "src/engine/shared/compression.cpp:37-55"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12CVariableInt6UnpackEPKhPii",
+          "sha256": "693082ee0c97cf8641561e5f19e49a5b1f7d5628f3bdf584442dc9e231075e88"
+        }
+      ]
+    },
+    {
+      "assumption_id": "CONVERSION-BUFFERS",
+      "kind": "caller_obligation",
+      "statement": "Compress and Decompress get two separate buffers with their true sizes, neither of them negative. The source bytes are initialized.",
+      "guarantor": "caller",
+      "guarantor_detail": "Compress: DoSnapshot passes CreateDelta's result and a local array (server.cpp:1123-1132). Write limits the size to 64 KiB (demo.cpp:263-276). Decompress: DoTick passes the size that CNetBase::Decompress returned after rejecting a negative one, and the size of a 64 KiB member (demo.cpp:675-682).",
+      "formal_role": "hypothesis",
+      "lean_expr": "plain(pSrc, SrcSize.toInt) ∧ writable(pDst, DstSize.toInt) ∧ separate(pSrc, SrcSize.toInt, pDst, DstSize.toInt)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/server/server.cpp:1121-1132",
+        "src/engine/shared/demo.cpp:258-278",
+        "src/engine/shared/demo.cpp:666-688"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12CVariableInt10DecompressEPKviPvi",
+          "sha256": "1367cf27727bc6dc1619f87c5ab192785971bc60348f17ee27ffdc49834d91f3"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12CVariableInt8CompressEPKviPvi",
+          "sha256": "736d9bda4163f560c88f5a4ea6ef544d3f88ba25a0ee6eae1870ab00a9322a05"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN13CDemoRecorder5WriteEiPKvi",
+          "sha256": "0152acb83c5d1a4c03a8b76371bc5bc38a541ae043df329d8f418ca7d20a475d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "COMPRESS-INTEGERS",
+      "kind": "caller_obligation",
+      "statement": "The source of Compress is an array of `int`: it is aligned to 4 bytes, and its size is a multiple of 4.",
+      "guarantor": "caller",
+      "guarantor_detail": "CSnapshotDeltaBuffer is alignas(int32_t) (snapshot.h:82), and CreateDelta returns whole integers. Write pads the size to a multiple of 4 (demo.cpp:263-276). Its buffer is a plain local char array, which the x86-64 ABI aligns to 16 bytes, so its alignment comes from this build and not from the source.",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(pSrc, 4) ∧ aligned(pSrc + SrcSize.toInt, 4)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/snapshot.h:82-89",
+        "src/engine/server/server.cpp:1121-1132",
+        "src/engine/shared/demo.cpp:258-278"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12CVariableInt8CompressEPKviPvi",
+          "sha256": "736d9bda4163f560c88f5a4ea6ef544d3f88ba25a0ee6eae1870ab00a9322a05"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN13CDemoRecorder5WriteEiPKvi",
+          "sha256": "0152acb83c5d1a4c03a8b76371bc5bc38a541ae043df329d8f418ca7d20a475d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "DECOMPRESS-INTEGERS",
+      "kind": "caller_obligation",
+      "statement": "The destination of Decompress is an array of `int`: it is aligned to 4 bytes, and its size is a multiple of 4.",
+      "guarantor": "caller",
+      "guarantor_detail": "The only caller in this build passes CDemoPlayer::m_aChunkData, a char array of 64 KiB (demo.cpp:682). It is at offset 132888 of its class, so its alignment comes from this layout and not from its declaration.",
+      "formal_role": "hypothesis",
+      "lean_expr": "aligned(pDst, 4) ∧ aligned(pDst + DstSize.toInt, 4)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/demo.h:122-133",
+        "src/engine/shared/demo.cpp:666-688"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN12CVariableInt10DecompressEPKviPvi",
+          "sha256": "1367cf27727bc6dc1619f87c5ab192785971bc60348f17ee27ffdc49834d91f3"
+        }
+      ]
+    },
+    {
+      "assumption_id": "UNPACKER-INPUT",
+      "kind": "caller_obligation",
+      "statement": "CUnpacker::Reset gets a pointer to `Size` initialized bytes of one buffer, where `Size` is not negative. The bytes may be written, although the parameter is a pointer to const. The unpacker is not part of the buffer. The values of the bytes are not limited in any way.",
+      "guarantor": "caller",
+      "guarantor_detail": "Server packets and connectionless packets (server.cpp:1760, 3087; register.cpp:704) point into the receive buffer, and their sizes were checked by CNetBase::UnpackPacket or right before (server.cpp:3066, register.cpp:700). network_server.cpp:473-485 takes the smaller of the chunk size and what is left. teehistorian.cpp:504 passes a message on.",
+      "formal_role": "hypothesis",
+      "lean_expr": "plain(pData, Size.toInt) ∧ writable(pData, Size.toInt) ∧ separate(this_, 32, pData, Size.toInt)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/server/server.cpp:1756-1760",
+        "src/engine/server/server.cpp:3060-3089",
+        "src/engine/server/register.cpp:694-712",
+        "src/engine/shared/network_server.cpp:470-486",
+        "src/game/server/teehistorian.cpp:490-505"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN9CUnpacker5ResetEPKvi",
+          "sha256": "9ddd51c5a0e507a5e9e43ba664d68e49d8a1cd9c4ecd8ae7102b31c264643d45"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10CNetServer4RecvEP9CNetChunkPi",
+          "sha256": "acc6daddb486c97f257c667844d5dc480ef1eb7d153ba05e7b7e84cc3ca74a8f"
+        }
+      ]
+    },
+    {
+      "assumption_id": "NO-ANTIBOT-MODULE",
+      "kind": "environment",
+      "statement": "The server is built without an antibot module, so no module hands packets to the unpacker or changes received ones. The size that such a module reports for a packet of its own would not be checked by the server's source.",
+      "guarantor": "deployment",
+      "guarantor_detail": "CMakeLists.txt:123 turns the ANTIBOT option off by default, and then CAntibot::OnEngineSimulateClientMessage always returns false (antibot.cpp:266). It is the only other source of packets (server.cpp:3140-3153).",
+      "formal_role": "hypothesis",
+      "lean_expr": "plain(pData, Size.toInt) ∧ writable(pData, Size.toInt) ∧ separate(this_, 32, pData, Size.toInt)",
+      "origin": "model",
+      "source_refs": [
+        "CMakeLists.txt:123",
+        "src/engine/server/antibot.cpp:202-266",
+        "src/engine/server/server.cpp:3140-3153"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN8CAntibot29OnEngineSimulateClientMessageEPiPviS0_S0_",
+          "sha256": "c1729a9102ed3d6f9e92d341544fd8b1405ca7fbd04352d56fc3af1f8b546742"
+        }
+      ]
+    },
+    {
+      "assumption_id": "UNPACKER-RESET",
+      "kind": "caller_obligation",
+      "statement": "CUnpacker::Reset is called before any other method. The class has no constructor, so its fields are indeterminate until then.",
+      "guarantor": "caller",
+      "guarantor_detail": "Every unpacker in this build is a local variable, and Reset is the first call on it: server.cpp:1759, 3086; register.cpp:703; network_server.cpp:484; teehistorian.cpp:503.",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_, 24 + 1)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/server/server.cpp:1756-1760",
+        "src/engine/server/server.cpp:3084-3089",
+        "src/engine/server/register.cpp:700-706",
+        "src/engine/shared/network_server.cpp:480-488",
+        "src/game/server/teehistorian.cpp:500-506"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN9CUnpacker15GetIntOrDefaultEi",
+          "sha256": "8af3d1fab4a4a8bdbb20a1ad5ca6e83c7a850575991f813e04b8d2803ecca3c6"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN9CUnpacker18GetUncompressedIntEv",
+          "sha256": "fe8d44e24b50edf0f69505e3a11619376ae17f4891d14c28b97b11d11262b259"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN9CUnpacker27GetUncompressedIntOrDefaultEi",
+          "sha256": "6b07c0b846be8af2203d40a1b3828a2d408701852c2e448af05974f87599db54"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN9CUnpacker6GetIntEv",
+          "sha256": "ec2c24b468b66c3c1f38ba97d0c6f8509ede59692f0044ef2ad4e66749495c2e"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN9CUnpacker6GetRawEi",
+          "sha256": "f3d281fc4ae8620791cc8352412f613d783ff7976efd15b92dfa986d824eff6e"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN9CUnpacker9GetStringEi",
+          "sha256": "5d5ab5754f4925895a3c16ab12b2c4a57e21d58bc1d9c296d00bfaf60203c9af"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK9CUnpacker12CompleteDataEv",
+          "sha256": "794fe4dfe3975873caf25e04f344c5729d14fe8ffdddfb94d640721621c87c93"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK9CUnpacker12CompleteSizeEv",
+          "sha256": "794fe4dfe3975873caf25e04f344c5729d14fe8ffdddfb94d640721621c87c93"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK9CUnpacker5ErrorEv",
+          "sha256": "67f8390cee9a8642ed641be09cac12e226493d2753e901fadfc492846c8602b7"
+        }
+      ]
+    },
+    {
+      "assumption_id": "UNPACKER-LIFETIME",
+      "kind": "caller_obligation",
+      "statement": "The buffer given to CUnpacker::Reset stays alive until the last call of any method, and nobody else changes it in between. So its bytes stay initialized and may still be written, and the unpacker is still not part of it.",
+      "guarantor": "caller",
+      "guarantor_detail": "The callers unpack right after Reset, while they handle the packet. The receive buffer keeps its bytes until the next net_udp_recv for the same socket, and nothing receives while a packet is handled (server.cpp:3040-3160). The code that unpacks keeps the strings it gets no longer than that, or copies them.",
+      "formal_role": "hypothesis",
+      "lean_expr": "plain(ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ writable(ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16))) ∧ separate(this_, 32, ptr(this_ + 8), distance(ptr(this_ + 8), ptr(this_ + 16)))",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/server/server.cpp:3040-3160",
+        "src/engine/server/register.cpp:694-712",
+        "src/engine/shared/network_server.cpp:470-500",
+        "src/base/net.cpp:1163-1240"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN9CUnpacker15GetIntOrDefaultEi",
+          "sha256": "8af3d1fab4a4a8bdbb20a1ad5ca6e83c7a850575991f813e04b8d2803ecca3c6"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN9CUnpacker18GetUncompressedIntEv",
+          "sha256": "fe8d44e24b50edf0f69505e3a11619376ae17f4891d14c28b97b11d11262b259"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN9CUnpacker27GetUncompressedIntOrDefaultEi",
+          "sha256": "6b07c0b846be8af2203d40a1b3828a2d408701852c2e448af05974f87599db54"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN9CUnpacker6GetIntEv",
+          "sha256": "ec2c24b468b66c3c1f38ba97d0c6f8509ede59692f0044ef2ad4e66749495c2e"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN9CUnpacker6GetRawEi",
+          "sha256": "f3d281fc4ae8620791cc8352412f613d783ff7976efd15b92dfa986d824eff6e"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN9CUnpacker9GetStringEi",
+          "sha256": "5d5ab5754f4925895a3c16ab12b2c4a57e21d58bc1d9c296d00bfaf60203c9af"
+        }
+      ]
+    },
+    {
+      "assumption_id": "UNPACKER-STATE",
+      "kind": "data_invariant",
+      "statement": "The class keeps this fact: start ≤ current ≤ end, all three point into the same buffer or just past its end, start and end are at most 2 GiB apart, and the error flag is 0 or 1. It holds when Reset returns. If it holds before a call of any other method, it holds after that call. Start and end are those that Reset stored for the live buffer it was given. In this build, only these functions write CUnpacker.m_pStart, CUnpacker.m_pCurrent, CUnpacker.m_pEnd, CUnpacker.m_Error: CUnpacker::Reset (packer.cpp:96), CUnpacker::GetInt (packer.cpp:104), CUnpacker::GetUncompressedInt (packer.cpp:139), CUnpacker::GetString (packer.cpp:169), CUnpacker::GetRaw (packer.cpp:206).",
+      "guarantor": "component_owner",
+      "guarantor_detail": "Reset stores the buffer's start, start plus an `int`, and a cleared flag (packer.cpp:96-102). The getters only move the current position, forward and no further than the end, and only set the flag (packer.cpp:104-222). The four fields are private, and the class has no friend and no subclass (packer.h:53-79).",
+      "formal_role": "hypothesis",
+      "lean_expr": "u8(this_ + 24) ≤ 1 ∧ 0 ≤ distance(ptr(this_ + 0), ptr(this_ + 8)) ∧ 0 ≤ distance(ptr(this_ + 8), ptr(this_ + 16)) ∧ distance(ptr(this_ + 0), ptr(this_ + 16)) ≤ 2147483647",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/packer.h:53-79",
+        "src/engine/shared/packer.cpp:96-222"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "a8f5e6ee8b55ba7e2d2cd762e1637d8d8b271489cf576a35cadfddb4aac9c004"
+        }
+      ]
+    },
+    {
+      "assumption_id": "PACKER-BUFFER",
+      "kind": "caller_obligation",
+      "statement": "The constructor of CAbstractPacker gets a writable buffer of `Size` bytes that does not overlap the packer's own fields and is smaller than 2 GiB.",
+      "guarantor": "caller",
+      "guarantor_detail": "The constructor is protected. Its two subclasses pass a member array and its size: CPacker with 2048 bytes (packer.h:37-51) and CTeehistorianPacker with 64 KiB (teehistorian.cpp:16-26).",
+      "formal_role": "hypothesis",
+      "lean_expr": "Size.toNat ≤ 2147483647 ∧ writable(pBuffer, Size.toNat) ∧ separate(this_, 32 + 1, pBuffer, Size.toNat)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/packer.h:11-51",
+        "src/game/server/teehistorian.cpp:16-26"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN15CAbstractPackerC2EPhm",
+          "sha256": "268aa237057a5b47719eba84a458240b7e3403178083e1f4d4139a2a808d2116"
+        }
+      ]
+    },
+    {
+      "assumption_id": "PACKER-LIFETIME",
+      "kind": "caller_obligation",
+      "statement": "A packer is used only after its constructor and only while the buffer given to the constructor is alive. So the packer still holds that writable buffer and its size, and its own fields are not part of the buffer.",
+      "guarantor": "caller",
+      "guarantor_detail": "The buffer is a member of the same object in both subclasses, so it lives exactly as long as the packer (packer.h:37-51, teehistorian.cpp:16-26). The two fields that hold the buffer and its size are const.",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(this_ + 8) ≤ 2147483647 ∧ writable(ptr(this_ + 0), u64(this_ + 8)) ∧ separate(this_, 32 + 1, ptr(this_ + 0), u64(this_ + 8))",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/packer.h:11-51",
+        "src/game/server/teehistorian.cpp:16-26"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN15CAbstractPacker5ResetEv",
+          "sha256": "c26ced1fc4a1caf63f0ae6e946e6011910587920a2b858088c750792967542c8"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN15CAbstractPacker6AddIntEi",
+          "sha256": "c73232f9bf0c5d58634ae7455d159b65f5a417401f4dc8a6645252f5dc5969c1"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN15CAbstractPacker6AddRawEPKvi",
+          "sha256": "20bb0ced08154522f572bd805fdc25af5e1867d56d826604befcb68916730f40"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN15CAbstractPacker9AddStringEPKcib",
+          "sha256": "3e63c2fed8bd55e48a55016e58c2b85e3292852bb1b5089c17cdede26901689d"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN15CAbstractPackerC2EPhm",
+          "sha256": "268aa237057a5b47719eba84a458240b7e3403178083e1f4d4139a2a808d2116"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK15CAbstractPacker4DataEv",
+          "sha256": "2d1cd2d4a9e279a95f913e398f2213d774e266e21f88102c0b56fdeb7c7ea765"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK15CAbstractPacker4SizeEv",
+          "sha256": "475f12aab98aecea6ef8d1516b1b6ac86fe6501849fdcac708568569e1dd8e16"
+        }
+      ]
+    },
+    {
+      "assumption_id": "PACKER-RESET",
+      "kind": "caller_obligation",
+      "statement": "CAbstractPacker::Reset is called before anything is added to a packer or read from it. The constructor does not do this, so the position, the end and the error flag are indeterminate until then.",
+      "guarantor": "caller",
+      "guarantor_detail": "CMsgPacker calls Reset in its constructor (message.h:15-19). The other packers are local variables, and Reset is the first call on each: server.cpp:882, 3101, network_server.cpp:407, and every packer in teehistorian.cpp.",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(this_ + 16, 32 + 1 - 16)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/message.h:12-25",
+        "src/engine/server/server.cpp:879-930",
+        "src/engine/server/server.cpp:3098-3105",
+        "src/engine/shared/network_server.cpp:404-460"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN15CAbstractPacker6AddIntEi",
+          "sha256": "c73232f9bf0c5d58634ae7455d159b65f5a417401f4dc8a6645252f5dc5969c1"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN15CAbstractPacker6AddRawEPKvi",
+          "sha256": "20bb0ced08154522f572bd805fdc25af5e1867d56d826604befcb68916730f40"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN15CAbstractPacker9AddStringEPKcib",
+          "sha256": "3e63c2fed8bd55e48a55016e58c2b85e3292852bb1b5089c17cdede26901689d"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK15CAbstractPacker4SizeEv",
+          "sha256": "475f12aab98aecea6ef8d1516b1b6ac86fe6501849fdcac708568569e1dd8e16"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK15CAbstractPacker5ErrorEv",
+          "sha256": "a3c9bf674c2bac0706e1de6f8e38cca5ef7cf7da27c386cc52c11e5d629a8b93"
+        }
+      ]
+    },
+    {
+      "assumption_id": "PACKER-STATE",
+      "kind": "data_invariant",
+      "statement": "The class keeps this fact: buffer ≤ current ≤ end, the end is the buffer plus its size, and the error flag is 0 or 1. It holds when Reset returns, and AddInt keeps it. AddRaw keeps it if `Size` is not negative, and AddString if at least one byte of the buffer is free when it is called. The buffer and its size are those that the constructor stored. In this build, only these functions write CAbstractPacker.m_pBuffer, CAbstractPacker.m_BufferSize, CAbstractPacker.m_pCurrent, CAbstractPacker.m_pEnd, CAbstractPacker.m_Error: CAbstractPacker::CAbstractPacker (packer.cpp:10), CAbstractPacker::Reset (packer.cpp:16), CAbstractPacker::AddInt (packer.cpp:23), CAbstractPacker::AddString (packer.cpp:37), CAbstractPacker::AddRaw (packer.cpp:81).",
+      "guarantor": "component_owner",
+      "guarantor_detail": "The constructor stores the buffer and its size in const fields (packer.cpp:10-14), and Reset sets the other three (packer.cpp:16-21). The Add methods compare with the end before they move the position forward (packer.cpp:23-94). All fields are private, so the two subclasses cannot write them either (packer.h:11-32).",
+      "formal_role": "hypothesis",
+      "lean_expr": "u8(this_ + 32) ≤ 1 ∧ ptr(this_ + 24) = ptr(this_ + 0) + u64(this_ + 8) ∧ 0 ≤ distance(ptr(this_ + 0), ptr(this_ + 16)) ∧ 0 ≤ distance(ptr(this_ + 16), ptr(this_ + 24))",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/shared/packer.h:11-51",
+        "src/engine/shared/packer.cpp:10-94"
+      ],
+      "describes": [
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "a8f5e6ee8b55ba7e2d2cd762e1637d8d8b271489cf576a35cadfddb4aac9c004"
+        }
+      ]
+    },
+    {
+      "assumption_id": "ADDED-STRING",
+      "kind": "caller_obligation",
+      "statement": "AddString gets a zero-terminated string that is not part of the packer. The callers do not check whether it fits.",
+      "guarantor": "caller",
+      "guarantor_detail": "The callers pass literals, members and configuration strings that are always terminated, and strings that an unpacker returned.",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(pStr) ∧ separate(pStr, strlen(pStr) + 1, ptr(this_ + 0), u64(this_ + 8)) ∧ separate(pStr, strlen(pStr) + 1, this_, 32 + 1)",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/server/server.cpp:879-930",
+        "src/engine/server/server.cpp:2742-2805",
+        "src/game/server/teehistorian.cpp:490-500"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN15CAbstractPacker9AddStringEPKcib",
+          "sha256": "3e63c2fed8bd55e48a55016e58c2b85e3292852bb1b5089c17cdede26901689d"
+        }
+      ]
+    },
+    {
+      "assumption_id": "ADDED-DATA",
+      "kind": "caller_obligation",
+      "statement": "AddRaw gets `Size` readable bytes that are not part of the packer's buffer, and `Size` is not negative. A null pointer is passed only with size 0. The callers do not check whether the data fits.",
+      "guarantor": "caller",
+      "guarantor_detail": "The callers pass sizeof of an object, the size of a vector or of another packer, or a chunk that was cut to the size of its source (server.cpp:1141-1165, 1442-1466). An empty vector may give a null pointer (server.cpp:2769-2799).",
+      "formal_role": "hypothesis",
+      "lean_expr": "0 ≤ Size.toInt ∧ (0 < Size.toInt → readable(pData, Size.toInt) ∧ separate(pData, Size.toInt, ptr(this_ + 0), u64(this_ + 8)))",
+      "origin": "model",
+      "source_refs": [
+        "src/engine/server/server.cpp:1141-1167",
+        "src/engine/server/server.cpp:1434-1470",
+        "src/engine/server/server.cpp:2742-2805",
+        "src/game/server/teehistorian.cpp:490-500"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN15CAbstractPacker6AddRawEPKvi",
+          "sha256": "20bb0ced08154522f572bd805fdc25af5e1867d56d826604befcb68916730f40"
+        }
+      ]
+    },
+    {
+      "assumption_id": "OBJECT-CAbstractPacker",
+      "kind": "caller_obligation",
+      "statement": "A CAbstractPacker method is only called on a live object of that class. The object has 33 live bytes, aligned to 8, and it stays alive until the method returns. It may be written unless the method is const.",
+      "guarantor": "caller",
+      "guarantor_detail": "C++ requires it of every call. The callers use members of longer-lived objects or their own local variables.",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 33) ∧ aligned(this_, 8)",
+      "origin": "model",
+      "source_refs": [],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN15CAbstractPacker5ResetEv",
+          "sha256": "c26ced1fc4a1caf63f0ae6e946e6011910587920a2b858088c750792967542c8"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN15CAbstractPacker6AddIntEi",
+          "sha256": "c73232f9bf0c5d58634ae7455d159b65f5a417401f4dc8a6645252f5dc5969c1"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN15CAbstractPacker6AddRawEPKvi",
+          "sha256": "20bb0ced08154522f572bd805fdc25af5e1867d56d826604befcb68916730f40"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN15CAbstractPacker9AddStringEPKcib",
+          "sha256": "3e63c2fed8bd55e48a55016e58c2b85e3292852bb1b5089c17cdede26901689d"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN15CAbstractPackerC2EPhm",
+          "sha256": "268aa237057a5b47719eba84a458240b7e3403178083e1f4d4139a2a808d2116"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK15CAbstractPacker4DataEv",
+          "sha256": "2d1cd2d4a9e279a95f913e398f2213d774e266e21f88102c0b56fdeb7c7ea765"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK15CAbstractPacker4SizeEv",
+          "sha256": "475f12aab98aecea6ef8d1516b1b6ac86fe6501849fdcac708568569e1dd8e16"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK15CAbstractPacker5ErrorEv",
+          "sha256": "a3c9bf674c2bac0706e1de6f8e38cca5ef7cf7da27c386cc52c11e5d629a8b93"
+        }
+      ]
+    },
+    {
+      "assumption_id": "OBJECT-CUnpacker",
+      "kind": "caller_obligation",
+      "statement": "A CUnpacker method is only called on a live object of that class. The object has 25 live bytes, aligned to 8, and it stays alive until the method returns. It may be written unless the method is const.",
+      "guarantor": "caller",
+      "guarantor_detail": "C++ requires it of every call. The callers use members of longer-lived objects or their own local variables.",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 25) ∧ aligned(this_, 8)",
+      "origin": "model",
+      "source_refs": [],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN9CUnpacker15GetIntOrDefaultEi",
+          "sha256": "8af3d1fab4a4a8bdbb20a1ad5ca6e83c7a850575991f813e04b8d2803ecca3c6"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN9CUnpacker18GetUncompressedIntEv",
+          "sha256": "fe8d44e24b50edf0f69505e3a11619376ae17f4891d14c28b97b11d11262b259"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN9CUnpacker27GetUncompressedIntOrDefaultEi",
+          "sha256": "6b07c0b846be8af2203d40a1b3828a2d408701852c2e448af05974f87599db54"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN9CUnpacker5ResetEPKvi",
+          "sha256": "9ddd51c5a0e507a5e9e43ba664d68e49d8a1cd9c4ecd8ae7102b31c264643d45"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN9CUnpacker6GetIntEv",
+          "sha256": "ec2c24b468b66c3c1f38ba97d0c6f8509ede59692f0044ef2ad4e66749495c2e"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN9CUnpacker6GetRawEi",
+          "sha256": "f3d281fc4ae8620791cc8352412f613d783ff7976efd15b92dfa986d824eff6e"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN9CUnpacker9GetStringEi",
+          "sha256": "5d5ab5754f4925895a3c16ab12b2c4a57e21d58bc1d9c296d00bfaf60203c9af"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK9CUnpacker12CompleteDataEv",
+          "sha256": "794fe4dfe3975873caf25e04f344c5729d14fe8ffdddfb94d640721621c87c93"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK9CUnpacker12CompleteSizeEv",
+          "sha256": "794fe4dfe3975873caf25e04f344c5729d14fe8ffdddfb94d640721621c87c93"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZNK9CUnpacker5ErrorEv",
+          "sha256": "67f8390cee9a8642ed641be09cac12e226493d2753e901fadfc492846c8602b7"
+        }
+      ]
+    },
+    {
+      "assumption_id": "OBJECT-CPacker",
+      "kind": "caller_obligation",
+      "statement": "A CPacker method is only called on a live object of that class. The object has 2081 live bytes, aligned to 8, and it stays alive until the method returns. It may be written unless the method is const.",
+      "guarantor": "caller",
+      "guarantor_detail": "C++ requires it of every call. The callers use members of longer-lived objects or their own local variables.",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 2081) ∧ aligned(this_, 8)",
+      "origin": "model",
+      "source_refs": [],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN7CPackerC2Ev",
+          "sha256": "0ab4ba3ea29c54cdfc7ae194d0cc9fff42597ac8728384df5072d87611eb2e9f"
+        }
+      ]
+    }
+  ],
+  "exclusions": [
+    {
+      "subject": "Calls that only the DDNet client makes",
+      "reason": "This contract describes the dedicated server. The client's files are not compiled here, so a condition on callers is checked against the server's callers and the demo code only."
+    },
+    {
+      "subject": "Inline functions of the UDP headers that no file of the server calls",
+      "reason": "The compiler produces no code for them, so there is nothing to model."
+    },
+    {
+      "subject": "Windows, macOS, 32-bit and websocket builds",
+      "reason": "The compiled code comes from one x86-64 Linux build without websockets."
+    },
+    {
+      "subject": "Calls of GetUncompressedInt and GetUncompressedIntOrDefault",
+      "reason": "Nothing in this build calls them, so they are not entries, and no caller supports the conditions on them."
+    },
+    {
+      "subject": "Pointers formed before they are compared with the end of a buffer",
+      "reason": "GetUncompressedInt, GetRaw, AddRaw and AddString add the requested size to the current position and compare the result with the end afterwards. The C++ standard defines the sum only up to the end of the buffer. The compiled code marks the addition as in bounds, and the model checks it, so this contract leaves open whether it counts as a failure."
+    },
+    {
+      "subject": "Whether AddString is called on a packer whose buffer is completely full",
+      "reason": "AddString always adds a terminating zero, so it relies on one free byte. The callers do not state how much they have added before, so no condition says that a byte is free. Whether a call without one can happen is not settled here."
+    }
+  ]
+}
