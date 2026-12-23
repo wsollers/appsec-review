@@ -311,6 +311,8 @@ class _FunctionPrinter:
                 call = f"{self.pr.ops[s.op]} ext {argument_type(s.ty)} {self.expr(s.args[0])}"
                 return f"{call} [{vals}] {self.site(s)}"
             w = f" {s.ty[1:]}" if s.op == "ext.int" else ""
+            if s.op == "ext.pair":
+                w = "".join(" " + {"p": "Val.ptr?", "b": "Val.bool?"}.get(t, f"(Val.int? {t[1:]})") for t in s.ty)
             return f"{s.op}{w} {lean_string(s.args[0].data)} [{vals}] {self.site(s)}"
         if s.op == "ptrRel":
             rel, x, y = s.args

@@ -96,6 +96,7 @@ def showVal : Val → String
   | .unit => "u"
   | .int _ v => "i " ++ String.ofList (Nat.toDigits 16 v.toNat)
   | .ptr p => showPtr p
+  | .pair a b => showVal a ++ " " ++ showVal b
 
 def showBlock (name kind : String) (b : Block) : String := Id.run do
   let mut out := s!" R {name} {kind} {b.data.size} {if b.live then 1 else 0} "

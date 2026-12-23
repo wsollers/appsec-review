@@ -964,14 +964,15 @@ class _Translator:
                 self.out.callees.append(target)
             self.out.globals.update(sub.globals)
             return self.result(ins, S("call", None, ret, (E("fn", "", (), target), *args), ins.dbg))
-        if isinstance(ret, tuple):
+        if isinstance(ret, tuple) and len(ret) != 2:
             raise Refuse("external function returning an aggregate", detail=name)
         for v, at in zip(ins.args, ins.info["attrs"], strict=True):
             if "byval" in at:
                 raise Refuse("aggregate passed to an external function", detail=name)
             args.append(self.argument(v, at, ins.dbg))
         called(self.out.externals, name, ins)
-        op = {"p": "ext.ptr", "u": "ext.unit", "b": "ext.bool"}.get(ret, "ext.int")
+        one = {"p": "ext.ptr", "u": "ext.unit", "b": "ext.bool"}
+        op = "ext.pair" if isinstance(ret, tuple) else one.get(ret, "ext.int")
         return self.result(ins, S(op, None, ret, (raw(name), *args), ins.dbg))
 
     def through(self, ins: Instr) -> S:
