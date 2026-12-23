@@ -738,13 +738,20 @@ it calls. While the list is not empty, no out-of-bounds finding about the functi
 | Access | Not in the list if |
 | --- | --- |
 | `memcpy`, `memcmp` and other library functions with a length, called through a wrapper such as `mem_copy(to, from, n)` | The caller passes an array member itself: the model then takes its size along and reports a longer access as `subobjectOob`. Or the length that the caller passes is constant or bounded, and fits. |
+| The last member of a class that a parameter of the function points to, such as `name` in `rename(Row *row, unsigned i)` | The member ends exactly where the class ends. A proof also covers memory in which only this one object exists, and there the end of the member is the end of the memory. The same goes for a first member and an access before it. |
 | Call through a pointer that gets a part of an object | No function with an assumption and no library rule has the type of the call. A modeled function behind the pointer has a list of its own. Any other address ends in a call without an assumption, about which nothing can be proved. |
+
+The rule for the last member holds only while the contract says nothing about bytes outside that one object. So `own_objects`
+in the manifest names each such parameter with the size of its class. If the contract does describe other bytes there, or
+an amount that is not known, no out-of-bounds finding about the function can be refuted either.
 
 These stay in the list even if they are fine:
 
 - a length that may be negative, because it becomes huge as an unsigned number
 - a pointer that was moved before it was passed on, or that points to a member that is no array, if the length is
   not known
+- the last member of a class if padding follows it, because a derived class may use the padding
+- a member of a parameter of a *called* function, because its caller may pass a part of a larger object
 - anything passed on inside functions that call each other in a circle
 
 `uses_stored_pointers` says whether the function, or anything it calls, uses memory through a pointer that it reads
@@ -781,6 +788,11 @@ So is one about the callers of a function that can be reached through a function
 code could be such a caller.
 A file that does not compile has the same effect on everything that rests on code, because the unread
 file could call or replace any of it.
+
+A library function that is not compiled into the program has the digest of the build image, so another image
+invalidates every assumption that names it. If a description of a compiled function also names a library function,
+such as `sendto` behind `net_udp_send`, the compiled code must really call it. A name without such a call gets no
+digest, and a [gap](#gaps) says so.
 
 ### What happened to each function
 
@@ -889,6 +901,7 @@ full error.
 | `producer_reported_gap` with `leaves out exceptions` | The contract says that exceptions of a function end the program, but in one program something may handle them first. | Read the reason. Describe the function with `returns or throws` instead, or list only programs where it is true. |
 | `producer_reported_gap` with `no contract answers for` | Several contracts list a function, and not exactly one of them was written for the commit of this run. Claims about the function stay undecided. | See [Functions that several contracts list](#functions-that-several-contracts-list). Write one contract for this commit, or take the function out of the other contracts. |
 | `producer_reported_gap` with `are not on the list` | A `caller_obligation` names the functions that a pointer can hold. The program uses the address of other functions of the same type. A function without debug information is not noticed. | Look at the callers. Add the functions that they can pass, or leave the list if they pass only the listed ones. |
+| `producer_reported_gap` with `no call by that name` | An assumption describes a compiled function and names library functions behind it, but the compiled code never calls one of them. | Correct the name in `describes`, or take it out. |
 | `producer_reported_gap` with `of the target also compiles its code` | Another project compiles the same files, and its code is different or could not be compared. No finding there can be refuted. | Read `other_builds` in the manifest. If a package is missing, set [`other_projects_tool_id`](#other-projects-that-compile-the-same-files) to an image that has it. A real difference stays. |
 | `producer_reported_gap` with `through a pointer stay undecided` | The contract names a function that the model cannot run. | Read the reason. Add the function to the contract, or describe it with the `external:` assumption in the gap. |
 | `producer_reported_gap` with `have the same ID` | Several files in `contracts` have the same contract ID. | If the gap says that none is used, set the commit of one file to that of this run after checking its text, or give the files different IDs. |
@@ -967,7 +980,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L631) |
+| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L633) |
 
 ### Accepted input declarations
 

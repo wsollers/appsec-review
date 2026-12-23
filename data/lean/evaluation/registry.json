@@ -158,6 +158,10 @@
       "target": "ddnet"
     },
     {
+      "commit": "1d962823dfce1e15a04f189af94c2d10abf788c0",
+      "target": "ddnet"
+    },
+    {
       "commit": null,
       "target": "appsec-review-smoke-cpp",
       "still_missing": "the fix for the build plan, which leaves out the separate builds of app and gameserver"

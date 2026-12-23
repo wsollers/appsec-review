@@ -159,11 +159,12 @@ def test_the_reading_names_the_members_and_what_stays_open() -> None:
 
 
 def test_the_text_of_a_statement_has_the_type_and_can_be_read_back() -> None:
-    """A search that aims at the conditions leaves out one about a member, and knows what the claim is about."""
+    """A search that aims at the conditions reads one about a member too, and knows what the claim is about."""
     statement = scene("at.x.toInt ≥ 0", "n.toInt = 7").statement(ensures(IS_SET))
     assert "(at : CxxModel.Held 8)" in statement.source
     said = stated.read(statement, statement.constant.rpartition(".")[0])
     assert said.parameters == {"at": "CxxModel.Held 8", "n": "BitVec 32"} and said.about_unset_bytes
-    assert len(said.allowed) == 1 and len(said.unread) == 1 and "at.int 0 2" in said.unread[0]
+    assert len(said.allowed) == 2 and not said.unread
+    assert stated.Node("member", value=("at", 0, 2)) in said.allowed[0].args[0].args
     statement = scene().statement(ensures(f"{IS_SET} ∧ ({GUARDED})"))
     assert not stated.read(statement, statement.constant.rpartition(".")[0]).about_unset_bytes

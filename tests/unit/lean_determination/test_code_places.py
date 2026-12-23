@@ -119,6 +119,26 @@ def test_a_library_function_outside_the_program_needs_a_measured_digest() -> Non
         assert row is not None and row.describes[0].sha256 == digest
 
 
+def test_a_library_function_behind_a_described_one_needs_a_call_of_it() -> None:
+    row = replace(RECV, describes=(Dependency(V.DependencyKind.FUNCTION_CLOSURE, "parse", None), *RECV.describes))
+    measured = {("library", "recv"): sha("libnet")}
+
+    def pin(*functions: FunctionFingerprint) -> str | None:
+        target = Target(functions=functions)
+        contract = replace(target.contract, assumptions=(*target.contract.assumptions, row))
+        got = rebind_contract(contract, target.graph, measured).contract.assumption(RECV.assumption_id)
+        assert got is not None and got.describes[0].sha256 is not None
+        return got.describes[1].sha256
+
+    read, parse, serve = FUNCTIONS
+    other = function("other", 31, "other", external_callees=("recv",))
+    assert pin(replace(read, external_callees=("recv",)), parse, serve) == sha("libnet"), "parse calls read_u16"
+    assert pin(read, parse, serve, other) is None, "only code elsewhere calls it"
+    through_a_pointer = replace(parse, has_indirect_calls=True)
+    assert pin(read, through_a_pointer, serve, other) is None
+    assert pin(read, through_a_pointer, serve, replace(other, address_taken=True)) == sha("libnet")
+
+
 def test_outside_code_cannot_be_in_a_contract() -> None:
     target = Target()
     rows = tuple(replace(row, outside=IMAGE) if row.function_id == "parse" else row for row in target.manifest.functions)

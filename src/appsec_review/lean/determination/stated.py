@@ -24,6 +24,8 @@ CHAINS = ("chained", "chainThere")
 #: Helpers with another ``op``. An input has no NaN that the program computed, so there ``exact'`` and
 #: ``initialized'`` say the same.
 RENAMED = {"number'": "stored", "exact'": "initialized"}
+#: What a condition can say about a member of a structure in a register, by the name in Lean.
+MEMBERS = {"int": "member", "isSet": "isSet"}
 KINDS = {".malloc": "m", ".new": "n", ".newArray": "a"}
 COMPARISONS = ("=", "≠", "<", "≤", ">", "≥")
 #: The most terms one condition may have once it is written out for each index.
@@ -53,8 +55,9 @@ class Node:
 
     ``some`` asks whether an optional value is there, and ``get`` is that value. ``stored`` is a number in
     memory. ``signed`` reads the lowest ``value`` bits as a signed number. ``choice`` is a number that
-    counts only on a condition. ``variable`` is the address of the program's variable ``value``. A chain has
-    its end, the smallest size, and the size and condition of the first entry. ``value`` has those of the others.
+    counts only on a condition. ``variable`` is the address of the program's variable ``value``. ``member`` is
+    the number in a structure that arrives in a register, and ``isSet`` says that all its bytes have a value.
+    ``value`` has the parameter, the offset and the size of both. A chain has its end, the smallest size, and the size and condition of the first entry. ``value`` has those of the others.
     """
 
     op: str
@@ -227,6 +230,10 @@ class _Reader:
             return Node("-", (Node("number", value=0), self.read(rest, known)))
         if head == f"{POINTER}.loc" and rest[1:] == ["0"] and rest[0][0] == ".glob" and rest[0][1] != f'"{ERRNO}"':
             return Node("variable", value=rest[0][1].strip('"'))
+        if isinstance(head, str) and len(rest) == 2:  # at.int 4 2
+            name, _, what = head.rpartition(".")
+            if what in MEMBERS and name in self.parameters:
+                return Node(MEMBERS[what], value=(name, int(rest[0]), int(rest[1])))
         if rest[0] == ".isSome" and len(rest) == 1:
             return Node("some", (self.read(head, known),))
         if rest[0] == ".getD" and len(rest) == 2:
@@ -237,6 +244,8 @@ class _Reader:
             inner = rest[0]
             if isinstance(inner, list) and inner[0] == "BitVec.ofNat" and len(inner) == 3:
                 return Node("signed", (self.read(inner[2], known),), int(inner[1]))
+            if isinstance(inner, list) and (member := self.read(inner, known)).op == "get" and member.args[0].op == "member":
+                return Node("signed", (member,), 8 * member.args[0].value[2])
             if not isinstance(inner, str) or inner not in self.parameters:
                 raise Unreadable(str(row))
             return Node("signed", (self.read(inner, known),), int(self.parameters[inner].removeprefix("BitVec ")))

@@ -44,6 +44,7 @@ from appsec_review.lean.determination.model import (
     ModelManifest,
     ModelParameter,
     ModelVariable,
+    OwnObject,
     ProgramExceptions,
     RegisterLayout,
     RegisterMember,
@@ -264,7 +265,8 @@ def base_assumptions(chain: Toolchain) -> list[ExternalAssumption]:
             "allocation is an error in the model only where the code names that part right at the access. All other "
             "accesses that may do so are listed with the function as unchecked limits. A pointer that the function "
             "receives, reads from memory it did not write or gets from a function outside the model is bounded only by "
-            "the memory that the contract describes.",
+            "the memory that the contract describes. A parameter named under own objects counts as pointing to one whole "
+            "object, so the list holds only if the contract describes nothing before or behind that object.",
             Guarantor.TRANSLATOR,
             "The list comes from the compiled code and its debug information, and covers everything the function calls.",
             [_member_rule()],
@@ -621,7 +623,7 @@ class ModelFacts:
     def __init__(self, library: Library, graph: CallGraph) -> None:
         self.library, self.graph, self.limits = library, graph, Limits(library)
         self._digests: dict[Key, str] = {}
-        self._places: dict[Key, list[Place]] = {}
+        self._places: dict[Key, tuple[list[Place], dict[int, int]]] = {}
         self._stored: dict[Key, bool] = {}
         self._errors: dict[Key, frozenset[str]] = {}
         self._module_errors: dict[str, frozenset[str]] = {}
@@ -639,9 +641,9 @@ class ModelFacts:
             self._digests[key] = model_digest(self.library, key, self.support.sha256)
         return self._digests[key]
 
-    def places(self, key: Key) -> list[Place]:
+    def places(self, key: Key) -> tuple[list[Place], dict[int, int]]:
         if key not in self._places:
-            self._places[key] = self.limits.places(key)
+            self._places[key] = self.limits.checked(key)
         return self._places[key]
 
     def uses_stored_pointers(self, key: Key) -> bool:
@@ -716,9 +718,11 @@ class _Builder:
         return tuple(rows)
 
     def linked(self, libraries: Iterable[LinkedLibrary], used: Iterable[str]) -> tuple[LinkedLibrary, ...]:
-        """``libraries`` with only the functions that a model takes from the image. ``used`` as in ``boundary``."""
+        """``libraries`` with only the functions that a model, or code that the contract describes, takes from the
+        image. ``used`` as in ``boundary``."""
         image = self.chain.image.sha256
-        taken = {pin.subject for name in used for pin in self.assumptions[name].describes
+        taken = {pin.subject for row in (*(self.assumptions[name] for name in used), *self.contract.assumptions)
+                 for pin in row.describes
                  if pin.kind is DependencyKind.LIBRARY and pin.sha256 == image}
         rows = (replace(row, symbols=tuple(symbol for symbol in row.symbols if symbol in taken)) for row in libraries)
         return tuple(row for row in rows if row.symbols)
@@ -821,19 +825,21 @@ class _Builder:
         names = self.assumption_ids(key, ids[key], t)
         called = [*t.callees, *(table.functions if table else ())]
         callees = tuple(sorted({ids[self.program.keys[c]] for c in called}))
+        places, own = self.facts.places(definition)
         return ModelFunction(
             *common, FunctionModelStatus.MODELED, f"{module.name}.run",
             self.facts.digest(definition),
             self.parameters(t, module.needs_ext, module.needs_fuel, table is not None or bool(self.library.recursive(definition))),
             lean_type(t.program.ret), self.variables(definition), callees, names,
-            error_kinds(self.facts.errors(definition)), None, None, self.depends(key, names), self.unchecked(definition),
+            error_kinds(self.facts.errors(definition)), None, None, self.depends(key, names), self.unchecked(definition, places),
             self.registers(t), self.facts.uses_stored_pointers(definition),
+            tuple(OwnObject(t.program.params[n][0], size) for n, size in sorted(own.items())),
         )  # fmt: skip
 
-    def unchecked(self, key: Key) -> tuple[UncheckedLimit, ...]:
+    def unchecked(self, key: Key, places: Iterable[Place]) -> tuple[UncheckedLimit, ...]:
         """The accesses past a part of an object that the model does not report, with the calls that lead there."""
         rows: dict[tuple[str, int, int, str, str, int], UncheckedLimit] = {}
-        for place in self.facts.places(key):
+        for place in places:
             path, line, column = self.position(place.function, place.dbg) or (None, None, None)
             access = LimitAccess(place.access)
             # Compiled code that no line stands for has line 0.

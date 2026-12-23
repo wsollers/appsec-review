@@ -153,7 +153,7 @@ def _planned(rounds: Iterable[EarlierRound], grounds: Mapping[str, Ground],
                          for name, state in states.items()})
     return tuple(row if row.contract_id not in usable else replace(row, plan=plan_upkeep(
         row.bundle, replace(states[row.contract_id], others=kept[row.contract_id].others),
-        outside_digests(grounds[row.contract_id].component.manifest), checkers)) for row in rows)
+        outside_digests(states[row.contract_id].contract, states[row.contract_id].manifest), checkers)) for row in rows)
 
 
 def load_inputs(context: JobContext, claims: ClaimSet, *, proof_checker: Callable[[], Tool],
