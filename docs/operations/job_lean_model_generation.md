@@ -53,6 +53,8 @@ source, build and tools give a manifest with the same digest. For that reason th
 took is in `summary.json` and not in the manifest.
 
 An assumption about the whole program, such as `model:one-thread`, is invalidated by any code change.
+So is one about the callers of a function that can be reached through a function pointer, because any
+code could be such a caller.
 A file that does not compile has the same effect on everything that rests on code, because the unread
 file could call or replace any of it.
 
@@ -69,7 +71,9 @@ file could call or replace any of it.
 
 Use `boundary_functions` for a library function that cannot be translated but that contract functions
 call. Its callers can then be modeled, and the assumption `external:<linker name>` records what they
-rely on. A name that the build does not have, or that is a contract function, fails the component.
+rely on. For example, `nlohmann::json::dump` in Smoke C++ calls itself, which the translator does not
+support, and `pack_datagram` calls it. A name that the build does not have, or that is a contract
+function, fails the component.
 
 ```toml
 boundary_functions = [{ contract_id = "smoke-udp", functions = ["_ZNK8nlohmann4json4dumpB5cxx11Ev"] }]
@@ -101,12 +105,12 @@ line numbers may be old, because the function is gone or the build has several v
 Each failure loses only its component or build profile. The gap names it, and `failures/` keeps the
 full error.
 
-| Gap | Cause | What to do |
+| Gap code | Cause | What to do |
 | --- | --- | --- |
-| `PRODUCER_REPORTED_GAP` | Functions have no model. | Read the reasons in the manifest. A boundary function can help their callers. |
-| `PRODUCER_FAILED` | A file did not compile, or was compiled several times with different arguments. | Fix the build. Until then nothing that rests on code can be kept. |
-| `INPUT_UNAVAILABLE` | A contract file, the C++ build output or the previous round cannot be used. Without the previous round the models are still published, but no round items. | Fix the named file or setting. |
-| `OUTPUT_MISSING` | A component has no model, for example because Lean rejected the support library or two components of one build profile are in different C++ projects. | Read `failures/`. |
+| `producer_reported_gap` | Functions have no model. | Read the reasons in the manifest. A boundary function can help their callers. |
+| `producer_failed` | A file did not compile, or was compiled several times with different arguments. | Fix the build. Until then nothing that rests on code can be kept. |
+| `input_unavailable` | A contract file, the C++ build output or the previous round cannot be used. Without the previous round the models are still published, but no round items. | Fix the named file or setting. |
+| `output_missing` | A component has no model, for example because Lean rejected the support library or two components of one build profile are in different C++ projects. | Read `failures/`. |
 
 <!-- generated:begin job=job_lean_model_generation -->
 <!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->
@@ -121,7 +125,7 @@ Declarations describe possible work, not successful execution or consumed eviden
 
 | Step | Task | Workers | Pool | Bound tool or gap | Handler |
 | --- | --- | --- | --- | --- | --- |
-| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/jobs/job_lean_model_generation/job.py#L48) |
+| `generate` | `generate.component_models` | 1 | `application` | Undeclared ([T-147](../TODO.md)) | [source](../../src/appsec_review/lean/fault_barrier.py#L396) |
 
 ### Accepted input declarations
 
@@ -157,7 +161,7 @@ No job-level model declaration; absence of a task binding remains [T-147](../TOD
 | acceptance | None declared |
 | integration | None declared |
 | live | None declared |
-| unit | `tests/unit/job_lean_model_generation/test_contract.py` |
+| unit | `tests/unit/job_lean_model_generation/test_contract.py`<br>`tests/unit/job_lean_model_generation/test_job.py`<br>`tests/unit/job_lean_model_generation/test_project.py` |
 
 ### Dagster placement
 

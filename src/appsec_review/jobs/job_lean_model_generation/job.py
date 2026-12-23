@@ -393,7 +393,9 @@ def _lost(_unit: UnitContext, _reason: str) -> Mapping[str, Any]:
 
 def build_job(*, native_factory: NativeFactory = ContainerTools, lean_factory: LeanFactory = container_lean,
               scope_loader: ScopeLoader = accepted_cpp_scopes) -> Job:
-    handler = partial(_generate, native_factory=native_factory, lean_factory=lean_factory, scope_loader=scope_loader)
+    def handler(unit: UnitContext) -> Mapping[str, Any]:
+        return _generate(unit, native_factory=native_factory, lean_factory=lean_factory, scope_loader=scope_loader)
+
     units = (Unit(UNIT_ID, wrap_non_halting_unit(UNIT_ID, handler, fallback_factory=_lost)),)
     return Job(
         JOB_ID, "lean_model_generation", UnitExecutor(units).execute, units=units,
