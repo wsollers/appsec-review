@@ -188,6 +188,13 @@ def test_the_author_sees_the_finding_and_nothing_that_suggests_an_outcome(reposi
         assert not any(word in row for row in shown), word
 
 
+def test_the_author_is_not_shown_inputs_that_the_source_does_not_have(repository: Bench) -> None:
+    target, model = repository.target(own=(("fuel", "limit on loop iterations", "Nat"),)), Model([answer()])
+    assert "V-1" in repository.freeze(target, [claim(target)], model).frozen
+    shown = model.asked[0].summary["functions"]
+    assert shown and all([part["name"] for part in row["parameters"]] == ["p", "n", "out", "cap"] for row in shown)
+
+
 def test_one_broken_claim_does_not_stop_the_others(repository: Bench) -> None:
     target = repository.target()
 

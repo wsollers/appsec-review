@@ -26,11 +26,48 @@ Every claim ends in exactly one of two ways:
 
 A statement from an earlier round is kept unchanged when nothing it depends on has changed.
 
-## What the model sees
+## Process
+
+### `publish`
+
+1. Read the claims, the contracts, the generated models and the earlier rounds.
+2. For each claim, keep the earlier statement if the upkeep plan allows it. If the model, the
+   support library and the Lean version are unchanged, it is not compiled again.
+3. Otherwise trace the claim to current code. End it as undecided if the code is gone, is not in the
+   model or cannot be traced, or if no kind of statement fits.
+4. Ask the model for a kind of statement, a function and the expressions. Render the Lean from that
+   answer and compile it together with the modules it needs.
+5. After a refusal the model can fix, or a Lean error, ask again with the error, up to
+   `max_statement_tries`. The new answer may not change what the finding claims.
+6. Publish one record for each claim. Then check that every claim has exactly one and that no record
+   differs from what was written.
+
+## Dataflow
+
+```mermaid
+flowchart LR
+  intake["job_lean_claim_intake"] --> claims["Claims"]
+  generation["job_lean_model_generation"] --> model["Contract, model, sources"]
+  earlier["Earlier rounds"] --> job
+  checkout["Target source lines"] --> job
+  claims --> job["job_lean_proposition_freeze"]
+  model --> job
+  job <--> author["Model: chooses the statement"]
+  job <--> lean["Lean container: compiles it"]
+  job --> frozen["Frozen statements"]
+  job --> undecided["Undecided results"]
+  job --> items["Round items: tries, time, model use"]
+```
+
+## Model usage
 
 The model gets the finding's own text, the contract, the function models and the source lines. It
 does not get the scanner's severity, whether an alert was dismissed, or any earlier decision about
 the finding. The later job that checks the statement must use a different model.
+
+It answers in a fixed format and never writes Lean. If no source line could be read, it is shown the
+generated Lean instead. It is not called for a claim that keeps its earlier statement or that ends
+before step 4.
 
 ## Settings
 
@@ -60,6 +97,40 @@ Match records by the claim inside them. File names are hashes.
 
 The later job that checks statements must not read the last two. They show how the statement was
 chosen, and its check has to be independent.
+
+## Gaps
+
+An undecided claim is a normal result, not a gap. Its `explanation` says what was missing. These are
+gaps, because the run could not examine something:
+
+| Gap code | Meaning |
+| --- | --- |
+| `INPUT_UNAVAILABLE` | A component contract has no published model, or an earlier round belongs to a component without one. |
+| `PRODUCER_REPORTED_GAP` | A claim ended with `tool_failure` or `resource_limit`: a module of the model does not compile, the model call failed, or Lean ran out of time or memory. |
+
+A statement that Lean rejected on every try ends as `property_not_expressible`, because no reason
+exists for that case alone. Its tries in the round items show `did_not_compile`.
+
+Code that was removed ends as `code_not_traceable` here. A later job may replace that record after a
+source search confirms the removal.
+
+## Acceptance
+
+1. **A. Inputs:** Check that the claim set and the contracts named in `lean-freeze-round-items.json`
+   are the ones this run published.
+2. **B. Independent comparison:** Read several findings and write down what each one claims before
+   opening its frozen statement. Then compare the two. Include statements with `may_throw`, which
+   accept an exception as a proper end.
+3. **C. Gaps:** Match each gap to a claim or contract. Count the undecided reasons.
+4. **D. Baseline:** Compare the share of frozen claims, the tries for each claim and the model cost
+   with the previous round. Kept statements must have the same hash as before.
+
+## Resume and invalidation
+
+The runtime reuses or reruns the whole job. A statement is carried over only through an earlier
+round, never from a failed attempt of the same run. It is written again when its contract, model or
+claim has changed, and every later decision about it then has to be made again. The same happens if
+`job_lean_model_generation` publishes a new model record for unchanged source.
 
 <!-- generated:begin job=job_lean_proposition_freeze -->
 <!-- generated from: appsec-review.toml, containers/catalog.toml, pipeline/guidance/registry.json, tests/job-test-map.json, src/appsec_review/runtime/registry.py, src/appsec_review/runtime/contracts.py, src/appsec_review/runtime/artifacts.py, src/appsec_review/jobs/artifacts.py, src/appsec_review/guidance/workers.py, src/appsec_review/mcp/schema.py, src/appsec_review/orchestration/topology.py, src/appsec_review/orchestration/dagster/adapter.py by scripts/generate-docs.py; do not edit -->

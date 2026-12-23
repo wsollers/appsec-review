@@ -55,6 +55,7 @@ class Modeled(Checkout):
 
     needs: tuple[str, ...] = ("readable(p, n.toNat)",)
     edited: str = ""
+    own: tuple[tuple[str, str, str], ...] = ()  # inputs that only the model has
 
     @property
     def contract(self) -> ComponentContract:
@@ -73,7 +74,7 @@ class Modeled(Checkout):
     def manifest(self) -> ModelManifest:
         given = super().manifest
         rows = tuple(replace(row, model_symbol=f"Model.t.{row.function_id}.run", result_type=RESULT,
-                             parameters=tuple(ModelParameter(*item) for item in COPY)) if row.modeled else row
+                             parameters=tuple(ModelParameter(*item) for item in (*self.own, *COPY))) if row.modeled else row
                      for row in given.functions)
         return replace(given, functions=rows, support_library=replace(
             given.support_library, sha256=library.support_digest()), modules=tuple(
