@@ -1027,6 +1027,10 @@
         "log_sha256": {
           "type": "string",
           "pattern": "^[0-9a-f]{64}$"
+        },
+        "still_running": {
+          "type": "boolean",
+          "description": "The original code ended within the step limit, and the variant did not, neither in the model nor in the native run within its time limit. Only for a claim about a call that never ends."
         }
       }
     },
