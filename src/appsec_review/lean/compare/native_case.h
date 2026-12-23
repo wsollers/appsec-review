@@ -9,12 +9,14 @@
 union LxValue {
   uint64_t i;
   void *p;
+  double d;
+  float f;
 };
 
 struct LxFunction {
   const char *name;
   void (*call)(const LxValue *, LxValue *);
-  const char *result;  // one letter per returned register: 'i' integer, 'p' pointer
+  const char *result;  // one letter per returned register: 'i' integer, 'p' pointer, 'd' double, 'f' float
 };
 
 extern const LxFunction lx_functions[];
