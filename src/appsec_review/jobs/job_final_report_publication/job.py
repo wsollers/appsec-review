@@ -45,6 +45,7 @@ from appsec_review.jobs.job_inference_security_review.schemas import SchemaSet
 from appsec_review.lean.consumer import LeanVerificationView, load_lean_verification_context
 from appsec_review.lean.coverage.report import write_run_summary
 from appsec_review.observability.funnel import is_non_scanner_tool_id, scanner_owner_job
+from appsec_review.private_index import PRIVATE_JOBS
 from appsec_review.reporting.dimensions import radar_telemetry
 from appsec_review.reporting.executive_candidates import (
     CANDIDATE_IDS,
@@ -653,6 +654,7 @@ def _deterministic_tracker_observed_at(run_root: Path) -> str:
             "job_detailed_finding_report",
             "job_threat_model_report",
             "job_openvex_export",
+            *PRIVATE_JOBS,
         }
         for job_dir in sorted(jobs_dir.iterdir()):
             if not job_dir.is_dir() or job_dir.name in _parallel_leaf_jobs:
