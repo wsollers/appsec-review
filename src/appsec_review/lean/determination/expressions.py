@@ -41,8 +41,9 @@ Bytes between the members never have a value, and nothing can be said about them
 
 ``every(i, 16, C)`` says that C holds for each whole number i from 0 to 15, as in
 ``every(i, 16, readable(table + 24 * i, 24))``. The count is written as a number. It is for arrays, where
-the place of an element follows from its number. It cannot describe a linked list or the entries of a
-``std::map``: there the next place is found only by following pointers, and how many there are is open.
+the place of an element follows from its number. It cannot describe a linked list: there the next place is
+found only by following pointers, and how many there are is open. For the entries of a ``std::map`` there are
+the words ``map`` and ``entry`` of ``library_words.py``.
 
 ``total(i, 24, E)`` is the sum of the number E over the same values of i, and ``total(i, 24, E if C)`` adds
 up only those for which C holds, as in ``total(i, 24, u32(slots + 16 * i + 8) if u64(slots + 16 * i) ≥ since)``.

@@ -8,7 +8,7 @@ from typing import Any
 
 import pytest
 
-from appsec_review.jobs.job_lean_correspondence.correspond import ComponentRound, round_gaps
+from appsec_review.jobs.job_lean_correspondence.correspond import ComponentRound, _Results, round_gaps
 from appsec_review.jobs.job_lean_correspondence.described import LATER, descriptions, readable
 from appsec_review.lean.compare.descriptions import CallChecks, Contradiction
 from appsec_review.lean.determination.bundle import CorrespondencePart
@@ -21,7 +21,16 @@ from appsec_review.lean.determination.model import (
     ReturnReason,
 )
 from appsec_review.lean.determination.vocabulary import Disposition
-from tests.unit.job_lean_correspondence.fakes import DISAGREED, UNNOTICED, Fake, run, saved, state_of
+from tests.unit.job_lean_correspondence.fakes import (
+    DISAGREED,
+    HARNESS,
+    UNNOTICED,
+    Fake,
+    compared,
+    run,
+    saved,
+    state_of,
+)
 from tests.unit.lean_determination.examples import RECV, Target, function, throwing
 
 BOOM = RuntimeError("the container was killed")
@@ -228,6 +237,41 @@ def test_a_repeat_that_shows_a_disagreement_replaces_the_record() -> None:
     assert dispositions(second)["parse"] is Disposition.REGENERATED
     assert "disagreement" in next(row.reason for row in second.items if row.subject == "parse")
     assert "parse" not in second.kept and "serve" in second.kept
+
+
+UNDESCRIBED = {"reason": "calls recv, and no assumption says in Lean what it may answer"}
+
+
+def test_a_new_description_lets_a_function_be_compared_for_the_first_time() -> None:
+    """Nothing that the record depends on has changed, but only the description says what the call may answer."""
+    nothing = {"parse": UNDESCRIBED, "serve": {**UNDESCRIBED, **checks(not_run=UNDESCRIBED["reason"])}}
+    first = run(target(), Fake(nothing))
+    assert {row.not_run for row in first.described.values()} == {UNDESCRIBED["reason"]}
+    second = run(target("returns"), Fake(ALL_GOOD), saved(target(), first))
+
+    assert {name: second.records[name].level.value for name in ("parse", "serve")} == {"parse": "tested", "serve": "tested"}
+    assert all(row.passed for row in second.described.values()) and len(second.described) == 2
+    assert dispositions(second)["parse"] is Disposition.REGENERATED and "parse" not in second.kept
+    assert "could not be compared before" in next(row.reason for row in second.items if row.subject == "parse")
+
+
+def test_a_function_that_still_cannot_be_compared_keeps_its_record() -> None:
+    first = run(target(), Fake({"parse": UNDESCRIBED, "serve": UNDESCRIBED}))
+    second = run(target("returns"), Fake({"parse": UNDESCRIBED, "serve": UNDESCRIBED}), saved(target(), first))
+
+    assert second.records["parse"].ref == first.records["parse"].ref and "parse" in second.kept
+    fake = Fake(ALL_GOOD)
+    assert not run(target("returns"), fake, saved(target("returns"), second)).overturned and not fake.calls
+
+
+def test_a_new_result_replaces_only_documents_that_say_nothing() -> None:
+    """The document of one description is missing. The other one is about the same calls."""
+    first = run(target(), Fake({**ALL_GOOD, "parse": WRONG}))
+    state = state_of(target())
+    results = _Results(state, HARNESS, first, descriptions(state))
+    first.kept = ("parse", "serve")
+    results.done("parse", compared("parse", **GOOD, **DISAGREED))
+    assert first.overturned == ("parse",) and by_function(first)["parse"].contradictions
 
 
 def test_a_repeat_that_is_only_weaker_does_not_replace_the_record() -> None:

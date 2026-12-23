@@ -62,6 +62,7 @@ struct LxOutside {
   const char *name;  // as the models name it
   const char *arguments, *results;
   int keeps;  // 0, or a result can point to memory the library keeps: this many bytes, or -1 for a text
+  bool chosen;  // whether the case brings the answers along, and the real function does not run
 };
 
 /// For the row of lx_functions with the same number: the functions its model covers, and the rows of
@@ -84,3 +85,5 @@ int lx_counts(int n, const void *from);
 void lx_before(int row, const uint64_t *arguments);
 void lx_after(int row, const uint64_t *results);
 void lx_threw(int row);
+/// Do what the next answer of the case says, in place of the real function.
+void lx_give(int row, const uint64_t *arguments, uint64_t *results);

@@ -164,6 +164,8 @@ class Case:
     used: frozenset[int] = frozenset()
     #: Functions outside the model whose calls the native build records.
     outside: Set[str] = frozenset()
+    #: Why the model chose no answer for its last call, if the case brings its answers along.
+    unanswered: str = ""
 
 
 @dataclass(frozen=True)
@@ -323,7 +325,11 @@ def same_memory(
             elif start == 0 or name[0] == "f":
                 raise NotLinked(name[2:])
         elif name not in model.regions:
-            return None  # A stack or exception block, which neither side prints.
+            # The model prints no stack or exception block. Natively, a stack address is in no block.
+            there = native.regions.get(n[0]) if n else None
+            if there is None or there.stack or not there.live:
+                return None
+            return f"{where}: native has a block for this pointer, the model does not"
         if n is None:
             return f"{where}: model has a pointer, native does not"
         if off != n[1]:
@@ -561,7 +567,7 @@ def judge_calls(native: Run, model: Run, case: Case) -> Verdict | None:
         if why:
             return Verdict("mismatch", why)
         if there.answer is None:
-            return Verdict("inconclusive", f"{name} did not come back from the call")
+            return Verdict("inconclusive", case.unanswered or f"{name} did not come back from the call")
         if there.answer.status == "lost":
             return Verdict("inconclusive", f"no answer can hold what {name} did: {there.answer.detail}")
     if unknown := unrecorded(model, len(native.calls), case):

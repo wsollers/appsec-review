@@ -15,7 +15,7 @@ from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.identity import Cost, DocumentRef, SourceLocation
 from appsec_review.lean.determination.result import NamedValue, NativeReproduction
 from appsec_review.lean.determination.reuse import UNFINISHED
-from appsec_review.lean.determination.statement_check import start_problem
+from appsec_review.lean.determination.statement_check import map_problem, start_problem
 from appsec_review.lean.determination.vocabulary import (
     AssumptionKind,
     AssumptionSupport,
@@ -616,8 +616,9 @@ def _native_lines(row: FindingDecision) -> Iterator[Line]:
         yield ("A stand-in answered for ", Code(answer.symbol), f": {answer.result}")
     if found.satisfies_limits is False:
         yield "The input breaks a limit that the callers are said to keep."
-    if row.contract and (problem := start_problem(native, row.contract)):
-        yield f"Not enough to confirm the finding: {problem}."
+    for problem in (start_problem(native, row.contract), map_problem(native, row.contract)) if row.contract else ():
+        if problem is not None:
+            yield f"Not enough to confirm the finding: {problem}."
 
 
 def _confirmed(decisions: LeanDecisions, places: Places) -> Iterator[Block]:
