@@ -361,7 +361,7 @@ def test_evidence_attribution_and_unknown_transitions_survive_projection(ambiguo
     tex = tex_of(report, (bound(dossier),))
     assert "PRIVATE" not in tex and "fabricatedOrderedFunction" not in tex
     assert "Analyst{-}assessed, not counted" in tex and "Cited, counted direct" in tex
-    assert "conditional CBMC witness" in tex and "not established in accepted evidence" in tex
+    assert "conditional CBMC or ESBMC witness" in tex and "not established in accepted evidence" in tex
     assert ("lines 40{-}52" in tex) is not ambiguous
     assert "a" * 14 in tex and "b" * 14 in tex
     assert citations(dossier)[0].relation_id == "r-input"

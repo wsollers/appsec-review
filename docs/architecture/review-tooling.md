@@ -3,7 +3,7 @@ title: "Review tools: purpose, expected output and model use"
 kind: "architecture"
 subsystem: "scanners and evidence collection"
 status: "current"
-jobs: ["job_artifact_security_analysis", "job_cbmc_analysis", "job_ci_configuration_analysis", "job_clang_static_analysis", "job_codeql_analysis", "job_cpg_analysis", "job_cpp_compiled_analysis", "job_cpp_symbol_index", "job_dependency_intelligence", "job_evidence_collection", "job_review_data_indexing", "job_sanitizer_build", "job_source_history_analysis", "job_svf_alias_analysis", "job_test_coverage", "job_tree_sitter_ast"]
+jobs: ["job_artifact_security_analysis", "job_cbmc_analysis", "job_ci_configuration_analysis", "job_clang_static_analysis", "job_codeql_analysis", "job_cpg_analysis", "job_cpp_compiled_analysis", "job_cpp_symbol_index", "job_dependency_intelligence", "job_esbmc_analysis", "job_evidence_collection", "job_review_data_indexing", "job_sanitizer_build", "job_source_history_analysis", "job_svf_alias_analysis", "job_test_coverage", "job_tree_sitter_ast"]
 last reconciled: "b51de8986cdc5ed32eeb07844c7783b3a50b2c88"
 ---
 # Review tools: purpose, expected output and model use
@@ -151,7 +151,7 @@ gap, never evidence that the target is clean.
   `tool-native-cpp`)
   - *Why:* reproduces configure and compilation offline to capture exactly what the compiler saw.
   - *What we expect:* compile databases, Clang ASTs, LLVM IR and symbol tables for accepted scopes;
-    these feed Clang analysis, clangd, SVF, CBMC and CodeQL replay.
+    these feed Clang analysis, clangd, SVF, ESBMC, CBMC and CodeQL replay.
   - *What the model gets:* compiler-resolved functions, calls and control flow through
     `query_code_graph` and `query_cfg_function`, rather than guesses from text.
 - **AddressSanitizer and UndefinedBehaviorSanitizer builds** (`job_sanitizer_build`)
@@ -221,7 +221,14 @@ gap, never evidence that the target is clean.
     cross-check CodeQL's graph.
   - *What the model gets:* memory and caller context on C/C++ lead packages, showing who else can
     reach the same object or call through the same function pointer.
-- **CBMC** (`job_cbmc_analysis`, `tool-cbmc`)
+- **ESBMC** (`job_esbmc_analysis`, `tool-esbmc`)
+  - *Why:* CBMC's compiler stops at C++98. ESBMC reads C and modern C++ through Clang and can exhibit
+    a concrete violation in the function containing a scanner lead.
+  - *What we expect:* one judgment per function with its bounds, the branches reached, every stub
+    and a bounded counterexample preview. Files that ESBMC's library models can't parse are gaps.
+  - *What the model gets:* a conditional witness, or a "not found within these bounds" that lists
+    how it can be wrong; never proof, caller reachability or automatic confirmation.
+- **CBMC** (`job_cbmc_analysis`, `tool-cbmc`; opt-in, disabled by default)
   - *Why:* bounded model checking can exhibit a concrete violation of a safety property in the
     function containing a scanner lead.
   - *What we expect:* per-property judgments with recorded entry assumptions and bounds, and

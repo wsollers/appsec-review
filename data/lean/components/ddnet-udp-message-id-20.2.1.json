@@ -1524,7 +1524,30 @@
           "subject": "program",
           "sha256": "a8f5e6ee8b55ba7e2d2cd762e1637d8d8b271489cf576a35cadfddb4aac9c004"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "CUuidManager"
+        ],
+        "established_by": [
+          "CUuidManager.CUuidManager:43051adb7b"
+        ],
+        "kept_by": [
+          "CUuidManager.RegisterName:65f8a9311c",
+          "CUuidManager.GetUuid:3590e621cb",
+          "CUuidManager.GetName:847f3cb2a4",
+          "CUuidManager.LookupUuid:0a23ef2f81",
+          "CUuidManager.NumUuids:ec4691c4b2",
+          "CUuidManager.UnpackUuid:2f26967b67",
+          "CUuidManager.UnpackUuid:ebf3bb8e2b",
+          "CUuidManager.PackUuid:5acfa45d23",
+          "CUuidManager.DebugDump:83ebd3f58a"
+        ],
+        "ended_by": [
+          "CUuidManager.-CUuidManager:fe1f182c5a"
+        ],
+        "wordings": []
+      }
     },
     {
       "assumption_id": "INDEX-STATE",
@@ -1545,7 +1568,30 @@
           "subject": "program",
           "sha256": "a8f5e6ee8b55ba7e2d2cd762e1637d8d8b271489cf576a35cadfddb4aac9c004"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "CUuidManager"
+        ],
+        "established_by": [
+          "CUuidManager.CUuidManager:43051adb7b"
+        ],
+        "kept_by": [
+          "CUuidManager.RegisterName:65f8a9311c",
+          "CUuidManager.GetUuid:3590e621cb",
+          "CUuidManager.GetName:847f3cb2a4",
+          "CUuidManager.LookupUuid:0a23ef2f81",
+          "CUuidManager.NumUuids:ec4691c4b2",
+          "CUuidManager.UnpackUuid:2f26967b67",
+          "CUuidManager.UnpackUuid:ebf3bb8e2b",
+          "CUuidManager.PackUuid:5acfa45d23",
+          "CUuidManager.DebugDump:83ebd3f58a"
+        ],
+        "ended_by": [
+          "CUuidManager.-CUuidManager:fe1f182c5a"
+        ],
+        "wordings": []
+      }
     },
     {
       "assumption_id": "EQUAL-LENGTHS",
@@ -1566,7 +1612,30 @@
           "subject": "program",
           "sha256": "a8f5e6ee8b55ba7e2d2cd762e1637d8d8b271489cf576a35cadfddb4aac9c004"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "CUuidManager"
+        ],
+        "established_by": [
+          "CUuidManager.CUuidManager:43051adb7b"
+        ],
+        "kept_by": [
+          "CUuidManager.RegisterName:65f8a9311c",
+          "CUuidManager.GetUuid:3590e621cb",
+          "CUuidManager.GetName:847f3cb2a4",
+          "CUuidManager.LookupUuid:0a23ef2f81",
+          "CUuidManager.NumUuids:ec4691c4b2",
+          "CUuidManager.UnpackUuid:2f26967b67",
+          "CUuidManager.UnpackUuid:ebf3bb8e2b",
+          "CUuidManager.PackUuid:5acfa45d23",
+          "CUuidManager.DebugDump:83ebd3f58a"
+        ],
+        "ended_by": [
+          "CUuidManager.-CUuidManager:fe1f182c5a"
+        ],
+        "wordings": []
+      }
     },
     {
       "assumption_id": "MANAGER-MEMORY",
@@ -1587,7 +1656,30 @@
           "subject": "program",
           "sha256": "a8f5e6ee8b55ba7e2d2cd762e1637d8d8b271489cf576a35cadfddb4aac9c004"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "CUuidManager"
+        ],
+        "established_by": [
+          "CUuidManager.CUuidManager:43051adb7b"
+        ],
+        "kept_by": [
+          "CUuidManager.RegisterName:65f8a9311c",
+          "CUuidManager.GetUuid:3590e621cb",
+          "CUuidManager.GetName:847f3cb2a4",
+          "CUuidManager.LookupUuid:0a23ef2f81",
+          "CUuidManager.NumUuids:ec4691c4b2",
+          "CUuidManager.UnpackUuid:2f26967b67",
+          "CUuidManager.UnpackUuid:ebf3bb8e2b",
+          "CUuidManager.PackUuid:5acfa45d23",
+          "CUuidManager.DebugDump:83ebd3f58a"
+        ],
+        "ended_by": [
+          "CUuidManager.-CUuidManager:fe1f182c5a"
+        ],
+        "wordings": []
+      }
     },
     {
       "assumption_id": "REFERENCE-Uuid-16",
@@ -1932,8 +2024,12 @@
   ],
   "exclusions": [
     {
-      "subject": "Calls that only the DDNet client makes",
-      "reason": "This contract describes the dedicated server. The client's files are not compiled here, so a condition on callers is checked against the server's callers and the demo code only."
+      "subject": "Callers in the game client and in the tools",
+      "reason": "Dedicated server only: what this contract says about callers covers the dedicated server and no other program. The game client and the tools of DDNet also use the UDP code, but they are not compiled here."
+    },
+    {
+      "subject": "Limits on arguments that no condition states",
+      "reason": "The conditions state only what was checked in the source. An argument, or a part of one, that no condition mentions may have any value."
     },
     {
       "subject": "Inline functions of the UDP headers that no file of the server calls",
@@ -1963,5 +2059,6 @@
       "subject": "Calls of UnpackUuid without a result argument",
       "reason": "Nothing in this build calls this overload, so no caller supports the conditions on it."
     }
-  ]
+  ],
+  "differences": []
 }

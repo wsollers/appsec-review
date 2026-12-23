@@ -811,9 +811,11 @@ class JobConfig:
 PENDING_JOBS: frozenset[str] = frozenset()
 OVERLAY_ENVIRONMENT = "APPSEC_REVIEW_CONFIG_OVERLAY"
 CBMC_ENVIRONMENT = "APPSEC_REVIEW_CBMC"
+ESBMC_ENVIRONMENT = "APPSEC_REVIEW_ESBMC"
 
 
-def _parse_cbmc_env(raw: str | None) -> bool | None:
+def _parse_switch_env(name: str) -> bool | None:
+    raw = os.environ.get(name)
     if raw is None:
         return None
     normalized = raw.strip().lower()
@@ -823,7 +825,35 @@ def _parse_cbmc_env(raw: str | None) -> bool | None:
         return True
     if normalized in {"false", "0"}:
         return False
-    raise ValueError(f"{CBMC_ENVIRONMENT} must be 'true' or 'false': {raw!r}")
+    raise ValueError(f"{name} must be 'true' or 'false': {raw!r}")
+
+
+def _checker_override(key: str, explicit: bool | None, snapshot: Any | None, environment: str | None) -> bool | None:
+    """A bounded checker's launch choice: the argument, else the run's recorded choice, else the environment."""
+    if explicit is not None and type(explicit) is not bool:
+        raise ValueError(f"{key} must be a boolean or None")
+    if explicit is not None:
+        return explicit
+    if snapshot is not None:
+        for recorded, name in ((snapshot.manifest.get("selection", {}).get(key), f"selection.{key}"),
+                               (snapshot.document.get(f"{key}_override"), f"{key}_override")):
+            if recorded is not None:
+                if type(recorded) is not bool:
+                    raise ValueError(f"recorded {name} must be a boolean")
+                return recorded
+        return None
+    return _parse_switch_env(environment) if environment is not None else None
+
+
+def _set_job_enabled(document: Mapping[str, Any], job_id: str, enabled: bool) -> None:
+    """Applies a launch choice to the job, when the configuration has it (older frozen runs may not)."""
+    jobs = document.get("jobs")
+    if isinstance(jobs, dict) and isinstance(jobs.get(job_id), dict):
+        settings = jobs[job_id].setdefault("settings", {})
+        if isinstance(settings, dict):
+            settings["enabled"] = enabled
+
+
 OVERLAY_LAYER = "capacity_overlay"
 # Besides the capacity keys, a local overlay may declare component release ids: build images are
 # host-local, so the id that names them is a per-host declaration like the capacity it sits beside.
@@ -854,7 +884,7 @@ PROFILE_NAMED_MODEL_JOBS: tuple[str, ...] = (
     "job_lean_statement_check")
 # Jobs of which a profile may set only `settings.enabled`.
 PROFILE_ENABLED_ONLY_JOBS = frozenset({
-    "job_cbmc_analysis", "job_lean_formalization", "job_lean_history", "job_lean_claim_intake",
+    "job_cbmc_analysis", "job_esbmc_analysis", "job_lean_formalization", "job_lean_history", "job_lean_claim_intake",
     "job_lean_model_generation", "job_lean_correspondence"})
 PROFILE_COMPLETION_MODEL_JOBS: Mapping[str, str] = MappingProxyType({
     "job_remediation_planning": "writer",
@@ -918,6 +948,7 @@ class AppConfig:
     compiler_target: CompilerTarget = CompilerTarget.CLANG
     no_build: bool = False
     cbmc_override: bool | None = None
+    esbmc_override: bool | None = None
     telemetry_report: TelemetryReportSettings = TelemetryReportSettings()
     efficacy_report: EfficacyReportSettings = EfficacyReportSettings()
     signing: SigningConfig = SigningConfig()
@@ -1000,7 +1031,7 @@ def profile_override_keys(document: object) -> tuple[str, ...]:
     jobs = (
         table(root["jobs"], "jobs", {
             *PROFILE_MODEL_JOBS, *PROFILE_NAMED_MODEL_JOBS, *PROFILE_COMPLETION_MODEL_JOBS,
-            JOB_ID, "job_independent_review_club", "job_cbmc_analysis", "job_lean_formalization",
+            JOB_ID, "job_independent_review_club", "job_cbmc_analysis", "job_esbmc_analysis", "job_lean_formalization",
             "job_lean_history", "job_lean_claim_intake", "job_lean_model_generation",
             "job_lean_correspondence"})
         if "jobs" in root else {}
@@ -1576,7 +1607,7 @@ def _config_source(path: str | Path) -> Path:
 
 def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path | None = None,
                 profile: str | None = None, compiler_target: str | None = None, collection_only: bool = False,
-                no_build: bool = False, cbmc: bool | None = None,
+                no_build: bool = False, cbmc: bool | None = None, esbmc: bool | None = None,
                 host_pins: str | Path | HostPins | None = None,
                 _snapshot: Any | None = None, _use_cbmc_env: bool = True) -> AppConfig:
     """Load the explicit (or repository default) configuration, a runtime profile and an optional capacity overlay.
@@ -1595,6 +1626,8 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
     After the host image bindings, a ``build_toolchain`` release that no layer declared defaults to
     the native build profile's bound image id; ``configuration_release_sources`` in the resolved
     configuration records whether each release id was declared or derived and from what.
+
+    ``_use_cbmc_env=False`` ignores both ``APPSEC_REVIEW_CBMC`` and ``APPSEC_REVIEW_ESBMC``.
     """
     source = (_config_source(path) if _snapshot is None else
               Path(_snapshot.manifest["sources"][0]["path"]))
@@ -1607,6 +1640,8 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
         raise ValueError("no_build selection is determined at launch, not by a base configuration setting")
     if "cbmc_override" in document:
         raise ValueError("cbmc_override selection is determined at launch, not by a base configuration setting")
+    if "esbmc_override" in document:
+        raise ValueError("esbmc_override selection is determined at launch, not by a base configuration setting")
     profile_name = resolve_profile_name(profile if _snapshot is None else _snapshot.manifest["selection"]["profile"])
     profile_source: Path | None = None
     profile_sha256: str | None = None
@@ -1700,34 +1735,25 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
                         str(k): ProcessingMode.DISABLED.value
                         for k in lb_settings["compiler_artifact_collection_overrides"]
                     }
-    if cbmc is not None and type(cbmc) is not bool:
-        raise ValueError("cbmc must be a boolean or None")
-    if cbmc is not None:
-        effective_cbmc_override: bool | None = cbmc
-    elif _snapshot is not None:
-        snap_sel = _snapshot.manifest.get("selection", {})
-        if "cbmc" in snap_sel and snap_sel["cbmc"] is not None:
-            if type(snap_sel["cbmc"]) is not bool:
-                raise ValueError("recorded selection.cbmc must be a boolean")
-            effective_cbmc_override = snap_sel["cbmc"]
-        elif "cbmc_override" in _snapshot.document and _snapshot.document["cbmc_override"] is not None:
-            if type(_snapshot.document["cbmc_override"]) is not bool:
-                raise ValueError("recorded cbmc_override must be a boolean")
-            effective_cbmc_override = _snapshot.document["cbmc_override"]
-        else:
-            effective_cbmc_override = None
-    elif _use_cbmc_env:
-        effective_cbmc_override = _parse_cbmc_env(os.environ.get(CBMC_ENVIRONMENT))
-    else:
-        effective_cbmc_override = None
+    effective_cbmc_override = _checker_override(
+        "cbmc", cbmc, _snapshot, CBMC_ENVIRONMENT if _use_cbmc_env else None)
     if effective_no_build and effective_cbmc_override is True:
         raise ValueError("cannot combine --no-build with --cbmc: CBMC requires captured compile commands")
     if effective_cbmc_override is not None:
-        jobs_doc = document.get("jobs")
-        if isinstance(jobs_doc, dict) and isinstance(jobs_doc.get("job_cbmc_analysis"), dict):
-            cbmc_doc_settings = jobs_doc["job_cbmc_analysis"].setdefault("settings", {})
-            if isinstance(cbmc_doc_settings, dict):
-                cbmc_doc_settings["enabled"] = effective_cbmc_override
+        _set_job_enabled(document, "job_cbmc_analysis", effective_cbmc_override)
+    # Unlike CBMC, ESBMC is on by default, so a run without captured compile commands only records
+    # that it had nothing to check.
+    effective_esbmc_override = _checker_override(
+        "esbmc", esbmc, _snapshot, ESBMC_ENVIRONMENT if _use_cbmc_env else None)
+    collecting = collection_only if _snapshot is None else _snapshot.document.get("collection_only", False)
+    if collecting is True:
+        # Collection gathers evidence; ESBMC's traces are analysis seeded by scanner findings.
+        if esbmc is True:
+            raise ValueError("cannot combine --collection-only with --esbmc: collection leaves ESBMC out")
+        effective_esbmc_override = None
+        _set_job_enabled(document, "job_esbmc_analysis", False)
+    elif effective_esbmc_override is not None:
+        _set_job_enabled(document, "job_esbmc_analysis", effective_esbmc_override)
     apply_host_pins(document, pins)
     release_sources = _resolve_release_defaults(
         document, pins, overlay_record["document"] if overlay_record is not None else None)
@@ -1736,6 +1762,8 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
         resolved_document["no_build"] = True
     if effective_cbmc_override is not None:
         resolved_document["cbmc_override"] = effective_cbmc_override
+    if effective_esbmc_override is not None:
+        resolved_document["esbmc_override"] = effective_esbmc_override
     resolved_document[RELEASE_SOURCES_KEY] = release_sources
     selected_compiler = parse_compiler_target(
         ("clang" if compiler_target is None else compiler_target) if _snapshot is None else
@@ -2147,6 +2175,9 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
         elif job_id == "job_cbmc_analysis":
             from .cbmc import CbmcSettings
             typed_settings = CbmcSettings.from_mapping(settings)
+        elif job_id == "job_esbmc_analysis":
+            from .esbmc import EsbmcSettings
+            typed_settings = EsbmcSettings.from_mapping(settings)
         elif job_id == "job_lean_formalization":
             from appsec_review.lean.contracts import LeanFormalizationSettings
             typed_settings = LeanFormalizationSettings.from_mapping(settings)
@@ -2389,6 +2420,7 @@ def load_config(path: str | Path = "appsec-review.toml", *, overlay: str | Path 
         compiler_target=selected_compiler,
         no_build=effective_no_build,
         cbmc_override=effective_cbmc_override,
+        esbmc_override=effective_esbmc_override,
         telemetry_report=telemetry_report,
         efficacy_report=efficacy_report,
         signing=signing,

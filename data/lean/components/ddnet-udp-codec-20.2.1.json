@@ -1180,7 +1180,28 @@
           "subject": "program",
           "sha256": "a8f5e6ee8b55ba7e2d2cd762e1637d8d8b271489cf576a35cadfddb4aac9c004"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "CUnpacker"
+        ],
+        "established_by": [
+          "CUnpacker.Reset:6214f845f5"
+        ],
+        "kept_by": [
+          "CUnpacker.GetInt:6ca4ed891a",
+          "CUnpacker.GetIntOrDefault:6d4890e5c1",
+          "CUnpacker.GetUncompressedInt:ce2ba7ad80",
+          "CUnpacker.GetUncompressedIntOrDefault:c7d99da1b5",
+          "CUnpacker.GetString:869ff499c3",
+          "CUnpacker.GetRaw:51ac302703",
+          "CUnpacker.Error:f95120f315",
+          "CUnpacker.CompleteSize:e3a29ca4cc",
+          "CUnpacker.CompleteData:6d03328961"
+        ],
+        "ended_by": [],
+        "wordings": []
+      }
     },
     {
       "assumption_id": "PACKER-BUFFER",
@@ -1316,7 +1337,29 @@
           "subject": "program",
           "sha256": "a8f5e6ee8b55ba7e2d2cd762e1637d8d8b271489cf576a35cadfddb4aac9c004"
         }
-      ]
+      ],
+      "keepers": {
+        "classes": [
+          "CAbstractPacker",
+          "CPacker"
+        ],
+        "established_by": [
+          "CAbstractPacker.Reset:e4cf5d6626"
+        ],
+        "kept_by": [
+          "CAbstractPacker.AddInt:c9e7f02842",
+          "CAbstractPacker.AddString:182a0b46d5",
+          "CAbstractPacker.AddRaw:05f1bdc5b2",
+          "CAbstractPacker.Size:d4479b4a42",
+          "CAbstractPacker.Data:55eefd7821",
+          "CAbstractPacker.Error:daa316ffc9"
+        ],
+        "ended_by": [
+          "CAbstractPacker.CAbstractPacker:ddbcded241",
+          "CPacker.CPacker:dec3f88f27"
+        ],
+        "wordings": []
+      }
     },
     {
       "assumption_id": "ADDED-STRING",
@@ -1500,8 +1543,12 @@
   ],
   "exclusions": [
     {
-      "subject": "Calls that only the DDNet client makes",
-      "reason": "This contract describes the dedicated server. The client's files are not compiled here, so a condition on callers is checked against the server's callers and the demo code only."
+      "subject": "Callers in the game client and in the tools",
+      "reason": "Dedicated server only: what this contract says about callers covers the dedicated server and no other program. The game client and the tools of DDNet also use the UDP code, but they are not compiled here."
+    },
+    {
+      "subject": "Limits on arguments that no condition states",
+      "reason": "The conditions state only what was checked in the source. An argument, or a part of one, that no condition mentions may have any value."
     },
     {
       "subject": "Inline functions of the UDP headers that no file of the server calls",
@@ -1523,5 +1570,6 @@
       "subject": "How much of a packer's buffer is free when something is added",
       "reason": "Not established from the source, so no condition mentions it."
     }
-  ]
+  ],
+  "differences": []
 }
