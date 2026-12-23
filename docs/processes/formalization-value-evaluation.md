@@ -431,8 +431,9 @@ question, the pipeline asks the [other models in their order](#if-a-model-refuse
   tests before the run and the registry named it.
 
 **An answer in a planted test counts as the pipeline would count it.** If source was missing from a question, the
-pipeline doesn't count a `yes` to it, so that isn't an acceptance in a planted test either. This holds for wrong and for
-correct items. The report says how many such answers there were of each kind.
+pipeline doesn't count a `yes` to it, so that isn't an acceptance in a planted test either. The same goes for a `yes`
+that doesn't count because a direct caller may hand on what it was given. This holds for wrong and for correct items.
+The report says how many such answers there were of each kind.
 
 **No planted test covers the agent that names a finding's failures.** It reads the text of findings whose rule and CWE
 don't say what failure they report. It has the checking agent's model but instructions of its own, so it doesn't count
@@ -1281,6 +1282,10 @@ for each finding.
   | `957f7d37eb2c6f7e1893be51185cacbd28f38b2f` | A finding could be refuted because a function is said never to return, although its compiled code can return or nothing shows that it ends the program |
   | `5096e72707875a72413c0be673493021dcd936d5` | A comparison that passed later could end a contradiction without ever making the call that contradicted the description |
   | `cdf4ea5acb22c20c1ba8cb47fd2823e5f6a373bd` | When the search for one finding saw a model and its compiled code disagree, only that finding was stopped. Others that rest on the same model could still be refuted, also in later rounds. A native result that no tried run of the model shows left a refutation standing with a remark. Now both stop every refutation that rests on the function, with `model_contradicted` or `native_result_not_modeled`. If no input could be compared, the finding is undecided with `inputs_not_compared` |
+  | `91ac1b6969f0ac99c5d703f6a4a92363b27bd432` | A finding about data that was never set could be tied to a statement that doesn't cover the use of such data. A statement could also leave out that code outside the function changes variables that it doesn't name |
+  | `331331e5255b8d392bf68ddc0942ae687077b862` | A condition about the direct callers got a `yes` that counted even if the code above them was not shown. Now the agent also has to say whether a direct caller hands on what it was given, and without a `no` there the `yes` is stored as `cannot_tell` |
+  | `04719d687f9eb5c36062507f5d6b99f4333bc9f2` | A contradicted description of outside code could be missed in another contract or a later round, because the same description can have different IDs there. Its entry stays open until the test has been repeated |
+  | `986c5520595068c0945037d2ccf3e47ea8c25cfb` | A saved comparison of a model with its compiled code still counted as current after the functions that a pointer can lead to had changed, or after another function had lost or got its model |
   | `fd89b5e7387bb9f1f19a900f71da7ea06f22deb6`, `6b2312ad014a0ab107da12355f0e32572e4797a2`, `d31c2bb7a3e1e4e1d4fae4186377d580d3cf912d`, `4ee1b70cf7fa6146514384fcd56b789f9259dd3b` | Only for DDNet: its C++ build was refused, or most of its files had no syntax tree or no compiler output, so no model could be made |
   | `1d962823dfce1e15a04f189af94c2d10abf788c0` | Only for DDNet: seven descriptions in its contracts name library functions behind a function of DDNet. Those library functions had no digest, so no statement that rests on such a description could be decided |
   | `db63c7f02d603738b8d62b98717d5f9d41d9c9ad`, `5c5a38d862d752fa6f022038add821dd588aaa8f` | Only for DDNet: the analysis of its compiled C++ never got past one file, and reported neither an error nor a gap. Now it reads that file, and any file that takes too long ends as a gap of its own |
@@ -1294,24 +1299,41 @@ for each finding.
     limit that isn't shown leaves a refutation undecided and never affects a confirmation.
   - **Every run:** the fix so that a `yes` of a model that stepped in for the checking agent
     [supports no refutation](#testing-the-checking-agent).
-  - **Every run:** one more fix for comparing functions that call outside code. If such a function reads a value that
-    nobody set, the comparison doesn't notice a call that the model left out before that read. So a wrong model can
-    still pass as tested. The five defects found earlier are fixed. The entry closes when the review's test has been
-    repeated on the new fix.
-  - **Every run:** the fix so that a contradicted description of outside code is recognized again when its ID differs.
+  - **Every run:** the fix so that the checking agent is always asked whether a direct caller only hands a value on.
+    Today it isn't asked if no function above that caller is listed as missing, or if the direct caller is code that the
+    compiler generated or library code. A plain `yes` then supports a refutation, and a caller that is added later and
+    passes a wrong value changes nothing. The entry closes when the reviewer's 17 cases pass, of which 7 fail today. A
+    refutation that is stopped because the direct caller is generated or library code gets a reason of its own. The
+    report counts it separately, like every other reason.
+  - **Every run:** the fix so that a recorded difference between a model and its compiled code is not forgotten.
+    `cdf4ea5ac` drops it in a later round if the code of the function or of one it calls has changed, or if a static
+    function got another ID although its code is the same. A finding can then be refuted wrongly. The entry closes
+    when three things hold and the failing cases have been repeated, templates and overloads included:
+    - A difference ends only after its saved input ran again with the new model and both agreed.
+    - It counts for every modeled function that ran for that input.
+    - Functions are matched by symbol and code too, not only by ID.
+  - **Every run:** one more fix for comparing functions that call outside code. It has to close two gaps. The five
+    defects found earlier are fixed. The entry closes when the review's test has been repeated on the new fix.
+    - If such a function reads a value that nobody set, the comparison doesn't notice a call that the model left out
+      before that read. So a wrong model can still pass as tested.
+    - If two descriptions are about the same outside function, the record doesn't say which one was tested. So a
+      changed description may not lead to a new comparison.
+  - **Every run:** the repeated test of the fix `04719d687`, so that a contradicted description of outside code is
+    recognized again when its ID differs.
     A function called with several types gets a different ID for each type after the first, so the same description can
-    have different IDs in two contracts or two rounds. The contradiction is then missed, and a wrong refutation can
-    stand. This also affects a run with one round if more than one contract takes part.
+    have different IDs in two contracts or two rounds. The contradiction was then missed, and a wrong refutation could
+    stand. This also affected a run with one round if more than one contract takes part.
   - **Every run:** the fix so that a refutation needs at least one conclusively compared input that reached the
     claimed place. Without it, a finding could be refuted from a model that was never tested there.
   - **DDNet:** the comparison of the models that the two builds give, one with the header that CMake precompiled and
     one with its text included (`f7f21112f`). The fix itself is contained in the commits that DDNet needs.
   - **DDNet:** the contract conditions for memory that lines of the log change.
   - **DDNet:** the fix for the limit of the object analysis, which `DDNet-Server` reaches.
-- **A contradicted model stops what rests on it, not the functions it calls.** Each of those has its own comparison
-  with the compiled code. A refutation that rests on a function called by a contradicted one keeps its outcome, gets a
-  remark and is counted. The remark isn't built yet, and a scored run doesn't need it. Without it, the report says that
-  this count is missing.
+- **A contradicted model stops what rests on it, and on what ran with it.** If a model and its compiled code disagree
+  on an input, no refutation may rest on any modeled function that ran for that input. This is part of the fix above
+  that is still to come. A function that the contradicted one can call, but that didn't run for that input, has its own
+  comparison and is not stopped. A refutation that rests on it keeps its outcome, gets a remark and is counted. The
+  remark isn't built yet, and a scored run doesn't need it. Without it, the report says that this count is missing.
 - **The run must have reviewed the source the list is about.** The scorer refuses a run if none of the list's findings
   belongs to the source it reviewed. Such a run is no result, for the same reason as a run without contracts (below).
   Before a run counts, the evaluator also checks that it linked its source to the commit as `exact`. That covers the
@@ -1576,3 +1598,6 @@ The scorer then counts it as undecided, and as a wrong refutation if the issue i
 | 2026-12-23 | At the coordinator's request: the fix for a model that the compiled code contradicts is published, checked and now required by commit. It closes two entries. Decided with it: functions called by a contradicted function are not stopped, because each has its own comparison, and refutations resting on one are counted. The report now shows the non-Lean results by the model that wrote the harness or test, and what refused sessions cost. Labels, lists, outcomes and thresholds are unchanged | Without the fix, a model already known to be wrong could refute other findings. No pipeline or tool result on any finding existed |
 | 2026-12-23 | The wider CodeQL suite gives 15 alerts on DDNet 20.2.1. The evaluator labelled them and published the hash of the labels before the pipeline read the scan. None lies in UDP code or in a function with a contract. The evaluator also checked that the scan with no alerts had read the UDP files. At the coordinator's request, one missing fix was added: a contradicted description must be recognized under another ID. The entry for functions that call outside code now names the one gap that is left. Labels of the registered lists, outcomes and thresholds are unchanged | The labels had to be fixed before the pipeline sees the alerts. Both gaps could let a wrong refutation stand. No pipeline or tool result on any finding existed |
 | 2026-12-23 | The harnesses and tests for Smoke C++ are written: all 75 findings in scope have an answer, 62 of them from `gemini-4-neon` after `claude-opus-5.6` refused. The hash of the findings that were not tested is removed, because there are none. DDNet gets no tests that start a whole program. The second agent's answers for the 15 alerts of the wider suite are in. One of the evaluator's labels was corrected and is now a judgment call. Labels of the registered lists, outcomes and thresholds are unchanged | The second agent named a path that the evaluator's reason didn't cover. The pipeline had not judged the alerts yet. No pipeline or tool result on any finding existed |
+| 2026-12-23 | At the coordinator's request: one more commit is required for every run, about never-set data and about variables that a statement doesn't name. One more fix is still to come: a recorded difference between a model and its compiled code must last until its input ran again and both agreed. It then counts for every modeled function that ran for that input. Before, functions called by a contradicted function were never stopped. The entry for functions that call outside code names a second gap. Labels, lists, outcomes and thresholds are unchanged | A review showed with failing cases that a known difference was forgotten in a later round, so a finding could be refuted wrongly. No pipeline or tool result on any finding existed |
+| 2026-12-23 | At the coordinator's request: two more commits are required for every run. One asks the checking agent whether a direct caller hands on what it was given. The other finds a contradicted description again under another ID, and its entry stays open until the test has been repeated. One more fix is still to come: that question has to be asked in every case. Refutations stopped because a direct caller is generated or library code will be counted under a reason of their own. In a planted test, a `yes` that doesn't count for this reason is no acceptance either. Labels, lists, outcomes and thresholds are unchanged | A review showed with failing cases that a refutation could rest on a `yes` although nobody had asked where the direct caller's value comes from. No pipeline or tool result on any finding existed |
+| 2026-12-23 | One more commit is required for every run: a saved comparison is repeated when the functions that a pointer can lead to change. The evaluator added it after another session had checked the fix. Labels, lists, outcomes and thresholds are unchanged | A refutation could rest on a comparison that no longer fits the code. No pipeline or tool result on any finding existed |

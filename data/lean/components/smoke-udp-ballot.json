@@ -30,10 +30,18 @@
         },
         {
           "precondition_id": "roll",
-          "statement": "roll_ is a std::map with at most 64 entries.",
-          "lean_expr": "initialized(this_ + 48, 4) ∧ initialized(this_ + 56, 32) ∧ u64(this_ + 80) ≤ 64 ∧ (u64(this_ + 80) = 0 → ptr(this_ + 56) = null ∧ ptr(this_ + 64) = this_ + 48 ∧ ptr(this_ + 72) = this_ + 48)",
+          "statement": "roll_ is a valid std::map with at most 64 entries, each with a name and a vote.",
+          "lean_expr": "map(this_ + 40, 40) ∧ u64(this_ + 80) ≤ 64 ∧ each(i, u64(this_ + 80), string(entry(this_ + 40, 40, i)) ∧ u64(entry(this_ + 40, 40, i) + 8) < 65535 ∧ u8(entry(this_ + 40, 40, i) + 32) ≤ 1)",
           "assumption_ids": [
             "ballot-roll"
+          ]
+        },
+        {
+          "precondition_id": "names",
+          "statement": "The topic and the names in roll_ share no memory with each other or with the ballot.",
+          "lean_expr": "disjoint((this_, 96), owned(string(this_ + 8)), owned(map(this_ + 40, 40)), each(i, u64(this_ + 80), owned(string(entry(this_ + 40, 40, i)))))",
+          "assumption_ids": [
+            "ballot-names"
           ]
         },
         {
@@ -53,14 +61,6 @@
           ]
         },
         {
-          "precondition_id": "entries",
-          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
-          "lean_expr": null,
-          "assumption_ids": [
-            "map-entries"
-          ]
-        },
-        {
           "precondition_id": "voter",
           "statement": "voter is a live std::string of fewer than 65535 bytes.",
           "lean_expr": "aligned(voter, 8) ∧ u64(voter + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(voter), u64(voter + 8) + 1) ∧ u64(voter + 8) < 65535",
@@ -70,8 +70,8 @@
         },
         {
           "precondition_id": "voter-apart",
-          "statement": "voter and its text are no part of the object.",
-          "lean_expr": "separate(this_, 96, voter, 32) ∧ separate(this_, 96, ptr(voter), u64(voter + 8) + 1)",
+          "statement": "voter and its text are no part of the object, of its maps or of anything that their entries hold.",
+          "lean_expr": "separate(this_, 96, voter, 32) ∧ separate(this_, 96, ptr(voter), u64(voter + 8) + 1) ∧ apart(map(this_ + 40, 40), string(voter)) ∧ each(i, u64(this_ + 80), apart(owned(string(entry(this_ + 40, 40, i))), string(voter)))",
           "assumption_ids": [
             "voter-apart"
           ]
@@ -90,6 +90,14 @@
           "lean_expr": "i32(this_ + 88) = u64(this_ + 80)",
           "assumption_ids": [
             "voters-counted"
+          ]
+        },
+        {
+          "precondition_id": "approvals",
+          "statement": "approvals_ is the number of entries in roll_ whose vote is 1.",
+          "lean_expr": "i32(this_ + 92) = total(i, 64, u8(entry(this_ + 40, 40, i) + 32) if i < u64(this_ + 80))",
+          "assumption_ids": [
+            "approvals-counted"
           ]
         }
       ]
@@ -113,10 +121,18 @@
         },
         {
           "precondition_id": "roll",
-          "statement": "roll_ is a std::map with at most 64 entries.",
-          "lean_expr": "initialized(this_ + 48, 4) ∧ initialized(this_ + 56, 32) ∧ u64(this_ + 80) ≤ 64 ∧ (u64(this_ + 80) = 0 → ptr(this_ + 56) = null ∧ ptr(this_ + 64) = this_ + 48 ∧ ptr(this_ + 72) = this_ + 48)",
+          "statement": "roll_ is a valid std::map with at most 64 entries, each with a name and a vote.",
+          "lean_expr": "map(this_ + 40, 40) ∧ u64(this_ + 80) ≤ 64 ∧ each(i, u64(this_ + 80), string(entry(this_ + 40, 40, i)) ∧ u64(entry(this_ + 40, 40, i) + 8) < 65535 ∧ u8(entry(this_ + 40, 40, i) + 32) ≤ 1)",
           "assumption_ids": [
             "ballot-roll"
+          ]
+        },
+        {
+          "precondition_id": "names",
+          "statement": "The topic and the names in roll_ share no memory with each other or with the ballot.",
+          "lean_expr": "disjoint((this_, 96), owned(string(this_ + 8)), owned(map(this_ + 40, 40)), each(i, u64(this_ + 80), owned(string(entry(this_ + 40, 40, i)))))",
+          "assumption_ids": [
+            "ballot-names"
           ]
         },
         {
@@ -136,14 +152,6 @@
           ]
         },
         {
-          "precondition_id": "entries",
-          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
-          "lean_expr": null,
-          "assumption_ids": [
-            "map-entries"
-          ]
-        },
-        {
           "precondition_id": "topic",
           "statement": "topic is a live std::string of fewer than 65535 bytes.",
           "lean_expr": "aligned(topic, 8) ∧ u64(topic + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(topic), u64(topic + 8) + 1) ∧ u64(topic + 8) < 65535",
@@ -153,8 +161,8 @@
         },
         {
           "precondition_id": "topic-apart",
-          "statement": "topic and its text are no part of the object or of the text that it holds.",
-          "lean_expr": "separate(this_, 96, topic, 32) ∧ separate(this_, 96, ptr(topic), u64(topic + 8) + 1) ∧ different_objects(topic, ptr(this_ + 8)) ∧ different_objects(ptr(topic), ptr(this_ + 8))",
+          "statement": "topic and its text are no part of the object, of the text that it holds or of an entry of its map.",
+          "lean_expr": "separate(this_, 96, topic, 32) ∧ separate(this_, 96, ptr(topic), u64(topic + 8) + 1) ∧ different_objects(topic, ptr(this_ + 8)) ∧ different_objects(ptr(topic), ptr(this_ + 8)) ∧ apart(map(this_ + 40, 40), string(topic)) ∧ each(i, u64(this_ + 80), apart(owned(string(entry(this_ + 40, 40, i))), string(topic)))",
           "assumption_ids": [
             "topic-apart"
           ]
@@ -188,8 +196,8 @@
         },
         {
           "precondition_id": "roll",
-          "statement": "roll_ is a std::map with at most 64 entries.",
-          "lean_expr": "initialized(this_ + 48, 4) ∧ initialized(this_ + 56, 32) ∧ u64(this_ + 80) ≤ 64 ∧ (u64(this_ + 80) = 0 → ptr(this_ + 56) = null ∧ ptr(this_ + 64) = this_ + 48 ∧ ptr(this_ + 72) = this_ + 48)",
+          "statement": "roll_ is a valid std::map with at most 64 entries, each with a name and a vote.",
+          "lean_expr": "map(this_ + 40, 40) ∧ u64(this_ + 80) ≤ 64 ∧ each(i, u64(this_ + 80), string(entry(this_ + 40, 40, i)) ∧ u64(entry(this_ + 40, 40, i) + 8) < 65535 ∧ u8(entry(this_ + 40, 40, i) + 32) ≤ 1)",
           "assumption_ids": [
             "ballot-roll"
           ]
@@ -231,8 +239,8 @@
         },
         {
           "precondition_id": "roll",
-          "statement": "roll_ is a std::map with at most 64 entries.",
-          "lean_expr": "initialized(this_ + 48, 4) ∧ initialized(this_ + 56, 32) ∧ u64(this_ + 80) ≤ 64 ∧ (u64(this_ + 80) = 0 → ptr(this_ + 56) = null ∧ ptr(this_ + 64) = this_ + 48 ∧ ptr(this_ + 72) = this_ + 48)",
+          "statement": "roll_ is a valid std::map with at most 64 entries, each with a name and a vote.",
+          "lean_expr": "map(this_ + 40, 40) ∧ u64(this_ + 80) ≤ 64 ∧ each(i, u64(this_ + 80), string(entry(this_ + 40, 40, i)) ∧ u64(entry(this_ + 40, 40, i) + 8) < 65535 ∧ u8(entry(this_ + 40, 40, i) + 32) ≤ 1)",
           "assumption_ids": [
             "ballot-roll"
           ]
@@ -282,8 +290,8 @@
         },
         {
           "precondition_id": "roll",
-          "statement": "roll_ is a std::map with at most 64 entries.",
-          "lean_expr": "initialized(this_ + 48, 4) ∧ initialized(this_ + 56, 32) ∧ u64(this_ + 80) ≤ 64 ∧ (u64(this_ + 80) = 0 → ptr(this_ + 56) = null ∧ ptr(this_ + 64) = this_ + 48 ∧ ptr(this_ + 72) = this_ + 48)",
+          "statement": "roll_ is a valid std::map with at most 64 entries, each with a name and a vote.",
+          "lean_expr": "map(this_ + 40, 40) ∧ u64(this_ + 80) ≤ 64 ∧ each(i, u64(this_ + 80), string(entry(this_ + 40, 40, i)) ∧ u64(entry(this_ + 40, 40, i) + 8) < 65535 ∧ u8(entry(this_ + 40, 40, i) + 32) ≤ 1)",
           "assumption_ids": [
             "ballot-roll"
           ]
@@ -325,10 +333,18 @@
         },
         {
           "precondition_id": "roll",
-          "statement": "roll_ is a std::map with at most 64 entries.",
-          "lean_expr": "initialized(this_ + 48, 4) ∧ initialized(this_ + 56, 32) ∧ u64(this_ + 80) ≤ 64 ∧ (u64(this_ + 80) = 0 → ptr(this_ + 56) = null ∧ ptr(this_ + 64) = this_ + 48 ∧ ptr(this_ + 72) = this_ + 48)",
+          "statement": "roll_ is a valid std::map with at most 64 entries, each with a name and a vote.",
+          "lean_expr": "map(this_ + 40, 40) ∧ u64(this_ + 80) ≤ 64 ∧ each(i, u64(this_ + 80), string(entry(this_ + 40, 40, i)) ∧ u64(entry(this_ + 40, 40, i) + 8) < 65535 ∧ u8(entry(this_ + 40, 40, i) + 32) ≤ 1)",
           "assumption_ids": [
             "ballot-roll"
+          ]
+        },
+        {
+          "precondition_id": "names",
+          "statement": "The topic and the names in roll_ share no memory with each other or with the ballot.",
+          "lean_expr": "disjoint((this_, 96), owned(string(this_ + 8)), owned(map(this_ + 40, 40)), each(i, u64(this_ + 80), owned(string(entry(this_ + 40, 40, i)))))",
+          "assumption_ids": [
+            "ballot-names"
           ]
         },
         {
@@ -348,14 +364,6 @@
           ]
         },
         {
-          "precondition_id": "entries",
-          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
-          "lean_expr": null,
-          "assumption_ids": [
-            "map-entries"
-          ]
-        },
-        {
           "precondition_id": "voter",
           "statement": "voter is a live std::string of fewer than 65535 bytes.",
           "lean_expr": "aligned(voter, 8) ∧ u64(voter + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(voter), u64(voter + 8) + 1) ∧ u64(voter + 8) < 65535",
@@ -365,8 +373,8 @@
         },
         {
           "precondition_id": "voter-apart",
-          "statement": "voter and its text are no part of the object.",
-          "lean_expr": "separate(this_, 96, voter, 32) ∧ separate(this_, 96, ptr(voter), u64(voter + 8) + 1)",
+          "statement": "voter and its text are no part of the object, of its maps or of anything that their entries hold.",
+          "lean_expr": "separate(this_, 96, voter, 32) ∧ separate(this_, 96, ptr(voter), u64(voter + 8) + 1) ∧ apart(map(this_ + 40, 40), string(voter)) ∧ each(i, u64(this_ + 80), apart(owned(string(entry(this_ + 40, 40, i))), string(voter)))",
           "assumption_ids": [
             "voter-apart"
           ]
@@ -377,6 +385,14 @@
           "lean_expr": "i32(this_ + 88) = u64(this_ + 80)",
           "assumption_ids": [
             "voters-counted"
+          ]
+        },
+        {
+          "precondition_id": "approvals",
+          "statement": "approvals_ is the number of entries in roll_ whose vote is 1.",
+          "lean_expr": "i32(this_ + 92) = total(i, 64, u8(entry(this_ + 40, 40, i) + 32) if i < u64(this_ + 80))",
+          "assumption_ids": [
+            "approvals-counted"
           ]
         }
       ]
@@ -419,10 +435,18 @@
         },
         {
           "precondition_id": "roll",
-          "statement": "roll_ is a std::map with at most 64 entries.",
-          "lean_expr": "initialized(this_ + 48, 4) ∧ initialized(this_ + 56, 32) ∧ u64(this_ + 80) ≤ 64 ∧ (u64(this_ + 80) = 0 → ptr(this_ + 56) = null ∧ ptr(this_ + 64) = this_ + 48 ∧ ptr(this_ + 72) = this_ + 48)",
+          "statement": "roll_ is a valid std::map with at most 64 entries, each with a name and a vote.",
+          "lean_expr": "map(this_ + 40, 40) ∧ u64(this_ + 80) ≤ 64 ∧ each(i, u64(this_ + 80), string(entry(this_ + 40, 40, i)) ∧ u64(entry(this_ + 40, 40, i) + 8) < 65535 ∧ u8(entry(this_ + 40, 40, i) + 32) ≤ 1)",
           "assumption_ids": [
             "ballot-roll"
+          ]
+        },
+        {
+          "precondition_id": "names",
+          "statement": "The topic and the names in roll_ share no memory with each other or with the ballot.",
+          "lean_expr": "disjoint((this_, 96), owned(string(this_ + 8)), owned(map(this_ + 40, 40)), each(i, u64(this_ + 80), owned(string(entry(this_ + 40, 40, i)))))",
+          "assumption_ids": [
+            "ballot-names"
           ]
         },
         {
@@ -431,14 +455,6 @@
           "lean_expr": "u64(this_ + 16) < 65535 ∧ plain(ptr(this_ + 8), u64(this_ + 16) + 1) ∧ ((ptr(this_ + 8) = this_ + 24 ∧ u64(this_ + 16) ≤ 15) ∨ (from_new(ptr(this_ + 8)) ∧ writable(ptr(this_ + 8), u64(this_ + 24) + 1) ∧ ¬ writable(ptr(this_ + 8), u64(this_ + 24) + 2) ∧ separate(this_, 96, ptr(this_ + 8), u64(this_ + 24) + 1) ∧ different_objects(this_, ptr(this_ + 8))))",
           "assumption_ids": [
             "ballot-topic"
-          ]
-        },
-        {
-          "precondition_id": "entries",
-          "statement": "The entries of the map form a valid tree of the C++ library. No expression can say this.",
-          "lean_expr": null,
-          "assumption_ids": [
-            "map-entries"
           ]
         }
       ]
@@ -462,8 +478,8 @@
         },
         {
           "precondition_id": "roll",
-          "statement": "roll_ is a std::map with at most 64 entries.",
-          "lean_expr": "initialized(this_ + 48, 4) ∧ initialized(this_ + 56, 32) ∧ u64(this_ + 80) ≤ 64 ∧ (u64(this_ + 80) = 0 → ptr(this_ + 56) = null ∧ ptr(this_ + 64) = this_ + 48 ∧ ptr(this_ + 72) = this_ + 48)",
+          "statement": "roll_ is a valid std::map with at most 64 entries, each with a name and a vote.",
+          "lean_expr": "map(this_ + 40, 40) ∧ u64(this_ + 80) ≤ 64 ∧ each(i, u64(this_ + 80), string(entry(this_ + 40, 40, i)) ∧ u64(entry(this_ + 40, 40, i) + 8) < 65535 ∧ u8(entry(this_ + 40, 40, i) + 32) ≤ 1)",
           "assumption_ids": [
             "ballot-roll"
           ]
@@ -505,8 +521,8 @@
         },
         {
           "precondition_id": "roll",
-          "statement": "roll_ is a std::map with at most 64 entries.",
-          "lean_expr": "initialized(this_ + 48, 4) ∧ initialized(this_ + 56, 32) ∧ u64(this_ + 80) ≤ 64 ∧ (u64(this_ + 80) = 0 → ptr(this_ + 56) = null ∧ ptr(this_ + 64) = this_ + 48 ∧ ptr(this_ + 72) = this_ + 48)",
+          "statement": "roll_ is a valid std::map with at most 64 entries, each with a name and a vote.",
+          "lean_expr": "map(this_ + 40, 40) ∧ u64(this_ + 80) ≤ 64 ∧ each(i, u64(this_ + 80), string(entry(this_ + 40, 40, i)) ∧ u64(entry(this_ + 40, 40, i) + 8) < 65535 ∧ u8(entry(this_ + 40, 40, i) + 32) ≤ 1)",
           "assumption_ids": [
             "ballot-roll"
           ]
@@ -556,8 +572,8 @@
         },
         {
           "precondition_id": "roll",
-          "statement": "roll_ is a std::map with at most 64 entries.",
-          "lean_expr": "initialized(this_ + 48, 4) ∧ initialized(this_ + 56, 32) ∧ u64(this_ + 80) ≤ 64 ∧ (u64(this_ + 80) = 0 → ptr(this_ + 56) = null ∧ ptr(this_ + 64) = this_ + 48 ∧ ptr(this_ + 72) = this_ + 48)",
+          "statement": "roll_ is a valid std::map with at most 64 entries, each with a name and a vote.",
+          "lean_expr": "map(this_ + 40, 40) ∧ u64(this_ + 80) ≤ 64 ∧ each(i, u64(this_ + 80), string(entry(this_ + 40, 40, i)) ∧ u64(entry(this_ + 40, 40, i) + 8) < 65535 ∧ u8(entry(this_ + 40, 40, i) + 32) ≤ 1)",
           "assumption_ids": [
             "ballot-roll"
           ]
@@ -599,8 +615,8 @@
         },
         {
           "precondition_id": "roll",
-          "statement": "roll_ is a std::map with at most 64 entries.",
-          "lean_expr": "initialized(this_ + 48, 4) ∧ initialized(this_ + 56, 32) ∧ u64(this_ + 80) ≤ 64 ∧ (u64(this_ + 80) = 0 → ptr(this_ + 56) = null ∧ ptr(this_ + 64) = this_ + 48 ∧ ptr(this_ + 72) = this_ + 48)",
+          "statement": "roll_ is a valid std::map with at most 64 entries, each with a name and a vote.",
+          "lean_expr": "map(this_ + 40, 40) ∧ u64(this_ + 80) ≤ 64 ∧ each(i, u64(this_ + 80), string(entry(this_ + 40, 40, i)) ∧ u64(entry(this_ + 40, 40, i) + 8) < 65535 ∧ u8(entry(this_ + 40, 40, i) + 32) ≤ 1)",
           "assumption_ids": [
             "ballot-roll"
           ]
@@ -642,8 +658,8 @@
         },
         {
           "precondition_id": "roll",
-          "statement": "roll_ is a std::map with at most 64 entries.",
-          "lean_expr": "initialized(this_ + 48, 4) ∧ initialized(this_ + 56, 32) ∧ u64(this_ + 80) ≤ 64 ∧ (u64(this_ + 80) = 0 → ptr(this_ + 56) = null ∧ ptr(this_ + 64) = this_ + 48 ∧ ptr(this_ + 72) = this_ + 48)",
+          "statement": "roll_ is a valid std::map with at most 64 entries, each with a name and a vote.",
+          "lean_expr": "map(this_ + 40, 40) ∧ u64(this_ + 80) ≤ 64 ∧ each(i, u64(this_ + 80), string(entry(this_ + 40, 40, i)) ∧ u64(entry(this_ + 40, 40, i) + 8) < 65535 ∧ u8(entry(this_ + 40, 40, i) + 32) ≤ 1)",
           "assumption_ids": [
             "ballot-roll"
           ]
@@ -759,15 +775,19 @@
     {
       "assumption_id": "ballot-roll",
       "kind": "data_invariant",
-      "statement": "Between calls, roll_ is a std::map with at most 64 entries, one for each voter. cast adds an entry only when there are fewer. A map without entries has no root, and its first and last links point back to its own header. roll_ is at offset 40 and its number of entries at offset 80 in the analysed build.",
+      "statement": "Between calls, roll_ is a valid std::map with at most 64 entries, one for each voter. cast adds an entry only when there are fewer. Each entry is in a block of its own from operator new. It holds the name of the voter, a live text of fewer than 65535 bytes, and the vote, which is 0 or 1. roll_ is at offset 40 and its number of entries at offset 80 in the analysed build, and an entry has 40 bytes with the vote at offset 32. A name comes from the JSON text of one datagram, which main receives into 65535 bytes, and decoding a JSON string never makes it longer.",
       "guarantor": "component_owner",
       "guarantor_detail": "Ballot: open, cast and withdraw are its only functions that change the map",
       "formal_role": "hypothesis",
-      "lean_expr": "initialized(this_ + 48, 4) ∧ initialized(this_ + 56, 32) ∧ u64(this_ + 80) ≤ 64 ∧ (u64(this_ + 80) = 0 → ptr(this_ + 56) = null ∧ ptr(this_ + 64) = this_ + 48 ∧ ptr(this_ + 72) = this_ + 48)",
+      "lean_expr": "map(this_ + 40, 40) ∧ u64(this_ + 80) ≤ 64 ∧ each(i, u64(this_ + 80), string(entry(this_ + 40, 40, i)) ∧ u64(entry(this_ + 40, 40, i) + 8) < 65535 ∧ u8(entry(this_ + 40, 40, i) + 32) ≤ 1)",
       "origin": "model",
       "source_refs": [
         "gameserver/src/ballot.hpp: class Ballot, roll_, cast, kMaxVoters",
-        "libstdc++ of GCC 13, bits/stl_map.h and bits/stl_tree.h"
+        "gameserver/src/session_tools.hpp: SessionTools::on_ballot",
+        "libstdc++ of GCC 13, bits/stl_map.h and bits/stl_tree.h",
+        "libstdc++ of GCC 13, bits/basic_string.h",
+        "gameserver/src/udp_server.cpp: main, recv_buf",
+        "gameserver/src/session_tools.hpp: field_text"
       ],
       "describes": [
         {
@@ -804,6 +824,168 @@
           "kind": "function_closure",
           "subject": "_ZN10studio_udp6BallotC2Ev",
           "sha256": "35572c016bdeb88c5a96a2e97308aba1145436b896597c1363018715fd5d4b24"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNKSt17_Rb_tree_iteratorISt4pairIKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEbEEptEv",
+          "sha256": "15eeff090036088c52680aa74dc305203572635d9f35abdc27d7a3be903d1738"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNKSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEbSt4lessIS5_ESaISt4pairIKS5_bEEE4sizeEv",
+          "sha256": "8c816469055ec050d931a535d770a817ad6ed00477a29d0d91b9808cc2834f96"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEbSt4lessIS5_ESaISt4pairIKS5_bEEE3endEv",
+          "sha256": "afe2bed560e495343634e10aed7831feab9c2219ea5643eaac9b5ad8ba5ddf7b"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEbSt4lessIS5_ESaISt4pairIKS5_bEEE4findERS9_",
+          "sha256": "764811f6e4dad49806f59a57a2870bbdd31ef1bbc2e31659ce718cedbd25fd62"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEbSt4lessIS5_ESaISt4pairIKS5_bEEE5clearEv",
+          "sha256": "b4f34aeeddfd2232f51f3f42a1d0766bbd12169245f9a3c6224a71147f951468"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEbSt4lessIS5_ESaISt4pairIKS5_bEEE5eraseB5cxx11ESt17_Rb_tree_iteratorISA_E",
+          "sha256": "acfec762893cf319f69502a27e336970b04f77ead61e8f85c998822403df894f"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEbSt4lessIS5_ESaISt4pairIKS5_bEEED2Ev",
+          "sha256": "573589fd2ffa2fab7d43234813246c4a04e3f38aa1418d263b746a51d3c0ae1c"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEbSt4lessIS5_ESaISt4pairIKS5_bEEEixERS9_",
+          "sha256": "e4f6ef2868477901d429d61ea30170ca812ef83315e6da386799fab9e677fb69"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::Ballot"
+        ],
+        "established_by": [
+          "studio_udp.Ballot.Ballot:892703247c"
+        ],
+        "kept_by": [
+          "studio_udp.Ballot.open:b5c2524758",
+          "studio_udp.Ballot.cast:b4b0178305",
+          "studio_udp.Ballot.withdraw:23cd0fe878",
+          "studio_udp.Ballot.close:ce68f8a3a0",
+          "studio_udp.Ballot.reopen:1ca9862c04",
+          "studio_udp.Ballot.finish:433a25821a",
+          "studio_udp.Ballot.approval_percent:bef4750513",
+          "studio_udp.Ballot.topic:f0d467d51d",
+          "studio_udp.Ballot.voters:e9ecf625eb",
+          "studio_udp.Ballot.approvals:c366918bfe",
+          "studio_udp.Ballot.phase_name:80cb5ca1c2"
+        ],
+        "ended_by": [
+          "studio_udp.Ballot.-Ballot:2b5b98fbaa"
+        ],
+        "wordings": []
+      }
+    },
+    {
+      "assumption_id": "ballot-names",
+      "kind": "data_invariant",
+      "statement": "Between calls, the topic and the names in the entries of roll_ share no memory. Each of these texts is stored inside its std::string or in a block of its own from operator new. Neither the blocks nor the entries are part of the ballot. open copies the topic, and cast copies the name when it adds an entry.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "Ballot: open and cast are its only functions that store a text",
+      "formal_role": "hypothesis",
+      "lean_expr": "disjoint((this_, 96), owned(string(this_ + 8)), owned(map(this_ + 40, 40)), each(i, u64(this_ + 80), owned(string(entry(this_ + 40, 40, i)))))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/ballot.hpp: class Ballot, topic_, roll_, open, cast",
+        "libstdc++ of GCC 13, bits/stl_map.h and bits/stl_tree.h",
+        "libstdc++ of GCC 13, bits/basic_string.h"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6Ballot4castERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEb",
+          "sha256": "ff551ed7bafcf6db8e4106d23e02fa2a1df25991761e291a0fdd5b6e02eabb0f"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6Ballot4openERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "a7147bf88819cc1712236a08ed399c2cf024f0beef3d82932856057175de85f2"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6Ballot5closeEv",
+          "sha256": "dd72a2fb7b05ac0308c522c47e002d76bf21b29300f171c726daf907eb1bfb7e"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6Ballot6finishERb",
+          "sha256": "caee1aeffd8ec0b7a8097e0909586d3bda8bef322120c138d5c96426947e2ab3"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6Ballot6reopenEv",
+          "sha256": "761c5fc32732723f6d483c840605d23fef9d0924c42f349a2113ea0288cf4df2"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6Ballot8withdrawERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "c80c65fb8767c62d2a03c30905083c31832dc28a14952d20de3835f8b3b1abc8"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6BallotC2Ev",
+          "sha256": "35572c016bdeb88c5a96a2e97308aba1145436b896597c1363018715fd5d4b24"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNKSt17_Rb_tree_iteratorISt4pairIKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEbEEptEv",
+          "sha256": "15eeff090036088c52680aa74dc305203572635d9f35abdc27d7a3be903d1738"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNKSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEbSt4lessIS5_ESaISt4pairIKS5_bEEE4sizeEv",
+          "sha256": "8c816469055ec050d931a535d770a817ad6ed00477a29d0d91b9808cc2834f96"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEbSt4lessIS5_ESaISt4pairIKS5_bEEE3endEv",
+          "sha256": "afe2bed560e495343634e10aed7831feab9c2219ea5643eaac9b5ad8ba5ddf7b"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEbSt4lessIS5_ESaISt4pairIKS5_bEEE4findERS9_",
+          "sha256": "764811f6e4dad49806f59a57a2870bbdd31ef1bbc2e31659ce718cedbd25fd62"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEbSt4lessIS5_ESaISt4pairIKS5_bEEE5clearEv",
+          "sha256": "b4f34aeeddfd2232f51f3f42a1d0766bbd12169245f9a3c6224a71147f951468"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEbSt4lessIS5_ESaISt4pairIKS5_bEEE5eraseB5cxx11ESt17_Rb_tree_iteratorISA_E",
+          "sha256": "acfec762893cf319f69502a27e336970b04f77ead61e8f85c998822403df894f"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEbSt4lessIS5_ESaISt4pairIKS5_bEEED2Ev",
+          "sha256": "573589fd2ffa2fab7d43234813246c4a04e3f38aa1418d263b746a51d3c0ae1c"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEbSt4lessIS5_ESaISt4pairIKS5_bEEEixERS9_",
+          "sha256": "e4f6ef2868477901d429d61ea30170ca812ef83315e6da386799fab9e677fb69"
         },
         {
           "kind": "program",
@@ -1002,62 +1184,6 @@
       }
     },
     {
-      "assumption_id": "map-entries",
-      "kind": "library_behavior",
-      "statement": "roll_ holds the vote of each voter under the voter's name. The C++ library keeps the entries of a std::map in a valid tree. Every entry is a live block of its own from operator new that holds the complete key and value, the links between the entries agree with each other and with the header, the keys are in order, and the map's count is the number of entries.",
-      "guarantor": "library",
-      "guarantor_detail": "std::map of the C++ library",
-      "formal_role": "ambient",
-      "lean_expr": null,
-      "origin": "model",
-      "source_refs": [
-        "libstdc++ of GCC 13, bits/stl_map.h and bits/stl_tree.h",
-        "gameserver/src/ballot.hpp: class Ballot, roll_"
-      ],
-      "describes": [
-        {
-          "kind": "library",
-          "subject": "_ZNKSt17_Rb_tree_iteratorISt4pairIKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEbEEptEv",
-          "sha256": "15eeff090036088c52680aa74dc305203572635d9f35abdc27d7a3be903d1738"
-        },
-        {
-          "kind": "library",
-          "subject": "_ZNKSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEbSt4lessIS5_ESaISt4pairIKS5_bEEE4sizeEv",
-          "sha256": "8c816469055ec050d931a535d770a817ad6ed00477a29d0d91b9808cc2834f96"
-        },
-        {
-          "kind": "library",
-          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEbSt4lessIS5_ESaISt4pairIKS5_bEEE3endEv",
-          "sha256": "afe2bed560e495343634e10aed7831feab9c2219ea5643eaac9b5ad8ba5ddf7b"
-        },
-        {
-          "kind": "library",
-          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEbSt4lessIS5_ESaISt4pairIKS5_bEEE4findERS9_",
-          "sha256": "764811f6e4dad49806f59a57a2870bbdd31ef1bbc2e31659ce718cedbd25fd62"
-        },
-        {
-          "kind": "library",
-          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEbSt4lessIS5_ESaISt4pairIKS5_bEEE5clearEv",
-          "sha256": "b4f34aeeddfd2232f51f3f42a1d0766bbd12169245f9a3c6224a71147f951468"
-        },
-        {
-          "kind": "library",
-          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEbSt4lessIS5_ESaISt4pairIKS5_bEEE5eraseB5cxx11ESt17_Rb_tree_iteratorISA_E",
-          "sha256": "acfec762893cf319f69502a27e336970b04f77ead61e8f85c998822403df894f"
-        },
-        {
-          "kind": "library",
-          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEbSt4lessIS5_ESaISt4pairIKS5_bEEED2Ev",
-          "sha256": "573589fd2ffa2fab7d43234813246c4a04e3f38aa1418d263b746a51d3c0ae1c"
-        },
-        {
-          "kind": "library",
-          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEbSt4lessIS5_ESaISt4pairIKS5_bEEEixERS9_",
-          "sha256": "e4f6ef2868477901d429d61ea30170ca812ef83315e6da386799fab9e677fb69"
-        }
-      ]
-    },
-    {
       "assumption_id": "topic",
       "kind": "caller_obligation",
       "statement": "topic is a live std::string of fewer than 65535 bytes. A live std::string has its data pointer, its length and that many bytes plus a terminator set, and the C++ library allows at most 2^62 - 1 bytes. The client chooses it. on_ballot uses map_change when the request has no topic. It comes from the JSON text of one datagram, which main receives into 65535 bytes, and decoding a JSON string never makes it longer.",
@@ -1082,11 +1208,11 @@
     {
       "assumption_id": "topic-apart",
       "kind": "caller_obligation",
-      "statement": "topic and its text are no part of the object or of the text that it holds. topic is a local variable or a temporary value of the caller with a text of its own.",
+      "statement": "topic and its text are no part of the object, of the text that it holds or of an entry of its map. topic is a local variable or a temporary value of the caller with a text of its own.",
       "guarantor": "caller",
       "guarantor_detail": "SessionTools::on_ballot",
       "formal_role": "hypothesis",
-      "lean_expr": "separate(this_, 96, topic, 32) ∧ separate(this_, 96, ptr(topic), u64(topic + 8) + 1) ∧ different_objects(topic, ptr(this_ + 8)) ∧ different_objects(ptr(topic), ptr(this_ + 8))",
+      "lean_expr": "separate(this_, 96, topic, 32) ∧ separate(this_, 96, ptr(topic), u64(topic + 8) + 1) ∧ different_objects(topic, ptr(this_ + 8)) ∧ different_objects(ptr(topic), ptr(this_ + 8)) ∧ apart(map(this_ + 40, 40), string(topic)) ∧ each(i, u64(this_ + 80), apart(owned(string(entry(this_ + 40, 40, i))), string(topic)))",
       "origin": "model",
       "source_refs": [
         "gameserver/src/session_tools.hpp: SessionTools::on_ballot"
@@ -1129,11 +1255,11 @@
     {
       "assumption_id": "voter-apart",
       "kind": "caller_obligation",
-      "statement": "voter and its text are no part of the object. voter is a local variable or a temporary value of the caller with a text of its own.",
+      "statement": "voter and its text are no part of the object, of its maps or of anything that their entries hold. voter is a local variable or a temporary value of the caller with a text of its own.",
       "guarantor": "caller",
       "guarantor_detail": "SessionTools::on_ballot",
       "formal_role": "hypothesis",
-      "lean_expr": "separate(this_, 96, voter, 32) ∧ separate(this_, 96, ptr(voter), u64(voter + 8) + 1)",
+      "lean_expr": "separate(this_, 96, voter, 32) ∧ separate(this_, 96, ptr(voter), u64(voter + 8) + 1) ∧ apart(map(this_ + 40, 40), string(voter)) ∧ each(i, u64(this_ + 80), apart(owned(string(entry(this_ + 40, 40, i))), string(voter)))",
       "origin": "model",
       "source_refs": [
         "gameserver/src/session_tools.hpp: SessionTools::on_ballot"
@@ -1278,6 +1404,126 @@
       }
     },
     {
+      "assumption_id": "approvals-counted",
+      "kind": "data_invariant",
+      "statement": "Between calls, approvals_ is the number of entries in roll_ whose vote is 1. Both start at 0. cast and withdraw change the number together with the vote, and open sets it to 0 and removes the entries. approvals_ is at offset 92 in the analysed build.",
+      "guarantor": "component_owner",
+      "guarantor_detail": "Ballot: open, cast and withdraw are its only functions that change the map or approvals_",
+      "formal_role": "hypothesis",
+      "lean_expr": "i32(this_ + 92) = total(i, 64, u8(entry(this_ + 40, 40, i) + 32) if i < u64(this_ + 80))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/ballot.hpp: class Ballot, open, cast, withdraw"
+      ],
+      "describes": [
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6Ballot4castERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEb",
+          "sha256": "ff551ed7bafcf6db8e4106d23e02fa2a1df25991761e291a0fdd5b6e02eabb0f"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6Ballot4openERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "a7147bf88819cc1712236a08ed399c2cf024f0beef3d82932856057175de85f2"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6Ballot5closeEv",
+          "sha256": "dd72a2fb7b05ac0308c522c47e002d76bf21b29300f171c726daf907eb1bfb7e"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6Ballot6finishERb",
+          "sha256": "caee1aeffd8ec0b7a8097e0909586d3bda8bef322120c138d5c96426947e2ab3"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6Ballot6reopenEv",
+          "sha256": "761c5fc32732723f6d483c840605d23fef9d0924c42f349a2113ea0288cf4df2"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6Ballot8withdrawERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "c80c65fb8767c62d2a03c30905083c31832dc28a14952d20de3835f8b3b1abc8"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN10studio_udp6BallotC2Ev",
+          "sha256": "35572c016bdeb88c5a96a2e97308aba1145436b896597c1363018715fd5d4b24"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNKSt17_Rb_tree_iteratorISt4pairIKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEbEEptEv",
+          "sha256": "15eeff090036088c52680aa74dc305203572635d9f35abdc27d7a3be903d1738"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNKSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEbSt4lessIS5_ESaISt4pairIKS5_bEEE4sizeEv",
+          "sha256": "8c816469055ec050d931a535d770a817ad6ed00477a29d0d91b9808cc2834f96"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEbSt4lessIS5_ESaISt4pairIKS5_bEEE3endEv",
+          "sha256": "afe2bed560e495343634e10aed7831feab9c2219ea5643eaac9b5ad8ba5ddf7b"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEbSt4lessIS5_ESaISt4pairIKS5_bEEE4findERS9_",
+          "sha256": "764811f6e4dad49806f59a57a2870bbdd31ef1bbc2e31659ce718cedbd25fd62"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEbSt4lessIS5_ESaISt4pairIKS5_bEEE5clearEv",
+          "sha256": "b4f34aeeddfd2232f51f3f42a1d0766bbd12169245f9a3c6224a71147f951468"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEbSt4lessIS5_ESaISt4pairIKS5_bEEE5eraseB5cxx11ESt17_Rb_tree_iteratorISA_E",
+          "sha256": "acfec762893cf319f69502a27e336970b04f77ead61e8f85c998822403df894f"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEbSt4lessIS5_ESaISt4pairIKS5_bEEED2Ev",
+          "sha256": "573589fd2ffa2fab7d43234813246c4a04e3f38aa1418d263b746a51d3c0ae1c"
+        },
+        {
+          "kind": "library",
+          "subject": "_ZNSt3mapINSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEEbSt4lessIS5_ESaISt4pairIKS5_bEEEixERS9_",
+          "sha256": "e4f6ef2868477901d429d61ea30170ca812ef83315e6da386799fab9e677fb69"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "f580c79b60184e30061480a08158b3ac20fcdd6c1d9eb18a3ce7b4a0347efc1d"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "studio_udp::Ballot"
+        ],
+        "established_by": [
+          "studio_udp.Ballot.Ballot:892703247c"
+        ],
+        "kept_by": [
+          "studio_udp.Ballot.open:b5c2524758",
+          "studio_udp.Ballot.cast:b4b0178305",
+          "studio_udp.Ballot.withdraw:23cd0fe878",
+          "studio_udp.Ballot.close:ce68f8a3a0",
+          "studio_udp.Ballot.reopen:1ca9862c04",
+          "studio_udp.Ballot.finish:433a25821a",
+          "studio_udp.Ballot.approval_percent:bef4750513",
+          "studio_udp.Ballot.topic:f0d467d51d",
+          "studio_udp.Ballot.voters:e9ecf625eb",
+          "studio_udp.Ballot.approvals:c366918bfe",
+          "studio_udp.Ballot.phase_name:80cb5ca1c2"
+        ],
+        "ended_by": [
+          "studio_udp.Ballot.-Ballot:2b5b98fbaa"
+        ],
+        "wordings": []
+      }
+    },
+    {
       "assumption_id": "some-voters",
       "kind": "caller_obligation",
       "statement": "The ballot has at least one voter. finish is the only caller, and it makes this call only for a closed ballot, which has at least one.",
@@ -1330,8 +1576,8 @@
   ],
   "exclusions": [
     {
-      "subject": "the entries of a std::map",
-      "reason": "The conditions describe the header of a map and its number of entries. What the entries hold is only said in words, so a result about a function that searches or changes a map stays open. A description of std::map that several contracts share can replace the condition in words."
+      "subject": "the order of the keys in a std::map",
+      "reason": "The conditions say that a std::map is a valid tree with the right links, colours and number of entries. They don't say that its keys are in order or differ from each other. A proof holds for any order. An input that fails can hold a map that no program builds, so its keys have to be checked before it confirms a finding."
     },
     {
       "subject": "what a client sends in a request",

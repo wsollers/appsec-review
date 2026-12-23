@@ -8,8 +8,10 @@ import pytest
 
 from appsec_review.jobs.job_lean_correspondence.correspond import ImageNotUsable, ModelMismatch, round_gaps
 from appsec_review.lean.compare.run import Comparison
+from appsec_review.lean.determination.component import Precondition
 from appsec_review.lean.determination.identity import Cost
-from appsec_review.lean.determination.vocabulary import CorrespondenceLevel, Disposition
+from appsec_review.lean.determination.model import BoundaryBody, BoundaryFunction
+from appsec_review.lean.determination.vocabulary import BoundarySource, CorrespondenceLevel, Disposition
 from tests.unit.job_lean_correspondence.fakes import DISAGREED, UNNOTICED, Fake, run, saved
 from tests.unit.lean_determination.examples import Target, function
 
@@ -201,6 +203,45 @@ def test_a_changed_function_and_its_callers_get_a_new_record() -> None:
         assert again.records[name].correspondence_id != first.records[name].correspondence_id
     assert {row.subject: row.disposition for row in again.items} == {
         "parse": Disposition.REGENERATED, "read_u16": Disposition.REUSED, "serve": Disposition.REGENERATED}
+
+
+def names(*callbacks: str) -> Precondition:
+    """What ``serve`` needs at its start: ``p`` is one of these functions."""
+    return Precondition("callback", "p is one of these.", " ∨ ".join(f'is_function(p, "{name}")' for name in callbacks),
+                        ("caller-length",))
+
+
+def test_other_functions_behind_a_pointer_mean_a_new_comparison() -> None:
+    """The inputs use the functions that the contract names, so a record says nothing about other ones."""
+    code = (*WHOLE.functions, function("on_packet", 61, "on"), function("on_other", 71, "other", ("helper",)),
+            function("helper", 81, "helps"))
+    before = replace(WHOLE, functions=code, on_entry=(names("on_packet"),))
+    first = run(before, Fake())
+
+    def again(**changes) -> list[tuple[str, ...]]:
+        fake = Fake()
+        done = run(before.changed("two", *changes.pop("functions", ()), **changes), fake, saved(before, first))
+        assert all(done.records[name].ref == first.records[name].ref for name in done.kept)
+        return fake.calls
+
+    assert again() == again(functions=(function("on_other", 71, "changed"),)) == []
+    assert again(on_entry=(names("on_other"),)) == again(on_entry=(names("on_other", "on_packet"),)) == [("serve",)]
+    assert again(functions=(function("on_packet", 61, "changed"),)) == [("serve",)]
+    assert again(removed=("on_packet",)) == [("serve",)]
+
+    before = replace(before, on_entry=(names("on_other"),))
+    first = run(before, Fake())
+    assert again(functions=(function("helper", 81, "changed"),)) == [("serve",)], "it runs what the callback calls"
+
+
+def test_another_list_of_functions_without_a_model_means_a_new_comparison() -> None:
+    """Without a name in the contract, a pointer gets a function of the build, but never one without a model."""
+    first = run(WHOLE, Fake())
+    fake = Fake()
+    outside = BoundaryFunction.of("on_packet", BoundarySource.CONTRACT, (), (BoundaryBody("on_packet", "src/on.cpp", None, True, (), ()),), ())
+    run(WHOLE.changed("two", boundary=(outside,)), fake, saved(WHOLE, first))
+
+    assert fake.calls == [("parse", "read_u16", "serve")]
 
 
 def test_removed_and_no_longer_modeled_functions_are_listed_without_a_record() -> None:

@@ -31,7 +31,7 @@
         {
           "precondition_id": "source",
           "statement": "x0 is a live EventRecord with a text of at most 240 bytes that it owns.",
-          "lean_expr": "writable(x0, 40) ∧ aligned(x0, 8) ∧ initialized(x0, 1) ∧ initialized(x0 + 2, 2) ∧ u64(x0 + 16) < 241 ∧ plain(ptr(x0 + 8), u64(x0 + 16) + 1) ∧ ((ptr(x0 + 8) = x0 + 24 ∧ u64(x0 + 16) ≤ 15) ∨ (from_new(ptr(x0 + 8)) ∧ writable(ptr(x0 + 8), u64(x0 + 24) + 1) ∧ ¬ writable(ptr(x0 + 8), u64(x0 + 24) + 2)))",
+          "lean_expr": "writable(x0, 40) ∧ aligned(x0, 8) ∧ plain(x0, 1) ∧ plain(x0 + 2, 2) ∧ u64(x0 + 16) < 241 ∧ plain(ptr(x0 + 8), u64(x0 + 16) + 1) ∧ ((ptr(x0 + 8) = x0 + 24 ∧ u64(x0 + 16) ≤ 15) ∨ (from_new(ptr(x0 + 8)) ∧ writable(ptr(x0 + 8), u64(x0 + 24) + 1) ∧ ¬ writable(ptr(x0 + 8), u64(x0 + 24) + 2)))",
           "assumption_ids": [
             "record-to-move"
           ]
@@ -66,7 +66,7 @@
         {
           "precondition_id": "source",
           "statement": "x0 is a live EventRecord with a text of at most 240 bytes.",
-          "lean_expr": "readable(x0, 40) ∧ aligned(x0, 8) ∧ initialized(x0, 1) ∧ initialized(x0 + 2, 2) ∧ u64(x0 + 16) < 241 ∧ plain(ptr(x0 + 8), u64(x0 + 16) + 1)",
+          "lean_expr": "readable(x0, 40) ∧ aligned(x0, 8) ∧ plain(x0, 1) ∧ plain(x0 + 2, 2) ∧ u64(x0 + 16) < 241 ∧ plain(ptr(x0 + 8), u64(x0 + 16) + 1)",
           "assumption_ids": [
             "record-to-copy"
           ]
@@ -780,7 +780,7 @@
       "guarantor": "caller",
       "guarantor_detail": "EventLog::records and the std::vector code of the C++ library",
       "formal_role": "hypothesis",
-      "lean_expr": "readable(x0, 40) ∧ aligned(x0, 8) ∧ initialized(x0, 1) ∧ initialized(x0 + 2, 2) ∧ u64(x0 + 16) < 241 ∧ plain(ptr(x0 + 8), u64(x0 + 16) + 1)",
+      "lean_expr": "readable(x0, 40) ∧ aligned(x0, 8) ∧ plain(x0, 1) ∧ plain(x0 + 2, 2) ∧ u64(x0 + 16) < 241 ∧ plain(ptr(x0 + 8), u64(x0 + 16) + 1)",
       "origin": "model",
       "source_refs": [
         "gameserver/src/event_log.hpp: EventLog::records",
@@ -844,7 +844,7 @@
       "guarantor": "caller",
       "guarantor_detail": "The std::vector code of the C++ library, for EventLog::records",
       "formal_role": "hypothesis",
-      "lean_expr": "writable(x0, 40) ∧ aligned(x0, 8) ∧ initialized(x0, 1) ∧ initialized(x0 + 2, 2) ∧ u64(x0 + 16) < 241 ∧ plain(ptr(x0 + 8), u64(x0 + 16) + 1) ∧ ((ptr(x0 + 8) = x0 + 24 ∧ u64(x0 + 16) ≤ 15) ∨ (from_new(ptr(x0 + 8)) ∧ writable(ptr(x0 + 8), u64(x0 + 24) + 1) ∧ ¬ writable(ptr(x0 + 8), u64(x0 + 24) + 2)))",
+      "lean_expr": "writable(x0, 40) ∧ aligned(x0, 8) ∧ plain(x0, 1) ∧ plain(x0 + 2, 2) ∧ u64(x0 + 16) < 241 ∧ plain(ptr(x0 + 8), u64(x0 + 16) + 1) ∧ ((ptr(x0 + 8) = x0 + 24 ∧ u64(x0 + 16) ≤ 15) ∨ (from_new(ptr(x0 + 8)) ∧ writable(ptr(x0 + 8), u64(x0 + 24) + 1) ∧ ¬ writable(ptr(x0 + 8), u64(x0 + 24) + 2)))",
       "origin": "model",
       "source_refs": [
         "gameserver/src/event_log.hpp: EventLog::records",
