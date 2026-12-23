@@ -13,7 +13,9 @@ A statement that is true while the failure can still happen clears a real defect
 
 ## Function
 
-Choose from `functions`. Prefer the function where untrusted input enters, so that the statement covers every way the claimed code is reached. A function's preconditions are always assumed. If the finding describes input that the preconditions rule out, say so in the rationale.
+Choose from `functions`. Prefer the function where untrusted input enters, so that the statement covers every way the claimed code is reached. A function's preconditions are assumed, except one marked `not_assumed`: the statement has to hold without it. If the finding describes input that the preconditions rule out, say so in the rationale.
+
+A function with `other_compiled_versions` was compiled in several source files. The statement then covers all of those versions, each under its own preconditions, so one that only fits a single version is wrong.
 
 ## Template
 
