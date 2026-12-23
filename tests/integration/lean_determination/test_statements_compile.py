@@ -137,11 +137,14 @@ def reader(*needs: str) -> Scene:
     return Scene.of(*needs, parameters=(("r", "reader *", "Ptr"),), result="Unit", model="Model.t.next")
 
 
-
-
 def long(start: int) -> str:
     """A condition about as long as one may be."""
     return " ∧ ".join(f"i32(p + {4 * number}) ≤ {number}" for number in range(start, start + 27))
+
+
+def row(start: int, more: int) -> str:
+    """A long condition on row i of a table of bytes with 20 in a row."""
+    return " ∧ ".join(f"u8(r + 20 * i + {column}) ≤ {column * more} + i" for column in range(start, start + 10))
 
 
 STATEMENTS = {
@@ -178,6 +181,14 @@ STATEMENTS = {
     "LACKSHIGH": reader("lacks(r, 255)").statement(NO_UB),
     "OWNED": Scene.of("from_heap(p)", model="Model.t.checked").statement(NO_UB),
     "BACK": reader(f"{LEFT} = -2").statement(NO_UB),
+    "TABLE": reader("every(i, 3, i < u8(r) → u8(r + 1 + 2 * i) < 9)").statement(NO_UB),
+    "EACH": Scene.of(*NEEDS, model="Model.t.checked").statement(
+        ensures("every(i, 2, result.toInt > i → u8(out + i) = old(u8(p + 2 + i)))")),
+    "ANY": Scene.of(*NEEDS, model="Model.t.checked").statement(ensures("¬every(i, 3, u8(out + i) = 0)")),
+    "WIDE": reader(f"every(i, 4, {row(0, 1)})", f"every(i, 4, u8(r) = 0 → {row(10, 1)})",
+                   f"¬every(i, 4, {row(5, 0)})").statement(NO_UB),
+    "GRID": reader("every(i, 3, every(j, 2, u8(r + 2 * i + j) = i + j))").statement(NO_UB),
+    "HUGE": reader("every(i, 128, every(j, 16, u8(r + 16 * i + j) = 1))").statement(NO_UB),
     "ENDSNOT": ASSERTS.statement(NO_UB),
     "ENDS": ASSERTS.statement(STOPS),
     "ENDSTOO": ASSERTS.statement(replace(STOPS, may_throw=True)),
@@ -313,6 +324,37 @@ example : ∀ k ∈ [Kind.stack, .const, .global, .exn "int"], ¬ OWNED.Allowed 
 example : ¬ OWNED.Allowed (kept .malloc) (P 0 1) 0#64 (P 0) 0#64 := by decide
 example : ¬ OWNED.Allowed (kept .malloc false) (P 0) 0#64 (P 0) 0#64 := by decide
 example : ¬ OWNED.Allowed (kept .malloc) .null 0#64 (P 0) 0#64 := by decide
+
+-- What `every` says holds for each index, and what it reads has to be there for each of them.
+example : TABLE.Allowed (mem [bytes [2, 8, 0, 8, 0]]) (P 0) := by decide
+example : TABLE.Allowed (mem [bytes [3, 8, 0, 8, 0, 8]]) (P 0) := by decide
+example : ¬ TABLE.Allowed (mem [bytes [3, 8, 0, 8, 0]]) (P 0) := by decide
+example : ¬ TABLE.Allowed (mem [bytes [3, 8, 0, 8, 0, 9]]) (P 0) := by decide
+example : ¬ TABLE.Allowed (mem [bytes [3, 9, 0, 8, 0, 8]]) (P 0) := by decide
+example (m : Mem) (r : Ptr) (h : TABLE.Allowed m r) (two : (TABLE.number' m r 1).getD 0 = 2) :
+    ((TABLE.number' m (TABLE.moved' (TABLE.moved' r 1) 2) 1).getD 0 : Int) < 9 := h.2.2.2 1 (by decide) (by omega)
+example : EACH.Holds 0 real (P 0) 4#64 (P 1) 3#64 := by decide
+example : EACH.Occurs 0 0 real (P 0) 4#64 (P 1) 3#64 := by decide
+example : ¬ EACH.Occurs 0 0 (mem [bytes [0, 0], bytes [0]] tab) (P 0) 2#64 (P 1) 1#64 := by decide
+example : WIDE.Allowed (mem [bytes (List.replicate 65 0 ++ [8] ++ List.replicate 14 0)]) (P 0) := by decide
+example : ¬ WIDE.Allowed (mem [bytes (List.replicate 80 0)]) (P 0) := by decide
+example : ¬ WIDE.Allowed (mem [bytes (List.replicate 65 0 ++ [8] ++ List.replicate 13 0)]) (P 0) := by decide
+example : ¬ WIDE.Allowed (mem [bytes (List.replicate 65 0 ++ [9] ++ List.replicate 14 0)]) (P 0) := by decide
+example : GRID.Allowed (mem [bytes [0, 1, 1, 2, 2, 3]]) (P 0) := by decide
+example : ¬ GRID.Allowed (mem [bytes [0, 1, 1, 2, 2, 4]]) (P 0) := by decide
+example : ¬ GRID.Allowed (mem [bytes [0, 1, 1, 2, 2]]) (P 0) := by decide
+example (m : Mem) (r : Ptr) (h : HUGE.Allowed m r) :
+    ((HUGE.number' m (HUGE.moved' (HUGE.moved' r (16 * (127 : Nat))) (15 : Nat)) 1).getD 0 : Int) = 1 :=
+  h.2.2.2 127 (by decide) 15 (by decide)
+
+-- Its negation needs one index, and each of them can be the one that matters.
+example : ANY.Holds 0 (mem [bytes [1, 0, 7], bytes [0, 0, 0]] tab) (P 0) 3#64 (P 1) 3#64 := by decide
+example : ANY.Holds 0 (mem [bytes [0, 0, 7], bytes [0, 0, 4]] tab) (P 0) 3#64 (P 1) 3#64 := by decide
+example : ¬ ANY.Holds 0 (mem [bytes [1, 0, 0], bytes [0, 0, 0]] tab) (P 0) 3#64 (P 1) 3#64 := by decide
+example : ¬ ANY.Holds 0 (mem [bytes [1, 0, 7], bytes [0, 0]] tab) (P 0) 3#64 (P 1) 2#64 := by decide
+example : ANY.situations = 3 := rfl
+example : ANY.Occurs 2 0 (mem [bytes [1, 0, 7], bytes [0, 0, 0]] tab) (P 0) 3#64 (P 1) 3#64 := by decide
+example : ¬ ANY.Occurs 0 0 (mem [bytes [1, 0, 7], bytes [0, 0, 0]] tab) (P 0) 3#64 (P 1) 3#64 := by decide
 
 -- A function that always throws meets the statement, so the check for a normal return has to fail.
 example : NEVER.statement := fun _ _ _ _ _ _ => ⟨0, trivial⟩

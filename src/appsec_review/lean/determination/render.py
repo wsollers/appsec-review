@@ -70,11 +70,12 @@ from .expressions import (
     has_output,
     helpers,
     implies,
+    indices,
     lean_condition,
     negated,
     openings,
     reads_memory_after,
-    required,
+    required_each,
     say,
     show,
     situations,
@@ -330,11 +331,13 @@ def read_question(chosen: Property, function: ModelFunction, contract: Component
                     else "never true whatever the code does, so refuting it would say nothing")
             raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
                               f"the property {show(question.claimed, False)} is {what}")
-    if any(not truth(row, allowed) - {False} for row in question.situations):
+    try:
+        idle = [show(row, False) for row in question.situations if not truth(row, allowed) - {False}]
+    except ExpressionError as error:
+        raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE, str(error)) from error
+    if idle:
         raise NotRendered(UndecidedReason.PROPERTY_NOT_EXPRESSIBLE,
-                          "part of the property can never come into play for an allowed input: "
-                          + "; ".join(show(row, False) for row in question.situations
-                                      if not truth(row, allowed) - {False}))
+                          f"part of the property can never come into play for an allowed input: {'; '.join(idle)}")
     return question
 
 
@@ -533,7 +536,7 @@ def _source(question: Question, name: str) -> str:
 
     def decidable(what: str, binders: str, applied: str) -> str:
         return (f"instance{binders} : Decidable ({use(what)}{applied}) := by\n"
-                f"  delta {use(what)}; {decidable_by(long)}")
+                f"  delta {use(what)}; {decidable_by(long, terms)}")
 
     def ends(what: str, first: str = "") -> str:
         """That the model ends as ``what`` says, or in another accepted way as its counterpart says."""
@@ -928,7 +931,7 @@ def _warnings(question: Question, proposition: FrozenProposition) -> Iterator[st
         for row in conclusions(term):
             if row.op == "=" and any(side.op == "number" for side in row.args) and any(
                     item.op == "parameter" for item in row.walk()):
-                yield f"A precondition allows only one value: {show(row)}."
+                yield f"A precondition allows only one value: {show(row)}.{_each(row)}"
     for outside in question.outside:
         yield from outside.warnings()
     if question.allocations_succeed:
@@ -955,12 +958,12 @@ def _warnings(question: Question, proposition: FrozenProposition) -> Iterator[st
         return
     asked = question.term("guard") if question.template is PropertyTemplate.GUARDED_EFFECT else claimed
     for row in dict.fromkeys(openings(asked)):
-        if row.op == "∨":
-            yield f"There is more than one way to meet {show(row, False)}. Each has to answer the finding."
+        if row.op != "→":
+            yield f"There is more than one way to meet {show(row, False)}. Each has to answer the finding.{_each(row)}"
         else:
             extra = "" if has_output(row.args[0]) else (
                 " This is a condition on the input that no assumption stands behind.")
-            yield f"Nothing is claimed when this is false: {show(row.args[0], False)}.{extra}"
+            yield f"Nothing is claimed when this is false: {show(row.args[0], False)}.{extra}{_each(row)}"
     if question.template is not PropertyTemplate.GUARDED_EFFECT and not has_input(claimed) and not any(
             row.name == "unchanged" for row in claimed.walk()):
         yield ("The property does not depend on any input. It answers the finding only if what the finding reports is "
@@ -972,6 +975,11 @@ def _warnings(question: Question, proposition: FrozenProposition) -> Iterator[st
             yield "The effect depends on the input, so the same outcome for other input is not covered."
         yield ("Only one outcome and one check are covered. Compare both with the finding: the effect has to include "
                "every way this function can grant what the finding is about.")
+
+
+def _each(term: Term) -> str:
+    return "".join(f" Here {row.name} is any number from 0 to {row.high}."
+                   for row in sorted(indices(term), key=lambda row: row.name))
 
 
 def _unchecked(question: Question, when: str) -> Iterator[str]:
@@ -993,7 +1001,7 @@ _PRESENT = ("readable", "writable", "initialized", "plain")
 def _gaps(question: Question, proposition: FrozenProposition, contract: ComponentContract,
           manifest: ModelManifest) -> Iterator[str]:
     function = question.function
-    present = {item.name for term in question.allowed for row in required(term)
+    present = {item.name for term in question.allowed for row in required_each(term)
                if row.op == "fact" and row.name in _PRESENT for item in row.walk() if item.op == "parameter"}
     for row in question.inputs:
         what = ("the object that the function is called on" if row.name == "this_" else

@@ -63,6 +63,9 @@ def test_only_what_is_named_may_change() -> None:
         " with calls := after'.calls }")
     assert kept("returns; creates; releases arg2; changes arg2, 1") == (
         "{ (grown' (released' (taken' mem' after' arg2 (1 : Int)) arg2) after') with calls := after'.calls }")
+    assert kept("returns; changes arg2, 8 if arg2 ≠ null; changes arg2, 1") == (
+        "{ (taken' (takenIf' mem' after' (decide ((arg2 ≠ CxxModel.Ptr.null))) arg2 (8 : Int)) after' arg2 (1 : Int))"
+        " with calls := after'.calls }")
 
 
 @pytest.mark.parametrize(("text", "other"), [
@@ -79,6 +82,14 @@ def test_range_that_may_change_has_to_be_writable() -> None:
     covered = definition(calling("returns; requires arg3.toNat < 9; changes arg2, arg3.toNat").statement(NO_UB).source,
                          "Covered0")
     assert "writable' mem' arg2 (BitVec.toNat arg3 : Int)" in covered and "< (9 : Int)" in covered
+
+
+def test_range_that_may_change_under_a_condition_has_to_be_writable_only_then() -> None:
+    row, scene = claim(Target()), calling("returns; changes arg2, 8 if arg2 ≠ null")
+    covered = definition(scene.statement(NO_UB).source, "Covered0")
+    assert covered.endswith("((arg2 ≠ CxxModel.Ptr.null) → (writable' mem' arg2 (8 : Int) = true))")
+    text = "\n".join(scene.reading(row, scene.frozen(row)).lines)
+    assert "It may change the 8 bytes at arg2 (only if arg2 is different from null when it is called), to anything" in text
 
 
 def test_long_conditions_about_a_call_are_decided_part_by_part() -> None:
@@ -123,6 +134,11 @@ def test_nothing_is_assumed_where_no_return_could_be_as_described() -> None:
     ("returns; ensures arg3.toNat > 2", "mentions neither the result nor memory after the call"),
     ("returns; changes arg2, 0 - 1", "changes: 0 - 1 is never more than 0 bytes"),
     ("returns; changes arg2", "changes: "),
+    ("returns; changes arg2, 8 if", "changes: "),
+    ("returns; changes arg2, 8 if arg3.toNat", "changes: 'arg3.toNat' is a number, not a condition"),
+    ("returns; changes arg2, 8 if arg3.toNat ≥ 0", "always true, so it is no condition"),
+    ("returns; changes arg2, 8 if result.toInt > 0", "changes: "),
+    ("returns; changes arg2, 8 if arg2 ≠ null ∧ writable(arg2, 8)", "it belongs in 'requires'"),
     ("returns; releases", "'releases' is not a clause"),
     ("returns; releases arg3.toNat", "releases: 'arg3.toNat' is a number, not a pointer"),
     ("returns; ensures result.toInt = 0 → created(arg2)", "created(...) needs the clause 'creates'"),

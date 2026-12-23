@@ -453,6 +453,8 @@ def _is_exact(term: Term, signs: tuple[str, ...]) -> bool:
         return any(_is_exact(row, signs) for row in term.args)
     if term.op == "→":
         return signal(term.args[0]) and _is_exact(term.args[1], signs)
+    if term.op == "every":
+        return _is_exact(term.args[0], signs)
     if term.op == "∨":
         exact = [_is_exact(row, signs) for row in term.args]
         return any(exact) and all(done or signal(row) for done, row in zip(exact, term.args))
