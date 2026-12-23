@@ -696,10 +696,18 @@
         },
         {
           "precondition_id": "request-and-resolver",
-          "statement": "req is a live httplib::Request apart from the result, and require_subject holds a function.",
-          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(agg_result, 32, req, 224) ∧ separate(agg_result, 32, ptr(req), u64(req + 8) + 1) ∧ separate(agg_result, 32, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(agg_result, 32, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ readable(require_subject, 32) ∧ aligned(require_subject, 8) ∧ initialized(require_subject + 16, 16) ∧ ptr(require_subject + 16) ≠ null ∧ ptr(require_subject + 24) ≠ null",
+          "statement": "req is a live httplib::Request apart from the result, and require_subject is a live std::function.",
+          "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(agg_result, 32, req, 224) ∧ separate(agg_result, 32, ptr(req), u64(req + 8) + 1) ∧ separate(agg_result, 32, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(agg_result, 32, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ readable(require_subject, 32) ∧ aligned(require_subject, 8)",
           "assumption_ids": [
             "optional-subject-inputs"
+          ]
+        },
+        {
+          "precondition_id": "handler-resolver",
+          "statement": "require_subject is the resolver of the calling handler, which holds a function.",
+          "lean_expr": "initialized(require_subject + 16, 16) ∧ ptr(require_subject + 16) ≠ null ∧ ptr(require_subject + 24) ≠ null",
+          "assumption_ids": [
+            "handler-resolver"
           ]
         }
       ]
@@ -1273,6 +1281,15 @@
           "assumption_ids": [
             "handler-response"
           ]
+        },
+        {
+          "precondition_id": "route-and-new-response",
+          "statement": "The request is GET /api/economy/wallet and nothing else, and the response is new.",
+          "lean_expr": "u64(req + 8) = 3 ∧ u16(ptr(req)) = 0x4547 ∧ u8(ptr(req) + 2) = 0x54 ∧ u64(req + 32 + 8) = 19 ∧ u64(ptr(req + 32)) = 0x6f63652f6970612f ∧ u64(ptr(req + 32) + 8) = 0x6c61772f796d6f6e ∧ u16(ptr(req + 32) + 16) = 0x656c ∧ u8(ptr(req + 32) + 18) = 0x74 ∧ u32(res) = 200 ∧ u64(res + 64) = 0",
+          "assumption_ids": [
+            "route-economy-wallet"
+          ],
+          "confirms_only": true
         }
       ]
     },
@@ -1317,6 +1334,15 @@
           "assumption_ids": [
             "handler-response"
           ]
+        },
+        {
+          "precondition_id": "route-and-new-response",
+          "statement": "The request is GET /api/economy/entitlements and nothing else, and the response is new.",
+          "lean_expr": "u64(req + 8) = 3 ∧ u16(ptr(req)) = 0x4547 ∧ u8(ptr(req) + 2) = 0x54 ∧ u64(req + 32 + 8) = 25 ∧ u64(ptr(req + 32)) = 0x6f63652f6970612f ∧ u64(ptr(req + 32) + 8) = 0x746e652f796d6f6e ∧ u64(ptr(req + 32) + 16) = 0x746e656d656c7469 ∧ u8(ptr(req + 32) + 24) = 0x73 ∧ u32(res) = 200 ∧ u64(res + 64) = 0",
+          "assumption_ids": [
+            "route-economy-entitlements"
+          ],
+          "confirms_only": true
         }
       ]
     },
@@ -1361,6 +1387,15 @@
           "assumption_ids": [
             "handler-response"
           ]
+        },
+        {
+          "precondition_id": "route-and-new-response",
+          "statement": "The request is POST /api/economy/checkout and nothing else, and the response is new.",
+          "lean_expr": "u64(req + 8) = 4 ∧ u32(ptr(req)) = 0x54534f50 ∧ u64(req + 32 + 8) = 21 ∧ u64(ptr(req + 32)) = 0x6f63652f6970612f ∧ u64(ptr(req + 32) + 8) = 0x6568632f796d6f6e ∧ u32(ptr(req + 32) + 16) = 0x756f6b63 ∧ u8(ptr(req + 32) + 20) = 0x74 ∧ u32(res) = 200 ∧ u64(res + 64) = 0",
+          "assumption_ids": [
+            "route-economy-checkout"
+          ],
+          "confirms_only": true
         }
       ]
     },
@@ -1405,6 +1440,15 @@
           "assumption_ids": [
             "handler-response"
           ]
+        },
+        {
+          "precondition_id": "route-and-new-response",
+          "statement": "The request is POST /api/economy/gift and nothing else, and the response is new.",
+          "lean_expr": "u64(req + 8) = 4 ∧ u32(ptr(req)) = 0x54534f50 ∧ u64(req + 32 + 8) = 17 ∧ u64(ptr(req + 32)) = 0x6f63652f6970612f ∧ u64(ptr(req + 32) + 8) = 0x6669672f796d6f6e ∧ u8(ptr(req + 32) + 16) = 0x74 ∧ u32(res) = 200 ∧ u64(res + 64) = 0",
+          "assumption_ids": [
+            "route-economy-gift"
+          ],
+          "confirms_only": true
         }
       ]
     },
@@ -1449,6 +1493,15 @@
           "assumption_ids": [
             "handler-response"
           ]
+        },
+        {
+          "precondition_id": "route-and-new-response",
+          "statement": "The request is POST /api/economy/redeem-receipt and nothing else, and the response is new.",
+          "lean_expr": "u64(req + 8) = 4 ∧ u32(ptr(req)) = 0x54534f50 ∧ u64(req + 32 + 8) = 27 ∧ u64(ptr(req + 32)) = 0x6f63652f6970612f ∧ u64(ptr(req + 32) + 8) = 0x6465722f796d6f6e ∧ u64(ptr(req + 32) + 16) = 0x656365722d6d6565 ∧ u16(ptr(req + 32) + 24) = 0x7069 ∧ u8(ptr(req + 32) + 26) = 0x74 ∧ u32(res) = 200 ∧ u64(res + 64) = 0",
+          "assumption_ids": [
+            "route-economy-redeem-receipt"
+          ],
+          "confirms_only": true
         }
       ]
     },
@@ -1493,6 +1546,15 @@
           "assumption_ids": [
             "handler-response"
           ]
+        },
+        {
+          "precondition_id": "route-and-new-response",
+          "statement": "The request is POST /api/matchmaking/ticket and nothing else, and the response is new.",
+          "lean_expr": "u64(req + 8) = 4 ∧ u32(ptr(req)) = 0x54534f50 ∧ u64(req + 32 + 8) = 23 ∧ u64(ptr(req + 32)) = 0x74616d2f6970612f ∧ u64(ptr(req + 32) + 8) = 0x676e696b616d6863 ∧ u32(ptr(req + 32) + 16) = 0x6369742f ∧ u16(ptr(req + 32) + 20) = 0x656b ∧ u8(ptr(req + 32) + 22) = 0x74 ∧ u32(res) = 200 ∧ u64(res + 64) = 0",
+          "assumption_ids": [
+            "route-matchmaking-ticket"
+          ],
+          "confirms_only": true
         }
       ]
     },
@@ -1537,6 +1599,15 @@
           "assumption_ids": [
             "handler-response"
           ]
+        },
+        {
+          "precondition_id": "route-and-new-response",
+          "statement": "The request is GET /api/matchmaking/ticket/ followed by 32 characters that its pattern allows, and the response is new.",
+          "lean_expr": "u64(req + 8) = 3 ∧ u16(ptr(req)) = 0x4547 ∧ u8(ptr(req) + 2) = 0x54 ∧ u64(ptr(req + 32)) = 0x74616d2f6970612f ∧ u64(ptr(req + 32) + 8) = 0x676e696b616d6863 ∧ u64(ptr(req + 32) + 16) = 0x2f74656b6369742f ∧ 56 ≤ u64(req + 40) ∧ u64(req + 40) ≤ 56 ∧ u32(res) = 200 ∧ u64(res + 64) = 0",
+          "assumption_ids": [
+            "route-matchmaking-ticket-lookup"
+          ],
+          "confirms_only": true
         }
       ]
     },
@@ -1581,6 +1652,15 @@
           "assumption_ids": [
             "handler-response"
           ]
+        },
+        {
+          "precondition_id": "route-and-new-response",
+          "statement": "The request is GET /api/matchmaking/queue-stats and nothing else, and the response is new.",
+          "lean_expr": "u64(req + 8) = 3 ∧ u16(ptr(req)) = 0x4547 ∧ u8(ptr(req) + 2) = 0x54 ∧ u64(req + 32 + 8) = 28 ∧ u64(ptr(req + 32)) = 0x74616d2f6970612f ∧ u64(ptr(req + 32) + 8) = 0x676e696b616d6863 ∧ u64(ptr(req + 32) + 16) = 0x732d65756575712f ∧ u32(ptr(req + 32) + 24) = 0x73746174 ∧ u32(res) = 200 ∧ u64(res + 64) = 0",
+          "assumption_ids": [
+            "route-matchmaking-queue-stats"
+          ],
+          "confirms_only": true
         }
       ]
     },
@@ -1625,6 +1705,15 @@
           "assumption_ids": [
             "handler-response"
           ]
+        },
+        {
+          "precondition_id": "route-and-new-response",
+          "statement": "The request is POST /api/anticheat/heartbeat and nothing else, and the response is new.",
+          "lean_expr": "u64(req + 8) = 4 ∧ u32(ptr(req)) = 0x54534f50 ∧ u64(req + 32 + 8) = 24 ∧ u64(ptr(req + 32)) = 0x746e612f6970612f ∧ u64(ptr(req + 32) + 8) = 0x682f746165686369 ∧ u64(ptr(req + 32) + 16) = 0x7461656274726165 ∧ u32(res) = 200 ∧ u64(res + 64) = 0",
+          "assumption_ids": [
+            "route-anticheat-heartbeat"
+          ],
+          "confirms_only": true
         }
       ]
     },
@@ -1660,6 +1749,699 @@
           "lean_expr": "writable(res, 88) ∧ aligned(res, 8) ∧ u64(res + 56 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(res + 56), u64(res + 56 + 8) + 1)",
           "assumption_ids": [
             "handler-response"
+          ]
+        },
+        {
+          "precondition_id": "route-and-new-response",
+          "statement": "The request is POST /api/webhooks/ followed by 3 to 32 characters that its pattern allows, and the response is new.",
+          "lean_expr": "u64(req + 8) = 4 ∧ u32(ptr(req)) = 0x54534f50 ∧ u64(ptr(req + 32)) = 0x6265772f6970612f ∧ u32(ptr(req + 32) + 8) = 0x6b6f6f68 ∧ u16(ptr(req + 32) + 12) = 0x2f73 ∧ 17 ≤ u64(req + 40) ∧ u64(req + 40) ≤ 46 ∧ u32(res) = 200 ∧ u64(res + 64) = 0",
+          "assumption_ids": [
+            "route-webhooks"
+          ],
+          "confirms_only": true
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_economy_routes.-unnamed-.-lambda:aeece25f04",
+      "role": "internal",
+      "qualified_name": "camera::register_economy_routes::(unnamed)::(lambda)",
+      "linkage_name": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2EOSF_",
+      "unit": "app/src/economy.cpp",
+      "source_path": "app/src/economy.cpp",
+      "start_line": 270,
+      "end_line": 270,
+      "preconditions": [
+        {
+          "precondition_id": "both-objects",
+          "statement": "this_ is storage for a new handler, and x0 is a live handler apart from it.",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8) ∧ writable(x0, 32) ∧ aligned(x0, 8) ∧ separate(this_, 32, x0, 32)",
+          "assumption_ids": [
+            "handler-move-objects"
+          ]
+        },
+        {
+          "precondition_id": "source-resolver",
+          "statement": "The resolver of x0 holds a function.",
+          "lean_expr": "initialized(x0 + 16, 16) ∧ ptr(x0 + 16) ≠ null ∧ ptr(x0 + 24) ≠ null",
+          "assumption_ids": [
+            "handler-move-source"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_economy_routes.-unnamed-.-lambda:f4a4611721",
+      "role": "internal",
+      "qualified_name": "camera::register_economy_routes::(unnamed)::(lambda)",
+      "linkage_name": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2EOSF_",
+      "unit": "app/src/economy.cpp",
+      "source_path": "app/src/economy.cpp",
+      "start_line": 278,
+      "end_line": 278,
+      "preconditions": [
+        {
+          "precondition_id": "both-objects",
+          "statement": "this_ is storage for a new handler, and x0 is a live handler apart from it.",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8) ∧ writable(x0, 32) ∧ aligned(x0, 8) ∧ separate(this_, 32, x0, 32)",
+          "assumption_ids": [
+            "handler-move-objects"
+          ]
+        },
+        {
+          "precondition_id": "source-resolver",
+          "statement": "The resolver of x0 holds a function.",
+          "lean_expr": "initialized(x0 + 16, 16) ∧ ptr(x0 + 16) ≠ null ∧ ptr(x0 + 24) ≠ null",
+          "assumption_ids": [
+            "handler-move-source"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_economy_routes.-unnamed-.-lambda:ac3dca1c43",
+      "role": "internal",
+      "qualified_name": "camera::register_economy_routes::(unnamed)::(lambda)",
+      "linkage_name": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2EOSF_",
+      "unit": "app/src/economy.cpp",
+      "source_path": "app/src/economy.cpp",
+      "start_line": 286,
+      "end_line": 286,
+      "preconditions": [
+        {
+          "precondition_id": "both-objects",
+          "statement": "this_ is storage for a new handler, and x0 is a live handler apart from it.",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8) ∧ writable(x0, 32) ∧ aligned(x0, 8) ∧ separate(this_, 32, x0, 32)",
+          "assumption_ids": [
+            "handler-move-objects"
+          ]
+        },
+        {
+          "precondition_id": "source-resolver",
+          "statement": "The resolver of x0 holds a function.",
+          "lean_expr": "initialized(x0 + 16, 16) ∧ ptr(x0 + 16) ≠ null ∧ ptr(x0 + 24) ≠ null",
+          "assumption_ids": [
+            "handler-move-source"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_economy_routes.-unnamed-.-lambda:4cfa78ad92",
+      "role": "internal",
+      "qualified_name": "camera::register_economy_routes::(unnamed)::(lambda)",
+      "linkage_name": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2EOSF_",
+      "unit": "app/src/economy.cpp",
+      "source_path": "app/src/economy.cpp",
+      "start_line": 323,
+      "end_line": 323,
+      "preconditions": [
+        {
+          "precondition_id": "both-objects",
+          "statement": "this_ is storage for a new handler, and x0 is a live handler apart from it.",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8) ∧ writable(x0, 32) ∧ aligned(x0, 8) ∧ separate(this_, 32, x0, 32)",
+          "assumption_ids": [
+            "handler-move-objects"
+          ]
+        },
+        {
+          "precondition_id": "source-resolver",
+          "statement": "The resolver of x0 holds a function.",
+          "lean_expr": "initialized(x0 + 16, 16) ∧ ptr(x0 + 16) ≠ null ∧ ptr(x0 + 24) ≠ null",
+          "assumption_ids": [
+            "handler-move-source"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_economy_routes.-unnamed-.-lambda:92e47c751b",
+      "role": "internal",
+      "qualified_name": "camera::register_economy_routes::(unnamed)::(lambda)",
+      "linkage_name": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_4C2EOSF_",
+      "unit": "app/src/economy.cpp",
+      "source_path": "app/src/economy.cpp",
+      "start_line": 357,
+      "end_line": 357,
+      "preconditions": [
+        {
+          "precondition_id": "both-objects",
+          "statement": "this_ is storage for a new handler, and x0 is a live handler apart from it.",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8) ∧ writable(x0, 32) ∧ aligned(x0, 8) ∧ separate(this_, 32, x0, 32)",
+          "assumption_ids": [
+            "handler-move-objects"
+          ]
+        },
+        {
+          "precondition_id": "source-resolver",
+          "statement": "The resolver of x0 holds a function.",
+          "lean_expr": "initialized(x0 + 16, 16) ∧ ptr(x0 + 16) ≠ null ∧ ptr(x0 + 24) ≠ null",
+          "assumption_ids": [
+            "handler-move-source"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_matchmaking_routes.-unnamed-.-lambda:d5506aafeb",
+      "role": "internal",
+      "qualified_name": "camera::register_matchmaking_routes::(unnamed)::(lambda)",
+      "linkage_name": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2EOSF_",
+      "unit": "app/src/matchmaking.cpp",
+      "source_path": "app/src/matchmaking.cpp",
+      "start_line": 298,
+      "end_line": 298,
+      "preconditions": [
+        {
+          "precondition_id": "both-objects",
+          "statement": "this_ is storage for a new handler, and x0 is a live handler apart from it.",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8) ∧ writable(x0, 32) ∧ aligned(x0, 8) ∧ separate(this_, 32, x0, 32)",
+          "assumption_ids": [
+            "handler-move-objects"
+          ]
+        },
+        {
+          "precondition_id": "source-resolver",
+          "statement": "The resolver of x0 holds a function.",
+          "lean_expr": "initialized(x0 + 16, 16) ∧ ptr(x0 + 16) ≠ null ∧ ptr(x0 + 24) ≠ null",
+          "assumption_ids": [
+            "handler-move-source"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_matchmaking_routes.-unnamed-.-lambda:008965e6f9",
+      "role": "internal",
+      "qualified_name": "camera::register_matchmaking_routes::(unnamed)::(lambda)",
+      "linkage_name": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2EOSF_",
+      "unit": "app/src/matchmaking.cpp",
+      "source_path": "app/src/matchmaking.cpp",
+      "start_line": 329,
+      "end_line": 329,
+      "preconditions": [
+        {
+          "precondition_id": "both-objects",
+          "statement": "this_ is storage for a new handler, and x0 is a live handler apart from it.",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8) ∧ writable(x0, 32) ∧ aligned(x0, 8) ∧ separate(this_, 32, x0, 32)",
+          "assumption_ids": [
+            "handler-move-objects"
+          ]
+        },
+        {
+          "precondition_id": "source-resolver",
+          "statement": "The resolver of x0 holds a function.",
+          "lean_expr": "initialized(x0 + 16, 16) ∧ ptr(x0 + 16) ≠ null ∧ ptr(x0 + 24) ≠ null",
+          "assumption_ids": [
+            "handler-move-source"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_matchmaking_routes.-unnamed-.-lambda:75aa40374d",
+      "role": "internal",
+      "qualified_name": "camera::register_matchmaking_routes::(unnamed)::(lambda)",
+      "linkage_name": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2EOSF_",
+      "unit": "app/src/matchmaking.cpp",
+      "source_path": "app/src/matchmaking.cpp",
+      "start_line": 336,
+      "end_line": 336,
+      "preconditions": [
+        {
+          "precondition_id": "both-objects",
+          "statement": "this_ is storage for a new handler, and x0 is a live handler apart from it.",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8) ∧ writable(x0, 32) ∧ aligned(x0, 8) ∧ separate(this_, 32, x0, 32)",
+          "assumption_ids": [
+            "handler-move-objects"
+          ]
+        },
+        {
+          "precondition_id": "source-resolver",
+          "statement": "The resolver of x0 holds a function.",
+          "lean_expr": "initialized(x0 + 16, 16) ∧ ptr(x0 + 16) ≠ null ∧ ptr(x0 + 24) ≠ null",
+          "assumption_ids": [
+            "handler-move-source"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_matchmaking_routes.-unnamed-.-lambda:1e51e97129",
+      "role": "internal",
+      "qualified_name": "camera::register_matchmaking_routes::(unnamed)::(lambda)",
+      "linkage_name": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2EOSF_",
+      "unit": "app/src/matchmaking.cpp",
+      "source_path": "app/src/matchmaking.cpp",
+      "start_line": 343,
+      "end_line": 343,
+      "preconditions": [
+        {
+          "precondition_id": "both-objects",
+          "statement": "this_ is storage for a new handler, and x0 is a live handler apart from it.",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8) ∧ writable(x0, 32) ∧ aligned(x0, 8) ∧ separate(this_, 32, x0, 32)",
+          "assumption_ids": [
+            "handler-move-objects"
+          ]
+        },
+        {
+          "precondition_id": "source-resolver",
+          "statement": "The resolver of x0 holds a function.",
+          "lean_expr": "initialized(x0 + 16, 16) ∧ ptr(x0 + 16) ≠ null ∧ ptr(x0 + 24) ≠ null",
+          "assumption_ids": [
+            "handler-move-source"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_economy_routes.-unnamed-.-lambda:71eb643d08",
+      "role": "internal",
+      "qualified_name": "camera::register_economy_routes::(unnamed)::(lambda)",
+      "linkage_name": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2ERKSF_",
+      "unit": "app/src/economy.cpp",
+      "source_path": "app/src/economy.cpp",
+      "start_line": 270,
+      "end_line": 270,
+      "preconditions": [
+        {
+          "precondition_id": "both-objects",
+          "statement": "this_ is storage for a new handler, and x0 is a live handler apart from it.",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8) ∧ readable(x0, 32) ∧ aligned(x0, 8) ∧ separate(this_, 32, x0, 32)",
+          "assumption_ids": [
+            "handler-copy-objects"
+          ]
+        },
+        {
+          "precondition_id": "source-resolver",
+          "statement": "The resolver of x0 holds a function.",
+          "lean_expr": "initialized(x0 + 16, 16) ∧ ptr(x0 + 16) ≠ null ∧ ptr(x0 + 24) ≠ null",
+          "assumption_ids": [
+            "handler-copy-source"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_economy_routes.-unnamed-.-lambda:c8219b76ca",
+      "role": "internal",
+      "qualified_name": "camera::register_economy_routes::(unnamed)::(lambda)",
+      "linkage_name": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2ERKSF_",
+      "unit": "app/src/economy.cpp",
+      "source_path": "app/src/economy.cpp",
+      "start_line": 278,
+      "end_line": 278,
+      "preconditions": [
+        {
+          "precondition_id": "both-objects",
+          "statement": "this_ is storage for a new handler, and x0 is a live handler apart from it.",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8) ∧ readable(x0, 32) ∧ aligned(x0, 8) ∧ separate(this_, 32, x0, 32)",
+          "assumption_ids": [
+            "handler-copy-objects"
+          ]
+        },
+        {
+          "precondition_id": "source-resolver",
+          "statement": "The resolver of x0 holds a function.",
+          "lean_expr": "initialized(x0 + 16, 16) ∧ ptr(x0 + 16) ≠ null ∧ ptr(x0 + 24) ≠ null",
+          "assumption_ids": [
+            "handler-copy-source"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_economy_routes.-unnamed-.-lambda:5731265bbf",
+      "role": "internal",
+      "qualified_name": "camera::register_economy_routes::(unnamed)::(lambda)",
+      "linkage_name": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2ERKSF_",
+      "unit": "app/src/economy.cpp",
+      "source_path": "app/src/economy.cpp",
+      "start_line": 286,
+      "end_line": 286,
+      "preconditions": [
+        {
+          "precondition_id": "both-objects",
+          "statement": "this_ is storage for a new handler, and x0 is a live handler apart from it.",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8) ∧ readable(x0, 32) ∧ aligned(x0, 8) ∧ separate(this_, 32, x0, 32)",
+          "assumption_ids": [
+            "handler-copy-objects"
+          ]
+        },
+        {
+          "precondition_id": "source-resolver",
+          "statement": "The resolver of x0 holds a function.",
+          "lean_expr": "initialized(x0 + 16, 16) ∧ ptr(x0 + 16) ≠ null ∧ ptr(x0 + 24) ≠ null",
+          "assumption_ids": [
+            "handler-copy-source"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_economy_routes.-unnamed-.-lambda:b3891a8b2a",
+      "role": "internal",
+      "qualified_name": "camera::register_economy_routes::(unnamed)::(lambda)",
+      "linkage_name": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2ERKSF_",
+      "unit": "app/src/economy.cpp",
+      "source_path": "app/src/economy.cpp",
+      "start_line": 323,
+      "end_line": 323,
+      "preconditions": [
+        {
+          "precondition_id": "both-objects",
+          "statement": "this_ is storage for a new handler, and x0 is a live handler apart from it.",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8) ∧ readable(x0, 32) ∧ aligned(x0, 8) ∧ separate(this_, 32, x0, 32)",
+          "assumption_ids": [
+            "handler-copy-objects"
+          ]
+        },
+        {
+          "precondition_id": "source-resolver",
+          "statement": "The resolver of x0 holds a function.",
+          "lean_expr": "initialized(x0 + 16, 16) ∧ ptr(x0 + 16) ≠ null ∧ ptr(x0 + 24) ≠ null",
+          "assumption_ids": [
+            "handler-copy-source"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_economy_routes.-unnamed-.-lambda:9e32991fbf",
+      "role": "internal",
+      "qualified_name": "camera::register_economy_routes::(unnamed)::(lambda)",
+      "linkage_name": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_4C2ERKSF_",
+      "unit": "app/src/economy.cpp",
+      "source_path": "app/src/economy.cpp",
+      "start_line": 357,
+      "end_line": 357,
+      "preconditions": [
+        {
+          "precondition_id": "both-objects",
+          "statement": "this_ is storage for a new handler, and x0 is a live handler apart from it.",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8) ∧ readable(x0, 32) ∧ aligned(x0, 8) ∧ separate(this_, 32, x0, 32)",
+          "assumption_ids": [
+            "handler-copy-objects"
+          ]
+        },
+        {
+          "precondition_id": "source-resolver",
+          "statement": "The resolver of x0 holds a function.",
+          "lean_expr": "initialized(x0 + 16, 16) ∧ ptr(x0 + 16) ≠ null ∧ ptr(x0 + 24) ≠ null",
+          "assumption_ids": [
+            "handler-copy-source"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_matchmaking_routes.-unnamed-.-lambda:771ec04ccd",
+      "role": "internal",
+      "qualified_name": "camera::register_matchmaking_routes::(unnamed)::(lambda)",
+      "linkage_name": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2ERKSF_",
+      "unit": "app/src/matchmaking.cpp",
+      "source_path": "app/src/matchmaking.cpp",
+      "start_line": 298,
+      "end_line": 298,
+      "preconditions": [
+        {
+          "precondition_id": "both-objects",
+          "statement": "this_ is storage for a new handler, and x0 is a live handler apart from it.",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8) ∧ readable(x0, 32) ∧ aligned(x0, 8) ∧ separate(this_, 32, x0, 32)",
+          "assumption_ids": [
+            "handler-copy-objects"
+          ]
+        },
+        {
+          "precondition_id": "source-resolver",
+          "statement": "The resolver of x0 holds a function.",
+          "lean_expr": "initialized(x0 + 16, 16) ∧ ptr(x0 + 16) ≠ null ∧ ptr(x0 + 24) ≠ null",
+          "assumption_ids": [
+            "handler-copy-source"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_matchmaking_routes.-unnamed-.-lambda:e0ddc084c5",
+      "role": "internal",
+      "qualified_name": "camera::register_matchmaking_routes::(unnamed)::(lambda)",
+      "linkage_name": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2ERKSF_",
+      "unit": "app/src/matchmaking.cpp",
+      "source_path": "app/src/matchmaking.cpp",
+      "start_line": 329,
+      "end_line": 329,
+      "preconditions": [
+        {
+          "precondition_id": "both-objects",
+          "statement": "this_ is storage for a new handler, and x0 is a live handler apart from it.",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8) ∧ readable(x0, 32) ∧ aligned(x0, 8) ∧ separate(this_, 32, x0, 32)",
+          "assumption_ids": [
+            "handler-copy-objects"
+          ]
+        },
+        {
+          "precondition_id": "source-resolver",
+          "statement": "The resolver of x0 holds a function.",
+          "lean_expr": "initialized(x0 + 16, 16) ∧ ptr(x0 + 16) ≠ null ∧ ptr(x0 + 24) ≠ null",
+          "assumption_ids": [
+            "handler-copy-source"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_matchmaking_routes.-unnamed-.-lambda:fa41bdc70e",
+      "role": "internal",
+      "qualified_name": "camera::register_matchmaking_routes::(unnamed)::(lambda)",
+      "linkage_name": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2ERKSF_",
+      "unit": "app/src/matchmaking.cpp",
+      "source_path": "app/src/matchmaking.cpp",
+      "start_line": 336,
+      "end_line": 336,
+      "preconditions": [
+        {
+          "precondition_id": "both-objects",
+          "statement": "this_ is storage for a new handler, and x0 is a live handler apart from it.",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8) ∧ readable(x0, 32) ∧ aligned(x0, 8) ∧ separate(this_, 32, x0, 32)",
+          "assumption_ids": [
+            "handler-copy-objects"
+          ]
+        },
+        {
+          "precondition_id": "source-resolver",
+          "statement": "The resolver of x0 holds a function.",
+          "lean_expr": "initialized(x0 + 16, 16) ∧ ptr(x0 + 16) ≠ null ∧ ptr(x0 + 24) ≠ null",
+          "assumption_ids": [
+            "handler-copy-source"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_matchmaking_routes.-unnamed-.-lambda:7b55060c3d",
+      "role": "internal",
+      "qualified_name": "camera::register_matchmaking_routes::(unnamed)::(lambda)",
+      "linkage_name": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2ERKSF_",
+      "unit": "app/src/matchmaking.cpp",
+      "source_path": "app/src/matchmaking.cpp",
+      "start_line": 343,
+      "end_line": 343,
+      "preconditions": [
+        {
+          "precondition_id": "both-objects",
+          "statement": "this_ is storage for a new handler, and x0 is a live handler apart from it.",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8) ∧ readable(x0, 32) ∧ aligned(x0, 8) ∧ separate(this_, 32, x0, 32)",
+          "assumption_ids": [
+            "handler-copy-objects"
+          ]
+        },
+        {
+          "precondition_id": "source-resolver",
+          "statement": "The resolver of x0 holds a function.",
+          "lean_expr": "initialized(x0 + 16, 16) ∧ ptr(x0 + 16) ≠ null ∧ ptr(x0 + 24) ≠ null",
+          "assumption_ids": [
+            "handler-copy-source"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_economy_routes.-unnamed-.-lambda:7024c25dcd",
+      "role": "internal",
+      "qualified_name": "camera::register_economy_routes::(unnamed)::~(lambda)",
+      "linkage_name": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0D2Ev",
+      "unit": "app/src/economy.cpp",
+      "source_path": "app/src/economy.cpp",
+      "start_line": 270,
+      "end_line": 270,
+      "preconditions": [
+        {
+          "precondition_id": "handler-object",
+          "statement": "this_ is a live handler that nothing uses afterwards.",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "handler-end"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_economy_routes.-unnamed-.-lambda:1cba0a1da4",
+      "role": "internal",
+      "qualified_name": "camera::register_economy_routes::(unnamed)::~(lambda)",
+      "linkage_name": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1D2Ev",
+      "unit": "app/src/economy.cpp",
+      "source_path": "app/src/economy.cpp",
+      "start_line": 278,
+      "end_line": 278,
+      "preconditions": [
+        {
+          "precondition_id": "handler-object",
+          "statement": "this_ is a live handler that nothing uses afterwards.",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "handler-end"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_economy_routes.-unnamed-.-lambda:7fc7040f92",
+      "role": "internal",
+      "qualified_name": "camera::register_economy_routes::(unnamed)::~(lambda)",
+      "linkage_name": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2D2Ev",
+      "unit": "app/src/economy.cpp",
+      "source_path": "app/src/economy.cpp",
+      "start_line": 286,
+      "end_line": 286,
+      "preconditions": [
+        {
+          "precondition_id": "handler-object",
+          "statement": "this_ is a live handler that nothing uses afterwards.",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "handler-end"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_economy_routes.-unnamed-.-lambda:88937a2838",
+      "role": "internal",
+      "qualified_name": "camera::register_economy_routes::(unnamed)::~(lambda)",
+      "linkage_name": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3D2Ev",
+      "unit": "app/src/economy.cpp",
+      "source_path": "app/src/economy.cpp",
+      "start_line": 323,
+      "end_line": 323,
+      "preconditions": [
+        {
+          "precondition_id": "handler-object",
+          "statement": "this_ is a live handler that nothing uses afterwards.",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "handler-end"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_economy_routes.-unnamed-.-lambda:4304c2879c",
+      "role": "internal",
+      "qualified_name": "camera::register_economy_routes::(unnamed)::~(lambda)",
+      "linkage_name": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_4D2Ev",
+      "unit": "app/src/economy.cpp",
+      "source_path": "app/src/economy.cpp",
+      "start_line": 357,
+      "end_line": 357,
+      "preconditions": [
+        {
+          "precondition_id": "handler-object",
+          "statement": "this_ is a live handler that nothing uses afterwards.",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "handler-end"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_matchmaking_routes.-unnamed-.-lambda:2617c734b5",
+      "role": "internal",
+      "qualified_name": "camera::register_matchmaking_routes::(unnamed)::~(lambda)",
+      "linkage_name": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0D2Ev",
+      "unit": "app/src/matchmaking.cpp",
+      "source_path": "app/src/matchmaking.cpp",
+      "start_line": 298,
+      "end_line": 298,
+      "preconditions": [
+        {
+          "precondition_id": "handler-object",
+          "statement": "this_ is a live handler that nothing uses afterwards.",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "handler-end"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_matchmaking_routes.-unnamed-.-lambda:fa7d40c79d",
+      "role": "internal",
+      "qualified_name": "camera::register_matchmaking_routes::(unnamed)::~(lambda)",
+      "linkage_name": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1D2Ev",
+      "unit": "app/src/matchmaking.cpp",
+      "source_path": "app/src/matchmaking.cpp",
+      "start_line": 329,
+      "end_line": 329,
+      "preconditions": [
+        {
+          "precondition_id": "handler-object",
+          "statement": "this_ is a live handler that nothing uses afterwards.",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "handler-end"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_matchmaking_routes.-unnamed-.-lambda:419abc47db",
+      "role": "internal",
+      "qualified_name": "camera::register_matchmaking_routes::(unnamed)::~(lambda)",
+      "linkage_name": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2D2Ev",
+      "unit": "app/src/matchmaking.cpp",
+      "source_path": "app/src/matchmaking.cpp",
+      "start_line": 336,
+      "end_line": 336,
+      "preconditions": [
+        {
+          "precondition_id": "handler-object",
+          "statement": "this_ is a live handler that nothing uses afterwards.",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "handler-end"
+          ]
+        }
+      ]
+    },
+    {
+      "function_id": "camera.register_matchmaking_routes.-unnamed-.-lambda:a2a822eb9d",
+      "role": "internal",
+      "qualified_name": "camera::register_matchmaking_routes::(unnamed)::~(lambda)",
+      "linkage_name": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3D2Ev",
+      "unit": "app/src/matchmaking.cpp",
+      "source_path": "app/src/matchmaking.cpp",
+      "start_line": 343,
+      "end_line": 343,
+      "preconditions": [
+        {
+          "precondition_id": "handler-object",
+          "statement": "this_ is a live handler that nothing uses afterwards.",
+          "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8)",
+          "assumption_ids": [
+            "handler-end"
           ]
         }
       ]
@@ -2161,11 +2943,11 @@
     {
       "assumption_id": "optional-subject-inputs",
       "kind": "caller_obligation",
-      "statement": "req is a live httplib::Request that does not overlap the result, and require_subject is a std::function that holds a function. Only the queue statistics handler calls optional_subject, with the request that the HTTP server gave it and the resolver that main passed when it registered the routes. That resolver is the subject function in api.cpp.",
+      "statement": "req is a live httplib::Request that does not overlap the result, and require_subject is a live std::function. Only the queue statistics handler calls optional_subject, with the request that the HTTP server gave it and the resolver that the handler object holds.",
       "guarantor": "caller",
       "guarantor_detail": "The queue statistics handler, the only caller",
       "formal_role": "hypothesis",
-      "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(agg_result, 32, req, 224) ∧ separate(agg_result, 32, ptr(req), u64(req + 8) + 1) ∧ separate(agg_result, 32, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(agg_result, 32, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ readable(require_subject, 32) ∧ aligned(require_subject, 8) ∧ initialized(require_subject + 16, 16) ∧ ptr(require_subject + 16) ≠ null ∧ ptr(require_subject + 24) ≠ null",
+      "lean_expr": "readable(req, 224) ∧ aligned(req, 8) ∧ u64(req + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req), u64(req + 8) + 1) ∧ u64(req + 32 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 32), u64(req + 32 + 8) + 1) ∧ u64(req + 112 + 8) ≤ 0x3fffffffffffffff ∧ plain(ptr(req + 112), u64(req + 112 + 8) + 1) ∧ separate(agg_result, 32, req, 224) ∧ separate(agg_result, 32, ptr(req), u64(req + 8) + 1) ∧ separate(agg_result, 32, ptr(req + 32), u64(req + 32 + 8) + 1) ∧ separate(agg_result, 32, ptr(req + 112), u64(req + 112 + 8) + 1) ∧ readable(require_subject, 32) ∧ aligned(require_subject, 8)",
       "origin": "model",
       "source_refs": [
         "app/src/matchmaking.cpp: register_matchmaking_routes, the optional_subject call",
@@ -3840,15 +4622,276 @@
     {
       "assumption_id": "handler-resolver",
       "kind": "data_invariant",
-      "statement": "While a handler object lives, its copy of require_subject holds a function. The two register functions build each handler from the resolver that main passes, which is the function subject, and a copy of a std::function that holds a function holds one too. The handlers are const lambdas without the word mutable, so a call cannot change that copy, and no other code can reach it.",
+      "statement": "In every handler object that the server can call, the copy of require_subject holds a function. The compiler-written constructors of the handler classes make this true: they take the resolver over from the handler they are given, and std::function calls them to build the object that the server stores. A handler is a const lambda without the word mutable, so a call cannot change its resolver, and optional_subject gets it as a const reference. Moving a handler leaves the old object without a resolver. Only the temporary objects of the two register functions are moved from, and they are only destroyed afterwards.",
       "guarantor": "component_owner",
-      "guarantor_detail": "The two register functions, which build the handlers; a handler cannot change its own copy",
+      "guarantor_detail": "The compiler-written constructors of the handler classes",
       "formal_role": "hypothesis",
       "lean_expr": "initialized(this_ + 16, 16) ∧ ptr(this_ + 16) ≠ null ∧ ptr(this_ + 24) ≠ null",
       "origin": "model",
       "source_refs": [
+        "app/src/economy.cpp: register_economy_routes, the captures",
+        "app/src/matchmaking.cpp: register_matchmaking_routes, the captures, and optional_subject",
+        "third_party/studio_compat/httplib.h: Server::Get, Post and handle_connection",
+        "GCC C++ library, std_function.h: _Function_base::_Base_manager builds the stored object with the constructor of its class"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "950a700ae8216135d87482337f3d077f665a113dd23cce35476dc359cb0a1c52"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "71a8ca339af708941cd200a0c9184e10c0ed002565c3c9593dc2fb6d09ac12f5"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2EOSF_@app/src/economy.cpp",
+          "sha256": "62765a0da3fbc2483828bc0f71dde8ef2ae765c2b8cf8748403faf5c2d828ead"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2ERKSF_@app/src/economy.cpp",
+          "sha256": "12994ad81803c62487077d0066dcb6c0eb789071fd99992f1c70b658885618d6"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2EOSF_@app/src/economy.cpp",
+          "sha256": "58e73d2c5ddb74f4757c1784c740ba85c871f71aa829d0cd1efe93c6bec4a9d1"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2ERKSF_@app/src/economy.cpp",
+          "sha256": "fb5db81b1ca76abeab4fbebcaa9d42e87131a40d4b0872eadf9d033f85755a6e"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2EOSF_@app/src/economy.cpp",
+          "sha256": "752967b4be75643795e048ac3c502ef6eb3573a7b60ac02a29d629f172f7bca0"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2ERKSF_@app/src/economy.cpp",
+          "sha256": "af13d24a6015d5e4a38c4fed8c6ed34674d6f36a2d9d5ce6aa2303b6b4076f16"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2EOSF_@app/src/economy.cpp",
+          "sha256": "65123fd2f8ff755cf43639c56a02426e119b3bed210d72af025bf3324b434da1"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2ERKSF_@app/src/economy.cpp",
+          "sha256": "55a038c5cebae980441e387ef8424f3e0f8ff7dd329d9dce006a795e920b5de1"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_4C2EOSF_@app/src/economy.cpp",
+          "sha256": "f63a5ac2e7461d926457d55cad39ca41d90fb77b2cccf1d139a98d71f872697c"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_4C2ERKSF_@app/src/economy.cpp",
+          "sha256": "19c863d7898eb92033e97e45ca84a321736dac388648835f4e2952a0edebc76d"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2EOSF_@app/src/matchmaking.cpp",
+          "sha256": "48dc609e80c89d7737688f9c550d94238f934cabebe7b2bcc5ba468b9ffb9512"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2ERKSF_@app/src/matchmaking.cpp",
+          "sha256": "3e31dfbeabd90487fab30f17c6ce3a96403600349198b80d6e912a3e10883371"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2EOSF_@app/src/matchmaking.cpp",
+          "sha256": "7a196c3bd822e2da64df519c8f49cb6bfa2910a1682e00bc68b64e94d8438449"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2ERKSF_@app/src/matchmaking.cpp",
+          "sha256": "638dda544a56920cf0a23c00e31e34fa97ebc4bf4eebdf787d6d8122780ee45d"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2EOSF_@app/src/matchmaking.cpp",
+          "sha256": "7f1be90e5641d4004d2b291b4ce89be4cdd89927f4bb556381403d54727c16af"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2ERKSF_@app/src/matchmaking.cpp",
+          "sha256": "4a936765f94ca162845d4174706746ea6bb476e9bb6cca3685f7d3c143750f91"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2EOSF_@app/src/matchmaking.cpp",
+          "sha256": "f522723b558764c286b743d9e9c5c6c96f7cba5e2d336a9d4da544096addbb9e"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2ERKSF_@app/src/matchmaking.cpp",
+          "sha256": "74a89608839409742395bac6c7bc05d6474f12045ae7c5928fb27866c9b0eefe"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "52ca76fd1ba627991947e2215be9c53cf4250655cd89f19ef457dcea741ffbc3"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "d95f6aee27cba5a17278a1f86b7bc7ae4cb0aa3ddff84c7ca9a9595eec97920d"
+        },
+        {
+          "kind": "program",
+          "subject": "program",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ],
+      "keepers": {
+        "classes": [
+          "camera::register_economy_routes::(unnamed)",
+          "camera::register_matchmaking_routes::(unnamed)"
+        ],
+        "established_by": [
+          "camera.register_economy_routes.-unnamed-.-lambda:aeece25f04",
+          "camera.register_economy_routes.-unnamed-.-lambda:f4a4611721",
+          "camera.register_economy_routes.-unnamed-.-lambda:ac3dca1c43",
+          "camera.register_economy_routes.-unnamed-.-lambda:4cfa78ad92",
+          "camera.register_economy_routes.-unnamed-.-lambda:92e47c751b",
+          "camera.register_matchmaking_routes.-unnamed-.-lambda:d5506aafeb",
+          "camera.register_matchmaking_routes.-unnamed-.-lambda:008965e6f9",
+          "camera.register_matchmaking_routes.-unnamed-.-lambda:75aa40374d",
+          "camera.register_matchmaking_routes.-unnamed-.-lambda:1e51e97129",
+          "camera.register_economy_routes.-unnamed-.-lambda:71eb643d08",
+          "camera.register_economy_routes.-unnamed-.-lambda:c8219b76ca",
+          "camera.register_economy_routes.-unnamed-.-lambda:5731265bbf",
+          "camera.register_economy_routes.-unnamed-.-lambda:b3891a8b2a",
+          "camera.register_economy_routes.-unnamed-.-lambda:9e32991fbf",
+          "camera.register_matchmaking_routes.-unnamed-.-lambda:771ec04ccd",
+          "camera.register_matchmaking_routes.-unnamed-.-lambda:e0ddc084c5",
+          "camera.register_matchmaking_routes.-unnamed-.-lambda:fa41bdc70e",
+          "camera.register_matchmaking_routes.-unnamed-.-lambda:7b55060c3d"
+        ],
+        "kept_by": [
+          "camera.register_economy_routes.-unnamed-.operator:c4f3e4323d",
+          "camera.register_economy_routes.-unnamed-.operator:fbc9c74903",
+          "camera.register_economy_routes.-unnamed-.operator:ea5b656989",
+          "camera.register_economy_routes.-unnamed-.operator:40d126c9e1",
+          "camera.register_economy_routes.-unnamed-.operator:db1fedc7f6",
+          "camera.register_matchmaking_routes.-unnamed-.operator:76566674c1",
+          "camera.register_matchmaking_routes.-unnamed-.operator:5cd0948da3",
+          "camera.register_matchmaking_routes.-unnamed-.operator:f3f67ab5b8",
+          "camera.register_matchmaking_routes.-unnamed-.operator:80cd7ff9b7",
+          "anonymous-namespace-.optional_subject:30a7969734"
+        ],
+        "ended_by": [
+          "camera.register_economy_routes.-unnamed-.-lambda:7024c25dcd",
+          "camera.register_economy_routes.-unnamed-.-lambda:1cba0a1da4",
+          "camera.register_economy_routes.-unnamed-.-lambda:7fc7040f92",
+          "camera.register_economy_routes.-unnamed-.-lambda:88937a2838",
+          "camera.register_economy_routes.-unnamed-.-lambda:4304c2879c",
+          "camera.register_matchmaking_routes.-unnamed-.-lambda:2617c734b5",
+          "camera.register_matchmaking_routes.-unnamed-.-lambda:fa7d40c79d",
+          "camera.register_matchmaking_routes.-unnamed-.-lambda:419abc47db",
+          "camera.register_matchmaking_routes.-unnamed-.-lambda:a2a822eb9d"
+        ],
+        "wordings": [
+          {
+            "function_id": "anonymous-namespace-.optional_subject:30a7969734",
+            "lean_expr": "initialized(require_subject + 16, 16) ∧ ptr(require_subject + 16) ≠ null ∧ ptr(require_subject + 24) ≠ null"
+          }
+        ]
+      }
+    },
+    {
+      "assumption_id": "handler-move-objects",
+      "kind": "caller_obligation",
+      "statement": "this_ is live, aligned storage of 32 bytes for a new handler, and x0 is a live handler that does not overlap it. std::function calls it once for each route, when a register function hands over its handler. this_ is a new heap block, and x0 is the temporary handler in the register function.",
+      "guarantor": "caller",
+      "guarantor_detail": "std::function, which stores a handler for each route",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8) ∧ writable(x0, 32) ∧ aligned(x0, 8) ∧ separate(this_, 32, x0, 32)",
+      "origin": "model",
+      "source_refs": [
         "app/src/economy.cpp: register_economy_routes",
         "app/src/matchmaking.cpp: register_matchmaking_routes",
+        "third_party/studio_compat/httplib.h: Server::Get, Post",
+        "GCC C++ library, std_function.h: _Function_base::_Base_manager::_M_create"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "950a700ae8216135d87482337f3d077f665a113dd23cce35476dc359cb0a1c52"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "71a8ca339af708941cd200a0c9184e10c0ed002565c3c9593dc2fb6d09ac12f5"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2EOSF_@app/src/economy.cpp",
+          "sha256": "12869c64c6f17da546adb167bf6771efcf2700d8ccca03ea1bc89f71e3223881"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2EOSF_@app/src/economy.cpp",
+          "sha256": "e4ee0507ff98e274693f307ed7e95fa959ff82874098408c8cb2aa7353fa3dc7"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2EOSF_@app/src/economy.cpp",
+          "sha256": "5b91e787865fd16d948146a6712dc8fee59ffd8ee65987567249c0d4e8ac10ac"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2EOSF_@app/src/economy.cpp",
+          "sha256": "b93f1e9b50b895c813518bfa27fff6aa8b829942627883a213275dc93bc15e75"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_4C2EOSF_@app/src/economy.cpp",
+          "sha256": "7d7313dc71d2bd5b435b720fb628034a709714dcfbe0441db692184c594fa1be"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2EOSF_@app/src/matchmaking.cpp",
+          "sha256": "d4dc13676d77e09c35d62b78cb4d8ea43bb7c6eb5d25d88715a514f6faa73eeb"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2EOSF_@app/src/matchmaking.cpp",
+          "sha256": "018a44c5006cf54509690bcdb520879f6d31c8117ab1f8028a4fe0fefb70a814"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2EOSF_@app/src/matchmaking.cpp",
+          "sha256": "11dbfd010b630544a6d451b157dfad7dd155147c80131f13a333470a1b03b3f3"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2EOSF_@app/src/matchmaking.cpp",
+          "sha256": "dc701fe4d7da5f7545400417633ae7f507341cd60b778990a5c118740221a5bc"
+        }
+      ]
+    },
+    {
+      "assumption_id": "handler-move-source",
+      "kind": "caller_obligation",
+      "statement": "The handler at x0 has a resolver that holds a function. x0 is a handler that a register function has just built, or one that the server stores. The register functions copy the resolver that main passes into each handler, and a copy of a std::function that holds a function holds one too.",
+      "guarantor": "caller",
+      "guarantor_detail": "The two register functions, which build the handlers",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(x0 + 16, 16) ∧ ptr(x0 + 16) ≠ null ∧ ptr(x0 + 24) ≠ null",
+      "origin": "model",
+      "source_refs": [
+        "app/src/economy.cpp: register_economy_routes, the captures",
+        "app/src/matchmaking.cpp: register_matchmaking_routes, the captures",
         "app/src/api.cpp: main"
       ],
       "describes": [
@@ -3873,31 +4916,279 @@
           "sha256": "d95f6aee27cba5a17278a1f86b7bc7ae4cb0aa3ddff84c7ca9a9595eec97920d"
         },
         {
-          "kind": "program",
-          "subject": "program",
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2EOSF_@app/src/economy.cpp",
+          "sha256": "12869c64c6f17da546adb167bf6771efcf2700d8ccca03ea1bc89f71e3223881"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2EOSF_@app/src/economy.cpp",
+          "sha256": "e4ee0507ff98e274693f307ed7e95fa959ff82874098408c8cb2aa7353fa3dc7"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2EOSF_@app/src/economy.cpp",
+          "sha256": "5b91e787865fd16d948146a6712dc8fee59ffd8ee65987567249c0d4e8ac10ac"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2EOSF_@app/src/economy.cpp",
+          "sha256": "b93f1e9b50b895c813518bfa27fff6aa8b829942627883a213275dc93bc15e75"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_4C2EOSF_@app/src/economy.cpp",
+          "sha256": "7d7313dc71d2bd5b435b720fb628034a709714dcfbe0441db692184c594fa1be"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2EOSF_@app/src/matchmaking.cpp",
+          "sha256": "d4dc13676d77e09c35d62b78cb4d8ea43bb7c6eb5d25d88715a514f6faa73eeb"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2EOSF_@app/src/matchmaking.cpp",
+          "sha256": "018a44c5006cf54509690bcdb520879f6d31c8117ab1f8028a4fe0fefb70a814"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2EOSF_@app/src/matchmaking.cpp",
+          "sha256": "11dbfd010b630544a6d451b157dfad7dd155147c80131f13a333470a1b03b3f3"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2EOSF_@app/src/matchmaking.cpp",
+          "sha256": "dc701fe4d7da5f7545400417633ae7f507341cd60b778990a5c118740221a5bc"
+        }
+      ]
+    },
+    {
+      "assumption_id": "handler-copy-objects",
+      "kind": "caller_obligation",
+      "statement": "this_ is live, aligned storage of 32 bytes for a new handler, and x0 is a live handler that does not overlap it. std::function calls it when a std::function that holds a handler is copied. The program only moves these objects today, so nothing copies a handler. A copy would again go to a new heap block, and x0 would be a stored handler.",
+      "guarantor": "caller",
+      "guarantor_detail": "std::function, which stores a handler for each route",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8) ∧ readable(x0, 32) ∧ aligned(x0, 8) ∧ separate(this_, 32, x0, 32)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/economy.cpp: register_economy_routes",
+        "app/src/matchmaking.cpp: register_matchmaking_routes",
+        "third_party/studio_compat/httplib.h: Server::Get, Post",
+        "GCC C++ library, std_function.h: _Function_base::_Base_manager::_M_create"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "950a700ae8216135d87482337f3d077f665a113dd23cce35476dc359cb0a1c52"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "71a8ca339af708941cd200a0c9184e10c0ed002565c3c9593dc2fb6d09ac12f5"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2ERKSF_@app/src/economy.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2ERKSF_@app/src/economy.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2ERKSF_@app/src/economy.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2ERKSF_@app/src/economy.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_4C2ERKSF_@app/src/economy.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2ERKSF_@app/src/matchmaking.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2ERKSF_@app/src/matchmaking.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2ERKSF_@app/src/matchmaking.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2ERKSF_@app/src/matchmaking.cpp",
           "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
         }
+      ]
+    },
+    {
+      "assumption_id": "handler-copy-source",
+      "kind": "caller_obligation",
+      "statement": "The handler at x0 has a resolver that holds a function. x0 is a handler that a register function has just built, or one that the server stores. The register functions copy the resolver that main passes into each handler, and a copy of a std::function that holds a function holds one too.",
+      "guarantor": "caller",
+      "guarantor_detail": "The two register functions, which build the handlers",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(x0 + 16, 16) ∧ ptr(x0 + 16) ≠ null ∧ ptr(x0 + 24) ≠ null",
+      "origin": "model",
+      "source_refs": [
+        "app/src/economy.cpp: register_economy_routes, the captures",
+        "app/src/matchmaking.cpp: register_matchmaking_routes, the captures",
+        "app/src/api.cpp: main"
       ],
-      "keepers": {
-        "classes": [
-          "camera::register_economy_routes::(unnamed)",
-          "camera::register_matchmaking_routes::(unnamed)"
-        ],
-        "established_by": [],
-        "kept_by": [
-          "camera.register_economy_routes.-unnamed-.operator:c4f3e4323d",
-          "camera.register_economy_routes.-unnamed-.operator:fbc9c74903",
-          "camera.register_economy_routes.-unnamed-.operator:ea5b656989",
-          "camera.register_economy_routes.-unnamed-.operator:40d126c9e1",
-          "camera.register_economy_routes.-unnamed-.operator:db1fedc7f6",
-          "camera.register_matchmaking_routes.-unnamed-.operator:76566674c1",
-          "camera.register_matchmaking_routes.-unnamed-.operator:5cd0948da3",
-          "camera.register_matchmaking_routes.-unnamed-.operator:f3f67ab5b8",
-          "camera.register_matchmaking_routes.-unnamed-.operator:80cd7ff9b7"
-        ],
-        "ended_by": [],
-        "wordings": []
-      }
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "950a700ae8216135d87482337f3d077f665a113dd23cce35476dc359cb0a1c52"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "71a8ca339af708941cd200a0c9184e10c0ed002565c3c9593dc2fb6d09ac12f5"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "52ca76fd1ba627991947e2215be9c53cf4250655cd89f19ef457dcea741ffbc3"
+        },
+        {
+          "kind": "function_closure",
+          "subject": "_ZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "d95f6aee27cba5a17278a1f86b7bc7ae4cb0aa3ddff84c7ca9a9595eec97920d"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2ERKSF_@app/src/economy.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2ERKSF_@app/src/economy.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2ERKSF_@app/src/economy.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2ERKSF_@app/src/economy.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_4C2ERKSF_@app/src/economy.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0C2ERKSF_@app/src/matchmaking.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1C2ERKSF_@app/src/matchmaking.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2C2ERKSF_@app/src/matchmaking.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3C2ERKSF_@app/src/matchmaking.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "handler-end",
+      "kind": "caller_obligation",
+      "statement": "this_ is a live handler that nothing uses afterwards. The register functions destroy their temporary handlers after the server has taken them over. std::function destroys the stored ones when the server object ends, which is after listen has returned.",
+      "guarantor": "caller",
+      "guarantor_detail": "The two register functions and std::function",
+      "formal_role": "hypothesis",
+      "lean_expr": "writable(this_, 32) ∧ aligned(this_, 8)",
+      "origin": "model",
+      "source_refs": [
+        "app/src/economy.cpp: register_economy_routes",
+        "app/src/matchmaking.cpp: register_matchmaking_routes",
+        "app/src/api.cpp: main",
+        "GCC C++ library, std_function.h: _Function_base::_Base_manager::_M_destroy"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "950a700ae8216135d87482337f3d077f665a113dd23cce35476dc359cb0a1c52"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "71a8ca339af708941cd200a0c9184e10c0ed002565c3c9593dc2fb6d09ac12f5"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0D2Ev@app/src/economy.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1D2Ev@app/src/economy.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2D2Ev@app/src/economy.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3D2Ev@app/src/economy.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_4D2Ev@app/src/economy.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_0D2Ev@app/src/matchmaking.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_1D2Ev@app/src/matchmaking.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_2D2Ev@app/src/matchmaking.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEEN3$_3D2Ev@app/src/matchmaking.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
     },
     {
       "assumption_id": "webhook-handler-object",
@@ -3913,6 +5204,316 @@
         "third_party/studio_compat/httplib.h: Server::Route"
       ],
       "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_4clESC_RNS0_8ResponseE@app/src/matchmaking.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "route-economy-wallet",
+      "kind": "caller_obligation",
+      "statement": "The method is GET and the path is /api/economy/wallet, and nothing else. The server calls a handler only when the method and the whole path match its route. It has created the response for this request, set its status to 200 and left the body empty.",
+      "guarantor": "caller",
+      "guarantor_detail": "httplib::Server::handle_connection, which matches the route first",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(req + 8) = 3 ∧ u16(ptr(req)) = 0x4547 ∧ u8(ptr(req) + 2) = 0x54 ∧ u64(req + 32 + 8) = 19 ∧ u64(ptr(req + 32)) = 0x6f63652f6970612f ∧ u64(ptr(req + 32) + 8) = 0x6c61772f796d6f6e ∧ u16(ptr(req + 32) + 16) = 0x656c ∧ u8(ptr(req + 32) + 18) = 0x74 ∧ u32(res) = 200 ∧ u64(res + 64) = 0",
+      "origin": "model",
+      "source_refs": [
+        "third_party/studio_compat/httplib.h: Server::handle_connection, Get, Post",
+        "app/src/economy.cpp: the route patterns"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "950a700ae8216135d87482337f3d077f665a113dd23cce35476dc359cb0a1c52"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "71a8ca339af708941cd200a0c9184e10c0ed002565c3c9593dc2fb6d09ac12f5"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_0clESC_RNS0_8ResponseE@app/src/economy.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "route-economy-entitlements",
+      "kind": "caller_obligation",
+      "statement": "The method is GET and the path is /api/economy/entitlements, and nothing else. The server calls a handler only when the method and the whole path match its route. It has created the response for this request, set its status to 200 and left the body empty.",
+      "guarantor": "caller",
+      "guarantor_detail": "httplib::Server::handle_connection, which matches the route first",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(req + 8) = 3 ∧ u16(ptr(req)) = 0x4547 ∧ u8(ptr(req) + 2) = 0x54 ∧ u64(req + 32 + 8) = 25 ∧ u64(ptr(req + 32)) = 0x6f63652f6970612f ∧ u64(ptr(req + 32) + 8) = 0x746e652f796d6f6e ∧ u64(ptr(req + 32) + 16) = 0x746e656d656c7469 ∧ u8(ptr(req + 32) + 24) = 0x73 ∧ u32(res) = 200 ∧ u64(res + 64) = 0",
+      "origin": "model",
+      "source_refs": [
+        "third_party/studio_compat/httplib.h: Server::handle_connection, Get, Post",
+        "app/src/economy.cpp: the route patterns"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "950a700ae8216135d87482337f3d077f665a113dd23cce35476dc359cb0a1c52"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "71a8ca339af708941cd200a0c9184e10c0ed002565c3c9593dc2fb6d09ac12f5"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_1clESC_RNS0_8ResponseE@app/src/economy.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "route-economy-checkout",
+      "kind": "caller_obligation",
+      "statement": "The method is POST and the path is /api/economy/checkout, and nothing else. The server calls a handler only when the method and the whole path match its route. It has created the response for this request, set its status to 200 and left the body empty.",
+      "guarantor": "caller",
+      "guarantor_detail": "httplib::Server::handle_connection, which matches the route first",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(req + 8) = 4 ∧ u32(ptr(req)) = 0x54534f50 ∧ u64(req + 32 + 8) = 21 ∧ u64(ptr(req + 32)) = 0x6f63652f6970612f ∧ u64(ptr(req + 32) + 8) = 0x6568632f796d6f6e ∧ u32(ptr(req + 32) + 16) = 0x756f6b63 ∧ u8(ptr(req + 32) + 20) = 0x74 ∧ u32(res) = 200 ∧ u64(res + 64) = 0",
+      "origin": "model",
+      "source_refs": [
+        "third_party/studio_compat/httplib.h: Server::handle_connection, Get, Post",
+        "app/src/economy.cpp: the route patterns"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "950a700ae8216135d87482337f3d077f665a113dd23cce35476dc359cb0a1c52"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "71a8ca339af708941cd200a0c9184e10c0ed002565c3c9593dc2fb6d09ac12f5"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_2clESC_RNS0_8ResponseE@app/src/economy.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "route-economy-gift",
+      "kind": "caller_obligation",
+      "statement": "The method is POST and the path is /api/economy/gift, and nothing else. The server calls a handler only when the method and the whole path match its route. It has created the response for this request, set its status to 200 and left the body empty.",
+      "guarantor": "caller",
+      "guarantor_detail": "httplib::Server::handle_connection, which matches the route first",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(req + 8) = 4 ∧ u32(ptr(req)) = 0x54534f50 ∧ u64(req + 32 + 8) = 17 ∧ u64(ptr(req + 32)) = 0x6f63652f6970612f ∧ u64(ptr(req + 32) + 8) = 0x6669672f796d6f6e ∧ u8(ptr(req + 32) + 16) = 0x74 ∧ u32(res) = 200 ∧ u64(res + 64) = 0",
+      "origin": "model",
+      "source_refs": [
+        "third_party/studio_compat/httplib.h: Server::handle_connection, Get, Post",
+        "app/src/economy.cpp: the route patterns"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "950a700ae8216135d87482337f3d077f665a113dd23cce35476dc359cb0a1c52"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "71a8ca339af708941cd200a0c9184e10c0ed002565c3c9593dc2fb6d09ac12f5"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_3clESC_RNS0_8ResponseE@app/src/economy.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "route-economy-redeem-receipt",
+      "kind": "caller_obligation",
+      "statement": "The method is POST and the path is /api/economy/redeem-receipt, and nothing else. The server calls a handler only when the method and the whole path match its route. It has created the response for this request, set its status to 200 and left the body empty.",
+      "guarantor": "caller",
+      "guarantor_detail": "httplib::Server::handle_connection, which matches the route first",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(req + 8) = 4 ∧ u32(ptr(req)) = 0x54534f50 ∧ u64(req + 32 + 8) = 27 ∧ u64(ptr(req + 32)) = 0x6f63652f6970612f ∧ u64(ptr(req + 32) + 8) = 0x6465722f796d6f6e ∧ u64(ptr(req + 32) + 16) = 0x656365722d6d6565 ∧ u16(ptr(req + 32) + 24) = 0x7069 ∧ u8(ptr(req + 32) + 26) = 0x74 ∧ u32(res) = 200 ∧ u64(res + 64) = 0",
+      "origin": "model",
+      "source_refs": [
+        "third_party/studio_compat/httplib.h: Server::handle_connection, Get, Post",
+        "app/src/economy.cpp: the route patterns"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "950a700ae8216135d87482337f3d077f665a113dd23cce35476dc359cb0a1c52"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "71a8ca339af708941cd200a0c9184e10c0ed002565c3c9593dc2fb6d09ac12f5"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_4clESC_RNS0_8ResponseE@app/src/economy.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "route-matchmaking-ticket",
+      "kind": "caller_obligation",
+      "statement": "The method is POST and the path is /api/matchmaking/ticket, and nothing else. The server calls a handler only when the method and the whole path match its route. It has created the response for this request, set its status to 200 and left the body empty.",
+      "guarantor": "caller",
+      "guarantor_detail": "httplib::Server::handle_connection, which matches the route first",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(req + 8) = 4 ∧ u32(ptr(req)) = 0x54534f50 ∧ u64(req + 32 + 8) = 23 ∧ u64(ptr(req + 32)) = 0x74616d2f6970612f ∧ u64(ptr(req + 32) + 8) = 0x676e696b616d6863 ∧ u32(ptr(req + 32) + 16) = 0x6369742f ∧ u16(ptr(req + 32) + 20) = 0x656b ∧ u8(ptr(req + 32) + 22) = 0x74 ∧ u32(res) = 200 ∧ u64(res + 64) = 0",
+      "origin": "model",
+      "source_refs": [
+        "third_party/studio_compat/httplib.h: Server::handle_connection, Get, Post",
+        "app/src/matchmaking.cpp: the route patterns"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "950a700ae8216135d87482337f3d077f665a113dd23cce35476dc359cb0a1c52"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "71a8ca339af708941cd200a0c9184e10c0ed002565c3c9593dc2fb6d09ac12f5"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_0clESC_RNS0_8ResponseE@app/src/matchmaking.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "route-matchmaking-ticket-lookup",
+      "kind": "caller_obligation",
+      "statement": "The method is GET and the path is /api/matchmaking/ticket/, followed by 32 characters that its pattern allows. The server calls a handler only when the method and the whole path match its route. It has created the response for this request, set its status to 200 and left the body empty.",
+      "guarantor": "caller",
+      "guarantor_detail": "httplib::Server::handle_connection, which matches the route first",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(req + 8) = 3 ∧ u16(ptr(req)) = 0x4547 ∧ u8(ptr(req) + 2) = 0x54 ∧ u64(ptr(req + 32)) = 0x74616d2f6970612f ∧ u64(ptr(req + 32) + 8) = 0x676e696b616d6863 ∧ u64(ptr(req + 32) + 16) = 0x2f74656b6369742f ∧ 56 ≤ u64(req + 40) ∧ u64(req + 40) ≤ 56 ∧ u32(res) = 200 ∧ u64(res + 64) = 0",
+      "origin": "model",
+      "source_refs": [
+        "third_party/studio_compat/httplib.h: Server::handle_connection, Get, Post",
+        "app/src/matchmaking.cpp: the route patterns"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "950a700ae8216135d87482337f3d077f665a113dd23cce35476dc359cb0a1c52"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "71a8ca339af708941cd200a0c9184e10c0ed002565c3c9593dc2fb6d09ac12f5"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_1clESC_RNS0_8ResponseE@app/src/matchmaking.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "route-matchmaking-queue-stats",
+      "kind": "caller_obligation",
+      "statement": "The method is GET and the path is /api/matchmaking/queue-stats, and nothing else. The server calls a handler only when the method and the whole path match its route. It has created the response for this request, set its status to 200 and left the body empty.",
+      "guarantor": "caller",
+      "guarantor_detail": "httplib::Server::handle_connection, which matches the route first",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(req + 8) = 3 ∧ u16(ptr(req)) = 0x4547 ∧ u8(ptr(req) + 2) = 0x54 ∧ u64(req + 32 + 8) = 28 ∧ u64(ptr(req + 32)) = 0x74616d2f6970612f ∧ u64(ptr(req + 32) + 8) = 0x676e696b616d6863 ∧ u64(ptr(req + 32) + 16) = 0x732d65756575712f ∧ u32(ptr(req + 32) + 24) = 0x73746174 ∧ u32(res) = 200 ∧ u64(res + 64) = 0",
+      "origin": "model",
+      "source_refs": [
+        "third_party/studio_compat/httplib.h: Server::handle_connection, Get, Post",
+        "app/src/matchmaking.cpp: the route patterns"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "950a700ae8216135d87482337f3d077f665a113dd23cce35476dc359cb0a1c52"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "71a8ca339af708941cd200a0c9184e10c0ed002565c3c9593dc2fb6d09ac12f5"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_2clESC_RNS0_8ResponseE@app/src/matchmaking.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "route-anticheat-heartbeat",
+      "kind": "caller_obligation",
+      "statement": "The method is POST and the path is /api/anticheat/heartbeat, and nothing else. The server calls a handler only when the method and the whole path match its route. It has created the response for this request, set its status to 200 and left the body empty.",
+      "guarantor": "caller",
+      "guarantor_detail": "httplib::Server::handle_connection, which matches the route first",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(req + 8) = 4 ∧ u32(ptr(req)) = 0x54534f50 ∧ u64(req + 32 + 8) = 24 ∧ u64(ptr(req + 32)) = 0x746e612f6970612f ∧ u64(ptr(req + 32) + 8) = 0x682f746165686369 ∧ u64(ptr(req + 32) + 16) = 0x7461656274726165 ∧ u32(res) = 200 ∧ u64(res + 64) = 0",
+      "origin": "model",
+      "source_refs": [
+        "third_party/studio_compat/httplib.h: Server::handle_connection, Get, Post",
+        "app/src/matchmaking.cpp: the route patterns"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "950a700ae8216135d87482337f3d077f665a113dd23cce35476dc359cb0a1c52"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "71a8ca339af708941cd200a0c9184e10c0ed002565c3c9593dc2fb6d09ac12f5"
+        },
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_3clESC_RNS0_8ResponseE@app/src/matchmaking.cpp",
+          "sha256": "6e69c5442eb3fd29316623f25b8c2bb8e148fe160212cb757f2bd79ce33c4591"
+        }
+      ]
+    },
+    {
+      "assumption_id": "route-webhooks",
+      "kind": "caller_obligation",
+      "statement": "The method is POST and the path is /api/webhooks/, followed by 3 to 32 characters that its pattern allows. The server calls a handler only when the method and the whole path match its route. It has created the response for this request, set its status to 200 and left the body empty.",
+      "guarantor": "caller",
+      "guarantor_detail": "httplib::Server::handle_connection, which matches the route first",
+      "formal_role": "hypothesis",
+      "lean_expr": "u64(req + 8) = 4 ∧ u32(ptr(req)) = 0x54534f50 ∧ u64(ptr(req + 32)) = 0x6265772f6970612f ∧ u32(ptr(req + 32) + 8) = 0x6b6f6f68 ∧ u16(ptr(req + 32) + 12) = 0x2f73 ∧ 17 ≤ u64(req + 40) ∧ u64(req + 40) ≤ 46 ∧ u32(res) = 200 ∧ u64(res + 64) = 0",
+      "origin": "model",
+      "source_refs": [
+        "third_party/studio_compat/httplib.h: Server::handle_connection, Get, Post",
+        "app/src/matchmaking.cpp: the route patterns"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera23register_economy_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "950a700ae8216135d87482337f3d077f665a113dd23cce35476dc359cb0a1c52"
+        },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEE",
+          "sha256": "71a8ca339af708941cd200a0c9184e10c0ed002565c3c9593dc2fb6d09ac12f5"
+        },
         {
           "kind": "transitive_callers",
           "subject": "_ZZN6camera27register_matchmaking_routesERN7httplib6ServerESt8functionIFNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEERKNS0_7RequestEEEENK3$_4clESC_RNS0_8ResponseE@app/src/matchmaking.cpp",
@@ -3968,16 +5569,12 @@
   ],
   "exclusions": [
     {
-      "subject": "the build that was analysed",
-      "reason": "The models come from an unoptimised debug build with Clang 18 for x86-64 Linux. app/Dockerfile builds the server that is deployed on Debian 12 with GCC and the Release setting. A result holds for the analysed build. It does not carry over by itself to the deployed one, whose compiler, optimisation, libraries and object sizes differ."
-    },
-    {
-      "subject": "the stand-in libraries of the analysed build (third_party/studio_compat)",
-      "reason": "The analysed build uses small replacements for cpp-httplib, OpenSSL and nlohmann-json. The deployed server uses the real Debian packages. A statement about code that includes library code holds only for the replacements. This also covers every object size above, the limit of 70000 bytes for headers, and the way the limit of 3 MiB for a body is enforced."
+      "subject": "programs that contain these files",
+      "reason": "CMakeLists.txt puts both files into the library intake. The server camera-api uses both. The test program economy-policy uses economy.cpp, and matchmaking-policy uses matchmaking.cpp. The assumptions cover the callers in these three programs. The other two test programs link the library but use neither file. camera-api never calls compute_hmac_sha256_hex, and what the test program passes to it is not listed as a limit."
     },
     {
       "subject": "HTTP clients (httplib::SSLServer in app/src/api.cpp)",
-      "reason": "The server listens on every address at port 8443. Everything in a request comes from the client, and identical requests can arrive in any number and order. The analysed build handles one request at a time, and every statement about this component assumes that. The deployed server asks for two worker threads, so two handlers can run at once, and a result says nothing about what they do to each other. The handlers share the statics that are set up on first use, the environment and the clock."
+      "reason": "The server listens on every address at port 8443. Everything in a request comes from the client, and identical requests can arrive in any number and order. A result says nothing about what two handlers do to each other when they run at once. They share the statics that are set up on first use, the environment and the clock."
     },
     {
       "subject": "the exception handler of the server (app/src/api.cpp)",
@@ -4023,17 +5620,53 @@
   "differences": [
     {
       "difference_id": "libraries",
-      "analysed": "Small replacements for cpp-httplib, OpenSSL and nlohmann-json from third_party/studio_compat.",
-      "deployed": "app/Dockerfile builds the server with the real Debian packages.",
+      "analysed": "Small replacements for cpp-httplib, OpenSSL and nlohmann-json from third_party/studio_compat. Their objects have other sizes and layouts. The HTTP server stops reading headers before 70000 bytes, enforces the limit of 3 MiB for a body itself, and starts every response with status 200.",
+      "deployed": "app/Dockerfile builds the server with the Debian 12 packages libcpp-httplib-dev, libssl-dev and nlohmann-json3-dev.",
+      "assumptions": [
+        "json-result",
+        "client-object",
+        "economy-reply",
+        "matchmaking-reply",
+        "response-object",
+        "json-request",
+        "optional-subject-inputs",
+        "integer-value",
+        "query-inputs",
+        "order-text-size",
+        "ticket-text-size",
+        "receipt-text-size",
+        "mac-message-size",
+        "webhook-body-size",
+        "webhook-header-size",
+        "request-memory",
+        "route-registration",
+        "economy-request",
+        "matchmaking-request",
+        "handler-response",
+        "handler-object",
+        "webhook-handler-object",
+        "handler-move-objects",
+        "handler-copy-objects",
+        "handler-end",
+        "route-economy-wallet",
+        "route-economy-entitlements",
+        "route-economy-checkout",
+        "route-economy-gift",
+        "route-economy-redeem-receipt",
+        "route-matchmaking-ticket",
+        "route-matchmaking-ticket-lookup",
+        "route-matchmaking-queue-stats",
+        "route-anticheat-heartbeat",
+        "route-webhooks"
+      ],
       "source_paths": [
         "third_party/studio_compat"
-      ],
-      "assumptions": []
+      ]
     },
     {
       "difference_id": "compiler",
-      "analysed": "Clang without optimization.",
-      "deployed": "app/Dockerfile builds the server with GCC and the Release setting.",
+      "analysed": "Clang 18 without optimisation on x86-64 Linux.",
+      "deployed": "app/Dockerfile builds the server on Debian 12 with GCC and the Release setting.",
       "assumptions": [],
       "source_paths": []
     },
@@ -4045,6 +5678,14 @@
         "model:one-thread"
       ],
       "source_paths": []
+    }
+  ],
+  "programs": [
+    {
+      "program_id": "camera-api",
+      "main_path": "app/src/api.cpp",
+      "callers_checked": true,
+      "function_ids": null
     }
   ]
 }

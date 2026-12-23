@@ -2088,5 +2088,13 @@
       ],
       "source_paths": []
     }
+  ],
+  "programs": [
+    {
+      "program_id": "camera-api",
+      "main_path": "app/src/api.cpp",
+      "callers_checked": true,
+      "function_ids": null
+    }
   ]
 }

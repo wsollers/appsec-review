@@ -177,6 +177,15 @@
           "assumption_ids": [
             "datagram-json"
           ]
+        },
+        {
+          "precondition_id": "reply-or-ping",
+          "statement": "payload is a JSON object, and the message is a reply or the health check.",
+          "lean_expr": "initialized(payload, 4) ∧ u32(payload) = 1 ∧ (128 ≤ opcode.toNat ∨ (opcode.toNat = 4 ∧ sequence.toNat = 1))",
+          "assumption_ids": [
+            "datagram-server-messages"
+          ],
+          "confirms_only": true
         }
       ]
     },
@@ -404,6 +413,15 @@
           ]
         },
         {
+          "precondition_id": "decoded-token",
+          "statement": "token contains no zero byte.",
+          "lean_expr": "terminated(ptr(token)) ∧ strlen(ptr(token)) = u64(token + 8)",
+          "assumption_ids": [
+            "ticket-decoded-text"
+          ],
+          "confirms_only": true
+        },
+        {
           "precondition_id": "memory",
           "statement": "Every request for memory succeeds.",
           "lean_expr": "allocations_succeed",
@@ -598,6 +616,15 @@
           "assumption_ids": [
             "digest-key-size"
           ]
+        },
+        {
+          "precondition_id": "long-key-or-test-text",
+          "statement": "input is longer than 64 bytes or is the text abc.",
+          "lean_expr": "65 ≤ u64(input + 8) ∨ (u64(input + 8) = 3 ∧ u16(ptr(input)) = 0x6261 ∧ u8(ptr(input) + 2) = 0x63)",
+          "assumption_ids": [
+            "digest-calls"
+          ],
+          "confirms_only": true
         },
         {
           "precondition_id": "memory",
@@ -974,6 +1001,27 @@
           "kind": "transitive_callers",
           "subject": "_ZN10studio_udp6sha256ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
           "sha256": "3241456cd31deaecd7ef6a89756e5444258a57b8729599585fa38d36221fcb0c"
+        }
+      ]
+    },
+    {
+      "assumption_id": "digest-calls",
+      "kind": "caller_obligation",
+      "statement": "input is longer than 64 bytes or is the text abc. hmac_sha256 hashes its key only when it is longer than one 64-byte block. The only other call is in the test program and passes abc.",
+      "guarantor": "caller",
+      "guarantor_detail": "hmac_sha256 and the main function of the test program",
+      "formal_role": "hypothesis",
+      "lean_expr": "65 ≤ u64(input + 8) ∨ (u64(input + 8) = 3 ∧ u16(ptr(input)) = 0x6261 ∧ u8(ptr(input) + 2) = 0x63)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_protocol.hpp: hmac_sha256",
+        "gameserver/src/udp_protocol_test.cpp: main, abc_digest"
+      ],
+      "describes": [
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp6sha256ERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEE",
+          "sha256": "bc8d736d335a803bd35febbda852cdf447ce844100fc2660e4576c4a4c917b75"
         }
       ]
     },
@@ -1481,6 +1529,27 @@
       ]
     },
     {
+      "assumption_id": "ticket-decoded-text",
+      "kind": "caller_obligation",
+      "statement": "token contains no zero byte. The JSON library of the analysed build builds every decoded string from zero-terminated text, so it ends at the first zero byte. The library that gameserver/Dockerfile installs can keep zero bytes. A failure that needs one therefore cannot happen in the analysed build.",
+      "guarantor": "caller",
+      "guarantor_detail": "StudioUdpServer::on_ticket_join, through the JSON library of the analysed build",
+      "formal_role": "hypothesis",
+      "lean_expr": "terminated(ptr(token)) ∧ strlen(ptr(token)) = u64(token + 8)",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: StudioUdpServer::on_ticket_join, token",
+        "third_party/studio_compat/nlohmann/json.hpp: parse_string_token"
+      ],
+      "describes": [
+        {
+          "kind": "transitive_callers",
+          "subject": "_ZN10studio_udp21verify_session_ticketERKNSt7__cxx1112basic_stringIcSt11char_traitsIcESaIcEEES7_lRNS_19SessionTicketClaimsE@gameserver/src/udp_server.cpp",
+          "sha256": "4a131a315363a0341b4705d21d2e24911659b797682cd7445f88bf7e5626cbbd"
+        }
+      ]
+    },
+    {
       "assumption_id": "datagram-result",
       "kind": "caller_obligation",
       "statement": "The returned vector is built in live, aligned storage that the compiler reserves in the caller for this one result.",
@@ -1524,6 +1593,27 @@
           "subject": "_ZN10studio_udp13pack_datagramEhjRKN8nlohmann4jsonE@gameserver/src/udp_protocol_test.cpp",
           "sha256": "8fa4243ee6c45e6919297fdf71be4728aa7759ca10a80b70e8bc9ff80a65ad30"
         },
+        {
+          "kind": "direct_callers",
+          "subject": "_ZN10studio_udp13pack_datagramEhjRKN8nlohmann4jsonE@gameserver/src/udp_server.cpp",
+          "sha256": "51b479f6a510e3040def3abd7b0472fbf6d2c28b5c0a7bd6e0fdcc0472dca14f"
+        }
+      ]
+    },
+    {
+      "assumption_id": "datagram-server-messages",
+      "kind": "caller_obligation",
+      "statement": "payload is a JSON object. opcode is at least 128, or it is 4 with the sequence number 1. handle_datagram sends only replies, whose opcode has the top bit set. run_ping sends the diagnostic request with sequence number 1. Both build the payload from a list of names and values, which makes it an object.",
+      "guarantor": "caller",
+      "guarantor_detail": "StudioUdpServer::handle_datagram and run_ping, the only callers of this version",
+      "formal_role": "hypothesis",
+      "lean_expr": "initialized(payload, 4) ∧ u32(payload) = 1 ∧ (128 ≤ opcode.toNat ∨ (opcode.toNat = 4 ∧ sequence.toNat = 1))",
+      "origin": "model",
+      "source_refs": [
+        "gameserver/src/udp_server.cpp: StudioUdpServer::handle_datagram, run_ping",
+        "gameserver/src/udp_protocol.hpp: kOpDiagConsole"
+      ],
+      "describes": [
         {
           "kind": "direct_callers",
           "subject": "_ZN10studio_udp13pack_datagramEhjRKN8nlohmann4jsonE@gameserver/src/udp_server.cpp",
@@ -1609,8 +1699,8 @@
       "reason": "The description of this function covers only a call that adds bytes at the end of a vector that already has room for them, as in sha256. If the room is missing, the function moves the content to a new block and frees the old one. That call is not covered, so no result can rest on it."
     },
     {
-      "subject": "the build that was analysed",
-      "reason": "The models come from an unoptimised debug build with Clang 18 for x86-64 Linux and the stand-in JSON library in third_party/studio_compat. gameserver/Dockerfile builds the server that is deployed on Ubuntu 20.04 with GCC, the Release setting and the nlohmann-json3-dev package. A result holds for the analysed build. It does not carry over by itself to the deployed one, whose compiler, optimisation, JSON library and object sizes differ."
+      "subject": "programs that contain this header",
+      "reason": "CMakeLists.txt builds udp_protocol.hpp into two programs, the server studio-udp-server and the test program udp-protocol. The assumptions cover the callers in both. The server never calls unpack_datagram, base64url_encode or hex_encode. For these three, and for the versions of pack_datagram and verify_session_ticket that exist only in the test program, what the test program passes is not listed as a limit."
     },
     {
       "subject": "memory limits of the deployed server",
@@ -1620,19 +1710,31 @@
   "differences": [
     {
       "difference_id": "json-library",
-      "analysed": "A small replacement for nlohmann-json from third_party/studio_compat.",
-      "deployed": "gameserver/Dockerfile builds the server with the real nlohmann-json package.",
+      "analysed": "A small replacement for nlohmann-json from third_party/studio_compat. Its values have other sizes and another layout, and its strings end at the first zero byte.",
+      "deployed": "gameserver/Dockerfile builds the server with the nlohmann-json3-dev package of Ubuntu 20.04.",
+      "assumptions": [
+        "datagram-frame-storage",
+        "datagram-server-messages",
+        "ticket-decoded-text"
+      ],
       "source_paths": [
         "third_party/studio_compat"
-      ],
-      "assumptions": []
+      ]
     },
     {
       "difference_id": "compiler",
-      "analysed": "Clang without optimization.",
-      "deployed": "gameserver/Dockerfile builds the server with GCC and -O2.",
+      "analysed": "Clang 18 without optimisation on x86-64 Linux.",
+      "deployed": "gameserver/Dockerfile builds the server on Ubuntu 20.04 with GCC, the Release setting and -O2.",
       "assumptions": [],
       "source_paths": []
+    }
+  ],
+  "programs": [
+    {
+      "program_id": "studio-udp-server",
+      "main_path": "gameserver/src/udp_server.cpp",
+      "callers_checked": true,
+      "function_ids": null
     }
   ]
 }
