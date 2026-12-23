@@ -437,9 +437,9 @@ REASONS: Mapping[UndecidedReason, ReasonText] = {
     _R.ASSUMPTION_NOT_SUPPORTED: ReasonText(
         "The check did not accept an assumption", "The checking agent did not find support for it in the source."),
     _R.ASSUMPTION_UNCONFIRMED: ReasonText(
-        "An exception may not end the program",
-        "A description leaves out exceptions because they end the program. Nothing shows this for every program that "
-        "has the code."),
+        "Nothing confirms a condition of the proof",
+        "The proof rests on something that is checked in the compiled code, such as that a function never returns or "
+        "that an exception ends the program. The check did not confirm it."),
     _R.OBJECT_STATE_ASSUMED: ReasonText(
         "The state of an object was assumed", "The component's own code decides it, so it has to be proved."),
     _R.INTERNAL_FACT_NOT_PROVED: ReasonText(
@@ -447,9 +447,9 @@ REASONS: Mapping[UndecidedReason, ReasonText] = {
     _R.CALLERS_NOT_COVERED: ReasonText(
         "Callers in a program were not looked at", "Another program contains the code, or the list of programs is missing."),
     _R.DESCRIPTION_CONTRADICTED: ReasonText(
-        "A real call contradicts a description",
+        "The code contradicts a description",
         "The proof rests on what a function outside the model is said to do. A recorded call of the real function did "
-        "something else."),
+        "something else, or its compiled code can return although it is said never to."),
     _R.DESCRIPTION_TESTS_MISSING: ReasonText(
         "The records of real calls are missing",
         "Real calls were checked against a description that the proof rests on, but the result is lost or can't be "

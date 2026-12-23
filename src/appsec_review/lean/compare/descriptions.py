@@ -20,6 +20,7 @@ from .judge import (
     Case,
     NotLinked,
     Run,
+    Unclear,
     call_difference,
     ended_itself,
     forbids_null,
@@ -207,7 +208,7 @@ def check_calls(native: Run, model: Run, case: Case) -> Iterator[tuple[int, int,
             try:
                 if call_difference(n, native, model, case):
                     return
-            except NotLinked:
+            except (NotLinked, Unclear):
                 return
         for text in mine.checks:
             number, result, *rest = text.split(" ", 2)

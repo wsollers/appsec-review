@@ -458,7 +458,7 @@ class BoundaryFunction:
     none only when the setting names a function that no model calls. ``bodies`` shows whose code they
     replace. ``said_to_end`` are those of the assumptions that include that it never returns, because
     the code declares it so or the models stop at its calls. ``contradicted`` says that a compiled
-    version can return all the same, so nothing may rest on them. ``unit`` is set only for a
+    version can return all the same. No refutation may rest on them unless ``never_returns`` is true. ``unit`` is set only for a
     function that is not exported: only code of that unit can call it, and nothing can take its place when
     the native code is linked. ``changed_variables`` are the variables of the models, without the constant ones,
     that the compiled versions can write, themselves or through what they call. Any other keeps its contents. They are
@@ -515,6 +515,23 @@ class BoundaryFunction:
     def in_target(self) -> bool:
         """Whether the assumption replaces code of the target itself."""
         return any(body.outside is None for body in self.bodies)
+
+    @property
+    def doubt(self) -> str | None:
+        """What speaks against the assumptions that say this function never returns, or None."""
+        if not self.said_to_end or self.never_returns:
+            return None
+        said = f"{', '.join(self.said_to_end)} {'says' if len(self.said_to_end) == 1 else 'say'}"
+        start = (f"Contradiction: {said} that {self.key} never returns, but its compiled code can return."
+                 if self.contradicted else f"Nothing confirms that {self.key} ends the program, as {said}.")
+        found = [(reason, body.source_path) for body in self.bodies for reason in body.reasons
+                 if reason.can_return or not self.contradicted]
+        places = [f"{reason.source_path or path}:{reason.line}" if reason.line else reason.source_path or path
+                  for reason, path in found]
+        text = [reason.detail + (f" ({place})" if place else "")
+                for (reason, _), place in zip(found, places, strict=True)]
+        more = [f"And {len(text) - 5} more reasons."] * (len(text) > 5)
+        return " ".join([start, *text[:5], *more])
 
 
 @dataclass(frozen=True, slots=True)
@@ -1068,7 +1085,7 @@ class Contradiction:
 
 @dataclass(frozen=True, slots=True)
 class DescriptionBasis:
-    """What was tested, in which code, and with what. A later round needs it to tell whether a contradiction still counts.
+    """What was tested, in which code, and with what. A later round needs it to tell which description a contradiction counts against.
 
     ``description_sha256`` covers only what a call can contradict: the function and the Lean text about it.
     ``code_sha256`` and ``environment_sha256`` are those of the correspondence record. Null is unknown.

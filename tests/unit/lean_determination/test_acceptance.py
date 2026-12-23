@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from collections.abc import Callable
 from dataclasses import replace
+from functools import cached_property
 import json
 from typing import Any
 
@@ -18,9 +19,16 @@ from appsec_review.lean.determination.acceptance import (
     undecided,
 )
 from appsec_review.lean.determination.claims import Claim
-from appsec_review.lean.determination.component import BuildDifference, FactKeepers, Precondition, Program
+from appsec_review.lean.determination.component import (
+    BuildDifference,
+    ComponentContract,
+    FactKeepers,
+    Precondition,
+    Program,
+)
 from appsec_review.lean.determination.dependencies import DecisionState
 from appsec_review.lean.determination.identity import Cost, SourceLocation
+from appsec_review.lean.determination.inventory import IncompleteUnit
 from appsec_review.lean.determination.proposition import FrozenProposition, Property
 from appsec_review.lean.determination.result import (
     DeterminationResult,
@@ -30,6 +38,7 @@ from appsec_review.lean.determination.result import (
 from appsec_review.lean.determination.searching import DefinitionSearch, NameUse, ProgramSearch
 from appsec_review.lean.determination.statement_check import index_checks, outside_answer_task
 from appsec_review.lean.determination.tracing import follow_claim, removal_evidence
+from appsec_review.lean.extract.manifest import one_thread
 from tests.unit.lean_determination.examples import (
     AUTHOR,
     CHECKER,
@@ -42,6 +51,7 @@ from tests.unit.lean_determination.examples import (
     claim,
     closed,
     confirmed,
+    ending,
     finished,
     freeze,
     function,
@@ -281,6 +291,47 @@ def test_a_function_without_agreement_with_the_native_code_refutes_nothing() -> 
         record, level=V.CorrespondenceLevel.NONE, reason="No native build.", native_build=None, tested=None)})
     assert check_determination(refuted(target, row, proposition, state=state), row, proposition, state) == (
         "function read_u16 has no correspondence evidence",)
+
+
+@pytest.mark.parametrize("settings, reason, said", [
+    (ending(), None, ""),
+    *((ending(kind), R.DESCRIPTION_CONTRADICTED if kind in (V.ReturnKind.RETURNS, V.ReturnKind.RUNS_OFF_END) 
+       else R.ASSUMPTION_UNCONFIRMED, f"Its code says {kind.value}. ({PATH}:305)") for kind in V.ReturnKind),
+    (ending(V.ReturnKind.UNKNOWN, V.ReturnKind.RETURNS), R.DESCRIPTION_CONTRADICTED,
+     "never returns, but its compiled code can return"),
+    (ending(V.ReturnKind.RETURNS, caller="serve", scope=("parse", "read_u16", "serve")), None, ""),
+], ids=["confirmed", *(kind.value for kind in V.ReturnKind), "unknown-and-returns", "not-called-here"])
+def test_nothing_is_refuted_on_never_returns_unless_the_compiled_code_confirms_it(
+        settings: dict[str, Any], reason: V.UndecidedReason | None, said: str) -> None:
+    target, row, proposition, state = case(Target(**settings))
+    found = [(item.reason, item.subject) for item in refutation_obstacles(row, proposition, state)]
+    assert found == ([] if reason is None else [(reason, "external:recv")])
+    assert all(said in item.text for item in refutation_obstacles(row, proposition, state))
+    assert bool(check_determination(refuted(target, row, proposition), row, proposition, state)) == bool(reason)
+    assert check_determination(confirmed(target, row, proposition), row, proposition, state) == ()
+
+
+class Alone(Target):
+    """A contract that asks nothing of whoever calls its functions."""
+
+    @cached_property
+    def contract(self) -> ComponentContract:
+        base = Target.contract.func(self)
+        return closed(replace(base, assumptions=(), functions=tuple(
+            replace(row, preconditions=()) for row in base.functions)))
+
+
+@pytest.mark.parametrize("missing", [(), (IncompleteUnit("src/other.cpp", "clang stopped with an error"),)],
+                         ids=["all-compiled", "one-file-missing"])
+def test_nothing_is_refuted_while_a_file_of_the_build_was_not_compiled(missing: tuple[IncompleteUnit, ...]) -> None:
+    """Even if the function asks nothing of its callers, a thread in the missing file could change its memory."""
+    bare = Alone(incomplete=missing)
+    target = replace(bare, generated=tuple(
+        (name, one_thread(name, name, bare.graph)) for name in ("parse", "read_u16")))
+    _, row, proposition, state = case(target)
+    assert [(item.reason, item.subject) for item in refutation_obstacles(row, proposition, state)] == [
+        (R.ASSUMPTION_NOT_SUPPORTED, "model:one-thread:parse")] * len(missing)
+    assert bool(check_determination(refuted(target, row, proposition), row, proposition, state)) == bool(missing)
 
 
 def test_a_refutation_says_what_was_proved_and_whose_duty_was_only_judged() -> None:
