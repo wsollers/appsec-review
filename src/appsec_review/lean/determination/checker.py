@@ -1,4 +1,5 @@
-"""Decide whether a Lean proof establishes a frozen statement: a claim's, or that of a fact about an object.
+"""Decide whether a Lean proof establishes a frozen statement: a claim's, that of a fact about an object, or
+that the descriptions of a library can all be true together.
 
 Compiling a proof runs whatever code its author put in it, so nothing that happens then counts as
 evidence: not an exit code, not printed text, not the compiled file. Evidence comes from three later
@@ -21,7 +22,7 @@ code, are other checks. No step waits for or asks a person.
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import Collection, Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from enum import StrEnum
@@ -138,20 +139,34 @@ class Refused(Exception):
 
 @dataclass(frozen=True, slots=True)
 class CompiledModel:
-    """``folder/out`` holds the compiled modules."""
+    """``folder/out`` holds the compiled modules. Without a manifest they are the support library alone."""
 
-    manifest: ModelManifest
+    manifest: ModelManifest | None
     folder: Path
 
 
 @dataclass(frozen=True, slots=True)
 class Question:
-    """A frozen statement compiled on its own, before any proof of it was looked at."""
+    """A frozen statement compiled on its own, before any proof of it was looked at.
 
-    proposition: FrozenProposition | FactStatement
+    A statement that is about no function is asked as it is.
+    """
+
+    proposition: FrozenProposition | FactStatement | LeanStatement
     model: CompiledModel
     folder: Path
     reference: bytes
+
+    @property
+    def statement(self) -> LeanStatement:
+        return self.proposition if isinstance(self.proposition, LeanStatement) else self.proposition.statement
+
+    @property
+    def sha256(self) -> str:
+        """What a proof is recorded for."""
+        if isinstance(self.proposition, LeanStatement):
+            return self.proposition.sha256_with(support_digest())
+        return self.proposition.ref.sha256
 
 
 @dataclass(frozen=True, slots=True)
@@ -405,10 +420,21 @@ class ProofChecker:
 
     def prepare(self, model: CompiledModel, proposition: FrozenProposition | FactStatement) -> Question:
         """Compile the frozen statement and confirm that both kernels can tell a proof of it from a fake."""
+        if model.manifest is None:
+            raise UnusableQuestion("the statement is about functions, and there is no model of them")
         about = [name_of(str(row.model_symbol)) for row in _check_model(model.manifest, proposition)]
-        statement = proposition.statement
+        self._compile_own_modules(model, proposition.statement)
+        return self._prepare(Question(proposition, model, _new_folder(self._work, "statement"), b""), about)
+
+    def prepare_alone(self, statement: LeanStatement) -> Question:
+        """The same for a statement that needs no model, only the support library and its own modules."""
+        _check_names(statement, support_modules())
+        model = CompiledModel(None, _new_folder(self._work, "support"))
         self._compile_own_modules(model, statement)
-        question = Question(proposition, model, _new_folder(self._work, "statement"), b"")
+        return self._prepare(Question(statement, model, _new_folder(self._work, "statement"), b""), ())
+
+    def _prepare(self, question: Question, about: Sequence[Name]) -> Question:
+        model, statement = question.model, question.statement
         # A rendered source repeats its imports. A command after them ends them, so it cannot add others.
         header = "".join(f"import {module}\n" for module in statement.imports)
         text = f"{header}\nset_option autoImplicit false\n\n{statement.source.removeprefix(header)}\n"
@@ -430,13 +456,13 @@ class ProofChecker:
         if set(bad.values()) != {"nonzero_exit"}:
             raise CheckerUnavailable(f"a kernel did not reject a false proof: {bad}")
         atomic_bytes(_new_folder(self._work, "record") / "prepare.json", canonical_json({
-            "proposition": plain(proposition.ref), "model": plain(model.manifest.ref),
-            "reference_sha256": _sha256(reference), "steps": work.steps}))
+            **_asked(model, question), "reference_sha256": _sha256(reference), "steps": work.steps}))
         return replace(question, reference=reference)
 
     def _compile_own_modules(self, model: CompiledModel, statement: LeanStatement) -> None:
         """They stay with the model for the next statement that needs them. Proofs can only read that folder."""
-        if not statement.modules:
+        wanted = {*(row.name for row in statement.modules), *(() if model.manifest else support_modules())}
+        if not wanted:
             return
         with self._adding:
             for row in statement.modules:
@@ -446,7 +472,7 @@ class ProofChecker:
             build = LeanBuild(self._runner, model.folder)
             build.add({row.name: row.source for row in statement.modules})
             try:
-                failed = build.compile(row.name for row in statement.modules)
+                failed = build.compile(wanted)
             except LeanBuildError as error:
                 raise CheckerUnavailable(str(error)) from error
             if failed:
@@ -466,7 +492,7 @@ class ProofChecker:
         model = about.model if isinstance(about, Question) else about
         listed = _listed(modules)
         log: dict[str, Any] = {
-            "model": plain(model.manifest.ref), "proposition": question and plain(question.proposition.ref),
+            **_asked(model, question),
             "proof_modules": [{"module": row.name, "sha256": row.sha256} for row in listed]}
         refused = None
         with self._begin() as work:
@@ -489,8 +515,8 @@ class ProofChecker:
         listed = _listed([ProofModule(PROOF_MODULE, proof)] if isinstance(proof, str) else proof)
         tool = self.tool
         log: dict[str, Any] = {
-            "proposition": plain(question.proposition.ref), "model": plain(question.model.manifest.ref),
-            "modules": plain(question.model.manifest.modules), "theorem": theorem,
+            **_asked(question.model, question), "theorem": theorem,
+            "modules": plain(question.model.manifest.modules if question.model.manifest else ()),
             "proof_modules": [{"module": row.name, "sha256": row.sha256} for row in listed],
             "checker": plain(tool), "reference_sha256": _sha256(question.reference),
         }
@@ -506,7 +532,7 @@ class ProofChecker:
                                         self._mounts(work, question.model, question, compiled))
                 log["export_sha256"] = _sha256(exported)
                 rewritten, axioms = examine(question.reference, exported,
-                                            name_of(question.proposition.statement.constant), name_of(theorem))
+                                            name_of(question.statement.constant), name_of(theorem))
                 log |= {"environment_sha256": _sha256(rewritten), "axioms": axioms}
                 _judge(self._replay(work, rewritten))
             except Refused as error:
@@ -516,8 +542,7 @@ class ProofChecker:
         path, digest = self._record("check", log, work, refused)
         if refused is not None:
             return ProofCheck(None, refused.refusal, refused.detail, path, digest, refused.module)
-        evidence = ProofEvidence(question.proposition.ref.sha256, theorem, parts, library, True, True, axioms, tool,
-                                 digest)
+        evidence = ProofEvidence(question.sha256, theorem, parts, library, True, True, axioms, tool, digest)
         return ProofCheck(evidence, None, "", path, digest)
 
     def fact_proof(self, statement: FactStatement, done: ProofCheck, satisfiability: SatisfiabilityCheck | None,
@@ -718,9 +743,19 @@ def _new_folder(parent: Path, name: str) -> Path:
     return folder
 
 
-def _support(manifest: ModelManifest) -> frozenset[str]:
+def _support(manifest: ModelManifest | None) -> frozenset[str]:
     """The support library's modules, or none when this is not the library the model was made with."""
-    return frozenset(support_modules() if manifest.support_library.sha256 == support_digest() else ())
+    same = manifest is None or manifest.support_library.sha256 == support_digest()
+    return frozenset(support_modules() if same else ())
+
+
+def _asked(model: CompiledModel, question: Question | None) -> dict[str, Any]:
+    """What a log says about the model and the statement."""
+    asked: object = None
+    if question is not None:
+        alone = isinstance(question.proposition, LeanStatement)
+        asked = question.sha256 if alone else question.proposition.ref
+    return {"model": plain(model.manifest and model.manifest.ref), "proposition": plain(asked)}
 
 
 def _check_model(manifest: ModelManifest, proposition: FrozenProposition | FactStatement) -> tuple[ModelFunction, ...]:
@@ -736,14 +771,17 @@ def _check_model(manifest: ModelManifest, proposition: FrozenProposition | FactS
     current = {row.function_id: row.model_sha256 for item in stated for row in manifest.closure(item)}
     if recorded != current or None in current.values() or set(proposition.model_functions) != current.keys():
         raise UnusableQuestion("the statement was frozen against different models")
-    statement = proposition.statement
-    modules = (*(row.module for row in manifest.modules), *support_modules())
-    taken = {PROOF_MODULE, PROOF_LIBRARY_ROOT, *(name.split(".")[0] for name in modules)}
+    _check_names(proposition.statement, (*(row.module for row in manifest.modules), *support_modules()))
+    return about
+
+
+def _check_names(statement: LeanStatement, others: Iterable[str]) -> None:
+    """Lean looks for a module in the first folder that has a package of its name."""
+    taken = {PROOF_MODULE, PROOF_LIBRARY_ROOT, *(name.split(".")[0] for name in others)}
     own = {row.name.split(".")[0] for row in statement.modules}
     root = statement.module.split(".")[0]
     if clash := sorted(own & taken | {root} & (taken | own)):
         raise UnusableQuestion(f"a module of the statement is under {clash[0]}, where Lean would look for another package")
-    return about
 
 
 def _judge(finished: Mapping[str, str]) -> None:
@@ -772,10 +810,10 @@ _IMPORT_RULE = ("A module of a proof may import only modules of the model, the s
 def _importable(model: CompiledModel, question: Question | None) -> frozenset[str]:
     """What a module of a proof may import, apart from earlier modules of that proof."""
     support = _support(model.manifest)
-    statement = question.proposition.statement if question is not None else None
-    return frozenset((*(row.module for row in model.manifest.modules), *support,
+    statement = question.statement if question is not None else None
+    return frozenset((*(row.module for row in (model.manifest.modules if model.manifest else ())), *support,
                       *(proof_library_modules() if support else ()),
-                      *((statement.module, *statement.imports) if statement is not None else ())))
+                      *((*statement.sources, *statement.imports) if statement is not None else ())))
 
 
 # Lean skips the first two between imports. A documentation comment ends them, so an import after one is an
@@ -807,7 +845,7 @@ def _imports(module: ProofModule) -> tuple[str, ...]:
 
 
 def _uses_statement(question: Question, reach: Collection[str]) -> bool:
-    return question.proposition.statement.module in reach
+    return question.statement.module in reach
 
 
 def _uses_library(reach: Collection[str]) -> bool:
