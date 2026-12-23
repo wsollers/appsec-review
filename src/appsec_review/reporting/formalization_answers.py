@@ -84,8 +84,9 @@ class Answer:
     listed for that place, and ``setup`` is the worst answer about what the run put in place itself, the
     answers it scripted for outside functions included, or yes if that was nothing. ``problems`` lists
     required evidence that is missing, checks left aside. ``judged_callers`` says that a refutation rests
-    on facts about the target's own callers that an agent judged and nothing proved. ``modelled`` says that
-    the finding got a Lean statement, or that a tool could compile the code its harness needs.
+    on facts about the target's own callers that an agent judged and nothing proved, and ``judged_threads``
+    the same about other threads. ``modelled`` says that the finding got a Lean statement, or that a tool
+    could compile the code its harness needs.
     """
 
     finding_id: str
@@ -102,6 +103,7 @@ class Answer:
     basis: DecisionBasis | None = None
     stale_check: bool = False
     judged_callers: bool = False
+    judged_threads: bool = False
     cost: Cost = Cost()
 
     @classmethod
@@ -122,6 +124,7 @@ class Answer:
             attempt=raw.get("attempt", 1), modelled=raw.get("modelled", True),
             basis=DecisionBasis(raw["basis"]) if raw.get("basis") else None,
             stale_check=raw.get("stale_check", False), judged_callers=raw.get("judged_callers", False),
+            judged_threads=raw.get("judged_threads", False),
             cost=Cost.from_mapping(raw["cost"], "answer.cost") if "cost" in raw else Cost(), **asked)
         if method == "sanitizers" and result.outcome == REFUTED:
             return replace(result, problems=(*result.problems, "sanitizers cannot show that a failure is impossible"))
@@ -160,7 +163,6 @@ _STARTED_AT = {ReproductionLevel.FUNCTION_HARNESS: "internal", ReproductionLevel
                ReproductionLevel.PROGRAM: "program"}
 _WORST_FIRST = (CheckAnswer.NO, CheckAnswer.CANNOT_TELL, None, CheckAnswer.YES)
 _BUILD = (ItemKind.MODEL, ItemKind.CORRESPONDENCE)
-_ABOUT_CALLERS = (AssumptionKind.CALLER_OBLIGATION, AssumptionKind.CONCURRENCY)
 _NOT_YES = "the independent check of "
 _NOT_SUPPORTED = "which the independent check did not support"
 
@@ -237,6 +239,8 @@ def _answer(bundle: RoundBundle, result: DeterminationResult, proposition: Froze
              if use.subject is CheckSubject.LEAN_STATEMENT and use.record == row.ref]
     native = result.counterexample.native if result.counterexample else None
     known = assumption_index(bundle.contract, bundle.manifest)
+    judged = {known[use.assumption_id].kind for use in result.judged
+              if use.assumption_id in known} if result.outcome is Outcome.REFUTED else set()
     return Answer(
         result.claim.id, result.outcome.value,
         result.undecided_reason.value if result.undecided_reason else None, problems,
@@ -249,8 +253,7 @@ def _answer(bundle: RoundBundle, result: DeterminationResult, proposition: Froze
                       *said[CheckSubject.OUTSIDE_ANSWER].values()), CheckAnswer.YES)
         if native else None, attempt=max(tries, default=1),
         modelled=proposition is not None, basis=result.basis, stale_check=stale,
-        judged_callers=result.outcome is Outcome.REFUTED and any(
-            known[use.assumption_id].kind in _ABOUT_CALLERS for use in result.judged if use.assumption_id in known),
+        judged_callers=AssumptionKind.CALLER_OBLIGATION in judged, judged_threads=AssumptionKind.CONCURRENCY in judged,
         cost=cost)
 
 
