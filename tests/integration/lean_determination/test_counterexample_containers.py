@@ -105,7 +105,8 @@ def items(tmp_path: Path) -> Question:
     return replace(question(tmp_path / "records", other=IR), comparer=comparer)
 
 
-def about(asked: Question, need: str, limit: str = "", said: Property = NO_UB) -> Question:
+def about(asked: Question, need: str, limit: str = "", said: Property = NO_UB, *,
+          parameters: tuple[tuple[str, str, str], ...] = ROW, result: str = "BitVec 8") -> Question:
     """The question with a rendered statement: ``said`` is true when ``need`` holds.
 
     ``limit`` is what else the contract says about an input that confirms a finding.
@@ -114,8 +115,8 @@ def about(asked: Question, need: str, limit: str = "", said: Property = NO_UB) -
     model = library.entry(asked.key)
     held = tuple(ModelVariable(row.name, row.symbol, "unsigned int", row.size, row.constant)
                  for row in library.state(asked.key).values())
-    scene = Scene.of(need, *([limit] if limit else []), parameters=(*((FUEL,) if model.needs_fuel else ()), *ROW),
-                     result="BitVec 8", model=model.name, variables=held)
+    scene = Scene.of(need, *([limit] if limit else []), parameters=(*((FUEL,) if model.needs_fuel else ()), *parameters),
+                     result=result, model=model.name, variables=held)
     parse = scene.contract.function("parse")
     assert parse is not None
     needs = tuple(replace(row, confirms_only=row.lean_expr == limit) for row in parse.preconditions)
@@ -253,6 +254,28 @@ def test_a_sufficient_bound_holds_and_fails_on_a_variant(item: Question) -> None
 
     seeded = sensitivity(asked, FEW)
     assert seeded.check is not None, [(a.edit.what, a.result) for a in seeded.attempts]
+
+
+def test_a_missing_bound_after_a_call_through_a_pointer_is_confirmed(tmp_path: Path) -> None:
+    """The call needs the form of the model that knows where ``call`` leads. ``mark`` has bytes that no member uses."""
+    text = SOURCE.replace("char item(const char *row, unsigned n)", "struct mark { _Bool on; int at; }; void hook(void) {} "
+                          "struct mark item(const char *row, unsigned n, void (*call)(void), struct mark mark)", 1).replace(
+        "  return row[n];", "  (call ? call : hook)(); if (mark.on) mark.at = row[n]; return mark;", 1).replace(
+        "return item(row, n);", "return item(row, n, hook, (struct mark){1, 0}).at;", 1)
+    assert text.count("mark.at = row[n]") == text.count("hook, (struct") == text.count("struct mark item(") == 1
+    comparer = compile_and_model(tmp_path, {UNIT: text}, (UNIT, ()))
+    asked = replace(question(tmp_path / "records"), comparer=comparer)
+    parameters = (*ROW, ("call", "void (*)(void)", "Ptr"), ("mark", "struct mark", "BitVec 64"))
+    assert comparer.library.entry(asked.key).name != comparer.library.module(asked.key).name
+    asked = about(asked, "plain(row, n.toNat)", parameters=parameters, result="BitVec 64")
+    # A contract cannot name the type of such a structure yet.
+    statement = asked.proposition.statement
+    statement = replace(statement, source=statement.source.replace("BitVec 64", "CxxModel.Held 8"))
+    result = search(replace(asked, proposition=replace(asked.proposition, statement=statement)), FEW)
+    example = result.counterexample
+    assert not result.reason and not result.disagreements and result.as_claimed and example is not None, result
+    given = {row.name: row.value for row in example.inputs}
+    assert given["call"] in ("function hook", "null") and given["mark"].startswith("bytes 01 ")
 
 
 def test_a_loop_that_ends_goes_on_in_a_variant(tmp_path: Path) -> None:

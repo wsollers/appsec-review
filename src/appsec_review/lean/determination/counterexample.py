@@ -38,8 +38,10 @@ from appsec_review.lean.compare.run import ALLOCATION_LIMIT_MB, Comparer, Compar
 from appsec_review.lean.compare.variables import places
 from appsec_review.lean.extract.capture import Capture, CaptureError, CompileUnit, capture
 from appsec_review.lean.extract.debuginfo import pointee, sizeof, strip
+from appsec_review.lean.extract.held import Registers
 from appsec_review.lean.extract.library import Key, LeanBuild, LeanBuildError, Library, support_digest
 from appsec_review.lean.extract.llir import Function, IRSyntaxError, Module
+from appsec_review.lean.extract.manifest import model_digest
 from appsec_review.lean.extract.translate import Project, Refused, Translated
 from appsec_review.lean.left_files import is_regular, left_file_sha256
 
@@ -332,17 +334,21 @@ def unreceived(statement: LeanStatement, space: str, translated: Translated) -> 
 
 
 def driver(statement: LeanStatement, space: str, translated: Translated, imports: Mapping[str, str], fuel: int,
-           limited: bool = False) -> str:
+           limited: bool = False, registers: Registers = Registers(), outside: bool = False) -> str:  # noqa: B008
     """A Lean program that evaluates the definitions in a statement's namespace on the cases of a file.
 
     ``imports`` are the model's modules by name. A variable they use holds what the case says, and
     zeros if the case does not have it. ``errno`` starts as zero.
-    ``limited`` says that the statement's file also defines ``Limits``.
+    ``limited`` says that the statement's file also defines ``Limits``. ``outside`` says that the model
+    takes the behaviour of functions outside it. It gets none, so a run that calls one has no answer.
     """
     names, args = [], []
     for i, (_, ty) in enumerate(translated.program.params):
-        names.append(f".ptr x{i}" if ty == "p" else f".int _ x{i}")
-        args.append(f"x{i}" if ty == "p" else f"(BitVec.getLsbD x{i} 0)" if ty == "b"
+        held = registers.params[i] if ty[0] == "h" else None
+        names.append(f".ptr x{i}" if ty == "p" else f".fp {ty[1:]} x{i}" if ty[0] == "f"
+                     else f".held x{i}" if held else f".int _ x{i}")
+        args.append(f"x{i}" if ty[0] in "pf" else f"(BitVec.getLsbD x{i} 0)" if ty == "b"
+                    else f"(Held.ofBytes {held.size} [{', '.join(map(str, held.ranges))}] x{i})" if held
                     else f"(BitVec.setWidth {ty[1:]} x{i})")
     for i, _ in enumerate(unreceived(statement, space, translated), len(args)):
         names.append(f".ptr x{i}")
@@ -352,12 +358,14 @@ def driver(statement: LeanStatement, space: str, translated: Translated, imports
     shown = []
     for k, ty in enumerate(parts):
         v = "r" if len(parts) == 1 else f"r.{k + 1}"
-        shown.append(f".ptr {v}" if ty == "p" else f".int 1 (b2i 1 {v})" if ty == "b" else f".int {ty[1:]} {v}")
+        shown.append(f".ptr {v}" if ty == "p" else f".int 1 (b2i 1 {v})" if ty == "b"
+                     else f".fp {ty[1:]} {v}" if ty[0] == "f" else f".held {v}.bytes.toList" if ty[0] == "h"
+                     else f".int {ty[1:]} {v}")
     modules = sorted(set(imports))
     zeroed = [f"{m}.state.map Storage.zeroed" for m in modules if "\ndef state : " in imports[m]]
     if f'"{ERRNO}"' in statement.source:
         zeroed.append(f"({ERRNO_STORAGE} : List Storage).map Storage.zeroed")
-    on = " ".join(["mem", *args])
+    on, ran = " ".join(["mem", *args]), f"{'Ext.none ' if outside else ''}{fuel}"
     return "\n".join([
         "import Counterexample", *(f"import {m}" for m in sorted({*modules, statement.module})), "",
         "open CxxModel", "",
@@ -365,10 +373,10 @@ def driver(statement: LeanStatement, space: str, translated: Translated, imports
         f"  | [{', '.join(names)}] => some {{",
         f"      allowed := decide ({space}.Allowed {on})",
         *([f"      within := some (decide ({space}.Limits {on}))"] if limited else []),
-        f"      holds := decide ({space}.Holds {fuel} {on})",
-        f"      occurs := (List.range {space}.situations).map fun k => decide ({space}.Occurs k {fuel} {on})",
+        f"      holds := decide ({space}.Holds {ran} {on})",
+        f"      occurs := (List.range {space}.situations).map fun k => decide ({space}.Occurs k {ran} {on})",
         f"      outcome := Counterexample.showResult (fun {'r' if parts else '_'} => [{', '.join(shown)}])",
-        f"        ({space}.outcome {fuel} {on}) }}",
+        f"        ({space}.outcome {ran} {on}) }}",
         "  | _ => none", "",
         "def constants : List (String × Block) :=",
         "  " + (" ++ ".join([*(f"{m}.globals" for m in modules), *zeroed]) or "[]"), "",
@@ -415,7 +423,7 @@ class NotRun(Exception):
 def models(library: Library, keys: Iterable[Key]) -> dict[str, str]:
     """The Lean modules of some functions and of all they call. A function without a model adds none."""
     modeled = [key for key in keys if isinstance(library.translated(key), Translated)]
-    return {m.name: m.text for key in modeled for m in (library.module(k) for k in library.closure(key))}
+    return {name: text for key in modeled for name, text in library.texts(key).items()}
 
 
 def evaluate(comparer: Comparer, start: Entry, cases: Mapping[str, Input],
@@ -439,7 +447,8 @@ def evaluate(comparer: Comparer, start: Entry, cases: Mapping[str, Input],
     assert isinstance(translated, Translated)
     fuel = rounds or step_limit(library, start.key)
     (build.folder / "CounterexampleDriver.lean").write_text(
-        driver(statement, start.space, translated, closure, fuel, limited))
+        driver(statement, start.space, translated, closure, fuel, limited, library.project.registers(*start.key),
+               library.entry(start.key).needs_ext))
     rows = [case.line(cid, 0) for cid, case in cases.items()]
     half = (len(rows) + 1) // 2
     commands, files = [], []
@@ -677,7 +686,7 @@ def fitted(case: Input, near: Sequence[Sequence[int]], module: Module, rows: Seq
             continue
         if kind == "i" and _any_value(module, row.type):
             args[n] = ("i", one(values) % (1 << 8 * sizeof(module, row.type)), 0)
-        if kind != "p" or buffers[x].links:
+        if kind != "p" or isinstance(x, str) or buffers[x].links:
             continue
         inside = pointee(module, row.type)
         if inside is not None and not _any_value(module, inside):
@@ -708,8 +717,8 @@ def with_object(case: Input, rng: random.Random) -> Input:
         return replace(case, args=[*case.args, ("p", to, rng.randrange(len(case.buffers[to].data)) & ~7)])
     at = min(places(case).values(), default=len(case.buffers))  # Variables stay behind all other buffers.
 
-    def moved(b: int) -> int:
-        return b + (b >= at)
+    def moved(b: int | str) -> int | str:
+        return b if isinstance(b, str) else b + (b >= at)
 
     size = 8 * rng.randint(1, 32)
     buffers = [replace(b, links={k: (moved(to), off) for k, (to, off) in b.links.items()}) for b in case.buffers]
@@ -739,13 +748,23 @@ def planned(comparer: Comparer, start: Entry, count: int, seed: int) -> Any:
     return replace(plan, cases=[aimed(case, n) for n, case in enumerate(plan.cases)])
 
 
+def _bytes(raw: Iterable[int | None]) -> str:
+    return "bytes " + " ".join("??" if x is None else f"{x:02x}" for x in raw)
+
+
+def _named(target: str) -> str:
+    """What a pointer that leads to no buffer of the case points to, in words."""
+    kind, _, name = target.partition(":")
+    return f"{'function' if kind == 'f' else 'constant'} {name}"
+
+
 def _contents(buffer: Buffer) -> str:
     """What a variable holds before the call. The whole case has the contents of a large one."""
     if len(buffer.data) > 32:
         return f"{len(buffer.data)} bytes"
-    held = "bytes " + " ".join("??" if x is None else f"{x:02x}" for x in buffer.data)
-    return held + "".join(f", from byte {at} the address of byte {off} of buffer {to}"
-                          for at, (to, off) in sorted(buffer.links.items()))
+    return _bytes(buffer.data) + "".join(
+        f", from byte {at} the address of byte {off} of {_named(to) if isinstance(to, str) else f'buffer {to}'}"
+        for at, (to, off) in sorted(buffer.links.items()))
 
 
 @dataclass
@@ -796,6 +815,16 @@ class _Asked:
     def locate(self, site: tuple[str, int]) -> tuple[str, int] | None:
         return self.comparer.locate([self.plan])(site)
 
+    def value(self, case: Input, variables: Mapping[int, str], kind: str, x: int | str, y: int) -> str:
+        if kind == "p":
+            if isinstance(x, str):
+                return f"byte {y} of {_named(x)}" if y else _named(x)
+            block = f"variable {variables[x]}" if x in variables else f"buffer {x}"
+            return f"byte {y} of {block}, which has {len(case.buffers[x].data)} bytes"
+        if isinstance(x, str):  # a structure in a register
+            return _bytes(None if x[k] == "?" else int(x[k:k + 2], 16) for k in range(0, len(x), 2))
+        return "null" if kind == "n" else f"{x:#x}, the bits of a {y}-bit floating-point number" if kind == "f" else f"{x:#x}"
+
     def values(self, cid: str, prefix: str = "") -> tuple[NamedValue, ...]:
         """The arguments by name, and the whole case in the form the drivers read."""
         case, project = self.case(cid), self.comparer.library.project
@@ -808,10 +837,7 @@ class _Asked:
         variables = {number: kind[2:] for kind, number in places(case).items()}
         out = []
         for name, (kind, x, y) in zip(names, case.args, strict=True):
-            block = f"variable {variables[x]}" if x in variables else f"buffer {x}"
-            value = "null" if kind == "n" else f"{x:#x}" if kind == "i" else (
-                f"byte {y} of {block}, which has {len(case.buffers[x].data)} bytes")
-            out.append(NamedValue(f"{prefix}{name}"[:200], value))
+            out.append(NamedValue(f"{prefix}{name}"[:200], self.value(case, variables, kind, x, y)))
         if variables:
             held = "; ".join(f"{name} = {_contents(case.buffers[n])}" for n, name in sorted(variables.items()))
             out.append(NamedValue(f"{prefix}variables", held if len(held) <= 4000 else f"{held[:4000]} ..."))
@@ -832,7 +858,7 @@ class _Asked:
         first = {"function": self.start.function_id, "unit": self.start.key[0], "symbol": self.start.key[1],
                  "proposition": proposition_sha256,
                  "statement": sha256(self.start.statement.source.encode()).hexdigest(),
-                 "model": model_digest(self.comparer.library, self.start.key), **about}
+                 "model": model_digest(self.comparer.library, self.start.key, support_digest()), **about}
         rows = [first, *(self.row(cid) for cid in self.answers)]
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("".join(json.dumps(row, sort_keys=True) + "\n" for row in rows))
@@ -886,9 +912,11 @@ class _Runs(_Asked):
     def context(self, cid: str) -> Case:
         case = self.case(cid)
         private = frozenset(n for n, b in enumerate(case.buffers) if b.private)
-        variables, plans = places(case), [self.plan]
-        return Case(len(case.buffers) - len(variables), private, self.comparer.library.replaced(self.start.key),
-                    self.locate, variables, self.comparer.unwatched(plans), self.comparer.prints(plans))
+        variables, plans, library = places(case), [self.plan], self.comparer.library
+        result = library.project.registers(*self.start.key).result
+        used = frozenset(k for at, size in (result.ranges if result else ()) for k in range(at, at + size))
+        return Case(len(case.buffers) - len(variables), private, library.replaced(self.start.key), self.locate,
+                    variables, self.comparer.unwatched(plans), self.comparer.prints(plans), used)
 
     def use(self, site: tuple[str, int]) -> frozenset[ModelErrorKind]:
         """How the code uses an element address that the model blames."""
@@ -991,15 +1019,6 @@ def native_files(folder: Path) -> tuple[Path, ...]:
 
 def _digest(file: Path) -> str:
     return left_file_sha256(file)
-
-
-def model_digest(library: Library, key: Key) -> str:
-    """A digest of a function's model, everything it calls and the support library."""
-    modules = [library.module(k) for k in library.closure(key)]
-    h = sha256(support_digest().encode())
-    for m in sorted(modules, key=lambda m: m.name):
-        h.update(f"\0{m.name}\0{m.text}".encode())
-    return h.hexdigest()
 
 
 def search(question: Question, budget: Budget = Budget()) -> SearchResult:  # noqa: B008
@@ -1288,7 +1307,7 @@ def edited(question: Question, edit: Edit, folder: Path) -> Comparer:
     except (CaptureError, IRSyntaxError) as e:
         raise NotRun("did not compile", str(e)[:1500]) from e
     build = LeanBuild(comparer.build.runner, comparer.build.folder.with_name(comparer.build.folder.name + "-variants"))
-    return Comparer(Library(project, library.canonical),
+    return Comparer(Library(project, library.canonical, given=library.given),
                     Capture(old.source_root, new.compilers, {**old.units, **new.units}, new.mounts),
                     comparer.executor, build, folder)
 
@@ -1317,8 +1336,8 @@ def attempt(question: Question, edit: Edit, comparer: Comparer, original: Iterab
         translated = comparer.library.translated(key)
         if isinstance(translated, Refused):
             raise NotRun("not modeled", translated.reasons[0].construct)
-        digest = model_digest(comparer.library, key)
-        if digest == model_digest(library, key):
+        digest = model_digest(comparer.library, key, support_digest())
+        if digest == model_digest(library, key, support_digest()):
             return Attempt(edit, "same model", version=version), None
         runs = _Runs(comparer, question.start, question=question, root=comparer.work / "edited",
                      rounds=ENDLESS_ROUNDS if question.endless else None)

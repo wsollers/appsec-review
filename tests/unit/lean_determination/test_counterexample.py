@@ -119,6 +119,40 @@ SKIP = IR.replace("  %idxprom = zext i32 %n to i64", "  %s = load i32, ptr @skip
 #: The model of the source with ``peer(row, n)`` as the index. No unit defines ``peer``.
 PEER = IR.replace("  %idxprom = zext i32 %n to i64", "  %m = call i32 @peer(ptr noundef %row, i32 noundef %n), !dbg !20\n"
                   "  %idxprom = zext i32 %m to i64", 1).replace("!llvm.dbg.cu", "declare i32 @peer(ptr, i32)\n\n!llvm.dbg.cu", 1)
+#: ``item(row, n, then, scale, mark)``, which first calls ``then``, or ``outer`` if ``n`` is 77.
+#: No unit defines ``outer``. A ``mark`` is ``bool on; int at;`` in a register.
+CARRIES = IR.replace("i32 noundef %n) !dbg !10 {\nentry:\n", "i32 noundef %n, ptr noundef %then, double noundef %scale, "
+                     "i64 %mark.coerce) !dbg !10 {\nentry:\n  %mark = alloca { i8, i32 }, align 4\n"
+                     "  store i64 %mark.coerce, ptr %mark, align 4, !dbg !20\n"
+                     "  call void @llvm.dbg.declare(metadata ptr %mark, metadata !43, metadata !DIExpression()), !dbg !20\n"
+                     "  %other = icmp eq i32 %n, 77, !dbg !20\n  %which = select i1 %other, ptr @outer, ptr %then, !dbg !20\n"
+                     "  call void %which(), !dbg !20\n", 1).replace(
+    "call signext i8 @item(ptr noundef %row, i32 noundef %n)", "add i8 0, 0").replace("line: 1, type: !12", "line: 1, type: !30").replace(
+    "define", "declare void @outer()\n"
+    "declare void @llvm.dbg.declare(metadata, metadata, metadata)\n"
+    "define dso_local void @hook() !dbg !41 {\n  ret void, !dbg !42\n}\n\ndefine", 1) + """
+!30 = !DISubroutineType(types: !31)
+!31 = !{!14, !15, !17, !32, !39, !35}
+!32 = !DIDerivedType(tag: DW_TAG_pointer_type, baseType: !33, size: 64)
+!33 = !DISubroutineType(types: !34)
+!34 = !{null}
+!35 = !DICompositeType(tag: DW_TAG_structure_type, name: "mark", file: !1, line: 1, size: 64, elements: !36)
+!36 = !{!37, !38}
+!37 = !DIDerivedType(tag: DW_TAG_member, name: "on", scope: !35, file: !1, line: 1, baseType: !40, size: 8)
+!38 = !DIDerivedType(tag: DW_TAG_member, name: "at", scope: !35, file: !1, line: 1, baseType: !17, size: 32, offset: 32)
+!39 = !DIBasicType(name: "double", size: 64, encoding: DW_ATE_float)
+!40 = !DIBasicType(name: "bool", size: 8, encoding: DW_ATE_boolean)
+!41 = distinct !DISubprogram(name: "hook", scope: !1, file: !1, line: 9, type: !33, scopeLine: 9, spFlags: DISPFlagDefinition, unit: !0)
+!42 = !DILocation(line: 9, column: 1, scope: !41)
+!43 = !DILocalVariable(name: "mark", arg: 5, scope: !10, file: !1, line: 1, type: !35)
+"""
+#: ``item(row, n)`` returns such a ``mark``.
+MARKED = IR.replace("signext i8 @item", "i64 @item", 1).replace(
+    "  ret i8 %0", "  %mark = alloca { i8, i32 }, align 4\n  store i8 %0, ptr %mark, align 4, !dbg !20\n"
+    "  %held = load i64, ptr %mark, align 4, !dbg !20\n  ret i64 %held", 1).replace(
+    "%call = call signext i8 @item(ptr noundef %row, i32 noundef %n)", "%call = add i8 0, 0").replace(
+        "line: 1, type: !12", "line: 1, type: !30") + "\n".join(
+            ["!30 = !DISubroutineType(types: !31)", "!31 = !{!35, !15, !17}", *re.findall(r"^!3[5-8].*|^!40.*", CARRIES, re.M)]) + "\n"
 STATEMENT = LeanStatement("Determination.T", "Determination.T.statement", ("CxxModel", "Model.row"), "-- the statement")
 
 Words = tuple[int, int]  # bytes in the buffer after the pointer, and n
@@ -189,7 +223,7 @@ class Build:
         driver = (self.folder / "CounterexampleDriver.lean").read_text()
         used = [name for name in re.findall(r"^import (Model\S+)", driver, re.M)]
         entered = any("last" in name for name in used)
-        module = next(name for name in used if "last" not in name)
+        module = next(name for name in used if "last" not in name and name in self.runner.sites)
         far = "1024" in self.texts[module]
         allowed, holds, outcome = self.runner.lean(far, room, n)
         within = f"{self.runner.within(n):d}" if ".Limits " in driver else ""
@@ -429,6 +463,47 @@ def test_the_inputs_say_what_the_variables_held(tmp_path: Path) -> None:
     given = {v.name: v.value for v in example.inputs}
     held = re.search(r" g:skip 4 4 (\w{8}) ", given["case"])
     assert held is not None and given["variables"] == f"skip = bytes {bytes.fromhex(held[1]).hex(' ')}"
+
+
+def test_a_call_through_a_pointer_runs_the_form_of_the_model_that_knows_where_it_leads(tmp_path: Path) -> None:
+    asked = question(tmp_path, ir=CARRIES)
+    example = search(asked, FEW).counterexample
+    assert example is not None
+    library, build = asked.comparer.library, asked.comparer.build
+    entry, driver = library.entry(asked.key), (build.folder / "CounterexampleDriver.lean").read_text()
+    assert entry.needs_ext and entry.name != library.module(asked.key).name
+    assert f"\nimport {entry.name}\n" in driver and entry.name in build.texts
+    # ``outer`` has no description, so a run that calls it has no answer.
+    assert re.search(r"\.Holds Ext\.none \d+ mem x0", driver) and re.search(r"\.outcome Ext\.none \d+ mem x0", driver)
+    assert re.search(r"\.Allowed mem x0", driver)
+
+    assert "| [.ptr x0, .int _ x1, .ptr x2, .fp 64 x3, .held x4] =>" in driver
+    assert "x2 x3 (Held.ofBytes 8 [(0, 1), (4, 4)] x4))" in driver
+    given = {row.name: row.value for row in example.inputs}
+    assert given["then"] in ("function hook", "null")
+    assert re.fullmatch(r"bytes (?:0[01]|\?\?) \?\? \?\? \?\?(?: (?:\w\w|\?\?)){4}", given["mark"])
+    assert re.fullmatch(r"0x[0-9a-f]+, the bits of a 64-bit floating-point number", given["scale"])
+
+
+@pytest.mark.parametrize(("native_bytes", "same"), (("01be00be05000000", True), ("0100000006000000", False)),
+                         ids=("unused", "used"))
+def test_only_the_used_bytes_of_a_returned_structure_count(tmp_path: Path, native_bytes: str, same: bool) -> None:
+    result = search(question(tmp_path, ir=MARKED, lean=lambda *_: (True, True, "ok h 01??????05000000"),
+                             native=lambda *_: Run("ok", values=[("h", native_bytes)])), FEW)
+    assert not result.reason
+    assert bool(result.disagreements) != same
+    assert ".held r.bytes.toList" in (tmp_path / "lean/CounterexampleDriver.lean").read_text()
+
+
+def test_pointers_out_of_the_case_are_named_and_never_moved() -> None:
+    table = Buffer("m", 8, [0] * 8, {0: ("g:_ZTV5shape", 16)})
+    assert C._contents(table).endswith(", from byte 0 the address of byte 16 of constant _ZTV5shape")
+    case = Input([table], [("p", "f:hook", 0), ("p", 0, 0), ("h", "01??", 0)])
+    for n in range(20):
+        new = C.with_object(case, C.random.Random(n))
+        assert new.args[:3] == case.args and new.buffers[0].links == table.links
+        kept = C.fitted(case, [[3, 9]], None, (), C.random.Random(n))  # type: ignore[arg-type]
+        assert (kept.args[0], kept.args[2]) == (case.args[0], case.args[2])
 
 
 def test_a_wrong_model_shows_when_native_code_matches_none_of_the_tried_open_results(tmp_path: Path) -> None:
@@ -866,7 +941,19 @@ def test_a_variant_that_fails_natively_runs_the_same_statement(tmp_path: Path, c
     before = asked.comparer.build.texts
     assert builds[-1].texts["Determination.T"] == before["Determination.T"]
     assert set(builds[-1].texts) == set(before)
-    assert check.variant_model_sha256 != C.model_digest(asked.comparer.library, asked.key)
+    assert check.variant_model_sha256 != C.model_digest(asked.comparer.library, asked.key, C.support_digest())
+
+
+def test_the_pointers_of_a_variant_lead_to_the_same_functions(tmp_path: Path, compiled: Any) -> None:
+    far = FAR[FAR.index("  %far"):FAR.index("  %arrayidx")]
+    near = IR[IR.index("  %idxprom"):IR.index("  %arrayidx")]
+    builds = compiled(CARRIES.replace(near, far, 1))
+    asked = question(tmp_path, ir=CARRIES, lean=careful, native=lambda *_: OVERREAD)
+    asked.comparer.library = replace(asked.comparer.library, given=lambda _: ["hook"], tables={}, closed={})
+    closed = asked.comparer.library.entry(asked.key)
+    assert '("hook", ' in closed.text
+    assert sensitivity(asked, FEW).check is not None
+    assert builds[-1].texts[closed.name] == closed.text
 
 
 @pytest.mark.parametrize(("ir", "settings", "why"), (
@@ -972,7 +1059,7 @@ def test_each_compiled_version_needs_a_variant_that_fails(tmp_path: Path, compil
     for check, one in zip((varied.check, row.sensitivity), asked.versions, strict=True):
         assert check is not None and check.native is not None and check.statement_fails
         assert {check.log_sha256, check.native.binary_sha256, check.native.log_sha256} <= logs
-        assert check.variant_model_sha256 != C.model_digest(asked.comparer.library, one.key)
+        assert check.variant_model_sha256 != C.model_digest(asked.comparer.library, one.key, C.support_digest())
     assert {build.texts["Determination.T"] for build in builds} == {STATEMENT.source}
 
 

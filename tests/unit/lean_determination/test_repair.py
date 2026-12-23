@@ -77,13 +77,22 @@ entry:
 !71 = !{!72}
 !72 = !DITemplateTypeParameter(name: "_Tp", type: !16)
 """
+#: The same with ``void (*text)()`` and with ``void (*tag)()`` and a pointer to a virtual table in the frame.
+HOOKED = IR.replace("!34 = !DIDerivedType(tag: DW_TAG_const_type, baseType: !15)", "!34 = !DISubroutineType(types: !35)\n!35 = !{null}").replace(
+    "baseType: !52, size: 64, offset: 512", "baseType: !31, size: 64, offset: 512").replace(
+    'name: "name", scope: !40', 'name: "_vptr$frame", scope: !40').replace("elements: !41)", 'elements: !41, identifier: "_ZTS5frame")').replace(
+    "define", "@_ZTV5frame = dso_local constant { [3 x ptr] } { [3 x ptr] [ptr null, ptr null, ptr @hook] }, align 8\n"
+    "define dso_local void @hook() !dbg !11 {\n  ret void, !dbg !21\n}\n\ndefine", 1) + """
+!11 = distinct !DISubprogram(name: "hook", scope: !1, file: !1, line: 5, type: !34, scopeLine: 5, spFlags: DISPFlagDefinition, unit: !0)
+!21 = !DILocation(line: 5, column: 1, scope: !11)
+"""
 F, TEXT, N, S, V = range(5)
 PARAMETERS = (("f", "frame *", "Ptr"), ("text", "const char *", "Ptr"), ("n", "size_t", "BitVec 64"),
               ("s", "const std::string &", "Ptr"), ("v", "const std::vector<int> &", "Ptr"))
 Check = Callable[[Case], bool]
 
 
-def cases(tmp: Path, *needs: str, limit: str = "", count: int = 200) -> tuple[list[Case], list[Case]]:
+def cases(tmp: Path, *needs: str, limit: str = "", count: int = 200, ir: str = IR) -> tuple[list[Case], list[Case]]:
     """The cases that are changed for a statement with these conditions, and those that are not."""
     scene = Scene.of(*needs, parameters=PARAMETERS, result="Unit")
     if limit:
@@ -93,7 +102,7 @@ def cases(tmp: Path, *needs: str, limit: str = "", count: int = 200) -> tuple[li
         contract = replace(scene.contract, functions=(
             replace(row, preconditions=(*row.preconditions, known)), *scene.contract.functions[1:]))
         scene = replace(scene, contract=contract, manifest=replace(scene.manifest, contract=contract.ref))
-    found = C.planned(comparer(tmp, ir=IR), Entry("item", (UNIT, "item"), scene.statement(NO_UB)), count, 1).cases
+    found = C.planned(comparer(tmp, ir=ir), Entry("item", (UNIT, "item"), scene.statement(NO_UB)), count, 1).cases
     return found[1::2], found[::2]
 
 
@@ -222,6 +231,22 @@ def test_library_objects_and_typed_fields_stay_possible(tmp_path: Path, monkeypa
                 assert old.data[at + 80:at + 85] == new.data[at + 80:at + 85]
                 to = new.links.get(at + 88)
                 assert to is None or to[1] % 96 == len(case.buffers[to[0]].data) % 96 == 0
+
+
+def test_pointers_to_functions_and_virtual_tables_stay_what_they_are(tmp_path: Path) -> None:
+    changed, _ = cases(tmp_path, "ptr(f) = text \\/ ptr(f) = null \\/ u64(f) = 7 \\/ u64(f + 72) = 9",
+                       "text != null \\/ text = f", "ptr(f + 64) != ptr(f)", "readable(text, 9) \\/ n.toNat = 4242", ir=HOOKED)
+    frames = [(b, at) for case in changed for b in case.buffers for at in range(0, len(b.data) - 95, 96) if at in b.links]
+    assert {case.args[TEXT] for case in changed} == {("p", "f:hook", 0), ("n", 0, 0)} and len(frames) > 60
+    assert {b.links[at] for b, at in frames} == {("g:_ZTV5frame", 16)}
+    assert {b.links.get(at + 64) for b, at in frames} == {("f:hook", 0), None}
+    assert sum(number(case, F, 72) == 9 and case.args[N][1] == 4242 for case in changed) > 60
+
+    cleared, before = cases(tmp_path / "null", "text = null /\\ f != null /\\ ptr(f + 64) = null", ir=HOOKED)
+
+    def met(case: Case) -> bool:
+        return case.args[TEXT][0] == "n" and link(case, F, 64) is None and number(case, F, 64) == 0
+    assert sum(map(met, cleared)) > 60 > sum(map(met, before))
 
 
 def test_changes_are_repeatable_and_leave_a_statement_without_conditions_alone(tmp_path: Path) -> None:
