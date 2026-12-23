@@ -31,8 +31,8 @@ from itertools import islice, zip_longest
 from pathlib import Path
 from typing import Any, NamedTuple
 
+from appsec_review.lean.compare.inputs import Buffer, parameters
 from appsec_review.lean.compare.inputs import Case as Input
-from appsec_review.lean.compare.inputs import parameters
 from appsec_review.lean.compare.judge import Case, Run, judge, parse
 from appsec_review.lean.compare.run import ALLOCATION_LIMIT_MB, Comparer, Comparison, step_limit
 from appsec_review.lean.compare.variables import places
@@ -43,13 +43,16 @@ from appsec_review.lean.extract.llir import Function, IRSyntaxError, Module
 from appsec_review.lean.extract.translate import Project, Refused, Translated
 from appsec_review.lean.left_files import is_regular, left_file_sha256
 
+from . import stated
 from .acceptance import counterexample_matches
 from .claims import Claim
 from .component import ComponentContract
 from .facts import FactStatement
 from .identity import NamedValue, SourceLocation, lines_sha256
+from .library_module import OBJECTS
 from .model import ModelFunction
 from .proposition import FrozenProposition, LeanStatement
+from .repair import Types, repaired
 from .result import Counterexample, NativeReproduction, SatisfiabilityCheck, SensitivityCheck, VersionEvidence
 from .vocabulary import (
     AssumptionKind,
@@ -289,7 +292,8 @@ class Answer:
     """What a statement says about one input. ``relaxed`` is the run without the model's own checks.
 
     ``within`` says whether the input keeps the limits that the contract sets only for a confirmation.
-    It is empty for a function without any.
+    It is empty for a function without any. ``unset`` says that the statement is false only because it
+    reads bytes that the input leaves unset: it holds, or does not apply, once they have a value.
     """
 
     allowed: bool
@@ -298,18 +302,25 @@ class Answer:
     run: Run
     relaxed: Run | None = None
     within: bool | None = None
+    unset: bool = False
+
+    @property
+    def false(self) -> bool:
+        """The statement itself decides this, for exceptions too. A run without an answer breaks nothing."""
+        return not self.holds and self.run.status in ANSWERED
 
     @property
     def broken(self) -> bool:
-        """The statement itself decides this, for exceptions too. A run without an answer breaks nothing."""
-        return not self.holds and self.run.status in ANSWERED
+        """Whether the code does something that the statement rules out. An unset byte is not its doing."""
+        return self.false and not self.unset
 
 
 def driver(statement: LeanStatement, space: str, translated: Translated, imports: Mapping[str, str], fuel: int,
            limited: bool = False) -> str:
     """A Lean program that evaluates the definitions in a statement's namespace on the cases of a file.
 
-    ``imports`` are the model's modules by name. Every variable they use starts as zeros.
+    ``imports`` are the model's modules by name. A variable they use holds what the case says, and
+    zeros if the case does not have it.
     ``limited`` says that the statement's file also defines ``Limits``.
     """
     names, args = [], []
@@ -348,15 +359,19 @@ def driver(statement: LeanStatement, space: str, translated: Translated, imports
 def read_answers(lines: Iterable[str]) -> dict[str, Answer]:
     out: dict[str, Answer] = {}
     again: dict[str, Run] = {}
+    unset = set()
     for line in lines:
         cid, allowed, holds, occurs, outcome = line.split(" ", 4)
         run = parse(f"{cid} {outcome}")[1]
         if cid.endswith("~"):
             again[cid[:-1]] = run
+        elif cid.endswith("="):
+            if allowed[0] == "0" or holds == "1":
+                unset.add(cid[:-1])
         else:
             out[cid] = Answer(allowed[0] == "1", holds == "1", tuple(c == "1" for c in occurs[:-1]), run,
                               within=allowed[1] == "1" if len(allowed) > 1 else None)
-    return {cid: replace(a, relaxed=again.get(cid)) for cid, a in out.items()}
+    return {cid: replace(a, relaxed=again.get(cid), unset=cid in unset) for cid, a in out.items()}
 
 
 def input_of(cid: str) -> str:
@@ -386,6 +401,8 @@ def evaluate(comparer: Comparer, start: Entry, cases: Mapping[str, Input],
              others: Mapping[str, str] | None = None, limited: bool = False) -> dict[str, Answer]:
     """Run a statement on cases. ``others`` are modules it imports that the function itself does not use."""
     library, build, statement = comparer.library, comparer.build, start.statement
+    if any(row.name == OBJECTS for row in statement.modules):
+        raise NotRun("not runnable", "the statement is about all possible contents of a library's objects")
     closure = models(library, [start.key])
     build.add({**(others or {}), **closure, "Counterexample": SUPPORT.read_text(),
                statement.module: statement.source})
@@ -413,6 +430,8 @@ def evaluate(comparer: Comparer, start: Entry, cases: Mapping[str, Input],
     answers = read_answers(lines)
     if not answers:
         raise NotRun("no answer from Lean", (done.stdout + done.stderr)[-1500:])
+    if stated.read(statement, start.space).about_unset_bytes:
+        return {cid: replace(a, unset=False) for cid, a in answers.items()}
     return answers
 
 
@@ -563,6 +582,8 @@ class SearchResult:
     on a proof about the model. ``unmatched`` lists the allowed inputs whose result depends on a value
     that the language leaves open and on which the native build did something else than every tried run.
     The model may be wrong there, or the native code settled the value in a way that was not tried.
+    ``unset`` describes an allowed input on which the statement is false only because it reads bytes that
+    the input leaves unset. That is no failure of the code, but the statement cannot be proved.
     ``files`` are the logs and binaries whose digests the result records.
 
     When the statement covers several compiled versions, ``versions`` has a result for each other one
@@ -582,6 +603,7 @@ class SearchResult:
     unanswered: Mapping[str, int] = field(default_factory=dict)
     disagreements: tuple[str, ...] = ()
     unmatched: tuple[str, ...] = ()
+    unset: str = ""
     entry_notes: tuple[str, ...] = ()
     reason: str = ""
     files: tuple[Path, ...] = ()
@@ -590,10 +612,7 @@ class SearchResult:
 
 def numbers(start: Entry) -> tuple[tuple[int, ...], ...]:
     """For each parameter, the numbers that a statement mentions together with it."""
-    text = start.statement.source
-    _, inside, version = start.space.removeprefix(start.statement.constant.rpartition(".")[0]).rpartition(".")
-    if inside:
-        text = text.partition(f"\nnamespace {version}\n")[2].partition(f"\nend {version}\n")[0]
+    text = stated.text_of(start.statement, start.space)
     binders = re.search(r"^def Allowed \(\S+ : \S+\)(.*) : Prop :=$", text, re.M)
     near: dict[str, set[int]] = {name: set() for name in re.findall(r"\((\S+) : ", binders[1] if binders else "")}
     for part in re.split("[???\n]", text):
@@ -652,16 +671,28 @@ def fitted(case: Input, near: Sequence[Sequence[int]], module: Module, rows: Seq
 
 
 def planned(comparer: Comparer, start: Entry, count: int, seed: int) -> Any:
-    """Generated cases for a function. In every other one, the numbers come from its statement."""
+    """Generated cases for a function. Every other one is changed to meet the conditions of its statement."""
     plan = comparer.plan(start.key, count, seed, CONTROLS)
-    near = numbers(start)
-    if isinstance(plan, Comparison) or not any(near):
+    near, said = numbers(start), stated.read(start.statement, start.space)
+    if isinstance(plan, Comparison) or not (any(near) or said.allowed or said.limits):
         return plan
     unit = comparer.library.project.units[plan.translated.unit]
-    rows = parameters(unit.module, unit.layout, plan.translated.function)
-    return replace(plan, cases=[
-        fitted(case, near, unit.module, rows, random.Random(f"{seed}:{n}")) if n % 2 else case
-        for n, case in enumerate(plan.cases)])
+    rows, types = parameters(unit.module, unit.layout, plan.translated.function), Types(unit.module)
+
+    def aimed(case: Input, rng: random.Random) -> Input:
+        return repaired(fitted(case, near, unit.module, rows, rng), said, types, rows, rng)
+
+    return replace(plan, cases=[aimed(case, random.Random(f"{seed}:{n}")) if n % 2 else case
+                                for n, case in enumerate(plan.cases)])
+
+
+def _contents(buffer: Buffer) -> str:
+    """What a variable holds before the call. The whole case has the contents of a large one."""
+    if len(buffer.data) > 32:
+        return f"{len(buffer.data)} bytes"
+    held = "bytes " + " ".join("??" if x is None else f"{x:02x}" for x in buffer.data)
+    return held + "".join(f", from byte {at} the address of byte {off} of buffer {to}"
+                          for at, (to, off) in sorted(buffer.links.items()))
 
 
 @dataclass
@@ -727,6 +758,9 @@ class _Asked:
             value = "null" if kind == "n" else f"{x:#x}" if kind == "i" else (
                 f"byte {y} of {block}, which has {len(case.buffers[x].data)} bytes")
             out.append(NamedValue(f"{prefix}{name}"[:200], value))
+        if variables:
+            held = "; ".join(f"{name} = {_contents(case.buffers[n])}" for n, name in sorted(variables.items()))
+            out.append(NamedValue(f"{prefix}variables", held if len(held) <= 4000 else f"{held[:4000]} ..."))
         if pick := cid.partition("?")[2]:
             each = "the number of earlier picks" if pick == "n" else pick
             out.append(NamedValue(f"{prefix}open results", f"Mem.pick returns {each}, and 0 gives another run"))
@@ -736,7 +770,7 @@ class _Asked:
     def row(self, cid: str) -> dict[str, object]:
         a = self.answers[cid]
         return {"case": self.case(cid).line(cid, 0), "allowed": a.allowed, "within_limits": a.within,
-                "holds": a.holds, "occurs": list(a.occurs), "model": _plain(a.run),
+                "holds": a.holds, "unset": a.unset, "occurs": list(a.occurs), "model": _plain(a.run),
                 "relaxed": a.relaxed and _plain(a.relaxed)}
 
     def write(self, path: Path, proposition_sha256: str, **about: object) -> None:
@@ -931,7 +965,8 @@ def search(question: Question, budget: Budget = Budget()) -> SearchResult:  # no
         sum(r.failing for r in tried.values()),
         dict(sum((Counter(r.unanswered) for r in tried.values()), Counter())),
         tuple(f"{name}: {row}" for name, r in tried.items() for row in r.disagreements),
-        tuple(f"{name}: {row}" for name, r in tried.items() for row in r.unmatched), best.entry_notes,
+        tuple(f"{name}: {row}" for name, r in tried.items() for row in r.unmatched),
+        next((f"{name}: {r.unset}" for name, r in tried.items() if r.unset), ""), best.entry_notes,
         "" if best.as_claimed else "; ".join(f"{name}: {r.reason}" for name, r in tried.items() if r.reason),
         tuple(file for r in tried.values() for file in r.files),
         {name: r for name, r in tried.items() if r is not own})
@@ -967,8 +1002,7 @@ def allowed_input(comparer: Comparer, key: Key, statement: FactStatement,
     asked.write(log, frozen, seed=budget.seed, rounds=n + 1, cases_per_round=budget.cases)
     allowed, seen = asked.allowed, asked.seen()
     chosen = next((cid for cid in (*seen.values(), *allowed) if cid), None)
-    broken = min((cid for cid, a in allowed.items() if a.broken),
-                 key=asked.size, default=None)
+    broken = min((cid for cid, a in allowed.items() if a.false), key=asked.size, default=None)
     return FactInputs(
         SatisfiabilityCheck(frozen, bool(allowed), bool(allowed) and None not in seen.values(),
                             asked.values(chosen) if chosen else (), _digest(log)),
@@ -983,7 +1017,9 @@ def _breaks(asked: _Asked, cid: str) -> str:
     ended = {"ub": f"has undefined behaviour ({run.kind}){where}", "threw": f"throws ({run.detail})",
              "aborted": f"stops the program ({run.detail})"}.get(run.status, "returns")
     given = "; ".join(f"{v.name} = {v.value}" for v in asked.values(cid) if v.name != "case")
-    return f"The model {ended} on an allowed input, and the statement is false there. Input: {given or 'no arguments'}."[:4000]
+    why = " only because it reads bytes that the input leaves unset" if asked.answers[cid].unset else ""
+    return (f"The model {ended} on an allowed input, and the statement is false there{why}. "
+            f"Input: {given or 'no arguments'}.")[:4000]
 
 
 def _shortfall(result: SearchResult) -> tuple[bool, ...]:
@@ -1033,13 +1069,15 @@ def _search(question: Question, budget: Budget, work: Path) -> SearchResult:
     elif as_claimed and question.level(question.start) is ReproductionLevel.FUNCTION_HARNESS:
         example, notes, more = _from_entry(question, budget, example, work / "entry")
     disagreements, unmatched = runs.differences()
+    unset = min((cid for cid, a in allowed.items() if a.false and a.unset), key=runs.size, default=None)
     return SearchResult(
         example, as_claimed, SatisfiabilityCheck(frozen, bool(allowed), assumptions is Assumptions.SATISFIED, witnesses, log_sha256),
         {name: runs.values(cid) for name, cid in seen.items() if cid}, assumptions,
         len(inputs_of(runs.answers)), len(inputs_of(allowed)), len(inputs_of(failures)),
         dict(Counter(status for _, status in {(input_of(cid), a.run.status) for cid, a in allowed.items()}
                      if status not in ANSWERED)),
-        tuple(disagreements), tuple(unmatched), notes, "", (log, *runs.files, *more))
+        tuple(disagreements), tuple(unmatched), _breaks(runs, unset) if unset else "", notes, "",
+        (log, *runs.files, *more))
 
 
 def _best(runs: _Runs, failures: Mapping[str, Failure], log_sha256: str) -> tuple[Counterexample | None, bool]:

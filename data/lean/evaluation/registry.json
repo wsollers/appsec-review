@@ -107,6 +107,24 @@
       "date": "2026-12-23",
       "who": "The session that builds global variables",
       "saw": "had this list on its branch for a time, and by its account did not open the evaluation folder."
+    },
+    {
+      "list_id": "smoke-cpp-r0",
+      "date": "2026-12-23",
+      "who": "The coordinating session",
+      "saw": "asked the evaluator how many findings on this list have neither a rule nor a CWE that the pipeline maps. It learned the number, but not which findings or CWEs they are. It then had the failure classes extended, so that a finding whose CWE is not mapped can be decided too. That change is general and applies to every target."
+    },
+    {
+      "list_id": "ddnet-fix-history-r0",
+      "date": "2026-12-23",
+      "who": "The coordinating session",
+      "saw": "asked the evaluator how many findings on this list have neither a rule nor a CWE that the pipeline maps. It learned the number, but not which findings or CWEs they are. It then had the failure classes extended, so that a finding whose CWE is not mapped can be decided too. That change is general and applies to every target."
+    },
+    {
+      "list_id": "smoke-cpp-hard-r0",
+      "date": "2026-12-23",
+      "who": "The coordinating session",
+      "saw": "asked the evaluator how many findings on this list have neither a rule nor a CWE that the pipeline maps. It learned the number, but not which findings or CWEs they are. It then had the failure classes extended, so that a finding whose CWE is not mapped can be decided too. That change is general and applies to every target."
     }
   ],
   "third_party": [

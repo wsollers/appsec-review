@@ -58,6 +58,12 @@ empty when no condition left the input out, and a refutation without it is refus
 or not `yes`, the claim is undecided with `input_not_ruled_out`. Conditions about threads, the environment,
 the toolchain or the model can't be excused this way (`disputed_assumption`).
 
+**A refutation that rests on a fact about an object** holds only if no memory error happened earlier in
+the same run of the program. A write that leaves another object, or goes through a dead pointer, could
+change the object without any of the functions that the fact covers. The result says so with
+`no_earlier_memory_error` under `standing_assumptions`. Nothing checks this, and it doesn't stop the
+refutation: such an error is a finding of its own.
+
 Two kernels must accept each proof. A proof that adds axioms or uses `sorry`,
 `native_decide` or `bv_decide` is refused.
 
@@ -101,7 +107,7 @@ stated, the claim stays undecided and the result says what was missing.
 | `max_proof_tries` | Proofs examined for one statement. In a trial, small functions needed about 4 tries and one with 1,359 instructions about 14. |
 | `rounds`, `cases`, `seed` | Limits of the search for a failing input. The same seed gives the same inputs. |
 | `edits` | Broken variants of the model tried for one statement. |
-| `total_seconds` | When this time is over, claims and facts that have not started stay undecided. |
+| `total_seconds` | When this time is over, claims and facts that have not started stay undecided. The default of 4 hours is enough for about 100 claims with 2 workers. See [How long it takes](#how-long-it-takes). |
 | `models.default` | The model that writes proofs, with its limits. |
 | `retry` | Attempts when a model call fails or its answer cannot be read. |
 
@@ -132,6 +138,22 @@ Earlier rounds, the Lean image and its limits come from the settings of
 - `preparation` is work for the whole run, such as compiling the models.
 
 Every model call is also in the run's telemetry as `MODEL_CALL_COMPLETED`, with its tokens.
+
+## How long it takes
+
+Measured with `copilot-prod-opus-5.6`, 2 workers and two Lean containers, on 14 made-up claims about
+real models of one Smoke C++ component. The host was busy, so these are upper bounds.
+
+| Work | Whole time | Lean | Tokens in / out |
+| --- | --- | --- | --- |
+| A refuted claim | 512 s (189 to 823) | 41 s | 161,000 / 55,000 |
+| A claim without a proof attempt | 6 to 71 s | 2 to 49 s | none |
+| A proved fact | 304 s (249 to 365) | 37 s | 82,000 / 31,000 |
+| A fact for which the writer gave up | about 60 s | 19 s | 52,000 / 2,100 |
+
+Almost all the time is the model writing. If half the claims need a proof, 250 claims take about 9 hours
+with 2 workers, plus the facts they rest on. More `workers` shorten this until the Lean containers are
+busy, at about 8 workers for one container.
 
 ## Gaps
 

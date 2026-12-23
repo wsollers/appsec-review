@@ -427,6 +427,7 @@
               "required": [
                 "claim_id",
                 "source_finding_id",
+                "upstream_state",
                 "locations"
               ],
               "properties": {
@@ -439,6 +440,14 @@
                   "minLength": 1,
                   "maxLength": 1000,
                   "pattern": "\\S"
+                },
+                "upstream_state": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "pattern": "^[A-Za-z0-9][A-Za-z0-9._:@/+-]{0,199}$",
+                  "description": "What the source had decided about it. A claim that continues an earlier one keeps the earlier state."
                 },
                 "locations": {
                   "type": "array",

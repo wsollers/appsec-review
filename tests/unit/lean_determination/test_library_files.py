@@ -9,12 +9,19 @@ import pytest
 from appsec_review.lean.determination.component import ComponentContract
 from appsec_review.lean.determination.describing import LIBRARIES_DIR, expand, load_libraries
 from appsec_review.lean.determination.expressions import parameters_of
+from appsec_review.lean.determination.libraries import LibraryUse, TypeSize
+from appsec_review.lean.determination.library_calls import LibraryCall
+from appsec_review.lean.determination.library_module import library_module, stand_in_statement
 from appsec_review.lean.determination.outside import PREFIX, Outside, Signature
 
 ROOT = Path(__file__).resolve().parents[3]
 LIBRARIES, PROBLEMS = load_libraries(ROOT / LIBRARIES_DIR)
 CONTRACTS = {path.stem: ComponentContract.from_mapping(json.loads(path.read_text(encoding="utf-8")))
              for path in sorted((ROOT / "data/lean/components").glob("*.json"))}
+# Of each type, in the analysed build. A component's contract names them too.
+SIZES = {"studio-json-3.7.3": (TypeSize("json", 136, 8), TypeSize("ref", 144, 8), TypeSize("place", 9, 8))}
+USES = {name: LibraryUse(name, library.identity_sha256, SIZES[name], library.terms)
+        for name, library in LIBRARIES.items() if library.terms.types or library.terms.questions}
 ENTRIES = [pytest.param(library, entry, id=f"{name}-{entry.entry_id}")
            for name, library in LIBRARIES.items() for entry in library.functions]
 
@@ -29,15 +36,32 @@ def test_every_description_reads_and_names_each_pointer(library, entry) -> None:
     assert "https://" in entry.documentation
     for row in entry.symbols:
         fixed = row.compiled.replace(", ...)", ")")
-        listed = Signature.read(f"{row.symbol}, compiled as {fixed}, is not modeled.")
-        if library.terms.types or library.terms.questions:
+        if library.library_id in USES:
+            words = library_module(USES[library.library_id]).words
+            call = LibraryCall.read(f"{PREFIX}{row.symbol}", Signature.of(row.symbol, fixed), ("f",), entry.lean_expr, words)
+            assert call.unclear == () and call.ends is entry.ends_by_exception
             continue
+        listed = Signature.read(f"{row.symbol}, compiled as {fixed}, is not modeled.")
         covered = Outside.read(f"{PREFIX}{row.symbol}", listed, (), entry.lean_expr).covered
         pointers = {name for name, kind in listed.parameters if kind == "Ptr"}
         assert pointers <= (parameters_of(covered) if covered is not None else set())
+
+
+@pytest.mark.parametrize("name", USES)
+def test_statement_about_the_stand_in_fits_a_record(name: str) -> None:
+    """It covers every function of the file at once, so a long file can become too long to prove anything about."""
+    source = stand_in_statement(LIBRARIES[name], USES[name]).source
+    assert len(source) < 200_000 and all(row.symbol in source for entry in LIBRARIES[name].functions for row in entry.symbols)
 
 
 @pytest.mark.parametrize("name", CONTRACTS)
 def test_every_contract_names_the_current_library_files(name: str) -> None:
     contract = CONTRACTS[name]
     assert len(expand(contract, LIBRARIES).assumptions) >= len(contract.assumptions)
+
+
+def test_no_contract_describes_a_function_of_the_standard_library_itself() -> None:
+    files = [LIBRARIES[name] for name in ("glibc-2.39", "libstdcxx-14.2.0")]
+    shared = {f"{PREFIX}{row.symbol}" for library in files for entry in library.functions for row in entry.symbols}
+    own = {name: sorted(shared & {row.assumption_id for row in contract.assumptions}) for name, contract in CONTRACTS.items()}
+    assert {name: rows for name, rows in own.items() if rows} == {}

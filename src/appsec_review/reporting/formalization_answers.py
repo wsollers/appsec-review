@@ -45,6 +45,7 @@ from appsec_review.lean.determination.vocabulary import (
     ItemKind,
     Outcome,
     ReproductionLevel,
+    StandingAssumption,
     UndecidedReason,
 )
 from appsec_review.reporting.formalization_attempts import (
@@ -52,6 +53,7 @@ from appsec_review.reporting.formalization_attempts import (
     ROUND_JOB,
     attempt_folder,
     attempts_without_round,
+    check_contracts,
     ran_again,
     read_attempts,
 )
@@ -61,6 +63,7 @@ ANSWERS_SCHEMA = "appsec-review/formalization-answers/1"
 RUN_FOLDER, ROUNDS_FOLDER = "lean_run_record", "lean_round_bundle"
 INTAKE_JOB, CLAIM_FILE = "job_lean_claim_intake", Path("lean_claim_set", "lean-claim-set.json")
 NO_SAVED_ROUND = "no_saved_round"
+CHECKER = ("provider", "model", "prompt_sha256")  # The last is the hash of its instructions and settings.
 
 PIPELINE = "pipeline"
 TOOLS = ("cbmc", "esbmc", "sanitizers")
@@ -349,14 +352,14 @@ def _rests_on(run: _Run, part: SavedPart, result: DeterminationResult,
     models leave out a body that is not known, the function counts as described, so doubt cannot help the pipeline.
     A described function only stops the program if its compiled code confirms that it never returns and the
     assumption states nothing else for the proof. The result lists the conditions that leave out the reported
-    input; of these, only a judged one about callers makes them rule out the input. A fact about an object is
-    recognised by its kind, so a record that leaves out what such a fact assumes cannot hide it.
+    input; of these, only a judged one about callers makes them rule out the input. The result also says that it
+    relies on a fact about an object, here or in another contract, and one that hides this cannot be read.
     """
     if result.outcome is not Outcome.REFUTED or not isinstance(part, RoundBundle):
         return {}
     callers, threads, described, effects, libraries = False, False, set[str](), set[str](), set[str]()
     left_out_input = {row.assumption_id for row in result.ruled_out_inputs or ()}
-    never_arrives = object_facts = False
+    never_arrives = False
 
     def sort(row: FunctionFingerprint, item: ExternalAssumption, only_stops: bool) -> None:
         library = next((copy.library for copy in bundled if copy.has(row)), None)
@@ -379,7 +382,6 @@ def _rests_on(run: _Run, part: SavedPart, result: DeterminationResult,
         for use in uses:
             item = known.get(use.assumption_id)
             if item is None or item.internal:
-                object_facts |= item is not None
                 continue
             subjects = {row.subject for row in item.describes}
             called = {row.subject for row in item.describes if row.kind is DependencyKind.LIBRARY}
@@ -407,7 +409,7 @@ def _rests_on(run: _Run, part: SavedPart, result: DeterminationResult,
     return {"judged_callers": callers, "judged_threads": threads, "callers_rule_out_input": never_arrives,
             "described": tuple(sorted(described)),
             "stops_only": tuple(sorted(described - effects)), "third_party": tuple(sorted(libraries)),
-            "object_facts": object_facts}
+            "object_facts": StandingAssumption.NO_EARLIER_MEMORY_ERROR in result.standing_assumptions}
 
 
 def _library_name(item: ExternalAssumption) -> str:
@@ -531,7 +533,12 @@ class _Saved:
     def state(self) -> dict[str, Any]:
         """How the run went. It finished if every job ended, also if a job reported gaps or a tool stopped claims."""
         unfinished = [row.job_id for row in self.record.jobs if row.status not in ENDED]
+        checks = [row for part in self.parts for row in part.statement_checks]
         return {
+            "written_by": sorted({row.author.model for row in checks
+                                  if row.subject is CheckSubject.LEAN_STATEMENT and row.author.model}),
+            "checked_by": [dict(zip(CHECKER, row, strict=True)) for row in sorted({
+                (row.checker.provider or "", row.checker.model or "", row.checker.prompt_sha256 or "") for row in checks})],
             "run_id": self.record.run_id, "attempt": self.attempt.name if self.attempt else None,
             "follows": self.record.previous_run.id if self.record.previous_run else None,
             "finished": not unfinished, "unfinished_jobs": unfinished,
@@ -581,24 +588,31 @@ def _without_round(list_id: str, list_sha256: str, output: Path) -> tuple[dict[s
     }, tuple(row.claim_id for row in claims.claims if row.source_id == list_id)
 
 
+def _check_contracts(output: Path, registered: Mapping[str, Any]) -> None:
+    check_contracts(output.resolve().parents[4], registered["target"], registered["contracts_dir"])
+
+
 def read_runs(list_id: str, known: Mapping[str, Any], rows: Iterable[Mapping[str, str]], folder: Path,
               bundled: Sequence[BundledLibrary] = ()) -> Answers:
     """The pipeline's answers from its runs, each given as the output of ``job_lean_round_record`` and a digest.
 
     The digest is that of the run record, which names the digest of every bundle. A run is refused if a bundle
-    is missing or differs, if a claim is in no part of it, or if it did not read the list. A run given twice has
+    is missing or differs, if a claim is in no part of it, if it did not read the list, or if it did not use the
+    contracts that were registered for it. A run given twice has
     a second attempt, which is only accepted after a broad failure. A run that saved no round is given as the
     output of ``job_lean_claim_intake`` instead, and leaves all its claims undecided.
     """
     runs: dict[str, list[_Saved]] = {}
     lost: dict[str, tuple[dict[str, Any], tuple[str, ...]]] = {}
-    named = {row["run_id"]: [row["pipeline_commit"], *row.get("repaired_commits", ())] for row in known.get("runs", [])}
+    named = {row["run_id"]: row for row in known.get("runs", []) if "no_result" not in row}
+    commits = {key: [row["pipeline_commit"], *row.get("repaired_commits", ())] for key, row in named.items()}
     for row in rows:
         if "claims" in row:
             state, claims = _without_round(list_id, known["list_sha256"], folder / row["claims"])
             if state["run_id"] not in named:
                 raise ValueError(f"{state['run_id']} is not a run that was named for {list_id}")
-            lost[state["run_id"]] = {**state, "commits": named[state["run_id"]]}, claims
+            _check_contracts(folder / row["claims"], named[state["run_id"]])
+            lost[state["run_id"]] = {**state, "commits": commits[state["run_id"]]}, claims
             continue
         saved = _Saved.load(folder / row["path"], row["sha256"])
         run_id = saved.record.run_id
@@ -606,6 +620,8 @@ def read_runs(list_id: str, known: Mapping[str, Any], rows: Iterable[Mapping[str
             raise ValueError(f"{run_id} did not read {list_id}")
         if run_id not in named:
             raise ValueError(f"{run_id} is not a run that was named for {list_id}")
+        if saved.attempt:
+            _check_contracts(folder / row["path"], named[run_id])
         runs.setdefault(run_id, []).append(saved)
         if len(runs[run_id]) > 2:
             raise ValueError(f"{run_id} may have one second attempt and no third")
@@ -613,7 +629,7 @@ def read_runs(list_id: str, known: Mapping[str, Any], rows: Iterable[Mapping[str
     first = replace(
         answers_from_parts(list_id, [tries[0].parts for tries in runs.values()], lists, bundled,
                            [job for tries in runs.values() for job in tries[0].record.jobs]),
-        runs=tuple({**row.state, "commits": named[run_id], **(history if row is tries[0] else {})}
+        runs=tuple({**row.state, "commits": commits[run_id], **(history if row is tries[0] else {})}
                    for run_id, tries in runs.items() for history in (_history(tries),) for row in tries))
     again = [tries for tries in runs.values() if len(tries) == 2]
     found = _with_second_attempt(first, again, lists, bundled) if again else first

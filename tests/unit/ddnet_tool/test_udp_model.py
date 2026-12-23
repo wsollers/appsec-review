@@ -363,7 +363,7 @@ def build(tmp_path):
     """The capture of two files, one of which calls the other."""
     units = {}
     for name, text in (("store.cpp", STORE), ("user.cpp", USER)):
-        path = tmp_path / f"{name}.ll"
+        path, text = tmp_path / f"{name}.ll", "; \u00fc takes two bytes\n" + text
         path.write_text(text)
         units[name] = CapturedUnit(name, ("clang", "-c", name), "/src", sha256(text.encode()).hexdigest(), path)
     (tmp_path / "capture.json").write_text("first")
@@ -379,11 +379,27 @@ def test_a_saved_build_says_the_same_as_the_generator_without_reading_the_files_
 
     first = saved_build.load_build(tmp_path, build, ["fill"])
     assert view(first) == view(plain)
-    monkeypatch.setattr(saved_build, "whole", lambda path, digest: pytest.fail(f"read {path}"))
+    monkeypatch.setattr(saved_build, "captured", lambda path, digest: pytest.fail(f"read {path}"))
     monkeypatch.setattr(saved_build, "measure", lambda capture: pytest.fail("measured again"))
     again = saved_build.load_build(tmp_path, build, ["fill"])
     assert view(again) == view(plain)
     assert again.touched == first.touched
+
+
+def test_one_function_is_read_without_the_rest_of_its_file(saved_build, build, tmp_path, monkeypatch):
+    def lines(program):
+        return {(path, name): list(rows) for path, unit in program.digests.items() for name, rows in unit.m.defines.items()}
+
+    saved = saved_build.load_build(tmp_path, build, ["fill"])
+    monkeypatch.setattr(saved_build, "whole", lambda path, digest: pytest.fail(f"read all of {path}"))
+    assert lines(saved) == lines(Program(build, Project(boundary=["fill"])))
+
+    unit = build.units["user.cpp"]
+    unit.ir_path.write_text(unit.text().replace("@use", "@off"))
+    saved_build.check.cache_clear()
+    saved_build.part.cache_clear()
+    with pytest.raises(SystemExit, match="user.cpp.ll is not the file that was captured"):
+        lines(saved_build.load_build(tmp_path, build, ["fill"]))
 
 
 def test_what_was_saved_is_used_only_for_the_capture_it_belongs_to(saved_build, build, tmp_path):

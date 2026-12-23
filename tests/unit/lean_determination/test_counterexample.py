@@ -109,6 +109,10 @@ some:                                             ; preds = %entry
 """
 #: The model of the source with ``n + 1024`` as the index.
 FAR = IR.replace("  %idxprom = zext i32 %n to i64", "  %far = add i32 %n, 1024, !dbg !20\n  %idxprom = zext i32 %far to i64", 1)
+#: The model of the source with ``n + skip`` as the index, for a variable ``skip``.
+SKIP = IR.replace("  %idxprom = zext i32 %n to i64", "  %s = load i32, ptr @skip, align 4, !dbg !20\n"
+                  "  %m = add i32 %n, %s, !dbg !20\n  %idxprom = zext i32 %m to i64", 1).replace(
+                      "define", "@skip = dso_local global i32 0, align 4\n\ndefine", 1)
 #: The model of the source with ``peer(row, n)`` as the index. No unit defines ``peer``.
 PEER = IR.replace("  %idxprom = zext i32 %n to i64", "  %m = call i32 @peer(ptr noundef %row, i32 noundef %n), !dbg !20\n"
                   "  %idxprom = zext i32 %m to i64", 1).replace("!llvm.dbg.cu", "declare i32 @peer(ptr, i32)\n\n!llvm.dbg.cu", 1)
@@ -192,6 +196,9 @@ class Build:
         occurs = self.runner.occurs if outcome.startswith("ok") else "0" * len(self.runner.occurs)
         text = f"{cid} {allowed:d}{within} {holds:d} {occurs}- {outcome.format(tag=tag, site=site)}\n"
         text += f"{cid}~ 0 0 - {outcome.format(tag=tag, site=site)}\n" if outcome.startswith("ub") else ""
+        if self.runner.filled is not None and outcome.startswith("ok") and not holds:
+            allowed, holds, outcome = self.runner.filled(far, room, n)
+            text += f"{cid}= {allowed:d}{within} {holds:d} {occurs}- {outcome.format(tag=tag, site=site)}\n"
         if self.runner.other is not None and not entered:
             allowed, holds, outcome = self.runner.other(far, room, n)
             text += f"{cid}?255 {allowed:d}{within} {holds:d} {occurs}- {outcome.format(tag=tag, site=site)}\n"
@@ -217,12 +224,14 @@ class Runs(Comparer):
 
 def comparer(tmp: Path, *, lean: Lean = lean, native: Native = native, occurs: str = "1",
              rejected: Mapping[str, str] | None = None, within: Callable[[int], bool] = bool,
-             other: str = "", another_pick: Lean | None = None, ir: str = IR) -> Comparer:
+             other: str = "", another_pick: Lean | None = None, filled: Lean | None = None,
+             ir: str = IR) -> Comparer:
     """``ir`` is what the source compiles to, and ``other`` is the same for the second file.
 
     The native function sees the ``item`` of the second file as ``other``.
 
-    ``another_pick`` answers for the runs in which open results are something else.
+    ``another_pick`` answers for the runs in which open results are something else, and ``filled`` for
+    those in which every byte of the input has a value.
     """
     (tmp / "source/src").mkdir(parents=True)
     (tmp / "source" / UNIT).write_text(SOURCE)
@@ -234,7 +243,7 @@ def comparer(tmp: Path, *, lean: Lean = lean, native: Native = native, occurs: s
             project.add_unit(unit, text)
             units[unit] = CapturedUnit(unit, ("cc", "-c", unit), "/target", "0" * 64, tmp / f"{n}.ll")
     runner = SimpleNamespace(lean=lean, native=native, occurs=occurs, within=within, sites={},
-                             other=another_pick)
+                             other=another_pick, filled=filled)
     build = Build(tmp / "lean", runner, rejected or {}, {})
     result = Runs(Library(project), Capture(tmp / "source", {}, units), None, build, tmp / "work")  # type: ignore[arg-type]
     for unit in units:
@@ -411,6 +420,14 @@ def test_a_failure_that_needs_another_open_result_is_found_and_native_code_decid
         assert result.cases <= FEW.cases and not result.disagreements and not result.unmatched
 
 
+def test_the_inputs_say_what_the_variables_held(tmp_path: Path) -> None:
+    example = search(question(tmp_path, ir=SKIP), FEW).counterexample
+    assert example is not None
+    given = {v.name: v.value for v in example.inputs}
+    held = re.search(r" g:skip 4 4 (\w{8}) ", given["case"])
+    assert held is not None and given["variables"] == f"skip = bytes {bytes.fromhex(held[1]).hex(' ')}"
+
+
 def test_a_wrong_model_shows_when_native_code_matches_none_of_the_tried_open_results(tmp_path: Path) -> None:
     def returns(value: int) -> Lean:
         return lambda far, room, n: (lean(far, room, n)[0], True, f"ok i {value}")
@@ -426,6 +443,17 @@ def test_a_wrong_model_shows_when_native_code_matches_none_of_the_tried_open_res
     assert len(found["wrong"].unmatched) == found["wrong"].allowed
     assert "native matches none of 2 tried runs" in found["wrong"].unmatched[0]
     assert not found["right"].unmatched and not found["unanswered"].unmatched
+
+
+@pytest.mark.parametrize("allowed, holds, counts", ((True, True, False), (False, False, False), (True, False, True)),
+                         ids=("then true", "then not allowed", "still false"))
+def test_a_statement_that_only_lacks_the_value_of_an_unset_byte_shows_no_failure(
+        tmp_path: Path, allowed: bool, holds: bool, counts: bool) -> None:
+    result = search(question(tmp_path, lean=lambda *_: (True, False, "ok i 0"), filled=lambda *_: (allowed, holds, "ok i 0"),
+                             native=lambda *_: Run("ok", values=[("i", 0)])), FEW)
+    assert bool(result.failing) is (result.counterexample is not None) is counts
+    # The statement is false all the same, so whoever asks learns that no proof exists.
+    assert ("bytes that the input leaves unset. Input: row = " in result.unset) is not counts
 
 
 def test_an_input_outside_the_assumptions_is_never_a_confirmation(tmp_path: Path) -> None:
@@ -647,6 +675,9 @@ def test_an_allowed_input_that_breaks_a_fact_is_described(tmp_path: Path) -> Non
     assert result.satisfiability is not None and result.satisfiability.satisfiable
     assert result.failing is not None
     assert "undefined behaviour (oobRead) at src/row.c:2" in result.failing and "n = 0x" in result.failing
+    unset = allowed_input(comparer(tmp_path / "unset", lean=lambda *_: (True, False, "ok i 0"), native=model_only,
+                                   filled=lambda *_: (True, True, "ok i 0")), (UNIT, "item"), FACT, FEW)
+    assert "false there only because it reads bytes that the input leaves unset" in (unset.failing or "")
 
 
 def test_a_fact_without_an_allowed_input_is_told_from_one_that_cannot_run(tmp_path: Path) -> None:
@@ -715,18 +746,20 @@ def test_inputs_use_the_numbers_that_the_statement_has_for_each_parameter(tmp_pa
         return sum(all(257 <= case.args[n][1] <= 65535 for n in range(3)) and held(case, 3) == 0 for case in cases)
 
     cases = cases_for(tmp_path / "a", zero, *ranges)
-    assert allowed(cases) >= 15
-    assert {256, 257, 65535, 65536} <= {case.args[1][1] for case in cases}
+    assert allowed(cases) >= 300
+    assert {257, 65535} <= {case.args[1][1] for case in cases}
     assert allowed(cases_for(tmp_path / "b", "writable(out, 8)")) == 0
 
 
-def test_the_numbers_of_a_statement_do_not_change_what_is_inside_a_structure(tmp_path: Path) -> None:
+def test_a_statement_changes_what_is_inside_a_structure_but_not_its_size(tmp_path: Path) -> None:
     def structures(cases: list[Input]) -> list[list[int | None]]:
         return [case.buffers[case.args[4][1]].data for case in cases if case.args[4][0] == "p"]
 
-    cases = cases_for(tmp_path / "a", "u32(last) = 4242 /\\ readable(last, 512) /\\ stride.toNat = 4242")
-    assert structures(cases) == structures(cases_for(tmp_path / "b", "readable(last, 4)"))
-    assert 4242 in {case.args[2][1] for case in cases}
+    asked = structures(cases_for(tmp_path / "a", "u32(last) = 4242 /\\ readable(last, 512)"))
+    other = structures(cases_for(tmp_path / "b", "readable(last, 4)"))
+    assert {len(data) for data in asked} <= {len(data) for data in other}
+    assert sum(data[:4] == [0x92, 0x10, 0, 0] for data in asked) >= 300
+    assert not any(data[:4] == [0x92, 0x10, 0, 0] for data in other)
 
 
 def test_a_version_uses_the_numbers_of_its_own_conditions() -> None:
