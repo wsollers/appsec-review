@@ -28,10 +28,18 @@ from appsec_review.jobs.artifacts import (
 from appsec_review.jobs.job_lean_proposition_freeze import JOB_ID, build_job
 from appsec_review.jobs.job_lean_proposition_freeze.records import ClaimRow, FreezeRoundItems
 from appsec_review.lean.determination.claims import Claim
-from appsec_review.lean.determination.component import ComponentContract, Precondition
+from appsec_review.lean.determination.component import ComponentContract, ExternalAssumption, Precondition
+from appsec_review.lean.determination.identity import Dependency
 from appsec_review.lean.determination.model import LeanModule, ModelManifest, ModelParameter
 from appsec_review.lean.determination.proposition import FrozenProposition
 from appsec_review.lean.determination.result import DeterminationResult
+from appsec_review.lean.determination.vocabulary import (
+    AssumptionKind,
+    AuthorKind,
+    DependencyKind,
+    FormalRole,
+    Guarantor,
+)
 from appsec_review.lean.extract import library
 from appsec_review.lean.runner import LeanCommandOutcome
 from appsec_review.runtime import Artifact, Job, JobContext, JobRunner, TargetAccess
@@ -56,6 +64,7 @@ class Modeled(Checkout):
     needs: tuple[str, ...] = ("readable(p, n.toNat)",)
     edited: str = ""
     own: tuple[tuple[str, str, str], ...] = ()  # inputs that only the model has
+    memcpy: str | None = None  # the installed library whose memcpy parse relies on
 
     @property
     def contract(self) -> ComponentContract:
@@ -76,7 +85,13 @@ class Modeled(Checkout):
         rows = tuple(replace(row, model_symbol=f"Model.t.{row.function_id}.run", result_type=RESULT,
                              parameters=tuple(ModelParameter(*item) for item in (*self.own, *COPY))) if row.modeled else row
                      for row in given.functions)
-        return replace(given, functions=rows, support_library=replace(
+        relied = () if self.memcpy is None else (ExternalAssumption(
+            "library:memcpy", AssumptionKind.LIBRARY_BEHAVIOR, "memcpy copies the bytes.", Guarantor.LIBRARY,
+            "As installed in the image.", FormalRole.AMBIENT, None, AuthorKind.DETERMINISTIC, (),
+            (Dependency(DependencyKind.LIBRARY, "memcpy", sha256(self.memcpy.encode()).hexdigest()),)),)
+        rows = tuple(replace(row, assumption_ids=(*row.assumption_ids, *(item.assumption_id for item in relied)))
+                     if row.function_id == "parse" else row for row in rows)
+        return replace(given, functions=rows, generated_assumptions=relied, support_library=replace(
             given.support_library, sha256=library.support_digest()), modules=tuple(
                 LeanModule(name, name.replace(".", "/") + ".lean", sha256(text.encode()).hexdigest())
                 for name, text in self.modules.items()))

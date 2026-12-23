@@ -5,11 +5,15 @@ from collections.abc import Sequence
 import json
 from typing import Any
 
+import pytest
+
+from appsec_review.jobs.job_lean_model_generation.settings import PreviousRound
+from appsec_review.jobs.job_lean_proposition_freeze.inputs import Component, load_rounds
 from appsec_review.lean.determination.claims import Claim
 from appsec_review.lean.determination.rounds import RoundItem
 from appsec_review.lean.determination.upkeep import follow_claims
 from tests.unit.job_lean_claim_intake.review import PARSE, READ, SERVE, code
-from tests.unit.lean_determination.examples import claim, finished, follows, refuted
+from tests.unit.lean_determination.examples import claim, claim_set, finished, follows, refuted
 
 from .run import Bench, Lean, Model, Modeled, Outcome, answer
 
@@ -20,8 +24,8 @@ CHANGED = code("parse", "n = n + 1;", "return read_u16(p, n);")
 class Earlier:
     """A round in which the statements the job wrote were all proved."""
 
-    def __init__(self, repository: Bench, rows: int = 1) -> None:
-        self.repository, target = repository, repository.target()
+    def __init__(self, repository: Bench, rows: int = 1, **changes: Any) -> None:
+        self.repository, target = repository, repository.target(**changes)
         self.claims = [claim(target, claim_id=f"V-{number}", source_finding_id=f"V-{number}", title=f"number {number}")
                        for number in range(1, rows + 1)]
         self.outcome = repository.freeze(target, self.claims, Model([answer()]))
@@ -58,6 +62,20 @@ def test_a_statement_is_kept_exactly_while_what_it_was_written_from_is_unchanged
     (row,) = earlier.followed(target)
     kept = outcome.frozen["V-1"]
     finished(target, (row,), (kept,), (follows(refuted(target, row, kept), earlier.bundle),), earlier.bundle)
+
+
+@pytest.mark.parametrize(("installed", "same"), [("glibc 2.35", True), ("glibc 2.36", False)], ids=("same", "updated"))
+def test_a_library_update_reopens_the_assumption_but_not_the_statement(
+        repository: Bench, installed: str, same: bool) -> None:
+    earlier, model = Earlier(repository, memcpy="glibc 2.35"), Model([answer()])
+    target = repository.target(READ + PARSE + SERVE + ADDED, memcpy=installed)
+    claims = earlier.followed(target)
+    (loaded,) = load_rounds(repository.root, [PreviousRound(**earlier.saved)], claim_set(target, *claims),
+                            [Component(target.contract, target.manifest, target.graph, target.modules)])
+    assert loaded.plan is not None
+    (memcpy,) = [row for row in loaded.plan.items if row.subject == "library:memcpy"]
+    assert memcpy.kept is same
+    assert earlier.next(target, claims, model).frozen == earlier.outcome.frozen and model.asked == []
 
 
 def test_a_kept_statement_is_compiled_again_when_a_module_changed(repository: Bench) -> None:
