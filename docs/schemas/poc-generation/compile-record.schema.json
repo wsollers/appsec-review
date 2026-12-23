@@ -152,6 +152,7 @@
         "null"
       ]
     },
+    "dropped_compiler_options": {"type": "array", "items": {"type": "string"}},
     "static_check": {
       "$ref": "poc-compile-check.schema.json"
     },

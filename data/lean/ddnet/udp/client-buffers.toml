@@ -1,0 +1,4 @@
+# Ring buffers of the game client for console lines, chat history, graph points and typed text. They use the
+# same templates as the resend buffer of `connection`, but no datagram gets into them.
+deferred = true
+code = '/ringbuffer\.h C\w+<(CGameConsole|CChat|CGraph|char)\b'

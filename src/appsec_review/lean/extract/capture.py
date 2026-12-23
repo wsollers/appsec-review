@@ -17,6 +17,7 @@ from pathlib import Path, PurePosixPath
 from typing import Any
 
 from appsec_review.container_runtime.executor import ContainerExecutor, ExecutionRequest, Mount
+from appsec_review.jobs.compiler_options import split_code_loading_options
 from appsec_review.lean.left_files import read_left_file
 
 HARNESS = Path(__file__).resolve().parent / "harness"
@@ -39,6 +40,7 @@ CAPTURE_FLAGS = (
 COMPILERS = {"clang": "clang-18", "clang++": "clang++-18", "clang-18": "clang-18", "clang++-18": "clang++-18"}
 WITH_VALUE = {"-o", "-MF", "-MT", "-MQ"}
 DROPPED = {"-c", "-MD", "-MMD", "-MP", "-S", "-emit-llvm"}
+SHOWN_OPTIONS = 5
 
 
 class CaptureError(Exception):
@@ -47,11 +49,15 @@ class CaptureError(Exception):
 
 @dataclass(frozen=True)
 class CompileUnit:
-    """One translation unit. ``path`` is relative to the source root."""
+    """One translation unit. ``path`` is relative to the source root.
+
+    ``removed`` has the options that an earlier job took out of the build's command.
+    """
 
     path: str
     directory: str
     argv: tuple[str, ...]
+    removed: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -112,10 +118,19 @@ def remap(text: str, roots: Mapping[str, str]) -> str:
 
 
 def base_arguments(unit: CompileUnit, roots: Mapping[str, str]) -> tuple[str, ...]:
-    """The unit's own compile command, with output options removed and host paths remapped."""
+    """The unit's own compile command, with output options removed and host paths remapped.
+
+    A command with an option that loads code or reads more options from a file is refused. Such an option
+    can change the program, so IR made without it might describe another one.
+    """
     name = PurePosixPath(unit.argv[0]).name
     if name not in COMPILERS:
         raise CaptureError(f"{unit.path}: compiler {name} is not available in the tool image")
+    refused = sorted({*unit.removed, *split_code_loading_options(unit.argv[1:])[1]})
+    if refused:
+        shown = [option[:200] for option in refused[:SHOWN_OPTIONS]] + ["..."] * (len(refused) > SHOWN_OPTIONS)
+        raise CaptureError(f"{unit.path}: the build compiles it with options that can change the program and are "
+                           f"not used here: {', '.join(shown)}")
     out = [COMPILERS[name]]
     args = iter(unit.argv[1:])
     for a in args:
