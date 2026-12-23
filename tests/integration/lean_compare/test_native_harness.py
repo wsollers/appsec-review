@@ -105,6 +105,15 @@ extern "C" Digest digest(unsigned char n) {
   for (int i = 0; i < n % 17; i++) d.data[i] = n + i;
   return d;
 }
+struct Spot { const char *at; int n; };
+extern "C" Spot spot(const char *p, int n) { return {p, n}; }
+static Spot half_spot(const char *p, signed char n) {
+  Spot s;
+  s.at = p;
+  if (n > 0) s.n = n;
+  return s;
+}
+extern "C" const char *place(const char *p, signed char n) { return half_spot(p, n).at; }
 struct Above {
   const int *limit;
   bool operator()(int x) const { return x > *limit; }
@@ -142,7 +151,7 @@ UNDECIDED = {**dict.fromkeys(PLACES, OTHER_PATH), **dict.fromkeys(NULL_TEXT, UNO
 #: Structures in a register, with three bytes that belong to no member.
 HELD = ("answer", "half_answer", "use_half", "relay", "take_answer")
 #: Bit counts, structures in two registers, and a pointer that is passed as an integer.
-SMALL = ("leading", "trailing", "distance", "digest", "ask_last")
+SMALL = ("leading", "trailing", "distance", "digest", "spot", "place", "ask_last")
 NAMES = ("by_malloc", "by_new", "too_much", "first_of_new", "far_read", "far_write", *SIGNS, *OPEN, "refuse", MIN,
          NEXT, *HELD, *SMALL)
 IDS = ("malloc", "new", "refused", "access", "read", "write", *SIGNS, *OPEN, "refuse", "min", "inline", *HELD, *SMALL)
@@ -264,8 +273,9 @@ def test_returning_a_member_without_a_value_is_no_error_but_is_seen(comparer: Co
 
 @pytest.mark.parametrize(
     ("name", "error"),
-    [("leading", "libPrecondition"), ("trailing", "libPrecondition"), ("distance", "signedOverflow"), ("digest", "uninitRead")],
-    ids=["leading", "trailing", "distance", "digest"],
+    [("leading", "libPrecondition"), ("trailing", "libPrecondition"), ("distance", "signedOverflow"), ("digest", "uninitRead"),
+     ("place", "uninitRead")],
+    ids=["leading", "trailing", "distance", "digest", "place"],
 )
 def test_an_input_without_a_result_is_an_error_on_both_sides(results: dict[str, Comparison], name: str, error: str) -> None:
     assert results[name].tested and results[name].errors[error] > 0
